@@ -23,13 +23,11 @@ file	AppStore+Workflows.swift	#94	Automations & inbox workflows (M4 AutomationsS
 file	AppStore+WorkspacesAndChat.swift	#91,#93	Chat state (#91) and workspace state (#93)
 file	AppStore.swift	#82,#83	AppStore facade retired after AccountSession (#82) and domain splits (#83)
 file	HCSharedAppData.swift	#82,#83	Shared cross-window data migrated to AppEnvironment / AccountSession (#82) and retired (#83)
-file	LegacyResumeHandlers.swift	#80	One-release hc.sync.legacyResume rollback path deleted before Train 6
 file	MessageOutboxStore.swift	#91	Pending outgoing message persistence (M1 ChatStore / N5 LocalStore)
 file	PendingOutgoingMessage.swift	#91	Pending outgoing message model (M1 ChatStore)
 
 mark	AppResumeController.swift	// MARK: - Scene phases (the only scenePhase consumer is HappyClawSceneView)	#80
 mark	AppResumeController.swift	// MARK: - Triggers	#80
-mark	AppResumeController.swift	// MARK: - Legacy (hc.sync.legacyResume, one TestFlight build only)	#80
 mark	AppStore+FollowUpsAndTraces.swift	// MARK: - Historical Turn Traces & Queued Follow-Ups	#91
 mark	AppStore+PlatformDomains.swift	// MARK: - Platform Domains Sync	#95,#97
 mark	AppStore+PlatformDomains.swift	// MARK: - Workspace Files & Host Working Directory Extensions (Reusing ReviewAPI & WorkflowAPI)	#93

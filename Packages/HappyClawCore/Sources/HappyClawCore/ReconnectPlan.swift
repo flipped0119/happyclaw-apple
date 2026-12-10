@@ -18,6 +18,10 @@ public enum HCReconnectTrigger: Equatable, Sendable {
     /// A resuming connect got no `ws_resume_ack` within `HCReconnectPlan.resumeAckGrace`
     /// (an older server). The replay cannot be trusted, so the client pulls once.
     case resumeAckTimeout
+    /// The event router saw a sequence jump or stream change on a live connection (or a gap
+    /// ack). Unlike `.socketResumed`, this is not tied to a handshake: the router is already
+    /// buffering live frames and only a resync can drain it, so it always pulls.
+    case sequenceGap
     /// App Lock was unlocked. Unlocking is not a resume; it never syncs.
     case unlock
 }
@@ -34,8 +38,10 @@ public enum HCReconnectSocketState: Equatable, Sendable {
 }
 
 /// The data a catch-up resync refreshes. Message-scoped domains apply to every session
-/// visible in any window.
+/// visible in any window; `workspaces` and `sessions` refresh the sidebar directory (S6).
 public enum HCSyncDomain: String, CaseIterable, Hashable, Sendable {
+    case workspaces
+    case sessions
     case inbox
     case messages
     case followUps
@@ -157,6 +163,12 @@ public enum HCReconnectPlan {
 
         case .resumeAckTimeout:
             guard context.awaitingResumeAck else { return [] }
+            return [.resync(HCSyncDomain.all)]
+
+        case .sequenceGap:
+            // Never debounced or gated on the handshake: skipping it would leave the router
+            // buffering live frames with nothing to drain them.
+            if context.awaitingResumeAck { return [.cancelResumeAckTimer, .resync(HCSyncDomain.all)] }
             return [.resync(HCSyncDomain.all)]
         }
     }

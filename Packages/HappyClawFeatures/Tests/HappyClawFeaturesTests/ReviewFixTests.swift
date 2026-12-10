@@ -216,7 +216,7 @@ struct ReviewFixTests {
         let pending = try #require(store.pendingOutgoing.values.first)
         #expect(store.composerText == "原草稿")
         store.composerText = "新的草稿"
-        store.handleSocketEvent(.newMessage(chatJid: pending.sessionKey, message: ChatMessage(id: "server", chatJid: pending.sessionKey, sender: "alice", senderName: "我", content: pending.content, timestamp: pending.timestamp, isFromMe: false, clientMessageId: pending.id)))
+        await store.handleSocketEventCommitted(.newMessage(chatJid: pending.sessionKey, message: ChatMessage(id: "server", chatJid: pending.sessionKey, sender: "alice", senderName: "我", content: pending.content, timestamp: pending.timestamp, isFromMe: false, clientMessageId: pending.id)))
         #expect(store.pendingOutgoing.isEmpty)
         #expect(store.composerText == "新的草稿")
         await gate.open()

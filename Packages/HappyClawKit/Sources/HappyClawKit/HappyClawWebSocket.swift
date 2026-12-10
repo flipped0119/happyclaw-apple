@@ -280,12 +280,25 @@ public actor HappyClawWebSocketClient {
     }
 
     public func events() -> AsyncStream<HappyClawSocketEvent> {
+        let frames = frames()
+        let (stream, continuation) = AsyncStream.makeStream(of: HappyClawSocketEvent.self)
+        let pump = Task {
+            for await frame in frames { continuation.yield(frame.event) }
+            continuation.finish()
+        }
+        continuation.onTermination = { _ in pump.cancel() }
+        return stream
+    }
+
+    /// Like `events()`, but each event carries the frame's `seq`, `streamId` and, for a
+    /// `ws_resume_ack`, its cursor fields, so a single writer (EventRouter) can own the cursor.
+    public func frames() -> AsyncStream<HappyClawSocketFrame> {
         stopActiveConnection()
         connectionGeneration &+= 1
         let generation = connectionGeneration
         isStopped = false
 
-        let (stream, continuation) = AsyncStream.makeStream(of: HappyClawSocketEvent.self)
+        let (stream, continuation) = AsyncStream.makeStream(of: HappyClawSocketFrame.self)
         let runner = Task {
             await self.connectLoop(generation: generation, continuation: continuation)
         }
@@ -379,14 +392,14 @@ public actor HappyClawWebSocketClient {
 
     private func connectLoop(
         generation: UInt64,
-        continuation: AsyncStream<HappyClawSocketEvent>.Continuation
+        continuation: AsyncStream<HappyClawSocketFrame>.Continuation
     ) async {
         var backoffSeconds: UInt64 = 1
 
         while !Task.isCancelled && !isStopped && generation == connectionGeneration {
             let resuming = lastReceivedSeq > 0
             guard let wsURL = makeWebSocketURL() else {
-                continuation.yield(.disconnected(reason: "无效的 WebSocket 地址"))
+                continuation.yield(HappyClawSocketFrame(event: .disconnected(reason: "无效的 WebSocket 地址")))
                 break
             }
 
@@ -410,7 +423,7 @@ public actor HappyClawWebSocketClient {
                 }
                 isTransportConnected = true
                 immediateReconnectRequested = false
-                continuation.yield(.connected(resuming: resuming))
+                continuation.yield(HappyClawSocketFrame(event: .connected(resuming: resuming)))
 
                 let pingTask = Task {
                     while !Task.isCancelled {
@@ -446,19 +459,19 @@ public actor HappyClawWebSocketClient {
                         lastReceivedSeq = cursor.seq
                         lastStreamId = cursor.streamId
                         if let parsed = Self.parseFrame(rawText) {
+                            var event = parsed
                             if cursor.regressed, case let .resumed(replayed, _) = parsed {
                                 // The server's per-user sequence restarted (process restart, buffer
                                 // eviction, a new stream): frames sent before it can never be replayed.
-                                continuation.yield(.resumed(replayed: replayed, gap: true))
-                            } else {
-                                continuation.yield(parsed)
+                                event = .resumed(replayed: replayed, gap: true)
                             }
+                            continuation.yield(Self.makeFrame(event: event, raw: rawText, streamId: cursor.streamId))
                         }
                     }
                 }
             } catch {
                 if !isStopped && !Task.isCancelled && generation == connectionGeneration {
-                    continuation.yield(.disconnected(reason: error.localizedDescription))
+                    continuation.yield(HappyClawSocketFrame(event: .disconnected(reason: error.localizedDescription)))
                 }
             }
 

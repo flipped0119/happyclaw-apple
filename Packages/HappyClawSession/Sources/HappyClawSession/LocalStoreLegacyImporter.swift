@@ -51,6 +51,17 @@ public enum LocalStoreLegacyImporter {
             return .failedFallbackToLegacyBlob(reason: "Corrupt legacy sessions_by_workspace blob: \(error)")
         }
 
+        var importedWorkspaces: [WorkspaceGroup]?
+        let workspacesFileURL = cacheFileURL(forKey: "workspaces", in: cacheDirectory)
+        if fm.fileExists(atPath: workspacesFileURL.path) {
+            do {
+                let wsData = try Data(contentsOf: workspacesFileURL)
+                importedWorkspaces = try JSONDecoder().decode([WorkspaceGroup].self, from: wsData)
+            } catch {
+                return .failedFallbackToLegacyBlob(reason: "Corrupt legacy workspaces blob: \(error)")
+            }
+        }
+
         var sessionRows: [LocalSessionRow] = []
         var messageBatches: [LocalMessageUpsert] = []
         var importedMessageCount = 0
@@ -94,6 +105,7 @@ public enum LocalStoreLegacyImporter {
 
         let batch = LocalEventWriteBatch(
             upsertedSessions: sessionRows,
+            workspacesSnapshotUpdate: importedWorkspaces,
             messageBatches: messageBatches
         )
 

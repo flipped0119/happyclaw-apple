@@ -100,6 +100,7 @@ extension AppStore {
         // 重建账号数据，但继续引用进程偏好和原恢复协调器。
         sharedData.resume.reset()
         sharedData = HCSharedAppData(preferences: sharedData.preferences, resume: sharedData.resume, preservingDraftsFrom: sharedData)
+        sharedData.eventRouter.projectionSink = self
         sharedData.activeSessionPersistsState = transports.persistsState
         resetTransientViewState()
 
@@ -230,9 +231,6 @@ extension AppStore {
             task.cancel()
         }
         postCompletionRetryTasksBySessionKey.removeAll()
-
-        streamFlushTask?.cancel()
-        streamFlushTask = nil
 
         wsListenerTask?.cancel()
         wsListenerTask = nil

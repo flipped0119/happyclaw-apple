@@ -25,6 +25,7 @@ public final class AppEnvironment {
     public let cloudStore: any KeyValueCloudStoring
     public let transports: HappyClawTransports
     public let stateCacheRootDirectory: URL?
+    public let localStoreRootDirectory: URL?
     public let outboxRootDirectory: URL?
     public let outboxRetryDelays: [Duration]
     public let isNetworkSatisfied: @MainActor () -> Bool
@@ -36,6 +37,13 @@ public final class AppEnvironment {
     public var voicePreferences: HCVoicePreferences {
         get { preferences.voicePreferences }
         set { preferences.voicePreferences = newValue }
+    }
+
+    /// `true` when real persistent accounts should open on-disk SQLite databases (either under an
+    /// explicit `localStoreRootDirectory` in tests, or `<Application Support>/HappyClaw/Accounts`
+    /// in production when no isolated `stateCacheRootDirectory` test sandbox was supplied).
+    var allowsDiskLocalStore: Bool {
+        localStoreRootDirectory != nil || stateCacheRootDirectory == nil
     }
 
     public let sceneRegistry: SceneRegistry
@@ -60,6 +68,7 @@ public final class AppEnvironment {
         eventTransport: (any EventTransport)? = nil,
         transports: HappyClawTransports? = nil,
         stateCacheDirectory: URL? = nil,
+        localStoreRootDirectory: URL? = nil,
         outboxDirectory: URL? = nil,
         outboxRetryDelays: [Duration] = [.seconds(1), .seconds(3), .seconds(8)],
         isNetworkSatisfied: (@MainActor () -> Bool)? = nil,
@@ -85,6 +94,7 @@ public final class AppEnvironment {
             )
         }
         self.stateCacheRootDirectory = stateCacheDirectory
+        self.localStoreRootDirectory = localStoreRootDirectory
         self.outboxRootDirectory = outboxDirectory
         self.outboxRetryDelays = outboxRetryDelays
         self.isNetworkSatisfied = isNetworkSatisfied ?? { @MainActor in HCNetworkPathMonitor.shared.isSatisfied }
@@ -192,10 +202,6 @@ public final class AppEnvironment {
 
     func unregisterSceneSession(_ scene: SceneSession) {
         sceneSessionsByID.removeValue(forKey: scene.id)
-        if let session = currentSession, session.resume.isLegacy {
-            session.resume.applyLegacySceneRemove(scene: scene.id.rawValue)
-            return
-        }
         sceneRegistry.remove(scene: scene.id)
     }
 
@@ -208,10 +214,6 @@ public final class AppEnvironment {
         // before the observer is installed, so a window becoming active retries a deferred restore.
         if phase == .active, awaitingProtectedData {
             _ = protectedDataDidBecomeAvailable()
-        }
-        if let session = currentSession, session.resume.isLegacy {
-            session.resume.applyLegacySceneUpdate(scene: scene.id.rawValue, phase: phase, window: session.store)
-            return
         }
 
         // If a push notification or deep link parked a `.session` route while the app was in the
@@ -421,6 +423,12 @@ public final class AppEnvironment {
         }
         await previousClose?.value
         guard currentSession === next, !next.isClosed else { return false }
+        _ = await next.mountLocalStoreIfNeeded(
+            rootDirectory: localStoreRootDirectory,
+            cacheDirectory: next.store.stateCacheDirectory,
+            allowDiskOpen: allowsDiskLocalStore
+        )
+        guard currentSession === next, !next.isClosed else { return false }
         await next.store.bootstrapConnectedState(baseURL: url, token: token)
         guard currentSession === next, !next.isClosed else { return false }
         await consumePendingRouteIfReady(for: next)
@@ -458,6 +466,21 @@ public final class AppEnvironment {
             transports: hub.transports
         ) { session in
             session.store.populateDemoSessionState(hub: hub)
+        }
+        demoSession.taskScope.spawnKeyed("demo-localstore-mount") { [weak demoSession] in
+            guard let demoSession, !demoSession.isClosed else { return }
+            _ = await demoSession.mountLocalStoreIfNeeded(
+                rootDirectory: nil,
+                cacheDirectory: nil,
+                allowDiskOpen: false
+            )
+            guard !demoSession.isClosed else { return }
+            demoSession.store.mirrorWorkspacesAndSessionsToEventRouter(workspaces: demoSession.store.workspaces)
+            if let key = demoSession.store.activeSessionKey,
+               let initial = demoSession.store.messagesBySessionKey[key],
+               !initial.isEmpty {
+                demoSession.activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: initial)
+            }
         }
         return demoSession
     }
@@ -556,7 +579,7 @@ public final class AppEnvironment {
 
         let resolution = sceneRegistry.resolveTargetScene(for: targetSessionKey)
         if let targetID = resolution.targetSceneID, let scene = sceneSession(for: targetID) {
-            let skipFetch = session.resume.resyncTask != nil && targetSessionKey != nil
+            let skipFetch = session.isResyncInFlight && targetSessionKey != nil
             return await scene.applySystemRoute(route, send: send, appLock: lock, skipContentFetch: skipFetch)
         }
 
@@ -618,54 +641,6 @@ public final class AppEnvironment {
             route = .tab(.chat)
         }
         _ = await routeSystemAction(route, send: false, expectedAccountID: session.id)
-    }
-
-    // MARK: - Live-Scene Coordination Helpers
-
-    func isSessionVisibleInAnyScene(_ key: String) -> Bool {
-        liveSceneSessions.contains { $0.activeSessionKey == key }
-    }
-
-    func cancelVoiceDictationInScenes(matching session: AccountSession? = nil) {
-        for scene in liveSceneSessions where session == nil || scene.accountSession === session {
-            scene.voiceDictation.cancel()
-        }
-    }
-
-    func requestContentPlacement(for key: String) {
-        for scene in liveSceneSessions where scene.activeSessionKey == key {
-            scene.requestContentPlacement()
-        }
-    }
-
-    func requestScrollToBottom(for key: String) {
-        for scene in liveSceneSessions where scene.activeSessionKey == key {
-            scene.requestScrollToBottom()
-        }
-    }
-
-    func applyRestoredOutboxAttachments(_ loaded: [OutgoingImageAttachment], for key: String) {
-        for scene in liveSceneSessions {
-            scene.applyRestoredOutboxAttachments(loaded, for: key)
-        }
-    }
-
-    func acknowledgePendingMessageInScenes(_ pending: PendingOutgoingMessage, sameRevision: Bool) {
-        for scene in liveSceneSessions {
-            scene.acknowledgePendingMessage(pending, sameRevision: sameRevision)
-        }
-    }
-
-    func handleDeletedSession(workspaceJid: String, sessionId: String) async {
-        let nextSession = currentSession?.store.sessionsByWorkspace[workspaceJid]?.first
-        for scene in liveSceneSessions
-        where scene.selectedWorkspaceJid == workspaceJid && scene.selectedSessionId == sessionId {
-            if let nextSession {
-                await scene.selectSession(workspaceJid: workspaceJid, sessionId: nextSession.id)
-            } else {
-                scene.selectedSessionId = nil
-            }
-        }
     }
 
     // MARK: - Private Helpers

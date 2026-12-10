@@ -124,8 +124,8 @@ struct AuditRegressionTests {
         let key = store.activeSessionKey!
         transport.statusBodyHandler = { request in
             if request.url!.path == "/api/messages", request.httpMethod == "POST" {
-                await store.handleSocketEvent(.runStarted(chatJid: key, runId: knownRunId ? "early-run" : nil))
-                await store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "early text")))
+                await store.handleSocketEventCommitted(.runStarted(chatJid: key, runId: knownRunId ? "early-run" : nil))
+                await store.handleSocketEventCommitted(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "early text")))
                 await store.flushAllPendingStreamDeltas()
                 return (200, #"{"success":true,"disposition":"started","runId":"early-run","messageId":"sent"}"#)
             }
@@ -520,10 +520,10 @@ struct AuditRegressionTests {
     func interruptedReply(text: Bool) async throws {
         let store = makeStore()
         let key = store.activeSessionKey!
-        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-failed"))
+        await store.handleSocketEventCommitted(.runStarted(chatJid: key, runId: "run-failed"))
         if text { store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "partial"))) }
-        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "tool_use_start", toolUseId: "tool", toolName: "Bash", toolInputSummary: "run command")))
-        store.handleSocketEvent(.agentError(chatJid: key, message: "provider failed"))
+        await store.handleSocketEventCommitted(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "tool_use_start", toolUseId: "tool", toolName: "Bash", toolInputSummary: "run command")))
+        await store.handleSocketEventCommitted(.agentError(chatJid: key, message: "provider failed"))
         let reply = try #require(store.activeMessages.last)
         #expect(reply.content == (text ? "partial" : ""))
         #expect(reply.steps?.contains { $0.toolUseId == "tool" } == true)

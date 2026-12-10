@@ -52,13 +52,12 @@ struct AppResumeControllerTests {
 
     /// A controller on a counting executor. `sleep` defaults to "never fires" (cancellable).
     private func makeController(
-        legacy: Bool = false,
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { _ in try await Task.sleep(for: .seconds(3600)) }
     ) -> (AppResumeController, CountingExecutor, TestClock) {
         let controller = AppResumeController()
         let executor = CountingExecutor()
         let clock = TestClock()
-        controller.attach(executor: executor, now: { clock.now }, legacy: legacy)
+        controller.attach(executor: executor, now: { clock.now })
         controller.sleep = sleep
         return (controller, executor, clock)
     }
@@ -312,16 +311,6 @@ struct AppResumeControllerTests {
         #expect(executor.socketResumes == 0)
     }
 
-    @Test("Legacy switch: scene phases bypass the new plan")
-    func legacyBypassesPlan() async throws {
-        let (store, defaults, suite) = try makeStore()
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let (controller, executor, _) = makeController(legacy: true)
-        #expect(controller.isLegacy)
-        trip(controller, scene: scene, window: store)
-        #expect(executor.suspends == 0 && executor.resumes == 0 && executor.socketResumes == 0)
-    }
-
     // MARK: - End to end through AppStore (real executor, counted HTTP)
 
     @Test("Through AppStore: ack gap:false makes 0 REST calls, gap:true makes one pull")
@@ -338,16 +327,16 @@ struct AppResumeControllerTests {
         }
         store.resume.sleep = { _ in try await Task.sleep(for: .seconds(3600)) }
 
-        store.handleSocketEvent(.connected(resuming: true))
-        store.handleSocketEvent(.resumed(replayed: 3, gap: false))
+        await store.handleSocketEventCommitted(.connected(resuming: true))
+        await store.handleSocketEventCommitted(.resumed(replayed: 3, gap: false))
         await store.resume.resyncTask?.value
         try await Task.sleep(for: .milliseconds(100))
         #expect(store.resume.resyncCount == 0)
         let afterNoGap = requests.value
         #expect(afterNoGap.isEmpty, "gap:false must not pull: \(afterNoGap)")
 
-        store.handleSocketEvent(.connected(resuming: true))
-        store.handleSocketEvent(.resumed(replayed: 0, gap: true))
+        await store.handleSocketEventCommitted(.connected(resuming: true))
+        await store.handleSocketEventCommitted(.resumed(replayed: 0, gap: true))
         await store.resume.resyncTask?.value
         #expect(store.resume.resyncCount == 1)
         let messageFetches = requests.value.filter { $0.hasSuffix("/messages") }.count

@@ -58,6 +58,7 @@ extension AppStore {
                         self.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions)
                     }
                     self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
+                    self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list)
                 } else if let priorityJid {
                     // Fallback for older servers: fetch priority workspace first so chat paints immediately.
                     do {
@@ -70,6 +71,7 @@ extension AppStore {
                         self.applyRefreshedSessionHead(workspaceJid: priorityJid, head: window.sessions, state: window.state)
                         self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: window.sessions)
                         self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
+                        self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list, workspaceJid: priorityJid)
                     } catch {
                         guard scope.isActive else { return false }
                         firstError = error.localizedDescription
@@ -368,6 +370,7 @@ extension AppStore {
             guard scope.isActive else { return }
             applyRefreshedSessionHead(workspaceJid: workspaceJid, head: window.sessions, state: window.state)
             reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: window.sessions)
+            mirrorWorkspacesAndSessionsToEventRouter(workspaceJid: workspaceJid)
         } catch {
             guard scope.isActive else { return }
             chatError = error.localizedDescription
@@ -418,6 +421,9 @@ extension AppStore {
         // and launch non-blocking off-MainActor SWR disk hydration concurrently with network I/O
         // so switching sessions never serializes the network request behind disk queue backlog.
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        if persistsSessionState {
+            activeEventRouter.enqueueLastSelectedSessionKeyCommit(key)
+        }
         let viewedAt = now()
         sharedData.systemUnreadCompletedAt.removeValue(forKey: key)
         if sharedData.systemRunFailures[key] == true {
@@ -673,6 +679,7 @@ extension AppStore {
             let older = page.messages.filter { !existingIds.contains($0.id) }
             messagesBySessionKey[key] = older + existing
             hasMoreMessagesBySessionKey[key] = page.hasMore && !older.isEmpty
+            activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: page.messages)
         } catch {
             guard scope.isActive else { return }
             chatError = error.localizedDescription
@@ -756,6 +763,7 @@ extension AppStore {
             cachePlaceholderIdsBySessionKey.removeValue(forKey: deletedKey)
             serverConfirmedSessions.insert(deletedKey)
             evictCachedMessages(for: deletedKey)
+            activeEventRouter.enqueueSessionDeletionCommit(sessionKey: deletedKey)
             await refreshSessions(workspaceJid: workspaceJid)
             guard scope.isActive else { return }
             if selectedWorkspaceJid == workspaceJid && selectedSessionId == sessionId {
@@ -1375,18 +1383,6 @@ extension AppStore {
         return delivered
     }
 
-    @discardableResult
-    func persistPendingOutbox() -> Bool {
-        guard persistsSessionState else { return true }
-        guard !sharedData.outboxReadFailed, HCMessageOutboxStore.saveSync(Array(pendingOutgoing.values), in: outboxDirectory) else {
-            let message = "待发消息保存失败，请检查设备存储空间后重试。"
-            chatError = message
-            showToast(message)
-            return false
-        }
-        return true
-    }
-
     // A draft revision distinguishes a recovered send from a later edit with identical text.
     func pendingDraft(for key: String) -> PendingOutgoingMessage? {
         let draft = draftsBySessionKey[draftKey(key)]
@@ -1394,37 +1390,6 @@ extension AppStore {
             item.sessionKey == key && item.draftText == (draft?.text ?? "") &&
             (item.draftUpdatedAt == nil || item.draftUpdatedAt == draft?.updatedAt)
         }.max { $0.createdAt < $1.createdAt }
-    }
-
-    func loadPersistedOutbox(now overrideNow: Date? = nil) {
-        guard let dir = outboxDirectory else { return }
-        do {
-            let report = try HCMessageOutboxStore.loadReport(in: dir, now: overrideNow ?? now())
-            pendingOutgoing = Dictionary(report.items.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-            sharedData.outboxReadFailed = false
-            if report.quarantinedManifest {
-                let message = "检测到损坏或版本不兼容的待发消息清单，已隔离备份，不影响发送新消息。"
-                showToast(message)
-            } else if report.skippedCorruptedCount > 0 {
-                let message = "有 \(report.skippedCorruptedCount) 条待发消息的本地附件损坏，已隔离备份，其余消息可正常发送。"
-                showToast(message)
-            }
-        } catch {
-            sharedData.outboxReadFailed = true
-            let message = "待发消息读取失败，已暂停发送。可点击下方按钮丢弃无法恢复的待发消息。"
-            chatError = message
-            showToast(message)
-        }
-    }
-
-    /// Escape hatch when the local outbox directory is unreadable due to a persistent filesystem error.
-    public func discardUnrecoverableOutbox() {
-        cancelAllOutboxTasks()
-        HCMessageOutboxStore.clear(in: outboxDirectory)
-        pendingOutgoing = [:]
-        sharedData.outboxReadFailed = false
-        chatError = nil
-        showToast("已清理无法恢复的待发消息，可以正常发送。")
     }
 
     func cancelOutboxRetryTask(for sessionKey: String) {
@@ -1796,6 +1761,7 @@ extension AppStore {
     func acknowledgePendingMessage(_ id: String) {
         guard let pending = pendingOutgoing.removeValue(forKey: id) else { return }
         persistPendingOutbox()
+        mirrorOutboxRemovalToEventRouter(clientMessageId: id)
         guard let submitted = pending.draftText else { return }
         let key = pending.sessionKey
         let draft = draftsBySessionKey[draftKey(key)]
@@ -1875,6 +1841,7 @@ extension AppStore {
             pendingOutgoing[id] = pending
             return
         }
+        mirrorOutboxRemovalToEventRouter(clientMessageId: id)
         if wasHead { advanceOutbox(for: pending.sessionKey) }
     }
 

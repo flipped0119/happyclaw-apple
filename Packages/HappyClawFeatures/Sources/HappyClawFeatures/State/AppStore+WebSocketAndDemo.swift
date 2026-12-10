@@ -119,18 +119,14 @@ extension AppStore {
     }
 
     public func handleNetworkPathRestored() async {
-        if resume.isLegacy { await legacyHandleAppDidBecomeActive() } else { await resume.handle(.networkRestored)?.value }
+        await resume.handle(.networkRestored)?.value
         schedulePendingOutboxDrain(resetRetryBudget: true)
         for task in sharedData.outboxDrainTasks.values { await task.value }
     }
 
     public func reconnectChat() async {
         guard case .connected = connectionState else { return }
-        if isLiveBootstrapPending {
-            _ = await completePendingLiveBootstrapIfNeeded()
-            return
-        }
-        await wsClient?.resume()
+        await resume.requestReconnect()?.value
     }
 
     // MARK: - WebSocket Stream
@@ -147,10 +143,10 @@ extension AppStore {
         wsClient = ws
 
         wsListenerTask = taskScope.spawnKeyed("ws-listener") { [weak self] in
-            let stream = await ws.events()
-            for await event in stream {
+            let stream = await ws.frames() // seq/streamId/resume-ack go to the single writer (#111)
+            for await frame in stream {
                 guard let self, scope.isActive, self.wsClient === ws else { break }
-                self.handleSocketEvent(event)
+                await self.activeEventRouter.consume(socketFrame: frame)
             }
             // The client counts a frame on receipt. If this listener stops while the client lives
             // on, a counted frame was dropped: make the next connect fresh so it pulls once (#109 F1).
@@ -159,6 +155,10 @@ extension AppStore {
     }
 
     public func handleSocketEvent(_ event: HappyClawSocketEvent) {
+        activeEventRouter.routeLiveEventNonBlocking(event)
+    }
+
+    func applyCommittedSocketEvent(_ event: HappyClawSocketEvent) {
         let scope = taskScope
         defer { schedulePendingBadgeRefresh() }
         switch event {
@@ -189,8 +189,8 @@ extension AppStore {
             recentWebSocketMessageIdsBySessionKey = [:]
             wsConnected = true
             HCDiagnosticsLog.shared.record(category: .websocket, level: .info, title: "WebSocket 已连接")
-            // The handshake outcome decides any pull (AppResumeController); nothing is fetched here.
-            if resume.isLegacy { legacySocketConnected() } else { resume.handle(.socketConnected(resuming: resuming)) }
+            // The handshake outcome decides any pull (SyncCoordinator); nothing is fetched here.
+            resume.handle(.socketConnected(resuming: resuming))
         case .disconnected:
             wsConnected = false
             recentWebSocketMessageIdsBySessionKey = [:]
@@ -204,7 +204,7 @@ extension AppStore {
                 level: gap ? .warning : .info,
                 title: gap ? "WS 断点续传存在缺口（已补发 \(replayed) 帧）" : "WS 无损断点续传（补发 \(replayed) 帧）"
             )
-            if resume.isLegacy { legacySocketResumed(gap: gap) } else { resume.handle(.socketResumed(gap: gap)) }
+            resume.handle(.socketResumed(gap: gap))
         case let .newMessage(chatJid, message):
             recordRecentWebSocketMessage(id: message.id, for: chatJid)
             recordLiveMessageArrival(id: message.id, for: chatJid)
@@ -308,18 +308,10 @@ extension AppStore {
             if reducerBySessionKey[chatJid]?.isInterrupted == true {
                 return
             }
-            let isHighFreqDelta = payload.eventType == "text_delta" || payload.eventType == "thinking_delta"
-            let now = Date().timeIntervalSince1970
-            if isHighFreqDelta && (now - lastStreamFlushAt) < 0.05 {
-                pendingStreamDeltas[chatJid, default: []].append(payload)
-                scheduleStreamFlush()
-            } else {
-                flushPendingStreamDeltas(for: chatJid)
-                var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
-                reducer.apply(payload)
-                reducerBySessionKey[chatJid] = reducer
-                lastStreamFlushAt = now
-            }
+            flushPendingStreamDeltas(for: chatJid)
+            var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+            reducer.apply(payload)
+            reducerBySessionKey[chatJid] = reducer
         case let .activeRunSnapshot(runs, queuedChatJids, waits):
             usageLimitWaits = Dictionary(waits.filter { $0.resumeAt != nil }.map { ($0.sessionKey, $0) }, uniquingKeysWith: { _, new in new })
             let previouslyActiveRunIds = activeRunIdBySessionKey
@@ -671,43 +663,17 @@ extension AppStore {
         let taskId = UUID()
         socketSyncTasks[taskId] = taskScope.spawn { [weak self] in
             defer { self?.socketSyncTasks.removeValue(forKey: taskId) }
-            guard let self, scope.isActive else { return }
+            guard self != nil, scope.isActive else { return }
             await operation()
         }
     }
 
-    func scheduleStreamFlush() {
-        let scope = taskScope
-        guard streamFlushTask == nil else { return }
-        streamFlushTask = taskScope.spawnKeyed("stream-flush") { [weak self] in
-            try? await Task.sleep(for: .milliseconds(50))
-            guard let self, scope.isActive else { return }
-            self.streamFlushTask = nil
-            self.flushAllPendingStreamDeltas()
-        }
-    }
-
     func flushPendingStreamDeltas(for chatJid: String) {
-        guard let events = pendingStreamDeltas.removeValue(forKey: chatJid), !events.isEmpty else { return }
-        var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
-        for event in events {
-            reducer.apply(event)
-        }
-        reducerBySessionKey[chatJid] = reducer
-        lastStreamFlushAt = Date().timeIntervalSince1970
+        activeEventRouter.flushStreamDeltas(for: chatJid)
     }
 
     func flushAllPendingStreamDeltas() {
-        let all = pendingStreamDeltas
-        pendingStreamDeltas.removeAll()
-        for (chatJid, events) in all where !events.isEmpty {
-            var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
-            for event in events {
-                reducer.apply(event)
-            }
-            reducerBySessionKey[chatJid] = reducer
-        }
-        lastStreamFlushAt = Date().timeIntervalSince1970
+        activeEventRouter.flushAllStreamDeltas()
     }
 
     func reconcileIncomingMessage(_ message: ChatMessage, in key: String) {
@@ -987,6 +953,7 @@ extension AppStore {
                 persistCachedMessages(for: key)
             } else {
                 evictCachedMessages(for: key)
+                activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: [], replaceAll: true)
             }
             return preserved
         }
@@ -1033,6 +1000,7 @@ extension AppStore {
             }
         }
         messagesBySessionKey[key] = merged
+        activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: fresh)
         if !hasMore {
             hasMoreMessagesBySessionKey[key] = false
         } else if preservedOlderHistory {

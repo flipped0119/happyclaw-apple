@@ -81,13 +81,18 @@ extension AppStore {
         chatInboxPresented = false
         await selectSession(workspaceJid: jid, sessionId: sid, switchToChat: true)
     }
-    public func refreshInbox() async {
+    public func refreshInbox(
+        skipWorkspacesRefresh: Bool = false,
+        skipMessageSessionKeys: Set<String> = []
+    ) async {
         let scope = taskScope
         guard apiClient != nil, !isRefreshingInbox else { return }
         isRefreshingInbox = true
         defer { if !scope.isClosed { isRefreshingInbox = false } }
-        await refreshWorkspaces()
-        guard scope.isActive else { return }
+        if !skipWorkspacesRefresh {
+            await refreshWorkspaces()
+            guard scope.isActive else { return }
+        }
         await loadAutomationsAndWorkItemsIfNeeded(force: true)
         guard scope.isActive else { return }
         let ledger = sharedData.automationsStore
@@ -96,7 +101,7 @@ extension AppStore {
             await ledger.loadRuns(id: automation.id, access: access)
             guard scope.isActive else { return }
         }
-        await refreshInboxQuestions()
+        await refreshInboxQuestions(skipSessionKeys: skipMessageSessionKeys)
         guard scope.isActive else { return }
         updateLocalBadge(count: pendingInboxCount)
     }
@@ -146,11 +151,15 @@ private struct InboxSessionRead: Sendable {
 extension AppStore {
     /// Fetch each session's recent turn, with four sessions in flight at most.
     /// Persisted AskUserQuestion steps remain pending after the runner has settled.
-    func refreshInboxQuestions() async {
+    func refreshInboxQuestions(skipSessionKeys: Set<String> = []) async {
         let scope = taskScope
         guard let client = apiClient else { return }
         let addresses = workspaces.flatMap { workspace in
-            (sessionsByWorkspace[workspace.jid] ?? []).map { (workspace.jid, $0.id) }
+            (sessionsByWorkspace[workspace.jid] ?? []).compactMap { session -> (String, String)? in
+                let key = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: session.id)
+                if skipSessionKeys.contains(key) { return nil }
+                return (workspace.jid, session.id)
+            }
         }
         var errors: [String] = []
         await withTaskGroup(of: InboxSessionRead.self) { group in

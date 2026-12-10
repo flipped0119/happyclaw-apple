@@ -2,10 +2,56 @@ import Foundation
 import GRDB
 import HappyClawKit
 
-/// Read-only facade over an account's SQLite `LocalStore` (RFC-0001 Amendment 1 §5.3 / #113).
+/// Module-encapsulated reactive observation stream over `GRDB.AsyncValueObservation` so D10
+/// consumers in `HappyClawFeatures` can observe SQLite tables under Swift 6 explicit modules
+/// and dynamic framework linkage without importing or linking `GRDB` (RFC-0001 Amendment 2 D10 / #113).
+public struct LocalStoreObservation<Element: Sendable>: AsyncSequence, Sendable {
+    public struct AsyncIterator: AsyncIteratorProtocol {
+        private var base: AsyncThrowingStream<Element, Error>.AsyncIterator
+
+        fileprivate init(_ base: AsyncThrowingStream<Element, Error>.AsyncIterator) {
+            self.base = base
+        }
+
+        public mutating func next() async throws -> Element? {
+            try await base.next()
+        }
+    }
+
+    private let makeStream: @Sendable () -> AsyncThrowingStream<Element, Error>
+
+    fileprivate init(_ observation: GRDB.AsyncValueObservation<Element>) {
+        self.makeStream = {
+            AsyncThrowingStream { continuation in
+                let task = Task {
+                    do {
+                        for try await value in observation {
+                            continuation.yield(value)
+                        }
+                        continuation.finish()
+                    } catch is CancellationError {
+                        continuation.finish()
+                    } catch {
+                        continuation.finish(throwing: error)
+                    }
+                }
+                continuation.onTermination = { _ in
+                    task.cancel()
+                }
+            }
+        }
+    }
+
+    public func makeAsyncIterator() -> AsyncIterator {
+        AsyncIterator(makeStream().makeAsyncIterator())
+    }
+}
+
+/// Read-only facade over an account's SQLite `LocalStore` (RFC-0001 Amendment 1 §5.3 & Amendment 2 D10 / #113).
 ///
-/// Feature targets and SwiftUI views receive only `LocalStoreReader` (or its `databaseReader`
-/// for `GRDBQuery` `@Query` observation). They never obtain `DatabaseWriter` or `LocalStoreWriter`.
+/// Feature targets and SwiftUI views receive only `LocalStoreReader` and consume reactive updates
+/// through `LocalStoreObservation` (backed by `GRDB.AsyncValueObservation`, without introducing
+/// `GRDBQuery`). They never obtain `DatabaseWriter` or `LocalStoreWriter`.
 public final class LocalStoreReader: Sendable {
     /// Internal GRDB reader. The concrete `DatabasePool`/`DatabaseQueue` also conforms to
     /// `DatabaseWriter`, but it is intentionally NOT vended as a public property: external modules
@@ -113,15 +159,36 @@ public final class LocalStoreReader: Sendable {
         }
     }
 
+    /// Fetches the persisted workspace directory snapshot stored in `meta.workspaces_snapshot`.
+    /// Returns an empty array when no snapshot has been written yet.
+    public func fetchWorkspaces() async throws -> [WorkspaceGroup] {
+        try await databaseReader.read { db in
+            try Self.fetchWorkspaces(in: db)
+        }
+    }
+
+    /// Checks whether a persisted message with `serverMessageId` already exists in `sessionKey`.
+    public func messageExists(sessionKey: String, serverMessageId: String) async throws -> Bool {
+        try await databaseReader.read { db in
+            try Bool.fetchOne(
+                db,
+                sql: "SELECT EXISTS(SELECT 1 FROM messages WHERE session_key = ? AND server_message_id = ?)",
+                arguments: [sessionKey, serverMessageId]
+            ) ?? false
+        }
+    }
+
     // MARK: - Reactive GRDB ValueObservation Streams (Multi-Window Read Path)
 
-    public func observeSessions(workspaceJid: String? = nil) -> AsyncValueObservation<[LocalSessionRow]> {
-        ValueObservation
-            .trackingConstantRegion { db in
-                try Self.fetchSessions(in: db, workspaceJid: workspaceJid)
-            }
-            .removeDuplicates()
-            .values(in: databaseReader)
+    public func observeSessions(workspaceJid: String? = nil) -> LocalStoreObservation<[LocalSessionRow]> {
+        LocalStoreObservation(
+            ValueObservation
+                .trackingConstantRegion { db in
+                    try Self.fetchSessions(in: db, workspaceJid: workspaceJid)
+                }
+                .removeDuplicates()
+                .values(in: databaseReader)
+        )
     }
 
     /// Observes only rows belonging to `sessionKey`: the tracked database region is scoped to
@@ -130,44 +197,52 @@ public final class LocalStoreReader: Sendable {
     public func observeMessages(
         sessionKey: String,
         limit: Int? = LocalStoreReader.defaultObservedMessageLimit
-    ) -> AsyncValueObservation<[ChatMessage]> {
+    ) -> LocalStoreObservation<[ChatMessage]> {
         let region = SQLRequest<Row>(
             sql: "SELECT server_message_id FROM messages WHERE session_key = ?",
             arguments: [sessionKey]
         )
-        return ValueObservation
-            .tracking(regions: [region]) { db in
-                try Self.fetchMessages(in: db, sessionKey: sessionKey, limit: limit, beforeSequence: nil)
-            }
-            .removeDuplicates()
-            .values(in: databaseReader)
+        return LocalStoreObservation(
+            ValueObservation
+                .tracking(regions: [region]) { db in
+                    try Self.fetchMessages(in: db, sessionKey: sessionKey, limit: limit, beforeSequence: nil)
+                }
+                .removeDuplicates()
+                .values(in: databaseReader)
+        )
     }
 
-    public func observeOutbox(sessionKey: String? = nil) -> AsyncValueObservation<[LocalOutboxEntry]> {
-        ValueObservation
-            .trackingConstantRegion { db in
-                try Self.fetchOutbox(in: db, sessionKey: sessionKey)
-            }
-            .removeDuplicates()
-            .values(in: databaseReader)
+    public func observeOutbox(sessionKey: String? = nil) -> LocalStoreObservation<[LocalOutboxEntry]> {
+        LocalStoreObservation(
+            ValueObservation
+                .trackingConstantRegion { db in
+                    try Self.fetchOutbox(in: db, sessionKey: sessionKey)
+                }
+                .removeDuplicates()
+                .values(in: databaseReader)
+        )
     }
 
-    public func observeReadAnchor(sessionKey: String) -> AsyncValueObservation<LocalReadAnchor?> {
-        ValueObservation
-            .trackingConstantRegion { db in
-                try Self.fetchReadAnchor(in: db, sessionKey: sessionKey)
-            }
-            .removeDuplicates()
-            .values(in: databaseReader)
+    public func observeReadAnchor(sessionKey: String) -> LocalStoreObservation<LocalReadAnchor?> {
+        LocalStoreObservation(
+            ValueObservation
+                .trackingConstantRegion { db in
+                    try Self.fetchReadAnchor(in: db, sessionKey: sessionKey)
+                }
+                .removeDuplicates()
+                .values(in: databaseReader)
+        )
     }
 
-    public func observeSyncState() -> AsyncValueObservation<LocalSyncState> {
-        ValueObservation
-            .trackingConstantRegion { db in
-                try Self.fetchSyncState(in: db)
-            }
-            .removeDuplicates()
-            .values(in: databaseReader)
+    public func observeSyncState() -> LocalStoreObservation<LocalSyncState> {
+        LocalStoreObservation(
+            ValueObservation
+                .trackingConstantRegion { db in
+                    try Self.fetchSyncState(in: db)
+                }
+                .removeDuplicates()
+                .values(in: databaseReader)
+        )
     }
 
     // MARK: - Synchronous Database Helpers (Reusable by GRDBQuery ValueObservationQueryable)
@@ -429,6 +504,16 @@ public final class LocalStoreReader: Sendable {
             lastSelectedSessionKey: lastSelected,
             schemaVersion: schemaVersion
         )
+    }
+
+    public static func fetchWorkspaces(in db: Database) throws -> [WorkspaceGroup] {
+        guard let raw = try metaValue(for: .workspacesSnapshot, in: db),
+              !raw.isEmpty,
+              let data = raw.data(using: .utf8)
+        else {
+            return []
+        }
+        return try makeDecoder().decode([WorkspaceGroup].self, from: data)
     }
 
     static func metaValue(for key: LocalMetaKey, in db: Database) throws -> String? {

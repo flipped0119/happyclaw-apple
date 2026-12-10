@@ -134,7 +134,7 @@ struct WorkflowTests {
         }
         let request = Task { await store.sharedData.automationsStore.loadRuns(id: "a", access: AutomationAccess(store: store)) }
         for await _ in start.stream { break }
-        store.handleSocketEvent(.automationRunUpdated(id: "a", run: AutomationRunRecord(id: "r", status: "failed", summary: "失败")))
+        await store.handleSocketEventCommitted(.automationRunUpdated(id: "a", run: AutomationRunRecord(id: "r", status: "failed", summary: "失败")))
         release.continuation.yield(())
         await request.value
         #expect(store.sharedData.automationsStore.runsByID["a"]?.first?.status == "failed")

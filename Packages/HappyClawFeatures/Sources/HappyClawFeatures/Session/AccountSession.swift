@@ -27,6 +27,10 @@ public final class AccountSession: Identifiable {
     public private(set) var state: AccountSessionState
     public private(set) var serverURL: String
     public private(set) var username: String?
+    /// Live reactive snapshot of persisted sessions observed via `LocalStoreReader.observeSessions()` (D10).
+    public internal(set) var observedSessions: [LocalSessionRow] = []
+    /// Live reactive count of pending outbox entries observed via `LocalStoreReader.observeOutbox()` (D10).
+    public internal(set) var observedOutboxCount: Int = 0
     public private(set) var voiceTranscriptionStatus = AudioTranscribeStatus(configured: false)
     let agentDirectory = AgentDirectory()
     public let automationsStore: AutomationsStore
@@ -36,12 +40,17 @@ public final class AccountSession: Identifiable {
 
     /// Account-scoped SQLite store mounted by `#113`.
     @ObservationIgnored public var localStore: LocalStore?
-    /// Single-writer event router mounted by `#111`.
+    /// Single-writer event router mounted by `#111` (sole gateway to `LocalStore` writes).
     @ObservationIgnored public var eventRouter: (any AccountSessionEventRouterHook)?
     /// Unified sync coordinator mounted by `#80`.
     @ObservationIgnored public var syncCoordinator: (any AccountSessionSyncCoordinatorHook)?
     /// Account-scoped auth & AppLock controller mounted by `#98`.
     @ObservationIgnored public var authController: (any AccountSessionAuthControllerHook)?
+
+    /// Concrete `EventRouter` instance mounted on this session (`#111`).
+    @ObservationIgnored public let mountedEventRouter: EventRouter
+    /// Concrete `SyncCoordinator` instance mounted on this session (`#80`).
+    @ObservationIgnored public let mountedSyncCoordinator: SyncCoordinator
 
     @ObservationIgnored private var closeTask: Task<Void, Never>?
 
@@ -65,7 +74,33 @@ public final class AccountSession: Identifiable {
         self.automationsStore = store.sharedData.automationsStore
         self.workItemsStore = store.sharedData.workItemsStore
         self.localStore = localStore
+
+        let router = store.sharedData.eventRouter
+        router.projectionSink = store
+        self.mountedEventRouter = router
+        self.eventRouter = router
+
+        let coordinator = store.resume.coordinator
+        self.mountedSyncCoordinator = coordinator
+        self.syncCoordinator = coordinator
+
         store.bind(to: self)
+        if let localStore {
+            router.bind(localStore: localStore)
+            self.taskScope.spawnKeyed("localstore-initial-attach") { [weak self, weak router] in
+                guard let self, let router, !self.isClosed else { return }
+                await router.attach(localStore: localStore)
+            }
+        }
+    }
+
+    /// Concrete single-writer `EventRouter` owned by this `AccountSession`.
+    public var activeEventRouter: EventRouter {
+        mountedEventRouter
+    }
+
+    public var isResyncInFlight: Bool {
+        mountedSyncCoordinator.isResyncInFlight
     }
 
     public var isClosed: Bool {
@@ -164,7 +199,7 @@ public final class AccountSession: Identifiable {
         if let syncCoordinator {
             syncCoordinator.handleAppPhaseTransition(transition, visibleSessionKeys: visibleSessionKeys)
         } else {
-            store.resume.applyTransition(transition)
+            store.resume.applyTransition(transition, visibleSessionKeys: visibleSessionKeys)
         }
     }
 
