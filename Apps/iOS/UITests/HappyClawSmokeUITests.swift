@@ -67,7 +67,7 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(automationsTab.waitForExistence(timeout: 4), "Automations tab must exist")
         automationsTab.tap()
 
-        let platformTab = tabBar.buttons["平台"]
+        let platformTab = tabBar.buttons["设置"]
         XCTAssertTrue(platformTab.waitForExistence(timeout: 4), "Platform tab must exist")
         platformTab.tap()
 
@@ -168,7 +168,7 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(automationsTab.waitForExistence(timeout: 5), "Automations tab must exist on iPad")
         automationsTab.tap()
 
-        let platformTab = app.buttons["平台"].firstMatch
+        let platformTab = app.buttons["设置"].firstMatch
         XCTAssertTrue(platformTab.waitForExistence(timeout: 5), "Platform tab must exist on iPad")
         platformTab.tap()
 
@@ -291,8 +291,9 @@ final class HappyClawSmokeUITests: XCTestCase {
         let homeCell = sidebar.cells.containing(.button, identifier: "dir-ws-web:home").firstMatch
         XCTAssertTrue(homeCell.waitForExistence(timeout: 6), "Home workspace row must render in directory mode (\(context))")
 
-        let navBar = app.navigationBars["对话"]
-        XCTAssertTrue(navBar.waitForExistence(timeout: 5), "Navigation bar '对话' must exist (\(context))")
+        // Directory mode titles the bar "工作区" (the feed uses the scope title).
+        let navBar = app.navigationBars["工作区"]
+        XCTAssertTrue(navBar.waitForExistence(timeout: 5), "Navigation bar '工作区' must exist (\(context))")
         XCTAssertGreaterThanOrEqual(
             homeCell.frame.minY,
             navBar.frame.maxY - 2,

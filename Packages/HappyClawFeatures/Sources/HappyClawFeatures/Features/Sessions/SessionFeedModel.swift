@@ -28,6 +28,17 @@ public final class SessionFeedModel {
             }
         }
     }
+    /// Status chip; anything but `.all` lists every loaded match (like search), runs included.
+    public var statusFilter: SessionStatusFilter = .all {
+        didSet {
+            guard statusFilter != oldValue else { return }
+            if cachedSnapshot != nil || isObserving {
+                sync()
+            }
+        }
+    }
+    /// Chip counts over the loaded rows in scope.
+    public internal(set) var statusCounts = SessionStatusCounts()
     /// `false` (default): `.all` is ordered by activity, pinned rows stay in their time section.
     /// `true` puts pinned conversations first in `.all`. A workspace list always leads with them.
     public var promotePinned: Bool
@@ -46,6 +57,11 @@ public final class SessionFeedModel {
     public private(set) var displayedConversationCount: Int = 0
     /// Whether any workspace in scope still has unloaded server pages.
     public private(set) var hasUnloadedConversations: Bool = false
+    /// Status counts and filtered rows only cover loaded pages while this is true; an active
+    /// filter keeps loading pages until it turns false.
+    public var statusCountsArePartial: Bool { hasUnloadedConversations }
+    /// Page loading started by an active status filter (cancelled by the next one).
+    private var filterContinueTask: Task<Void, Never>?
     /// Total loaded rows currently shown in search results.
     public private(set) var loadedRowCountInScope: Int = 0
 
@@ -85,6 +101,7 @@ public final class SessionFeedModel {
         let query: String
         let promotePinned: Bool
         let expandedGroupIds: Set<String>
+        let statusFilter: SessionStatusFilter
     }
 
     public init(
@@ -145,9 +162,11 @@ public final class SessionFeedModel {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// Pinned conversations get their own leading section in one workspace's list, and in the
+    /// cross-workspace list when it promotes pins (the iOS card list).
     public var showsPinnedSection: Bool {
         if case .workspace = scope { return true }
-        return false
+        return promotePinned
     }
 
     public var showsWorkspaceTag: Bool {
@@ -230,7 +249,8 @@ public final class SessionFeedModel {
             scope: scope,
             query: query,
             promotePinned: promotePinned,
-            expandedGroupIds: expandedGroupIds
+            expandedGroupIds: expandedGroupIds,
+            statusFilter: statusFilter
         )
         let minuteBucket = Int(now.timeIntervalSince1970 / 60)
         let timeBucketChanged = minuteBucket != cachedMinuteBucket || calendar != cachedCalendar || cachedBoundaries == nil
@@ -261,6 +281,7 @@ public final class SessionFeedModel {
            liveInput == cachedLiveInput,
            limit > cachedLimit,
            !isSearching,
+           statusFilter == .all,
            let snap = cachedSnapshot {
             let newPrefix = SessionFeed.prefix(snap.rows, lines: limit)
             if newPrefix.count > cachedPrefixRows.count {
@@ -284,7 +305,8 @@ public final class SessionFeedModel {
         if sourceKey == cachedSourceKey,
            !timeBucketChanged,
            limit == cachedLimit,
-           cachedSnapshot != nil {
+           statusFilter == .all,
+           let snap = cachedSnapshot {
             let changedRuntimeKeys = liveInput.changedRuntimeKeys(from: cachedLiveInput)
             if !changedRuntimeKeys.isEmpty {
                 patchLiveStatusInPlace(
@@ -294,6 +316,7 @@ public final class SessionFeedModel {
                     calendar: calendar
                 )
                 cachedLiveInput = liveInput
+                setStatusCounts(liveInput.statusCounts(for: snap.rows))
                 #if DEBUG
                 livePatchCount += 1
                 #endif
@@ -311,14 +334,25 @@ public final class SessionFeedModel {
             promotePinned: promotePinned,
             titleOnlySearch: true
         )
-        let prefixRows = isSearching ? snap.rows : SessionFeed.prefix(snap.rows, lines: limit)
-        let grouped = SessionFeedGrouping.sections(
+        let filter = statusFilter
+        let prefixRows: [SessionFeed.Row]
+        if filter != .all {
+            prefixRows = snap.rows.filter { liveInput.statusCategory(for: $0) == filter }
+        } else {
+            prefixRows = isSearching ? snap.rows : SessionFeed.prefix(snap.rows, lines: limit)
+        }
+        var grouped = SessionFeedGrouping.sections(
             prefixRows,
             now: now,
             calendar: calendar,
             pinnedSection: showsPinnedSection,
-            expandedGroupIds: expandedGroupIds
+            expandedGroupIds: filter == .all ? expandedGroupIds : Self.allAutomationGroupIds
         )
+        if filter != .all {
+            grouped = grouped.compactMap { section in
+                section.removingAutomationGroupRows()
+            }
+        }
         let showTag = showsWorkspaceTag
         var nextRowById: [String: SessionFeed.Row] = Dictionary(minimumCapacity: prefixRows.count)
         for row in prefixRows {
@@ -349,6 +383,7 @@ public final class SessionFeedModel {
         cachedSourceKey = sourceKey
         cachedLimit = limit
         cachedLiveInput = liveInput
+        setStatusCounts(liveInput.statusCounts(for: snap.rows))
         displayedConversationCount = snap.counts.conversations
         hasUnloadedConversations = snap.counts.hasUnloaded
         loadedRowCountInScope = snap.counts.listed
@@ -356,6 +391,7 @@ public final class SessionFeedModel {
             loadState = SessionFeed.settledState(snap, wanted: limit)
         }
         updatePrefetchTrigger()
+        continueFilteredFillIfNeeded(hasUnloaded: snap.counts.hasUnloaded)
         #if DEBUG
         fullRebuildCount += 1
         #endif
@@ -525,7 +561,24 @@ public final class SessionFeedModel {
 
     /// Waits for the running fill, if any (tests: no polling).
     func awaitFill() async {
-        await fillTask?.value
+        while fillTask != nil || filterContinueTask != nil {
+            await filterContinueTask?.value
+            await fillTask?.value
+        }
+    }
+
+    /// A filtered list only matches loaded rows, so keep paging (a screenful at a time, outside
+    /// this rebuild) until every page is in or a page fails.
+    private func continueFilteredFillIfNeeded(hasUnloaded: Bool) {
+        guard statusFilter != .all, !isSearching, hasUnloaded, fillTask == nil, filterContinueTask == nil,
+              case .idle = loadState else { return }
+        filterContinueTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.filterContinueTask = nil
+            guard self.statusFilter != .all, !Task.isCancelled, self.fillTask == nil else { return }
+            self.limit += Self.screenful
+            self.fill()
+        }
     }
 
     // MARK: - Private helpers

@@ -84,4 +84,33 @@ final class HappyClawScrollPerformanceUITests: XCTestCase {
             backward: { $0.swipeDown(velocity: .fast) }
         )
     }
+
+    /// Tap on a long conversation in the feed → its newest messages are on screen.
+    /// The stress session holds 360 rich messages (long CJK markdown, code blocks, tables).
+    /// Each iteration returns to the feed first, so the measured span is tap → first visible page.
+    @MainActor
+    func testOpenLongSessionFromFeed() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Uses the compact iPhone push navigation")
+        let app = launchStressApp()
+        let back = app.navigationBars.buttons.element(boundBy: 0)
+        XCTAssertTrue(back.waitForExistence(timeout: 15), "Chat detail must render before returning to the feed")
+        let newest = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "第 358 条")).firstMatch
+        XCTAssertTrue(newest.waitForExistence(timeout: 15), "Newest stress message must render")
+        back.tap()
+        let feed = app.collectionViews["sidebar-list"]
+        XCTAssertTrue(feed.waitForExistence(timeout: 8), "Conversation feed list must render")
+        let row = feed.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "压测会话 0-0")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8), "Stress session row must exist")
+
+        let options = XCTMeasureOptions()
+        options.invocationOptions = [.manuallyStop]
+        options.iterationCount = 8
+        measure(metrics: [XCTClockMetric(), XCTCPUMetric(application: app)], options: options) {
+            row.tap()
+            XCTAssertTrue(newest.waitForExistence(timeout: 10), "Newest message must be visible after opening")
+            stopMeasuring()
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            XCTAssertTrue(row.waitForExistence(timeout: 8), "Feed must come back")
+        }
+    }
 }

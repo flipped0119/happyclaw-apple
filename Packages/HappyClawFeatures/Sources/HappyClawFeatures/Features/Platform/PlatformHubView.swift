@@ -3,7 +3,7 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 
-/// 平台中心：紧凑宽度使用单列导航，常规宽度使用分栏导航。
+/// 「设置」标签页：紧凑宽度使用单列导航，常规宽度使用分栏导航。
 struct PlatformHubView: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
@@ -96,8 +96,8 @@ struct PlatformHubView: View {
             }
         }
         .hcGroupedListStyle()
-        .searchable(text: $searchText, prompt: "搜索平台能力与设置")
-        .navigationTitle("平台中心")
+        .searchable(text: $searchText, prompt: "搜索功能与设置")
+        .navigationTitle(AppTab.platform.title)
         .refreshable {
             await store.refreshPlatformOverview()
         }
@@ -128,8 +128,8 @@ struct PlatformHubView: View {
             }
         }
         .hcSidebarListStyle()
-        .searchable(text: $searchText, prompt: "搜索平台能力与设置")
-        .navigationTitle("平台中心")
+        .searchable(text: $searchText, prompt: "搜索功能与设置")
+        .navigationTitle(AppTab.platform.title)
         .refreshable {
             await store.refreshPlatformOverview()
         }
@@ -148,12 +148,19 @@ struct PlatformHubView: View {
 
     @ViewBuilder private var overviewErrors: some View {
         let automationError = scene.accountSession?.automationsStore.overviewError
-        if automationError != nil || !store.domainErrors.isEmpty {
+        // domainErrors 也装着文件预览、删除消息等页面自己的错误，这里只显示平台数据的。
+        let keys = PlatformHubView.overviewErrorKeys(in: store.domainErrors)
+        if automationError != nil || !keys.isEmpty {
             Section("加载失败 · 可下拉重试") {
                 AutomationErrorRows(messages: [automationError].compactMap { $0 })
-                DomainLoadErrorRow(keys: store.domainErrors.keys.sorted())
+                DomainLoadErrorRow(keys: keys)
             }
         }
+    }
+
+    /// 平台中心自己加载的数据；接口缺失时这些键本就不会写入（见 AppStore+PlatformDomains）。
+    static func overviewErrorKeys(in domainErrors: [String: String]) -> [String] {
+        PlatformDomainKey.overview.filter { domainErrors[$0] != nil }
     }
 
     private var accountHeaderRow: some View {

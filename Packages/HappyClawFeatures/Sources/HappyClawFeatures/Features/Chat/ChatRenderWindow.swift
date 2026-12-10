@@ -1,0 +1,91 @@
+import Foundation
+
+/// 对话页实际渲染的消息窗口：打开会话时只排版末尾一段，向上翻时再在本地逐段放出更早的消息。
+///
+/// `LazyVStack` 配合 `.defaultScrollAnchor(.bottom)` 打开时会顺序排版全部行（不能估高），
+/// 长会话打开慢就慢在这里。窗口用「最早一条可见消息的 id」记位置而不是条数，
+/// 新消息到达时顶部不会被挤掉、列表不跳；跳转目标（搜索结果、记住的阅读位置）总会被包含进来。
+struct ChatRenderWindow: Equatable {
+    /// 打开会话时渲染的末尾消息条数，也是每次本地放出的条数。
+    static let pageSize = 40
+    /// 包含跳转目标时，在目标上方多留的行数，免得目标贴着窗口顶部触发分页。
+    static let targetMargin = 4
+
+    private(set) var sessionKey: String?
+    private(set) var startId: String?
+    /// 固定时从 `startId` 到末尾的条数；`startId` 被删除或换了 id 时按它保住已渲染的行数。
+    private(set) var pinnedSuffixCount = 0
+
+    /// 当前窗口里的消息（`messages` 的一个后缀）。
+    func visible<Message: Identifiable>(
+        _ messages: [Message],
+        sessionKey: String?,
+        including targetId: String? = nil
+    ) -> ArraySlice<Message> where Message.ID == String {
+        messages[startIndex(in: messages, sessionKey: sessionKey, including: targetId)...]
+    }
+
+    /// 窗口上方还有多少条已在本地、未渲染的消息。
+    func hiddenCount<Message: Identifiable>(
+        _ messages: [Message],
+        sessionKey: String?,
+        including targetId: String? = nil
+    ) -> Int where Message.ID == String {
+        startIndex(in: messages, sessionKey: sessionKey, including: targetId)
+    }
+
+    /// 在本地再放出一页更早的消息；返回是否有消息被放出。
+    @discardableResult
+    mutating func revealOlder<Message: Identifiable>(
+        _ messages: [Message],
+        sessionKey: String?,
+        including targetId: String? = nil
+    ) -> Bool where Message.ID == String {
+        let start = startIndex(in: messages, sessionKey: sessionKey, including: targetId)
+        guard start > 0 else { return false }
+        pin(max(0, start - Self.pageSize), in: messages, sessionKey: sessionKey)
+        return true
+    }
+
+    /// 放出全部已在本地的消息（例如网络分页拿到更早一页之后）。
+    mutating func revealAll<Message: Identifiable>(_ messages: [Message], sessionKey: String?) where Message.ID == String {
+        guard !messages.isEmpty else { return }
+        pin(0, in: messages, sessionKey: sessionKey)
+    }
+
+    /// 让窗口包含 `targetId`（搜索跳转前调用）。目标不在本地时不变。
+    mutating func include<Message: Identifiable>(
+        _ targetId: String,
+        in messages: [Message],
+        sessionKey: String?
+    ) where Message.ID == String {
+        let start = startIndex(in: messages, sessionKey: sessionKey, including: targetId)
+        guard start < messages.count else { return }
+        pin(start, in: messages, sessionKey: sessionKey)
+    }
+
+    private mutating func pin<Message: Identifiable>(
+        _ index: Int, in messages: [Message], sessionKey: String?
+    ) where Message.ID == String {
+        self.sessionKey = sessionKey
+        startId = messages[index].id
+        pinnedSuffixCount = messages.count - index
+    }
+
+    private func startIndex<Message: Identifiable>(
+        in messages: [Message],
+        sessionKey: String?,
+        including targetId: String?
+    ) -> Int where Message.ID == String {
+        var start = max(0, messages.count - Self.pageSize)
+        if sessionKey == self.sessionKey, let startId {
+            let pinned = messages.firstIndex(where: { $0.id == startId })
+                ?? max(0, messages.count - pinnedSuffixCount)
+            start = min(start, pinned)
+        }
+        if let targetId, let target = messages.firstIndex(where: { $0.id == targetId }) {
+            start = min(start, max(0, target - Self.targetMargin))
+        }
+        return start
+    }
+}

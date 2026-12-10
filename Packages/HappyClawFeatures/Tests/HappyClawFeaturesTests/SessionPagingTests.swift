@@ -848,4 +848,23 @@ struct SessionPagingTests {
         #expect(Set(ids).count == 120)
         #expect(ids == SessionOrdering.sort(store.sessionsByWorkspace[Self.workspace] ?? []).map(\.id))
     }
+
+    @Test("An active status filter keeps loading pages so its rows and counts cover every session")
+    func statusFilterLoadsEveryPage() async throws {
+        let (store, cleanup) = try makeStore(server: .init(sessions: Self.serverSessions(count: 120)))
+        defer { cleanup() }
+        store.workspaces = [WorkspaceGroup(jid: Self.workspace, name: "Home", folder: "home", isHome: true)]
+        await store.refreshSessions(workspaceJid: Self.workspace)
+        #expect(store.hasMoreSessions(in: Self.workspace))
+
+        let model = SessionFeedModel(store: store)
+        model.start()
+        model.sync()
+        #expect(model.statusCountsArePartial)
+        model.statusFilter = .failed
+        await settle(model)
+        #expect(!store.hasMoreSessions(in: Self.workspace))
+        #expect(store.sessionsByWorkspace[Self.workspace]?.count == 120)
+        #expect(!model.statusCountsArePartial)
+    }
 }

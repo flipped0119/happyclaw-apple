@@ -200,4 +200,17 @@ extension ChatScrollController {
               !followLatch.isFollowing else { return }
         perform(.prependOlder(anchorId: anchorId))
     }
+
+    /// 放出更早消息后，新插入的行还在排版、高度会变：下一拍和 80ms 后各再钉一次锚点。
+    func repinAfterPrepend(_ anchorId: String) {
+        let epoch = intentEpoch, sessionKey = mountedSessionKey
+        Task { @MainActor [weak self] in
+            for delay in [0, 80] {
+                if delay > 0 { try? await self?.clock.sleep(for: .milliseconds(delay)) } else { await Task.yield() }
+                guard let self, !Task.isCancelled, self.intentEpoch == epoch, self.mountedSessionKey == sessionKey,
+                      !self.isUserScrolling, !self.followLatch.isFollowing else { return }
+                self.adapter?.scrollTo(anchorId, anchor: .top, animated: false)
+            }
+        }
+    }
 }

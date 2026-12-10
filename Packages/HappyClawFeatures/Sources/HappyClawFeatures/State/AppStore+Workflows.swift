@@ -28,7 +28,7 @@ extension AppStore {
             if let apiErr = error as? HappyClawAPIError, apiErr.knownCode == .conflict || apiErr.statusCode == 409 {
                 domainErrors[key] = "内容已被其他会话修改。请重新加载最新版本后再编辑。"
             } else {
-                domainErrors[key] = error.localizedDescription
+                domainErrors[key] = WorkspaceFileErrorText.generic(for: error)
             }
             return false
         }
@@ -229,7 +229,7 @@ extension AppStore {
             }
         }
         guard scope.isActive else { return }
-        domainErrors["inboxQuestions"] = errors.isEmpty ? nil : "部分会话提问同步失败（\(errors.count)）：\(errors.first ?? "")"
+        domainErrors[PlatformDomainKey.inboxQuestions] = errors.isEmpty ? nil : "部分会话提问同步失败（\(errors.count)）：\(errors.first ?? "")"
     }
     func loadInboxTrace(chatJid: String, turnId: String) async {
         guard let client = apiClient else { return }

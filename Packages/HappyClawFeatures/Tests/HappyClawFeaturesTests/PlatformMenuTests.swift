@@ -4,7 +4,7 @@ import Testing
 
 @Suite("平台菜单")
 struct PlatformMenuTests {
-    @Test("平台中心与 macOS 侧栏包含相同的非收件箱入口，分组顺序保持不变")
+    @Test("「设置」页与 macOS 侧栏包含相同的非收件箱入口，分组顺序保持不变")
     func menuIncludesEachPlatformDestinationOnce() {
         let expected: Set<PlatformDestination> = Set(PlatformDestination.allCases).subtracting([.inbox])
         #expect(PlatformMenu.hubCategories == [.knowledgeAndTasks, .capabilities, .observability, .personalization])
@@ -23,5 +23,14 @@ struct PlatformMenuTests {
         #expect(PlatformMenu.entries(in: .capabilities, matching: "团队模式").map(\.destination) == [.channels])
         #expect(PlatformMenu.entries(in: .capabilities, matching: " \n").map(\.destination) == [.skills, .mcpServers, .plugins, .channels])
         #expect(PlatformMenu.entries(in: .capabilities, matching: "不存在").isEmpty)
+    }
+}
+
+@Suite("「设置」标签页命名")
+struct PlatformTabNamingTests {
+    @Test("底栏第 4 个标签页叫「设置」，图标是齿轮")
+    func platformTabTitle() {
+        #expect(AppTab.platform.title == "设置")
+        #expect(AppTab.platform.systemImage == "gearshape")
     }
 }
