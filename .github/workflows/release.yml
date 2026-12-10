@@ -67,6 +67,11 @@ on:
         type: boolean
         required: false
         default: false
+      skip_ipad_ui_tests:
+        description: "Run the release tests without the iPad UI tests (commit is not marked as tested)"
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   # One release at a time; a release started meanwhile waits (GitHub keeps only the newest one
@@ -155,11 +160,12 @@ jobs:
     with:
       ref: ${{ needs.resolve.outputs.sha }}
       full: true
+      skip_ipad_ui_tests: ${{ inputs.skip_ipad_ui_tests || false }}
 
   mark-tested:
     name: Mark commit as tested
     needs: [resolve, tests]
-    if: ${{ needs.tests.result == 'success' }}
+    if: ${{ needs.tests.result == 'success' && !inputs.skip_ipad_ui_tests }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
