@@ -35,6 +35,8 @@ public final class AccountSession: Identifiable {
     let agentDirectory = AgentDirectory()
     public let automationsStore: AutomationsStore
     let workItemsStore: WorkItemsStore
+    /// Markdown image bytes for this account only; dropped with the session.
+    @ObservationIgnored let markdownImageStore = MarkdownImageStore()
 
     // MARK: - Next-Baton Mount Points (#113 / #111 / #80 / #98)
 
