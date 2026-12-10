@@ -29,10 +29,8 @@ extension AppStore {
                 self.saveStateCacheIfChanged("workspaces", value: list)
 
                 let savedWs = self.userDefaults.string(forKey: self.scopedDefaultsKey(Self.lastWorkspaceDefaultsKey))
-                let priorityJid = self.selectedWorkspaceJid
-                    ?? (savedWs.flatMap { id in list.contains(where: { $0.jid == id }) ? id : nil })
-                    ?? list.first?.jid
-                if let priorityJid, self.expandedWorkspaces.isEmpty {
+                let priorityJid = SceneSession.preferredPriorityWorkspaceJid(store: self, workspaces: list, savedWs: savedWs)
+                if self.appEnvironment == nil, let priorityJid, self.expandedWorkspaces.isEmpty {
                     self.expandedWorkspaces.insert(priorityJid)
                     if self.persistsSessionState {
                         self.userDefaults.set(Array(self.expandedWorkspaces), forKey: self.scopedDefaultsKey(Self.expandedWorkspacesDefaultsKey))
@@ -78,49 +76,17 @@ extension AppStore {
                     }
                 }
 
-                // Select & hydrate the active conversation immediately without waiting for other workspaces.
-                // Important: even when `selectedWorkspaceJid` was restored from SWR disk cache, we MUST
-                // refresh the active session so its messages, model selection, and follow-ups stay live.
-                if self.selectedWorkspaceJid == nil {
-                    let savedSession = self.userDefaults.string(forKey: self.scopedDefaultsKey(Self.lastSessionDefaultsKey))
-                    if let savedWs, let savedSession, list.contains(where: { $0.jid == savedWs }) {
-                        // The saved session may sit beyond the first server page.
-                        await self.ensureSessionLoaded(workspaceJid: savedWs, sessionId: savedSession)
-                        guard scope.isActive else { return false }
-                    }
-                    if let savedWs,
-                       list.contains(where: { $0.jid == savedWs }),
-                       let savedSession,
-                       self.sessionsByWorkspace[savedWs]?.contains(where: { $0.id == savedSession }) == true {
-                        await self.selectSession(workspaceJid: savedWs, sessionId: savedSession)
-                        guard scope.isActive else { return false }
-                    } else if let targetWs = priorityJid ?? list.first?.jid {
-                        self.selectedWorkspaceJid = targetWs
-                        if let firstSession = self.sessionsByWorkspace[targetWs]?.first {
-                            await self.selectSession(workspaceJid: targetWs, sessionId: firstSession.id)
-                            guard scope.isActive else { return false }
-                        }
-                    }
-                } else if let activeWs = self.selectedWorkspaceJid {
-                    let resolvedWs = list.contains(where: { $0.jid == activeWs }) ? activeWs : (list.first?.jid ?? activeWs)
-                    self.selectedWorkspaceJid = resolvedWs
-                    if let activeSid = self.selectedSessionId {
-                        await self.ensureSessionLoaded(workspaceJid: resolvedWs, sessionId: activeSid)
-                        guard scope.isActive else { return false }
-                    }
-                    if let activeSid = self.selectedSessionId,
-                       self.sessionsByWorkspace[resolvedWs]?.contains(where: { $0.id == activeSid }) == true {
-                        await self.selectSession(workspaceJid: resolvedWs, sessionId: activeSid)
-                        guard scope.isActive else { return false }
-                    } else if let firstSession = self.sessionsByWorkspace[resolvedWs]?.first {
-                        await self.selectSession(workspaceJid: resolvedWs, sessionId: firstSession.id)
-                        guard scope.isActive else { return false }
-                    } else {
-                        self.selectedSessionId = nil
-                        await self.loadActiveModelSelection(force: false)
-                        guard scope.isActive else { return false }
-                    }
-                }
+                // Reconcile & hydrate active window selection(s) immediately without clobbering
+                // SceneSession-persisted UserDefaults when managed by AppEnvironment.
+                let initialLoadedJids = bundledSessions != nil
+                    ? Set(list.map(\.jid))
+                    : Set([priorityJid].compactMap { $0 })
+                guard await SceneSession.reconcileSelectionAfterWorkspacesRefresh(
+                    store: self,
+                    priorityJid: priorityJid,
+                    savedWs: savedWs,
+                    loadedWorkspaceJids: initialLoadedJids
+                ) else { return false }
 
                 // Step B (only when server did not bundle sessions): warm up remaining workspaces with bounded concurrency.
                 let remainingJids = bundledSessions == nil ? list.map(\.jid).filter { $0 != priorityJid } : []
@@ -157,6 +123,13 @@ extension AppStore {
                     }
                     guard scope.isActive else { return false }
                     self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
+                    if let appEnvironment = self.appEnvironment {
+                        guard await SceneSession.reconcileAfterWorkspacesRefresh(
+                            store: self,
+                            appEnvironment: appEnvironment,
+                            loadedWorkspaceJids: Set(list.map(\.jid))
+                        ) else { return false }
+                    }
                 }
 
                 if self.sessionsByWorkspace.values.allSatisfy(\.isEmpty), let firstError {
@@ -766,7 +739,7 @@ extension AppStore {
             activeEventRouter.enqueueSessionDeletionCommit(sessionKey: deletedKey)
             await refreshSessions(workspaceJid: workspaceJid)
             guard scope.isActive else { return }
-            if selectedWorkspaceJid == workspaceJid && selectedSessionId == sessionId {
+            if appEnvironment == nil, selectedWorkspaceJid == workspaceJid && selectedSessionId == sessionId {
                 if let next = sessionsByWorkspace[workspaceJid]?.first {
                     await selectSession(workspaceJid: workspaceJid, sessionId: next.id)
                     guard scope.isActive else { return }

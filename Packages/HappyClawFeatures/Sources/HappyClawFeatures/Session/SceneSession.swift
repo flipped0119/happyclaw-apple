@@ -15,6 +15,7 @@ import HappyClawSession
 @Observable
 public final class SceneSession: Identifiable {
     public let id: SceneID
+    @ObservationIgnored let instanceID = UUID()
     public let environment: AppEnvironment
     public let isMainWindow: Bool
     public private(set) weak var accountSession: AccountSession?
@@ -116,6 +117,7 @@ public final class SceneSession: Identifiable {
     }
 
     @ObservationIgnored var fileBrowseRequest = UUID()
+    @ObservationIgnored var hasProvisionalCacheSeed = false
     @ObservationIgnored private let activeMessagesMemo = ActiveMessagesMemo()
     @ObservationIgnored private var isDisconnected = false
 
@@ -325,6 +327,7 @@ public final class SceneSession: Identifiable {
         isLoadingOlderMessages = false
         isLoadingFiles = false
         fileBrowseRequest = UUID()
+        hasProvisionalCacheSeed = false
         if !isDisconnected {
             environment.sceneRegistry.updateVisibleSession(scene: id, sessionKey: nil, isMainWindow: isMainWindow)
         }

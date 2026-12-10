@@ -90,6 +90,7 @@ public extension AccountSession {
             let resolvedServer = serverURL.isEmpty ? store.serverURLString : serverURL
             let candidateUserIds: [String] = [
                 store.currentUser?.id,
+                store.sharedData.cachedAccountUserId,
                 store.currentUser?.username,
                 username,
                 "",
@@ -186,7 +187,8 @@ public extension AccountSession {
                 }
             }
 
-            // Restore last selected session from `meta.last_selected_session_key` or first session.
+            // Restore last selected session from `meta.last_selected_session_key`, account-scoped
+            // `UserDefaults` (most-recently-active window), or first available session.
             let targetSessionKey: String? = {
                 if let currentKey = store.activeSessionKey {
                     return currentKey
@@ -197,6 +199,12 @@ public extension AccountSession {
                        store.sessionsByWorkspace[wsJid]?.contains(where: { $0.id == sid }) == true {
                         return saved
                     }
+                }
+                if store.persistsSessionState,
+                   let savedWs = store.userDefaults.string(forKey: store.scopedDefaultsKey(AppStore.lastWorkspaceDefaultsKey)),
+                   let savedSid = store.userDefaults.string(forKey: store.scopedDefaultsKey(AppStore.lastSessionDefaultsKey)),
+                   store.sessionsByWorkspace[savedWs]?.contains(where: { $0.id == savedSid }) == true {
+                    return SessionAddress.runtimeJid(workspaceJid: savedWs, sessionId: savedSid)
                 }
                 if let firstWs = store.workspaces.first?.jid,
                    let firstSession = store.sessionsByWorkspace[firstWs]?.first {
@@ -487,6 +495,9 @@ extension AppStore: EventRouterProjectionSink {
     }
 
     func hydrateColdStartFromLocalStoreAndLegacyCache(scope: AccountTaskScope) async {
+        if persistsSessionState, sharedData.cachedAccountUserId == nil {
+            sharedData.cachedAccountUserId = userDefaults.string(forKey: scopedDefaultsKey(Self.lastUserIdDefaultsKey))
+        }
         if let accountSession {
             _ = await accountSession.mountLocalStoreIfNeeded(
                 rootDirectory: appEnvironment?.localStoreRootDirectory,
@@ -500,6 +511,9 @@ extension AppStore: EventRouterProjectionSink {
 
     func hydrateFromDiskCache() {
         guard persistsSessionState, let cacheDir = stateCacheDirectory else { return }
+        if sharedData.cachedAccountUserId == nil {
+            sharedData.cachedAccountUserId = userDefaults.string(forKey: scopedDefaultsKey(Self.lastUserIdDefaultsKey))
+        }
         if workspaces.isEmpty,
            let cachedWorkspaces = HCStateCache.load("workspaces", as: [WorkspaceGroup].self, in: cacheDir),
            !cachedWorkspaces.isEmpty {
@@ -522,14 +536,29 @@ extension AppStore: EventRouterProjectionSink {
         if selectedWorkspaceJid == nil {
             let savedWs = userDefaults.string(forKey: scopedDefaultsKey(Self.lastWorkspaceDefaultsKey))
             let savedSid = userDefaults.string(forKey: scopedDefaultsKey(Self.lastSessionDefaultsKey))
-            if let savedWs, workspaces.contains(where: { $0.jid == savedWs }) {
-                selectedWorkspaceJid = savedWs
-                expandedWorkspaces.insert(savedWs)
-                if let savedSid, sessionsByWorkspace[savedWs]?.contains(where: { $0.id == savedSid }) == true {
-                    selectedSessionId = savedSid
-                    let key = SessionAddress.runtimeJid(workspaceJid: savedWs, sessionId: savedSid)
-                    scheduleHydrateCachedMessages(for: key)
+            let matchedSavedWs: String? = {
+                guard let savedWs, workspaces.contains(where: { $0.jid == savedWs }) else { return nil }
+                return savedWs
+            }()
+            if let resolvedWs = matchedSavedWs ?? workspaces.first?.jid {
+                selectedWorkspaceJid = resolvedWs
+                expandedWorkspaces.insert(resolvedWs)
+                let workspaceSessions = sessionsByWorkspace[resolvedWs] ?? []
+                let matchedSavedSid: String? = {
+                    guard matchedSavedWs == resolvedWs,
+                          let savedSid,
+                          workspaceSessions.contains(where: { $0.id == savedSid }) else { return nil }
+                    return savedSid
+                }()
+                if let resolvedSid = matchedSavedSid ?? workspaceSessions.first?.id {
+                    selectedSessionId = resolvedSid
                 }
+            }
+        }
+        if let wsJid = selectedWorkspaceJid, let sid = selectedSessionId {
+            let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
+            if messagesBySessionKey[key] == nil {
+                scheduleHydrateCachedMessages(for: key)
             }
         }
     }

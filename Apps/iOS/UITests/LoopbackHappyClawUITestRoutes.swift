@@ -162,7 +162,9 @@ extension LoopbackHappyClawUITestServer {
 
         case ("GET", let p) where Self.parseHydrateRoute(from: p) != nil:
             let route = Self.parseHydrateRoute(from: p)
-            let msgs: [[String: Any]] = (route?.isPrimary == true) ? lock.withLock { Array(persistedMessages) } : []
+            let msgs: [[String: Any]] = lock.withLock {
+                (route?.isPrimary == true) ? Array(persistedMessages) : Array(secondaryPersistedMessages)
+            }
             recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: [
                 "messages": msgs,
@@ -200,7 +202,9 @@ extension LoopbackHappyClawUITestServer {
                 from: p, prefix: "/api/groups/", suffix: "/messages", allowed: Self.knownGroupJids
             )
             let isPrimary = (jid == Self.workspaceJid || jid == Self.runtimeJid)
-            let msgs: [[String: Any]] = isPrimary ? lock.withLock { Array(persistedMessages.reversed()) } : []
+            let msgs: [[String: Any]] = lock.withLock {
+                isPrimary ? Array(persistedMessages.reversed()) : Array(secondaryPersistedMessages.reversed())
+            }
             recordHandled(method, path, status: "200 OK")
             sendJSON(conn: conn, status: "200 OK", object: ["messages": msgs, "hasMore": false])
 

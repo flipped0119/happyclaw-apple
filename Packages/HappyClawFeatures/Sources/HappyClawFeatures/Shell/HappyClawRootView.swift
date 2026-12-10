@@ -21,6 +21,51 @@ public struct HappyClawRootView: View {
     }
 }
 
+private struct SelectionSeedTrigger: Equatable {
+    let sceneIdentity: ObjectIdentifier
+    let connectionState: AppStore.ConnectionState
+    let workspaceSessionSignature: [String]
+    let storeSelectedWorkspaceJid: String?
+    let storeSelectedSessionId: String?
+    let currentUserId: String?
+    let needsLiveBootstrap: Bool
+    let isLoadingSessions: Bool
+    let isLocked: Bool
+}
+
+private struct SceneSelectionSeedObserver: View {
+    @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
+    private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
+
+    private var selectionSeedTrigger: SelectionSeedTrigger {
+        SelectionSeedTrigger(
+            sceneIdentity: ObjectIdentifier(scene),
+            connectionState: store.connectionState,
+            workspaceSessionSignature: store.workspaces.map { workspace in
+                let sessions = store.sessionsByWorkspace[workspace.jid]
+                return "\(workspace.jid)|\(sessions?.count ?? 0)|\(sessions?.first?.id ?? "")"
+            },
+            storeSelectedWorkspaceJid: store.selectedWorkspaceJid,
+            storeSelectedSessionId: store.selectedSessionId,
+            currentUserId: store.currentUser?.id,
+            needsLiveBootstrap: store.needsLiveBootstrapAfterCacheHydration,
+            isLoadingSessions: store.isLoadingSessions,
+            isLocked: appLock.isLocked
+        )
+    }
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: selectionSeedTrigger, initial: true) { _, _ in
+                scene.seedSelectionSynchronouslyIfPossible()
+            }
+    }
+}
+
 private struct RootContentContainer: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
@@ -115,17 +160,18 @@ private struct RootContentContainer: View {
             store.workspaces.first { $0.jid == jid }.map { HCWebRoute.workspaceSettings(folder: $0.folder) } ?? .home
         }
         .openWebRoute(on: Binding(get: { scene.imBindingTarget }, set: { scene.imBindingTarget = $0 })) { _ in .imBindings }
+        .background { SceneSelectionSeedObserver() }
         .task(id: store.systemSnapshot) {
             let scope = store.taskScope
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             guard scope.isActive else { return }
-            await scene.seedSelectionIfNeeded()
+            await scene.seedSelectionIfNeeded(respectPendingSystemRoute: true)
             guard scope.isActive else { return }
             store.publishSystemSnapshot()
         }
         .task(id: store.connectionState) {
-            await scene.seedSelectionIfNeeded()
             await store.consumePendingSystemRoute()
+            await scene.seedSelectionIfNeeded(respectPendingSystemRoute: true)
         }
         .hcReadsVerticalToolbarEdge($toolbarVerticalEdge)
         .environment(\.hcToolbarVerticalEdge, toolbarVerticalEdge)
@@ -337,6 +383,7 @@ private struct ChatWorkbenchView: View {
             }
         }
         .onAppear {
+            scene.seedSelectionSynchronouslyIfPossible()
             seedInitialCompactRouteIfNeeded()
             consumePendingOpenChatDetail()
             if isCompactPhone, scene.chatInboxPresented {

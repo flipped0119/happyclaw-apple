@@ -3,6 +3,21 @@ import HappyClawCore
 import HappyClawKit
 import HappyClawSession
 
+struct MessageCacheHydrateEntry {
+    let id: UUID
+    let cacheKey: String
+    let task: Task<Void, Never>
+
+    var isCancelled: Bool { task.isCancelled }
+    var value: Void {
+        get async { await task.value }
+    }
+
+    func cancel() {
+        task.cancel()
+    }
+}
+
 /// Captured network and socket teardown work produced synchronously when an `AccountSession` begins closing.
 @MainActor
 struct SessionCloseTeardown {
@@ -161,6 +176,7 @@ extension AppStore {
             let persistenceKeys = [
                 Self.lastWorkspaceDefaultsKey,
                 Self.lastSessionDefaultsKey,
+                Self.lastUserIdDefaultsKey,
                 Self.expandedWorkspacesDefaultsKey,
             ]
             for key in persistenceKeys {
@@ -171,6 +187,256 @@ extension AppStore {
         if clearReadAnchors {
             clearLastReadAnchors()
         }
+    }
+
+    func applyAuthenticatedCurrentUser(_ newValue: UserPublic?) {
+        sharedData.currentUser = newValue
+        guard let user = newValue, !user.id.isEmpty,
+              persistsSessionState, identityNamespace != "signed-out" else { return }
+        if let previousUserId = sharedData.cachedAccountUserId,
+           !previousUserId.isEmpty,
+           previousUserId != user.id {
+            invalidateAllMessageCachesForAccountUserChange()
+        }
+        sharedData.cachedAccountUserId = user.id
+        userDefaults.set(user.id, forKey: scopedDefaultsKey(Self.lastUserIdDefaultsKey))
+    }
+
+    /// Invalidates all in-memory, legacy `HCStateCache`, and account-scoped SQLite `LocalStore` data when
+    /// the server resolves the same `(serverURL, username)` identity to a different `user.id` (for example,
+    /// after an account was deleted and recreated on the server).
+    ///
+    /// - Important: Any unsent outbox messages persisted under the previous `user.id` are intentionally and
+    ///   irreversibly discarded (`forceDiscardOutbox: true`) so messages authored by the old user identity
+    ///   can never be transmitted under the newly recreated user identity.
+    private func invalidateAllMessageCachesForAccountUserChange() {
+        sharedData.messageCacheUserEpoch &+= 1
+        let affectedKeys = Set(messagesBySessionKey.keys)
+            .union(cachePlaceholderIdsBySessionKey.keys)
+            .union(messageCacheHydrateTasks.keys)
+            .union(messageCachePersistTasks.keys)
+            .union(authoritativeMessageReconcileGenBySessionKey.keys)
+        for key in affectedKeys {
+            authoritativeMessageReconcileGenBySessionKey[key, default: 0] &+= 1
+        }
+        for (_, entry) in messageCacheHydrateTasks {
+            entry.cancel()
+        }
+        messageCacheHydrateTasks.removeAll()
+        for (_, task) in messageCachePersistTasks {
+            task.cancel()
+        }
+        messageCachePersistTasks.removeAll()
+        if let cacheDir = stateCacheDirectory {
+            HCStateCache.clearAll(in: cacheDir)
+        }
+        if let session = accountSession, let oldStore = session.localStore {
+            let wasDiskBacked = oldStore.databaseURL != nil
+            let account = oldStore.account
+            session.observedSessions = []
+            session.observedOutboxCount = 0
+            do {
+                let freshMemory = try LocalStore.openInMemory(account: account)
+                session.localStore = freshMemory
+                session.activeEventRouter.bind(localStore: freshMemory)
+            } catch {
+                session.localStore = nil
+                HCDiagnosticSink.record(
+                    category: .app,
+                    level: .error,
+                    title: "Failed to open temporary in-memory LocalStore during user-id change reset",
+                    detail: error.localizedDescription
+                )
+            }
+            let rootDir = appEnvironment?.localStoreRootDirectory
+            let allowDisk = appEnvironment?.allowsDiskLocalStore ?? false
+            let currentNow = now()
+            session.taskScope.spawnKeyed("reset-localstore-user-change") { [weak session] in
+                do {
+                    _ = try await oldStore.end(.signOut(forceDiscardOutbox: true))
+                } catch {
+                    HCDiagnosticSink.record(
+                        category: .app,
+                        level: .error,
+                        title: "Failed to wipe previous user LocalStore on user-id change",
+                        detail: error.localizedDescription
+                    )
+                }
+                guard wasDiskBacked, allowDisk, let session, !session.isClosed else { return }
+                do {
+                    let reopened = try await LocalStore.openAsync(
+                        account: account,
+                        rootDirectory: rootDir,
+                        now: currentNow
+                    )
+                    guard !session.isClosed else {
+                        do {
+                            try reopened.close()
+                        } catch {
+                            HCDiagnosticSink.record(
+                                category: .app,
+                                level: .warning,
+                                title: "Failed to close reopened LocalStore after session closed mid-reset",
+                                detail: error.localizedDescription
+                            )
+                        }
+                        return
+                    }
+                    session.localStore = reopened
+                    await session.activeEventRouter.attach(localStore: reopened)
+                    session.startLocalStoreObservations()
+                } catch {
+                    HCDiagnosticSink.record(
+                        category: .app,
+                        level: .error,
+                        title: "Failed to reopen disk LocalStore after user-id change reset",
+                        detail: error.localizedDescription
+                    )
+                }
+            }
+        }
+        messagesBySessionKey.removeAll()
+        cachePlaceholderIdsBySessionKey.removeAll()
+    }
+
+    // MARK: - Session Message SWR Disk Cache
+
+    /// Ephemeral local-only messages (`reply-*` streaming syntheses, `local-*` fallback sends, or
+    /// `pending-*` optimistic bubbles) must never be written to the on-disk SWR cache so they cannot
+    /// survive across launches or duplicate persisted server rows.
+    static func isEphemeralMessage(_ message: ChatMessage) -> Bool {
+        message.id.hasPrefix("reply-") || message.id.hasPrefix("local-") || message.id.hasPrefix("pending-")
+    }
+
+    func sessionMessagesCacheKey(for sessionKey: String) -> String {
+        Self.sessionMessagesCacheKey(
+            identityNamespace: identityNamespace,
+            serverURL: serverURLString,
+            userId: currentUser?.id ?? sharedData.cachedAccountUserId ?? currentUser?.username ?? "",
+            sessionKey: sessionKey
+        )
+    }
+
+    func messageCacheKey(for sessionKey: String) -> String? {
+        sessionMessagesCacheKey(for: sessionKey)
+    }
+
+    func markAuthoritativeMessageReconcile(for sessionKey: String) {
+        authoritativeMessageReconcileGenBySessionKey[sessionKey, default: 0] &+= 1
+        messageCacheHydrateTasks.removeValue(forKey: sessionKey)?.cancel()
+    }
+
+    func hydrateCachedMessagesAsync(
+        for sessionKey: String,
+        loader: (@Sendable (String, URL?) async -> [ChatMessage]?)? = nil
+    ) async {
+        guard loader != nil || (persistsSessionState && enableMessageDiskCache) else { return }
+        // Only hydrate sessions not yet populated in memory (`nil`).
+        // Authoritatively reconciled empty sessions hold `[]` (non-nil) and must never resurrect disk snapshots.
+        guard messagesBySessionKey[sessionKey] == nil else { return }
+        let scope = taskScope
+        let startUserEpoch = sharedData.messageCacheUserEpoch
+        let reconcileGen = authoritativeMessageReconcileGenBySessionKey[sessionKey] ?? 0
+        let cacheKey = sessionMessagesCacheKey(for: sessionKey)
+        let directory = stateCacheDirectory
+        let cached: [ChatMessage]?
+        if let loader {
+            cached = await loader(cacheKey, directory)
+        } else {
+            cached = await fetchCachedMessagesFromLocalStoreOrLegacy(
+                sessionKey: sessionKey,
+                cacheKey: cacheKey,
+                directory: directory
+            )
+        }
+        guard !Task.isCancelled else { return }
+        guard let cached else { return }
+        guard scope.isActive else { return }
+        guard sharedData.messageCacheUserEpoch == startUserEpoch else { return }
+        guard sessionMessagesCacheKey(for: sessionKey) == cacheKey else { return }
+        guard (authoritativeMessageReconcileGenBySessionKey[sessionKey] ?? 0) == reconcileGen else { return }
+        guard messagesBySessionKey[sessionKey] == nil else { return }
+        let persistedOnly = cached.filter { !Self.isEphemeralMessage($0) }
+        guard !persistedOnly.isEmpty else { return }
+        cachePlaceholderIdsBySessionKey[sessionKey] = Set(persistedOnly.map(\.id))
+        messagesBySessionKey[sessionKey] = persistedOnly
+        if activeSessionKey == sessionKey { requestContentPlacement() }
+        appEnvironment?.requestContentPlacement(for: sessionKey)
+    }
+
+    @discardableResult
+    func scheduleHydrateCachedMessages(for sessionKey: String) -> Task<Void, Never>? {
+        guard persistsSessionState, enableMessageDiskCache else { return nil }
+        guard messagesBySessionKey[sessionKey] == nil else { return nil }
+        let expectedCacheKey = sessionMessagesCacheKey(for: sessionKey)
+        if let existing = messageCacheHydrateTasks[sessionKey] {
+            if !existing.isCancelled, existing.cacheKey == expectedCacheKey {
+                return existing.task
+            }
+            existing.cancel()
+            messageCacheHydrateTasks.removeValue(forKey: sessionKey)
+        }
+        let entryID = UUID()
+        let task = taskScope.spawnKeyed("hydrate-cache:\(sessionKey)") { [weak self] in
+            defer {
+                if let self, self.messageCacheHydrateTasks[sessionKey]?.id == entryID {
+                    self.messageCacheHydrateTasks.removeValue(forKey: sessionKey)
+                }
+            }
+            guard let self else { return }
+            await self.hydrateCachedMessagesAsync(for: sessionKey)
+        }
+        messageCacheHydrateTasks[sessionKey] = MessageCacheHydrateEntry(
+            id: entryID,
+            cacheKey: expectedCacheKey,
+            task: task
+        )
+        return task
+    }
+
+    func persistCachedMessages(for sessionKey: String) {
+        guard persistsSessionState, enableMessageDiskCache, let dir = stateCacheDirectory else { return }
+        messageCachePersistTasks[sessionKey]?.cancel()
+        messageCachePersistTasks[sessionKey] = nil
+        let messages = (messagesBySessionKey[sessionKey] ?? []).filter { !Self.isEphemeralMessage($0) }
+        let snapshot = Array(messages.suffix(100))
+        if snapshot.isEmpty {
+            evictCachedMessages(for: sessionKey)
+            return
+        }
+        HCStateCache.saveIfChanged(
+            sessionMessagesCacheKey(for: sessionKey),
+            value: snapshot,
+            in: dir
+        )
+    }
+
+    func schedulePersistCachedMessages(for sessionKey: String, delay: Duration = .milliseconds(450)) {
+        guard persistsSessionState, enableMessageDiskCache else { return }
+        let scope = taskScope
+        let startUserEpoch = sharedData.messageCacheUserEpoch
+        messageCachePersistTasks[sessionKey]?.cancel()
+        messageCachePersistTasks[sessionKey] = taskScope.spawnKeyed("persist-cache:\(sessionKey)") { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, scope.isActive,
+                  self.sharedData.messageCacheUserEpoch == startUserEpoch else { return }
+            self.messageCachePersistTasks[sessionKey] = nil
+            self.persistCachedMessages(for: sessionKey)
+        }
+    }
+
+    func flushPendingMessageCachePersists() {
+        let pendingKeys = Array(messageCachePersistTasks.keys)
+        for key in pendingKeys {
+            persistCachedMessages(for: key)
+        }
+    }
+
+    func evictCachedMessages(for sessionKey: String) {
+        messageCachePersistTasks[sessionKey]?.cancel()
+        messageCachePersistTasks[sessionKey] = nil
+        guard persistsSessionState, enableMessageDiskCache, let dir = stateCacheDirectory else { return }
+        HCStateCache.remove(sessionMessagesCacheKey(for: sessionKey), in: dir)
     }
 
     // MARK: - Task Cancellation

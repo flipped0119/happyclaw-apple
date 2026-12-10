@@ -38,6 +38,8 @@ final class HCSharedAppData {
     var connectionState: AppStore.ConnectionState = .signedOut
     var serverURLString: String = ""
     var currentUser: UserPublic? = nil
+    var cachedAccountUserId: String? = nil
+    @ObservationIgnored var messageCacheUserEpoch: UInt64 = 0
     var wsConnected: Bool = false
     @ObservationIgnored var sessionsRevision: UInt64 = 0
     var workspaces: [WorkspaceGroup] = [] {

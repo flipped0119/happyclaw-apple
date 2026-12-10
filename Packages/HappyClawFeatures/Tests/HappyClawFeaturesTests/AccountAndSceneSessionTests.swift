@@ -1236,6 +1236,844 @@ struct AccountAndSceneSessionTests {
             }
         }
     }
+
+    @Test("Rebuilt scene after background discard restores last-active UserDefaults session synchronously before foreground resync")
+    func rebuiltSceneRestoresLastActiveUserDefaultsSelectionBeforeForegroundResync() async throws {
+        let clock = SessionTestClock()
+        let recorded = LockedCapturedRequests()
+        let resyncHydrateGate = AsyncGate()
+        let transport = ClosureHTTPTransport { request in
+            recorded.record(
+                method: request.httpMethod ?? "GET",
+                path: request.url?.path ?? "",
+                body: request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            )
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/hydrate") {
+                if path.contains("s2") {
+                    await resyncHydrateGate.signalStartedAndWait()
+                }
+                return (
+                    Data(#"{"messages":[],"hasMore":false,"followUps":[],"modelSelection":null,"contextUsage":null}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                )
+            }
+            if path.hasSuffix("/messages") {
+                if path.contains("s2") {
+                    await resyncHydrateGate.signalStartedAndWait()
+                }
+                return (
+                    Data(#"{"messages":[],"hasMore":false}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                )
+            }
+            return (
+                Data(#"{"groups":{},"sessions_by_group":{},"items":[]}"#.utf8),
+                HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            )
+        }
+
+        let (env, defaults, suite) = try makeEnvironment(transport: transport, clock: clock)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let (_, session) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://resume.example",
+            username: "alice"
+        )
+        let store = session.store
+        store.activateIdentity(serverURL: "https://resume.example", username: "alice")
+        store.apiClient = store.makeAPIClient(baseURL: URL(string: "https://resume.example")!, sessionToken: "tok")
+        store.currentUser = UserPublic(id: "u1", username: "alice", displayName: "Alice", role: "admin")
+        store.connectionState = .connected(demo: false)
+        store.workspaces = [
+            WorkspaceGroup(jid: "web:ws1", name: "WS1", folder: "ws1", isMyHome: true),
+            WorkspaceGroup(jid: "web:ws2", name: "WS2", folder: "ws2"),
+        ]
+        store.sessionsByWorkspace["web:ws1"] = [
+            SessionInfo(id: "s1", name: "Initial", status: "idle", createdAt: "2026-12-09T00:00:00Z"),
+        ]
+        store.sessionsByWorkspace["web:ws2"] = [
+            SessionInfo(id: "s2", name: "Switched", status: "idle", createdAt: "2026-12-09T00:01:00Z"),
+        ]
+        // Store still holds the initial bootstrap selection (ws1 / s1).
+        store.selectedWorkspaceJid = "web:ws1"
+        store.selectedSessionId = "s1"
+        store.messagesBySessionKey["web:ws1#agent:s1"] = []
+        store.messagesBySessionKey["web:ws2#agent:s2"] = []
+
+        let scene1 = env.makeSceneSession(isMainWindow: true)
+        scene1.seedSelectionSynchronouslyIfPossible()
+        scene1.updatePhase(.active)
+        #expect(scene1.selectedWorkspaceJid == "web:ws1")
+        #expect(scene1.selectedSessionId == "s1")
+
+        // User switches to ws2 / s2 inside scene1 (window-scoped: persists UserDefaults without mutating store.selectedSessionId).
+        _ = scene1.applySessionSelection(workspaceJid: "web:ws2", sessionId: "s2", switchToChat: true)
+        #expect(store.selectedWorkspaceJid == "web:ws1")
+        #expect(store.selectedSessionId == "s1")
+
+        // App enters background and iOS discards scene1.
+        clock.advance(by: 5)
+        scene1.updatePhase(.background)
+        scene1.disconnect()
+        #expect(env.sceneRegistry.visibleSessionKeys.isEmpty)
+
+        // User taps the app icon: a fresh SceneSession mounts and runs HappyClawWindowContent's active hook.
+        clock.advance(by: 10)
+        let scene2 = env.makeSceneSession(isMainWindow: true)
+        scene2.seedSelectionSynchronouslyIfPossible()
+        #expect(scene2.selectedWorkspaceJid == "web:ws2")
+        #expect(scene2.selectedSessionId == "s2")
+        #expect(env.sceneRegistry.visibleSessionKeys == ["web:ws2#agent:s2"])
+
+        scene2.updatePhase(.active)
+        await resyncHydrateGate.waitUntilStarted()
+        await resyncHydrateGate.release()
+
+        let resyncPaths = recorded.snapshot.map(\.path)
+        #expect(resyncPaths.contains { $0.contains("s2") })
+        #expect(!resyncPaths.contains { $0.contains("s1") })
+    }
+
+    @Test("Cold-relaunch SWR provisional seed preserves page-2 saved session in UserDefaults and reconciles once live workspaces finish loading")
+    func provisionalSWRCacheSeedPreservesPageTwoSavedSessionAndReconcilesOnLiveBootstrap() async throws {
+        let (env, defaults, suite) = try makeEnvironment()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let (_, session) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://swr.example",
+            username: "alice"
+        )
+        let store = session.store
+        store.activateIdentity(serverURL: "https://swr.example", username: "alice")
+        defaults.set("web:ws1", forKey: store.scopedDefaultsKey(AppStore.lastWorkspaceDefaultsKey))
+        defaults.set("s-page2", forKey: store.scopedDefaultsKey(AppStore.lastSessionDefaultsKey))
+
+        // Simulate cold-relaunch SWR cache hydration: only top-5 recent session `s-recent1` is in cache,
+        // while `currentUser == nil` and `needsLiveBootstrapAfterCacheHydration == true`.
+        store.connectionState = .connected(demo: false)
+        store.needsLiveBootstrapAfterCacheHydration = true
+        store.currentUser = nil
+        store.workspaces = [WorkspaceGroup(jid: "web:ws1", name: "WS1", folder: "ws1", isMyHome: true)]
+        store.sessionsByWorkspace["web:ws1"] = [
+            SessionInfo(id: "s-recent1", name: "Recent 1", status: "idle", createdAt: "2026-12-09T00:05:00Z"),
+        ]
+        store.messagesBySessionKey["web:ws1#agent:s-recent1"] = []
+        store.messagesBySessionKey["web:ws1#agent:s-page2"] = []
+
+        let scene = env.makeSceneSession(isMainWindow: true)
+        scene.seedSelectionSynchronouslyIfPossible()
+
+        // Frame 1 mounts `s-recent1` provisionally, WITHOUT clobbering `s-page2` in UserDefaults.
+        #expect(scene.selectedWorkspaceJid == "web:ws1")
+        #expect(scene.selectedSessionId == "s-recent1")
+        #expect(defaults.string(forKey: store.scopedDefaultsKey(AppStore.lastSessionDefaultsKey)) == "s-page2")
+
+        // Live bootstrap finishes `refreshCurrentUser()` + `refreshWorkspaces()` (which paged in `s-page2`).
+        store.currentUser = UserPublic(id: "u1", username: "alice", displayName: "Alice", role: "admin")
+        store.sessionsByWorkspace["web:ws1"] = [
+            SessionInfo(id: "s-recent1", name: "Recent 1", status: "idle", createdAt: "2026-12-09T00:05:00Z"),
+            SessionInfo(id: "s-page2", name: "Older Page 2", status: "idle", createdAt: "2026-12-08T00:00:00Z"),
+        ]
+        store.selectedWorkspaceJid = "web:ws1"
+        store.selectedSessionId = "s-page2"
+        store.isLoadingSessions = false
+
+        scene.seedSelectionSynchronouslyIfPossible()
+        #expect(scene.selectedWorkspaceJid == "web:ws1")
+        #expect(scene.selectedSessionId == "s-page2")
+        #expect(scene.pendingOpenChatDetail == true)
+        #expect(defaults.string(forKey: store.scopedDefaultsKey(AppStore.lastSessionDefaultsKey)) == "s-page2")
+
+        // Also verify: if the user explicitly switched sessions during SWR hydration, live completion does not override them.
+        let sceneExplicit = env.makeSceneSession(isMainWindow: false)
+        store.currentUser = nil
+        store.isLoadingSessions = true
+        store.sessionsByWorkspace["web:ws1"] = [
+            SessionInfo(id: "s-recent1", name: "Recent 1", status: "idle", createdAt: "2026-12-09T00:05:00Z"),
+            SessionInfo(id: "s-explicit", name: "Explicit Pick", status: "idle", createdAt: "2026-12-09T00:04:00Z"),
+        ]
+        store.messagesBySessionKey["web:ws1#agent:s-explicit"] = []
+        defaults.set("s-page2", forKey: store.scopedDefaultsKey(AppStore.lastSessionDefaultsKey))
+        sceneExplicit.seedSelectionSynchronouslyIfPossible()
+        #expect(sceneExplicit.selectedSessionId == "s-recent1")
+
+        _ = sceneExplicit.applySessionSelection(workspaceJid: "web:ws1", sessionId: "s-explicit", switchToChat: false)
+        store.currentUser = UserPublic(id: "u1", username: "alice", displayName: "Alice", role: "admin")
+        store.isLoadingSessions = false
+        store.selectedSessionId = "s-page2"
+        sceneExplicit.seedSelectionSynchronouslyIfPossible()
+        #expect(sceneExplicit.selectedSessionId == "s-explicit")
+    }
+
+    @Test("Zero-session workspace seeds workspace immediately, respects active new-session draft, and yields to pending system routes")
+    func zeroSessionWorkspaceAndPendingRouteSeedingGuards() async throws {
+        let (env, defaults, suite) = try makeEnvironment()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let (_, session) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://empty-ws.example",
+            username: "alice"
+        )
+        let store = session.store
+        store.activateIdentity(serverURL: "https://empty-ws.example", username: "alice")
+        store.currentUser = UserPublic(id: "u1", username: "alice", displayName: "Alice", role: "admin")
+        store.connectionState = .connected(demo: false)
+        store.workspaces = [
+            WorkspaceGroup(jid: "web:empty", name: "Empty", folder: "empty", isMyHome: true),
+            WorkspaceGroup(jid: "web:other", name: "Other", folder: "other"),
+        ]
+        store.sessionsByWorkspace["web:empty"] = []
+        store.sessionsByWorkspace["web:other"] = [
+            SessionInfo(id: "s-deep", name: "Deep Link", status: "idle", createdAt: "2026-12-09T00:00:00Z"),
+        ]
+        store.messagesBySessionKey["web:empty#agent:s-first"] = []
+
+        // Pending route on main window must prevent synchronous default seeding from hijacking the window first.
+        env.sceneRegistry.enqueuePendingRoute(
+            .session(workspace: "web:other", id: "s-deep"),
+            accountSessionID: session.id
+        )
+        let mainScene = env.makeSceneSession(isMainWindow: true)
+        mainScene.seedSelectionSynchronouslyIfPossible()
+        #expect(mainScene.selectedWorkspaceJid == nil)
+        #expect(mainScene.selectedSessionId == nil)
+
+        // Clear the parked route -> 0-session workspace immediately seeds `selectedWorkspaceJid` & `expandedWorkspaces`.
+        env.sceneRegistry.clearPendingRoute(matching: session.id)
+        mainScene.seedSelectionSynchronouslyIfPossible()
+        #expect(mainScene.selectedWorkspaceJid == "web:empty")
+        #expect(mainScene.selectedSessionId == nil)
+        #expect(mainScene.expandedWorkspaces.contains("web:empty"))
+
+        // While user has the new-session sheet open (or draft text), arriving sessions must not clobber the draft.
+        mainScene.newSessionWorkspaceJid = "web:empty"
+        store.sessionsByWorkspace["web:empty"] = [
+            SessionInfo(id: "s-first", name: "First Session", status: "idle", createdAt: "2026-12-09T00:01:00Z"),
+        ]
+        mainScene.seedSelectionSynchronouslyIfPossible()
+        #expect(mainScene.selectedSessionId == nil)
+
+        // Once the new-session sheet closes and composer is empty, synchronous seed upgrades to `s-first`.
+        mainScene.newSessionWorkspaceJid = nil
+        mainScene.seedSelectionSynchronouslyIfPossible()
+        #expect(mainScene.selectedSessionId == "s-first")
+    }
+
+    @Test("Foreground workspace refresh preserves SceneSession UserDefaults selection and cold relaunch reconciles live hydrate over disk-cache placeholders")
+    func foregroundWorkspaceRefreshPreservesSceneSelectionDefaultsAcrossColdRelaunch() async throws {
+        let suite = "io.happyclaw.tests.cold-relaunch-selection.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
+        let cacheRoot = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        let outboxRoot = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite)-outbox", isDirectory: true)
+        defer {
+            HCStateCache.flush()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: cacheRoot)
+            try? FileManager.default.removeItem(at: outboxRoot)
+        }
+
+        let clock = SessionTestClock()
+        let keychain = SessionTestCredentials()
+        let recorded = LockedCapturedRequests()
+        let includeAwayMessage = LockedFlag()
+        let relaunchMeGate = AsyncGate()
+
+        let transport = ClosureHTTPTransport { request in
+            let path = request.url?.path ?? ""
+            recorded.record(method: request.httpMethod ?? "GET", path: path, body: "")
+            let ok = { (json: String) in
+                (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            if path == "/api/auth/me" {
+                if includeAwayMessage.value {
+                    await relaunchMeGate.signalStartedAndWait()
+                }
+                return ok(#"{"user":{"id":"u1","username":"alice","display_name":"Alice","role":"admin","status":"active"}}"#)
+            }
+            if path == "/api/groups" {
+                return ok("""
+                {
+                  "groups": {
+                    "web:ws1": {"name": "WS1", "folder": "ws1", "is_my_home": true},
+                    "web:ws2": {"name": "WS2", "folder": "ws2", "is_my_home": false}
+                  },
+                  "sessions_by_group": {
+                    "web:ws1": [{"id": "s1", "name": "Primary", "status": "idle", "created_at": "2026-12-09T00:00:00Z"}],
+                    "web:ws2": [{"id": "s2", "name": "Secondary", "status": "idle", "created_at": "2026-12-09T00:01:00Z"}]
+                  }
+                }
+                """)
+            }
+            if path.contains("ws2") && path.hasSuffix("/hydrate") {
+                let messagesJSON: String
+                if includeAwayMessage.value {
+                    messagesJSON = """
+                    [
+                      {"id":"m-init","chat_jid":"web:ws2#agent:s2","sender":"assistant","sender_name":"HappyClaw","content":"S2-initial","timestamp":"2026-12-09T00:01:00Z","is_from_me":false},
+                      {"id":"m-away","chat_jid":"web:ws2#agent:s2","sender":"assistant","sender_name":"HappyClaw","content":"S2-away-after-cold-relaunch","timestamp":"2026-12-09T00:05:00Z","is_from_me":false}
+                    ]
+                    """
+                } else {
+                    messagesJSON = """
+                    [
+                      {"id":"m-init","chat_jid":"web:ws2#agent:s2","sender":"assistant","sender_name":"HappyClaw","content":"S2-initial","timestamp":"2026-12-09T00:01:00Z","is_from_me":false}
+                    ]
+                    """
+                }
+                return ok(#"{"messages":\#(messagesJSON),"hasMore":false,"followUps":[],"modelSelection":null,"contextUsage":null}"#)
+            }
+            if path.hasSuffix("/hydrate") {
+                return ok(#"{"messages":[],"hasMore":false,"followUps":[],"modelSelection":null,"contextUsage":null}"#)
+            }
+            return ok(#"{"items":[],"automations":[],"runs":[],"questions":[]}"#)
+        }
+
+        // Launch 1: sign in, switch to secondary session (`web:ws2` / `s2`), and run foreground inbox/workspace refresh.
+        let env1 = AppEnvironment(
+            keychain: keychain,
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: transport,
+            stateCacheDirectory: cacheRoot,
+            outboxDirectory: outboxRoot,
+            now: { clock.now },
+            autoRestore: false,
+            enableWebSocket: false,
+            enableMessageDiskCache: true,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let scene1 = env1.makeSceneSession(isMainWindow: true)
+        scene1.updatePhase(.active)
+
+        let baseURL = try #require(URL(string: "https://relaunch.example"))
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok-live", transport: transport)
+        let user = UserPublic(id: "u1", username: "alice", displayName: "Alice", role: "admin")
+        let committed = try await env1.commitAuthenticatedSession(
+            client: client,
+            url: baseURL,
+            user: user,
+            token: "tok-live"
+        )
+        #expect(committed)
+        let store1 = try #require(env1.currentSession?.store)
+        // Simulate legacy stale store selection still pointing at `web:ws1` / `s1`.
+        store1.selectedWorkspaceJid = "web:ws1"
+        store1.selectedSessionId = "s1"
+
+        await scene1.selectSession(workspaceJid: "web:ws2", sessionId: "s2", switchToChat: true)
+        #expect(scene1.selectedWorkspaceJid == "web:ws2")
+        #expect(scene1.selectedSessionId == "s2")
+        #expect(store1.messagesBySessionKey["web:ws2#agent:s2"]?.map(\.content) == ["S2-initial"])
+
+        // Run foreground `refreshInbox()` -> `refreshWorkspaces()`.
+        clock.advance(by: 10)
+        let countBeforeForegroundRefresh = recorded.snapshot.count
+        await store1.refreshInbox()
+
+        let foregroundRefreshPaths = recorded.snapshot.dropFirst(countBeforeForegroundRefresh).map(\.path)
+        #expect(foregroundRefreshPaths.contains("/api/groups"))
+        #expect(!foregroundRefreshPaths.contains { $0.contains("/sessions/s1/") })
+        #expect(defaults.string(forKey: store1.scopedDefaultsKey(AppStore.lastWorkspaceDefaultsKey)) == "web:ws2")
+        #expect(defaults.string(forKey: store1.scopedDefaultsKey(AppStore.lastSessionDefaultsKey)) == "s2")
+        #expect(defaults.string(forKey: store1.scopedDefaultsKey(AppStore.lastUserIdDefaultsKey)) == "u1")
+        store1.flushPendingMessageCachePersists()
+        HCStateCache.flush()
+
+        // Launch 2: force-quit & cold relaunch while an away message arrives on the server.
+        includeAwayMessage.setTrue()
+        let countBeforeRelaunch = recorded.snapshot.count
+        let env2 = AppEnvironment(
+            keychain: keychain,
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: transport,
+            stateCacheDirectory: cacheRoot,
+            outboxDirectory: outboxRoot,
+            now: { clock.now },
+            autoRestore: false,
+            enableWebSocket: false,
+            enableMessageDiskCache: true,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let (_, restoringSession) = env2.replaceSession(
+            reason: .switchAccount,
+            state: .restoring,
+            serverURL: baseURL.absoluteString,
+            username: "alice"
+        )
+        let scene2 = env2.makeSceneSession(isMainWindow: true)
+        let restoreTask = Task { await restoringSession.store.restoreSavedSessionNow() }
+        await relaunchMeGate.waitUntilStarted()
+
+        // Frame 1 (while `/api/auth/me` is still in flight and `currentUser == nil`):
+        // SWR disk cache provisionally mounts `web:ws2` / `s2` AND hits the user-scoped message disk cache.
+        #expect(restoringSession.store.currentUser == nil)
+        scene2.seedSelectionSynchronouslyIfPossible()
+        #expect(scene2.selectedWorkspaceJid == "web:ws2")
+        #expect(scene2.selectedSessionId == "s2")
+        #expect(scene2.hasProvisionalCacheSeed)
+        await restoringSession.store.messageCacheHydrateTasks["web:ws2#agent:s2"]?.value
+        #expect(restoringSession.store.messagesBySessionKey["web:ws2#agent:s2"]?.map(\.content) == ["S2-initial"])
+        #expect(restoringSession.store.cachePlaceholderIdsBySessionKey["web:ws2#agent:s2"] == ["m-init"])
+
+        await relaunchMeGate.release()
+        await restoreTask.value
+
+        let relaunchPaths = recorded.snapshot.dropFirst(countBeforeRelaunch).map(\.path)
+        #expect(scene2.selectedWorkspaceJid == "web:ws2")
+        #expect(scene2.selectedSessionId == "s2")
+        #expect(!scene2.hasProvisionalCacheSeed)
+        #expect(!relaunchPaths.contains { $0.contains("/sessions/s1/") })
+        #expect(relaunchPaths.contains { $0.contains("/sessions/s2/hydrate") })
+        #expect(restoringSession.store.cachePlaceholderIdsBySessionKey["web:ws2#agent:s2"] == nil)
+        #expect(
+            restoringSession.store.messagesBySessionKey["web:ws2#agent:s2"]?.map(\.content)
+                == ["S2-initial", "S2-away-after-cold-relaunch"]
+        )
+
+        // Cancelled `scheduleHydrateCachedMessages` tasks must self-evict so future retries are never wedged.
+        let cancelledHydrateTask = restoringSession.store.scheduleHydrateCachedMessages(for: "web:ws1#agent:s1")
+        cancelledHydrateTask?.cancel()
+        await cancelledHydrateTask?.value
+        #expect(restoringSession.store.messageCacheHydrateTasks["web:ws1#agent:s1"] == nil)
+
+        // If the same `(serverURL, username)` is recreated on the server with a new `user.id`,
+        // stale disk cache, in-memory messages, AND any in-flight `u1` disk hydration must be fenced out.
+        let u1CacheKey = restoringSession.store.sessionMessagesCacheKey(for: "web:ws2#agent:s2")
+        let accountCacheDir = try #require(restoringSession.store.stateCacheDirectory)
+        HCStateCache.flush()
+        #expect(HCStateCache.load(u1CacheKey, as: [ChatMessage].self, in: accountCacheDir) != nil)
+
+        restoringSession.store.messagesBySessionKey.removeValue(forKey: "web:ws2#agent:s2")
+        let staleHydrateGate = AsyncGate()
+        let inFlightStaleHydrate = Task { @MainActor in
+            await restoringSession.store.hydrateCachedMessagesAsync(for: "web:ws2#agent:s2") { _, _ in
+                await staleHydrateGate.signalStartedAndWait()
+                return [
+                    ChatMessage(
+                        id: "m-u1-stale",
+                        role: .assistant,
+                        content: "U1-STALE-LEAK",
+                        createdAt: "2026-12-09T00:00:00Z"
+                    ),
+                ]
+            }
+        }
+        await staleHydrateGate.waitUntilStarted()
+
+        restoringSession.store.cachePlaceholderIdsBySessionKey["web:ws2#agent:s2"] = ["m-init"]
+        restoringSession.store.currentUser = UserPublic(id: "u2", username: "alice", displayName: "Alice 2", role: "admin")
+        await staleHydrateGate.release()
+        await inFlightStaleHydrate.value
+
+        HCStateCache.flush()
+        #expect(HCStateCache.load(u1CacheKey, as: [ChatMessage].self, in: accountCacheDir) == nil)
+        #expect(restoringSession.store.messagesBySessionKey.isEmpty)
+        #expect(restoringSession.store.cachePlaceholderIdsBySessionKey.isEmpty)
+        let lastUserIdScopedKey = restoringSession.store.scopedDefaultsKey(AppStore.lastUserIdDefaultsKey)
+        #expect(defaults.string(forKey: lastUserIdScopedKey) == "u2")
+
+        // Signing out clears the persisted `lastUserIdDefaultsKey` alongside workspace/session defaults,
+        // and signed-out / ephemeral stores never persist `lastUserIdDefaultsKey`.
+        await restoringSession.store.signOut()
+        #expect(defaults.string(forKey: lastUserIdScopedKey) == nil)
+        restoringSession.store.currentUser = UserPublic(id: "u-signed-out", username: "ghost", displayName: "Ghost", role: "member")
+        #expect(defaults.string(forKey: restoringSession.store.scopedDefaultsKey(AppStore.lastUserIdDefaultsKey)) == nil)
+        let demoSession = env2.enterDemoSession()
+        #expect(defaults.string(forKey: demoSession.store.scopedDefaultsKey(AppStore.lastUserIdDefaultsKey)) == nil)
+    }
+
+    @Test("Multi-window non-bundled workspace refresh preserves sibling selections and clears composer state when a window's last session disappears")
+    func multiWindowWorkspaceRefreshPreservesSiblingSelectionAndClearsEmptySessionComposerState() async throws {
+        let ws2Empty = LockedFlag()
+        let transport = ClosureHTTPTransport { request in
+            let path = request.url?.path ?? ""
+            let ok = { (json: String) in
+                (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            if path == "/api/groups" {
+                return ok("""
+                {
+                  "groups": {
+                    "web:ws1": {"name": "WS1", "folder": "ws1", "is_my_home": true},
+                    "web:ws2": {"name": "WS2", "folder": "ws2", "is_my_home": false}
+                  }
+                }
+                """)
+            }
+            if path.hasPrefix("/api/groups/"), path.hasSuffix("/agents") {
+                let rawJid = String(path.dropFirst("/api/groups/".count).dropLast("/agents".count))
+                let jid = rawJid.removingPercentEncoding ?? rawJid
+                if jid == "web:ws1" {
+                    return ok(#"{"agents":[{"id":"s1","name":"Primary","status":"idle","created_at":"2026-12-09T00:00:00Z"}],"hasMore":false}"#)
+                }
+                if jid == "web:ws2" {
+                    if ws2Empty.value {
+                        return ok(#"{"agents":[],"hasMore":false}"#)
+                    }
+                    return ok(#"{"agents":[{"id":"s2","name":"Secondary","status":"idle","created_at":"2026-12-09T00:01:00Z"}],"hasMore":false}"#)
+                }
+            }
+            if path.hasSuffix("/hydrate") {
+                return ok(#"{"messages":[],"hasMore":false,"followUps":[],"modelSelection":null,"contextUsage":null}"#)
+            }
+            return ok(#"{"items":[]}"#)
+        }
+
+        let (env, defaults, suite) = try makeEnvironment(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let (_, session) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://multi-refresh.example",
+            username: "alice"
+        )
+        let store = session.store
+        store.activateIdentity(serverURL: "https://multi-refresh.example", username: "alice")
+        store.apiClient = store.makeAPIClient(baseURL: URL(string: "https://multi-refresh.example")!, sessionToken: "tok")
+        store.currentUser = UserPublic(id: "u1", username: "alice", displayName: "Alice", role: "admin")
+        store.connectionState = .connected(demo: false)
+        store.workspaces = [
+            WorkspaceGroup(jid: "web:ws1", name: "WS1", folder: "ws1", isMyHome: true),
+            WorkspaceGroup(jid: "web:ws2", name: "WS2", folder: "ws2"),
+        ]
+        store.sessionsByWorkspace["web:ws1"] = [
+            SessionInfo(id: "s1", name: "Primary", status: "idle", createdAt: "2026-12-09T00:00:00Z"),
+        ]
+        store.sessionsByWorkspace["web:ws2"] = [
+            SessionInfo(id: "s2", name: "Secondary", status: "idle", createdAt: "2026-12-09T00:01:00Z"),
+        ]
+
+        let mainScene = env.makeSceneSession(isMainWindow: true)
+        let auxScene = env.makeSceneSession(isMainWindow: false)
+        await auxScene.selectSession(workspaceJid: "web:ws2", sessionId: "s2", switchToChat: true)
+        auxScene.composerText = "draft in s2"
+        // Select mainScene last so UserDefaults tracks `web:ws1` / `s1` as most-recently-active.
+        await mainScene.selectSession(workspaceJid: "web:ws1", sessionId: "s1", switchToChat: true)
+
+        // Step A + Step B non-bundled refresh must preserve both windows independently.
+        await store.refreshWorkspaces()
+        #expect(store.chatError == nil)
+        #expect(mainScene.selectedWorkspaceJid == "web:ws1")
+        #expect(mainScene.selectedSessionId == "s1")
+        #expect(auxScene.selectedWorkspaceJid == "web:ws2")
+        #expect(auxScene.selectedSessionId == "s2")
+        #expect(auxScene.composerText == "draft in s2")
+        #expect(defaults.string(forKey: store.scopedDefaultsKey(AppStore.lastWorkspaceDefaultsKey)) == "web:ws1")
+        #expect(defaults.string(forKey: store.scopedDefaultsKey(AppStore.lastSessionDefaultsKey)) == "s1")
+
+        // When `s2` is deleted and `web:ws2` now has 0 sessions, `auxScene` clears its session & composer
+        // state without overwriting `mainScene`'s UserDefaults selection.
+        ws2Empty.setTrue()
+        await store.refreshWorkspaces()
+        #expect(store.chatError == nil)
+        #expect(mainScene.selectedWorkspaceJid == "web:ws1")
+        #expect(mainScene.selectedSessionId == "s1")
+        #expect(auxScene.selectedWorkspaceJid == "web:ws2")
+        #expect(auxScene.selectedSessionId == nil)
+        #expect(auxScene.composerText.isEmpty)
+        #expect(defaults.string(forKey: store.scopedDefaultsKey(AppStore.lastWorkspaceDefaultsKey)) == "web:ws1")
+        #expect(defaults.string(forKey: store.scopedDefaultsKey(AppStore.lastSessionDefaultsKey)) == "s1")
+    }
+
+    struct SeedDecisionCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let inputs: SceneSession.SeedSelectionInputs
+        let expected: SceneSession.SeedSelectionDecision
+
+        var testDescription: String { label }
+
+        static func baseInputs() -> SceneSession.SeedSelectionInputs {
+            SceneSession.SeedSelectionInputs(
+                isConnected: true,
+                workspaceJids: ["web:ws1", "web:ws2"],
+                sessionIdsByWorkspace: [
+                    "web:ws1": ["s1-first", "s-shared"],
+                    "web:ws2": ["s2-first", "s-shared"],
+                ],
+                hasBlockingPendingSystemRoute: false,
+                needsLiveBootstrapAfterCacheHydration: false,
+                hasAuthenticatedUser: true,
+                isLoadingSessions: false,
+                hasPendingLiveBootstrapTask: false,
+                storeSelectedWorkspaceJid: nil,
+                storeSelectedSessionId: nil,
+                pendingOpenChatDetail: false,
+                populatedMessageSessionKeys: [],
+                nonEmptyPlaceholderSessionKeys: [],
+                persistsSessionState: true,
+                savedWorkspaceJid: nil,
+                savedSessionId: nil,
+                sceneSelectedWorkspaceJid: nil,
+                sceneSelectedSessionId: nil,
+                sceneExpandedWorkspaces: [],
+                hasProvisionalCacheSeed: false,
+                hasActiveNewSessionSheet: false,
+                hasComposerDraftText: false,
+                hasComposerAttachments: false,
+                selectedTab: .chat,
+                chatInboxPresented: false
+            )
+        }
+
+        static let allCases: [SeedDecisionCase] = [
+            {
+                var i = baseInputs()
+                i.isConnected = false
+                return SeedDecisionCase(label: "disconnected returns noOp", inputs: i, expected: .noOp)
+            }(),
+            {
+                var i = baseInputs()
+                i.hasBlockingPendingSystemRoute = true
+                return SeedDecisionCase(label: "blocking pending system route returns noOp", inputs: i, expected: .noOp)
+            }(),
+            {
+                var i = baseInputs()
+                i.sceneSelectedWorkspaceJid = "web:ws1"
+                i.sceneSelectedSessionId = "s1-first"
+                return SeedDecisionCase(label: "already selected live session returns noOp", inputs: i, expected: .noOp)
+            }(),
+            {
+                var i = baseInputs()
+                i.sceneSelectedWorkspaceJid = "web:ws1"
+                i.sceneSelectedSessionId = nil
+                i.hasComposerDraftText = true
+                return SeedDecisionCase(label: "zero-session workspace with composer draft blocks auto-upgrade", inputs: i, expected: .noOp)
+            }(),
+            {
+                var i = baseInputs()
+                i.sceneSelectedWorkspaceJid = "web:ws2"
+                i.sceneSelectedSessionId = nil
+                return SeedDecisionCase(
+                    label: "zero-session workspace without draft upgrades to first session",
+                    inputs: i,
+                    expected: .selectSession(
+                        workspaceJid: "web:ws2",
+                        sessionId: "s2-first",
+                        key: "web:ws2#agent:s2-first",
+                        switchToChat: false,
+                        persistDefaults: true,
+                        isProvisional: false,
+                        loadContent: true
+                    )
+                )
+            }(),
+            {
+                var i = baseInputs()
+                i.savedWorkspaceJid = nil
+                i.savedSessionId = "s-shared"
+                return SeedDecisionCase(
+                    label: "orphaned savedSessionId without savedWorkspaceJid never attaches to unrelated workspace",
+                    inputs: i,
+                    expected: .selectSession(
+                        workspaceJid: "web:ws1",
+                        sessionId: "s1-first",
+                        key: "web:ws1#agent:s1-first",
+                        switchToChat: false,
+                        persistDefaults: true,
+                        isProvisional: false,
+                        loadContent: true
+                    )
+                )
+            }(),
+            {
+                var i = baseInputs()
+                i.needsLiveBootstrapAfterCacheHydration = true
+                i.hasAuthenticatedUser = false
+                i.savedWorkspaceJid = "web:ws2"
+                i.savedSessionId = "s-shared"
+                return SeedDecisionCase(
+                    label: "cold-start SWR cache seed marks provisional without persisting defaults or live-loading",
+                    inputs: i,
+                    expected: .selectSession(
+                        workspaceJid: "web:ws2",
+                        sessionId: "s-shared",
+                        key: "web:ws2#agent:s-shared",
+                        switchToChat: false,
+                        persistDefaults: false,
+                        isProvisional: true,
+                        loadContent: false
+                    )
+                )
+            }(),
+            {
+                var i = baseInputs()
+                i.hasProvisionalCacheSeed = true
+                i.savedWorkspaceJid = "web:ws2"
+                i.savedSessionId = "s2-first"
+                i.sceneSelectedWorkspaceJid = "web:ws2"
+                i.sceneSelectedSessionId = "s2-first"
+                i.populatedMessageSessionKeys = ["web:ws2#agent:s2-first"]
+                i.nonEmptyPlaceholderSessionKeys = ["web:ws2#agent:s2-first"]
+                return SeedDecisionCase(
+                    label: "provisional reconcile matching active session finalizes and reloads placeholder messages",
+                    inputs: i,
+                    expected: .finalizeMatchingProvisionalSeed(
+                        workspaceJid: "web:ws2",
+                        sessionId: "s2-first",
+                        key: "web:ws2#agent:s2-first",
+                        persistDefaults: true,
+                        loadContent: true
+                    )
+                )
+            }(),
+            {
+                var i = baseInputs()
+                i.hasProvisionalCacheSeed = true
+                i.savedWorkspaceJid = "web:ws2"
+                i.savedSessionId = "s2-first"
+                i.sceneSelectedWorkspaceJid = "web:ws1"
+                i.sceneSelectedSessionId = "s1-first"
+                i.selectedTab = .chat
+                i.chatInboxPresented = false
+                return SeedDecisionCase(
+                    label: "provisional reconcile diverging to backfilled saved session switches chat detail",
+                    inputs: i,
+                    expected: .selectSession(
+                        workspaceJid: "web:ws2",
+                        sessionId: "s2-first",
+                        key: "web:ws2#agent:s2-first",
+                        switchToChat: true,
+                        persistDefaults: true,
+                        isProvisional: false,
+                        loadContent: true
+                    )
+                )
+            }(),
+            {
+                var i = baseInputs()
+                i.sessionIdsByWorkspace = ["web:ws1": [], "web:ws2": []]
+                return SeedDecisionCase(
+                    label: "empty workspace seeds workspace expansion and persists nil session default",
+                    inputs: i,
+                    expected: .seedEmptyWorkspace(
+                        workspaceJid: "web:ws1",
+                        isProvisional: false,
+                        persistDefaults: true
+                    )
+                )
+            }(),
+        ]
+    }
+
+    @Test(
+        "Pure seed selection decision table covers provisional cache, orphaned savedSessionId, and zero-session upgrade branches",
+        arguments: SeedDecisionCase.allCases
+    )
+    func seedSelectionDecisionTableCoversAllBranchesAndOrphanedSavedSession(_ testCase: SeedDecisionCase) {
+        let actual = SceneSession.resolveSeedSelection(testCase.inputs)
+        #expect(actual == testCase.expected)
+    }
+
+    @Test("Repeated synchronous seed calls are idempotent and mid-refresh user session switch is never overwritten")
+    func repeatedSynchronousSeedCallsAreIdempotentAndMidRefreshUserSwitchWins() async throws {
+        let ws2AgentsGate = AsyncGate()
+        let hydratedPaths = LockedCapturedRequests()
+        let transport = ClosureHTTPTransport { request in
+            let path = request.url?.path ?? ""
+            let ok = { (json: String) in
+                (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            if path == "/api/groups" {
+                return ok("""
+                {
+                  "groups": {
+                    "web:ws1": {"name": "WS1", "folder": "ws1", "is_my_home": true},
+                    "web:ws2": {"name": "WS2", "folder": "ws2", "is_my_home": false}
+                  }
+                }
+                """)
+            }
+            if path.hasPrefix("/api/groups/"), path.hasSuffix("/agents") {
+                let rawJid = String(path.dropFirst("/api/groups/".count).dropLast("/agents".count))
+                let jid = rawJid.removingPercentEncoding ?? rawJid
+                if jid == "web:ws1" {
+                    return ok(#"{"agents":[{"id":"s1","name":"Primary","status":"idle","created_at":"2026-12-09T00:00:00Z"},{"id":"s1-alt","name":"Alt","status":"idle","created_at":"2026-12-09T00:01:00Z"}],"hasMore":false}"#)
+                }
+                if jid == "web:ws2" {
+                    await ws2AgentsGate.signalStartedAndWait()
+                    return ok(#"{"agents":[{"id":"s2","name":"Secondary","status":"idle","created_at":"2026-12-09T00:02:00Z"}],"hasMore":false}"#)
+                }
+            }
+            if path.hasSuffix("/hydrate") {
+                hydratedPaths.record(method: "GET", path: path, body: "")
+                return ok(#"{"messages":[{"id":"m1","role":"assistant","content":"ok","created_at":"2026-12-09T00:00:00Z"}],"hasMore":false,"followUps":[],"modelSelection":null,"contextUsage":null}"#)
+            }
+            return ok(#"{"items":[]}"#)
+        }
+
+        let (env, defaults, suite) = try makeEnvironment(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let (_, session) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://idempotent-seed.example",
+            username: "alice"
+        )
+        let store = session.store
+        store.activateIdentity(serverURL: "https://idempotent-seed.example", username: "alice")
+        store.apiClient = store.makeAPIClient(baseURL: URL(string: "https://idempotent-seed.example")!, sessionToken: "tok")
+        store.currentUser = UserPublic(id: "u1", username: "alice", displayName: "Alice", role: "admin")
+        store.connectionState = .connected(demo: false)
+        store.workspaces = [
+            WorkspaceGroup(jid: "web:ws1", name: "WS1", folder: "ws1", isMyHome: true),
+            WorkspaceGroup(jid: "web:ws2", name: "WS2", folder: "ws2"),
+        ]
+        store.sessionsByWorkspace["web:ws1"] = [
+            SessionInfo(id: "s1", name: "Primary", status: "idle", createdAt: "2026-12-09T00:00:00Z"),
+            SessionInfo(id: "s1-alt", name: "Alt", status: "idle", createdAt: "2026-12-09T00:01:00Z"),
+        ]
+        store.sessionsByWorkspace["web:ws2"] = [
+            SessionInfo(id: "s2", name: "Secondary", status: "idle", createdAt: "2026-12-09T00:02:00Z"),
+        ]
+
+        let scene = env.makeSceneSession(isMainWindow: true)
+        scene.seedSelectionSynchronouslyIfPossible()
+        let firstTrigger = scene.openChatDetailTrigger
+        #expect(scene.selectedWorkspaceJid == "web:ws1")
+        #expect(scene.selectedSessionId == "s1")
+
+        for _ in 0..<4 {
+            scene.seedSelectionSynchronouslyIfPossible()
+        }
+        #expect(scene.selectedWorkspaceJid == "web:ws1")
+        #expect(scene.selectedSessionId == "s1")
+        #expect(scene.openChatDetailTrigger == firstTrigger)
+
+        // Start a workspace refresh and switch the user's active session mid-refresh before Phase 1/2 runs.
+        let refreshTask = Task { await store.refreshWorkspaces() }
+        await ws2AgentsGate.waitUntilStarted()
+        scene.beginSelectingSession(workspaceJid: "web:ws1", sessionId: "s1-alt")
+        await ws2AgentsGate.release()
+        await refreshTask.value
+
+        #expect(scene.selectedWorkspaceJid == "web:ws1")
+        #expect(scene.selectedSessionId == "s1-alt")
+        #expect(defaults.string(forKey: store.scopedDefaultsKey(AppStore.lastSessionDefaultsKey)) == "s1-alt")
+        let loadedPaths = hydratedPaths.snapshot.map(\.path)
+        #expect(loadedPaths.contains { $0.contains("/sessions/s1-alt/hydrate") })
+        #expect(!loadedPaths.contains { $0.contains("/sessions/s1/hydrate") })
+    }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    func setTrue() { lock.withLock { flag = true } }
+    var value: Bool { lock.withLock { flag } }
 }
 
 private struct CapturedHTTPRequest: Sendable {
