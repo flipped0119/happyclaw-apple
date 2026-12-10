@@ -168,7 +168,7 @@ class AuditRegressionTest
     assert_includes appearance, '字体与全局字号'
     refute appearance.include?('全球字号')
     ['Features/Platform/PlatformHubView.swift', 'Shell/MacTelegramShellView.swift'].each do |rel|
-      assert_includes src.call(rel), '.accessibilityLabel("待处理收件箱，\\(store.pendingInboxCount) 项")'
+      assert_includes src.call(rel), '.accessibilityLabel("待处理收件箱，\\(store.pendingInboxBadgeCount) 项")'
     end
     chat = src.call('Features/Chat/ChatFeatureView.swift')
     assert_includes chat, 'openInspectorFromMenu()'
