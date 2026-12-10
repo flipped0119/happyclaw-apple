@@ -32,6 +32,9 @@ struct GlassChatComposer: View {
     @State private var showPhotoPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showFileImporter = false
+    // RFC-0003 P0-1: run state derives from the reducer and changes every streaming flush;
+    // a leaf observer republishes it so the composer body re-renders only on transitions.
+    @State private var runState = ComposerRunState()
     private var voiceDictation: ComposerVoiceDictation { scene.voiceDictation }
     #if os(iOS)
     @State private var showCameraPicker = false
@@ -106,8 +109,8 @@ struct GlassChatComposer: View {
 
     var body: some View {
         @Bindable var bindableScene = scene
-        let streaming = scene.isActiveSessionRunning
-        let stopping = scene.isActiveSessionStopping
+        let streaming = runState.running
+        let stopping = runState.stopping
         let queuedItems = scene.activeFollowUps
         let hasText = !scene.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasAttachments = !scene.composerAttachments.isEmpty || !scene.composerPastedBlocks.isEmpty
@@ -670,6 +673,7 @@ struct GlassChatComposer: View {
             #endif
             .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: scene.composerAttachments.count)
         }
+        .background { ComposerRunStateObserver(runState: $runState) }
         .sheet(isPresented: $showModelPicker) {
             ModelPickerSheet()
                 .presentationDetents([.fraction(0.82), .large])
@@ -757,5 +761,26 @@ struct GlassChatComposer: View {
                 }
             }
         }
+    }
+}
+
+struct ComposerRunState: Equatable {
+    var running = false
+    var stopping = false
+}
+
+/// Zero-size leaf: reads the reducer-derived run flags and writes them up only when they change.
+private struct ComposerRunStateObserver: View {
+    @Environment(SceneSession.self) private var scene
+    @Binding var runState: ComposerRunState
+
+    var body: some View {
+        let current = ComposerRunState(running: scene.isActiveSessionRunning, stopping: scene.isActiveSessionStopping)
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .onChange(of: current, initial: true) { _, value in
+                if runState != value { runState = value }
+            }
     }
 }
