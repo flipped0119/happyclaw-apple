@@ -551,6 +551,26 @@ class AuditRegressionTest
       assert_includes out, 'EXC_BAD_ACCESS'
     end
   end
+
+  # The iPad UI tests run as shards listing test classes; a new UITests class must join one shard
+  # or it would silently never run on iPad.
+  def test_ipad_ui_test_shards_cover_every_ui_test_class
+    root = File.expand_path('..', __dir__)
+    workflow = YAML.load_file(File.join(root, '.github/workflows/ios-ci.yml'))
+    entries = workflow.dig('jobs', 'ui-tests', 'strategy', 'matrix', 'include') || []
+    ipad = entries.select { |e| e['family'] == 'ipad' }
+    assert(ipad.length >= 2, 'Expected the iPad UI tests to run as shards')
+    targets = ipad.flat_map { |e| e['only'].to_s.split }
+    assert_equal targets.uniq.length, targets.length
+    assert_includes targets, 'HappyClawTests'
+    classes = Dir[File.join(root, 'Apps/iOS/UITests/*.swift')].flat_map do |f|
+      File.read(f).scan(/^(?:final )?class (\w+): XCTestCase/).flatten
+    end
+    refute_empty classes
+    classes.each { |c| assert_includes targets, "HappyClawUITests/#{c}" }
+    iphone = entries.find { |e| e['family'] == 'iphone' }
+    assert(!iphone.nil? && iphone['only'].to_s.empty?, 'iPhone must run the whole scheme')
+  end
 end
 
 runner = AuditRegressionTest.new
