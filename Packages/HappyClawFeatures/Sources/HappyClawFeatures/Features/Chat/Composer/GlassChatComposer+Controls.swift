@@ -100,6 +100,9 @@ extension GlassChatComposer {
     #if os(macOS)
     func handleMacImageDrop(_ providers: [NSItemProvider]) -> Bool {
         var accepted = false
+        // Pin the drop target: encoding is async (RFC-0003 P0-6), the session may change meanwhile.
+        let targetSessionKey = scene.activeSessionKey
+        let generation = store.loginGeneration
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 accepted = true
@@ -111,7 +114,7 @@ extension GlassChatComposer {
                     Task { @MainActor in
                         guard let fileData,
                               let attachment = await ChatImageCodec.makeOutgoingAttachmentOffMain(from: fileData, fileName: fileName) else { return }
-                        scene.addComposerAttachment(attachment)
+                        scene.addComposerAttachment(attachment, to: targetSessionKey, generation: generation)
                         store.showToast("已添加拖入图片 \(fileName)")
                     }
                 }
@@ -121,7 +124,7 @@ extension GlassChatComposer {
                     guard let data else { return }
                     Task { @MainActor in
                         guard let attachment = await ChatImageCodec.makeOutgoingAttachmentOffMain(from: data, fileName: "dropped.png") else { return }
-                        scene.addComposerAttachment(attachment)
+                        scene.addComposerAttachment(attachment, to: targetSessionKey, generation: generation)
                         store.showToast("已添加拖入图片")
                     }
                 }
