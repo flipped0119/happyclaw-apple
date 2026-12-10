@@ -176,7 +176,7 @@ extension AppStore {
 
         do {
             let expectedRunId = (effectiveAction == .steer || effectiveAction == .interruptAndRun)
-                ? activeRunIdBySessionKey[key]
+                ? steerRunIdHint(for: key)
                 : nil
             let response = try await client.actOnFollowUp(
                 chatJid: key,

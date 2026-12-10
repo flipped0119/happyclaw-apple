@@ -1660,8 +1660,7 @@ extension AppStore {
             if activeSessionKey == key { requestScrollToBottom() }
             appEnvironment?.requestScrollToBottom(for: key)
             if response.deduplicated == true {
-                // Server already accepted this `clientMessageId` earlier (e.g. before a restart).
-                // Refresh authoritative history instead of blindly starting a run spinner that may already be done.
+                // Server already accepted this `clientMessageId` earlier (e.g. before a restart): refresh history, don't start a spinner.
                 taskScope.spawn { [weak self] in
                     guard let self, scope.isActive else { return }
                     let dedupStartLiveGen = self.currentLiveMessageGen(for: key)
@@ -1680,6 +1679,7 @@ extension AppStore {
             } else if response.disposition == "started" {
                 startRun(chatJid: key, runId: response.runId)
             } else if isQueued {
+                adoptQueuedRunId(chatJid: key, runId: response.runId)
                 var queue = followUpsBySessionKey[key] ?? []
                 if !queue.contains(where: { $0.id == messageId }) {
                     queue.append(

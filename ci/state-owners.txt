@@ -22,6 +22,7 @@ file	AppStore+SystemIntegration.swift	#100	Notifications, system routes, snapsho
 file	AppStore+WebSocketAndDemo.swift	#111,#80,#81	Lifecycle resync (#80), WS event routing (#111), Demo mode (#81)
 file	AppStore+Workflows.swift	#94	Automations & inbox workflows (M4 AutomationsStore)
 file	AppStore+WorkspacesAndChat.swift	#91,#93	Chat state (#91) and workspace state (#93)
+file	ChatRunAdoption.swift	#91	Adopt the run id of a queued send for steer (M1 ChatStore)
 file	AppStore.swift	#82,#83	AppStore facade retired after AccountSession (#82) and domain splits (#83)
 file	HCSharedAppData.swift	#82,#83	Shared cross-window data migrated to AppEnvironment / AccountSession (#82) and retired (#83)
 file	MessageOutboxStore.swift	#91	Pending outgoing message persistence (M1 ChatStore / N5 LocalStore)
