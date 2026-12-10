@@ -128,13 +128,6 @@ struct ChatFeatureView: View {
 
     private var chatContentVStack: some View {
         VStack(spacing: 0) {
-                if !store.wsConnected {
-                    Button { Task { await store.reconnectChat() } } label: {
-                        Label("正在重新连接… 点此立即重连", systemImage: "wifi.exclamationmark")
-                            .font(.caption).frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.plain).foregroundStyle(palette.warning)
-                }
                 if let key = scene.activeSessionKey, let wait = store.usageLimitWaits[key], let at = wait.resumeAt {
                     TimelineView(.periodic(from: .now, by: 30)) { context in
                         Label(HCUsageWaitText.message(resumeAt: at, now: context.date), systemImage: "hourglass")
@@ -517,6 +510,7 @@ struct ChatFeatureView: View {
 
     var body: some View {
         chatContentVStack
+            .overlay(alignment: .top) { ChatReconnectBanner() }
             .navigationTitle(scene.selectedSession?.name ?? "HappyClaw")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
