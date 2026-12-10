@@ -32,8 +32,12 @@ MODEL_RE = re.compile(r"claude-opus-[A-Za-z0-9.-]+")
 
 def fingerprint(base: str, head: str, cwd: str | None = None) -> str:
     # Pin every knob that user/system git config could change, so a local stamp and CI agree.
-    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
-    diff = subprocess.run(["git", "-c", "core.quotePath=true", "diff", "--no-color", "--no-ext-diff",
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT") and not k.startswith("GIT_CONFIG_KEY_")
+           and not k.startswith("GIT_CONFIG_VALUE_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    diff = subprocess.run(["git", "-c", "core.quotePath=true", "-c", f"diff.orderFile={os.devnull}",
+                           "-c", "diff.suppressBlankEmpty=false", "diff", "--no-color", "--no-ext-diff",
                            "--no-textconv", "--no-renames", "--binary", "--full-index",
                            "--diff-algorithm=myers", "--no-indent-heuristic", "--src-prefix=a/",
                            "--dst-prefix=b/", "-U3", "--no-relative", f"{base}...{head}"],
@@ -112,7 +116,7 @@ def _self_test_fingerprint() -> None:
             assert fp not in seen, f"fingerprint unchanged after editing {name}"
             seen.add(fp)
         git("config", "diff.noprefix", "true"); git("config", "diff.algorithm", "histogram")
-        git("config", "diff.context", "7")
+        git("config", "diff.context", "7"); git("config", "diff.suppressBlankEmpty", "true")
         assert fingerprint("base", "HEAD", cwd=d) == fp, "repo git config changed the fingerprint"
 
 
