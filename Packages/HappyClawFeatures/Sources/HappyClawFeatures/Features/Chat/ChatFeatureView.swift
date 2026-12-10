@@ -39,6 +39,9 @@ struct ChatFeatureView: View {
     @State var scroll = ChatScrollController()
     @State var viewport = SwiftUIChatViewportAdapter()
     @State private var lastAutoPaginatedOldestId: String?
+    @State private var renderWindow = ChatRenderWindow()
+    /// 打开会话时记住的阅读位置；窗口始终包含它，恢复位置时目标行已渲染。
+    @State private var renderTargetId: String?
     @State var isSearchBarVisible = false
     @State var inChatSearchQuery = ""
     @State var cachedSearchMatchIds: [String] = []
@@ -115,6 +118,7 @@ struct ChatFeatureView: View {
     }
 
     func requestSearchJump(to messageId: String) {
+        renderWindow.include(messageId, in: scene.activeMessages, sessionKey: scene.activeSessionKey)
         scroll.perform(.searchJump(messageId: messageId))
     }
 
@@ -185,7 +189,8 @@ struct ChatFeatureView: View {
                         } else if scene.activeMessages.isEmpty && !scene.activeReducer.shouldDisplayLiveTurn {
                             emptyConversationHero
                         } else {
-                            if scene.activeHasMoreMessages {
+                            let rendered = renderWindow.visible(scene.activeMessages, sessionKey: scene.activeSessionKey, including: renderTargetId)
+                            if scene.activeHasMoreMessages || rendered.startIndex > 0 {
                                 Button {
                                     loadOlderMessagesKeepingPosition()
                                 } label: {
@@ -209,9 +214,10 @@ struct ChatFeatureView: View {
                                 .onAppear {
                                     // Automatic cursor-based pagination ONLY after the user actually scrolled up away from bottom,
                                     // deduplicated by oldest message ID so short conversations never enter a reload loop.
+                                    // 本地放出只跟手指走：初始定位期间远离底部不算，否则打开时会一页页放满。
                                     guard !scene.isLoadingOlderMessages,
-                                          (scroll.isUserScrolling || scroll.isFarFromBottom),
-                                          let oldestId = scene.activeMessages.first?.id,
+                                          scroll.isUserScrolling || (scroll.isFarFromBottom && rendered.startIndex == 0),
+                                          let oldestId = rendered.first?.id,
                                           oldestId != lastAutoPaginatedOldestId else {
                                         return
                                     }
@@ -219,7 +225,7 @@ struct ChatFeatureView: View {
                                     loadOlderMessagesKeepingPosition()
                                 }
                             }
-                            ForEach(scene.activeMessages) { message in
+                            ForEach(rendered) { message in
                                 ChatMessageRow(message: message, state: ChatMessageRowState(message: message, store: store, scene: scene)).equatable()
                                     // One container per message so UI tests can address a row by id.
                                     .accessibilityElement(children: .contain)
@@ -394,6 +400,7 @@ struct ChatFeatureView: View {
                     .onAppear {
                         viewport.proxy = proxy
                         bindScrollEnvironment()
+                        renderTargetId = rememberedAnchorId()
                         scroll.handle(.mount(sessionKey: scene.activeSessionKey))
                     }
                     .onChange(of: scene.scrollToBottomTrigger) { _, _ in
@@ -465,6 +472,7 @@ struct ChatFeatureView: View {
                 // clear search/pagination chrome for the new session.
                 scroll.handle(.sessionWillChange(oldKey: oldKey))
                 lastAutoPaginatedOldestId = nil
+                renderTargetId = rememberedAnchorId()
                 isSearchBarVisible = false
                 inChatSearchQuery = ""
                 cachedSearchMatchIds = []
@@ -714,12 +722,25 @@ struct ChatFeatureView: View {
         #endif
     }
 
+    private func rememberedAnchorId() -> String? {
+        guard let key = scene.activeSessionKey,
+              case let .anchor(id) = store.initialScrollPlacement(for: key) else { return nil }
+        return id
+    }
+
     /// Loads an older page and keeps the row the reader was looking at in place.
     private func loadOlderMessagesKeepingPosition() {
         let anchorId = viewport.topVisibleId(in: scene.activeMessages)
         let ticket = scroll.beginPagination()
+        let key = scene.activeSessionKey
+        // 本地还有未渲染的更早消息时先放出它们，不走网络。
+        if renderWindow.revealOlder(scene.activeMessages, sessionKey: key, including: renderTargetId) {
+            if let anchorId { scroll.finishPagination(ticket, anchorId: anchorId) }
+            return
+        }
         Task {
             await scene.loadOlderMessages()
+            if scene.activeSessionKey == key { renderWindow.revealAll(scene.activeMessages, sessionKey: key) }
             if let anchorId { scroll.finishPagination(ticket, anchorId: anchorId) }
         }
     }
