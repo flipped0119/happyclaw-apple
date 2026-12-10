@@ -553,7 +553,8 @@ class AuditRegressionTest
   end
 
   # The iPad UI tests run as shards listing test classes; a new UITests class must join one shard
-  # or it would silently never run on iPad.
+  # or it would silently never run on iPad. UI test classes subclass XCTestCase directly (one
+  # declaration per line); a shared base test class would need this scan extended.
   def test_ipad_ui_test_shards_cover_every_ui_test_class
     root = File.expand_path('..', __dir__)
     workflow = YAML.load_file(File.join(root, '.github/workflows/ios-ci.yml'))

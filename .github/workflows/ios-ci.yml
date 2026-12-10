@@ -524,10 +524,21 @@ jobs:
             only: ""
           - family: ipad
             shard: "1"
-            only: HappyClawTests HappyClawUITests/HappyClawLoopbackE2EUITests HappyClawUITests/HappyClawSmokeUITests HappyClawUITests/HappyClawNavigationUITests HappyClawUITests/HappyClawSessionPagingUITests HappyClawUITests/HappyClawChatResumeUITests
+            only: >-
+              HappyClawTests
+              HappyClawUITests/HappyClawLoopbackE2EUITests
+              HappyClawUITests/HappyClawSmokeUITests
+              HappyClawUITests/HappyClawNavigationUITests
+              HappyClawUITests/HappyClawSessionPagingUITests
+              HappyClawUITests/HappyClawChatResumeUITests
           - family: ipad
             shard: "2"
-            only: HappyClawUITests/HappyClawScrollRestoreUITests HappyClawUITests/HappyClawSceneRebuildUITests HappyClawUITests/HappyClawLiveResumeUITests HappyClawUITests/HappyClawAppLockUITests HappyClawUITests/HappyClawScrollPerformanceUITests
+            only: >-
+              HappyClawUITests/HappyClawScrollRestoreUITests
+              HappyClawUITests/HappyClawSceneRebuildUITests
+              HappyClawUITests/HappyClawLiveResumeUITests
+              HappyClawUITests/HappyClawAppLockUITests
+              HappyClawUITests/HappyClawScrollPerformanceUITests
     if: ${{ !cancelled() && needs.repo-checks.result == 'success' && (inputs.full || (github.event_name == 'workflow_dispatch' && inputs.ui_tests) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-ui-tests'))) }}
     runs-on: xcode-27
     # ~25-30 min of tests plus the build and a cold simulator boot (per iPhone job or iPad shard).
