@@ -13,7 +13,7 @@ struct MarkdownImageView: View {
     let alt: String
     let source: MarkdownImageSource
 
-    private enum Phase { case loading, awaitingConsent(String), loaded(Data, ChatBitmap), failed(String) }
+    private enum Phase { case loading, awaitingConsent(String), loaded(Data, ChatBitmap, slot: String), failed(String) }
     @State private var phase: Phase = .loading
     /// Remote images wait for a tap: auto-loading would let any URL in a reply track the reader.
     @State private var remoteAllowed = false
@@ -44,7 +44,7 @@ struct MarkdownImageView: View {
     @ViewBuilder
     private var content: some View {
         switch phase {
-        case .loaded(let data, let bitmap):
+        case .loaded(let data, let bitmap, _):
             Button {
                 HCHaptics.light()
                 presented = LoadedImage(data: data, bitmap: bitmap, identity: identity)
@@ -106,14 +106,14 @@ struct MarkdownImageView: View {
         guard let images = store.accountSession?.markdownImageStore else { phase = .failed("图片无法加载"); return }
         if case .remote(let url) = source, !remoteAllowed,
            images.cachedData(forKey: MarkdownImageStore.remoteCacheKey(url)) == nil {
-            guard url.scheme?.lowercased() == "https" else { phase = .failed("仅支持加载 https 外链图片"); return }
+            guard MarkdownImageStore.allowsRemoteURL(url) else { phase = .failed("仅支持加载公网 https 外链图片"); return }
             phase = .awaitingConsent(url.host() ?? url.absoluteString)
             return
         }
         let slot = (sessionKey ?? "") + "|" + identity
         if let restored = images.decoded(forKey: slot) {
-            phase = .loaded(restored.data, restored.bitmap)
-        } else if case .loaded = phase {} else { phase = .loading }
+            phase = .loaded(restored.data, restored.bitmap, slot: slot)
+        } else if case .loaded(_, _, let shown) = phase, shown == slot {} else { phase = .loading }
         guard let data = await images.load(source, sessionKey: sessionKey, for: store) else {
             // A failed refresh keeps a still-valid image that was restored for this slot.
             if !Task.isCancelled, !(phaseIsLoaded) { phase = .failed("图片无法加载") }
@@ -127,7 +127,7 @@ struct MarkdownImageView: View {
         guard !Task.isCancelled else { return }
         guard let bitmap else { phase = .failed("图片格式不受支持"); return }
         images.storeDecoded(.init(data: data, bitmap: bitmap), forKey: slot)
-        phase = .loaded(data, bitmap)
+        phase = .loaded(data, bitmap, slot: slot)
     }
 }
 

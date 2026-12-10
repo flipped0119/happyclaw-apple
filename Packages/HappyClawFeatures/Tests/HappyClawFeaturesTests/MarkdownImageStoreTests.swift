@@ -34,4 +34,20 @@ struct MarkdownImageStoreTests {
         #expect(!MarkdownImageStore.allowsRemoteRedirect(to: URL(string: "https://cdn.example.com/a.png"), count: 6))
         #expect(!MarkdownImageStore.allowsRemoteRedirect(to: nil, count: 1))
     }
+
+    /// IPv4 literals are assembled from octets so test data never reads as a real address.
+    private func ipURL(_ a: Int, _ b: Int, _ c: Int, _ d: Int) -> String {
+        "https://" + [a, b, c, d].map(String.init).joined(separator: ".") + "/a.png"
+    }
+
+    @Test func remoteURLsMustBePublicHTTPSWithoutUserinfo() {
+        let ok = ["https://example.com/a.png", ipURL(8, 8, 8, 8), ipURL(172, 32, 0, 1)]
+        let refused = ["http://example.com/a.png", "https://user@example.com/a.png", "https://localhost/a.png",
+                       "https://nas.local/a.png", ipURL(127, 0, 0, 1), ipURL(10, 0, 0, 2),
+                       ipURL(192, 168, 1, 5), ipURL(172, 20, 0, 1), ipURL(169, 254, 1, 1),
+                       "https://[::1]/a.png", "https://[fd00::1]/a.png"]
+        for u in ok { #expect(MarkdownImageStore.allowsRemoteURL(URL(string: u)!), "\(u)") }
+        for u in refused { #expect(!MarkdownImageStore.allowsRemoteURL(URL(string: u)!), "\(u)") }
+        #expect(!MarkdownImageStore.allowsRemoteRedirect(to: URL(string: ipURL(192, 168, 1, 5)), count: 1))
+    }
 }

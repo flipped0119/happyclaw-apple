@@ -42,10 +42,15 @@ final class MarkdownImageStore {
     private let decodedCache: NSCache<NSString, Decoded> = {
         let cache = NSCache<NSString, Decoded>()
         cache.countLimit = 60
+        // Each entry holds source bytes plus a bitmap of up to 2048px (~16MB): bound by memory, not count.
+        cache.totalCostLimit = 128 * 1024 * 1024
         return cache
     }()
     func decoded(forKey key: String) -> Decoded? { decodedCache.object(forKey: key as NSString) }
-    func storeDecoded(_ decoded: Decoded, forKey key: String) { decodedCache.setObject(decoded, forKey: key as NSString) }
+    func storeDecoded(_ decoded: Decoded, forKey key: String) {
+        let cost = decoded.data.count + decoded.bitmap.cgImage.bytesPerRow * decoded.bitmap.cgImage.height
+        decodedCache.setObject(decoded, forKey: key as NSString, cost: cost)
+    }
 
     func cachedData(forKey key: String) -> Data? { cache.object(forKey: key as NSString) as Data? }
 
@@ -125,13 +130,36 @@ final class MarkdownImageStore {
         return response.expectedContentLength <= Int64(byteLimit)
     }
 
-    /// Redirects stay on https and stop after 5 hops.
+    /// Remote images must be https without userinfo (which can disguise the host) and must not
+    /// point at this device or a literal private address on the local network.
+    nonisolated static func allowsRemoteURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+              let host = url.host()?.lowercased(), !host.isEmpty else { return false }
+        if host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local") { return false }
+        let bare = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        let octets = bare.split(separator: ".").compactMap { UInt8($0) }
+        if octets.count == 4, bare.split(separator: ".").count == 4 {
+            switch (octets[0], octets[1]) {
+            case (0, _), (10, _), (127, _), (169, 254), (192, 168): return false
+            case (172, 16...31), (100, 64...127): return false
+            default: return true
+            }
+        }
+        if bare.contains(":") {
+            return !(bare == "::1" || bare == "::" || bare.hasPrefix("fe80") || bare.hasPrefix("fc") || bare.hasPrefix("fd"))
+        }
+        return true
+    }
+
+    /// Redirects stay on allowed hosts and stop after 5 hops.
     nonisolated static func allowsRemoteRedirect(to url: URL?, count: Int) -> Bool {
-        count <= 5 && url?.scheme?.lowercased() == "https"
+        guard count <= 5, let url else { return false }
+        return allowsRemoteURL(url)
     }
 
     /// Anonymous https fetch with a hard byte cap, off the main actor.
     private nonisolated static func fetchRemote(_ url: URL) async -> Data? {
+        guard allowsRemoteURL(url) else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.httpShouldHandleCookies = false
         return await RemoteFetch().run(request)
