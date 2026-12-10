@@ -46,4 +46,27 @@ final class InlineMarkdownCJKTests: XCTestCase {
         XCTAssertEqual(InlineMarkdown.plainPreview("## 标题\n- 第一项 `code`\n> 引用"), "标题 第一项 code 引用")
         XCTAssertEqual(InlineMarkdown.plainPreview("查到了。**拍摄时间是昨天**，并非实时"), "查到了。拍摄时间是昨天，并非实时")
     }
+
+    func testZeroWidthSpaceRemovalKeepsAttributesAndRemovesAll() {
+        var source = AttributedString("\u{200B}甲\u{200B}\u{200B}乙")
+        var bold = AttributedString("丙\u{200B}丁\u{200B}")
+        bold.inlinePresentationIntent = .stronglyEmphasized
+        source.append(bold)
+        let result = InlineMarkdown.removingZeroWidthSpaces(from: source)
+        XCTAssertEqual(String(result.characters), "甲乙丙丁")
+        let boldText = result.runs.compactMap { run -> String? in
+            guard run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true else { return nil }
+            return String(result[run.range].characters)
+        }
+        XCTAssertEqual(boldText.joined(), "丙丁")
+    }
+
+    func testLongCJKReplyParsesWithoutQuadraticCleanup() {
+        let raw = String(repeating: "**结论。**正文继续，", count: 2_000)
+        let start = Date()
+        let parsed = InlineMarkdown.attributed(raw, cacheResult: false)
+        XCTAssertNotNil(parsed)
+        XCTAssertFalse(String(parsed!.characters).contains("\u{200B}"))
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2.0)
+    }
 }
