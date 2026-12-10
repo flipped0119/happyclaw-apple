@@ -44,6 +44,8 @@ public enum MarkdownImageSource: Sendable, Equatable, Hashable {
         if let cut = value.firstIndex(where: { $0 == "?" || $0 == "#" }) { value = String(value[..<cut]) }
         var path = value.removingPercentEncoding ?? value
         if path.range(of: #"^/*[A-Za-z][A-Za-z0-9+.-]*:"#, options: .regularExpression) != nil { return nil } // after decoding too
+        // Backslashes and control characters (NUL included) never belong in a workspace path.
+        if path.unicodeScalars.contains(where: { $0 == "\\" || $0.value < 0x20 || $0.value == 0x7F }) { return nil }
         while path.hasPrefix("./") { path.removeFirst(2) }
         while path.hasPrefix("/") { path.removeFirst() }
         let parts = path.split(separator: "/", omittingEmptySubsequences: true)

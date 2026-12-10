@@ -126,6 +126,9 @@ struct MarkdownImageView: View {
             phase = .awaitingConsent(url.host() ?? url.absoluteString)
             return
         }
+        if case .workspace(let path) = source, !MarkdownImageStore.isImagePath(path) {
+            phase = .unsupported("不是图片文件"); return
+        }
         if let restored = images.decoded(forKey: slot) {
             phase = .loaded(restored.data, restored.bitmap, slot: slot)
         } else if case .loaded(_, _, let shown) = phase, shown == slot {} else { phase = .loading }

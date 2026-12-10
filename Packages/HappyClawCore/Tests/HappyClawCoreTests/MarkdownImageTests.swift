@@ -31,6 +31,8 @@ struct MarkdownImageTests {
         #expect(MarkdownImageSource.resolve("data:image/png;base64,AAAA") == nil)
         #expect(MarkdownImageSource.resolve("file:///etc/passwd") == nil)
         #expect(MarkdownImageSource.resolve("") == nil)
+        #expect(MarkdownImageSource.resolve("a\\..\\b.png") == nil)
+        #expect(MarkdownImageSource.resolve("a%00.png") == nil)
     }
 
     @Test func inlineImagesStayInParagraph() {

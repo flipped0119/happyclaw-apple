@@ -65,6 +65,7 @@ struct MarkdownImageStoreTests {
         #expect(!MarkdownImageStore.isPublicIPv4(ip(203, 0, 113, 9)))
         #expect(MarkdownImageStore.isPublicIPv4(ip(203, 0, 114, 9)))
         #expect(!MarkdownImageStore.isPublicIPv4(ip(198, 51, 100, 1)))
+        #expect(!MarkdownImageStore.isPublicIPv4(ip(192, 88, 99, 1)))
         #expect(MarkdownImageStore.isPublicIPv4(ip(198, 51, 101, 1)))
         #expect(!MarkdownImageStore.isPublicIPv4(ip(192, 0, 2, 1)))
         #expect(MarkdownImageStore.isPublicIPv4(ip(192, 0, 3, 1)))
@@ -77,5 +78,10 @@ struct MarkdownImageStoreTests {
             #expect(!MarkdownImageStore.allowsRemoteURL(URL(string: "https://\(host)/a.png")!), "\(host)")
         }
         #expect(MarkdownImageStore.allowsRemoteURL(URL(string: "https://[2002:808:808::1]/a.png")!))
+    }
+
+    @Test func onlyImageFilesAreDownloadedFromTheWorkspace() {
+        for p in ["a.png", "dir/b.JPG", "c.jpeg", "d.webp", "e.heic", "f.gif"] { #expect(MarkdownImageStore.isImagePath(p), "\(p)") }
+        for p in [".env", "secrets.json", "notes", "a.png.txt"] { #expect(!MarkdownImageStore.isImagePath(p), "\(p)") }
     }
 }

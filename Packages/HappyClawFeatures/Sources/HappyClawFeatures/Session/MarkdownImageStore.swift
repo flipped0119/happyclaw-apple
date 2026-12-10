@@ -195,7 +195,7 @@ final class MarkdownImageStore {
     private nonisolated static let reservedIPv4: [(UInt32, UInt32)] = [
         (0x0000_0000, 8), (0x0A00_0000, 8), (0x6440_0000, 10), (0x7F00_0000, 8), (0xA9FE_0000, 16),
         (0xAC10_0000, 12), (0xC000_0000, 24), (0xC000_0200, 24), (0xC0A8_0000, 16), (0xC612_0000, 15),
-        (0xC633_6400, 24), (0xCB00_7100, 24), (0xE000_0000, 3),   // last: multicast and reserved
+        (0xC058_6300, 24), (0xC633_6400, 24), (0xCB00_7100, 24), (0xE000_0000, 3),   // last: multicast and reserved
     ]
 
     nonisolated static func isPublicIPv4(_ ip: UInt32) -> Bool {
@@ -218,6 +218,12 @@ final class MarkdownImageStore {
     }
 
     /// Remote images only load after the user asks (they leak IP and read time to the host).
+    /// Workspace files are only downloaded when they look like images, so `![](.env)` costs nothing.
+    nonisolated static func isImagePath(_ path: String) -> Bool {
+        let ext = (path as NSString).pathExtension.lowercased()
+        return ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff", "avif"].contains(ext)
+    }
+
     static func remoteCacheKey(_ url: URL) -> String { "remote:" + url.absoluteString }
     /// One key for both the shared download and the byte cache, so the two never drift apart.
     static func workspaceCacheKey(_ path: String, _ workspace: WorkspaceContext?) -> String {
@@ -284,7 +290,7 @@ final class MarkdownImageStore {
             cache.setObject(data as NSData, forKey: key as NSString, cost: data.count)
             return data
         case .workspace(let path):
-            guard let workspace else { return nil }
+            guard let workspace, Self.isImagePath(path) else { return nil }
             let key = Self.workspaceCacheKey(path, workspace)
             if let at = workspaceFetchedAt[key], Date().timeIntervalSince(at) < Self.workspaceTTL,
                let hit = cachedData(forKey: key) { return hit }
