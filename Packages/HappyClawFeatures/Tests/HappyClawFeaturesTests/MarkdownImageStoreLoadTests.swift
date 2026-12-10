@@ -4,7 +4,7 @@ import HappyClawSession
 @testable import HappyClawFeatures
 
 /// A fake remote fetch: counts calls, holds them until `open()`, and records cancellation.
-/// Waiters are woken by continuations, so tests never spin.
+/// Gate waiters are woken by continuations rather than polling.
 private actor FetchGate {
     private(set) var calls = 0
     private(set) var sawCancel = false
@@ -61,7 +61,8 @@ struct MarkdownImageStoreLoadTests {
         let second = Task { await store.load(.remote(url), workspace: nil, scope: scope) }
         await gate.until { calls, _ in calls == 1 }
         // Wait for the second row to join the running request, so a later cache hit can't fake sharing.
-        while store.waiterCount(forRemote: url) < 2 { await Task.yield() }
+        for _ in 0..<1_000 where store.waiterCount(forRemote: url) < 2 { await Task.yield() }
+        #expect(store.waiterCount(forRemote: url) == 2)
         await gate.open()
         #expect(await first.value == Data([1, 2, 3]))
         #expect(await second.value == Data([1, 2, 3]))
