@@ -60,7 +60,8 @@ struct MarkdownImageStoreLoadTests {
         let first = Task { await store.load(.remote(url), workspace: nil, scope: scope) }
         let second = Task { await store.load(.remote(url), workspace: nil, scope: scope) }
         await gate.until { calls, _ in calls == 1 }
-        await Task.yield()
+        // Wait for the second row to join the running request, so a later cache hit can't fake sharing.
+        while store.waiterCount(forRemote: url) < 2 { await Task.yield() }
         await gate.open()
         #expect(await first.value == Data([1, 2, 3]))
         #expect(await second.value == Data([1, 2, 3]))

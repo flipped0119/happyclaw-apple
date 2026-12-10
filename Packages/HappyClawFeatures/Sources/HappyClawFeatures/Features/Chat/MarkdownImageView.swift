@@ -1,4 +1,3 @@
-import CryptoKit
 import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
@@ -41,7 +40,7 @@ struct MarkdownImageView: View {
     var body: some View {
         content
             .task(id: identity + "|" + (sessionKey ?? "") + (remoteAllowed ? "|allowed" : "") + "|\(attempt)") { await load() }
-            .onChange(of: identity) { attempt = 0 }
+            .onChange(of: identity) { attempt = 0; presented = nil }
             .hcImageViewerCover(item: $presented) { item in
                 MarkdownImageLightboxView(data: item.data, bitmap: item.bitmap, identity: item.identity, saveKey: item.saveKey, alt: alt)
             }
@@ -145,10 +144,9 @@ struct MarkdownImageView: View {
         }
         // Unchanged bytes: the shown bitmap is still right, so skip hashing and decoding again.
         if case .loaded(let shownData, _, let shown) = phase, shown == slot, shownData.count == data.count, shownData == data { return }
+        // Decoded bitmaps live only in the store's account-scoped cache (no second shared copy).
         let bitmap = await OffMainWork.run(priority: .userInitiated) {
-            // Content-addressed so a regenerated file at the same path never reuses a stale bitmap.
-            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-            return ChatImageCodec.bitmap(from: data, cacheKey: "md:" + digest, maxDimension: 2048)
+            ChatImageCodec.bitmap(from: data, cacheKey: nil, maxDimension: 2048)
         }
         guard !Task.isCancelled else { return }
         guard let bitmap else { phase = .failed("图片格式不受支持"); return }

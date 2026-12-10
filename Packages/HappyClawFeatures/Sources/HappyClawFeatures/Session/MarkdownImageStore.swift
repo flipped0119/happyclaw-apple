@@ -63,6 +63,8 @@ final class MarkdownImageStore {
     }()
     private struct Flight { let task: Task<Data?, Never>; var waiters: Set<UUID> }
     private var inFlight: [String: Flight] = [:]
+    /// Rows currently waiting on a shared download (for tests).
+    func waiterCount(forRemote url: URL) -> Int { inFlight[Self.remoteCacheKey(url)]?.waiters.count ?? 0 }
     func decoded(forKey key: String) -> Decoded? { decodedCache.object(forKey: key as NSString) }
     func storeDecoded(_ decoded: Decoded, forKey key: String) {
         let cost = decoded.data.count + decoded.bitmap.cgImage.bytesPerRow * decoded.bitmap.cgImage.height

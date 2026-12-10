@@ -125,8 +125,9 @@ enum ChatImageCodec {
         return nil
     }
 
-    static func bitmap(from data: Data, cacheKey: String, maxDimension: Int = 4096) -> ChatBitmap? {
-        if let hit = ChatImageMemoryCache.shared.image(forKey: cacheKey) { return ChatBitmap(cgImage: hit) }
+    /// `cacheKey: nil` decodes without touching the shared memory cache (for callers with their own).
+    static func bitmap(from data: Data, cacheKey: String?, maxDimension: Int = 4096) -> ChatBitmap? {
+        if let cacheKey, let hit = ChatImageMemoryCache.shared.image(forKey: cacheKey) { return ChatBitmap(cgImage: hit) }
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -134,7 +135,7 @@ enum ChatImageCodec {
                 kCGImageSourceShouldCacheImmediately: true,
                 kCGImageSourceThumbnailMaxPixelSize: maxDimension
               ] as CFDictionary) else { return nil }
-        ChatImageMemoryCache.shared.store(image, forKey: cacheKey, byteCost: image.bytesPerRow * image.height)
+        if let cacheKey { ChatImageMemoryCache.shared.store(image, forKey: cacheKey, byteCost: image.bytesPerRow * image.height) }
         return ChatBitmap(cgImage: image)
     }
     static func attachmentBitmap(_ attachment: MessageAttachment) -> ChatBitmap? {
