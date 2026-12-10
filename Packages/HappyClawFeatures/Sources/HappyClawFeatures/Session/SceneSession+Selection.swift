@@ -406,11 +406,16 @@ extension SceneSession {
                 && !scene.hasNonWhitespaceComposerDraft
                 && scene.composerAttachments.isEmpty
             if scene.selectedWorkspaceJid == nil || scene.hasProvisionalCacheSeed || canUpgradeEmpty {
-                let candidateWs = scene.hasProvisionalCacheSeed
-                    ? (savedWs.flatMap { id in list.contains(where: { $0.jid == id }) ? id : nil } ?? list.first?.jid)
-                    : (scene.selectedWorkspaceJid.flatMap { id in list.contains(where: { $0.jid == id }) ? id : nil }
-                        ?? savedWs.flatMap { id in list.contains(where: { $0.jid == id }) ? id : nil }
-                        ?? list.first?.jid)
+                // Resolve `candidateWs` with the exact priority order used by `resolveSeedSelection`
+                // (`sceneSelected -> saved -> storeSelected -> first`, ignoring `sceneSelected` on
+                // provisional cache-seed upgrades) so we never seed before that workspace's page 1 loads.
+                let candidateWs = preferredSeedWorkspaceJid(
+                    workspaceJids: list.map(\.jid),
+                    isProvisionalReconcile: scene.hasProvisionalCacheSeed,
+                    sceneSelectedWorkspaceJid: scene.selectedWorkspaceJid,
+                    savedWorkspaceJid: savedWs,
+                    storeSelectedWorkspaceJid: store.selectedWorkspaceJid
+                )
                 guard let candidateWs, loadedWorkspaceJids.contains(candidateWs) else { continue }
                 if let target = scene.applySeedSelectionIfReady(respectPendingSystemRoute: true) {
                     enqueueLoad(for: scene, target: target)
@@ -581,14 +586,29 @@ extension SceneSession {
         )
     }
 
+    /// Shared workspace priority rule used by both `reconcileAfterWorkspacesRefresh` and `resolveSeedSelection`.
+    nonisolated static func preferredSeedWorkspaceJid(
+        workspaceJids: [String],
+        isProvisionalReconcile: Bool,
+        sceneSelectedWorkspaceJid: String?,
+        savedWorkspaceJid: String?,
+        storeSelectedWorkspaceJid: String?
+    ) -> String? {
+        let valid: (String?) -> String? = { candidate in
+            guard let candidate, workspaceJids.contains(candidate) else { return nil }
+            return candidate
+        }
+        if !isProvisionalReconcile, let existingWs = valid(sceneSelectedWorkspaceJid) {
+            return existingWs
+        }
+        return valid(savedWorkspaceJid) ?? valid(storeSelectedWorkspaceJid) ?? workspaceJids.first
+    }
+
     /// Pure decision table for initial and post-cache-hydration workspace/session seeding.
     nonisolated static func resolveSeedSelection(_ inputs: SeedSelectionInputs) -> SeedSelectionDecision {
-        guard inputs.isConnected,
-              !inputs.workspaceJids.isEmpty,
-              !inputs.hasBlockingPendingSystemRoute else {
+        guard inputs.isConnected, !inputs.workspaceJids.isEmpty, !inputs.hasBlockingPendingSystemRoute else {
             return .noOp
         }
-
         let isAwaitingInitialLiveWorkspaces = inputs.needsLiveBootstrapAfterCacheHydration
             && (!inputs.hasAuthenticatedUser || inputs.isLoadingSessions || inputs.hasPendingLiveBootstrapTask)
         let isProvisionalReconcile = inputs.hasProvisionalCacheSeed && !isAwaitingInitialLiveWorkspaces
@@ -597,31 +617,20 @@ extension SceneSession {
             && !inputs.hasActiveNewSessionSheet
             && !inputs.hasComposerDraftText
             && !inputs.hasComposerAttachments
-
         guard inputs.sceneSelectedWorkspaceJid == nil || isProvisionalReconcile || canUpgradeZeroSessionSelection else {
             return .noOp
         }
-
-        let validWorkspace: (String?) -> String? = { candidate in
-            guard let candidate, inputs.workspaceJids.contains(candidate) else { return nil }
-            return candidate
-        }
         let validSession: (String, String?) -> String? = { wsJid, candidate in
-            guard let candidate, inputs.sessionIdsByWorkspace[wsJid]?.contains(candidate) == true else {
-                return nil
-            }
+            guard let candidate, inputs.sessionIdsByWorkspace[wsJid]?.contains(candidate) == true else { return nil }
             return candidate
         }
-
-        let jid: String?
-        if !isProvisionalReconcile, let existingWs = validWorkspace(inputs.sceneSelectedWorkspaceJid) {
-            jid = existingWs
-        } else {
-            jid = validWorkspace(inputs.savedWorkspaceJid)
-                ?? validWorkspace(inputs.storeSelectedWorkspaceJid)
-                ?? inputs.workspaceJids.first
-        }
-        guard let jid else { return .noOp }
+        guard let jid = preferredSeedWorkspaceJid(
+            workspaceJids: inputs.workspaceJids,
+            isProvisionalReconcile: isProvisionalReconcile,
+            sceneSelectedWorkspaceJid: inputs.sceneSelectedWorkspaceJid,
+            savedWorkspaceJid: inputs.savedWorkspaceJid,
+            storeSelectedWorkspaceJid: inputs.storeSelectedWorkspaceJid
+        ) else { return .noOp }
 
         // Require a paired `savedWorkspaceJid == jid` match so an orphaned `savedSessionId` cannot
         // accidentally attach to an unrelated workspace when `savedWorkspaceJid` is absent.
@@ -711,16 +720,12 @@ extension SceneSession {
         guard !hasBlockingRoute else { return nil }
 
         let savedWs = backing.persistsSessionState
-            ? backing.userDefaults.string(forKey: backing.scopedDefaultsKey(AppStore.lastWorkspaceDefaultsKey))
-            : nil
+            ? backing.userDefaults.string(forKey: backing.scopedDefaultsKey(AppStore.lastWorkspaceDefaultsKey)) : nil
         let savedSid = backing.persistsSessionState
-            ? backing.userDefaults.string(forKey: backing.scopedDefaultsKey(AppStore.lastSessionDefaultsKey))
-            : nil
+            ? backing.userDefaults.string(forKey: backing.scopedDefaultsKey(AppStore.lastSessionDefaultsKey)) : nil
 
         // Probe only candidate workspaces and runtimeJid keys instead of snapshotting every loaded session.
-        let candidateWorkspaces = Set(
-            [selectedWorkspaceJid, savedWs, backing.selectedWorkspaceJid, backing.workspaces.first?.jid].compactMap { $0 }
-        )
+        let candidateWorkspaces = Set([selectedWorkspaceJid, savedWs, backing.selectedWorkspaceJid, backing.workspaces.first?.jid].compactMap { $0 })
         var sessionIdsByWorkspace: [String: [String]] = [:]
         var candidateKeys = Set<String>()
         for ws in candidateWorkspaces {
@@ -731,35 +736,22 @@ extension SceneSession {
             }
         }
         let populatedCandidateKeys = candidateKeys.filter { backing.messagesBySessionKey[$0] != nil }
-        let placeholderCandidateKeys = candidateKeys.filter {
-            !(backing.cachePlaceholderIdsBySessionKey[$0]?.isEmpty ?? true)
-        }
+        let placeholderCandidateKeys = candidateKeys.filter { !(backing.cachePlaceholderIdsBySessionKey[$0]?.isEmpty ?? true) }
 
         let inputs = SeedSelectionInputs(
-            isConnected: true,
-            workspaceJids: backing.workspaces.map(\.jid),
-            sessionIdsByWorkspace: sessionIdsByWorkspace,
-            hasBlockingPendingSystemRoute: false,
+            isConnected: true, workspaceJids: backing.workspaces.map(\.jid),
+            sessionIdsByWorkspace: sessionIdsByWorkspace, hasBlockingPendingSystemRoute: false,
             needsLiveBootstrapAfterCacheHydration: backing.needsLiveBootstrapAfterCacheHydration,
-            hasAuthenticatedUser: backing.currentUser != nil,
-            isLoadingSessions: backing.isLoadingSessions,
+            hasAuthenticatedUser: backing.currentUser != nil, isLoadingSessions: backing.isLoadingSessions,
             hasPendingLiveBootstrapTask: backing.pendingLiveBootstrapTask != nil,
-            storeSelectedWorkspaceJid: backing.selectedWorkspaceJid,
-            storeSelectedSessionId: backing.selectedSessionId,
-            pendingOpenChatDetail: backing.pendingOpenChatDetail,
-            populatedMessageSessionKeys: populatedCandidateKeys,
-            nonEmptyPlaceholderSessionKeys: placeholderCandidateKeys,
-            persistsSessionState: backing.persistsSessionState,
-            savedWorkspaceJid: savedWs,
-            savedSessionId: savedSid,
-            sceneSelectedWorkspaceJid: selectedWorkspaceJid,
-            sceneSelectedSessionId: selectedSessionId,
-            sceneExpandedWorkspaces: expandedWorkspaces,
-            hasProvisionalCacheSeed: hasProvisionalCacheSeed,
-            hasActiveNewSessionSheet: newSessionWorkspaceJid != nil,
-            hasComposerDraftText: hasComposerDraft,
-            hasComposerAttachments: !composerAttachments.isEmpty,
-            selectedTab: selectedTab,
+            storeSelectedWorkspaceJid: backing.selectedWorkspaceJid, storeSelectedSessionId: backing.selectedSessionId,
+            pendingOpenChatDetail: backing.pendingOpenChatDetail, populatedMessageSessionKeys: populatedCandidateKeys,
+            nonEmptyPlaceholderSessionKeys: placeholderCandidateKeys, persistsSessionState: backing.persistsSessionState,
+            savedWorkspaceJid: savedWs, savedSessionId: savedSid,
+            sceneSelectedWorkspaceJid: selectedWorkspaceJid, sceneSelectedSessionId: selectedSessionId,
+            sceneExpandedWorkspaces: expandedWorkspaces, hasProvisionalCacheSeed: hasProvisionalCacheSeed,
+            hasActiveNewSessionSheet: newSessionWorkspaceJid != nil, hasComposerDraftText: hasComposerDraft,
+            hasComposerAttachments: !composerAttachments.isEmpty, selectedTab: selectedTab,
             chatInboxPresented: chatInboxPresented
         )
 
@@ -770,26 +762,17 @@ extension SceneSession {
             selectedWorkspaceJid = workspaceJid
             expandedWorkspaces.insert(workspaceJid)
             hasProvisionalCacheSeed = isProvisional
-            if persistDefaults {
-                persistSelectionDefaults(workspaceJid: workspaceJid, sessionId: nil, backing: backing)
-            }
+            if persistDefaults { persistSelectionDefaults(workspaceJid: workspaceJid, sessionId: nil, backing: backing) }
             let needsWorkspaceModels = !isProvisional && backing.modelOptionsByWorkspace[workspaceJid] == nil
-            return needsWorkspaceModels
-                ? SeedContentLoadTarget(workspaceJid: workspaceJid, sessionId: nil, key: "workspace-models:\(workspaceJid)")
-                : nil
+            return needsWorkspaceModels ? SeedContentLoadTarget(workspaceJid: workspaceJid, sessionId: nil, key: "workspace-models:\(workspaceJid)") : nil
         case let .finalizeMatchingProvisionalSeed(workspaceJid, sessionId, key, persistDefaults, loadContent):
             hasProvisionalCacheSeed = false
-            if persistDefaults {
-                persistSelectionDefaults(workspaceJid: workspaceJid, sessionId: sessionId, backing: backing)
-            }
+            if persistDefaults { persistSelectionDefaults(workspaceJid: workspaceJid, sessionId: sessionId, backing: backing) }
             return loadContent ? SeedContentLoadTarget(workspaceJid: workspaceJid, sessionId: sessionId, key: key) : nil
         case let .selectSession(workspaceJid, sessionId, key, switchToChat, persistDefaults, isProvisional, loadContent):
             _ = applySessionSelection(
-                workspaceJid: workspaceJid,
-                sessionId: sessionId,
-                switchToChat: switchToChat,
-                persistDefaults: persistDefaults,
-                isProvisionalSeed: isProvisional
+                workspaceJid: workspaceJid, sessionId: sessionId,
+                switchToChat: switchToChat, persistDefaults: persistDefaults, isProvisionalSeed: isProvisional
             )
             return loadContent ? SeedContentLoadTarget(workspaceJid: workspaceJid, sessionId: sessionId, key: key) : nil
         }

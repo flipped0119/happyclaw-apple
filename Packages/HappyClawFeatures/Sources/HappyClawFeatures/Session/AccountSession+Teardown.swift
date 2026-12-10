@@ -544,6 +544,13 @@ extension AppStore {
                                 temporaryMemoryStore,
                                 context: "declined cutover temporaryMemoryStore"
                             )
+                        } else if !didCutover {
+                            HCDiagnosticSink.record(
+                                category: .app,
+                                level: .warning,
+                                title: "Declined temporary in-memory LocalStore cutover after user-id reset; staying in memory",
+                                detail: "epoch=\(resetEpoch)"
+                            )
                         }
                         return
                     }

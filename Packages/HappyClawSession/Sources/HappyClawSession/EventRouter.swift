@@ -75,6 +75,10 @@ public final class EventRouter: AccountSessionEventRouterHook {
         localStore?.reader
     }
 
+    public func isAttached(to store: LocalStore) -> Bool {
+        localStore === store
+    }
+
     public var bufferedFrameCount: Int {
         resyncBuffer.count
     }

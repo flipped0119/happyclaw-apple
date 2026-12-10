@@ -186,7 +186,25 @@ public extension AccountSession {
                                     // `existingTemp`; never busy-loop if cutover declined due to stop/teardown.
                                     guard store.sharedData.messageCacheUserEpoch != attemptEpoch
                                         || localStore !== existingTemp else {
+                                        if !shouldAbortLocalStoreMount {
+                                            HCDiagnosticSink.record(
+                                                category: .app,
+                                                level: .warning,
+                                                title: "Declined temporary in-memory LocalStore cutover during mount; staying in memory",
+                                                detail: "epoch=\(attemptEpoch)"
+                                            )
+                                        }
                                         return nil
+                                    }
+                                    // Invariant before `continue` + `defer { candidate.close() }`: a post-cutover
+                                    // user-id epoch change synchronously called `eventRouter.resetForAccountUserChange`,
+                                    // rebinding `router.localStore` to a fresh temporary in-memory store (and
+                                    // `migrationCommit` finished before `cutoverTemporaryInMemoryStore` returned).
+                                    // Detach defensively if `router` ever still points at `candidate`.
+                                    if router.isAttached(to: candidate) {
+                                        _ = router.resetForAccountUserChange(
+                                            temporaryStore: localStore !== candidate ? localStore : nil
+                                        )
                                     }
                                     continue
                                 }

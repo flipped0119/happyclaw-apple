@@ -3014,30 +3014,33 @@ struct AccountAndSceneSessionTests {
         }
 
         let capturedMid = LockedEvents()
-        try await HCDiagnosticSink.withScopedHandler({ capturedMid.append($0) }) {
-            let mountTask = Task { @MainActor in
-                await sessionMid.mountLocalStoreIfNeeded(
-                    rootDirectory: localRoot,
-                    cacheDirectory: nil,
-                    allowDiskOpen: true
+        let midFlowTask = HCDiagnosticSink.withScopedHandler({ capturedMid.append($0) }) {
+            Task { @MainActor in
+                let mountTask = Task { @MainActor in
+                    await sessionMid.mountLocalStoreIfNeeded(
+                        rootDirectory: localRoot,
+                        cacheDirectory: nil,
+                        allowDiskOpen: true
+                    )
+                }
+                await midGate.waitUntilFirstInvocationEntered()
+                sessionMid.store.reconcileAuthenticatedAccountUser(
+                    UserPublic(id: "u2", username: "alice", displayName: "Alice 2", role: "admin")
                 )
-            }
-            await midGate.waitUntilFirstInvocationEntered()
-            sessionMid.store.reconcileAuthenticatedAccountUser(
-                UserPublic(id: "u2", username: "alice", displayName: "Alice 2", role: "admin")
-            )
-            #expect(sessionMid.localStore == nil)
-            #expect(sessionMid.store.hasPersistedPendingLocalStoreDiskWipe())
-            #expect(capturedMid.events.contains {
-                $0.level == .error
-                    && $0.title == "Failed to open temporary in-memory LocalStore during mid-mount user-id change"
-                    && $0.detail?.contains("simulated in-memory SQLite open failure") == true
-            })
+                #expect(sessionMid.localStore == nil)
+                #expect(sessionMid.store.hasPersistedPendingLocalStoreDiskWipe())
+                #expect(capturedMid.events.contains {
+                    $0.level == .error
+                        && $0.title == "Failed to open temporary in-memory LocalStore during mid-mount user-id change"
+                        && $0.detail?.contains("simulated in-memory SQLite open failure") == true
+                })
 
-            // Once `openAsync` resumes, the epoch fence wipes `u1`'s disk SQLite file and mounts a clean disk store for `u2`.
-            await midGate.releaseFirstInvocation()
-            _ = await mountTask.value
+                // Once `openAsync` resumes, the epoch fence wipes `u1`'s disk SQLite file and mounts a clean disk store for `u2`.
+                await midGate.releaseFirstInvocation()
+                _ = await mountTask.value
+            }
         }
+        await midFlowTask.value
 
         #expect(sessionMid.localStore?.databaseURL != nil)
         #expect(!sessionMid.store.hasPersistedPendingLocalStoreDiskWipe())
@@ -3051,13 +3054,16 @@ struct AccountAndSceneSessionTests {
             throw InjectedInMemoryOpenError()
         }
         let capturedMounted = LockedEvents()
-        try await HCDiagnosticSink.withScopedHandler({ capturedMounted.append($0) }) {
-            sessionMid.store.reconcileAuthenticatedAccountUser(
-                UserPublic(id: "u3", username: "alice", displayName: "Alice 3", role: "admin")
-            )
-            #expect(sessionMid.localStore == nil)
-            await sessionMid.userChangeLocalStoreResetTask?.value
+        let mountedResetTask = HCDiagnosticSink.withScopedHandler({ capturedMounted.append($0) }) {
+            Task { @MainActor in
+                sessionMid.store.reconcileAuthenticatedAccountUser(
+                    UserPublic(id: "u3", username: "alice", displayName: "Alice 3", role: "admin")
+                )
+                #expect(sessionMid.localStore == nil)
+                await sessionMid.userChangeLocalStoreResetTask?.value
+            }
         }
+        await mountedResetTask.value
         #expect(capturedMounted.events.contains {
             $0.level == .error
                 && $0.title == "Failed to open temporary in-memory LocalStore during user-id change reset"
@@ -3069,6 +3075,7 @@ struct AccountAndSceneSessionTests {
         // Clear transient overrides: next `mountLocalStoreIfNeeded` executes the persisted disk wipe and recovers.
         sessionMid.inMemoryLocalStoreOpenOverride = nil
         sessionMid.localStoreWipeOverride = nil
+        sessionMid.localStoreOpenBeforeReturnHook = nil
         _ = await sessionMid.mountLocalStoreIfNeeded(
             rootDirectory: localRoot,
             cacheDirectory: nil,
@@ -3076,6 +3083,30 @@ struct AccountAndSceneSessionTests {
         )
         #expect(sessionMid.localStore?.databaseURL != nil)
         #expect(!sessionMid.store.hasPersistedPendingLocalStoreDiskWipe())
+
+        // Part 3: If `cutoverTemporaryInMemoryStore` returns `false` while the epoch has not changed
+        // and the session is not closed, emit an explicit warning diagnostic and stay safely in memory.
+        sessionMid.userChangeLocalStoreResetBeforeReopenHook = { [weak sessionMid] in
+            _ = sessionMid?.activeEventRouter.resetForAccountUserChange(temporaryStore: nil)
+        }
+        let capturedDeclinedCutover = LockedEvents()
+        let declinedCutoverTask = HCDiagnosticSink.withScopedHandler({ capturedDeclinedCutover.append($0) }) {
+            Task { @MainActor in
+                sessionMid.store.reconcileAuthenticatedAccountUser(
+                    UserPublic(id: "u4", username: "alice", displayName: "Alice 4", role: "admin")
+                )
+                await sessionMid.userChangeLocalStoreResetTask?.value
+            }
+        }
+        await declinedCutoverTask.value
+        sessionMid.userChangeLocalStoreResetBeforeReopenHook = nil
+        #expect(sessionMid.localStore != nil)
+        #expect(sessionMid.localStore?.databaseURL == nil)
+        #expect(capturedDeclinedCutover.events.contains {
+            $0.level == .warning
+                && $0.title == "Declined temporary in-memory LocalStore cutover after user-id reset; staying in memory"
+        })
+
         await sessionMid.closeAndWait(reason: .signOut(forceDiscardOutbox: true))
     }
     #endif
