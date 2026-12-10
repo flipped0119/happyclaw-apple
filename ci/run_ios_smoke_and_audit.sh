@@ -40,6 +40,8 @@ TRIM_SIM_DAEMONS="${TRIM_SIM_DAEMONS:-0}"
 CRASH_REPORT_FILTER_UDID="${CRASH_REPORT_FILTER_UDID:-0}"
 # Space-separated UDIDs tested together with SIM_UDID from the same build (e.g. an iPad).
 EXTRA_SIM_UDIDS="${EXTRA_SIM_UDIDS:-}"
+# A hung test fails by name after this many seconds instead of holding the job until its timeout.
+TEST_ALLOWANCE_SECONDS="${TEST_ALLOWANCE_SECONDS:-300}"
 # 1 = the simulators are long-lived CI devices: never erased; uninstall the app before testing.
 SIM_PERSISTENT="${SIM_PERSISTENT:-0}"
 # 1 = reuse an existing build-for-testing product in DERIVED_DATA.
@@ -226,6 +228,9 @@ run_tests() {
     "${XCODE_COMMON_ARGS[@]}" \
     "${args[@]}" \
     -resultBundlePath "$bundle" \
+    -test-timeouts-enabled YES \
+    -default-test-execution-time-allowance "${TEST_ALLOWANCE_SECONDS:-300}" \
+    -maximum-test-execution-time-allowance "${TEST_ALLOWANCE_SECONDS:-300}" \
     -enableCodeCoverage NO || status=$?
   export_run_artifacts "$bundle" "$RUN_INDEX" "$status"
   if [ "$status" -ne 0 ]; then
