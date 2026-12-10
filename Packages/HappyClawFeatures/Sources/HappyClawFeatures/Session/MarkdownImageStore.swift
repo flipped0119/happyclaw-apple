@@ -7,7 +7,7 @@ import HappyClawSession
 /// (owned by `AccountSession`, so cached bytes never outlive or cross accounts).
 @MainActor
 final class MarkdownImageStore {
-    static let byteLimit = 25 * 1024 * 1024
+    nonisolated static let byteLimit = 25 * 1024 * 1024
 
     /// Where a workspace-relative image path is resolved: the session the message belongs to.
     struct WorkspaceContext {
@@ -15,16 +15,6 @@ final class MarkdownImageStore {
         let workspaceJid: String
         let sessionId: String?
     }
-
-    /// Remote images never share the account transport: an ephemeral, cookie-less session with no
-    /// auth middleware, so an attacker-chosen host in Markdown cannot receive account credentials.
-    private let remoteSession: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.httpShouldSetCookies = false
-        config.httpCookieAcceptPolicy = .never
-        config.urlCache = nil
-        return URLSession(configuration: config)
-    }()
 
     private let cache: NSCache<NSString, NSData> = {
         let cache = NSCache<NSString, NSData>()
@@ -35,23 +25,50 @@ final class MarkdownImageStore {
 
     func cachedData(forKey key: String) -> Data? { cache.object(forKey: key as NSString) as Data? }
 
-    /// Streams an anonymous https response, giving up as soon as the declared or received
-    /// size passes `byteLimit` so an oversized image is never fully buffered.
-    private func fetchRemote(_ url: URL) async -> Data? {
+    /// Remote images never share the account transport: an ephemeral, cookie-less session with no
+    /// auth middleware, so an attacker-chosen host in Markdown cannot receive account credentials.
+    private nonisolated static let remoteSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.urlCache = nil
+        return URLSession(configuration: config)
+    }()
+
+    /// Refuses any redirect that leaves https, so an https link cannot be bounced to cleartext.
+    private final class HTTPSOnlyRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? {
+            request.url?.scheme?.lowercased() == "https" ? request : nil
+        }
+    }
+
+    /// Streams an anonymous https response off the main actor, giving up as soon as the declared
+    /// or received size passes `byteLimit` so an oversized image is never fully buffered.
+    private nonisolated static func fetchRemote(_ url: URL) async -> Data? {
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.httpShouldHandleCookies = false
-        guard let (bytes, response) = try? await remoteSession.bytes(for: request),
+        guard let (bytes, response) = try? await remoteSession.bytes(for: request, delegate: HTTPSOnlyRedirects()),
+              response.url?.scheme?.lowercased() == "https",
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              response.expectedContentLength <= Int64(Self.byteLimit) else { return nil }
+              response.expectedContentLength <= Int64(byteLimit) else { return nil }
         var data = Data()
         if response.expectedContentLength > 0 { data.reserveCapacity(Int(response.expectedContentLength)) }
+        var chunk = [UInt8]()
+        chunk.reserveCapacity(64 * 1024)
         do {
             for try await byte in bytes {
-                data.append(byte)
-                if data.count > Self.byteLimit { return nil }
+                chunk.append(byte)
+                if chunk.count == 64 * 1024 {
+                    data.append(contentsOf: chunk)
+                    chunk.removeAll(keepingCapacity: true)
+                    if data.count > byteLimit { return nil }
+                }
             }
         } catch { return nil }
-        return data
+        data.append(contentsOf: chunk)
+        return data.count > byteLimit ? nil : data
     }
 
     /// Bytes for a Markdown image: workspace-relative paths go through the authenticated
@@ -67,7 +84,7 @@ final class MarkdownImageStore {
             let key = "remote:" + url.absoluteString
             if let hit = cachedData(forKey: key) { return hit }
             guard url.scheme?.lowercased() == "https",
-                  let data = await fetchRemote(url),
+                  let data = await Self.fetchRemote(url),
                   scope.isActive else { return nil }
             cache.setObject(data as NSData, forKey: key as NSString, cost: data.count)
             return data
