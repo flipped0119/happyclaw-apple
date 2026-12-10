@@ -576,7 +576,8 @@ public final class SessionFeedModel {
             guard let self else { return }
             self.filterContinueTask = nil
             guard self.statusFilter != .all, !Task.isCancelled, self.fillTask == nil else { return }
-            self.limit += Self.screenful
+            // The status filter is applied after paging, so ask past the loaded lines or fill stops at once.
+            self.limit = max(self.limit, self.snapshot.lineCount) + Self.screenful
             self.fill()
         }
     }
