@@ -76,7 +76,7 @@ enum HCPhotoLibrarySaver {
         guard inFlight.insert(key).inserted else { toast("正在保存…"); return }
         defer { inFlight.remove(key) }
         let result = await produce()
-        await save(result.data, result.previewOnly, toast)
+        await withoutActuallyEscaping(toast) { toast in await save(result.data, result.previewOnly, toast) }
     }
 
     /// Saves image bytes to Photos and reports the result with a toast and haptic.
