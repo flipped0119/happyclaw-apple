@@ -39,3 +39,27 @@ struct MarkdownImageTests {
         #expect(MarkdownReader.imageReference("[not image](a.png)") == nil)
     }
 }
+
+struct MarkdownImageSourceEdgeTests {
+    @Test func colonInPathIsRejectedBeforeAndAfterDecoding() {
+        // Colons are refused so schemes (data:, file:) can never pass; legal names like `12:00.png` are a known casualty.
+        #expect(MarkdownImageSource.resolve("12:00.png") == nil)
+        #expect(MarkdownImageSource.resolve("a%3Ab.png") == nil)
+    }
+
+    @Test func encodedParentTraversalIsRejected() {
+        #expect(MarkdownImageSource.resolve("%2e%2e/secret.png") == nil)
+        #expect(MarkdownImageSource.resolve("outputs/%2E%2E/%2E%2E/etc.png") == nil)
+    }
+
+    @Test func nonASCIIRemoteURLResolves() {
+        guard case .remote(let url) = MarkdownImageSource.resolve("https://example.com/图 片.png") else {
+            Issue.record("expected remote"); return
+        }
+        #expect(url.host == "example.com")
+    }
+
+    @Test func plainHTTPResolvesSoTheViewCanExplainTheRefusal() {
+        #expect(MarkdownImageSource.resolve("http://example.com/a.png") == .remote(URL(string: "http://example.com/a.png")!))
+    }
+}

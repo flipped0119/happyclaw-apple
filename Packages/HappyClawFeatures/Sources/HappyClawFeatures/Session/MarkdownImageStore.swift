@@ -28,6 +28,10 @@ final class MarkdownImageStore {
     static let workspaceTTL: TimeInterval = 60
     private var workspaceFetchedAt: [String: Date] = [:]
 
+    private func pruneWorkspaceStamps(now: Date) {
+        workspaceFetchedAt = workspaceFetchedAt.filter { now.timeIntervalSince($0.value) < Self.workspaceTTL }
+    }
+
     /// Last decoded image per rendered slot (session + source), so a recycled row restores its
     /// bitmap synchronously instead of flashing the placeholder and changing height.
     final class Decoded {
@@ -85,12 +89,7 @@ final class MarkdownImageStore {
 
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-            guard response.url?.scheme?.lowercased() == "https",
-                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  // Content-Type is advisory; ImageIO decoding in the view is the real gate.
-                  response.mimeType?.lowercased().hasPrefix("image/") == true,
-                  // -1 (chunked / unknown length) is allowed: the streaming cap still applies.
-                  response.expectedContentLength <= Int64(MarkdownImageStore.byteLimit) else {
+            guard MarkdownImageStore.acceptsRemoteResponse(response) else {
                 completionHandler(.cancel); finish(nil); return
             }
             completionHandler(.allow)
@@ -107,13 +106,28 @@ final class MarkdownImageStore {
         func urlSession(_ session: URLSession, task: URLSessionTask,
                         willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                         completionHandler: @escaping (URLRequest?) -> Void) {
-            let allowed = lock.withLock { redirects += 1; return redirects <= 5 }
-            completionHandler(allowed && request.url?.scheme?.lowercased() == "https" ? request : nil)
+            let count = lock.withLock { redirects += 1; return redirects }
+            completionHandler(MarkdownImageStore.allowsRemoteRedirect(to: request.url, count: count) ? request : nil)
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
             finish(error == nil ? lock.withLock { data } : nil)
         }
+    }
+
+    /// Whether a remote image response may be read: https, 2xx, `image/*`, within `byteLimit`.
+    /// Content-Type is advisory (ImageIO decoding in the view is the real gate); a length of -1
+    /// (chunked / unknown) is allowed because the streaming cap still applies.
+    nonisolated static func acceptsRemoteResponse(_ response: URLResponse) -> Bool {
+        guard response.url?.scheme?.lowercased() == "https",
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              response.mimeType?.lowercased().hasPrefix("image/") == true else { return false }
+        return response.expectedContentLength <= Int64(byteLimit)
+    }
+
+    /// Redirects stay on https and stop after 5 hops.
+    nonisolated static func allowsRemoteRedirect(to url: URL?, count: Int) -> Bool {
+        count <= 5 && url?.scheme?.lowercased() == "https"
     }
 
     /// Anonymous https fetch with a hard byte cap, off the main actor.
@@ -156,7 +170,9 @@ final class MarkdownImageStore {
                   data.count <= Self.byteLimit,
                   scope.isActive else { return nil }
             cache.setObject(data as NSData, forKey: key as NSString, cost: data.count)
-            workspaceFetchedAt[key] = Date()
+            let now = Date()
+            pruneWorkspaceStamps(now: now)
+            workspaceFetchedAt[key] = now
             return data
         }
     }
