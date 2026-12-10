@@ -45,7 +45,8 @@ public extension HappyClawAPIClient {
 
     /// Byte size of a workspace file, read from `Content-Range` of a one-byte range request, or nil
     /// when the server does not say. (A range request rather than HEAD: the server streams the
-    /// requested byte to completion, so it never leaves a file open for a dropped body.)
+    /// requested byte to completion, so it never leaves a file open for a dropped body.) A proxy that ignores
+    /// `Range` answers 200 with the whole file; that is read and discarded, and the size is not trusted.
     func workspaceFileSize(workspaceJid: String, sessionId: String? = nil, path: String) async throws -> Int64? {
         var req = URLRequest(url: try workspaceDownloadURL(workspaceJid: workspaceJid, sessionId: sessionId, path: path),
                              cachePolicy: .reloadIgnoringLocalCacheData)

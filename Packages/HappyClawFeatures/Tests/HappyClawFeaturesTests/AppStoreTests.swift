@@ -8,7 +8,7 @@ import LocalAuthentication
 import SwiftUI
 import Testing
 
-private final class InMemoryCredentialStore: CredentialStoring, @unchecked Sendable {
+final class InMemoryCredentialStore: CredentialStoring, @unchecked Sendable {
     private let lock = NSLock()
     private var stored: ServerCredentials?
     private var clearCount = 0
