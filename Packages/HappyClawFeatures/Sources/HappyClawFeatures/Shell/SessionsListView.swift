@@ -55,14 +55,7 @@ struct SessionsListContentView: View {
         self.scene = scene
         self._preferredCompactColumn = preferredCompactColumn
         self.onOpenCompactSession = onOpenCompactSession
-        // Only the iPhone / iPad card feed lifts pinned rows into their own section; the Mac
-        // sidebar keeps them in their time section.
-        #if os(iOS)
-        let promotePinned = true
-        #else
-        let promotePinned = false
-        #endif
-        self._feedModel = State(initialValue: SessionFeedModel(store: store, sceneSession: scene, promotePinned: promotePinned))
+        self._feedModel = State(initialValue: SessionFeedModel(store: store, sceneSession: scene, promotePinned: Self.promotesPinned))
     }
 
     var searchText: String {
@@ -282,6 +275,8 @@ struct SessionsListContentView: View {
     var directoryRowBackground: Color? { nil }
     /// iPhone / iPad draw the feed as grouped cards with status chips; the Mac sidebar stays dense.
     var usesCardFeed: Bool { false }
+    /// The Mac sidebar keeps pinned rows in their time section.
+    static var promotesPinned: Bool { false }
 
     @ViewBuilder
     private var sidebarList: some View {
@@ -305,6 +300,8 @@ struct SessionsListContentView: View {
     #else
     var directoryRowBackground: Color? { palette.canvas }
     var usesCardFeed: Bool { true }
+    /// The card feed lifts pinned conversations into their own section.
+    static var promotesPinned: Bool { true }
 
     @ViewBuilder
     private var sidebarList: some View {
