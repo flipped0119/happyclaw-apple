@@ -138,7 +138,7 @@ struct MarkdownImageView: View {
             return
         }
         // Unchanged bytes: the shown bitmap is still right, so skip hashing and decoding again.
-        if case .loaded(let shownData, _, let shown) = phase, shown == slot, shownData == data { return }
+        if case .loaded(let shownData, _, let shown) = phase, shown == slot, shownData.count == data.count, shownData == data { return }
         let bitmap = await OffMainWork.run(priority: .userInitiated) {
             // Content-addressed so a regenerated file at the same path never reuses a stale bitmap.
             let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()

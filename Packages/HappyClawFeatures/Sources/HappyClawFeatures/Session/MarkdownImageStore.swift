@@ -155,6 +155,8 @@ final class MarkdownImageStore {
 
     /// Remote images must be https without userinfo (which can disguise the host) and must not
     /// point at this device or a literal private address on the local network.
+    // Host names are checked as written; a public name resolving to a private address (DNS rebinding)
+    // is not caught here. Remote loads only start after an explicit per-image tap, which bounds that risk.
     nonisolated static func allowsRemoteURL(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
               var host = url.host()?.lowercased(), !host.isEmpty else { return false }

@@ -58,6 +58,7 @@ struct MarkdownImageSourceEdgeTests {
     @Test func encodedParentTraversalIsRejected() {
         #expect(MarkdownImageSource.resolve("%2e%2e/secret.png") == nil)
         #expect(MarkdownImageSource.resolve("outputs/%2E%2E/%2E%2E/etc.png") == nil)
+        #expect(MarkdownImageSource.resolve("%252e%252e/secret.png") == nil)
     }
 
     @Test func nonASCIIRemoteURLResolves() {
