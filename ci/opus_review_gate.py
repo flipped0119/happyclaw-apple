@@ -5,7 +5,8 @@ The review record lives in the PR body as an HTML comment:
 
     <!-- opus-review {"model":"claude-opus-5-5","fingerprint":"<sha256>","score":93,"blockers":0} -->
 
-`fingerprint` is the sha256 of `git patch-id --stable` over `git diff <base>...<head>`, so it binds
+`fingerprint` is the sha256 of the raw bytes of `git diff --binary --full-index <base>...<head>`
+(whitespace and binary changes included), so it binds
 the review to the reviewed changes: any later code change invalidates it, while rebasing onto a newer
 main without touching the diff keeps it valid. The gate requires an Opus model, score >= 90 and zero
 blockers. It calls no model, costs no quota, and is self-attested (it proves the record matches the
@@ -17,18 +18,24 @@ Usage:
   opus_review_gate.py verify --body-file F --base SHA --head SHA
   opus_review_gate.py --self-test
 """
-import argparse, hashlib, json, re, subprocess, sys
+import argparse, hashlib, json, os, re, subprocess, sys, tempfile
 
 MIN_SCORE = 90
 RECORD_RE = re.compile(r"<!--\s*opus-review\s+(\{.*?\})\s*-->", re.S)
 
 
-def fingerprint(base: str, head: str) -> str:
-    diff = subprocess.run(["git", "diff", "--no-color", "--no-ext-diff", f"{base}...{head}"],
-                          check=True, capture_output=True).stdout
-    pid = subprocess.run(["git", "patch-id", "--stable"], input=diff, check=True,
-                         capture_output=True).stdout.split()
-    return hashlib.sha256(pid[0] if pid else b"empty").hexdigest()
+MODEL_RE = re.compile(r"claude-opus-[A-Za-z0-9.-]+")
+
+
+def fingerprint(base: str, head: str, cwd: str | None = None) -> str:
+    diff = subprocess.run(["git", "diff", "--no-color", "--no-ext-diff", "--no-renames", "--binary",
+                           "--full-index", f"{base}...{head}"],
+                          check=True, capture_output=True, cwd=cwd).stdout
+    return hashlib.sha256(diff).hexdigest()
+
+
+def _reject_constant(name):
+    raise ValueError(f"非法数值 {name}")
 
 
 def check(body: str, expected_fp: str) -> list[str]:
@@ -37,16 +44,18 @@ def check(body: str, expected_fp: str) -> list[str]:
         return ["PR 描述里没有 `<!-- opus-review {...} -->` 记录；本地跑 Opus 子代理评审后用 "
                 "`python3 ci/opus_review_gate.py stamp ...` 生成并贴进 PR 描述"]
     try:
-        rec = json.loads(matches[-1])
-    except json.JSONDecodeError as e:
+        rec = json.loads(matches[-1], parse_constant=_reject_constant)
+    except ValueError as e:
         return [f"opus-review 记录不是合法 JSON：{e}"]
     errs = []
-    if not re.search(r"opus", str(rec.get("model", "")), re.I):
+    if not isinstance(rec, dict):
+        return ["opus-review 记录必须是 JSON 对象"]
+    if not (isinstance(rec.get("model"), str) and MODEL_RE.fullmatch(rec["model"])):
         errs.append(f"评审模型必须是 Opus，记录里是 {rec.get('model')!r}")
     score = rec.get("score")
-    if not isinstance(score, (int, float)) or score < MIN_SCORE:
+    if type(score) is not int or not MIN_SCORE <= score <= 100:
         errs.append(f"评分须 >= {MIN_SCORE}，记录里是 {score!r}")
-    if rec.get("blockers") != 0:
+    if type(rec.get("blockers")) is not int or rec.get("blockers") != 0:
         errs.append(f"卡点（blockers）须为 0，记录里是 {rec.get('blockers')!r}")
     if rec.get("fingerprint") != expected_fp:
         errs.append("指纹与当前 diff 不符：评审后代码又改过，重新评审并更新记录"
@@ -61,10 +70,40 @@ def self_test() -> None:
     assert check("", fp)
     assert check(ok.replace("92", "89"), fp)
     assert check(ok.replace('"blockers":0', '"blockers":1'), fp)
-    assert check(ok.replace("opus", "sonnet"), fp)
+    assert check(ok.replace("92", "101"), fp)
+    assert check(ok.replace("92", "92.5"), fp)
+    assert check(ok.replace("92", "NaN"), fp)
+    assert check(ok.replace('"blockers":0', '"blockers":false'), fp)
+    assert check(ok.replace('"blockers":0', '"blockers":0.0'), fp)
+    assert check(ok.replace("claude-opus-5-5", "claude-sonnet-5-5"), fp)
+    assert check(ok.replace("claude-opus-5-5", "not-claude-opus-5-5"), fp)
     assert check(ok, "b" * 64)
     assert check("<!-- opus-review {bad} -->", fp)
+    assert check("<!-- opus-review [1] -->", fp)
+    stale = ok.replace("92", "50")
+    assert check(stale + "\n" + ok, fp) == [] and check(ok + "\n" + stale, fp)
+    _self_test_fingerprint()
     print("opus_review_gate self-test passed")
+
+
+def _self_test_fingerprint() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                           cwd=d, check=True, capture_output=True, env=env)
+        def commit(name, data):
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(data)
+            git("add", "-A"); git("commit", "-qm", name)
+        git("init", "-q", "-b", "main"); commit("a.txt", b"a\n"); git("branch", "base")
+        seen = set()
+        for name, data in [("a.txt", b"b\n"), ("a.txt", b"b  \n"), ("a.txt", b"  b\n"),
+                           ("x.bin", b"\x00\x01"), ("x.bin", b"\x00\x02")]:
+            commit(name, data)
+            fp = fingerprint("base", "HEAD", cwd=d)
+            assert fp not in seen, f"fingerprint unchanged after editing {name}"
+            seen.add(fp)
 
 
 def main() -> int:
