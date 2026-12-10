@@ -20,6 +20,7 @@ final class HCToastWindowController {
 
     private let model = HCToastWindowModel()
     private var window: UIWindow?
+    private var hideTask: Task<Void, Never>?
     private weak var scene: UIWindowScene?
 
     func apply(toast: String?, hostWindow: UIWindow?, palette: HappyClawPalette, onDismiss: @escaping @MainActor () -> Void) {
@@ -45,10 +46,23 @@ final class HCToastWindowController {
             window.isHidden = false
             self.window = window
         }
+        hideTask?.cancel()
+        if toast != nil {
+            window?.isHidden = false
+        } else if let window {
+            model.toastFrame = nil
+            // Hide after the exit transition so an idle full-screen window never sits above the app.
+            hideTask = Task { [weak window, model] in
+                try? await Task.sleep(for: .milliseconds(600))
+                guard !Task.isCancelled, model.toast == nil else { return }
+                window?.isHidden = true
+            }
+        }
         window?.overrideUserInterfaceStyle = hostWindow?.overrideUserInterfaceStyle ?? .unspecified
     }
 
     func tearDown() {
+        hideTask?.cancel()
         window?.isHidden = true
         window = nil
     }
@@ -85,8 +99,8 @@ private struct HCToastWindowRootView: View {
                 )
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                .offset(y: min(0, dragY))
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.toastFrame = $0 }
+                .offset(y: min(0, dragY))
                 .onDisappear { model.toastFrame = nil }
                 .gesture(
                     DragGesture(minimumDistance: 8)
