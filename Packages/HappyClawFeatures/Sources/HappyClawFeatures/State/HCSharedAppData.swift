@@ -121,14 +121,20 @@ final class HCSharedAppData {
         }
     }
     var steerHintRunIdBySessionKey: [String: String] = [:]
-    var turnTracesByKey: [String: TurnTraceData] = [:]
+    var turnTracesByKey: [String: TurnTraceData] = [:] {
+        didSet { if turnTracesByKey.count > HCCacheBounds.turnTraces { trimTurnTraces() } }
+    }
     var contextUsageBySessionKey: [String: ContextUsage] = [:]
     var filesByWorkspace: [String: [WorkspaceFileEntry]] = [:]
     var currentFilesSubpathByWorkspace: [String: String] = [:]
     /// 每个（工作区、会话、子目录）最近一次读到的文件列表。重新打开检查器或回到某个目录时先显示它，
     /// 再在后台刷新，而不是先清空、转圈等网络。
-    var fileListingCache: [WorkspaceFileListingKey: [WorkspaceFileEntry]] = [:]
-    var autocompleteRootFilesBySessionKey: [String: [WorkspaceFileEntry]] = [:]
+    var fileListingCache: [WorkspaceFileListingKey: [WorkspaceFileEntry]] = [:] {
+        didSet { if fileListingCache.count > HCCacheBounds.fileListings { trimFileListings() } }
+    }
+    var autocompleteRootFilesBySessionKey: [String: [WorkspaceFileEntry]] = [:] {
+        didSet { if autocompleteRootFilesBySessionKey.count > HCCacheBounds.autocompleteRoots { trimAutocompleteRoots() } }
+    }
     @ObservationIgnored var lifecycleObservers: HCAppLifecycleObservers?
     var autocompleteFileRequestsBySessionKey: [String: UUID] = [:]
     var loadingAutocompleteFileKeys: Set<String> = []

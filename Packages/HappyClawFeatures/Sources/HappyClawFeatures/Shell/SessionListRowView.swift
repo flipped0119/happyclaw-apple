@@ -51,7 +51,7 @@ struct SessionListRowView: View, Equatable {
         lhs.state == rhs.state
             && lhs.isCompactDesktop == rhs.isCompactDesktop
             && lhs.cardPosition == rhs.cardPosition
-            && lhs.palette.isDark == rhs.palette.isDark
+            && lhs.palette == rhs.palette
     }
 
     var body: some View {
@@ -342,7 +342,7 @@ struct AutomationGroupRowView: View, Equatable {
         lhs.state == rhs.state
             && lhs.isCompactDesktop == rhs.isCompactDesktop
             && lhs.cardPosition == rhs.cardPosition
-            && lhs.palette.isDark == rhs.palette.isDark
+            && lhs.palette == rhs.palette
     }
 
     var body: some View {
@@ -409,7 +409,7 @@ struct SessionFeedFooterView: View, Equatable {
         lhs.loadState == rhs.loadState
             && lhs.conversationCount == rhs.conversationCount
             && lhs.hasUnloaded == rhs.hasUnloaded
-            && lhs.palette.isDark == rhs.palette.isDark
+            && lhs.palette == rhs.palette
     }
 
     var body: some View {

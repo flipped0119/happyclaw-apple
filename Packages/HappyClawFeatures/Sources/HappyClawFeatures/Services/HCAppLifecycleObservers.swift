@@ -76,3 +76,51 @@ extension HCSharedAppData {
         if traces.count != turnTracesByKey.count { turnTracesByKey = traces }
     }
 }
+
+/// Upper bounds for refetchable caches (RFC-0003 P1-8). Hitting a bound drops entries of sessions
+/// that no window shows, down to three quarters of the bound, so trimming runs rarely; entries of
+/// visible sessions are never dropped by the bound.
+enum HCCacheBounds {
+    static let turnTraces = 400
+    static let fileListings = 64
+    static let autocompleteRoots = 32
+
+    /// Keys to drop from `keys` so that at most `target` remain, never choosing a protected key.
+    static func evictions<K: Hashable>(_ keys: some Collection<K>, target: Int, isProtected: (K) -> Bool) -> [K] {
+        let excess = keys.count - target
+        guard excess > 0 else { return [] }
+        return Array(keys.filter { !isProtected($0) }.prefix(excess))
+    }
+}
+
+extension HCSharedAppData {
+    private var visibleSessionKeysForTrim: Set<String> { resume.sceneRegistry?.visibleSessionKeys ?? [] }
+
+    func trimTurnTraces() {
+        let visible = visibleSessionKeysForTrim
+        let drop = HCCacheBounds.evictions(turnTracesByKey.keys, target: HCCacheBounds.turnTraces * 3 / 4) { key in
+            visible.contains { key.contains("::\($0)::") }
+        }
+        guard !drop.isEmpty else { return }
+        var next = turnTracesByKey
+        for key in drop { next[key] = nil }
+        turnTracesByKey = next
+    }
+
+    func trimFileListings() {
+        let drop = HCCacheBounds.evictions(fileListingCache.keys, target: HCCacheBounds.fileListings * 3 / 4) { _ in false }
+        guard !drop.isEmpty else { return }
+        var next = fileListingCache
+        for key in drop { next[key] = nil }
+        fileListingCache = next
+    }
+
+    func trimAutocompleteRoots() {
+        let visible = visibleSessionKeysForTrim
+        let drop = HCCacheBounds.evictions(autocompleteRootFilesBySessionKey.keys, target: HCCacheBounds.autocompleteRoots * 3 / 4) { visible.contains($0) }
+        guard !drop.isEmpty else { return }
+        var next = autocompleteRootFilesBySessionKey
+        for key in drop { next[key] = nil }
+        autocompleteRootFilesBySessionKey = next
+    }
+}
