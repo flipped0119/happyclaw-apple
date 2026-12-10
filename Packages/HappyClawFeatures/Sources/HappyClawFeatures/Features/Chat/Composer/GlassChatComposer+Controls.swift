@@ -110,7 +110,7 @@ extension GlassChatComposer {
                     let fileName = url.lastPathComponent
                     Task { @MainActor in
                         guard let fileData,
-                              let attachment = ChatImageCodec.makeOutgoingAttachment(from: fileData, fileName: fileName) else { return }
+                              let attachment = await ChatImageCodec.makeOutgoingAttachmentOffMain(from: fileData, fileName: fileName) else { return }
                         scene.addComposerAttachment(attachment)
                         store.showToast("已添加拖入图片 \(fileName)")
                     }
@@ -120,7 +120,7 @@ extension GlassChatComposer {
                 provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
                     guard let data else { return }
                     Task { @MainActor in
-                        guard let attachment = ChatImageCodec.makeOutgoingAttachment(from: data, fileName: "dropped.png") else { return }
+                        guard let attachment = await ChatImageCodec.makeOutgoingAttachmentOffMain(from: data, fileName: "dropped.png") else { return }
                         scene.addComposerAttachment(attachment)
                         store.showToast("已添加拖入图片")
                     }

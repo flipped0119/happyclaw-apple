@@ -474,6 +474,7 @@ public final class AppStore {
     @ObservationIgnored var messageCacheHydrateTasks: [String: MessageCacheHydrateEntry] = [:]
     @ObservationIgnored var messageCachePersistTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored let draftPersistence = HCCoalescedWrite(delay: .milliseconds(400))
+    @ObservationIgnored let localDraftWrite = HCCoalescedWrite(delay: HCDraftPersistencePolicy.localWriteDelay)
     var cloudObserver: (any NSObjectProtocol)?
     var passkeyCoordinator: PasskeyAuthCoordinator?
     var isInitializing = true
@@ -913,7 +914,7 @@ public final class AppStore {
 
     func scheduleDebouncedDraftPersistence() {
         guard persistsSessionState else { return }
-        saveLocalDrafts()
+        localDraftWrite.schedule { [weak self] in self?.saveLocalDrafts() } // RFC-0003 P0-2: not per keystroke
         guard sharedData.preferences.iCloudSyncEnabled, cloudSyncEngine.isAvailable else { return }
         draftPersistence.schedule { [weak self] in
             guard let self, self.taskScope.isActive else { return }
@@ -1008,10 +1009,11 @@ public final class AppStore {
 
     func saveLocalDrafts() {
         guard persistsSessionState else { return }
+        localDraftWrite.cancel()
         let normalized = CloudSyncEngine.normalize(CloudSyncSnapshot(drafts: draftsBySessionKey, draftDeletions: draftDeletions))
-        draftDeletions = normalized.draftDeletions ?? [:]
+        if draftDeletions != (normalized.draftDeletions ?? [:]) { draftDeletions = normalized.draftDeletions ?? [:] }
         userDefaults.set(draftDeletions, forKey: PersistenceDefaultsKeys.draftDeletions)
-        draftsBySessionKey = normalized.drafts
+        if draftsBySessionKey != normalized.drafts { draftsBySessionKey = normalized.drafts }
         if let data = try? JSONEncoder().encode(normalized.drafts) {
             userDefaults.set(data, forKey: Self.localDraftsDefaultsKey)
         }

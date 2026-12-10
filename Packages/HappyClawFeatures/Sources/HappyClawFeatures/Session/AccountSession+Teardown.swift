@@ -649,6 +649,7 @@ extension AppStore {
         wsListenerTask?.cancel()
         wsListenerTask = nil
 
+        localDraftWrite.flush()
         draftPersistence.cancel()
 
         for task in interruptFallbackTasks.values {

@@ -5,6 +5,7 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
+import HappyClawSession
 #if canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)
@@ -704,7 +705,7 @@ struct GlassChatComposer: View {
             Task {
                 for item in picked {
                     if let rawData = try? await item.loadTransferable(type: Data.self),
-                       let attachment = ChatImageCodec.makeOutgoingAttachment(from: rawData) {
+                       let attachment = await ChatImageCodec.makeOutgoingAttachmentOffMain(from: rawData) {
                         scene.addComposerAttachment(attachment, to: targetSessionKey, generation: generation)
                     }
                 }
@@ -715,8 +716,10 @@ struct GlassChatComposer: View {
             let generation = store.loginGeneration
             let targetSessionKey = scene.activeSessionKey
             CameraImagePickerSheet { rawData in
-                if let attachment = ChatImageCodec.makeOutgoingAttachment(from: rawData, fileName: "camera.jpg") {
-                    scene.addComposerAttachment(attachment, to: targetSessionKey, generation: generation)
+                Task {
+                    if let attachment = await ChatImageCodec.makeOutgoingAttachmentOffMain(from: rawData, fileName: "camera.jpg") {
+                        scene.addComposerAttachment(attachment, to: targetSessionKey, generation: generation)
+                    }
                 }
             }
             .ignoresSafeArea()
@@ -739,7 +742,7 @@ struct GlassChatComposer: View {
                         if accessed { url.stopAccessingSecurityScopedResource() }
                     }
                     do {
-                        let data = try Data(contentsOf: url)
+                        let data = try await OffMainWork.run(priority: .userInitiated) { try Data(contentsOf: url) }
                         let mimeType = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
                         await scene.uploadFileToActiveWorkspace(
                             fileName: url.lastPathComponent,
