@@ -122,7 +122,7 @@ struct MarkdownImageView: View {
         // session, so it shows without asking again; keep both keys URL-derived for that reason.
         if case .remote(let url) = source, !remoteAllowed, images.decoded(forKey: slot) == nil,
            images.cachedData(forKey: MarkdownImageStore.remoteCacheKey(url)) == nil {
-            guard MarkdownImageStore.allowsRemoteURL(url) else { phase = .unsupported("仅支持加载公网 https 外链图片"); return }
+            guard MarkdownImageStore.allowsRemoteURL(url) else { phase = .unsupported("出于安全考虑，只加载公网 https 地址的图片"); return }
             phase = .awaitingConsent(url.host() ?? url.absoluteString)
             return
         }
@@ -131,7 +131,13 @@ struct MarkdownImageView: View {
         }
         if let restored = images.decoded(forKey: slot) {
             phase = .loaded(restored.data, restored.bitmap, slot: slot)
-        } else if case .loaded(_, _, let shown) = phase, shown == slot {} else { phase = .loading }
+            // Shown from cache without a fresh tap: never contact the remote host again on our own.
+            if case .remote = source, !remoteAllowed { return }
+        } else {
+            let alreadyShown: Bool
+            if case .loaded(_, _, let shown) = phase { alreadyShown = shown == slot } else { alreadyShown = false }
+            if !alreadyShown { phase = .loading }
+        }
         guard let data = await images.load(source, sessionKey: sessionKey, for: store) else {
             // A failed refresh keeps a still-valid image that was restored for this slot.
             if !Task.isCancelled, !phaseIsLoaded { phase = .failed("图片无法加载") }

@@ -45,7 +45,7 @@ struct MarkdownImageTests {
 }
 
 struct MarkdownImageSourceEdgeTests {
-    @Test func colonInPathIsRejectedBeforeAndAfterDecoding() {
+    @Test func leadingSchemeIsRejectedButColonInNameIsKept() {
         // A leading scheme is refused before and after decoding; a colon inside a name is fine.
         #expect(MarkdownImageSource.resolve("12:00.png") == .workspace("12:00.png"))
         #expect(MarkdownImageSource.resolve("shots/12:00.png") == .workspace("shots/12:00.png"))
