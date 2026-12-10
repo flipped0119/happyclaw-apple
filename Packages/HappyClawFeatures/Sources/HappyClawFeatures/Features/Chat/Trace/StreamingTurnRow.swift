@@ -9,6 +9,7 @@ import HappyClawKit
 
 struct StreamingTurnRow: View {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let reducer: StreamTurnReducer
     var isStopping: Bool = false
     @State private var expandFullThinking = false
@@ -149,7 +150,7 @@ struct StreamingTurnRow: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
                     expandFullThinking.toggle()
                 }
             } label: {

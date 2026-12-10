@@ -89,7 +89,7 @@ struct MacTelegramShellView: View {
                     }
                 }
                 .transition(.opacity)
-                .animation(HCMotion.resolve(.easeInOut(duration: 0.16), reduceMotion: reduceMotion), value: activeTab)
+                .animation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion), value: activeTab)
 
                 // Telegram macOS 26 floating Liquid Glass 4-icon bottom switcher docked inside the single sidebar
                 HCGlassTabSwitcherBar(
@@ -480,9 +480,7 @@ struct MacTelegramShellView: View {
         let isStopping = store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id)
         let draft = store.draftText(for: workspace.jid, sessionId: session.id)
         return HCTelegramSelectableRow(isSelected: isSelected, cornerRadius: 10) {
-            Task {
-                await scene.selectSession(workspaceJid: workspace.jid, sessionId: session.id, switchToChat: false)
-            }
+            scene.openSessionFromUserAction(workspaceJid: workspace.jid, sessionId: session.id)
         } content: {
             HStack(spacing: 9) {
                 if isStopping {
@@ -883,13 +881,7 @@ private struct MacMinimalSessionFeedView: View {
     private var rowCallbacks: SessionListRowCallbacks {
         SessionListRowCallbacks(
             onOpen: { row in
-                Task {
-                    await scene.selectSession(
-                        workspaceJid: row.workspaceJid,
-                        sessionId: row.sessionId,
-                        switchToChat: false
-                    )
-                }
+                scene.openSessionFromUserAction(workspaceJid: row.workspaceJid, sessionId: row.sessionId)
             },
             onTogglePin: { row in
                 guard let full = feedModel.session(for: row.id) else { return }

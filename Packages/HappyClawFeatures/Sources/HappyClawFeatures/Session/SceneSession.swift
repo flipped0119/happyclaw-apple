@@ -118,6 +118,7 @@ public final class SceneSession: Identifiable {
 
     @ObservationIgnored var fileBrowseRequest = UUID()
     @ObservationIgnored var hasProvisionalCacheSeed = false
+    @ObservationIgnored var lastSubmittedClientMessageId: String?
     @ObservationIgnored private let activeMessagesMemo = ActiveMessagesMemo()
     @ObservationIgnored private var isDisconnected = false
 
@@ -134,6 +135,9 @@ public final class SceneSession: Identifiable {
     }
 
     // MARK: - Derived Projections (Window Selection × Shared AccountStore)
+
+    /// Stable per-window scope key for `HCInteractionTiming` so concurrent windows never collide.
+    public var timingScope: String { id.rawValue.uuidString }
 
     public var activeSessionKey: String? {
         guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return nil }
@@ -289,6 +293,7 @@ public final class SceneSession: Identifiable {
         guard !isDisconnected else { return }
         isDisconnected = true
         voiceDictation.cancel()
+        HCInteractionTiming.removeScope(timingScope)
         environment.unregisterSceneSession(self)
     }
 
@@ -297,6 +302,7 @@ public final class SceneSession: Identifiable {
     /// so old account state cannot leak across windows.
     public func rebind(to nextSession: AccountSession?) {
         voiceDictation.cancel()
+        HCInteractionTiming.cancelAll(inScope: timingScope)
         accountSession = nextSession
         isSwitchingSessionDraft = true
         selectedWorkspaceJid = nil
@@ -328,6 +334,7 @@ public final class SceneSession: Identifiable {
         isLoadingFiles = false
         fileBrowseRequest = UUID()
         hasProvisionalCacheSeed = false
+        lastSubmittedClientMessageId = nil
         if !isDisconnected {
             environment.sceneRegistry.updateVisibleSession(scene: id, sessionKey: nil, isMainWindow: isMainWindow)
         }
@@ -335,6 +342,7 @@ public final class SceneSession: Identifiable {
 
     public func dismissTransientOverlaysForAppLock() {
         voiceDictation.cancel()
+        HCInteractionTiming.cancelAll(inScope: timingScope)
         showQuickSwitcher = false
         commandPalettePresented = false
         showCreateWorkspace = false

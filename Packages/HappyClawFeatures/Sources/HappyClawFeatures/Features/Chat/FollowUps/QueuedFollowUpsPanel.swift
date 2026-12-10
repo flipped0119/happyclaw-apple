@@ -13,6 +13,7 @@ struct QueuedFollowUpsPanel: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let items: [QueuedFollowUp]
     let isKeyboardActive: Bool
 
@@ -47,7 +48,7 @@ struct QueuedFollowUpsPanel: View {
                 Spacer(minLength: 4)
 
                 Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
+                    withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
                         isCollapsed.toggle()
                     }
                 } label: {
@@ -184,7 +185,7 @@ struct QueuedFollowUpsPanel: View {
                     VStack(alignment: .leading, spacing: 4) {
                         if !item.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Button {
-                                withAnimation(.easeInOut(duration: 0.15)) {
+                                withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                                     if isExpanded { expandedIds.remove(item.id) } else { expandedIds.insert(item.id) }
                                 }
                             } label: {

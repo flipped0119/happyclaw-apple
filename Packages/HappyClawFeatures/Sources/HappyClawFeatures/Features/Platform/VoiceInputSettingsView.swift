@@ -190,6 +190,7 @@ struct VoiceInputSettingsView: View {
 
 /// Compact 5-bar animated microphone waveform driven by real-time audio RMS level.
 struct HCLiveAudioWaveform: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let level: Float
     let color: Color
 
@@ -205,6 +206,6 @@ struct HCLiveAudioWaveform: View {
             }
         }
         .frame(height: 20)
-        .animation(.easeOut(duration: 0.08), value: level)
+        .animation(HCMotion.resolve(HCMotion.audioMeter, reduceMotion: reduceMotion), value: level)
     }
 }

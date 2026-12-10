@@ -135,6 +135,7 @@ extension SceneSession {
             draftUpdatedAt: overrideText == nil ? backing.draftsBySessionKey[backing.draftKey(key)]?.updatedAt : nil,
             originWindow: id.rawValue
         )
+        lastSubmittedClientMessageId = pending.id
         return await backing.enqueueOutgoing(pending)
     }
 

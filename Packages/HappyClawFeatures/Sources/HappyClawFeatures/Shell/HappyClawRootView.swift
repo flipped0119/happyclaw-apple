@@ -321,9 +321,14 @@ private struct ChatWorkbenchView: View {
                         onOpenCompactSession: { wsJid, sid in
                             // Select before pushing: the chat's first frame (and the push transition)
                             // must already show this session, not the previous one or nothing.
-                            scene.beginSelectingSession(workspaceJid: wsJid, sessionId: sid)
                             let target = CompactChatRoute.session(.init(workspaceJid: wsJid, sessionId: sid))
-                            if compactPath.last != target {
+                            let willPushDetail = compactPath.last != target
+                            scene.openCompactSessionFromUserAction(
+                                workspaceJid: wsJid,
+                                sessionId: sid,
+                                willPushNavigationDetail: willPushDetail
+                            )
+                            if willPushDetail {
                                 compactPath = [target]
                             }
                         }
@@ -351,6 +356,11 @@ private struct ChatWorkbenchView: View {
                                 .toolbar(.hidden, for: .tabBar)
                                 #endif
                         }
+                    }
+                }
+                .onChange(of: compactPath.isEmpty) { _, isEmpty in
+                    if isEmpty {
+                        HCInteractionTiming.cancel(.sessionOpen, scope: scene.timingScope)
                     }
                 }
                 .sheet(isPresented: $bindableScene.inspectorPresented) {

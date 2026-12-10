@@ -70,6 +70,7 @@ private struct HappyClawWindowContent: View {
     let environment: AppEnvironment
     @Environment(\.hcScenePhase) private var phase
     @State private var sessionHolder = LazySceneSessionHolder()
+    @State private var wasInBackground = false
 
     var body: some View {
         let store = environment.activeStore
@@ -83,6 +84,25 @@ private struct HappyClawWindowContent: View {
             .onChange(of: phase, initial: true) { _, newPhase in
                 if newPhase == .active {
                     sceneSession.seedSelectionSynchronouslyIfPossible()
+                }
+                let scope = sceneSession.timingScope
+                let action = HCInteractionTimingPolicy.evaluateForegroundPhaseChange(
+                    newPhase: newPhase,
+                    wasInBackground: &wasInBackground,
+                    isPending: HCInteractionTiming.isPending(.foregroundResume, scope: scope)
+                )
+                switch action {
+                case .none:
+                    break
+                case .begin:
+                    HCInteractionTiming.begin(.foregroundResume, scope: scope)
+                case .beginAndEndAfterFirstFrame:
+                    let token = HCInteractionTiming.begin(.foregroundResume, scope: scope)
+                    HCInteractionTiming.endAfterFirstFrame(.foregroundResume, scope: scope, matchingToken: token)
+                case .endAfterFirstFrame:
+                    HCInteractionTiming.endAfterFirstFrame(.foregroundResume, scope: scope)
+                case .cancel:
+                    HCInteractionTiming.cancel(.foregroundResume, scope: scope)
                 }
                 sceneSession.updatePhase(newPhase)
             }

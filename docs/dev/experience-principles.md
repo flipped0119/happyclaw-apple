@@ -90,8 +90,7 @@
 - **规则**：只经 `HCHaptics`（预热的 UIKit 生成器，尊重用户开关）发出；一个用户动作最多一次触觉；
   连续事件（滚动、流式输出）不发触觉；同一语义用同一强度：选择变化 `selection()`、轻点 `light()`、
   发送 `medium()`、完成 `success()`。不在新代码里用 `.sensoryFeedback`，避免两套开关。
-- **守卫**：待建：`check_engineering_guards.sh` 禁止 `Sources/` 里新增 `sensoryFeedback(` 和直接创建
-  `UI*FeedbackGenerator`（`Haptics.swift` 除外）。
+- **守卫**：`ci/check_engineering_guards.sh` Guard 9（禁止生产代码出现 `.sensoryFeedback(` 与 `Haptics.swift` 之外直接创建 `UI*FeedbackGenerator` / `NSHapticFeedbackManager` / `CHHapticEngine`）；`MotionAndHapticsStage2Tests`。
 - **归属**：ui · DesignSystem（`HCHaptics`）。
 
 ### I8 惯性滚动
@@ -162,8 +161,7 @@
 - **定义**：用户感觉到的是第一个反馈出现的时间，不是任务完成的时间。
 - **规则**：点击到可见反馈 ≤100 ms；超过 400 ms 的操作必须显示进行中状态；网络请求不能挡在第一个反馈前面
   （先切选中态、先插入乐观消息、先显示缓存）。
-- **守卫**：`HCInteractionTiming`（`os_signpost` 区间，子系统 `io.happyclaw.interaction`）；待建：给打开会话、发送、
-  回前台加区间并在 UI 测试里读取。
+- **守卫**：`HCInteractionTiming`（`os_signpost` 区间，子系统 `io.happyclaw.interaction`，覆盖 `inspector_open`、`session_open`、`message_send`、`foreground_resume` 四类核心交互，按窗口 `scope` + 单调 `token` 隔离）与 `InteractionTimingTests`；待建：在 UI 性能测试里自动汇总区间分位数。
 - **归属**：ui；数据侧由各领域 Store 提供同步可读的快照（#91、#92）。
 
 ### M2 帧间隔稳定
@@ -181,7 +179,7 @@
 - **规则**：动画参数只取 `HCMotion` 的 token（`snappy`、`smooth`、`bouncy`、`quick`、`composerChrome`），
   经 `HCMotion.resolve` 尊重减少动态效果。Sources 里不出现 `.easeOut(duration:`、`.easeInOut(duration:`、
   带参数的 `.snappy(`、`.smooth(`、`.spring(`（`MotionSystem.swift` 除外）。需要新曲线就加 token。
-- **守卫**：待建：`check_engineering_guards.sh` 加上述禁止规则，先以现有数量为基线只许减少。
+- **守卫**：`ci/check_engineering_guards.sh` Guard 8（零容忍拦截 `MotionSystem.swift` 之外的硬编码 SwiftUI 缓动/弹簧曲线，以及在同一行直接把未包装 `HCMotion.<token>` 传给 `withAnimation`/`.animation` 的写法；已知行级静态扫描局限：若先把 `HCMotion.<token>` 赋给局部变量再传入 `withAnimation(anim)` 不会被正则命中，因此业务层禁止先存未解析局部变量，必须直接调用 `HCMotion.resolve(_:reduceMotion:)` 并由评审把关）；`MotionAndHapticsStage2Tests`。
 - **归属**：ui · DesignSystem（`HCMotion`）。
 
 ### M4 可中断动画

@@ -269,6 +269,7 @@ public struct HCApprovalAnswers: Sendable, Equatable {
 
 public struct HCApprovalCard: View {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let questions: [HCApprovalQuestion]
     let onSubmit: @MainActor (String) async -> Bool
 
@@ -320,9 +321,7 @@ public struct HCApprovalCard: View {
                     ForEach(Array(question.choices.enumerated()), id: \.offset) { idx, choice in
                         let isPicked = (answers.picks[currentIndex] ?? []).contains(idx)
                         Button {
-                            withAnimation(.snappy(duration: 0.18)) {
-                                answers.toggle(idx, in: currentIndex, kind: question.kind)
-                            }
+                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) { answers.toggle(idx, in: currentIndex, kind: question.kind) }
                         } label: {
                             HStack(alignment: .top, spacing: 10) {
                                 Image(systemName: iconName(kind: question.kind, selected: isPicked))
@@ -403,7 +402,7 @@ public struct HCApprovalCard: View {
                 HStack(spacing: 10) {
                     if currentIndex > 0 {
                         Button("上一题") {
-                            withAnimation(.snappy) { currentIndex -= 1 }
+                            withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) { currentIndex -= 1 }
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
@@ -413,7 +412,7 @@ public struct HCApprovalCard: View {
 
                     if currentIndex < questions.count - 1 {
                         Button("下一题") {
-                            withAnimation(.snappy) { currentIndex += 1 }
+                            withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) { currentIndex += 1 }
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
@@ -439,7 +438,7 @@ public struct HCApprovalCard: View {
             }
             .padding(14)
             .hcPaperCard(cornerRadius: 16)
-            .sensoryFeedback(.selection, trigger: answers)
+            .onChange(of: answers) { _, _ in HCHaptics.selection() }
         }
     }
 

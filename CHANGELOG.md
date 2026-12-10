@@ -19,6 +19,8 @@ How to write an entry:
 
 ### Improvements
 
+- Turning off haptic feedback in Settings now silences every tactile response across the app, Force Touch trackpads on macOS provide subtle haptic ticks, and animations consistently respect Reduce Motion (#141, #157)
+
 - App Lock now protects the Share Extension before any network access, hides session titles on widgets while locked, suppresses foreground notification banners while locked, and persists lock state in the Keychain to prevent UserDefaults tampering on macOS (#115)
 
 - The platform menu makes it clearer which features you can use in the app and which settings open in the browser (#144)

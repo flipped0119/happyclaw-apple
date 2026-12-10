@@ -27,10 +27,10 @@ public struct HCTactileButtonStyle: ButtonStyle {
             }
         }
 
-        var duration: TimeInterval {
+        var pressAnimation: Animation {
             switch self {
-            case .icon: return 0.15
-            case .capsule, .card, .thumbnail: return 0.19
+            case .icon: return HCMotion.tactileIcon
+            case .capsule, .card, .thumbnail: return HCMotion.tactilePress
             }
         }
     }
@@ -53,7 +53,7 @@ public struct HCTactileButtonStyle: ButtonStyle {
             .scaleEffect(pressed && !reduceMotion ? variant.pressedScale : 1.0)
             .opacity(isEnabled ? (pressed ? variant.pressedOpacity : 1.0) : 0.45)
             .animation(
-                reduceMotion ? nil : .smooth(duration: variant.duration, extraBounce: 0),
+                reduceMotion ? nil : variant.pressAnimation,
                 value: pressed
             )
     }

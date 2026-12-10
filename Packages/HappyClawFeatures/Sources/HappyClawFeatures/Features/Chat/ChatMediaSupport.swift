@@ -314,6 +314,7 @@ struct MessageAttachmentsView: View {
 private struct ImageAttachmentLightboxView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let chatJid: String
     let messageId: String
     let attachmentIndex: Int
@@ -377,7 +378,7 @@ private struct ImageAttachmentLightboxView: View {
                         }
                 )
                 .onTapGesture(count: 2) {
-                    withAnimation(.smooth(duration: 0.24, extraBounce: 0)) {
+                    withAnimation(HCMotion.resolve(HCMotion.zoom, reduceMotion: reduceMotion)) {
                         if zoomScale > 1.05 {
                             zoomScale = 1.0
                             steadyScale = 1.0
