@@ -63,10 +63,20 @@ enum HCPhotoLibrarySaver {
     @MainActor
     static func saveOnce(key: String, toast: (String) -> Void,
                          _ produce: @MainActor () async -> (data: Data?, previewOnly: Bool)) async {
+        await saveOnce(key: key, toast: toast, produce) { data, previewOnly, toast in
+            await saveAndReport(data, previewOnly: previewOnly, toast: toast)
+        }
+    }
+
+    /// `saveOnce` with the save step injected (tests pass a stub so no Photos request is made).
+    @MainActor
+    static func saveOnce(key: String, toast: (String) -> Void,
+                         _ produce: @MainActor () async -> (data: Data?, previewOnly: Bool),
+                         save: @MainActor (Data?, Bool, (String) -> Void) async -> Void) async {
         guard inFlight.insert(key).inserted else { toast("正在保存…"); return }
         defer { inFlight.remove(key) }
         let result = await produce()
-        await saveAndReport(result.data, previewOnly: result.previewOnly, toast: toast)
+        await withoutActuallyEscaping(toast) { toast in await save(result.data, result.previewOnly, toast) }
     }
 
     /// Saves image bytes to Photos and reports the result with a toast and haptic.

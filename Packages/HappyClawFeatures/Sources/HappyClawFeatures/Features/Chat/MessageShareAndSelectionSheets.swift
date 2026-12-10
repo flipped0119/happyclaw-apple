@@ -25,19 +25,79 @@ struct HCShareableImageTransfer: Transferable, Sendable {
         case base64(String)
     }
 
+    /// Image container formats shared with their own content type, so a GIF stays animated
+    /// and WebP / HEIC are not mislabelled as JPEG.
+    enum Format: String, Sendable, CaseIterable {
+        case png, jpeg, gif, webp, heic, heif, avif
+
+        var fileExtension: String { self == .jpeg ? "jpg" : rawValue }
+
+        var contentType: UTType {
+            switch self {
+            case .png: .png
+            case .jpeg: .jpeg
+            case .gif: .gif
+            case .webp: .webP
+            case .heic: .heic
+            case .heif: .heif
+            case .avif: Self.avifType
+            }
+        }
+
+        static let avifType = UTType("public.avif") ?? .image
+
+        /// Format from the leading magic bytes; anything unrecognised is shared as JPEG.
+        static func sniff(_ data: Data) -> Format {
+            let b = [UInt8](data.prefix(12))
+            if b.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return .png }
+            if b.starts(with: Array("GIF8".utf8)) { return .gif }
+            if b.count >= 12, b[0..<4].elementsEqual("RIFF".utf8), b[8..<12].elementsEqual("WEBP".utf8) { return .webp }
+            if b.count >= 12, b[4..<8].elementsEqual("ftyp".utf8) {
+                switch String(decoding: b[8..<12], as: UTF8.self) {
+                case "heic", "heix", "hevc", "hevx": return .heic
+                case "avif", "avis": return .avif
+                case "mif1", "msf1", "heim", "heis":
+                    // Many AVIF files use a generic major brand and list `avif` among the compatible brands.
+                    let head = [UInt8](data.prefix(64))
+                    let boxSize = head.count >= 4 ? Int(head[0]) << 24 | Int(head[1]) << 16 | Int(head[2]) << 8 | Int(head[3]) : 0
+                    let end = min(boxSize, head.count)
+                    var i = 16
+                    while i + 4 <= end {
+                        let brand = String(decoding: head[i..<i + 4], as: UTF8.self)
+                        if brand == "avif" || brand == "avis" { return .avif }
+                        i += 4
+                    }
+                    return .heif
+                default: break
+                }
+            }
+            return .jpeg
+        }
+
+        static func fromMimeType(_ mimeType: String?) -> Format {
+            let mime = mimeType?.lowercased() ?? ""
+            return allCases.first { mime.contains($0.rawValue) } ?? .jpeg
+        }
+    }
+
     let source: Source
-    let isPNG: Bool
+    let format: Format
     let suggestedName: String
+    var isPNG: Bool { format == .png }
+
+    init(data: Data, format: Format, suggestedName: String = "HappyClaw-Image") {
+        self.source = .rawData(data)
+        self.format = format
+        self.suggestedName = suggestedName
+    }
 
     init(data: Data, isPNG: Bool = true, suggestedName: String = "HappyClaw-Image") {
-        self.source = .rawData(data)
-        self.isPNG = isPNG
-        self.suggestedName = suggestedName
+        self.init(data: data, format: isPNG ? .png : .jpeg, suggestedName: suggestedName)
     }
 
     init(base64: String, mimeType: String?, suggestedName: String = "HappyClaw-Image") {
         self.source = .base64(base64)
-        self.isPNG = mimeType?.lowercased().contains("png") == true
+        self.format = Format.fromMimeType(mimeType)
         self.suggestedName = suggestedName
     }
 
@@ -51,17 +111,27 @@ struct HCShareableImageTransfer: Transferable, Sendable {
     }
 
     static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(exportedContentType: .png) { item in
-            item.resolveData()
-        }
-        .exportingCondition { $0.isPNG }
-        .suggestedFileName { "\($0.suggestedName).png" }
-
-        DataRepresentation(exportedContentType: .jpeg) { item in
-            item.resolveData()
-        }
-        .exportingCondition { !$0.isPNG }
-        .suggestedFileName { "\($0.suggestedName).jpg" }
+        DataRepresentation(exportedContentType: .png) { $0.resolveData() }
+            .exportingCondition { $0.format == .png }
+            .suggestedFileName { "\($0.suggestedName).png" }
+        DataRepresentation(exportedContentType: .gif) { $0.resolveData() }
+            .exportingCondition { $0.format == .gif }
+            .suggestedFileName { "\($0.suggestedName).gif" }
+        DataRepresentation(exportedContentType: .webP) { $0.resolveData() }
+            .exportingCondition { $0.format == .webp }
+            .suggestedFileName { "\($0.suggestedName).webp" }
+        DataRepresentation(exportedContentType: .heic) { $0.resolveData() }
+            .exportingCondition { $0.format == .heic }
+            .suggestedFileName { "\($0.suggestedName).heic" }
+        DataRepresentation(exportedContentType: .heif) { $0.resolveData() }
+            .exportingCondition { $0.format == .heif }
+            .suggestedFileName { "\($0.suggestedName).heif" }
+        DataRepresentation(exportedContentType: Format.avifType) { $0.resolveData() }
+            .exportingCondition { $0.format == .avif }
+            .suggestedFileName { "\($0.suggestedName).avif" }
+        DataRepresentation(exportedContentType: .jpeg) { $0.resolveData() }
+            .exportingCondition { $0.format == .jpeg }
+            .suggestedFileName { "\($0.suggestedName).jpg" }
     }
 }
 

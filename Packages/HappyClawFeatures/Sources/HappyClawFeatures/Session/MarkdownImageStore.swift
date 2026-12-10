@@ -13,15 +13,25 @@ final class MarkdownImageStore {
     typealias WorkspaceFetcher = @Sendable (WorkspaceContext, String) async -> Data?
     private let remoteFetcher: RemoteFetcher
     private let workspaceFetcher: WorkspaceFetcher
+    private let now: @MainActor () -> Date
 
     /// Fetchers are injectable so sharing, cancellation and caching are testable without a network.
     init(remoteFetcher: @escaping RemoteFetcher = { await MarkdownImageStore.fetchRemote($0) },
          workspaceFetcher: @escaping WorkspaceFetcher = { workspace, path in
-             try? await workspace.client.downloadWorkspaceFile(
-                 workspaceJid: workspace.workspaceJid, sessionId: workspace.sessionId, path: path)
-         }) {
+             await MarkdownImageStore.boundedWorkspaceFetch(
+                 size: {
+                     try? await workspace.client.workspaceFileSize(
+                         workspaceJid: workspace.workspaceJid, sessionId: workspace.sessionId, path: path)
+                 },
+                 download: {
+                     try? await workspace.client.downloadWorkspaceFile(
+                         workspaceJid: workspace.workspaceJid, sessionId: workspace.sessionId, path: path)
+                 })
+         },
+         now: @escaping @MainActor () -> Date = { Date() }) {
         self.remoteFetcher = remoteFetcher
         self.workspaceFetcher = workspaceFetcher
+        self.now = now
     }
 
     /// Where a workspace-relative image path is resolved: the session the message belongs to.
@@ -61,10 +71,18 @@ final class MarkdownImageStore {
         cache.totalCostLimit = 64 * 1024 * 1024  // NSCache also evicts under memory pressure
         return cache
     }()
-    private struct Flight { let task: Task<Data?, Never>; var waiters: Set<UUID> }
+    /// One shared download and the rows waiting on it. Each waiter holds its own continuation,
+    /// so a row that goes away is answered at once instead of waiting for the shared task.
+    private struct Flight {
+        let id: UUID
+        let task: Task<Void, Never>
+        var waiters: [UUID: CheckedContinuation<Data?, Never>]
+    }
     private var inFlight: [String: Flight] = [:]
-    /// Rows currently waiting on a shared download (for tests).
+    #if DEBUG
+    /// Rows currently waiting on a shared download (test hook).
     func waiterCount(forRemote url: URL) -> Int { inFlight[Self.remoteCacheKey(url)]?.waiters.count ?? 0 }
+    #endif
     func decoded(forKey key: String) -> Decoded? { decodedCache.object(forKey: key as NSString) }
     func storeDecoded(_ decoded: Decoded, forKey key: String) {
         let cost = decoded.data.count + decoded.bitmap.cgImage.bytesPerRow * decoded.bitmap.cgImage.height
@@ -76,7 +94,7 @@ final class MarkdownImageStore {
     /// Delegate for one anonymous remote fetch: appends body chunks as they arrive, cancels the
     /// task once the declared or received size passes `byteLimit`, and refuses any redirect that
     /// leaves https so an https link cannot be bounced to cleartext.
-    private final class RemoteFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    final class RemoteFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         private let lock = NSLock()
         private var data = Data()
         private var continuation: CheckedContinuation<Data?, Never>?
@@ -110,6 +128,11 @@ final class MarkdownImageStore {
                 }
             } onCancel: { task.cancel() }
         }
+
+        #if DEBUG
+        /// Outcome once the fetch has finished: `nil` while running, `.some(nil)` when refused (test hook).
+        var outcome: Data?? { lock.withLock { finished ? .some(result) : nil } }
+        #endif
 
         private func finish(_ result: Data?) {
             let continuation: CheckedContinuation<Data?, Never>? = lock.withLock {
@@ -238,6 +261,16 @@ final class MarkdownImageStore {
         return ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff", "avif"].contains(ext)
     }
 
+    /// Asks for the file's declared size first and skips files over `byteLimit` without
+    /// downloading them; an unknown size (no header, older server) falls back to the download,
+    /// whose bytes are still checked against the limit.
+    nonisolated static func boundedWorkspaceFetch(size: @Sendable () async -> Int64?,
+                                                  download: @Sendable () async -> Data?) async -> Data? {
+        if let declared = await size(), declared > Int64(byteLimit) { return nil }
+        guard let data = await download(), data.count <= byteLimit else { return nil }
+        return data
+    }
+
     static func remoteCacheKey(_ url: URL) -> String { "remote:" + url.absoluteString }
     /// One key for both the shared download and the byte cache, so the two never drift apart.
     static func workspaceCacheKey(_ path: String, _ workspace: WorkspaceContext?) -> String {
@@ -258,34 +291,46 @@ final class MarkdownImageStore {
             flightKey = Self.workspaceCacheKey(path, workspace)
         }
         // Rows showing the same image share one request instead of each downloading it.
-        // The download is cancelled once every row waiting on it has gone away.
-        let task: Task<Data?, Never>
+        // A row that goes away is answered with nil at once and taken off the request; the
+        // download itself is cancelled once no row is waiting on it.
         let waiter = UUID()
-        if let running = inFlight[flightKey] {
-            task = running.task
-            inFlight[flightKey]?.waiters.insert(waiter)
-        } else {
-            task = Task { await fetch(source, workspace: workspace, scope: scope) }
-            inFlight[flightKey] = Flight(task: task, waiters: [waiter])
-        }
-        // Each waiter leaves exactly once by id (from the cancel handler, on exit, or both), so a
-        // cancel racing completion can never strand a finished task that would pin stale bytes.
-        // On cancellation both the handler and this defer call `leave`; the second is a no-op by design.
-        defer { leave(flightKey, task: task, waiter: waiter) }
         let result = await withTaskCancellationHandler {
-            await task.value
+            await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
+                if Task.isCancelled { continuation.resume(returning: nil); return }
+                if inFlight[flightKey] != nil {
+                    inFlight[flightKey]?.waiters[waiter] = continuation
+                    return
+                }
+                let id = UUID()
+                let task = Task {
+                    let data = await self.fetch(source, workspace: workspace, scope: scope)
+                    self.complete(flightKey, id: id, data: data)
+                }
+                inFlight[flightKey] = Flight(id: id, task: task, waiters: [waiter: continuation])
+            }
         } onCancel: {
-            Task { @MainActor [weak self] in self?.leave(flightKey, task: task, waiter: waiter) }
+            Task { @MainActor [weak self] in self?.leave(flightKey, waiter: waiter) }
         }
         return Task.isCancelled ? nil : result
     }
 
-    private func leave(_ key: String, task: Task<Data?, Never>, waiter: UUID) {
-        guard var flight = inFlight[key], flight.task == task,
-              flight.waiters.remove(waiter) != nil else { return }
-        if !flight.waiters.isEmpty { inFlight[key] = flight; return }
+    /// Answers one departing row with nil; the last one out cancels the download.
+    private func leave(_ key: String, waiter: UUID) {
+        guard var flight = inFlight[key], let continuation = flight.waiters.removeValue(forKey: waiter) else { return }
+        continuation.resume(returning: nil)
+        if flight.waiters.isEmpty {
+            inFlight[key] = nil
+            flight.task.cancel()
+        } else {
+            inFlight[key] = flight
+        }
+    }
+
+    /// Hands the result to every row still waiting; a flight that was abandoned (or replaced) is ignored.
+    private func complete(_ key: String, id: UUID, data: Data?) {
+        guard let flight = inFlight[key], flight.id == id else { return }
         inFlight[key] = nil
-        task.cancel()
+        for continuation in flight.waiters.values { continuation.resume(returning: data) }
     }
 
     private func fetch(_ source: MarkdownImageSource,
@@ -306,16 +351,17 @@ final class MarkdownImageStore {
         case .workspace(let path):
             guard let workspace, Self.isImagePath(path) else { return nil }
             let key = Self.workspaceCacheKey(path, workspace)
-            if let at = workspaceFetchedAt[key], Date().timeIntervalSince(at) < Self.workspaceTTL,
+            if let at = workspaceFetchedAt[key], now().timeIntervalSince(at) < Self.workspaceTTL,
                let hit = cachedData(forKey: key) { return hit }
-            // Bytes from the user's own authenticated workspace; the server bounds file size.
+            // Bytes from the user's own authenticated workspace; oversized files are refused
+            // by declared size before download (see `boundedWorkspaceFetch`) and checked again here.
             guard let data = await workspaceFetcher(workspace, path),
                   data.count <= Self.byteLimit,
                   scope.isActive else { return nil }
             cache.setObject(data as NSData, forKey: key as NSString, cost: data.count)
-            let now = Date()
-            pruneWorkspaceStamps(now: now)
-            workspaceFetchedAt[key] = now
+            let stamp = now()
+            pruneWorkspaceStamps(now: stamp)
+            workspaceFetchedAt[key] = stamp
             return data
         }
     }
@@ -327,6 +373,29 @@ extension MarkdownImageStore {
     /// always renders the active session's reducer, so the two cannot diverge.
     func load(_ source: MarkdownImageSource, sessionKey: String?, for store: AppStore) async -> Data? {
         await load(source, workspace: Self.workspaceContext(of: store, sessionKey: sessionKey), scope: store.taskScope)
+    }
+
+    /// What the view does before loading: ask for consent (remote image not yet approved in this
+    /// account session), refuse, or go ahead.
+    enum LoadGate: Equatable { case askConsent(host: String), unsupported(String), proceed }
+
+    nonisolated static func loadGate(_ source: MarkdownImageSource, remoteApproved: Bool,
+                                     hasDecoded: Bool, hasCachedBytes: Bool) -> LoadGate {
+        switch source {
+        case .remote(let url):
+            guard !remoteApproved, !hasDecoded, !hasCachedBytes else { return .proceed }
+            guard allowsRemoteURL(url) else { return .unsupported("出于安全考虑，只加载公网 https 地址的图片") }
+            return .askConsent(host: url.host() ?? url.absoluteString)
+        case .workspace(let path):
+            return isImagePath(path) ? .proceed : .unsupported("不是图片文件")
+        }
+    }
+
+    /// Whether to refresh after restoring a decoded image: never for a remote image shown from
+    /// cache without a fresh tap, so the remote host is not contacted on our own.
+    nonisolated static func refreshesAfterRestore(_ source: MarkdownImageSource, remoteApproved: Bool) -> Bool {
+        if case .remote = source { return remoteApproved }
+        return true
     }
 
     static func workspaceContext(of store: AppStore, sessionKey: String?) -> WorkspaceContext? {
