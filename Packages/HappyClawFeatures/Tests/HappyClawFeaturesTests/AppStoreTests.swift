@@ -902,6 +902,8 @@ struct AppStoreTests {
         liveStore.selectedWorkspaceJid = wsJid
         liveStore.selectedSessionId = firstSid
         liveStore.composerText = "持久化本地草稿 B"
+        // RFC-0003 P0-2: local draft writes are coalesced; backgrounding flushes them.
+        liveStore.localDraftWrite.flush()
 
         let restarted = AppStore(
             keychain: InMemoryCredentialStore(),
