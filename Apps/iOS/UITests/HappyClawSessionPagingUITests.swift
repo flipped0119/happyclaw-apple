@@ -18,6 +18,14 @@ final class HappyClawSessionPagingUITests: XCTestCase {
             if back.waitForExistence(timeout: 12) {
                 back.tap()
             }
+        } else if !app.collectionViews["sidebar-list"].waitForExistence(timeout: 6) {
+            // Portrait iPad collapses the split view to the chat; reveal the sidebar.
+            let showSidebar = app.navigationBars.buttons.matching(
+                NSPredicate(format: "label IN %@", ["显示边栏", "显示侧边栏", "Show Sidebar"])
+            ).firstMatch
+            if showSidebar.waitForExistence(timeout: 6) {
+                showSidebar.tap()
+            }
         }
         let feed = app.collectionViews["sidebar-list"]
         XCTAssertTrue(feed.waitForExistence(timeout: 10), "Conversation list must render")

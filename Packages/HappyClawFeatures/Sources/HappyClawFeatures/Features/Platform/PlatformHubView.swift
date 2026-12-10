@@ -159,7 +159,7 @@ struct PlatformHubView: View {
     }
 
     /// 平台中心自己加载的数据；接口缺失时这些键本就不会写入（见 AppStore+PlatformDomains）。
-    static func overviewErrorKeys(in domainErrors: [String: String]) -> [String] {
+    nonisolated static func overviewErrorKeys(in domainErrors: [String: String]) -> [String] {
         PlatformDomainKey.overview.filter { domainErrors[$0] != nil }
     }
 

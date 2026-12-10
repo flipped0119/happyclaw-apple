@@ -13,6 +13,11 @@ enum WorkspaceFileErrorText {
     /// 其他请求的兜底：服务端英文原话（如 "File not found"）不直接给用户看。
     static func generic(for error: Error) -> String {
         guard let apiErr = error as? HappyClawAPIError else { return error.localizedDescription }
+        // 服务端已经用中文说明的 4xx（如「只读工作区」）比通用文案更具体，原样展示。
+        if let status = apiErr.statusCode, (400..<500).contains(status), status != 401,
+           error.localizedDescription.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }) {
+            return error.localizedDescription
+        }
         switch apiErr.statusCode {
         case 404: return "内容不存在或已被删除，请刷新后再试。"
         case 401: return "登录已失效，请重新登录。"

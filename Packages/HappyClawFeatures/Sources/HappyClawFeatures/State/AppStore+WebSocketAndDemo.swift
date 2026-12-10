@@ -313,6 +313,8 @@ extension AppStore {
             reducer.apply(payload)
             reducerBySessionKey[chatJid] = reducer
         case let .activeRunSnapshot(runs, queuedChatJids, waits):
+            // Flush before replacing run ids, or late deltas of a finished run are dropped.
+            flushAllPendingStreamDeltas()
             usageLimitWaits = Dictionary(waits.filter { $0.resumeAt != nil }.map { ($0.sessionKey, $0) }, uniquingKeysWith: { _, new in new })
             let previouslyActiveRunIds = activeRunIdBySessionKey
             let previouslyActiveKeys = Set(previouslyActiveRunIds.keys)
@@ -672,9 +674,7 @@ extension AppStore {
         activeEventRouter.flushStreamDeltas(for: chatJid)
     }
 
-    func flushAllPendingStreamDeltas() {
-        activeEventRouter.flushAllStreamDeltas()
-    }
+    func flushAllPendingStreamDeltas() { activeEventRouter.flushAllStreamDeltas() }
 
     func reconcileIncomingMessage(_ message: ChatMessage, in key: String) {
         reconcilePendingEcho(message)
