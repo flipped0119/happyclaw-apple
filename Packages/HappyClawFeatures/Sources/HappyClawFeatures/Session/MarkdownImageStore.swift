@@ -33,6 +33,7 @@ final class MarkdownImageStore {
         private var data = Data()
         private var continuation: CheckedContinuation<Data?, Never>?
         private var finished = false
+        private var redirects = 0
 
         func run(_ request: URLRequest) async -> Data? {
             // Remote images never share the account transport: an ephemeral, cookie-less session
@@ -66,6 +67,7 @@ final class MarkdownImageStore {
                         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
             guard response.url?.scheme?.lowercased() == "https",
                   let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  // Content-Type is advisory; ImageIO decoding in the view is the real gate.
                   response.mimeType?.lowercased().hasPrefix("image/") == true,
                   response.expectedContentLength <= Int64(MarkdownImageStore.byteLimit) else {
                 completionHandler(.cancel); finish(nil); return
@@ -84,7 +86,8 @@ final class MarkdownImageStore {
         func urlSession(_ session: URLSession, task: URLSessionTask,
                         willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                         completionHandler: @escaping (URLRequest?) -> Void) {
-            completionHandler(request.url?.scheme?.lowercased() == "https" ? request : nil)
+            let allowed = lock.withLock { redirects += 1; return redirects <= 5 }
+            completionHandler(allowed && request.url?.scheme?.lowercased() == "https" ? request : nil)
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -123,14 +126,12 @@ final class MarkdownImageStore {
             return data
         case .workspace(let path):
             guard let workspace else { return nil }
-            let key = "workspace:" + workspace.workspaceJid + "#" + (workspace.sessionId ?? "") + ":" + path
-            if let hit = cachedData(forKey: key) { return hit }
+            // Not cached: the agent may overwrite the same path later, so always fetch fresh bytes.
             // Bytes from the user's own authenticated workspace; the server bounds file size.
             guard let data = try? await workspace.client.downloadWorkspaceFile(
                     workspaceJid: workspace.workspaceJid, sessionId: workspace.sessionId, path: path),
                   data.count <= Self.byteLimit,
                   scope.isActive else { return nil }
-            cache.setObject(data as NSData, forKey: key as NSString, cost: data.count)
             return data
         }
     }

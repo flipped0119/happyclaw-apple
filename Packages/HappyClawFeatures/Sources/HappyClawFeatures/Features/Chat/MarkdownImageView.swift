@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
@@ -67,7 +68,7 @@ struct MarkdownImageView: View {
                 } label: { Label("复制图片", systemImage: "doc.on.doc") }
                 if HCPhotoLibrarySaver.isSupported {
                     Button {
-                        Task { await HCPhotoLibrarySaver.saveAndReport(data, toast: store.showToast) }
+                        Task { await HCPhotoLibrarySaver.saveOnce(toast: store.showToast) { (data, false) } }
                     } label: { Label("保存到相册", systemImage: "square.and.arrow.down") }
                 }
                 ShareLink(item: MarkdownImageLightboxView.transfer(data: data, identity: identity),
@@ -112,9 +113,10 @@ struct MarkdownImageView: View {
             if !Task.isCancelled { phase = .failed("图片无法加载") }
             return
         }
-        let cacheKey = "md:" + (sessionKey ?? "") + "|" + identity + "|" + String(data.count)
         let bitmap = await OffMainWork.run(priority: .userInitiated) {
-            ChatImageCodec.bitmap(from: data, cacheKey: cacheKey, maxDimension: 2048)
+            // Content-addressed so a regenerated file at the same path never reuses a stale bitmap.
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            return ChatImageCodec.bitmap(from: data, cacheKey: "md:" + digest, maxDimension: 2048)
         }
         guard !Task.isCancelled else { return }
         phase = bitmap.map { .loaded(data, $0) } ?? .failed("图片格式不受支持")
@@ -164,7 +166,7 @@ struct MarkdownImageLightboxView: View {
 
                     if HCPhotoLibrarySaver.isSupported {
                         Button {
-                            Task { await HCPhotoLibrarySaver.saveAndReport(data, toast: store.showToast) }
+                            Task { await HCPhotoLibrarySaver.saveOnce(toast: store.showToast) { (data, false) } }
                         } label: { HCLightboxIconLabel(systemName: "square.and.arrow.down") }
                         .buttonStyle(HCTactileButtonStyle(.icon))
                         .accessibilityLabel("保存到相册")

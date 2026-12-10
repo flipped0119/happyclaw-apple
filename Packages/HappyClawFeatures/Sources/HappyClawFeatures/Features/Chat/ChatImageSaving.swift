@@ -51,9 +51,23 @@ enum HCPhotoLibrarySaver {
         }
     }
 
-    /// Saves image bytes to Photos and reports the result with a toast and haptic.
+    @MainActor private static var inFlight = false
+
+    /// Single-flight entry for save buttons: repeated taps while the original is still loading or
+    /// the save is running are ignored, so the library never gets duplicate photos.
     @MainActor
+    static func saveOnce(toast: (String) -> Void,
+                         _ produce: @MainActor () async -> (data: Data?, previewOnly: Bool)) async {
+        guard !inFlight else { return }
+        inFlight = true
+        defer { inFlight = false }
+        let result = await produce()
+        await saveAndReport(result.data, previewOnly: result.previewOnly, toast: toast)
+    }
+
+    /// Saves image bytes to Photos and reports the result with a toast and haptic.
     /// `previewOnly` marks a fallback to the low-resolution thumbnail so the user knows.
+    @MainActor
     static func saveAndReport(_ data: Data?, previewOnly: Bool = false, toast: (String) -> Void) async {
         guard let data else {
             HCHaptics.error()

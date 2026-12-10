@@ -283,13 +283,13 @@ struct MessageAttachmentsView: View {
                 Button {
                     HCHaptics.selection()
                     Task {
-                        var original: Data?
-                        if item.hasOriginal == true {
-                            original = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: attachmentIndex)
+                        await HCPhotoLibrarySaver.saveOnce(toast: store.showToast) {
+                            var original: Data?
+                            if item.hasOriginal == true {
+                                original = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: attachmentIndex)
+                            }
+                            return (original ?? Data(base64Encoded: item.data), original == nil && item.hasOriginal == true)
                         }
-                        await HCPhotoLibrarySaver.saveAndReport(original ?? Data(base64Encoded: item.data),
-                                                                previewOnly: original == nil && item.hasOriginal == true,
-                                                                toast: store.showToast)
                     }
                 } label: {
                     Label("保存到相册", systemImage: "square.and.arrow.down")
@@ -418,13 +418,13 @@ private struct ImageAttachmentLightboxView: View {
                     if HCPhotoLibrarySaver.isSupported {
                         Button {
                             Task {
-                                var bytes = originalRawData
-                                if bytes == nil, attachment.hasOriginal == true {
-                                    bytes = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: attachmentIndex)
+                                await HCPhotoLibrarySaver.saveOnce(toast: store.showToast) {
+                                    var bytes = originalRawData
+                                    if bytes == nil, attachment.hasOriginal == true {
+                                        bytes = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: attachmentIndex)
+                                    }
+                                    return (bytes ?? Data(base64Encoded: attachment.data), bytes == nil && attachment.hasOriginal == true)
                                 }
-                                await HCPhotoLibrarySaver.saveAndReport(bytes ?? Data(base64Encoded: attachment.data),
-                                                                        previewOnly: bytes == nil && attachment.hasOriginal == true,
-                                                                        toast: store.showToast)
                             }
                         } label: {
                             HCLightboxIconLabel(systemName: "square.and.arrow.down")

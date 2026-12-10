@@ -40,6 +40,7 @@ public enum MarkdownImageSource: Sendable, Equatable, Hashable {
         }
         if value.contains(":") { return nil } // data:, file:, javascript: ...
         var path = value.removingPercentEncoding ?? value
+        if path.contains(":") { return nil } // also after decoding, e.g. `a%3Ab.png`
         if let cut = path.firstIndex(where: { $0 == "?" || $0 == "#" }) { path = String(path[..<cut]) }
         while path.hasPrefix("./") { path.removeFirst(2) }
         while path.hasPrefix("/") { path.removeFirst() }
