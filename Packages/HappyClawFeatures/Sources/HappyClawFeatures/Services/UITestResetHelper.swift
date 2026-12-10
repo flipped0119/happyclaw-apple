@@ -34,6 +34,7 @@ public enum UITestAuthReset {
             AppStore.lastWorkspaceDefaultsKey,
             AppStore.lastSessionDefaultsKey,
             AppStore.lastUserIdDefaultsKey,
+            AppStore.pendingLocalStoreDiskWipeDefaultsKey,
             AppStore.lastReadAnchorsDefaultsKey,
             AppStore.localDraftsDefaultsKey,
             AppStore.localPinnedSessionsDefaultsKey,

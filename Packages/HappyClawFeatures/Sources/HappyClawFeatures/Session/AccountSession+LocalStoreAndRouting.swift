@@ -1,9 +1,25 @@
-import CryptoKit
 import Foundation
 import HappyClawCore
 import HappyClawDiagnostics
 import HappyClawKit
 import HappyClawSession
+
+@MainActor
+extension AccountSession {
+    var hasPendingLocalStoreDiskWipe: Bool {
+        pendingPreMountDiskWipe || store.hasPersistedPendingLocalStoreDiskWipe()
+    }
+
+    func wipeStaleDiskLocalStore(_ staleStore: LocalStore) async throws -> Int {
+        let discardedOutbox = (try? await staleStore.reader.pendingOutboxCount()) ?? 0
+        if let override = localStoreWipeOverride {
+            try await override(staleStore)
+        } else {
+            _ = try await staleStore.end(.signOut(forceDiscardOutbox: true))
+        }
+        return discardedOutbox
+    }
+}
 
 @MainActor
 public extension AccountSession {
@@ -37,65 +53,150 @@ public extension AccountSession {
     ) async -> LocalStoreLegacyImportOutcome? {
         guard !isClosed else { return nil }
         let router = activeEventRouter
+        var didPerformUserRecreationResetDuringMount = false
+        var failedClosedToInMemory = false
+        var routerAlreadyAttached = false
 
-        if localStore == nil {
+        if localStore == nil && !isMountingLocalStore {
             let resolvedServer = serverURL.isEmpty ? store.serverURLString : serverURL
             let resolvedUser = username ?? store.currentUser?.username
             if let resolvedUser, !resolvedServer.isEmpty {
+                isMountingLocalStore = true
+                defer { isMountingLocalStore = false }
                 do {
                     let identity = try AccountIdentityKey(serverURL: resolvedServer, userId: resolvedUser)
-                    if pendingPreMountDiskWipe {
-                        pendingPreMountDiskWipe = false
-                        if !isEphemeral && allowDiskOpen {
-                            do {
-                                let stale = try await LocalStore.openAsync(
-                                    account: identity,
-                                    rootDirectory: rootDirectory,
-                                    now: store.now()
-                                )
-                                let discardedOutbox = (try? await stale.reader.pendingOutboxCount()) ?? 0
-                                _ = try await stale.end(.signOut(forceDiscardOutbox: true))
-                                HCDiagnosticSink.record(
-                                    category: .app,
-                                    level: .warning,
-                                    title: "Wiped pre-mount LocalStore after server user-id recreation",
-                                    detail: "discardedOutbox=\(discardedOutbox)"
-                                )
-                            } catch {
-                                HCDiagnosticSink.record(
-                                    category: .app,
-                                    level: .error,
-                                    title: "Failed pre-mount LocalStore wipe after user-id recreation",
-                                    detail: error.localizedDescription
-                                )
-                            }
-                            guard !isClosed else { return nil }
-                        }
-                    }
-                    let opened: LocalStore
                     if !isEphemeral && allowDiskOpen {
-                        opened = try await LocalStore.openAsync(
+                        pendingDiskResetTarget = PendingDiskLocalStoreResetTarget(
                             account: identity,
-                            rootDirectory: rootDirectory,
-                            now: store.now()
+                            rootDirectory: rootDirectory
                         )
-                    } else {
-                        opened = try LocalStore.openInMemory(account: identity)
                     }
-                    guard !isClosed else {
-                        do {
-                            try opened.close()
-                        } catch {
-                            HCDiagnosticSink.record(
-                                category: .app,
-                                level: .error,
-                                title: "Failed to close LocalStore after session closed mid-open",
-                                detail: error.localizedDescription
-                            )
+                    var mountedCandidate: LocalStore?
+                    while !isClosed {
+                        let preWipeEpoch = store.sharedData.messageCacheUserEpoch
+                        if hasPendingLocalStoreDiskWipe {
+                            didPerformUserRecreationResetDuringMount = true
+                            if !isEphemeral && allowDiskOpen && !failedClosedToInMemory {
+                                do {
+                                    let stale = try await LocalStore.openAsync(
+                                        account: identity,
+                                        rootDirectory: rootDirectory,
+                                        now: store.now()
+                                    )
+                                    let discardedOutbox = try await wipeStaleDiskLocalStore(stale)
+                                    HCDiagnosticSink.record(
+                                        category: .app,
+                                        level: .warning,
+                                        title: "Wiped pre-mount LocalStore after server user-id recreation",
+                                        detail: "discardedOutbox=\(discardedOutbox)"
+                                    )
+                                    if store.sharedData.messageCacheUserEpoch == preWipeEpoch {
+                                        store.markPendingLocalStoreDiskWipe(false)
+                                    } else {
+                                        continue
+                                    }
+                                } catch {
+                                    failedClosedToInMemory = true
+                                    store.markPendingLocalStoreDiskWipe(true)
+                                    HCDiagnosticSink.record(
+                                        category: .app,
+                                        level: .error,
+                                        title: "Failed pre-mount LocalStore wipe; failing closed to isolated in-memory store",
+                                        detail: error.localizedDescription
+                                    )
+                                }
+                                guard !isClosed else { return nil }
+                            } else if isEphemeral {
+                                pendingPreMountDiskWipe = false
+                            }
                         }
-                        return nil
+
+                        let attemptEpoch = store.sharedData.messageCacheUserEpoch
+                        if !isEphemeral && allowDiskOpen && !failedClosedToInMemory {
+                            let candidate = try await LocalStore.openAsync(
+                                account: identity,
+                                rootDirectory: rootDirectory,
+                                now: store.now()
+                            )
+                            if let hook = localStoreOpenBeforeReturnHook {
+                                await hook()
+                            }
+                            if isClosed {
+                                do {
+                                    try candidate.close()
+                                } catch {
+                                    HCDiagnosticSink.record(
+                                        category: .app,
+                                        level: .error,
+                                        title: "Failed to close LocalStore after session closed mid-open",
+                                        detail: error.localizedDescription
+                                    )
+                                }
+                                return nil
+                            }
+                            // Epoch fence: if `reconcileAuthenticatedAccountUser` detected a `user.id`
+                            // recreation while `openAsync` was suspended, `candidate` points at the previous
+                            // user's on-disk SQLite file. Wipe it immediately and reopen clean (or fail closed).
+                            if store.sharedData.messageCacheUserEpoch != attemptEpoch || hasPendingLocalStoreDiskWipe {
+                                didPerformUserRecreationResetDuringMount = true
+                                let wipeEpoch = store.sharedData.messageCacheUserEpoch
+                                do {
+                                    let discardedOutbox = try await wipeStaleDiskLocalStore(candidate)
+                                    HCDiagnosticSink.record(
+                                        category: .app,
+                                        level: .warning,
+                                        title: "Wiped mid-mount LocalStore after concurrent server user-id recreation",
+                                        detail: "discardedOutbox=\(discardedOutbox)"
+                                    )
+                                    if store.sharedData.messageCacheUserEpoch == wipeEpoch {
+                                        store.markPendingLocalStoreDiskWipe(false)
+                                    }
+                                    continue
+                                } catch {
+                                    try? candidate.close()
+                                    failedClosedToInMemory = true
+                                    store.markPendingLocalStoreDiskWipe(true)
+                                    HCDiagnosticSink.record(
+                                        category: .app,
+                                        level: .error,
+                                        title: "Failed mid-mount LocalStore wipe; failing closed to isolated in-memory store",
+                                        detail: error.localizedDescription
+                                    )
+                                    continue
+                                }
+                            }
+
+                            if let existingTemp = localStore, existingTemp !== candidate {
+                                let didCutover = try await router.cutoverTemporaryInMemoryStore(
+                                    existingTemp,
+                                    to: candidate
+                                )
+                                if !didCutover || isClosed || store.sharedData.messageCacheUserEpoch != attemptEpoch {
+                                    try? candidate.close()
+                                    if isClosed {
+                                        try? existingTemp.close()
+                                        return nil
+                                    }
+                                    continue
+                                }
+                                try? existingTemp.close()
+                                routerAlreadyAttached = true
+                            }
+                            pendingDiskResetTarget = nil
+                            mountedCandidate = candidate
+                            break
+                        } else {
+                            if let existingTemp = localStore, existingTemp.databaseURL == nil {
+                                mountedCandidate = existingTemp
+                                routerAlreadyAttached = true
+                            } else {
+                                mountedCandidate = try LocalStore.openInMemory(account: identity)
+                            }
+                            break
+                        }
                     }
-                    localStore = opened
+                    guard let mountedCandidate, !isClosed else { return nil }
+                    localStore = mountedCandidate
                 } catch {
                     HCDiagnosticSink.record(
                         category: .app,
@@ -109,11 +210,17 @@ public extension AccountSession {
         }
 
         guard let mountedStore = localStore, !isClosed else { return nil }
-        await router.attach(localStore: mountedStore)
-        guard !isClosed else { return nil }
+        if !routerAlreadyAttached {
+            await router.attach(localStore: mountedStore)
+            guard !isClosed else { return nil }
+        }
 
         var importOutcome: LocalStoreLegacyImportOutcome?
-        if !isEphemeral, let cacheDirectory {
+        if !isEphemeral,
+           !didPerformUserRecreationResetDuringMount,
+           !failedClosedToInMemory,
+           !hasPendingLocalStoreDiskWipe,
+           let cacheDirectory {
             let namespace = store.identityNamespace
             let resolvedServer = serverURL.isEmpty ? store.serverURLString : serverURL
             let candidateUserIds: [String] = [
@@ -484,20 +591,6 @@ extension AppStore: EventRouterProjectionSink {
 
     // MARK: - LocalStore Cold-Start Hydration & Outbox Dual-Write Bridge (#113)
 
-    nonisolated static func sessionMessagesCacheKey(
-        identityNamespace: String,
-        serverURL: String,
-        userId: String,
-        sessionKey: String
-    ) -> String {
-        let host = serverURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let scoped = "\(identityNamespace)|\(host)|\(userId)|\(sessionKey)"
-        let digest = SHA256.hash(data: Data(scoped.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
-        return "session_messages_\(digest)"
-    }
-
     func fetchCachedMessagesFromLocalStoreOrLegacy(
         sessionKey: String,
         cacheKey: String,
@@ -537,6 +630,14 @@ extension AppStore: EventRouterProjectionSink {
         hydrateFromDiskCache()
     }
 
+    /// Hydrates cached directory snapshots and seeds `store.selectedWorkspaceJid` / `selectedSessionId`
+    /// (preferring persisted `lastWorkspaceDefaultsKey` / `lastSessionDefaultsKey`, falling back to
+    /// `workspaces.first`) so standalone stores and first-frame SWR message hydration start warm.
+    ///
+    /// - Note: `SceneSession.resolveSeedSelection` treats `store.selectedWorkspaceJid` only as a
+    ///   tertiary fallback behind any non-provisional `SceneSession` selection and persisted
+    ///   `UserDefaults` keys, so this fallback never clobbers window state or a saved workspace that
+    ///   arrives later during live bootstrap.
     func hydrateFromDiskCache() {
         guard persistsSessionState, let cacheDir = stateCacheDirectory else { return }
         if sharedData.cachedAccountUserId == nil {

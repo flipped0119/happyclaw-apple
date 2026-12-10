@@ -170,11 +170,8 @@ extension SceneSession {
               !session.isClosed else { return }
         let backing = session.store
         session.taskScope.spawn { [weak backing] in
-            await backing?.loadSessionContent(
-                workspaceJid: loadTarget.workspaceJid,
-                sessionId: loadTarget.sessionId,
-                key: loadTarget.key
-            )
+            guard let backing else { return }
+            await Self.performSeedContentLoad(loadTarget, on: backing)
         }
     }
 
@@ -184,11 +181,23 @@ extension SceneSession {
         guard let loadTarget = applySeedSelectionIfReady(respectPendingSystemRoute: respectPendingSystemRoute),
               let session = accountSession,
               !session.isClosed else { return }
-        await session.store.loadSessionContent(
-            workspaceJid: loadTarget.workspaceJid,
-            sessionId: loadTarget.sessionId,
-            key: loadTarget.key
-        )
+        await Self.performSeedContentLoad(loadTarget, on: session.store)
+    }
+
+    private static func performSeedContentLoad(_ target: SeedContentLoadTarget, on store: AppStore) async {
+        if let sessionId = target.sessionId {
+            await store.loadSessionContent(
+                workspaceJid: target.workspaceJid,
+                sessionId: sessionId,
+                key: target.key
+            )
+        } else {
+            await store.loadActiveModelSelection(
+                force: false,
+                workspaceJid: target.workspaceJid,
+                sessionId: nil
+            )
+        }
     }
 
     static func preferredPriorityWorkspaceJid(
@@ -261,6 +270,10 @@ extension SceneSession {
                 store.selectedWorkspaceJid = targetWs
                 if let firstSession = store.sessionsByWorkspace[targetWs]?.first {
                     await store.selectSession(workspaceJid: targetWs, sessionId: firstSession.id)
+                    guard scope.isActive else { return false }
+                } else {
+                    store.selectedSessionId = nil
+                    await store.loadActiveModelSelection(force: false)
                     guard scope.isActive else { return false }
                 }
             }
@@ -367,6 +380,18 @@ extension SceneSession {
             }
         }
 
+        func enqueueWorkspaceModelLoadIfIdle(for scene: SceneSession, workspaceJid: String) {
+            guard store.resume.resyncTask == nil else { return }
+            enqueueLoad(
+                for: scene,
+                target: SeedContentLoadTarget(
+                    workspaceJid: workspaceJid,
+                    sessionId: nil,
+                    key: "workspace-models:\(workspaceJid)"
+                )
+            )
+        }
+
         for scene in scenes {
             if list.isEmpty {
                 scene.hasProvisionalCacheSeed = false
@@ -389,6 +414,15 @@ extension SceneSession {
                 guard let candidateWs, loadedWorkspaceJids.contains(candidateWs) else { continue }
                 if let target = scene.applySeedSelectionIfReady(respectPendingSystemRoute: true) {
                     enqueueLoad(for: scene, target: target)
+                } else if store.resume.resyncTask == nil,
+                          let ws = scene.selectedWorkspaceJid,
+                          loadedWorkspaceJids.contains(ws) {
+                    if let sid = scene.selectedSessionId {
+                        let key = SessionAddress.runtimeJid(workspaceJid: ws, sessionId: sid)
+                        enqueueLoad(for: scene, target: SeedContentLoadTarget(workspaceJid: ws, sessionId: sid, key: key))
+                    } else {
+                        enqueueWorkspaceModelLoadIfIdle(for: scene, workspaceJid: ws)
+                    }
                 }
                 continue
             }
@@ -398,10 +432,10 @@ extension SceneSession {
                 guard loadedWorkspaceJids.contains(currentWs) else { continue }
                 if let currentSid = scene.selectedSessionId {
                     if store.sessionsByWorkspace[currentWs]?.contains(where: { $0.id == currentSid }) == true {
-                        let key = SessionAddress.runtimeJid(workspaceJid: currentWs, sessionId: currentSid)
-                        let needsLiveContent = store.messagesBySessionKey[key] == nil
-                            || !(store.cachePlaceholderIdsBySessionKey[key]?.isEmpty ?? true)
-                        if needsLiveContent, store.resume.resyncTask == nil {
+                        // Refresh active session messages, modelSelection, followUps, and contextUsage on
+                        // explicit workspace refresh unless SyncCoordinator's foreground resync already owns it.
+                        if store.resume.resyncTask == nil {
+                            let key = SessionAddress.runtimeJid(workspaceJid: currentWs, sessionId: currentSid)
                             enqueueLoad(
                                 for: scene,
                                 target: SeedContentLoadTarget(workspaceJid: currentWs, sessionId: currentSid, key: key)
@@ -427,7 +461,10 @@ extension SceneSession {
                            store.userDefaults.string(forKey: store.scopedDefaultsKey(AppStore.lastWorkspaceDefaultsKey)) == currentWs {
                             scene.persistSelectionDefaults(workspaceJid: currentWs, sessionId: nil, backing: store)
                         }
+                        enqueueWorkspaceModelLoadIfIdle(for: scene, workspaceJid: currentWs)
                     }
+                } else {
+                    enqueueWorkspaceModelLoadIfIdle(for: scene, workspaceJid: currentWs)
                 }
             } else if let fallbackWs = list.first?.jid, loadedWorkspaceJids.contains(fallbackWs) {
                 if let nextSession = store.sessionsByWorkspace[fallbackWs]?.first {
@@ -451,6 +488,7 @@ extension SceneSession {
                        store.userDefaults.string(forKey: store.scopedDefaultsKey(AppStore.lastWorkspaceDefaultsKey)) == currentWs {
                         scene.persistSelectionDefaults(workspaceJid: fallbackWs, sessionId: nil, backing: store)
                     }
+                    enqueueWorkspaceModelLoadIfIdle(for: scene, workspaceJid: fallbackWs)
                 }
             }
         }
@@ -491,11 +529,7 @@ extension SceneSession {
                 && candidate.selectedSessionId == item.target.sessionId
         }
         guard stillSelectedInLiveScene else { return }
-        await store.loadSessionContent(
-            workspaceJid: item.target.workspaceJid,
-            sessionId: item.target.sessionId,
-            key: item.target.key
-        )
+        await performSeedContentLoad(item.target, on: store)
     }
 
     struct SeedSelectionInputs: Equatable, Sendable {
@@ -639,7 +673,7 @@ extension SceneSession {
 
     private struct SeedContentLoadTarget: Sendable {
         let workspaceJid: String
-        let sessionId: String
+        let sessionId: String?
         let key: String
     }
 
@@ -683,10 +717,28 @@ extension SceneSession {
             ? backing.userDefaults.string(forKey: backing.scopedDefaultsKey(AppStore.lastSessionDefaultsKey))
             : nil
 
+        // Probe only candidate workspaces and runtimeJid keys instead of snapshotting every loaded session.
+        let candidateWorkspaces = Set(
+            [selectedWorkspaceJid, savedWs, backing.selectedWorkspaceJid, backing.workspaces.first?.jid].compactMap { $0 }
+        )
+        var sessionIdsByWorkspace: [String: [String]] = [:]
+        var candidateKeys = Set<String>()
+        for ws in candidateWorkspaces {
+            let ids = backing.sessionsByWorkspace[ws]?.map(\.id) ?? []
+            if !ids.isEmpty { sessionIdsByWorkspace[ws] = ids }
+            for sid in [selectedSessionId, savedSid, backing.selectedSessionId, ids.first].compactMap({ $0 }) {
+                candidateKeys.insert(SessionAddress.runtimeJid(workspaceJid: ws, sessionId: sid))
+            }
+        }
+        let populatedCandidateKeys = candidateKeys.filter { backing.messagesBySessionKey[$0] != nil }
+        let placeholderCandidateKeys = candidateKeys.filter {
+            !(backing.cachePlaceholderIdsBySessionKey[$0]?.isEmpty ?? true)
+        }
+
         let inputs = SeedSelectionInputs(
             isConnected: true,
             workspaceJids: backing.workspaces.map(\.jid),
-            sessionIdsByWorkspace: backing.sessionsByWorkspace.mapValues { $0.map(\.id) },
+            sessionIdsByWorkspace: sessionIdsByWorkspace,
             hasBlockingPendingSystemRoute: false,
             needsLiveBootstrapAfterCacheHydration: backing.needsLiveBootstrapAfterCacheHydration,
             hasAuthenticatedUser: backing.currentUser != nil,
@@ -695,10 +747,8 @@ extension SceneSession {
             storeSelectedWorkspaceJid: backing.selectedWorkspaceJid,
             storeSelectedSessionId: backing.selectedSessionId,
             pendingOpenChatDetail: backing.pendingOpenChatDetail,
-            populatedMessageSessionKeys: Set(backing.messagesBySessionKey.keys),
-            nonEmptyPlaceholderSessionKeys: Set(
-                backing.cachePlaceholderIdsBySessionKey.compactMap { $0.value.isEmpty ? nil : $0.key }
-            ),
+            populatedMessageSessionKeys: populatedCandidateKeys,
+            nonEmptyPlaceholderSessionKeys: placeholderCandidateKeys,
             persistsSessionState: backing.persistsSessionState,
             savedWorkspaceJid: savedWs,
             savedSessionId: savedSid,
@@ -723,7 +773,10 @@ extension SceneSession {
             if persistDefaults {
                 persistSelectionDefaults(workspaceJid: workspaceJid, sessionId: nil, backing: backing)
             }
-            return nil
+            let needsWorkspaceModels = !isProvisional && backing.modelOptionsByWorkspace[workspaceJid] == nil
+            return needsWorkspaceModels
+                ? SeedContentLoadTarget(workspaceJid: workspaceJid, sessionId: nil, key: "workspace-models:\(workspaceJid)")
+                : nil
         case let .finalizeMatchingProvisionalSeed(workspaceJid, sessionId, key, persistDefaults, loadContent):
             hasProvisionalCacheSeed = false
             if persistDefaults {

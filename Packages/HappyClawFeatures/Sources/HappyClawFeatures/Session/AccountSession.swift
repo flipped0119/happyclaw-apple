@@ -59,9 +59,13 @@ public final class AccountSession: Identifiable {
 
     @ObservationIgnored var pendingDiskResetTarget: PendingDiskLocalStoreResetTarget?
     @ObservationIgnored var pendingPreMountDiskWipe = false
+    @ObservationIgnored var isMountingLocalStore = false
     @ObservationIgnored var userChangeLocalStoreResetTask: Task<Void, Never>?
-    /// Internal deterministic synchronization hook for unit-testing in-flight `user.id` reset races.
+    /// Internal deterministic synchronization hooks for unit-testing in-flight `user.id` reset races
+    /// and fail-closed disk-wipe error handling.
     @ObservationIgnored var userChangeLocalStoreResetBeforeReopenHook: (@Sendable () async -> Void)?
+    @ObservationIgnored var localStoreOpenBeforeReturnHook: (@Sendable () async -> Void)?
+    @ObservationIgnored var localStoreWipeOverride: (@Sendable (LocalStore) async throws -> Void)?
 
     @ObservationIgnored private var closeTask: Task<Void, Never>?
 
@@ -240,8 +244,16 @@ public final class AccountSession: Identifiable {
         authController = nil
         pendingDiskResetTarget = nil
         pendingPreMountDiskWipe = false
+        isMountingLocalStore = false
         userChangeLocalStoreResetTask = nil
+        userChangeLocalStoreResetBeforeReopenHook = nil
+        localStoreOpenBeforeReturnHook = nil
+        localStoreWipeOverride = nil
 
+        let pendingWipeDefaultsKey = (store.persistsSessionState && store.identityNamespace != "signed-out")
+            ? store.scopedDefaultsKey(AppStore.pendingLocalStoreDiskWipeDefaultsKey)
+            : nil
+        let userDefaults = store.userDefaults
         let teardown = store.prepareForSessionClose(reason: reason)
         scope.cancelAll()
 
@@ -257,6 +269,11 @@ public final class AccountSession: Identifiable {
             if let mountedLocalStore, let endReason = reason.localStoreEndReason {
                 do {
                     let outcome = try await mountedLocalStore.end(endReason)
+                    if mountedLocalStore.databaseURL != nil,
+                       case .deletedDirectory = outcome,
+                       let pendingWipeDefaultsKey {
+                        userDefaults.removeObject(forKey: pendingWipeDefaultsKey)
+                    }
                     if case let .signOutBlockedByPendingOutbox(pendingCount) = outcome {
                         HCDiagnosticSink.record(
                             category: .app,

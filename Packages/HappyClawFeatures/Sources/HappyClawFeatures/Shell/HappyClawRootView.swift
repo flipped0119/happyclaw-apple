@@ -24,7 +24,8 @@ public struct HappyClawRootView: View {
 private struct SelectionSeedTrigger: Equatable {
     let sceneIdentity: ObjectIdentifier
     let connectionState: AppStore.ConnectionState
-    let workspaceSessionSignature: [String]
+    let workspaceJids: [String]
+    let sessionsRevision: UInt64
     let storeSelectedWorkspaceJid: String?
     let storeSelectedSessionId: String?
     let currentUserId: String?
@@ -39,13 +40,14 @@ private struct SceneSelectionSeedObserver: View {
     private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
 
     private var selectionSeedTrigger: SelectionSeedTrigger {
-        SelectionSeedTrigger(
+        // Touch `sessionsByWorkspace` to register Observation dependency tracking while comparing
+        // `sharedData.sessionsRevision` instead of allocating O(W) signature strings per pass.
+        _ = store.sessionsByWorkspace
+        return SelectionSeedTrigger(
             sceneIdentity: ObjectIdentifier(scene),
             connectionState: store.connectionState,
-            workspaceSessionSignature: store.workspaces.map { workspace in
-                let sessions = store.sessionsByWorkspace[workspace.jid]
-                return "\(workspace.jid)|\(sessions?.count ?? 0)|\(sessions?.first?.id ?? "")"
-            },
+            workspaceJids: store.workspaces.map(\.jid),
+            sessionsRevision: store.sharedData.sessionsRevision,
             storeSelectedWorkspaceJid: store.selectedWorkspaceJid,
             storeSelectedSessionId: store.selectedSessionId,
             currentUserId: store.currentUser?.id,

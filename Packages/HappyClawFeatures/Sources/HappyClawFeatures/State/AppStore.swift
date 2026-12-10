@@ -532,6 +532,7 @@ public final class AppStore {
     static let lastWorkspaceDefaultsKey = "happyclaw.ios.last_workspace.v1"
     static let lastSessionDefaultsKey = "happyclaw.ios.last_session.v1"
     static let lastUserIdDefaultsKey = "happyclaw.ios.last_user_id.v1"
+    static let pendingLocalStoreDiskWipeDefaultsKey = "happyclaw.ios.pending_local_store_wipe.v1"
     static let lastReadAnchorsDefaultsKey = "happyclaw.ios.last_read_anchors.v1"
     /// Cap on remembered reading positions, trimmed oldest-write-first by `rememberReadAnchor`.
     static let lastReadAnchorsLimit = 200

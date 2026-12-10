@@ -1,0 +1,128 @@
+import Foundation
+import HappyClawCore
+import HappyClawKit
+
+@MainActor
+extension AppStore {
+    // MARK: - Session Message SWR Disk Cache
+
+    static func isEphemeralMessage(_ message: ChatMessage) -> Bool {
+        SessionMessageDiskCachePolicy.isEphemeralMessage(message)
+    }
+
+    nonisolated static func sessionMessagesCacheKey(
+        identityNamespace: String,
+        serverURL: String,
+        userId: String,
+        sessionKey: String
+    ) -> String {
+        SessionMessageDiskCachePolicy.cacheKey(
+            identityNamespace: identityNamespace,
+            serverURL: serverURL,
+            userId: userId,
+            sessionKey: sessionKey
+        )
+    }
+
+    func sessionMessagesCacheKey(for sessionKey: String) -> String {
+        Self.sessionMessagesCacheKey(
+            identityNamespace: identityNamespace,
+            serverURL: serverURLString,
+            userId: currentUser?.id ?? sharedData.cachedAccountUserId ?? currentUser?.username ?? "",
+            sessionKey: sessionKey
+        )
+    }
+
+    func messageCacheKey(for sessionKey: String) -> String? { sessionMessagesCacheKey(for: sessionKey) }
+
+    func markAuthoritativeMessageReconcile(for sessionKey: String) {
+        authoritativeMessageReconcileGenBySessionKey[sessionKey, default: 0] &+= 1
+        messageCacheHydrateTasks.removeValue(forKey: sessionKey)?.cancel()
+    }
+
+    func hydrateCachedMessagesAsync(
+        for sessionKey: String,
+        loader: (@Sendable (String, URL?) async -> [ChatMessage]?)? = nil
+    ) async {
+        guard loader != nil || (persistsSessionState && enableMessageDiskCache) else { return }
+        guard messagesBySessionKey[sessionKey] == nil else { return }
+        let scope = taskScope
+        let startUserEpoch = sharedData.messageCacheUserEpoch
+        let reconcileGen = authoritativeMessageReconcileGenBySessionKey[sessionKey] ?? 0
+        let cacheKey = sessionMessagesCacheKey(for: sessionKey)
+        let directory = stateCacheDirectory
+        let cached: [ChatMessage]?
+        if let loader {
+            cached = await loader(cacheKey, directory)
+        } else {
+            cached = await fetchCachedMessagesFromLocalStoreOrLegacy(sessionKey: sessionKey, cacheKey: cacheKey, directory: directory)
+        }
+        guard !Task.isCancelled, let cached, scope.isActive,
+              sharedData.messageCacheUserEpoch == startUserEpoch,
+              sessionMessagesCacheKey(for: sessionKey) == cacheKey,
+              (authoritativeMessageReconcileGenBySessionKey[sessionKey] ?? 0) == reconcileGen,
+              messagesBySessionKey[sessionKey] == nil else { return }
+        let persistedOnly = SessionMessageDiskCachePolicy.persistableMessages(from: cached)
+        guard !persistedOnly.isEmpty else { return }
+        cachePlaceholderIdsBySessionKey[sessionKey] = Set(persistedOnly.map(\.id))
+        messagesBySessionKey[sessionKey] = persistedOnly
+        if activeSessionKey == sessionKey { requestContentPlacement() }
+        appEnvironment?.requestContentPlacement(for: sessionKey)
+    }
+
+    @discardableResult
+    func scheduleHydrateCachedMessages(for sessionKey: String) -> Task<Void, Never>? {
+        guard persistsSessionState, enableMessageDiskCache, messagesBySessionKey[sessionKey] == nil else { return nil }
+        let expectedCacheKey = sessionMessagesCacheKey(for: sessionKey)
+        if let existing = messageCacheHydrateTasks[sessionKey] {
+            if !existing.isCancelled, existing.cacheKey == expectedCacheKey { return existing.task }
+            existing.cancel()
+            messageCacheHydrateTasks.removeValue(forKey: sessionKey)
+        }
+        let entryID = UUID()
+        let task = taskScope.spawnKeyed("hydrate-cache:\(sessionKey)") { [weak self] in
+            defer {
+                if let self, self.messageCacheHydrateTasks[sessionKey]?.id == entryID {
+                    self.messageCacheHydrateTasks.removeValue(forKey: sessionKey)
+                }
+            }
+            await self?.hydrateCachedMessagesAsync(for: sessionKey)
+        }
+        messageCacheHydrateTasks[sessionKey] = MessageCacheHydrateEntry(id: entryID, cacheKey: expectedCacheKey, task: task)
+        return task
+    }
+
+    func persistCachedMessages(for sessionKey: String) {
+        guard persistsSessionState, enableMessageDiskCache, let dir = stateCacheDirectory else { return }
+        messageCachePersistTasks[sessionKey]?.cancel()
+        messageCachePersistTasks[sessionKey] = nil
+        let snapshot = SessionMessageDiskCachePolicy.persistableMessages(from: messagesBySessionKey[sessionKey] ?? [], limit: 100)
+        guard !snapshot.isEmpty else { evictCachedMessages(for: sessionKey); return }
+        HCStateCache.saveIfChanged(sessionMessagesCacheKey(for: sessionKey), value: snapshot, in: dir)
+    }
+
+    func schedulePersistCachedMessages(for sessionKey: String, delay: Duration = .milliseconds(450)) {
+        guard persistsSessionState, enableMessageDiskCache else { return }
+        let scope = taskScope
+        let startUserEpoch = sharedData.messageCacheUserEpoch
+        messageCachePersistTasks[sessionKey]?.cancel()
+        messageCachePersistTasks[sessionKey] = taskScope.spawnKeyed("persist-cache:\(sessionKey)") { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, scope.isActive,
+                  self.sharedData.messageCacheUserEpoch == startUserEpoch else { return }
+            self.messageCachePersistTasks[sessionKey] = nil
+            self.persistCachedMessages(for: sessionKey)
+        }
+    }
+
+    func flushPendingMessageCachePersists() {
+        for key in Array(messageCachePersistTasks.keys) { persistCachedMessages(for: key) }
+    }
+
+    func evictCachedMessages(for sessionKey: String) {
+        messageCachePersistTasks[sessionKey]?.cancel()
+        messageCachePersistTasks[sessionKey] = nil
+        guard persistsSessionState, enableMessageDiskCache, let dir = stateCacheDirectory else { return }
+        HCStateCache.remove(sessionMessagesCacheKey(for: sessionKey), in: dir)
+    }
+}

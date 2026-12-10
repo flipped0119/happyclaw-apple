@@ -1663,9 +1663,12 @@ struct AccountAndSceneSessionTests {
                 return [
                     ChatMessage(
                         id: "m-u1-stale",
-                        role: .assistant,
+                        chatJid: "web:ws2#agent:s2",
+                        sender: "bot",
+                        senderName: "Bot",
                         content: "U1-STALE-LEAK",
-                        createdAt: "2026-12-09T00:00:00Z"
+                        timestamp: "2026-12-09T00:00:00Z",
+                        isFromMe: false
                     ),
                 ]
             }
@@ -1996,7 +1999,7 @@ struct AccountAndSceneSessionTests {
 
     @Test("Repeated synchronous seed calls are idempotent and mid-refresh user session switch is never overwritten")
     func repeatedSynchronousSeedCallsAreIdempotentAndMidRefreshUserSwitchWins() async throws {
-        let ws2AgentsGate = AsyncGate()
+        let ws1AgentsGate = AsyncGate()
         let hydratedPaths = LockedCapturedRequests()
         let transport = ClosureHTTPTransport { request in
             let path = request.url?.path ?? ""
@@ -2017,16 +2020,16 @@ struct AccountAndSceneSessionTests {
                 let rawJid = String(path.dropFirst("/api/groups/".count).dropLast("/agents".count))
                 let jid = rawJid.removingPercentEncoding ?? rawJid
                 if jid == "web:ws1" {
+                    await ws1AgentsGate.signalStartedAndWait()
                     return ok(#"{"agents":[{"id":"s1","name":"Primary","status":"idle","created_at":"2026-12-09T00:00:00Z"},{"id":"s1-alt","name":"Alt","status":"idle","created_at":"2026-12-09T00:01:00Z"}],"hasMore":false}"#)
                 }
                 if jid == "web:ws2" {
-                    await ws2AgentsGate.signalStartedAndWait()
                     return ok(#"{"agents":[{"id":"s2","name":"Secondary","status":"idle","created_at":"2026-12-09T00:02:00Z"}],"hasMore":false}"#)
                 }
             }
             if path.hasSuffix("/hydrate") {
                 hydratedPaths.record(method: "GET", path: path, body: "")
-                return ok(#"{"messages":[{"id":"m1","role":"assistant","content":"ok","created_at":"2026-12-09T00:00:00Z"}],"hasMore":false,"followUps":[],"modelSelection":null,"contextUsage":null}"#)
+                return ok(#"{"messages":[{"id":"m1","chat_jid":"web:ws1#agent:s1-alt","sender":"bot","sender_name":"Bot","content":"ok","timestamp":"2026-12-09T00:00:00Z","is_from_me":false}],"hasMore":false,"followUps":[],"modelSelection":null,"contextUsage":null}"#)
             }
             return ok(#"{"items":[]}"#)
         }
@@ -2056,6 +2059,17 @@ struct AccountAndSceneSessionTests {
         store.sessionsByWorkspace["web:ws2"] = [
             SessionInfo(id: "s2", name: "Secondary", status: "idle", createdAt: "2026-12-09T00:02:00Z"),
         ]
+        store.messagesBySessionKey["web:ws1#agent:s1"] = [
+            ChatMessage(
+                id: "m-initial-s1",
+                chatJid: "web:ws1#agent:s1",
+                sender: "bot",
+                senderName: "Bot",
+                content: "Initial S1",
+                timestamp: "2026-12-09T00:00:00Z",
+                isFromMe: false
+            ),
+        ]
 
         let scene = env.makeSceneSession(isMainWindow: true)
         scene.seedSelectionSynchronouslyIfPossible()
@@ -2070,11 +2084,11 @@ struct AccountAndSceneSessionTests {
         #expect(scene.selectedSessionId == "s1")
         #expect(scene.openChatDetailTrigger == firstTrigger)
 
-        // Start a workspace refresh and switch the user's active session mid-refresh before Phase 1/2 runs.
+        // Start a workspace refresh and switch the user's active session mid-refresh before Step A reconciliation runs.
         let refreshTask = Task { await store.refreshWorkspaces() }
-        await ws2AgentsGate.waitUntilStarted()
+        await ws1AgentsGate.waitUntilStarted()
         scene.beginSelectingSession(workspaceJid: "web:ws1", sessionId: "s1-alt")
-        await ws2AgentsGate.release()
+        await ws1AgentsGate.release()
         await refreshTask.value
 
         #expect(scene.selectedWorkspaceJid == "web:ws1")
@@ -2515,6 +2529,419 @@ struct AccountAndSceneSessionTests {
         #expect(auxScene.selectedSessionId == "s2")
         #expect(auxScene.composerText == "sibling-draft")
         #expect(auxScene.composerFollowUpMode == .steer)
+    }
+
+    @Test("Mid-openAsync server user.id recreation fences out the stale disk LocalStore, wipes u1 SQLite rows, and migrates in-flight u2 writes onto the reopened disk store")
+    func midOpenAsyncUserIdRecreationFencesStaleDiskStoreAndMigratesInFlightWrites() async throws {
+        let suite = "io.happyclaw.tests.mid-open-race.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        let localRoot = tempRoot.appendingPathComponent("localstore", isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+
+        let server = "https://mid-open-race.example"
+        let account = try AccountIdentityKey(serverURL: server, userId: "alice")
+
+        // Seed stale `u1` SQLite state on disk before cold-launch mount begins.
+        do {
+            let seededU1 = try LocalStore.open(account: account, rootDirectory: localRoot)
+            let router = EventRouter()
+            await router.attach(localStore: seededU1)
+            try await router.commitOutboxUpsert(
+                LocalOutboxEntry(
+                    clientMessageId: "u1-disk-stale",
+                    sessionKey: "web:ws-u1#agent:s-u1",
+                    content: "stale u1 outbox must never drain under u2",
+                    timestamp: "2026-12-09T00:00:00Z"
+                )
+            )
+            try await router.commitMessagesPage(
+                sessionKey: "web:ws-u1#agent:s-u1",
+                messages: [
+                    ChatMessage(
+                        id: "m-u1",
+                        chatJid: "web:ws-u1#agent:s-u1",
+                        sender: "bot",
+                        senderName: "Bot",
+                        content: "U1 secret transcript",
+                        timestamp: "2026-12-09T00:00:01Z",
+                        isFromMe: false,
+                        ingestSequence: 1
+                    ),
+                ]
+            )
+            await router.stop()
+            try seededU1.close()
+        }
+
+        let env = AppEnvironment(
+            keychain: SessionTestCredentials(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            stateCacheDirectory: tempRoot.appendingPathComponent("cache", isDirectory: true),
+            localStoreRootDirectory: localRoot,
+            outboxDirectory: tempRoot.appendingPathComponent("outbox", isDirectory: true),
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let (_, session) = env.replaceSession(
+            reason: .switchAccount,
+            state: .restoring,
+            serverURL: server,
+            username: "alice"
+        )
+        let store = session.store
+        store.activateIdentity(serverURL: server, username: "alice")
+        defaults.set("u1", forKey: store.scopedDefaultsKey(AppStore.lastUserIdDefaultsKey))
+        store.sharedData.cachedAccountUserId = "u1"
+
+        let openGate = FirstInvocationGate()
+        session.localStoreOpenBeforeReturnHook = {
+            await openGate.interceptIfFirstInvocation()
+        }
+
+        let mountTask = Task { @MainActor in
+            _ = await session.mountLocalStoreIfNeeded(
+                rootDirectory: localRoot,
+                cacheDirectory: nil,
+                allowDiskOpen: true
+            )
+        }
+        await openGate.waitUntilFirstInvocationEntered()
+        #expect(session.isMountingLocalStore)
+
+        // `/api/auth/me` resolves `u2` while `LocalStore.openAsync` is still suspended on `u1`'s SQLite pool!
+        store.reconcileAuthenticatedAccountUser(
+            UserPublic(id: "u2", username: "alice", displayName: "Alice 2", role: "admin")
+        )
+        #expect(session.localStore?.databaseURL == nil)
+        #expect(store.hasPersistedPendingLocalStoreDiskWipe())
+
+        session.activeEventRouter.enqueueOutboxUpsert(
+            LocalOutboxEntry(
+                clientMessageId: "u2-mid-mount-outbox",
+                sessionKey: "web:ws-u2#agent:s-u2",
+                content: "authored by u2 while initial disk open was in flight",
+                timestamp: "2026-12-09T01:00:00Z"
+            )
+        )
+        session.activeEventRouter.enqueueMessagesPageCommit(
+            sessionKey: "web:ws-u2#agent:s-u2",
+            messages: [
+                ChatMessage(
+                    id: "m-u2",
+                    chatJid: "web:ws-u2#agent:s-u2",
+                    sender: "alice",
+                    senderName: "Alice 2",
+                    content: "U2 fresh message",
+                    timestamp: "2026-12-09T01:00:01Z",
+                    isFromMe: true,
+                    ingestSequence: 1
+                ),
+            ]
+        )
+
+        await openGate.releaseFirstInvocation()
+        await mountTask.value
+        await session.activeEventRouter.drainPendingWrites()
+
+        #expect(session.localStore?.databaseURL != nil)
+        #expect(!store.hasPersistedPendingLocalStoreDiskWipe())
+        let reader = try #require(session.localStoreReader)
+        #expect(try await reader.fetchOutbox().map(\.clientMessageId) == ["u2-mid-mount-outbox"])
+        #expect(try await reader.fetchMessages(sessionKey: "web:ws-u1#agent:s-u1").isEmpty)
+        #expect(try await reader.fetchMessages(sessionKey: "web:ws-u2#agent:s-u2").map(\.id) == ["m-u2"])
+
+        await session.closeAndWait(reason: .switchAccount)
+    }
+
+    @Test("Disk wipe failure during user.id recreation fails closed onto an isolated in-memory LocalStore and retries the disk wipe on subsequent cold mounts until clean")
+    func diskWipeFailureFailsClosedToInMemoryAndRecoversOnNextColdMount() async throws {
+        let suite = "io.happyclaw.tests.fail-closed-wipe.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        let localRoot = tempRoot.appendingPathComponent("localstore", isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+
+        let server = "https://fail-closed-wipe.example"
+        let account = try AccountIdentityKey(serverURL: server, userId: "alice")
+        let initialDiskStore = try LocalStore.open(account: account, rootDirectory: localRoot)
+
+        let env1 = AppEnvironment(
+            keychain: SessionTestCredentials(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            stateCacheDirectory: tempRoot.appendingPathComponent("cache", isDirectory: true),
+            localStoreRootDirectory: localRoot,
+            outboxDirectory: tempRoot.appendingPathComponent("outbox", isDirectory: true),
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let (_, session1) = env1.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: server,
+            username: "alice",
+            localStore: initialDiskStore
+        )
+        let store1 = session1.store
+        store1.activateIdentity(serverURL: server, username: "alice")
+        store1.reconcileAuthenticatedAccountUser(
+            UserPublic(id: "u1", username: "alice", displayName: "Alice 1", role: "admin")
+        )
+        try await session1.activeEventRouter.commitOutboxUpsert(
+            LocalOutboxEntry(
+                clientMessageId: "u1-unwiped-secret",
+                sessionKey: "web:ws1#agent:s1",
+                content: "u1 secret outbox",
+                timestamp: "2026-12-09T00:00:00Z"
+            )
+        )
+
+        // Inject a filesystem wipe failure during u1 -> u2 reset.
+        session1.localStoreWipeOverride = { staleStore in
+            try? staleStore.close()
+            throw NSError(
+                domain: "io.happyclaw.test",
+                code: 13,
+                userInfo: [NSLocalizedDescriptionKey: "simulated disk wipe failure"]
+            )
+        }
+
+        store1.reconcileAuthenticatedAccountUser(
+            UserPublic(id: "u2", username: "alice", displayName: "Alice 2", role: "admin")
+        )
+        session1.activeEventRouter.enqueueOutboxUpsert(
+            LocalOutboxEntry(
+                clientMessageId: "u2-isolated-memory",
+                sessionKey: "web:ws2#agent:s2",
+                content: "u2 safe in-memory outbox",
+                timestamp: "2026-12-09T01:00:00Z"
+            )
+        )
+        await session1.userChangeLocalStoreResetTask?.value
+        await session1.activeEventRouter.drainPendingWrites()
+
+        // Must fail closed: never reopen `u1`'s unwiped disk SQLite database, and persist the pending wipe marker.
+        #expect(session1.localStore?.databaseURL == nil)
+        #expect(store1.hasPersistedPendingLocalStoreDiskWipe())
+        let reader1 = try #require(session1.localStoreReader)
+        #expect(try await reader1.fetchOutbox().map(\.clientMessageId) == ["u2-isolated-memory"])
+        await session1.closeAndWait(reason: .switchAccount)
+
+        // Cold relaunch #1 while filesystem fault persists: must also fail closed in memory without exposing `u1`.
+        let env2 = AppEnvironment(
+            keychain: SessionTestCredentials(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            stateCacheDirectory: tempRoot.appendingPathComponent("cache", isDirectory: true),
+            localStoreRootDirectory: localRoot,
+            outboxDirectory: tempRoot.appendingPathComponent("outbox", isDirectory: true),
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let (_, session2a) = env2.replaceSession(
+            reason: .switchAccount,
+            state: .restoring,
+            serverURL: server,
+            username: "alice"
+        )
+        session2a.store.activateIdentity(serverURL: server, username: "alice")
+        session2a.localStoreWipeOverride = { staleStore in
+            try? staleStore.close()
+            throw NSError(
+                domain: "io.happyclaw.test",
+                code: 13,
+                userInfo: [NSLocalizedDescriptionKey: "simulated pre-mount disk wipe failure"]
+            )
+        }
+        _ = await session2a.mountLocalStoreIfNeeded(
+            rootDirectory: localRoot,
+            cacheDirectory: nil,
+            allowDiskOpen: true
+        )
+        #expect(session2a.localStore?.databaseURL == nil)
+        #expect(session2a.store.hasPersistedPendingLocalStoreDiskWipe())
+        #expect(try await session2a.localStoreReader?.fetchOutbox().isEmpty == true)
+        await session2a.closeAndWait(reason: .switchAccount)
+
+        // Cold relaunch #2 after filesystem fault clears: wipes `u1`'s stale disk SQLite store and mounts clean on disk.
+        let (_, session2b) = env2.replaceSession(
+            reason: .switchAccount,
+            state: .restoring,
+            serverURL: server,
+            username: "alice"
+        )
+        session2b.store.activateIdentity(serverURL: server, username: "alice")
+        _ = await session2b.mountLocalStoreIfNeeded(
+            rootDirectory: localRoot,
+            cacheDirectory: nil,
+            allowDiskOpen: true
+        )
+        #expect(session2b.localStore?.databaseURL != nil)
+        #expect(!session2b.store.hasPersistedPendingLocalStoreDiskWipe())
+        #expect(try await session2b.localStoreReader?.fetchOutbox().isEmpty == true)
+        await session2b.closeAndWait(reason: .switchAccount)
+    }
+
+    @Test("Workspace refresh reloads active session hydration metadata even when messages are already loaded, and loads workspace model options for 0-session workspaces")
+    func refreshWorkspacesReloadsActiveSessionMetadataAndZeroSessionWorkspaceModelOptions() async throws {
+        let requestedPaths = LockedRequestCounter()
+        let transport = ClosureHTTPTransport { request in
+            let path = request.url?.path ?? ""
+            requestedPaths.record(path)
+            let ok = { (json: String) in
+                (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            if path == "/api/groups" {
+                return ok("""
+                {
+                  "groups": {
+                    "web:ws1": {"name": "WS1", "folder": "ws1", "is_my_home": true},
+                    "web:ws-empty": {"name": "Empty", "folder": "empty", "is_my_home": false}
+                  }
+                }
+                """)
+            }
+            if path.hasPrefix("/api/groups/"), path.hasSuffix("/agents") {
+                let rawJid = String(path.dropFirst("/api/groups/".count).dropLast("/agents".count))
+                let jid = rawJid.removingPercentEncoding ?? rawJid
+                if jid == "web:ws1" {
+                    return ok(#"{"agents":[{"id":"s1","name":"Primary","status":"idle","created_at":"2026-12-09T00:00:00Z"}],"hasMore":false}"#)
+                }
+                return ok(#"{"agents":[],"hasMore":false}"#)
+            }
+            if path.hasSuffix("/sessions/s1/hydrate") {
+                return ok("""
+                {
+                  "messages": [
+                    {
+                      "id": "m-refreshed",
+                      "chat_jid": "web:ws1#agent:s1",
+                      "sender": "bot",
+                      "sender_name": "Bot",
+                      "content": "Refreshed body",
+                      "timestamp": "2026-12-09T02:00:00Z",
+                      "is_from_me": false
+                    }
+                  ],
+                  "hasMore": false,
+                  "followUps": [
+                    {
+                      "id": "fu-1",
+                      "chat_jid": "web:ws1#agent:s1",
+                      "sender": "alice",
+                      "sender_name": "Alice",
+                      "content": "Queued follow-up",
+                      "timestamp": "2026-12-09T02:01:00Z",
+                      "delivery_status": "queued"
+                    }
+                  ],
+                  "modelSelection": {
+                    "selectedModelConfigId": "conn-1",
+                    "selectedModel": "claude-opus-4-6",
+                    "selectedEffort": "high",
+                    "options": [
+                      {
+                        "id": "conn-1",
+                        "name": "Anthropic",
+                        "kind": "anthropic",
+                        "model": "claude-opus-4-6",
+                        "usable": true
+                      }
+                    ]
+                  },
+                  "contextUsage": null
+                }
+                """)
+            }
+            if path.hasSuffix("/model-options") {
+                return ok("""
+                {
+                  "options": [
+                    {
+                      "id": "conn-empty",
+                      "name": "Anthropic Empty WS",
+                      "kind": "anthropic",
+                      "model": "claude-sonnet-4-6",
+                      "usable": true
+                    }
+                  ]
+                }
+                """)
+            }
+            return ok(#"{"items":[]}"#)
+        }
+
+        let (env, defaults, suite) = try makeEnvironment(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let (_, session) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://refresh-metadata.example",
+            username: "alice"
+        )
+        let store = session.store
+        store.activateIdentity(serverURL: "https://refresh-metadata.example", username: "alice")
+        store.apiClient = store.makeAPIClient(baseURL: URL(string: "https://refresh-metadata.example")!, sessionToken: "tok")
+        store.reconcileAuthenticatedAccountUser(
+            UserPublic(id: "u1", username: "alice", displayName: "Alice", role: "admin")
+        )
+        store.connectionState = .connected(demo: false)
+        store.workspaces = [
+            WorkspaceGroup(jid: "web:ws1", name: "WS1", folder: "ws1", isMyHome: true),
+            WorkspaceGroup(jid: "web:ws-empty", name: "Empty", folder: "empty"),
+        ]
+        store.sessionsByWorkspace["web:ws1"] = [
+            SessionInfo(id: "s1", name: "Primary", status: "idle", createdAt: "2026-12-09T00:00:00Z"),
+        ]
+        store.sessionsByWorkspace["web:ws-empty"] = []
+
+        // Pre-populate live (non-placeholder) messages for `s1` so `messagesBySessionKey` is already non-nil.
+        store.messagesBySessionKey["web:ws1#agent:s1"] = [
+            ChatMessage(
+                id: "m-stale",
+                chatJid: "web:ws1#agent:s1",
+                sender: "bot",
+                senderName: "Bot",
+                content: "Stale body",
+                timestamp: "2026-12-09T00:00:00Z",
+                isFromMe: false
+            ),
+        ]
+
+        let mainScene = env.makeSceneSession(isMainWindow: true)
+        await mainScene.selectSession(workspaceJid: "web:ws1", sessionId: "s1", switchToChat: true, loadContent: false)
+
+        let emptyScene = env.makeSceneSession(isMainWindow: false)
+        emptyScene.selectedWorkspaceJid = "web:ws-empty"
+        emptyScene.selectedSessionId = nil
+        emptyScene.composerText = "draft-in-empty-workspace"
+
+        await store.refreshWorkspaces()
+
+        #expect(store.messagesBySessionKey["web:ws1#agent:s1"]?.map(\.id) == ["m-refreshed"])
+        #expect(store.followUpsBySessionKey["web:ws1#agent:s1"]?.map(\.id) == ["fu-1"])
+        #expect(store.modelSelectionBySessionKey["web:ws1#agent:s1"]?.selectedModel == "claude-opus-4-6")
+        #expect(store.modelOptionsByWorkspace["web:ws-empty"]?.map(\.model) == ["claude-sonnet-4-6"])
+        let paths = requestedPaths.allPaths
+        #expect(paths.filter { $0.contains("/sessions/s1/hydrate") }.count == 1)
+        #expect(paths.filter { $0.hasSuffix("/model-options") }.count == 1)
     }
 }
 
