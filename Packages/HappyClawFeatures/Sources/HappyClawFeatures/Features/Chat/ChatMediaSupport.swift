@@ -4,6 +4,7 @@ import ImageIO
 import SwiftUI
 import HappyClawDesignSystem
 import HappyClawDesignTokens
+import HappyClawCore
 import HappyClawKit
 import HappyClawSession
 
@@ -492,7 +493,7 @@ private struct ImageAttachmentLightboxView: View {
             ) {
                 let bitmap = await OffMainWork.run(priority: .userInitiated) {
                     // Hash/decode away from the main actor; the stable lookup key restores cache hits.
-                    let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                    let digest = HCHex.lowercase(SHA256.hash(data: data))
                     guard let bitmap = ChatImageCodec.bitmap(from: data, cacheKey: digest) else { return nil as ChatBitmap? }
                     return bitmap
                 }
