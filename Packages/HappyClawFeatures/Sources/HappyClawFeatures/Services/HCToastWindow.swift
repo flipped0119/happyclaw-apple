@@ -9,10 +9,12 @@ import HappyClawDesignTokens
 @MainActor
 final class HCToastWindowController {
     private final class PassthroughWindow: UIWindow {
+        weak var model: HCToastWindowModel?
         override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-            let hit = super.hitTest(point, with: event)
-            // Only the toast itself takes touches; everything else falls through to the app.
-            return hit === rootViewController?.view ? nil : hit
+            // SwiftUI (iOS 18+) returns the hosting view for every hit, so decide by the capsule's
+            // reported frame: only the toast takes touches; everything else falls through to the app.
+            guard let frame = model?.toastFrame, frame.contains(point) else { return nil }
+            return super.hitTest(point, with: event)
         }
     }
 
@@ -35,6 +37,7 @@ final class HCToastWindowController {
             let host = UIHostingController(rootView: HCToastWindowRootView(model: model))
             host.view.backgroundColor = .clear
             let window = PassthroughWindow(windowScene: scene)
+            window.model = model
             window.windowLevel = .alert
             window.backgroundColor = .clear
             window.rootViewController = host
@@ -56,6 +59,8 @@ final class HCToastWindowController {
 final class HCToastWindowModel {
     var toast: String?
     var palette: HappyClawPalette?
+    /// Capsule frame in window coordinates; nil when no toast is on screen.
+    @ObservationIgnored var toastFrame: CGRect?
     @ObservationIgnored var onDismiss: @MainActor () -> Void = {}
 }
 
@@ -81,6 +86,8 @@ private struct HCToastWindowRootView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .offset(y: min(0, dragY))
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.toastFrame = $0 }
+                .onDisappear { model.toastFrame = nil }
                 .gesture(
                     DragGesture(minimumDistance: 8)
                         .updating($dragY) { value, state, _ in state = value.translation.height }
