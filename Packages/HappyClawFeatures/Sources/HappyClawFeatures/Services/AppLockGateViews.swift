@@ -231,7 +231,9 @@ final class HCPrivacyShieldController {
             style: hostWindow?.overrideUserInterfaceStyle,
             palette: palette
         )
-        guard applied != lastApplied else { return }
+        // Same inputs: skip the rebuild, unless an interactive lock lost key status to another window.
+        let lostKey = isLocked && isActive && window.map { !$0.isKeyWindow } == true
+        guard applied != lastApplied || lostKey else { return }
         lastApplied = applied
 
         let shouldShow = isLocked || isCovered

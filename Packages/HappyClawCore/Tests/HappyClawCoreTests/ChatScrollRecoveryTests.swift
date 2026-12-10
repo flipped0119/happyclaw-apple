@@ -1264,6 +1264,8 @@ struct ChatScrollRecoveryTests {
         #expect(HCChatScrollPolicy.quantizedBandValue(0) == 0)
         #expect(HCChatScrollPolicy.quantizedBandValue(1.9) == 0)
         #expect(HCChatScrollPolicy.quantizedBandValue(2.1) == 4)
+        #expect(HCChatScrollPolicy.quantizedBandValue(.nan) == 0)
+        #expect(HCChatScrollPolicy.quantizedBandValue(.infinity) == 0)
         #expect(HCChatScrollPolicy.quantizedBandValue(-2.1) == -4)
         for raw in stride(from: -50.0, through: 50.0, by: 0.37) {
             let snapped = CGFloat(HCChatScrollPolicy.quantizedBandValue(CGFloat(raw)))
