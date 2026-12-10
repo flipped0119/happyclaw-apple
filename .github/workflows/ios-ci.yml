@@ -530,7 +530,8 @@ jobs:
             only: HappyClawUITests/HappyClawScrollRestoreUITests HappyClawUITests/HappyClawSceneRebuildUITests HappyClawUITests/HappyClawLiveResumeUITests HappyClawUITests/HappyClawAppLockUITests HappyClawUITests/HappyClawScrollPerformanceUITests
     if: ${{ !cancelled() && needs.repo-checks.result == 'success' && (inputs.full || (github.event_name == 'workflow_dispatch' && inputs.ui_tests) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-ui-tests'))) }}
     runs-on: xcode-27
-    # ~25-30 min of tests plus the build and a cold simulator boot.
+    # ~25-30 min of tests plus the build and a cold simulator boot (per iPhone job or iPad shard).
+    # A dispatch `only_testing` filter replaces the shard lists, so both iPad shards run it.
     timeout-minutes: 60
     env:
       # Same switches as the TestFlight archive (release.yml). Unsigned simulator builds cannot

@@ -563,8 +563,8 @@ class AuditRegressionTest
     targets = ipad.flat_map { |e| e['only'].to_s.split }
     assert_equal targets.uniq.length, targets.length
     assert_includes targets, 'HappyClawTests'
-    classes = Dir[File.join(root, 'Apps/iOS/UITests/*.swift')].flat_map do |f|
-      File.read(f).scan(/^(?:final )?class (\w+): XCTestCase/).flatten
+    classes = Dir[File.join(root, 'Apps/iOS/UITests/*UITests.swift')].flat_map do |f|
+      File.read(f).scan(/^\s*(?:@\w+\s+)*(?:(?:public|open|final)\s+)*class\s+(\w+)\s*:/).flatten
     end
     refute_empty classes
     classes.each { |c| assert_includes targets, "HappyClawUITests/#{c}" }
