@@ -4,11 +4,13 @@ name: Opus Review Gate
 # Opus model, score >= 90, zero blockers, fingerprint equal to the PR's current diff. Calls no model.
 # Re-runs when the description is edited, so updating the record re-checks without a new push.
 
-# pull_request_target: the workflow definition and the gate script both come from the base branch,
-# so a PR cannot rewrite the check it is judged by. The PR head is fetched only as diff data and is
-# never executed; the token is read-only and the body reaches the script through env, never through an expression.
+# pull_request (not pull_request_target, which GitHub blocks by default on public repos and which would
+# expose secrets to fork PRs): no secrets are used. The gate script is still taken from the base commit,
+# so a PR cannot weaken the check it is judged by; the PR head is only diff data and is never executed.
+# A PR editing this workflow file shows up in its own diff, which the review fingerprint covers.
+# The token is read-only and the body reaches the script through env, never through an expression.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, edited, ready_for_review]
 
 concurrency:
