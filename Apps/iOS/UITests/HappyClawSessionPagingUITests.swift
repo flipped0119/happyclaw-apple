@@ -80,7 +80,7 @@ final class HappyClawSessionPagingUITests: XCTestCase {
         _ = openConversationList(in: app)
 
         let scopeMenu = app.buttons["chat-list-scope-menu"]
-        XCTAssertTrue(scopeMenu.waitForExistence(timeout: 6))
+        XCTAssertTrue(scopeMenu.waitForExistence(timeout: 6), "Scope menu must exist on first open")
         scopeMenu.tap()
 
         // iOS 27 menus drop SwiftUI accessibility identifiers on their items (only the label and
@@ -94,10 +94,12 @@ final class HappyClawSessionPagingUITests: XCTestCase {
 
         // Switching back to "全部" via the scope menu works cleanly. On portrait iPad picking a
         // workspace dismisses the overlay sidebar, so reveal it again first.
-        if !scopeMenu.waitForExistence(timeout: 3) {
+        // The hidden overlay keeps the menu in the tree offscreen, so check hittability, not existence.
+        if !(scopeMenu.waitForExistence(timeout: 3) && scopeMenu.isHittable) {
             _ = openConversationList(in: app)
         }
-        XCTAssertTrue(scopeMenu.waitForExistence(timeout: 6))
+        XCTAssertTrue(scopeMenu.waitForExistence(timeout: 6), "Scope menu must exist after picking a workspace")
+        XCTAssertTrue(scopeMenu.isHittable, "Scope menu must be reachable after picking a workspace")
         scopeMenu.tap()
         let allButton = app.buttons.matching(NSPredicate(format: "label == '全部'")).firstMatch
         XCTAssertTrue(allButton.waitForExistence(timeout: 5), "Scope menu must offer 全部")
