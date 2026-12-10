@@ -14,6 +14,7 @@ struct MarkdownImageStoreTests {
     @Test func httpsImageResponseIsAccepted() {
         #expect(MarkdownImageStore.acceptsRemoteResponse(response("https://example.com/a.png", length: 1024)))
         #expect(MarkdownImageStore.acceptsRemoteResponse(response("https://example.com/a.png")), "unknown length streams under the cap")
+        #expect(MarkdownImageStore.acceptsRemoteResponse(response("https://cdn.example.com/a", type: "application/octet-stream")))
     }
 
     @Test func nonImageErrorAndCleartextResponsesAreRefused() {

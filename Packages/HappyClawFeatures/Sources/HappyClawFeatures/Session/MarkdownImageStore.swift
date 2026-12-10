@@ -58,7 +58,7 @@ final class MarkdownImageStore {
         let cache = NSCache<NSString, Decoded>()
         cache.countLimit = 60
         // Each entry holds source bytes plus a bitmap of up to 2048px (~16MB): bound by memory, not count.
-        cache.totalCostLimit = 128 * 1024 * 1024
+        cache.totalCostLimit = 64 * 1024 * 1024  // NSCache also evicts under memory pressure
         return cache
     }()
     private struct Flight { let task: Task<Data?, Never>; var waiters: Set<UUID> }
@@ -147,7 +147,9 @@ final class MarkdownImageStore {
     nonisolated static func acceptsRemoteResponse(_ response: URLResponse) -> Bool {
         guard response.url?.scheme?.lowercased() == "https",
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              response.mimeType?.lowercased().hasPrefix("image/") == true else { return false }
+              let type = response.mimeType?.lowercased(),
+              // Many CDNs serve images as octet-stream; ImageIO decoding is the real content gate.
+              type.hasPrefix("image/") || type == "application/octet-stream" else { return false }
         return response.expectedContentLength <= Int64(byteLimit)
     }
 
@@ -248,6 +250,7 @@ final class MarkdownImageStore {
         }
         // Each waiter leaves exactly once by id (from the cancel handler, on exit, or both), so a
         // cancel racing completion can never strand a finished task that would pin stale bytes.
+        // On cancellation both the handler and this defer call `leave`; the second is a no-op by design.
         defer { leave(flightKey, task: task, waiter: waiter) }
         let result = await withTaskCancellationHandler {
             await task.value
@@ -275,7 +278,7 @@ final class MarkdownImageStore {
             // asking again (nothing new is disclosed to that host by reusing the cached bytes).
             let key = Self.remoteCacheKey(url)
             if let hit = cachedData(forKey: key) { return hit }
-            guard url.scheme?.lowercased() == "https",
+            guard Self.allowsRemoteURL(url),
                   let data = await remoteFetcher(url),
                   scope.isActive else { return nil }
             cache.setObject(data as NSData, forKey: key as NSString, cost: data.count)
