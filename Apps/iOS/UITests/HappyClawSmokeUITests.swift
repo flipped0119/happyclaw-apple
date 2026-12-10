@@ -291,8 +291,9 @@ final class HappyClawSmokeUITests: XCTestCase {
         let homeCell = sidebar.cells.containing(.button, identifier: "dir-ws-web:home").firstMatch
         XCTAssertTrue(homeCell.waitForExistence(timeout: 6), "Home workspace row must render in directory mode (\(context))")
 
-        let navBar = app.navigationBars["对话"]
-        XCTAssertTrue(navBar.waitForExistence(timeout: 5), "Navigation bar '对话' must exist (\(context))")
+        // Directory mode titles the bar "工作区" (the feed uses the scope title).
+        let navBar = app.navigationBars["工作区"]
+        XCTAssertTrue(navBar.waitForExistence(timeout: 5), "Navigation bar '工作区' must exist (\(context))")
         XCTAssertGreaterThanOrEqual(
             homeCell.frame.minY,
             navBar.frame.maxY - 2,

@@ -54,6 +54,24 @@ struct SessionTimeDisplayTests {
         #expect(SessionTimeDisplay.format(timestamp: 0, boundaries: boundaries, calendar: cal) == nil)
     }
 
+    @Test("Relative labels: 刚刚, minutes, hours, 昨天, days, then dates")
+    func relativeLabels() {
+        let cal = Self.utcCalendar
+        let now = date(2026, 12, 9, 18, 30)
+        let b = SessionTimeDisplay.Boundaries(now: now, calendar: cal)
+        func label(_ d: Date) -> String? {
+            SessionTimeDisplay.relativeFormat(timestamp: d.timeIntervalSince1970, boundaries: b, calendar: cal)
+        }
+        #expect(label(date(2026, 12, 9, 18, 30)) == "刚刚")
+        #expect(label(date(2026, 12, 9, 18, 5)) == "25 分钟前")
+        #expect(label(date(2026, 12, 9, 9, 0)) == "9 小时前")
+        #expect(label(date(2026, 12, 8, 23, 0)) == "昨天")
+        #expect(label(date(2026, 12, 6, 12, 0)) == "3 天前")
+        #expect(label(date(2026, 11, 15, 10, 0)) == "11月15日")
+        #expect(label(date(2025, 4, 2, 8, 0)) == "2025/4/2")
+        #expect(SessionTimeDisplay.relativeFormat(timestamp: 0, boundaries: b, calendar: cal) == nil)
+    }
+
     @Test("SessionTimestampCache parses fractional and plain ISO-8601 strings and caches results")
     func timestampCacheParsesBothFormats() {
         let cache = SessionTimestampCache()

@@ -74,6 +74,16 @@ public struct HappyClawColorTokens: Sendable, Equatable {
     public let danger: RGBColorToken
     public let isDark: Bool
 
+    /// Page color behind grouped (inset card) lists. Dark: the deepest canvas. Light: `surface`
+    /// when it is tinted (differs from `elevated`), otherwise `canvas`, so white cards always stand out.
+    public var groupedBackground: RGBColorToken {
+        if isDark { return canvas }
+        return surface == elevated ? canvas : surface
+    }
+
+    /// Card color of grouped (inset card) lists, one step above `groupedBackground`.
+    public var groupedCard: RGBColorToken { elevated }
+
     public static func resolve(schemeID: String, isDark: Bool) -> HappyClawColorTokens {
         resolve(palette: HappyClawTokenPalette(rawValue: schemeID) ?? .orange, isDark: isDark)
     }

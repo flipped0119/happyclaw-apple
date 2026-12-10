@@ -158,7 +158,7 @@ struct SessionListRenderBudgetTests {
         })
 
         #expect(byId["s-000"]?.trailingStatus == .waitingAnswer)
-        #expect(byId["s-000"]?.timeLabel == nil)
+        #expect(byId["s-000"]?.timeLabel != nil)
         #expect(byId["s-001"]?.trailingStatus == .running)
         #expect(byId["s-002"]?.trailingStatus == .failed)
         #expect(byId["s-003"]?.trailingStatus == .usageLimitWait)

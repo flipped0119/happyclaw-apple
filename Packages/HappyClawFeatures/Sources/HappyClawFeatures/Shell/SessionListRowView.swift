@@ -25,6 +25,8 @@ struct SessionListRowView: View, Equatable {
     let state: SessionRowViewState
     let palette: HappyClawPalette
     let isCompactDesktop: Bool
+    /// iPhone / iPad: slice of the section card this row draws; `nil` on the Mac sidebar.
+    let cardPosition: SessionCardPosition?
     let callbacks: SessionListRowCallbacks
 
     #if DEBUG
@@ -35,17 +37,20 @@ struct SessionListRowView: View, Equatable {
         state: SessionRowViewState,
         palette: HappyClawPalette,
         isCompactDesktop: Bool = false,
+        cardPosition: SessionCardPosition? = nil,
         callbacks: SessionListRowCallbacks
     ) {
         self.state = state
         self.palette = palette
         self.isCompactDesktop = isCompactDesktop
+        self.cardPosition = cardPosition
         self.callbacks = callbacks
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.state == rhs.state
             && lhs.isCompactDesktop == rhs.isCompactDesktop
+            && lhs.cardPosition == rhs.cardPosition
             && lhs.palette.isDark == rhs.palette.isDark
     }
 
@@ -58,55 +63,21 @@ struct SessionListRowView: View, Equatable {
             HCHaptics.light()
             callbacks.onOpen(state)
         } label: {
-            HStack(alignment: .center, spacing: isCompactDesktop ? 6 : 8) {
-                if state.isUnread {
-                    Circle()
-                        .fill(palette.accent)
-                        .frame(width: 6, height: 6)
-                        .accessibilityLabel("未读")
-                }
-
-                if state.isAutomationRun {
-                    Image(systemName: "arrow.2.circlepath")
-                        .font(.system(size: isCompactDesktop ? 11 : 12, weight: .medium))
-                        .foregroundStyle(palette.textMuted)
-                }
-
-                Text(state.title)
-                    .font(.system(size: isCompactDesktop ? 13 : 15, weight: state.isUnread ? .semibold : .regular))
-                    .foregroundStyle(state.isAutomationRun ? palette.textSecondary : palette.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                if let workspaceTag = state.workspaceTag {
-                    Text(workspaceTag)
-                        .font(.system(size: isCompactDesktop ? 11 : 12))
-                        .foregroundStyle(palette.textMuted)
-                        .lineLimit(1)
-                        .layoutPriority(-1)
-                }
-
-                Spacer(minLength: 6)
-
-                trailingView
+            if isCompactDesktop {
+                compactLabel
+            } else {
+                cardLabel
             }
-            .frame(minHeight: isCompactDesktop ? 30 : 40)
-            .padding(.horizontal, isCompactDesktop ? 8 : 0)
-            .padding(.vertical, isCompactDesktop ? 2 : 2)
-            .background(
-                Group {
-                    if isCompactDesktop && state.isSelected {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(palette.accentSoft.opacity(0.65))
-                    }
-                }
-            )
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(state.accessibilityId)
-        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
-        .listRowBackground(state.isSelected ? palette.accentSoft.opacity(0.45) : palette.canvas)
+        .listRowInsets(
+            isCompactDesktop
+                ? EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
+                : EdgeInsets(top: 11, leading: cardContentInset, bottom: 11, trailing: cardContentInset)
+        )
+        .listRowSeparator(cardPosition == nil ? .automatic : .hidden)
+        .listRowBackground(rowBackgroundView)
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             Button {
                 callbacks.onTogglePin(state)
@@ -188,6 +159,128 @@ struct SessionListRowView: View, Equatable {
         }
     }
 
+    /// Keeps a readable slice of the preview in narrow columns (iPad sidebar); the tag truncates instead.
+    @ScaledMetric(relativeTo: .subheadline) private var previewMinWidth: CGFloat = 96
+
+    private var cardContentInset: CGFloat {
+        cardPosition == nil ? 16 : SessionCardMetrics.outerInset + SessionCardMetrics.contentInset
+    }
+
+    @ViewBuilder
+    private var rowBackgroundView: some View {
+        let fill = state.isSelected
+            ? palette.accentSoft.opacity(0.45)
+            : (isCompactDesktop ? palette.canvas : palette.groupedCard)
+        if let cardPosition {
+            SessionCardRowBackground(position: cardPosition, fill: fill, palette: palette)
+        } else {
+            fill
+        }
+    }
+
+    /// Mac sidebar: the dense single line.
+    private var compactLabel: some View {
+        HStack(alignment: .center, spacing: 6) {
+            if state.isUnread {
+                Circle()
+                    .fill(palette.accent)
+                    .frame(width: 6, height: 6)
+                    .accessibilityLabel("未读")
+            }
+            if state.isAutomationRun {
+                Image(systemName: "arrow.2.circlepath")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.textMuted)
+            }
+            Text(state.title)
+                .font(.system(size: 13, weight: state.isUnread ? .semibold : .regular))
+                .foregroundStyle(state.isAutomationRun ? palette.textSecondary : palette.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if let workspaceTag = state.workspaceTag {
+                Text(workspaceTag)
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.textMuted)
+                    .lineLimit(1)
+                    .layoutPriority(-1)
+            }
+            Spacer(minLength: 6)
+            trailingView
+        }
+        .frame(minHeight: 30)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 2)
+        .background(
+            Group {
+                if state.isSelected {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(palette.accentSoft.opacity(0.65))
+                }
+            }
+        )
+        .contentShape(Rectangle())
+    }
+
+    /// iPhone / iPad: status dot, title + relative time, preview + workspace tag, live status line.
+    private var cardLabel: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            SessionStatusDot(kind: SessionStatusDot.Kind(state: state), palette: palette)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if state.isAutomationRun {
+                        Image(systemName: "arrow.2.circlepath")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.textMuted)
+                    }
+                    Text(state.title)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(state.isAutomationRun ? palette.textSecondary : palette.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 8)
+                    if let timeLabel = state.timeLabel {
+                        Text(timeLabel)
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(palette.textMuted)
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                    }
+                }
+                if state.preview != nil || state.workspaceTag != nil {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(state.preview ?? "")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(minWidth: previewMinWidth, alignment: .leading)
+                        Spacer(minLength: 8)
+                        if let workspaceTag = state.workspaceTag {
+                            Text(workspaceTag)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(palette.surface.opacity(palette.isDark ? 1 : 0.9)))
+                                .overlay(Capsule().strokeBorder(palette.border.opacity(0.6), lineWidth: 0.5))
+                                .layoutPriority(1)
+                        }
+                    }
+                }
+                if let status = state.trailingStatus {
+                    Text(status.label)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(statusColor(status))
+                        .lineLimit(1)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
     @ViewBuilder
     private var trailingView: some View {
         if let status = state.trailingStatus {
@@ -212,7 +305,7 @@ struct SessionListRowView: View, Equatable {
 
     private func statusColor(_ status: SessionRowTrailingStatus) -> Color {
         switch status {
-        case .running: return palette.accent
+        case .running: return isCompactDesktop ? palette.accent : palette.warning
         case .stopping, .waitingAnswer, .usageLimitWait: return palette.warning
         case .failed: return palette.danger
         }
@@ -224,6 +317,7 @@ struct AutomationGroupRowView: View, Equatable {
     let state: AutomationGroupViewState
     let palette: HappyClawPalette
     let isCompactDesktop: Bool
+    let cardPosition: SessionCardPosition?
     let onToggle: () -> Void
 
     #if DEBUG
@@ -234,17 +328,20 @@ struct AutomationGroupRowView: View, Equatable {
         state: AutomationGroupViewState,
         palette: HappyClawPalette,
         isCompactDesktop: Bool = false,
+        cardPosition: SessionCardPosition? = nil,
         onToggle: @escaping () -> Void
     ) {
         self.state = state
         self.palette = palette
         self.isCompactDesktop = isCompactDesktop
+        self.cardPosition = cardPosition
         self.onToggle = onToggle
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.state == rhs.state
             && lhs.isCompactDesktop == rhs.isCompactDesktop
+            && lhs.cardPosition == rhs.cardPosition
             && lhs.palette.isDark == rhs.palette.isDark
     }
 
@@ -270,14 +367,33 @@ struct AutomationGroupRowView: View, Equatable {
                     .font(.system(size: isCompactDesktop ? 11 : 12, weight: .medium))
                     .foregroundStyle(palette.accent)
             }
-            .frame(minHeight: isCompactDesktop ? 28 : 38)
+            .font(isCompactDesktop ? nil : .subheadline)
+            .frame(minHeight: isCompactDesktop ? 28 : 40)
             .padding(.horizontal, isCompactDesktop ? 8 : 0)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("automation-group-\(state.bucket.rawValue)")
-        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
-        .listRowBackground(palette.canvas)
+        .listRowInsets(
+            isCompactDesktop
+                ? EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
+                : EdgeInsets(top: 6, leading: inset, bottom: 6, trailing: inset)
+        )
+        .listRowSeparator(cardPosition == nil ? .automatic : .hidden)
+        .listRowBackground(background)
+    }
+
+    private var inset: CGFloat {
+        cardPosition == nil ? 16 : SessionCardMetrics.outerInset + SessionCardMetrics.contentInset
+    }
+
+    @ViewBuilder
+    private var background: some View {
+        if let cardPosition {
+            SessionCardRowBackground(position: cardPosition, fill: palette.groupedCard, palette: palette)
+        } else {
+            palette.canvas
+        }
     }
 }
 
@@ -335,6 +451,64 @@ struct SessionFeedFooterView: View, Equatable {
                 .accessibilityIdentifier("chat-list-exhausted-footer")
         case .idle:
             EmptyView()
+        }
+    }
+}
+
+/// Leading dot on iPhone / iPad rows: green finished-unread, orange ring running, red failed,
+/// orange waiting, gray idle.
+struct SessionStatusDot: View {
+    enum Kind: Equatable {
+        case idle, unreadDone, running, waiting, failed
+
+        init(state: SessionRowViewState) {
+            switch SessionStatusFilter.category(status: state.trailingStatus, isUnread: state.isUnread) {
+            case .running?: self = .running
+            case .waiting?: self = .waiting
+            case .failed?: self = .failed
+            case .unreadDone?: self = .unreadDone
+            case .all?, nil: self = .idle
+            }
+        }
+
+        var accessibilityLabel: String? {
+            switch self {
+            case .idle: return nil
+            case .unreadDone: return "未读"
+            case .running: return "运行中"
+            case .waiting: return "等待中"
+            case .failed: return "出错"
+            }
+        }
+    }
+
+    let kind: Kind
+    let palette: HappyClawPalette
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 9
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: size, height: size)
+            .overlay {
+                if kind == .running {
+                    Circle()
+                        .strokeBorder(color.opacity(0.35), lineWidth: 2.5)
+                        .frame(width: size + 7, height: size + 7)
+                }
+            }
+            .frame(width: size + 7, height: size + 7)
+            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + size * 0.45 }
+            .accessibilityHidden(kind.accessibilityLabel == nil)
+            .accessibilityLabel(kind.accessibilityLabel ?? "")
+    }
+
+    private var color: Color {
+        switch kind {
+        case .idle: return palette.textMuted.opacity(0.45)
+        case .unreadDone: return palette.success
+        case .running, .waiting: return palette.warning
+        case .failed: return palette.danger
         }
     }
 }
