@@ -6,7 +6,7 @@ name: Opus Review Gate
 
 # pull_request_target: the workflow definition and the gate script both come from the base branch,
 # so a PR cannot rewrite the check it is judged by. The PR head is fetched only as diff data and is
-# never executed; the token is read-only and the body reaches the script through env, not ${{ }}.
+# never executed; the token is read-only and the body reaches the script through env, never through an expression.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, edited, ready_for_review]
