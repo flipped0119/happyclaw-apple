@@ -4,11 +4,17 @@ name: Opus Review Gate
 # Opus model, score >= 90, zero blockers, fingerprint equal to the PR's current diff. Calls no model.
 # Re-runs when the description is edited, so updating the record re-checks without a new push.
 
-# pull_request_target: the workflow definition and the gate script both come from the base branch,
-# so a PR cannot rewrite the check it is judged by. The PR head is fetched only as diff data and is
-# never executed; the token is read-only and the body reaches the script through env, never through an expression.
+# Trigger: pull_request. pull_request_target is blocked by default on public repos (every run was a
+# startup failure, so the required check never ran) and would hand secrets to fork PRs; this gate needs none.
+# Trade-off: under pull_request the workflow file itself comes from the PR, so a PR that edits this file
+# can make the check pass without really verifying. The gate script is still read from the base commit,
+# but that only protects against edits to the script, not to this file. This is a process check, not a
+# security boundary: treat any PR touching .github/workflows/ or ci/opus_review_gate.py as needing a manual
+# read of that change before merging. (CODEOWNERS-required review is not usable with a single maintainer,
+# and ruleset-pinned required workflows need an organization.)
+# The token is read-only and the body reaches the script through env, never through an expression.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, edited, ready_for_review]
 
 concurrency:
@@ -50,3 +56,13 @@ jobs:
           python3 -I ci/opus_review_gate.py --self-test
           body="$(mktemp)"; printf '%s' "$BODY" > "$body"
           python3 -I ci/opus_review_gate.py verify --body-file "$body" --base "$BASE" --head "$HEAD"
+      - name: Flag edits to the gate itself
+        if: ${{ always() }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          touched="$(git diff --name-only "$BASE"...refs/remotes/pr/head -- .github/workflows/opus-review-gate.yml ci/opus_review_gate.py)"
+          if [ -n "$touched" ]; then
+            echo "::warning::This PR edits the Opus review gate ($(echo $touched)); its green result is not trustworthy, read that change by hand before merging."
+          fi
