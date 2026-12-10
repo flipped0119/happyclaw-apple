@@ -306,7 +306,8 @@ struct GlassChatComposer: View {
                         onMoveCompletion: { _ = moveCompletion($0) },
                         onLargePaste: { text in
                             withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) { scene.addPastedTextBlock(text) }
-                        }
+                        },
+                        onImagePaste: { pasteComposerImages() }
                     )
                     .onChange(of: scene.composerText) { _, _ in autocompleteSelection = 0 }
                     #else
@@ -316,6 +317,9 @@ struct GlassChatComposer: View {
                         axis: .vertical
                     )
                     .focused($textFieldFocused).accessibilityIdentifier("chat-composer-input")
+                    #if os(macOS)
+                    .modifier(MacComposerImagePasteMonitor(isActive: textFieldFocused) { pasteComposerImages() })
+                    #endif
                     .onChange(of: textFieldFocused) { _, value in isComposerFocused.wrappedValue = value }
                     .onChange(of: isComposerFocused.wrappedValue) { _, value in textFieldFocused = value }
                     .lineLimit(textLineLimit)
@@ -410,14 +414,7 @@ struct GlassChatComposer: View {
 
                             if pasteboardHasImages {
                                 Button {
-                                    if let img = UIPasteboard.general.image,
-                                       let data = img.jpegData(compressionQuality: 0.85),
-                                       let attachment = ChatImageCodec.makeOutgoingAttachment(from: data, fileName: "clipboard.jpg") {
-                                        withAnimation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion)) {
-                                            scene.addComposerAttachment(attachment)
-                                        }
-                                        store.showToast("已粘贴剪贴板图片")
-                                    }
+                                    if !pasteComposerImages() { store.showToast("剪贴板中没有可用图片") }
                                 } label: {
                                     Label("粘贴剪贴板图片", systemImage: "doc.on.clipboard")
                                 }
@@ -427,7 +424,7 @@ struct GlassChatComposer: View {
 
                             #if os(macOS)
                             Button {
-                                pasteImageFromMacPasteboard()
+                                if !pasteComposerImages() { store.showToast("剪贴板中没有可用图片") }
                             } label: {
                                 Label("粘贴剪贴板截图/图片", systemImage: "doc.on.clipboard")
                             }
