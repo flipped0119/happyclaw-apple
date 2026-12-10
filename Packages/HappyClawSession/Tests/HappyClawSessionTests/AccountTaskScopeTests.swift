@@ -279,4 +279,47 @@ struct AccountTaskScopeTests {
         #expect(!AccountCloseReason.cancelled.clearsOutbox)
         #expect(!AccountCloseReason.cancelled.revokesServerSession)
     }
+
+    @Test("spawnKeyed onFinish runs on synchronous pre-start cancellation, normal completion, and closed scopes")
+    func spawnKeyedOnFinishRunsOnSynchronousPreStartCancelNormalCompletionAndClosedScope() async {
+        let scope = AccountTaskScope()
+        var finishCount = 0
+        var bodyRan = false
+
+        let preCancelled = scope.spawnKeyed(
+            "hydrate-cache:s1",
+            onFinish: { finishCount += 1 }
+        ) {
+            bodyRan = true
+        }
+        preCancelled.cancel()
+        await preCancelled.value
+        #expect(!bodyRan)
+        #expect(finishCount == 1)
+        #expect(scope.activeTaskCount == 0)
+
+        let normal = scope.spawnKeyed(
+            "hydrate-cache:s1",
+            onFinish: { finishCount += 1 }
+        ) {
+            bodyRan = true
+        }
+        await normal.value
+        #expect(bodyRan)
+        #expect(finishCount == 2)
+        #expect(scope.activeTaskCount == 0)
+
+        await scope.cancelAllAndWait()
+        var closedFinished = false
+        var closedBodyRan = false
+        let rejected = scope.spawnKeyed(
+            "hydrate-cache:s1",
+            onFinish: { closedFinished = true }
+        ) {
+            closedBodyRan = true
+        }
+        #expect(closedFinished)
+        await rejected.value
+        #expect(!closedBodyRan)
+    }
 }

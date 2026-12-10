@@ -430,6 +430,7 @@ public final class AppStore {
     func activateIdentity(serverURL: String, username: String) {
         identityNamespace = Self.namespace(serverURL: serverURL, username: username)
         if persistsSessionState {
+            sharedData.cachedAccountUserId = userDefaults.string(forKey: scopedDefaultsKey(Self.lastUserIdDefaultsKey))
             pinnedSessionsByKey = Self.loadLocalPinnedSessions(from: userDefaults, key: scopedDefaultsKey(Self.localPinnedSessionsDefaultsKey))
             draftsBySessionKey = migratingLegacyDrafts(draftsBySessionKey)
             saveLocalDrafts()
@@ -445,7 +446,11 @@ public final class AppStore {
             favoriteModelKeys = userDefaults.stringArray(forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey)) ?? []
             lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults, key: readAnchorsDefaultsKey)
         } else {
-            pinnedSessionsByKey = [:]; expandedWorkspaces = []; favoriteModelKeys = []; lastReadAnchorBySessionKey = ephemeralReadAnchors()
+            sharedData.cachedAccountUserId = nil
+            pinnedSessionsByKey = [:]
+            expandedWorkspaces = []
+            favoriteModelKeys = []
+            lastReadAnchorBySessionKey = ephemeralReadAnchors()
         }
     }
     let refreshCoalescer = HCCoalescedRefresh()
@@ -466,7 +471,7 @@ public final class AppStore {
         set { sharedData.wsClient = newValue }
     }
     @ObservationIgnored var wsListenerTask: Task<Void, Never>?
-    @ObservationIgnored var messageCacheHydrateTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var messageCacheHydrateTasks: [String: MessageCacheHydrateEntry] = [:]
     @ObservationIgnored var messageCachePersistTasks: [String: Task<Void, Never>] = [:]
     var draftSaveTask: Task<Void, Never>?
     var cloudObserver: (any NSObjectProtocol)?
@@ -526,9 +531,10 @@ public final class AppStore {
     static let expandedWorkspacesDefaultsKey = "happyclaw.ios.expanded_workspaces.v1"
     static let lastWorkspaceDefaultsKey = "happyclaw.ios.last_workspace.v1"
     static let lastSessionDefaultsKey = "happyclaw.ios.last_session.v1"
+    static let lastUserIdDefaultsKey = "happyclaw.ios.last_user_id.v1"
+    static let pendingLocalStoreDiskWipeDefaultsKey = "happyclaw.ios.pending_local_store_wipe.v1"
     static let lastReadAnchorsDefaultsKey = "happyclaw.ios.last_read_anchors.v1"
-    /// Cap on remembered reading positions, so the store cannot grow without bound. Trimmed
-    /// oldest-write-first by `rememberReadAnchor`.
+    /// Cap on remembered reading positions, trimmed oldest-write-first by `rememberReadAnchor`.
     static let lastReadAnchorsLimit = 200
 
     public init(
@@ -841,26 +847,6 @@ public final class AppStore {
         return true
     }
 
-    /// Ephemeral local-only messages (`reply-*` streaming syntheses, `local-*` fallback sends, or
-    /// `pending-*` optimistic bubbles) must never be written to the on-disk SWR cache so they cannot
-    /// survive across launches or duplicate persisted server rows.
-    static func isEphemeralMessage(_ message: ChatMessage) -> Bool {
-        message.id.hasPrefix("reply-") || message.id.hasPrefix("local-") || message.id.hasPrefix("pending-")
-    }
-
-    func sessionMessagesCacheKey(for sessionKey: String) -> String {
-        Self.sessionMessagesCacheKey(
-            identityNamespace: identityNamespace,
-            serverURL: serverURLString,
-            userId: currentUser?.id ?? currentUser?.username ?? "",
-            sessionKey: sessionKey
-        )
-    }
-
-    func messageCacheKey(for sessionKey: String) -> String? {
-        sessionMessagesCacheKey(for: sessionKey)
-    }
-
     func currentLiveMessageGen(for sessionKey: String) -> UInt64 {
         sharedData.liveMessageGenBySessionKey[sessionKey] ?? 0
     }
@@ -875,103 +861,6 @@ public final class AppStore {
             arrivals = arrivals.filter { $0.value > cutoff }
         }
         sharedData.liveMessageArrivalGenBySessionKey[sessionKey] = arrivals
-    }
-
-    func markAuthoritativeMessageReconcile(for sessionKey: String) {
-        authoritativeMessageReconcileGenBySessionKey[sessionKey, default: 0] &+= 1
-        messageCacheHydrateTasks.removeValue(forKey: sessionKey)?.cancel()
-    }
-
-    func hydrateCachedMessagesAsync(
-        for sessionKey: String,
-        loader: (@Sendable (String, URL?) async -> [ChatMessage]?)? = nil
-    ) async {
-        guard loader != nil || (persistsSessionState && enableMessageDiskCache) else { return }
-        // Only hydrate sessions not yet populated in memory (`nil`).
-        // Authoritatively reconciled empty sessions hold `[]` (non-nil) and must never resurrect disk snapshots.
-        guard messagesBySessionKey[sessionKey] == nil else { return }
-        let scope = taskScope
-        let reconcileGen = authoritativeMessageReconcileGenBySessionKey[sessionKey] ?? 0
-        let cacheKey = sessionMessagesCacheKey(for: sessionKey)
-        let directory = stateCacheDirectory
-        let cached: [ChatMessage]?
-        if let loader {
-            cached = await loader(cacheKey, directory)
-        } else {
-            cached = await fetchCachedMessagesFromLocalStoreOrLegacy(
-                sessionKey: sessionKey,
-                cacheKey: cacheKey,
-                directory: directory
-            )
-        }
-        guard let cached else { return }
-        guard scope.isActive else { return }
-        guard (authoritativeMessageReconcileGenBySessionKey[sessionKey] ?? 0) == reconcileGen else { return }
-        guard messagesBySessionKey[sessionKey] == nil else { return }
-        let persistedOnly = cached.filter { !Self.isEphemeralMessage($0) }
-        guard !persistedOnly.isEmpty else { return }
-        cachePlaceholderIdsBySessionKey[sessionKey] = Set(persistedOnly.map(\.id))
-        messagesBySessionKey[sessionKey] = persistedOnly
-        if activeSessionKey == sessionKey { requestContentPlacement() }
-        appEnvironment?.requestContentPlacement(for: sessionKey)
-    }
-
-    @discardableResult
-    func scheduleHydrateCachedMessages(for sessionKey: String) -> Task<Void, Never>? {
-        guard persistsSessionState, enableMessageDiskCache else { return nil }
-        guard messagesBySessionKey[sessionKey] == nil else { return nil }
-        messageCacheHydrateTasks[sessionKey]?.cancel()
-        let task = taskScope.spawnKeyed("hydrate-cache:\(sessionKey)") { [weak self] in
-            guard let self else { return }
-            await self.hydrateCachedMessagesAsync(for: sessionKey)
-            guard !Task.isCancelled else { return }
-            self.messageCacheHydrateTasks[sessionKey] = nil
-        }
-        messageCacheHydrateTasks[sessionKey] = task
-        return task
-    }
-
-    func persistCachedMessages(for sessionKey: String) {
-        guard persistsSessionState, enableMessageDiskCache, let dir = stateCacheDirectory else { return }
-        messageCachePersistTasks[sessionKey]?.cancel()
-        messageCachePersistTasks[sessionKey] = nil
-        let messages = (messagesBySessionKey[sessionKey] ?? []).filter { !Self.isEphemeralMessage($0) }
-        let snapshot = Array(messages.suffix(100))
-        if snapshot.isEmpty {
-            evictCachedMessages(for: sessionKey)
-            return
-        }
-        HCStateCache.saveIfChanged(
-            sessionMessagesCacheKey(for: sessionKey),
-            value: snapshot,
-            in: dir
-        )
-    }
-
-    func schedulePersistCachedMessages(for sessionKey: String, delay: Duration = .milliseconds(450)) {
-        guard persistsSessionState, enableMessageDiskCache else { return }
-        let scope = taskScope
-        messageCachePersistTasks[sessionKey]?.cancel()
-        messageCachePersistTasks[sessionKey] = taskScope.spawnKeyed("persist-cache:\(sessionKey)") { [weak self] in
-            try? await Task.sleep(for: delay)
-            guard let self, scope.isActive else { return }
-            self.messageCachePersistTasks[sessionKey] = nil
-            self.persistCachedMessages(for: sessionKey)
-        }
-    }
-
-    func flushPendingMessageCachePersists() {
-        let pendingKeys = Array(messageCachePersistTasks.keys)
-        for key in pendingKeys {
-            persistCachedMessages(for: key)
-        }
-    }
-
-    func evictCachedMessages(for sessionKey: String) {
-        messageCachePersistTasks[sessionKey]?.cancel()
-        messageCachePersistTasks[sessionKey] = nil
-        guard persistsSessionState, enableMessageDiskCache, let dir = stateCacheDirectory else { return }
-        HCStateCache.remove(sessionMessagesCacheKey(for: sessionKey), in: dir)
     }
 
     // MARK: - Persistence
@@ -1651,7 +1540,7 @@ public final class AppStore {
         recordServerBookmark(serverURL: serverURLString, username: user.username)
         activateIdentity(serverURL: serverURLString, username: user.username)
         loadPersistedOutbox()
-        currentUser = user
+        reconcileAuthenticatedAccountUser(user)
         mfaChallenge = nil
         pendingAuthClient = nil
         pendingAuthURL = nil

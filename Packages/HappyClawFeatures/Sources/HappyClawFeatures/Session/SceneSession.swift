@@ -15,6 +15,7 @@ import HappyClawSession
 @Observable
 public final class SceneSession: Identifiable {
     public let id: SceneID
+    @ObservationIgnored let instanceID = UUID()
     public let environment: AppEnvironment
     public let isMainWindow: Bool
     public private(set) weak var accountSession: AccountSession?
@@ -116,6 +117,7 @@ public final class SceneSession: Identifiable {
     }
 
     @ObservationIgnored var fileBrowseRequest = UUID()
+    @ObservationIgnored var hasProvisionalCacheSeed = false
     @ObservationIgnored private let activeMessagesMemo = ActiveMessagesMemo()
     @ObservationIgnored private var isDisconnected = false
 
@@ -325,6 +327,7 @@ public final class SceneSession: Identifiable {
         isLoadingOlderMessages = false
         isLoadingFiles = false
         fileBrowseRequest = UUID()
+        hasProvisionalCacheSeed = false
         if !isDisconnected {
             environment.sceneRegistry.updateVisibleSession(scene: id, sessionKey: nil, isMainWindow: isMainWindow)
         }
@@ -415,6 +418,80 @@ public final class SceneSession: Identifiable {
             scene: id,
             sessionKey: activeSessionKey,
             isMainWindow: isMainWindow
+        )
+    }
+
+    static func resolveInitialCacheSeedSelection(
+        workspaces: [WorkspaceGroup],
+        sessionsByWorkspace: [String: [SessionInfo]],
+        savedWorkspaceJid: String?,
+        savedSessionId: String?,
+        persistsSessionState: Bool
+    ) -> (workspaceJid: String, sessionId: String?)? {
+        guard !workspaces.isEmpty else { return nil }
+        let decision = resolveSeedSelection(
+            .cacheHydration(
+                workspaces: workspaces,
+                sessionsByWorkspace: sessionsByWorkspace,
+                savedWorkspaceJid: savedWorkspaceJid,
+                savedSessionId: savedSessionId,
+                persistsSessionState: persistsSessionState
+            )
+        )
+        switch decision {
+        case .noOp:
+            return nil
+        case let .seedEmptyWorkspace(workspaceJid, _, _):
+            return (workspaceJid, nil)
+        case let .finalizeMatchingProvisionalSeed(workspaceJid, sessionId, _, _, _),
+             let .selectSession(workspaceJid, sessionId, _, _, _, _, _):
+            return (workspaceJid, sessionId)
+        }
+    }
+}
+
+extension SceneSession.SeedSelectionInputs {
+    /// Named preset for `AppStore.hydrateFromDiskCache()` cold-start SWR directory seeding before
+    /// live `/api/auth/me` and `/api/groups` reconciliation completes.
+    nonisolated static func cacheHydration(
+        workspaces: [WorkspaceGroup],
+        sessionsByWorkspace: [String: [SessionInfo]],
+        savedWorkspaceJid: String?,
+        savedSessionId: String?,
+        persistsSessionState: Bool
+    ) -> Self {
+        var sessionIdsByWorkspace: [String: [String]] = [:]
+        for ws in Set([savedWorkspaceJid, workspaces.first?.jid].compactMap { $0 }) {
+            if let ids = sessionsByWorkspace[ws]?.map(\.id), !ids.isEmpty {
+                sessionIdsByWorkspace[ws] = ids
+            }
+        }
+        return Self(
+            isConnected: true,
+            workspaceJids: workspaces.map(\.jid),
+            sessionIdsByWorkspace: sessionIdsByWorkspace,
+            hasBlockingPendingSystemRoute: false,
+            needsLiveBootstrapAfterCacheHydration: true,
+            hasAuthenticatedUser: false,
+            isLoadingSessions: false,
+            hasPendingLiveBootstrapTask: true,
+            storeSelectedWorkspaceJid: nil,
+            storeSelectedSessionId: nil,
+            pendingOpenChatDetail: false,
+            populatedMessageSessionKeys: [],
+            nonEmptyPlaceholderSessionKeys: [],
+            persistsSessionState: persistsSessionState,
+            savedWorkspaceJid: savedWorkspaceJid,
+            savedSessionId: savedSessionId,
+            sceneSelectedWorkspaceJid: nil,
+            sceneSelectedSessionId: nil,
+            sceneExpandedWorkspaces: [],
+            hasProvisionalCacheSeed: false,
+            hasActiveNewSessionSheet: false,
+            hasComposerDraftText: false,
+            hasComposerAttachments: false,
+            selectedTab: .chat,
+            chatInboxPresented: false
         )
     }
 }

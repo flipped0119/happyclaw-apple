@@ -67,6 +67,11 @@ struct HappyClawApp: App {
                 try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             }
         ))
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--ui-appearance-dark") {
+            appEnv.preferences.appearance.appearanceMode = .dark
+        }
+        #endif
         _environment = State(initialValue: appEnv)
         HappyClawShortcuts.updateAppShortcutParameters()
     }

@@ -33,10 +33,14 @@ public enum UITestAuthReset {
             PersistenceDefaultsKeys.draftDeletions,
             AppStore.lastWorkspaceDefaultsKey,
             AppStore.lastSessionDefaultsKey,
+            AppStore.lastUserIdDefaultsKey,
+            AppStore.pendingLocalStoreDiskWipeDefaultsKey,
             AppStore.lastReadAnchorsDefaultsKey,
             AppStore.localDraftsDefaultsKey,
             AppStore.localPinnedSessionsDefaultsKey,
             AppStore.expandedWorkspacesDefaultsKey,
+            PreferencesStore.appearanceDefaultsKey,
+            PreferencesStore.appearanceUpdatedAtDefaultsKey,
         ]
         let existingKeys = Array(userDefaults.dictionaryRepresentation().keys)
         for baseKey in keysToClear {

@@ -52,6 +52,24 @@ public final class AccountSession: Identifiable {
     /// Concrete `SyncCoordinator` instance mounted on this session (`#80`).
     @ObservationIgnored public let mountedSyncCoordinator: SyncCoordinator
 
+    struct PendingDiskLocalStoreResetTarget: Sendable {
+        let account: AccountIdentityKey
+        let rootDirectory: URL?
+    }
+
+    @ObservationIgnored var pendingDiskResetTarget: PendingDiskLocalStoreResetTarget?
+    @ObservationIgnored var pendingPreMountDiskWipe = false
+    @ObservationIgnored var isMountingLocalStore = false
+    @ObservationIgnored var userChangeLocalStoreResetTask: Task<Void, Never>?
+    #if DEBUG
+    /// Debug-only deterministic synchronization hooks for unit-testing in-flight `user.id` reset
+    /// races and fail-closed disk-wipe error handling without widening Release mutable state.
+    @ObservationIgnored var userChangeLocalStoreResetBeforeReopenHook: (@Sendable () async -> Void)?
+    @ObservationIgnored var localStoreOpenBeforeReturnHook: (@Sendable () async -> Void)?
+    @ObservationIgnored var localStoreWipeOverride: (@Sendable (LocalStore) async throws -> Void)?
+    @ObservationIgnored var inMemoryLocalStoreOpenOverride: ((AccountIdentityKey) throws -> LocalStore)?
+    #endif
+
     @ObservationIgnored private var closeTask: Task<Void, Never>?
 
     public init(
@@ -220,14 +238,29 @@ public final class AccountSession: Identifiable {
         voiceTranscriptionStatus = AudioTranscribeStatus(configured: false)
         let scope = taskScope
         let mountedLocalStore = localStore
-        let mountedEventRouter = eventRouter
+        let routerHook = eventRouter
         let mountedSync = syncCoordinator
         let mountedAuth = authController
+        self.mountedEventRouter.beginStopping()
         localStore = nil
         eventRouter = nil
         syncCoordinator = nil
         authController = nil
+        pendingDiskResetTarget = nil
+        pendingPreMountDiskWipe = false
+        isMountingLocalStore = false
+        userChangeLocalStoreResetTask = nil
+        #if DEBUG
+        userChangeLocalStoreResetBeforeReopenHook = nil
+        localStoreOpenBeforeReturnHook = nil
+        localStoreWipeOverride = nil
+        inMemoryLocalStoreOpenOverride = nil
+        #endif
 
+        let pendingWipeDefaultsKey = (store.persistsSessionState && store.identityNamespace != "signed-out")
+            ? store.scopedDefaultsKey(AppStore.pendingLocalStoreDiskWipeDefaultsKey)
+            : nil
+        let userDefaults = store.userDefaults
         let teardown = store.prepareForSessionClose(reason: reason)
         scope.cancelAll()
 
@@ -237,12 +270,17 @@ public final class AccountSession: Identifiable {
             await teardown.disconnectSocket()
             await scope.cancelAllAndWait()
             await mountedSync?.stop()
-            await mountedEventRouter?.stop()
+            await routerHook?.stop()
             await mountedAuth?.stop()
             await teardown.finishNetworkRevocation()
-            if let mountedLocalStore, let endReason = reason.localStoreEndReason {
+            if let mountedLocalStore, !mountedLocalStore.isClosed, let endReason = reason.localStoreEndReason {
                 do {
                     let outcome = try await mountedLocalStore.end(endReason)
+                    if mountedLocalStore.databaseURL != nil,
+                       case .deletedDirectory = outcome,
+                       let pendingWipeDefaultsKey {
+                        userDefaults.removeObject(forKey: pendingWipeDefaultsKey)
+                    }
                     if case let .signOutBlockedByPendingOutbox(pendingCount) = outcome {
                         HCDiagnosticSink.record(
                             category: .app,
@@ -259,7 +297,7 @@ public final class AccountSession: Identifiable {
                         detail: "session=\(self?.id.description ?? "nil") reason=\(reason) error=\(error.localizedDescription)"
                     )
                 }
-            } else if let mountedLocalStore {
+            } else if let mountedLocalStore, !mountedLocalStore.isClosed {
                 do {
                     try mountedLocalStore.close()
                 } catch {
@@ -279,5 +317,74 @@ public final class AccountSession: Identifiable {
 
     public func closeAndWait(reason: AccountCloseReason) async {
         await close(reason: reason).value
+    }
+
+    var hasPendingLocalStoreDiskWipe: Bool {
+        pendingPreMountDiskWipe || store.hasPersistedPendingLocalStoreDiskWipe()
+    }
+
+    var shouldAbortLocalStoreMount: Bool {
+        isClosed || activeEventRouter.isStopped || Task.isCancelled || !taskScope.isActive
+    }
+
+    /// Closes and deletes the on-disk directory of a stale `LocalStore` after a server-side `user.id`
+    /// recreation. If `end(.signOut(forceDiscardOutbox: true))` throws, immediately closes the SQLite
+    /// pool and rethrows so the caller enters the Fail-Closed path (`pendingLocalStoreDiskWipeDefaultsKey`
+    /// remains set in `UserDefaults`, and the session stays on an isolated in-memory `LocalStore` rather
+    /// than ever reopening or draining the previous user's disk outbox).
+    func wipeStaleDiskLocalStore(_ staleStore: LocalStore) async throws -> Int {
+        let discardedOutbox: Int
+        do {
+            discardedOutbox = try await staleStore.reader.pendingOutboxCount()
+        } catch {
+            discardedOutbox = 0
+            HCDiagnosticSink.record(
+                category: .app,
+                level: .warning,
+                title: "Failed to read stale LocalStore pendingOutboxCount before wipe",
+                detail: error.localizedDescription
+            )
+        }
+        #if DEBUG
+        if let override = localStoreWipeOverride {
+            do {
+                try await override(staleStore)
+                return discardedOutbox
+            } catch {
+                Self.closeLocalStoreLoggingFailure(staleStore, context: "wipeStaleDiskLocalStore override failure")
+                throw error
+            }
+        }
+        #endif
+        do {
+            _ = try await staleStore.end(.signOut(forceDiscardOutbox: true))
+            return discardedOutbox
+        } catch {
+            Self.closeLocalStoreLoggingFailure(staleStore, context: "wipeStaleDiskLocalStore end failure")
+            throw error
+        }
+    }
+
+    func openInMemoryLocalStore(account: AccountIdentityKey) throws -> LocalStore {
+        #if DEBUG
+        if let override = inMemoryLocalStoreOpenOverride {
+            return try override(account)
+        }
+        #endif
+        return try LocalStore.openInMemory(account: account)
+    }
+
+    nonisolated static func closeLocalStoreLoggingFailure(_ store: LocalStore?, context: String) {
+        guard let store, !store.isClosed else { return }
+        do {
+            try store.close()
+        } catch {
+            HCDiagnosticSink.record(
+                category: .app,
+                level: .warning,
+                title: "Failed to close LocalStore (\(context))",
+                detail: error.localizedDescription
+            )
+        }
     }
 }

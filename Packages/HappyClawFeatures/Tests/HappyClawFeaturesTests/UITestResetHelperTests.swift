@@ -23,6 +23,8 @@ final class UITestResetHelperTests: XCTestCase {
             AppStore.localDraftsDefaultsKey,
             AppStore.localPinnedSessionsDefaultsKey,
             AppStore.expandedWorkspacesDefaultsKey,
+            PreferencesStore.appearanceDefaultsKey,
+            PreferencesStore.appearanceUpdatedAtDefaultsKey,
         ]
         for key in clearedBaseKeys {
             defaults.set("base-\(key)", forKey: key)

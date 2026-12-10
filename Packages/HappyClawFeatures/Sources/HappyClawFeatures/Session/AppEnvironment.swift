@@ -417,7 +417,7 @@ public final class AppEnvironment {
             store.recordServerBookmark(serverURL: url.absoluteString, username: user.username)
             store.activateIdentity(serverURL: url.absoluteString, username: user.username)
             store.loadPersistedOutbox()
-            store.currentUser = user
+            store.reconcileAuthenticatedAccountUser(user)
             store.connectionState = .connected(demo: false)
             store.mirrorExtensionCredentials(credentials: savedCreds)
         }

@@ -178,6 +178,79 @@ public final class LocalStoreReader: Sendable {
         }
     }
 
+    /// Reads a consistent point-in-time snapshot of all tables in this `LocalStore` so an
+    /// ephemeral in-memory store used during an async `user.id` reset can be atomically cut over
+    /// into the newly reopened on-disk `LocalStore` without losing in-flight writes.
+    func snapshotAllContentsForCutover() async throws -> LocalEventWriteBatch {
+        try await databaseReader.read { db in
+            let hasWorkspacesSnapshot = try Self.metaValue(for: .workspacesSnapshot, in: db) != nil
+            let workspaces = hasWorkspacesSnapshot ? try Self.fetchWorkspaces(in: db) : nil
+            let sessions = try Self.fetchSessions(in: db, workspaceJid: nil)
+            let outbox = try Self.fetchOutbox(in: db, sessionKey: nil)
+            let anchors = try Self.fetchAllReadAnchors(in: db)
+            let anchorUpdates: [String: LocalReadAnchor?] = anchors.reduce(into: [:]) { acc, pair in
+                acc[pair.key] = pair.value
+            }
+            let syncState = try Self.fetchSyncState(in: db)
+            let cursorUpdate: LocalCursorUpdate? =
+                (syncState.cursor != nil || syncState.streamId != nil)
+                ? LocalCursorUpdate(cursor: syncState.cursor, streamId: syncState.streamId)
+                : nil
+            let selectionUpdate: LocalSelectionUpdate? =
+                syncState.lastSelectedSessionKey.map { LocalSelectionUpdate(sessionKey: $0) }
+
+            let messageSessionKeys = try String.fetchAll(
+                db,
+                sql: """
+                    SELECT DISTINCT session_key FROM messages
+                    UNION
+                    SELECT DISTINCT session_key FROM coverage
+                    ORDER BY 1 ASC
+                    """
+            )
+            var messageBatches: [LocalMessageUpsert] = []
+            for sessionKey in messageSessionKeys {
+                let messages = try Self.fetchMessages(
+                    in: db,
+                    sessionKey: sessionKey,
+                    limit: nil,
+                    beforeSequence: nil
+                )
+                let intervals = try Self.fetchCoverage(in: db, sessionKey: sessionKey)
+                if !messages.isEmpty || intervals.first != nil {
+                    messageBatches.append(
+                        LocalMessageUpsert(
+                            sessionKey: sessionKey,
+                            messages: messages,
+                            coveredRange: intervals.first,
+                            replaceAll: false
+                        )
+                    )
+                }
+                for extraInterval in intervals.dropFirst() {
+                    messageBatches.append(
+                        LocalMessageUpsert(
+                            sessionKey: sessionKey,
+                            messages: [],
+                            coveredRange: extraInterval,
+                            replaceAll: false
+                        )
+                    )
+                }
+            }
+
+            return LocalEventWriteBatch(
+                upsertedSessions: sessions,
+                workspacesSnapshotUpdate: workspaces,
+                messageBatches: messageBatches,
+                enqueuedOutbox: outbox,
+                readAnchorUpdates: anchorUpdates,
+                cursorUpdate: cursorUpdate,
+                lastSelectedSessionKeyUpdate: selectionUpdate
+            )
+        }
+    }
+
     // MARK: - Reactive GRDB ValueObservation Streams (Multi-Window Read Path)
 
     public func observeSessions(workspaceJid: String? = nil) -> LocalStoreObservation<[LocalSessionRow]> {

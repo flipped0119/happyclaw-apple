@@ -38,8 +38,17 @@ final class HCSharedAppData {
     var connectionState: AppStore.ConnectionState = .signedOut
     var serverURLString: String = ""
     var currentUser: UserPublic? = nil
+    var cachedAccountUserId: String? = nil
+    @ObservationIgnored var messageCacheUserEpoch: UInt64 = 0
     var wsConnected: Bool = false
-    @ObservationIgnored var sessionsRevision: UInt64 = 0
+    /// Monotonic counter incremented exclusively on `workspaces`, `sessionsByWorkspace`, and
+    /// `sessionPageStateByWorkspace` mutations.
+    ///
+    /// - Important: `SceneSelectionSeedObserver` (`HappyClawRootView.swift`) is the **only SwiftUI `View`**
+    ///   permitted to read `sessionsRevision` during view evaluation (alongside `SessionFeedModel`'s
+    ///   non-View cache-key check). Ordinary chat/detail views must NOT read `sessionsRevision` in `body`
+    ///   so directory/page updates never fan out unnecessary view invalidations.
+    var sessionsRevision: UInt64 = 0
     var workspaces: [WorkspaceGroup] = [] {
         didSet { sessionsRevision &+= 1 }
     }
