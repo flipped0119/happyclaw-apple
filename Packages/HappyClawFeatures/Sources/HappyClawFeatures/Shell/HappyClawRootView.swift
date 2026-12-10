@@ -115,14 +115,10 @@ private struct RootContentContainer: View {
             store.workspaces.first { $0.jid == jid }.map { HCWebRoute.workspaceSettings(folder: $0.folder) } ?? .home
         }
         .openWebRoute(on: Binding(get: { scene.imBindingTarget }, set: { scene.imBindingTarget = $0 })) { _ in .imBindings }
-        .task(id: store.systemSnapshot) {
-            let scope = store.taskScope
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            guard scope.isActive else { return }
-            await scene.seedSelectionIfNeeded()
-            guard scope.isActive else { return }
-            store.publishSystemSnapshot()
-        }
+        // RFC-0003 P0-1: `systemSnapshot` / `pendingInboxCount` read every reducer, so they change at
+        // the 20Hz streaming flush rate. Observe them in a zero-size leaf so only that leaf re-runs,
+        // not this root body (and everything it rebuilds).
+        .background { HCSystemSnapshotObserver() }
         .task(id: store.connectionState) {
             await scene.seedSelectionIfNeeded()
             await store.consumePendingSystemRoute()
@@ -152,7 +148,27 @@ private struct RootContentContainer: View {
         } message: { confirmation in
             Text(confirmation.message)
         }
-        .onChange(of: store.pendingInboxCount) { _, count in store.updateLocalBadge(count: count) }
+    }
+}
+
+/// Zero-size observer for values derived from every session reducer (RFC-0003 P0-1).
+private struct HCSystemSnapshotObserver: View {
+    @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .task(id: store.systemSnapshot) {
+                let scope = store.taskScope
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard scope.isActive else { return }
+                await scene.seedSelectionIfNeeded()
+                guard scope.isActive else { return }
+                store.publishSystemSnapshot()
+            }
+            .onChange(of: store.pendingInboxCount) { _, count in store.updateLocalBadge(count: count) }
     }
 }
 
