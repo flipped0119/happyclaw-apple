@@ -2,6 +2,7 @@ import SwiftUI
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
+import HappyClawCore
 
 #if os(iOS)
 import VisionKit
@@ -10,25 +11,48 @@ import UIKit
 
 /// Persona-modeled confirmation model shown BEFORE any scanned QR code or external
 /// `happyclaw://pair` deep link connects to a server.
+///
+/// It carries the two facts the user must see before agreeing (RFC-0001 R0-5.5): whether the
+/// target is plaintext HTTP to a public host — judged by the same `ServerURLPolicy.evaluate`
+/// the login form uses — and whether connecting replaces the account that is signed in now.
 public struct HCPairConfirmation: Identifiable, Equatable, Sendable {
     public let link: HCPairingLink
     public let alreadyPaired: Bool
+    /// Plaintext `http://` to a public host; such a link cannot be redeemed.
+    public let isPlaintextPublic: Bool
+    /// The display of the account that is signed in now, when pairing would replace it.
+    public let replacesAccount: String?
 
     public var id: String { link.id }
     public var hostDisplay: String { link.hostDisplay }
 
     public var title: String { "连接到 \(hostDisplay)？" }
 
+    /// Connecting is refused outright for public plaintext targets.
+    public var canConnect: Bool { !isPlaintextPublic }
+    /// Pairing signs out the current account, so the confirm button is destructive.
+    public var isDestructive: Bool { replacesAccount != nil }
+    public var confirmTitle: String { replacesAccount != nil ? "退出并连接" : "连接" }
+
     public var message: String {
-        alreadyPaired
+        if isPlaintextPublic {
+            return ServerURLPolicy.publicPlaintextBlockedMessage
+        }
+        var text = alreadyPaired
             ? "该 HappyClaw 服务器已配对过。点击连接将刷新当前设备的登录会话。"
             : "请确认这是你本人部署或信任的 HappyClaw 服务器。连接后即可直接访问你的工作区与通知。"
+        if let replacesAccount {
+            text += "\n\n连接后将退出当前账号「\(replacesAccount)」，未发送的草稿和待发消息会被清除。"
+        }
+        return text
     }
 
-    public init(link: HCPairingLink, existingServerURLs: [String]) {
+    public init(link: HCPairingLink, existingServerURLs: [String], currentAccount: String? = nil) {
         self.link = link
         let normalizedTarget = link.serverURL.absoluteString.lowercased()
         self.alreadyPaired = existingServerURLs.contains { $0.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/")) == normalizedTarget }
+        self.isPlaintextPublic = ServerURLPolicy.evaluate(link.serverURL.absoluteString)?.isBlockedByATS ?? false
+        self.replacesAccount = currentAccount
     }
 }
 

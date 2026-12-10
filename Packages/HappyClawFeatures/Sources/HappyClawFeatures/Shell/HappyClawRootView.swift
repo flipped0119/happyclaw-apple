@@ -140,9 +140,11 @@ private struct RootContentContainer: View {
             ),
             presenting: store.pendingPairConfirmation
         ) { confirmation in
-            Button("连接") {
-                HCHaptics.medium()
-                Task { await store.redeemPairingLink(confirmation.link) }
+            if confirmation.canConnect {
+                Button(confirmation.confirmTitle, role: confirmation.isDestructive ? .destructive : nil) {
+                    HCHaptics.medium()
+                    Task { await store.redeemPairingLink(confirmation.link) }
+                }
             }
             Button("取消", role: .cancel) {
                 store.pendingPairConfirmation = nil

@@ -391,6 +391,25 @@ public final class AppLockCoordinator {
         }
     }
 
+    /// Lock state as an external entry point (App Intent, deep link, notification tap) must see it.
+    ///
+    /// Such entries can run before any window reports `.active`, so the grace period that
+    /// `sceneDidChangePhase` would evaluate may already have run out while `isLocked` is still
+    /// false. This settles that first: if the app has been in the background for at least the
+    /// lock delay, it locks now. Returns the effective lock state.
+    @discardableResult
+    public func refreshForExternalEntry() -> Bool {
+        reconcilePersistedState()
+        guard isEnabled else { return false }
+        if !isLocked, let since = backgroundedAt, now() - since >= .seconds(lockDelay.rawValue) {
+            lockIfEnabled()
+        }
+        return isLocked
+    }
+
+    /// `isLocked` after settling an expired grace period; see `refreshForExternalEntry()`.
+    public var effectiveIsLocked: Bool { refreshForExternalEntry() }
+
     /// A window went away (closed, or its scene disconnected).
     public func sceneDidDisconnect(_ scene: UUID) {
         let wasForeground = hasForegroundScene

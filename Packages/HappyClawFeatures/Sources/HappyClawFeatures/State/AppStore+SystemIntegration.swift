@@ -56,7 +56,7 @@ extension AppStore {
         loadSessionContent: Bool = true
     ) async -> Bool {
         let appLock = appLock ?? .shared
-        guard !appLock.isLocked else {
+        guard !appLock.effectiveIsLocked else {
             if !send {
                 pendingSystemRoute = route
                 schedulePendingAppLockDrain(on: appLock)

@@ -33,7 +33,9 @@ struct WorkspaceFilePreview: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 8) {
-                if let error = localError ?? store.domainErrors[target.id] {
+                let error = localError ?? store.domainErrors[target.id]
+                // With nothing loaded the error is shown in the placeholder below, once.
+                if let error, text != nil || localURL != nil || editing {
                     Text(error).foregroundStyle(.red).padding(.horizontal).textSelection(.enabled)
                 }
                 if loading { ProgressView("正在加载…").frame(maxWidth: .infinity) }
@@ -51,7 +53,7 @@ struct WorkspaceFilePreview: View {
                     else if kind == .image { imagePreview(localURL) }
                     else { ContentUnavailableView("文件已下载", systemImage: "doc", description: Text("使用下方分享按钮，在其他 App 中查看此类型。")) }
                 } else if !loading {
-                    ContentUnavailableView("未能读取文件", systemImage: "doc.questionmark", description: Text("请重新加载，或下载后分享。"))
+                    ContentUnavailableView("未能读取文件", systemImage: "doc.questionmark", description: Text(error ?? "请重新加载，或下载后分享。"))
                 }
                 HStack {
                     Button("下载文件", systemImage: "arrow.down.to.line") { Task { await download() } }

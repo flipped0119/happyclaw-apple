@@ -13,14 +13,14 @@ enum HappyClawIntentRouter {
         environment explicitEnvironment: AppEnvironment? = nil
     ) async throws {
         let appLock = appLock ?? .shared
-        guard !appLock.isLocked else { throw IntentFailure.appLocked }
+        guard !appLock.effectiveIsLocked else { throw IntentFailure.appLocked }
         guard let environment = explicitEnvironment ?? AppEnvironment.active else {
             throw IntentFailure.unavailable
         }
         // Cold launch restoration owns its AccountSession; wait for `.restoring` / `.authenticating`
         // without creating a second login.
         for _ in 0..<100 {
-            guard !appLock.isLocked else { throw IntentFailure.appLocked }
+            guard !appLock.effectiveIsLocked else { throw IntentFailure.appLocked }
             if environment.currentSession?.state == .restoring {
                 try await Task.sleep(for: .milliseconds(100))
             } else if case .authenticating = environment.activeStore.connectionState {
@@ -29,7 +29,7 @@ enum HappyClawIntentRouter {
                 break
             }
         }
-        guard !appLock.isLocked else { throw IntentFailure.appLocked }
+        guard !appLock.effectiveIsLocked else { throw IntentFailure.appLocked }
         guard await environment.routeSystemAction(route, send: send, appLock: appLock) else {
             throw IntentFailure.unavailable
         }

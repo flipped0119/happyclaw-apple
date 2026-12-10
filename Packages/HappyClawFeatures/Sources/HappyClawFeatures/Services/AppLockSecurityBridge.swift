@@ -192,11 +192,21 @@ enum AppLockSecurityBridge {
         authenticationContext: AnyObject?,
         appLock: AppLockCoordinator = .shared
     ) -> ServerCredentials? {
+        readCredentialsForRestore(store: store, authenticationContext: authenticationContext, appLock: appLock).credentials
+    }
+
+    /// The single credential read of a restore (RFC-0001 R0-6.4), keeping the Keychain's
+    /// "not readable yet" apart from "nothing saved" (R0-6.5).
+    static func readCredentialsForRestore(
+        store: AppStore,
+        authenticationContext: AnyObject?,
+        appLock: AppLockCoordinator = .shared
+    ) -> CredentialReadResult {
         _ = store.keychain.migrateLegacySynchronizableCredentials()
         if authenticationContext == nil, appLock.isLocked, store.keychain.hasProtectedCredentials {
-            return nil
+            return .absent
         }
-        return store.keychain.load(authenticationContext: authenticationContext)
+        return store.keychain.readCredentials(authenticationContext: authenticationContext)
     }
 
     /// Attaches a weak observer from `appLock` to `store` so lock/unlock/enable/disable transitions
