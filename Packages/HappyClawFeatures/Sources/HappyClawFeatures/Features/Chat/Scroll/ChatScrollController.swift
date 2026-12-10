@@ -143,6 +143,14 @@ final class ChatScrollController {
             jump(to: messageId, verifySearchMatch: true)
         case let .prependOlder(anchorId):
             adapter?.scrollTo(anchorId, anchor: .top, animated: false)
+            // 新插入的行还在排版、高度会变：下一拍和 80ms 后各再钉一次，用户开始拖动就停。
+            Task { @MainActor [weak self] in
+                for delay in [0, 80] {
+                    if delay > 0 { try? await self?.clock.sleep(for: .milliseconds(delay)) } else { await Task.yield() }
+                    guard let self, !Task.isCancelled, !self.isUserScrolling, !self.followLatch.isFollowing else { return }
+                    self.adapter?.scrollTo(anchorId, anchor: .top, animated: false)
+                }
+            }
         case .keyboardShown:
             guard isNearBottom else { return }
             keyboardTask?.cancel()
