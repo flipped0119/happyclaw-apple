@@ -206,33 +206,38 @@ public extension View {
         #endif
     }
 
-    /// Frosted fade under the navigation bar: content scrolled beneath the bar is blurred by
-    /// system material and fades out instead of colliding with the title and bar buttons.
-    /// Pairs with `hcSoftScrollEdge()`; the material adapts to light and dark mode on its own.
-    /// Purely decorative: it never takes touches and paints no window background.
-    func hcTopScrollEdgeBlur(extraHeight: CGFloat = 22) -> some View {
-        overlay(alignment: .top) {
-            GeometryReader { proxy in
-                let top = proxy.safeAreaInsets.top
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .mask(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .black, location: 0),
-                                .init(color: .black, location: top / max(top + extraHeight, 1)),
-                                .init(color: .clear, location: 1)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
+    /// Frosted fade under the navigation bar, shown only while content is scrolled beneath it.
+    /// iOS/macOS 26 draw nothing here: `hcSoftScrollEdge()` lets the system blur the top edge
+    /// only when content sits under the bar, like native apps. Earlier systems fade this
+    /// material in once `isContentUnderBar` is true. Never takes touches.
+    @ViewBuilder
+    func hcTopScrollEdgeBlur(isContentUnderBar: Bool, extraHeight: CGFloat = 22) -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            self
+        } else {
+            overlay(alignment: .top) {
+                GeometryReader { proxy in
+                    let top = proxy.safeAreaInsets.top
+                    Rectangle()
+                        .fill(.ultraThinMaterial)
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .black, location: 0),
+                                    .init(color: .black, location: top / max(top + extraHeight, 1)),
+                                    .init(color: .clear, location: 1)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
                         )
-                    )
-                    .frame(height: top + extraHeight)
-                    .offset(y: -top)
-                    .opacity(top > 0 ? 1 : 0)
+                        .frame(height: top + extraHeight)
+                        .offset(y: -top)
+                        .opacity(top > 0 && isContentUnderBar ? 1 : 0)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
         }
     }
 

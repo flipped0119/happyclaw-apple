@@ -34,6 +34,7 @@ struct ChatFeatureView: View {
 
     @Namespace private var floatingGlassNS
     @State private var todosExpanded = false
+    @State private var isContentUnderTopBar = false
     /// Owns every programmatic movement of the list; the view only forwards events to it.
     @State var scroll = ChatScrollController()
     @State var viewport = SwiftUIChatViewportAdapter()
@@ -249,7 +250,10 @@ struct ChatFeatureView: View {
                     .coordinateSpace(.named(Self.contentSpace))
                 }
                 .hcSoftScrollEdge()
-                .hcTopScrollEdgeBlur()
+                .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
+                .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 1 } action: { _, under in
+                    isContentUnderTopBar = under
+                }
                 .accessibilityIdentifier("chat-message-scroll")
                 // Persona ChatPanel / Apple iOS 18+ fine-grained scroll anchors:
                 // - `.top` for alignment so short threads sit naturally at the top
