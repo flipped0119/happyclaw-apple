@@ -3,6 +3,7 @@ import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
+import HappyClawSession
 
 /// Thumbnail for a Markdown `![alt](source)` block; tapping opens the shared image lightbox.
 struct MarkdownImageView: View {

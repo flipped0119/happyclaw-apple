@@ -1,6 +1,7 @@
 import Foundation
 import HappyClawCore
 import HappyClawKit
+import HappyClawSession
 
 /// Bounded byte cache for images referenced from Markdown, so scrolling never refetches them.
 final class MarkdownImageDataCache: @unchecked Sendable {
