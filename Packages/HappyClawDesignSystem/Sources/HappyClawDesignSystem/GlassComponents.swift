@@ -537,7 +537,7 @@ public struct HCBrandMark: View {
 public struct HCLiveAgentOrb: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.hcScenePhase) private var scenePhase
 
     public let size: CGFloat
     public let isActive: Bool

@@ -1,4 +1,5 @@
 import SwiftUI
+import HappyClawCore
 import HappyClawDesignTokens
 
 // MARK: - Telegram macOS 26 Style Semantic Rounded-Square Icon
@@ -194,7 +195,7 @@ public struct HCGlassTabSwitcherBar: View {
 
 public struct HCLivePulseDot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.hcScenePhase) private var scenePhase
     public let color: Color
     public let size: CGFloat
 

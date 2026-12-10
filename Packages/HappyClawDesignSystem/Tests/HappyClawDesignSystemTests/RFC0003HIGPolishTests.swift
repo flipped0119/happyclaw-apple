@@ -1,5 +1,6 @@
 import SwiftUI
 import Testing
+import HappyClawCore
 @testable import HappyClawDesignSystem
 
 @Suite("RFC-0003 HIG polish")

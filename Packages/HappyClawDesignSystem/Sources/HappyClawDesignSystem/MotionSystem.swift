@@ -1,4 +1,5 @@
 import SwiftUI
+import HappyClawCore
 
 /// Centralized iOS 26 / SwiftUI physics-based motion tokens and native transition modifiers.
 ///
@@ -145,7 +146,7 @@ private struct HCSymbolBounceModifier<V: Equatable>: ViewModifier {
 
 private struct HCSymbolPulseModifier: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.hcScenePhase) private var scenePhase
     let isActive: Bool
     func body(content: Content) -> some View {
         content.symbolEffect(
@@ -161,7 +162,7 @@ private struct HCSymbolPulseModifier: ViewModifier {
 /// while requested, the scene is active, and Reduce Motion is off. Background or inactive scenes
 /// otherwise keep the render server busy for nothing.
 public enum HCAmbientAnimationGate {
-    public static func shouldAnimate(isActive: Bool, reduceMotion: Bool, scenePhase: ScenePhase) -> Bool {
+    public static func shouldAnimate(isActive: Bool, reduceMotion: Bool, scenePhase: HCScenePhase) -> Bool {
         isActive && !reduceMotion && scenePhase == .active
     }
 }

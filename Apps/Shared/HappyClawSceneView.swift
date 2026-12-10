@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import HappyClawCore
+import HappyClawDesignSystem
 import HappyClawFeatures
 import HappyClawSession
 
