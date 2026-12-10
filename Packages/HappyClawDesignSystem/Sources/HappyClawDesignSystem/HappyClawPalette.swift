@@ -231,9 +231,6 @@ public struct HappyClawThemeContainer<Content: View>: View {
                 HCSceneTextSizeApplier.apply(.standard)
                 HCSceneTextSizeApplier.applyInterfaceStyle(mode: preferences.appearanceMode)
             }
-            .onChange(of: preferences.textSize) { _, next in
-                HCSceneTextSizeApplier.apply(.standard)
-            }
             .onChange(of: preferences.appearanceMode) { _, nextMode in
                 HCSceneTextSizeApplier.applyInterfaceStyle(mode: nextMode)
             }

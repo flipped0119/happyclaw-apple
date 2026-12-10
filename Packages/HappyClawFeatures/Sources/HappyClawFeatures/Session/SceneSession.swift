@@ -518,19 +518,6 @@ extension SceneSession.SeedSelectionInputs {
 
 // MARK: - SwiftUI Environment & Focused Values
 
-private struct HCObservedScenePhaseKey: EnvironmentKey {
-    static let defaultValue: HCScenePhase = .active
-}
-
-public extension EnvironmentValues {
-    /// Current window's scene phase propagated from the single `@Environment(\.scenePhase)`
-    /// observer in `Apps/Shared/HappyClawSceneView.swift`.
-    var hcScenePhase: HCScenePhase {
-        get { self[HCObservedScenePhaseKey.self] }
-        set { self[HCObservedScenePhaseKey.self] = newValue }
-    }
-}
-
 private struct HappyClawSceneSessionFocusedKey: FocusedValueKey {
     typealias Value = SceneSession
 }

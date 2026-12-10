@@ -76,25 +76,18 @@ public enum HCHaptics {
         #if os(iOS)
         switch event {
         case .light:
-            lightGenerator.prepare()
             lightGenerator.impactOccurred()
         case .soft:
-            softGenerator.prepare()
             softGenerator.impactOccurred(intensity: 0.8)
         case .medium:
-            mediumGenerator.prepare()
             mediumGenerator.impactOccurred()
         case .selection:
-            selectionGenerator.prepare()
             selectionGenerator.selectionChanged()
         case .success:
-            notificationGenerator.prepare()
             notificationGenerator.notificationOccurred(.success)
         case .warning:
-            notificationGenerator.prepare()
             notificationGenerator.notificationOccurred(.warning)
         case .error:
-            notificationGenerator.prepare()
             notificationGenerator.notificationOccurred(.error)
         }
         #elseif os(macOS)

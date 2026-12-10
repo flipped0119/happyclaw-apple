@@ -26,7 +26,8 @@ public struct HCLiquidGlassModifier<S: Shape>: ViewModifier {
         if reduceTransparency || palette.reduceGlassEffects {
             content
                 .background(
-                    shape.fill(tinted ? palette.accentSoft : palette.elevated)
+                    shape.fill(palette.elevated)
+                        .overlay(shape.fill(tinted ? palette.accentSoft : Color.clear))
                         .overlay(shape.stroke(palette.border, lineWidth: 0.75))
                         .shadow(color: Color.black.opacity(palette.isDark ? 0.35 : 0.08), radius: 12, y: 4)
                 )
@@ -205,11 +206,25 @@ public extension View {
         #endif
     }
 
-    /// Frosted fade under the navigation bar: content scrolled beneath the bar is blurred by
-    /// system material and fades out instead of colliding with the title and bar buttons.
-    /// Pairs with `hcSoftScrollEdge()`; the material adapts to light and dark mode on its own.
-    /// Purely decorative: it never takes touches and paints no window background.
-    func hcTopScrollEdgeBlur(extraHeight: CGFloat = 22) -> some View {
+    /// Frosted fade under the navigation bar, shown only while content is scrolled beneath it.
+    /// iOS/macOS 26 draw nothing here: `hcSoftScrollEdge()` lets the system blur the top edge
+    /// only when content sits under the bar, like native apps. Earlier systems (and builds
+    /// without the 26 SDK, where `hcSoftScrollEdge()` is a no-op) show this material only while
+    /// `isContentUnderBar` is true. Never takes touches.
+    @ViewBuilder
+    func hcTopScrollEdgeBlur(isContentUnderBar: Bool, extraHeight: CGFloat = 22) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            self
+        } else {
+            hcTopScrollEdgeFallback(isContentUnderBar: isContentUnderBar, extraHeight: extraHeight)
+        }
+        #else
+        hcTopScrollEdgeFallback(isContentUnderBar: isContentUnderBar, extraHeight: extraHeight)
+        #endif
+    }
+
+    private func hcTopScrollEdgeFallback(isContentUnderBar: Bool, extraHeight: CGFloat) -> some View {
         overlay(alignment: .top) {
             GeometryReader { proxy in
                 let top = proxy.safeAreaInsets.top
@@ -228,7 +243,7 @@ public extension View {
                     )
                     .frame(height: top + extraHeight)
                     .offset(y: -top)
-                    .opacity(top > 0 ? 1 : 0)
+                    .opacity(top > 0 && isContentUnderBar ? 1 : 0)
             }
             .allowsHitTesting(false)
             .accessibilityHidden(true)

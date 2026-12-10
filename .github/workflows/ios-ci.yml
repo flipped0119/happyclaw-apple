@@ -73,6 +73,11 @@ on:
         type: boolean
         required: false
         default: false
+      skip_ipad_ui_tests:
+        description: Skip the iPad UI test job's test steps (the job passes without running them)
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   # A literal prefix: in a called workflow github.workflow is the caller's name, and a group equal
@@ -509,18 +514,40 @@ jobs:
   # Releases (inputs.full), on-demand workflow_dispatch (ui_tests: true), and PRs carrying the
   # `run-ui-tests` label: runs the configuration TestFlight ships on a disposable iPhone and iPad,
   # and uploads .xcresult bundles, extracted PNG screenshots, and any .ips crash reports.
-  # One job per device family, in parallel on GitHub-hosted runners (free for this public
+  # One job per device family (iPad split into shards), in parallel on GitHub-hosted runners (free for this public
   # repository): the self-hosted Mac allows one UI test job at a time and ran both families serially.
+  # iPad runs as two shards split by test class: a single iPad job ran past the 60-minute limit.
   ui-tests:
-    name: iOS UI Tests (${{ matrix.family }})
+    name: iOS UI Tests (${{ matrix.family }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
     needs: [pick-runner, repo-checks]
     strategy:
       fail-fast: false
       matrix:
-        family: [iphone, ipad]
+        include:
+          - family: iphone
+            shard: ""
+            only: ""
+          - family: ipad
+            shard: "1"
+            only: >-
+              HappyClawTests
+              HappyClawUITests/HappyClawLoopbackE2EUITests
+              HappyClawUITests/HappyClawSmokeUITests
+              HappyClawUITests/HappyClawNavigationUITests
+              HappyClawUITests/HappyClawSessionPagingUITests
+              HappyClawUITests/HappyClawChatResumeUITests
+          - family: ipad
+            shard: "2"
+            only: >-
+              HappyClawUITests/HappyClawScrollRestoreUITests
+              HappyClawUITests/HappyClawSceneRebuildUITests
+              HappyClawUITests/HappyClawLiveResumeUITests
+              HappyClawUITests/HappyClawAppLockUITests
+              HappyClawUITests/HappyClawScrollPerformanceUITests
     if: ${{ !cancelled() && needs.repo-checks.result == 'success' && (inputs.full || (github.event_name == 'workflow_dispatch' && inputs.ui_tests) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-ui-tests'))) }}
     runs-on: xcode-27
-    # ~25-30 min of tests plus the build and a cold simulator boot.
+    # ~25-30 min of tests plus the build and a cold simulator boot (per iPhone job or iPad shard).
+    # A dispatch `only_testing` filter replaces the shard lists, so both iPad shards run the same filter.
     timeout-minutes: 60
     env:
       # Same switches as the TestFlight archive (release.yml). Unsigned simulator builds cannot
@@ -558,17 +585,23 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: bash ci/self-hosted/ui-test-lock.sh acquire
 
+      - name: Report skipped iPad UI tests
+        if: ${{ matrix.family == 'ipad' && inputs.skip_ipad_ui_tests }}
+        run: echo "::notice::iPad UI tests skipped (skip_ipad_ui_tests); this job ran no tests."
+
       - name: Create ${{ matrix.family }} simulator
+        if: ${{ !(matrix.family == 'ipad' && inputs.skip_ipad_ui_tests) }}
         uses: ./.github/actions/ci-simulator
         with:
           family: ${{ matrix.family }}
 
       - name: Build, then run Unit + XCUITest smoke suites & runtime fault audit
+        if: ${{ !(matrix.family == 'ipad' && inputs.skip_ipad_ui_tests) }}
         env:
           TRIM_SIM_DAEMONS: "1"
           SHUTDOWN_AFTER_TEST: "1"
           ARTIFACT_DIR: ${{ runner.temp }}/ios-ui-test-artifacts
-          ONLY_TESTING: ${{ github.event_name == 'workflow_dispatch' && inputs.only_testing || '' }}
+          ONLY_TESTING: ${{ github.event_name == 'workflow_dispatch' && inputs.only_testing || matrix.only }}
           EXPORT_XCRESULTS: ${{ runner.environment == 'github-hosted' && (github.event_name == 'workflow_dispatch' && inputs.export_xcresults || 'auto') || 'never' }}
         run: |
           set -euo pipefail
@@ -587,7 +620,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-ui-test-screenshots-${{ matrix.family }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ios-ui-test-screenshots-${{ matrix.family }}${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/ios-ui-test-artifacts/attachments
             ${{ runner.temp }}/ios-ui-test-artifacts/crash-reports
@@ -598,7 +631,7 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-ui-test-xcresults-${{ matrix.family }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ios-ui-test-xcresults-${{ matrix.family }}${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ios-ui-test-artifacts/xcresults
           if-no-files-found: ignore
           retention-days: 7

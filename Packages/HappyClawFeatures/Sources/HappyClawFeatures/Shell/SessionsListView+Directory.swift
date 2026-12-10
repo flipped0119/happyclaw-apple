@@ -419,6 +419,8 @@ extension SessionsListContentView {
 
     private func sessionRow(workspace: WorkspaceGroup, session: SessionInfo, isSelected: Bool) -> some View {
         let draft = store.draftText(for: workspace.jid, sessionId: session.id)
+        let sessionRunning = store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id)
+        let sessionStopping = store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id)
         return HStack(spacing: 0) {
             Button {
                 HCHaptics.light()
@@ -461,8 +463,6 @@ extension SessionsListContentView {
                         .foregroundStyle(.tertiary)
                 }
 
-                let sessionRunning = store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id)
-                let sessionStopping = store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id)
                 if sessionStopping {
                     ProgressView()
                         .controlSize(.mini)
@@ -484,12 +484,12 @@ extension SessionsListContentView {
         .accessibilityIdentifier("dir-session-\(workspace.jid)-\(session.id)")
 
         Menu {
-            if store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id) || store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id) {
-                Button(store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id) ? "正在停止…" : "中断当前生成") {
+            if sessionRunning || sessionStopping {
+                Button(sessionStopping ? "正在停止…" : "中断当前生成") {
                     HCHaptics.medium()
                     Task { _ = await store.interruptSession(workspaceJid: workspace.jid, sessionId: session.id) }
                 }
-                .disabled(store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id))
+                .disabled(sessionStopping)
                 Divider()
             }
             Button(session.isPinned ? "取消置顶" : "置顶") {
