@@ -38,11 +38,12 @@ public enum MarkdownImageSource: Sendable, Equatable, Hashable {
                   url.host?.isEmpty == false else { return nil }
             return .remote(url)
         }
-        if value.contains(":") { return nil } // data:, file:, javascript: ...
+        // Only a leading scheme is refused (data:, file:, javascript:, ...); `12:00.png` is a name.
+        if value.range(of: #"^[A-Za-z][A-Za-z0-9+.-]*:"#, options: .regularExpression) != nil { return nil }
         // Strip query / fragment before decoding so an encoded `%3F` stays part of the file name.
         if let cut = value.firstIndex(where: { $0 == "?" || $0 == "#" }) { value = String(value[..<cut]) }
         var path = value.removingPercentEncoding ?? value
-        if path.contains(":") { return nil } // also after decoding, e.g. `a%3Ab.png`
+        if path.range(of: #"^/*[A-Za-z][A-Za-z0-9+.-]*:"#, options: .regularExpression) != nil { return nil } // after decoding too
         while path.hasPrefix("./") { path.removeFirst(2) }
         while path.hasPrefix("/") { path.removeFirst() }
         let parts = path.split(separator: "/", omittingEmptySubsequences: true)
@@ -150,7 +151,7 @@ public enum MarkdownReader {
         }
         func startsBlock(_ i: Int) -> Bool {
             let s = trimmed(i)
-            return s.isEmpty || s.hasPrefix("#") || s.hasPrefix(">") || s.hasPrefix("```") || s.hasPrefix("~~~") || s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("+ ") || s.hasPrefix("$$") || s == "\\[" || isDivider(s) || numbered(s) != nil || imageReference(s) != nil || (has(i + 1) && tableSeparator(trimmed(i + 1)))
+            return s.isEmpty || s.hasPrefix("#") || s.hasPrefix(">") || s.hasPrefix("```") || s.hasPrefix("~~~") || s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("+ ") || s.hasPrefix("$$") || s == "\\[" || isDivider(s) || numbered(s) != nil || (s.hasPrefix("![") && imageReference(s) != nil) || (has(i + 1) && tableSeparator(trimmed(i + 1)))
         }
         while index < lines.count {
             consulted = index

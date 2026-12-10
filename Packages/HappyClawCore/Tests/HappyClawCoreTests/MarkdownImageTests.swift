@@ -42,8 +42,11 @@ struct MarkdownImageTests {
 
 struct MarkdownImageSourceEdgeTests {
     @Test func colonInPathIsRejectedBeforeAndAfterDecoding() {
-        // Colons are refused so schemes (data:, file:) can never pass; legal names like `12:00.png` are a known casualty.
-        #expect(MarkdownImageSource.resolve("12:00.png") == nil)
+        // A leading scheme is refused before and after decoding; a colon inside a name is fine.
+        #expect(MarkdownImageSource.resolve("12:00.png") == .workspace("12:00.png"))
+        #expect(MarkdownImageSource.resolve("shots/12:00.png") == .workspace("shots/12:00.png"))
+        #expect(MarkdownImageSource.resolve("data:image/png;base64,AAAA") == nil)
+        #expect(MarkdownImageSource.resolve("%6Aavascript:x") == nil)
         #expect(MarkdownImageSource.resolve("a%3Ab.png") == nil)
         #expect(MarkdownImageSource.resolve("a%3F.png?v=2") == .workspace("a?.png"), "encoded ? stays in the name")
     }

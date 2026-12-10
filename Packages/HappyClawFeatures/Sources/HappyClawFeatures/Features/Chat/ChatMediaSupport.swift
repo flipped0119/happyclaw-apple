@@ -283,13 +283,8 @@ struct MessageAttachmentsView: View {
                 Button {
                     HCHaptics.selection()
                     Task {
-                        await HCPhotoLibrarySaver.saveOnce(key: HCPhotoLibrarySaver.attachmentKey(messageId, attachmentIndex), toast: store.showToast) {
-                            var original: Data?
-                            if item.hasOriginal == true {
-                                original = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: attachmentIndex)
-                            }
-                            return (original ?? Data(base64Encoded: item.data), original == nil && item.hasOriginal == true)
-                        }
+                        await saveAttachmentToPhotos(store: store, chatJid: chatJid, messageId: messageId,
+                                                     index: attachmentIndex, attachment: item, loadedOriginal: nil)
                     }
                 } label: {
                     Label("保存到相册", systemImage: "square.and.arrow.down")
@@ -418,13 +413,8 @@ private struct ImageAttachmentLightboxView: View {
                     if HCPhotoLibrarySaver.isSupported {
                         Button {
                             Task {
-                                await HCPhotoLibrarySaver.saveOnce(key: HCPhotoLibrarySaver.attachmentKey(messageId, attachmentIndex), toast: store.showToast) {
-                                    var bytes = originalRawData
-                                    if bytes == nil, attachment.hasOriginal == true {
-                                        bytes = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: attachmentIndex)
-                                    }
-                                    return (bytes ?? Data(base64Encoded: attachment.data), bytes == nil && attachment.hasOriginal == true)
-                                }
+                                await saveAttachmentToPhotos(store: store, chatJid: chatJid, messageId: messageId,
+                                                             index: attachmentIndex, attachment: attachment, loadedOriginal: originalRawData)
                             }
                         } label: {
                             HCLightboxIconLabel(systemName: "square.and.arrow.down")
@@ -661,5 +651,19 @@ struct AttachmentBitmapView: View {
             guard !Task.isCancelled else { return }
             bitmap = value
         }
+    }
+}
+
+/// Saves a message attachment once per (message, index): the original when it exists (already
+/// loaded or fetched now), otherwise the preview, telling the user when only the preview was saved.
+@MainActor
+private func saveAttachmentToPhotos(store: AppStore, chatJid: String, messageId: String, index: Int,
+                                    attachment: MessageAttachment, loadedOriginal: Data?) async {
+    await HCPhotoLibrarySaver.saveOnce(key: HCPhotoLibrarySaver.attachmentKey(messageId, index), toast: store.showToast) {
+        var bytes = loadedOriginal
+        if bytes == nil, attachment.hasOriginal == true {
+            bytes = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: index)
+        }
+        return (bytes ?? Data(base64Encoded: attachment.data), bytes == nil && attachment.hasOriginal == true)
     }
 }

@@ -46,7 +46,7 @@ final class MarkdownImageStore {
         cache.totalCostLimit = 128 * 1024 * 1024
         return cache
     }()
-    private struct Flight { let task: Task<Data?, Never>; var waiters: Int }
+    private struct Flight { let task: Task<Data?, Never>; var waiters: Set<UUID> }
     private var inFlight: [String: Flight] = [:]
     func decoded(forKey key: String) -> Decoded? { decodedCache.object(forKey: key as NSString) }
     func storeDecoded(_ decoded: Decoded, forKey key: String) {
@@ -190,6 +190,7 @@ final class MarkdownImageStore {
         guard allowsRemoteURL(url) else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.httpShouldHandleCookies = false
+        request.setValue("HappyClaw-Image", forHTTPHeaderField: "User-Agent")  // no app/OS version to third parties
         return await RemoteFetch().run(request)
     }
 
@@ -212,26 +213,29 @@ final class MarkdownImageStore {
         // Rows showing the same image share one request instead of each downloading it.
         // The download is cancelled once every row waiting on it has gone away.
         let task: Task<Data?, Never>
+        let waiter = UUID()
         if let running = inFlight[flightKey] {
             task = running.task
-            inFlight[flightKey]?.waiters += 1
+            inFlight[flightKey]?.waiters.insert(waiter)
         } else {
             task = Task { await fetch(source, workspace: workspace, scope: scope) }
-            inFlight[flightKey] = Flight(task: task, waiters: 1)
+            inFlight[flightKey] = Flight(task: task, waiters: [waiter])
         }
+        // Each waiter leaves exactly once by id (from the cancel handler, on exit, or both), so a
+        // cancel racing completion can never strand a finished task that would pin stale bytes.
+        defer { leave(flightKey, task: task, waiter: waiter) }
         let result = await withTaskCancellationHandler {
             await task.value
         } onCancel: {
-            Task { @MainActor [weak self] in self?.leave(flightKey, task: task) }
+            Task { @MainActor [weak self] in self?.leave(flightKey, task: task, waiter: waiter) }
         }
-        if !Task.isCancelled { leave(flightKey, task: task) }
         return Task.isCancelled ? nil : result
     }
 
-    private func leave(_ key: String, task: Task<Data?, Never>) {
-        guard var flight = inFlight[key], flight.task == task else { return }
-        flight.waiters -= 1
-        if flight.waiters > 0 { inFlight[key] = flight; return }
+    private func leave(_ key: String, task: Task<Data?, Never>, waiter: UUID) {
+        guard var flight = inFlight[key], flight.task == task,
+              flight.waiters.remove(waiter) != nil else { return }
+        if !flight.waiters.isEmpty { inFlight[key] = flight; return }
         inFlight[key] = nil
         task.cancel()
     }
