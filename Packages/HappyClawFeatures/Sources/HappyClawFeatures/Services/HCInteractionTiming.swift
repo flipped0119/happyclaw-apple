@@ -70,16 +70,21 @@ public enum HCInteractionTiming {
         #endif
     }
 
-    /// Cross-window diagnostic/testing snapshot of the most recently completed sample per interaction.
-    /// Prefer `lastCompletedDurationMs(for:scope:)` when reading per-window durations.
+    private struct CompletedSample {
+        let token: UInt64
+        let durationMs: Double
+    }
+
+    /// Cross-window diagnostic/testing snapshot of the most recently completed sample per interaction
+    /// across currently active scopes. Prefer `lastCompletedDurationMs(for:scope:)` for per-window reads.
     public private(set) static var lastCompletedDurationMs: [Interaction: Double] = [:]
-    private static var lastCompletedByKey: [IntervalKey: Double] = [:]
+    private static var lastCompletedByKey: [IntervalKey: CompletedSample] = [:]
 
     public static func lastCompletedDurationMs(
         for interaction: Interaction,
         scope: String = defaultScope
     ) -> Double? {
-        lastCompletedByKey[IntervalKey(interaction: interaction, scope: scope)]
+        lastCompletedByKey[IntervalKey(interaction: interaction, scope: scope)]?.durationMs
     }
 
     public static func isPending(
@@ -147,7 +152,7 @@ public enum HCInteractionTiming {
         signposter.endInterval("interaction", entry.state)
         let elapsedMs = elapsedSeconds * 1000
         lastCompletedDurationMs[interaction] = elapsedMs
-        lastCompletedByKey[key] = elapsedMs
+        lastCompletedByKey[key] = CompletedSample(token: entry.token, durationMs: elapsedMs)
         logger.notice("\(interaction.rawValue, privacy: .public) ms=\(elapsedMs, format: .fixed(precision: 1), privacy: .public)")
         return elapsedMs
     }
@@ -174,13 +179,22 @@ public enum HCInteractionTiming {
         }
     }
 
-    /// Cancels all pending intervals in `scope` and purges retained per-scope samples when a window disconnects.
+    /// Cancels all pending intervals in `scope` and purges retained samples (including refreshing
+    /// `lastCompletedDurationMs` from remaining live scopes) when a window disconnects.
     public static func removeScope(_ scope: String) {
         cancelAll(inScope: scope)
         let sampleKeys = lastCompletedByKey.keys.filter { $0.scope == scope }
         for key in sampleKeys {
             lastCompletedByKey.removeValue(forKey: key)
         }
+        var refreshedLatest: [Interaction: CompletedSample] = [:]
+        for (key, sample) in lastCompletedByKey {
+            if let current = refreshedLatest[key.interaction], current.token >= sample.token {
+                continue
+            }
+            refreshedLatest[key.interaction] = sample
+        }
+        lastCompletedDurationMs = refreshedLatest.mapValues(\.durationMs)
     }
 
     #if DEBUG
@@ -262,15 +276,17 @@ public enum HCInteractionTimingPolicy {
         return currentWorkspaceJid == targetWorkspaceJid && currentSessionId == targetSessionId
     }
 
-    /// Decides whether a timeline tail change represents a newly visible user-sent message bubble.
-    /// Note: in `ChatMessage`, `isFromMe == true` denotes assistant/bot messages while `false` denotes the user.
+    /// Decides whether a timeline tail change represents a newly visible user-sent message bubble
+    /// originating from this window's local draft (`matchesLocalPendingDraft == true`), ignoring
+    /// assistant replies (`isFromMe == true`) and remote user echoes from other devices/IM channels.
     public static func shouldEndMessageSendOnTailChange(
         oldTailId: String?,
         newTailId: String?,
-        newTailIsFromAssistant: Bool?
+        newTailIsFromAssistant: Bool?,
+        matchesLocalPendingDraft: Bool = true
     ) -> Bool {
         guard let newTailId, newTailId != oldTailId else { return false }
-        return newTailIsFromAssistant == false
+        return newTailIsFromAssistant == false && matchesLocalPendingDraft
     }
 
     /// Decides whether a change in queued follow-up count represents a newly visible queued follow-up pill.
@@ -283,12 +299,13 @@ public enum HCInteractionTimingPolicy {
 
     /// Decides whether `triggerSendDraft` must cancel `.messageSend` once `sendCurrentDraft` returns.
     /// Cancels both when `didSend == false` AND when `didSend == true` via an outbox retry/dedup path
-    /// that appended neither a new user optimistic tail message nor a new queued follow-up row.
+    /// that appended neither a local user optimistic tail message nor a new queued follow-up row.
     public static func shouldCancelMessageSendAfterCompletion(
         didSend: Bool,
         priorTailId: String?,
         currentTailId: String?,
         currentTailIsFromAssistant: Bool? = false,
+        currentTailMatchesLocalDraft: Bool = true,
         priorFollowUpCount: Int,
         currentFollowUpCount: Int
     ) -> Bool {
@@ -296,6 +313,7 @@ public enum HCInteractionTimingPolicy {
         let insertedNewUserTail = currentTailId != nil
             && currentTailId != priorTailId
             && currentTailIsFromAssistant == false
+            && currentTailMatchesLocalDraft
         let insertedNewFollowUp = currentFollowUpCount > priorFollowUpCount
         return !insertedNewUserTail && !insertedNewFollowUp
     }

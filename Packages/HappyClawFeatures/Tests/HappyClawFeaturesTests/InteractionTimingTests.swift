@@ -89,10 +89,13 @@ struct InteractionTimingTests {
         #expect(HCInteractionTiming.end(.messageSend) == nil)
     }
 
-    @Test("Superseding begin replaces an active interval cleanly and endAfterFirstFrame resolves on next turn")
+    @Test("Superseding begin replaces an active interval cleanly and endAfterFirstFrame resolves exact clock duration on next turn")
     func supersedeAndEndAfterFirstFrame() async {
         HCInteractionTiming.resetForTesting()
         defer { HCInteractionTiming.resetForTesting() }
+
+        var now: CFTimeInterval = 300.0
+        HCInteractionTiming.monotonicNow = { now }
 
         // Calling endAfterFirstFrame without a pending interval is a safe no-op.
         HCInteractionTiming.endAfterFirstFrame(.sessionOpen, scope: "scene-a")
@@ -104,9 +107,12 @@ struct InteractionTimingTests {
         #expect(HCInteractionTiming.lastCompletedDurationMs(for: .sessionOpen, scope: "scene-a") == nil)
 
         HCInteractionTiming.begin(.sessionOpen, scope: "scene-a")
+        now += 0.012
+        // Superseding begin resets the start timestamp to 300.012s.
         HCInteractionTiming.begin(.sessionOpen, scope: "scene-a")
         #expect(HCInteractionTiming.isPending(.sessionOpen, scope: "scene-a"))
 
+        now += 0.028
         HCInteractionTiming.endAfterFirstFrame(.sessionOpen, scope: "scene-a")
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async {
@@ -115,7 +121,9 @@ struct InteractionTimingTests {
         }
 
         #expect(!HCInteractionTiming.isPending(.sessionOpen, scope: "scene-a"))
-        #expect((HCInteractionTiming.lastCompletedDurationMs(for: .sessionOpen, scope: "scene-a") ?? -1) >= 0)
+        let completedMs = HCInteractionTiming.lastCompletedDurationMs(for: .sessionOpen, scope: "scene-a")
+        #expect(completedMs != nil)
+        #expect(abs((completedMs ?? -1) - 28.0) < 0.001)
     }
 
     @Test("Multi-window scopes isolate concurrent intervals and cancelAll(inScope:) leaves sibling windows intact")
@@ -209,17 +217,21 @@ struct InteractionTimingTests {
         HCInteractionTiming.begin(.foregroundResume, scope: sceneA.timingScope)
         _ = HCInteractionTiming.end(.foregroundResume, scope: sceneA.timingScope)
         #expect(HCInteractionTiming.lastCompletedDurationMs(for: .foregroundResume, scope: sceneA.timingScope) != nil)
+        #expect(HCInteractionTiming.lastCompletedDurationMs[.foregroundResume] != nil)
         HCInteractionTiming.begin(.foregroundResume, scope: sceneA.timingScope)
         sceneA.disconnect()
         #expect(!HCInteractionTiming.isPending(.foregroundResume, scope: sceneA.timingScope))
         #expect(HCInteractionTiming.lastCompletedDurationMs(for: .foregroundResume, scope: sceneA.timingScope) == nil)
+        #expect(HCInteractionTiming.lastCompletedDurationMs[.foregroundResume] == nil)
         #expect(HCInteractionTiming.isPending(.sessionOpen, scope: sceneB.timingScope))
 
         _ = HCInteractionTiming.end(.sessionOpen, scope: sceneB.timingScope)
         #expect(HCInteractionTiming.lastCompletedDurationMs(for: .sessionOpen, scope: sceneB.timingScope) != nil)
+        #expect(HCInteractionTiming.lastCompletedDurationMs[.sessionOpen] != nil)
         sceneB.disconnect()
         #expect(!HCInteractionTiming.isPending(.sessionOpen, scope: sceneB.timingScope))
         #expect(HCInteractionTiming.lastCompletedDurationMs(for: .sessionOpen, scope: sceneB.timingScope) == nil)
+        #expect(HCInteractionTiming.lastCompletedDurationMs.isEmpty)
     }
 
     @Test("SceneSession.openSessionFromUserAction and openCompactSessionFromUserAction scope and cancel cleanly")
@@ -445,6 +457,15 @@ struct InteractionTimingTests {
                 newTailIsFromAssistant: false
             )
         )
+        // Remote user echo from another device, IM channel, or sibling window must NOT end local messageSend.
+        #expect(
+            !HCInteractionTimingPolicy.shouldEndMessageSendOnTailChange(
+                oldTailId: "m1",
+                newTailId: "remote-im-user-m2",
+                newTailIsFromAssistant: false,
+                matchesLocalPendingDraft: false
+            )
+        )
 
         // Follow-up count only ends when growing.
         #expect(HCInteractionTimingPolicy.shouldEndMessageSendOnFollowUpCountChange(oldCount: 0, newCount: 1))
@@ -517,6 +538,93 @@ struct InteractionTimingTests {
                 currentFollowUpCount: 0
             )
         )
+        // 6. Concurrent remote user message arrived during outbox retry (currentTailMatchesLocalDraft == false) -> MUST cancel.
+        #expect(
+            HCInteractionTimingPolicy.shouldCancelMessageSendAfterCompletion(
+                didSend: true,
+                priorTailId: "pending-1",
+                currentTailId: "remote-im-user-2",
+                currentTailIsFromAssistant: false,
+                currentTailMatchesLocalDraft: false,
+                priorFollowUpCount: 0,
+                currentFollowUpCount: 0
+            )
+        )
+    }
+
+    @Test("SceneSession.isLocalOutgoingTailMessage isolates local window draft from remote IM and sibling-window user echoes")
+    func localOutgoingTailCorrelationIsolatesWindowsAndRemoteEchoes() throws {
+        let (env, defaults, suite) = try makeIsolatedEnvironment()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let sceneA = env.makeSceneSession(isMainWindow: true)
+        let sceneB = env.makeSceneSession(isMainWindow: false)
+        defer {
+            sceneA.disconnect()
+            sceneB.disconnect()
+        }
+
+        let sessionKey = "ws-1#agent:s-1"
+        let localPending = PendingOutgoingMessage(
+            id: "cid-window-a",
+            sessionKey: sessionKey,
+            content: "from window A",
+            attachments: [],
+            mode: .queue,
+            timestamp: "2026-12-10T00:00:00Z",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            isSending: true,
+            originWindow: sceneA.id.rawValue
+        )
+        sceneA.store.pendingOutgoing[localPending.id] = localPending
+        sceneA.lastSubmittedClientMessageId = localPending.id
+
+        let optimisticBubble = localPending.message(sender: "u1", senderName: "Me")
+        #expect(sceneA.isLocalOutgoingTailMessage(optimisticBubble))
+        #expect(!sceneB.isLocalOutgoingTailMessage(optimisticBubble))
+
+        // After server ACK removes pendingOutgoing entry, clientMessageId correlation still matches only sceneA.
+        sceneA.store.pendingOutgoing.removeValue(forKey: localPending.id)
+        let confirmedBubble = ChatMessage(
+            id: "srv-msg-101",
+            chatJid: sessionKey,
+            sender: "u1",
+            senderName: "Me",
+            content: "from window A",
+            timestamp: "2026-12-10T00:00:01Z",
+            isFromMe: false,
+            clientMessageId: "cid-window-a"
+        )
+        #expect(sceneA.isLocalOutgoingTailMessage(confirmedBubble))
+        #expect(!sceneB.isLocalOutgoingTailMessage(confirmedBubble))
+
+        // Remote IM or other-device user message (different/nil clientMessageId) and assistant replies never match.
+        let remoteUserMessage = ChatMessage(
+            id: "srv-msg-remote",
+            chatJid: sessionKey,
+            sender: "u1",
+            senderName: "Me (Feishu)",
+            content: "from IM channel",
+            timestamp: "2026-12-10T00:00:02Z",
+            isFromMe: false,
+            clientMessageId: "cid-other-device"
+        )
+        let assistantMessage = ChatMessage(
+            id: "srv-msg-bot",
+            chatJid: sessionKey,
+            sender: "bot",
+            senderName: "HappyClaw",
+            content: "reply",
+            timestamp: "2026-12-10T00:00:03Z",
+            isFromMe: true
+        )
+        #expect(!sceneA.isLocalOutgoingTailMessage(remoteUserMessage))
+        #expect(!sceneA.isLocalOutgoingTailMessage(assistantMessage))
+        #expect(!sceneA.isLocalOutgoingTailMessage(nil))
+
+        // Account rebind clears lastSubmittedClientMessageId so stale correlation cannot leak.
+        sceneA.rebind(to: nil)
+        #expect(!sceneA.isLocalOutgoingTailMessage(confirmedBubble))
     }
 
     @Test("Session open policy begins only on real navigation/selection changes and cancels on cancelled or closed switches")

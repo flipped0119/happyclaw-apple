@@ -60,16 +60,28 @@ final class SwiftUIChatViewportAdapter: ChatListViewportAdapter {
     func topVisibleId(in messages: [ChatMessage]) -> String? { tracker.topVisibleId(in: messages) }
     func resetMeasurements() { tracker.reset() }
 
-    private func perform(animated: Bool, _ body: (ScrollViewProxy) -> Void) {
-        guard let proxy else { return }
+    enum ScrollExecutionMode: Equatable, Sendable {
+        case animatedSmoothSpring
+        case transactionAnimationsDisabled
+    }
+
+    @discardableResult
+    func executeWithMotionPolicy(animated: Bool, _ body: () -> Void) -> ScrollExecutionMode {
         let shouldReduceMotion = reduceMotion()
         if animated, !shouldReduceMotion {
-            withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: shouldReduceMotion)) { body(proxy) }
+            withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: shouldReduceMotion)) { body() }
+            return .animatedSmoothSpring
         } else {
             var transaction = Transaction()
             transaction.disablesAnimations = true
-            withTransaction(transaction) { body(proxy) }
+            withTransaction(transaction) { body() }
+            return .transactionAnimationsDisabled
         }
+    }
+
+    private func perform(animated: Bool, _ body: (ScrollViewProxy) -> Void) {
+        guard let proxy else { return }
+        _ = executeWithMotionPolicy(animated: animated) { body(proxy) }
     }
 }
 

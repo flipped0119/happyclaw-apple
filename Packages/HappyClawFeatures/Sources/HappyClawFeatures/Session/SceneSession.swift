@@ -118,6 +118,7 @@ public final class SceneSession: Identifiable {
 
     @ObservationIgnored var fileBrowseRequest = UUID()
     @ObservationIgnored var hasProvisionalCacheSeed = false
+    @ObservationIgnored var lastSubmittedClientMessageId: String?
     @ObservationIgnored private let activeMessagesMemo = ActiveMessagesMemo()
     @ObservationIgnored private var isDisconnected = false
 
@@ -333,6 +334,7 @@ public final class SceneSession: Identifiable {
         isLoadingFiles = false
         fileBrowseRequest = UUID()
         hasProvisionalCacheSeed = false
+        lastSubmittedClientMessageId = nil
         if !isDisconnected {
             environment.sceneRegistry.updateVisibleSession(scene: id, sessionKey: nil, isMainWindow: isMainWindow)
         }

@@ -383,10 +383,12 @@ struct ChatFeatureView: View {
                     }
                     .onChange(of: scene.activeMessages.last?.id) { oldTailId, newTailId in
                         scroll.handle(.messagesArrived(oldTailId: oldTailId, newTailId: newTailId))
+                        let tail = scene.activeMessages.last
                         if HCInteractionTimingPolicy.shouldEndMessageSendOnTailChange(
                             oldTailId: oldTailId,
                             newTailId: newTailId,
-                            newTailIsFromAssistant: scene.activeMessages.last?.isFromMe
+                            newTailIsFromAssistant: tail?.isFromMe,
+                            matchesLocalPendingDraft: scene.isLocalOutgoingTailMessage(tail)
                         ) {
                             HCInteractionTiming.endAfterFirstFrame(.messageSend, scope: scene.timingScope)
                         }
@@ -403,7 +405,7 @@ struct ChatFeatureView: View {
                         scroll.handle(.streamingChanged(isStreaming: streaming))
                     }
                     .onChange(of: reduceMotion) { _, value in
-                        scroll.environment.reduceMotion = { value }
+                        Self.syncReduceMotion(value, viewport: viewport, scroll: scroll)
                     }
                     .onChange(of: isKeyboardActive) { _, active in
                         store.isChatKeyboardActive = active
@@ -691,12 +693,22 @@ struct ChatFeatureView: View {
         }
     }
 
+    /// Keeps both `SwiftUIChatViewportAdapter` and `ChatScrollController` synchronized when the
+    /// user toggles Accessibility Reduce Motion mid-session without remounting the scroll surface.
+    static func syncReduceMotion(
+        _ value: Bool,
+        viewport: SwiftUIChatViewportAdapter,
+        scroll: ChatScrollController
+    ) {
+        viewport.reduceMotion = { value }
+        scroll.environment.reduceMotion = { value }
+    }
+
     /// Wires the controller to this view's live state; closures read it when the controller asks.
     private func bindScrollEnvironment() {
         let scene = scene
         let store = store
         viewport.tailMessageId = { scene.activeMessages.last?.id }
-        viewport.reduceMotion = { [reduceMotion] in reduceMotion }
         scroll.attach(viewport)
         scroll.environment = ChatScrollEnvironment(
             messages: { scene.activeMessages },
@@ -708,6 +720,7 @@ struct ChatFeatureView: View {
             messagesForSession: { store.messagesBySessionKey[$0] ?? [] },
             reduceMotion: { [reduceMotion] in reduceMotion }
         )
+        Self.syncReduceMotion(reduceMotion, viewport: viewport, scroll: scroll)
         #if os(macOS)
         scroll.environment.allowsIdleDeceleration = true
         #endif

@@ -48,6 +48,7 @@ struct GlassChatComposer: View {
                 priorTailId: priorTailId,
                 currentTailId: latestTail?.id,
                 currentTailIsFromAssistant: latestTail?.isFromMe,
+                currentTailMatchesLocalDraft: scene.isLocalOutgoingTailMessage(latestTail),
                 priorFollowUpCount: priorFollowUpCount,
                 currentFollowUpCount: scene.activeFollowUps.count
             ) {
