@@ -217,6 +217,10 @@ final class MarkdownImageStore {
 
     /// Remote images only load after the user asks (they leak IP and read time to the host).
     static func remoteCacheKey(_ url: URL) -> String { "remote:" + url.absoluteString }
+    /// One key for both the shared download and the byte cache, so the two never drift apart.
+    static func workspaceCacheKey(_ path: String, _ workspace: WorkspaceContext?) -> String {
+        "workspace:" + (workspace?.workspaceJid ?? "") + "#" + (workspace?.sessionId ?? "") + ":" + path
+    }
 
     /// Bytes for a Markdown image: workspace-relative paths go through the authenticated
     /// file-download API; https URLs load anonymously,
@@ -229,7 +233,7 @@ final class MarkdownImageStore {
         switch source {
         case .remote(let url): flightKey = Self.remoteCacheKey(url)
         case .workspace(let path):
-            flightKey = "workspace:" + (workspace?.workspaceJid ?? "") + "#" + (workspace?.sessionId ?? "") + ":" + path
+            flightKey = Self.workspaceCacheKey(path, workspace)
         }
         // Rows showing the same image share one request instead of each downloading it.
         // The download is cancelled once every row waiting on it has gone away.
@@ -278,7 +282,7 @@ final class MarkdownImageStore {
             return data
         case .workspace(let path):
             guard let workspace else { return nil }
-            let key = "workspace:" + workspace.workspaceJid + "#" + (workspace.sessionId ?? "") + ":" + path
+            let key = Self.workspaceCacheKey(path, workspace)
             if let at = workspaceFetchedAt[key], Date().timeIntervalSince(at) < Self.workspaceTTL,
                let hit = cachedData(forKey: key) { return hit }
             // Bytes from the user's own authenticated workspace; the server bounds file size.

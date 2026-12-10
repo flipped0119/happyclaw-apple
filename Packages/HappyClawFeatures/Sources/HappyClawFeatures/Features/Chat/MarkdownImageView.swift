@@ -16,7 +16,10 @@ struct MarkdownImageView: View {
     private enum Phase { case loading, awaitingConsent(String), loaded(Data, ChatBitmap, slot: String), failed(String), unsupported(String) }
     @State private var phase: Phase = .loading
     /// Remote images wait for a tap: auto-loading would let any URL in a reply track the reader.
-    @State private var remoteAllowed = false
+    /// Consent is bound to the exact image it was given for: a reused view whose block now
+    /// points at another URL must ask again.
+    @State private var approvedIdentity: String?
+    private var remoteAllowed: Bool { approvedIdentity == identity }
     @State private var attempt = 0
     @State private var presented: LoadedImage?
 
@@ -88,7 +91,7 @@ struct MarkdownImageView: View {
                 .accessibilityLabel("正在加载图片")
         case .awaitingConsent(let host):
             Button {
-                remoteAllowed = true
+                approvedIdentity = identity
             } label: {
                 Label("点击加载外部图片 · " + host, systemImage: "photo")
                     .font(.footnote)
@@ -131,6 +134,8 @@ struct MarkdownImageView: View {
             if !Task.isCancelled, !phaseIsLoaded { phase = .failed("图片无法加载") }
             return
         }
+        // Unchanged bytes: the shown bitmap is still right, so skip hashing and decoding again.
+        if case .loaded(let shownData, _, let shown) = phase, shown == slot, shownData == data { return }
         let bitmap = await OffMainWork.run(priority: .userInitiated) {
             // Content-addressed so a regenerated file at the same path never reuses a stale bitmap.
             let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
