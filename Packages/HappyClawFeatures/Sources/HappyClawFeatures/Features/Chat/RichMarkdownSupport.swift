@@ -557,8 +557,14 @@ struct HCMermaidDiagramCard: View {
         )
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .task(id: source) {
-            cachedTitle = HCMermaidParser.diagramKindTitle(source)
-            cachedEdges = HCMermaidParser.parseEdges(source)
+            // RFC-0003 P0-5: two regex passes over the whole diagram; keep them off the main actor.
+            let source = source
+            let parsed = await Task.detached(priority: .userInitiated) {
+                (HCMermaidParser.diagramKindTitle(source), HCMermaidParser.parseEdges(source))
+            }.value
+            guard !Task.isCancelled else { return }
+            cachedTitle = parsed.0
+            cachedEdges = parsed.1
         }
     }
 }

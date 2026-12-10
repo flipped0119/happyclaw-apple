@@ -31,6 +31,8 @@ final class HCSharedAppData {
             self.draftDeletions = previous.draftDeletions
         }
     }
+    /// Last published pending-inbox count (RFC-0003 P0-1); see `AppStore.pendingInboxBadgeCount`.
+    var pendingInboxBadgeCount = 0
     var fileRequestsByWorkspace: [String: UUID] = [:]
     var apnsTokensForCleanup: Set<String> = []
     var apnsRegistrationRequest = UUID()

@@ -736,11 +736,11 @@ struct MacTelegramShellView: View {
                     HStack {
                         Label("待处理收件箱", systemImage: "tray")
                         Spacer()
-                        Text("\(store.pendingInboxCount)").monospacedDigit()
+                        Text("\(store.pendingInboxBadgeCount)").monospacedDigit()
                     }
                     .frame(minHeight: 44)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("待处理收件箱，\(store.pendingInboxCount) 项")
+                    .accessibilityLabel("待处理收件箱，\(store.pendingInboxBadgeCount) 项")
                 }
                 DomainLoadErrorRow(keys: store.domainErrors.keys.sorted())
                 // Telegram-style Account Profile Card

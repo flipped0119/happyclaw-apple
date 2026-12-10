@@ -228,7 +228,12 @@ private struct HCSystemSnapshotObserver: View {
                 guard scope.isActive else { return }
                 store.publishSystemSnapshot()
             }
-            .onChange(of: store.pendingInboxCount) { _, count in store.updateLocalBadge(count: count) }
+            .onChange(of: store.pendingInboxCount, initial: true) { _, count in
+                // Republish as a stored value: badge readers (session list toolbar, mac shell)
+                // then re-render only when the count changes, not on every reducer flush.
+                if store.pendingInboxBadgeCount != count { store.pendingInboxBadgeCount = count }
+                store.updateLocalBadge(count: count)
+            }
     }
 }
 

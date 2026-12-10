@@ -139,11 +139,11 @@ struct PlatformHubView: View {
         HStack {
             Label("待处理收件箱", systemImage: "tray")
             Spacer()
-            Text("\(store.pendingInboxCount)").monospacedDigit()
+            Text("\(store.pendingInboxBadgeCount)").monospacedDigit()
         }
         // 合成一个元素：否则标签会落到图标、文字和数字上各读一遍。
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("待处理收件箱，\(store.pendingInboxCount) 项")
+        .accessibilityLabel("待处理收件箱，\(store.pendingInboxBadgeCount) 项")
     }
 
     @ViewBuilder private var overviewErrors: some View {

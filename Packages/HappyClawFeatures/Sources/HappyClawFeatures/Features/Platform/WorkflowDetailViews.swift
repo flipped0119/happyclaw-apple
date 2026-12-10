@@ -162,7 +162,7 @@ struct PendingInboxView: View {
                 }
             }
         }
-        .navigationTitle("待处理收件箱（\(store.pendingInboxCount)）")
+        .navigationTitle("待处理收件箱（\(store.pendingInboxBadgeCount)）")
         .task { await store.refreshInbox() }
         .refreshable { await store.refreshInbox() }
     }

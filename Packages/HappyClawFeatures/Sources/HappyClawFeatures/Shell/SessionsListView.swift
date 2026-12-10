@@ -119,7 +119,7 @@ struct SessionsListContentView: View {
     /// - Trailing (`primaryAction`): inbox (only when `pendingInboxCount > 0`) + new conversation
     @ToolbarContentBuilder
     private var conversationListToolbar: some ToolbarContent {
-        let layout = HCConversationListToolbarLayout(pendingInboxCount: store.pendingInboxCount)
+        let layout = HCConversationListToolbarLayout(pendingInboxCount: store.pendingInboxBadgeCount)
         ToolbarItem(placement: .principal) {
             scopeTitleMenu(layout)
         }
@@ -209,12 +209,12 @@ struct SessionsListContentView: View {
                 Button { HCHaptics.light(); scene.openInbox() } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "tray")
-                        Text("\(store.pendingInboxCount)").font(.caption2.bold()).monospacedDigit()
+                        Text("\(store.pendingInboxBadgeCount)").font(.caption2.bold()).monospacedDigit()
                             .foregroundStyle(palette.onAccent).padding(4)
                             .background(Capsule().fill(palette.accent))
                     }.frame(minWidth: 44, minHeight: 44)
                 }
-                .accessibilityLabel("收件箱，\(store.pendingInboxCount) 项待处理")
+                .accessibilityLabel("收件箱，\(store.pendingInboxBadgeCount) 项待处理")
                 .accessibilityIdentifier("chat-inbox-button")
             } else {
                 Button { HCHaptics.light(); scene.openInbox() } label: {
