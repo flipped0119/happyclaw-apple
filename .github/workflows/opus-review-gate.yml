@@ -4,8 +4,11 @@ name: Opus Review Gate
 # Opus model, score >= 90, zero blockers, fingerprint equal to the PR's current diff. Calls no model.
 # Re-runs when the description is edited, so updating the record re-checks without a new push.
 
+# pull_request_target: the workflow definition and the gate script both come from the base branch,
+# so a PR cannot rewrite the check it is judged by. The PR head is fetched only as diff data and is
+# never executed; the token is read-only and the body reaches the script through env, not ${{ }}.
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened, edited, ready_for_review]
 
 concurrency:

@@ -6,7 +6,8 @@ The review record lives in the PR body as an HTML comment:
     <!-- opus-review {"model":"claude-opus-5-5","fingerprint":"<sha256>","score":93,"blockers":0} -->
 
 `fingerprint` is the sha256 of the raw bytes of `git diff --binary --full-index <base>...<head>`
-(whitespace and binary changes included), so it binds
+(whitespace and binary changes included; git config is ignored and diff options pinned, though a
+very different git version could still format a diff differently), so it binds
 the review to the reviewed changes: any later code change invalidates it, while rebasing onto a newer
 main without touching the diff keeps it valid. The gate requires an Opus model, score >= 90 and zero
 blockers. It calls no model, costs no quota, and is self-attested (it proves the record matches the
@@ -18,6 +19,8 @@ Usage:
   opus_review_gate.py verify --body-file F --base SHA --head SHA
   opus_review_gate.py --self-test
 """
+from __future__ import annotations
+
 import argparse, hashlib, json, os, re, subprocess, sys, tempfile
 
 MIN_SCORE = 90
@@ -28,9 +31,13 @@ MODEL_RE = re.compile(r"claude-opus-[A-Za-z0-9.-]+")
 
 
 def fingerprint(base: str, head: str, cwd: str | None = None) -> str:
-    diff = subprocess.run(["git", "diff", "--no-color", "--no-ext-diff", "--no-renames", "--binary",
-                           "--full-index", f"{base}...{head}"],
-                          check=True, capture_output=True, cwd=cwd).stdout
+    # Pin every knob that user/system git config could change, so a local stamp and CI agree.
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    diff = subprocess.run(["git", "-c", "core.quotePath=true", "diff", "--no-color", "--no-ext-diff",
+                           "--no-textconv", "--no-renames", "--binary", "--full-index",
+                           "--diff-algorithm=myers", "--no-indent-heuristic", "--src-prefix=a/",
+                           "--dst-prefix=b/", "-U3", "--no-relative", f"{base}...{head}"],
+                          check=True, capture_output=True, cwd=cwd, env=env).stdout
     return hashlib.sha256(diff).hexdigest()
 
 
@@ -104,6 +111,9 @@ def _self_test_fingerprint() -> None:
             fp = fingerprint("base", "HEAD", cwd=d)
             assert fp not in seen, f"fingerprint unchanged after editing {name}"
             seen.add(fp)
+        git("config", "diff.noprefix", "true"); git("config", "diff.algorithm", "histogram")
+        git("config", "diff.context", "7")
+        assert fingerprint("base", "HEAD", cwd=d) == fp, "repo git config changed the fingerprint"
 
 
 def main() -> int:
