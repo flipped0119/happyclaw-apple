@@ -47,63 +47,53 @@ enum ChatImageCodec {
         maxDimension: CGFloat = 3072,
         jpegQuality: CGFloat = 0.92
     ) -> OutgoingImageAttachment? {
+        // RFC-0003 P0-6: read the pixel size from the header and downscale with an ImageIO
+        // thumbnail instead of decoding the whole picture into a UIImage and redrawing it.
+        // Small images are never decoded at all.
         let detectedMime = detectImageMime(from: rawData)
-        #if canImport(UIKit)
-        guard let image = UIImage(data: rawData) else { return nil }
-        let longest = max(image.size.width * image.scale, image.size.height * image.scale)
+        guard let source = CGImageSourceCreateWithData(rawData as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let size = pixelSize(of: source) else { return nil }
+        let longest = CGFloat(max(size.width, size.height))
         if rawData.count <= 4 * 1024 * 1024, longest <= maxDimension, let detectedMime {
-            return OutgoingImageAttachment(
-                data: rawData.base64EncodedString(),
-                mimeType: detectedMime,
-                fileName: fileName
-            )
+            return OutgoingImageAttachment(data: rawData.base64EncodedString(), mimeType: detectedMime, fileName: fileName)
         }
-        let resized = resizeIfNeeded(image, maxDimension: maxDimension)
-        if let jpegData = resized.jpegData(compressionQuality: jpegQuality) {
-            return OutgoingImageAttachment(
-                data: jpegData.base64EncodedString(),
-                mimeType: "image/jpeg",
-                fileName: fileName
-            )
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int(min(longest, maxDimension))
+        ] as CFDictionary) else { return nil }
+        if let jpeg = encode(image, type: "public.jpeg", quality: jpegQuality) {
+            return OutgoingImageAttachment(data: jpeg.base64EncodedString(), mimeType: "image/jpeg", fileName: fileName)
         }
-        if let pngData = resized.pngData() {
-            return OutgoingImageAttachment(
-                data: pngData.base64EncodedString(),
-                mimeType: "image/png",
-                fileName: fileName
-            )
+        if let png = encode(image, type: "public.png", quality: nil) {
+            return OutgoingImageAttachment(data: png.base64EncodedString(), mimeType: "image/png", fileName: fileName)
         }
         return nil
-        #elseif canImport(AppKit)
-        guard let image = NSImage(data: rawData) else { return nil }
-        if rawData.count <= 4 * 1024 * 1024, let detectedMime {
-            return OutgoingImageAttachment(
-                data: rawData.base64EncodedString(),
-                mimeType: detectedMime,
-                fileName: fileName
-            )
-        }
-        if let tiff = image.tiffRepresentation,
-           let rep = NSBitmapImageRep(data: tiff),
-           let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: jpegQuality]) {
-            return OutgoingImageAttachment(
-                data: jpeg.base64EncodedString(),
-                mimeType: "image/jpeg",
-                fileName: fileName
-            )
-        }
-        return OutgoingImageAttachment(
-            data: rawData.base64EncodedString(),
-            mimeType: detectedMime ?? "image/jpeg",
-            fileName: fileName
-        )
-        #else
-        return OutgoingImageAttachment(
-            data: rawData.base64EncodedString(),
-            mimeType: detectedMime ?? "image/jpeg",
-            fileName: fileName
-        )
-        #endif
+    }
+
+    /// Same as `makeOutgoingAttachment`, run off the main actor (photo picker, camera, paste, drop).
+    static func makeOutgoingAttachmentOffMain(from rawData: Data, fileName: String? = nil) async -> OutgoingImageAttachment? {
+        await OffMainWork.run(priority: .userInitiated) { makeOutgoingAttachment(from: rawData, fileName: fileName) }
+    }
+
+    /// Pixel size from the image header, without decoding pixels.
+    static func pixelSize(of source: CGImageSource) -> (width: Int, height: Int)? {
+        guard CGImageSourceGetCount(source) > 0,
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0 else { return nil }
+        return (width, height)
+    }
+
+    private static func encode(_ image: CGImage, type: String, quality: CGFloat?) -> Data? {
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, type as CFString, 1, nil) else { return nil }
+        let options = quality.map { [kCGImageDestinationLossyCompressionQuality: $0] as CFDictionary }
+        CGImageDestinationAddImage(destination, image, options)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return output as Data
     }
 
     private static func detectImageMime(from data: Data) -> String? {
@@ -146,21 +136,6 @@ enum ChatImageCodec {
         return bitmap(from: data, cacheKey: key, maxDimension: 1600)
     }
 
-    #if canImport(UIKit)
-    private static func resizeIfNeeded(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
-        let size = image.size
-        let longest = max(size.width, size.height)
-        guard longest > maxDimension, longest > 0 else { return image }
-        let scale = maxDimension / longest
-        let targetSize = CGSize(width: floor(size.width * scale), height: floor(size.height * scale))
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
-        return renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: targetSize))
-        }
-    }
-    #endif
 }
 
 // MARK: - Message Attachment Grid & Full-Screen Lightbox

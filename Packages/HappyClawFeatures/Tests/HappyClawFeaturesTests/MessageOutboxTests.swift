@@ -919,6 +919,35 @@ struct MessageOutboxTests {
         #expect(store.draftsBySessionKey[store.draftKey(message.sessionKey)] == nil)
     }
 
+    @Test("RFC-0003 P0-2: typing coalesces the local draft write; background flushes it")
+    func draftWriteCoalesced() async throws {
+        let suite = "io.happyclaw.tests.outbox.drafts.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let env = AppEnvironment(
+            keychain: OutboxTestCredentialStore(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: transport, stateCacheDirectory: dir, autoRestore: false, enableWebSocket: false,
+            registerAsActive: false, wireSystemServices: false
+        )
+        let (_, session) = env.replaceSession(reason: .switchAccount, state: .live, serverURL: "https://claw.example", username: "alice")
+        let store = session.store
+        store.activateIdentity(serverURL: "https://claw.example", username: "alice")
+        let scene = env.makeSceneSession()
+        scene.selectedWorkspaceJid = "web:ios"; scene.selectedSessionId = "s1"
+        let key = try #require(scene.activeSessionKey)
+        for text in ["h", "he", "hel", "hello"] { scene.composerText = text }
+        // In memory immediately, on disk not yet: no encode + defaults write per keystroke.
+        #expect(store.draftsBySessionKey[store.draftKey(key)]?.text == "hello")
+        #expect(AppStore.loadLocalDrafts(from: defaults)[store.draftKey(key)] == nil)
+        #expect(store.localDraftWrite.hasPending)
+        store.handleAppDidEnterBackground()
+        #expect(!store.localDraftWrite.hasPending)
+        #expect(AppStore.loadLocalDrafts(from: defaults)[store.draftKey(key)]?.text == "hello")
+    }
+
     @Test("Edit recovers image-only and captioned quotes without duplicating attachments", arguments: ["", "caption"])
     func editAfterRestart(_ text: String) async throws {
         try await withStore { store, dir in

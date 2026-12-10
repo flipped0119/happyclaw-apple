@@ -15,7 +15,7 @@ extension AppStore {
         foregroundInboxTask?.cancel()
         foregroundInboxTask = nil
         flushPendingMessageCachePersists()
-        draftPersistence.flush()
+        HCCoalescedWrite.flush(localDraftWrite, draftPersistence)
     }
 
     var isLiveBootstrapPending: Bool {
