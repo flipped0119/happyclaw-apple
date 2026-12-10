@@ -103,6 +103,7 @@ final class HCSharedAppData {
     }
     var followUpsBySessionKey: [String: [QueuedFollowUp]] = [:]
     var activeRunIdBySessionKey: [String: String] = [:]
+    var steerHintRunIdBySessionKey: [String: String] = [:]
     var turnTracesByKey: [String: TurnTraceData] = [:]
     var contextUsageBySessionKey: [String: ContextUsage] = [:]
     var filesByWorkspace: [String: [WorkspaceFileEntry]] = [:]
