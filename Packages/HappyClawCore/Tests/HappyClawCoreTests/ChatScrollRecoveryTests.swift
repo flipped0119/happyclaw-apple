@@ -1256,4 +1256,18 @@ struct ChatScrollRecoveryTests {
         #expect(graceUserScroll == .abortedByUser)
         #expect(HCChatScrollPolicy.resolveFinalBottomSettleSample(graceUserScroll) == .abortByUser)
     }
+
+    @Test("Viewport band snapping stays within the follow re-arm threshold")
+    func visibleBandQuantization() {
+        let q = HCChatScrollPolicy.visibleBandQuantum
+        #expect(q * 2 < HCChatScrollPolicy.followReArmThreshold)
+        #expect(HCChatScrollPolicy.quantizedBandValue(0) == 0)
+        #expect(HCChatScrollPolicy.quantizedBandValue(1.9) == 0)
+        #expect(HCChatScrollPolicy.quantizedBandValue(2.1) == 4)
+        #expect(HCChatScrollPolicy.quantizedBandValue(-2.1) == -4)
+        for raw in stride(from: -50.0, through: 50.0, by: 0.37) {
+            let snapped = CGFloat(HCChatScrollPolicy.quantizedBandValue(CGFloat(raw)))
+            #expect(abs(snapped - CGFloat(raw)) <= q / 2 + 0.0001)
+        }
+    }
 }

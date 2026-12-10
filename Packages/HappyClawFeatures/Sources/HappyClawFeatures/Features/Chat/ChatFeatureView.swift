@@ -25,8 +25,9 @@ struct ChatFeatureView: View {
         let nonce: Int
     }
 
-    /// The visible slice of the viewport in content coordinates, rounded to whole points so the
-    /// scroll-geometry action only fires when it actually moves.
+    /// The visible slice of the viewport in content coordinates, snapped to
+    /// `HCChatScrollPolicy.visibleBandQuantum` so the scroll-geometry action only fires when it
+    /// moves by a meaningful amount (RFC-0003 P0-4).
     private struct VisibleBand: Equatable {
         let top: Int
         let bottom: Int
@@ -312,9 +313,9 @@ struct ChatFeatureView: View {
                         topInset: geo.contentInsets.top
                     )
                     return VisibleBand(
-                        top: Int(band.top.rounded()),
-                        bottom: Int(band.bottom.rounded()),
-                        contentHeight: Int(geo.contentSize.height.rounded())
+                        top: HCChatScrollPolicy.quantizedBandValue(band.top),
+                        bottom: HCChatScrollPolicy.quantizedBandValue(band.bottom),
+                        contentHeight: HCChatScrollPolicy.quantizedBandValue(geo.contentSize.height)
                     )
                 } action: { _, band in
                     viewport.tracker.setViewport(
