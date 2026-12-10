@@ -56,3 +56,28 @@ struct ChatRenderWindowTests {
         #expect(w.visible(all, sessionKey: "s").first?.id == "m46")
     }
 }
+
+@Suite("ChatRenderWindow edge cases")
+struct ChatRenderWindowEdgeTests {
+    @Test func removedStartRowKeepsRenderedCount() {
+        var w = ChatRenderWindow()
+        var all = rows(200)
+        w.revealOlder(all, sessionKey: "s")
+        let startId = w.visible(all, sessionKey: "s").first!.id
+        all.removeAll { $0.id == startId }
+        #expect(w.visible(all, sessionKey: "s").count == 2 * ChatRenderWindow.pageSize)
+    }
+
+    @Test func targetNearHeadClampsToZero() {
+        let w = ChatRenderWindow()
+        #expect(w.visible(rows(100), sessionKey: "s", including: "m2").first?.id == "m0")
+    }
+
+    @Test func includeThenRevealContinuesFromTarget() {
+        var w = ChatRenderWindow()
+        let all = rows(300)
+        w.include("m200", in: all, sessionKey: "s")
+        w.revealOlder(all, sessionKey: "s")
+        #expect(w.visible(all, sessionKey: "s").first?.id == "m156")
+    }
+}

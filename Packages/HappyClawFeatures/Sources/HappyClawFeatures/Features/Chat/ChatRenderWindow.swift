@@ -13,6 +13,8 @@ struct ChatRenderWindow: Equatable {
 
     private(set) var sessionKey: String?
     private(set) var startId: String?
+    /// 固定时从 `startId` 到末尾的条数；`startId` 被删除或换了 id 时按它保住已渲染的行数。
+    private(set) var pinnedSuffixCount = 0
 
     /// 当前窗口里的消息（`messages` 的一个后缀）。
     func visible<Message: Identifiable>(
@@ -41,14 +43,14 @@ struct ChatRenderWindow: Equatable {
     ) -> Bool where Message.ID == String {
         let start = startIndex(in: messages, sessionKey: sessionKey, including: targetId)
         guard start > 0 else { return false }
-        pin(messages[max(0, start - Self.pageSize)].id, sessionKey: sessionKey)
+        pin(max(0, start - Self.pageSize), in: messages, sessionKey: sessionKey)
         return true
     }
 
     /// 放出全部已在本地的消息（例如网络分页拿到更早一页之后）。
     mutating func revealAll<Message: Identifiable>(_ messages: [Message], sessionKey: String?) where Message.ID == String {
-        guard let first = messages.first else { return }
-        pin(first.id, sessionKey: sessionKey)
+        guard !messages.isEmpty else { return }
+        pin(0, in: messages, sessionKey: sessionKey)
     }
 
     /// 让窗口包含 `targetId`（搜索跳转前调用）。目标不在本地时不变。
@@ -59,12 +61,15 @@ struct ChatRenderWindow: Equatable {
     ) where Message.ID == String {
         let start = startIndex(in: messages, sessionKey: sessionKey, including: targetId)
         guard start < messages.count else { return }
-        pin(messages[start].id, sessionKey: sessionKey)
+        pin(start, in: messages, sessionKey: sessionKey)
     }
 
-    private mutating func pin(_ id: String, sessionKey: String?) {
+    private mutating func pin<Message: Identifiable>(
+        _ index: Int, in messages: [Message], sessionKey: String?
+    ) where Message.ID == String {
         self.sessionKey = sessionKey
-        startId = id
+        startId = messages[index].id
+        pinnedSuffixCount = messages.count - index
     }
 
     private func startIndex<Message: Identifiable>(
@@ -73,8 +78,9 @@ struct ChatRenderWindow: Equatable {
         including targetId: String?
     ) -> Int where Message.ID == String {
         var start = max(0, messages.count - Self.pageSize)
-        if sessionKey == self.sessionKey, let startId,
-           let pinned = messages.firstIndex(where: { $0.id == startId }) {
+        if sessionKey == self.sessionKey, let startId {
+            let pinned = messages.firstIndex(where: { $0.id == startId })
+                ?? max(0, messages.count - pinnedSuffixCount)
             start = min(start, pinned)
         }
         if let targetId, let target = messages.firstIndex(where: { $0.id == targetId }) {

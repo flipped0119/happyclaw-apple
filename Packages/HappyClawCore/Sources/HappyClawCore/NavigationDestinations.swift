@@ -3,6 +3,7 @@ public enum AppTab: String, Codable, Sendable, CaseIterable, Identifiable, Hasha
     case workspaces
     case agents
     case automations
+    /// 底栏显示为「我的」（账号、收件箱与各项管理入口）。
     case platform
 
     public var id: String { rawValue }
