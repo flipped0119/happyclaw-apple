@@ -292,6 +292,7 @@ struct ChatFeatureView: View {
                     .coordinateSpace(.named(Self.contentSpace))
                 }
                 .hcSoftScrollEdge()
+                .hcTopScrollEdgeBlur()
                 .accessibilityIdentifier("chat-message-scroll")
                 // Persona ChatPanel / Apple iOS 18+ fine-grained scroll anchors:
                 // - `.top` for alignment so short threads sit naturally at the top
