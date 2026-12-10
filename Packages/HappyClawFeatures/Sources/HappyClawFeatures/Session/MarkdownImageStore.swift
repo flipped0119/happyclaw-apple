@@ -16,9 +16,15 @@ final class MarkdownImageStore {
         let sessionId: String?
     }
 
-    private let http: any HTTPTransport
-
-    init(http: any HTTPTransport) { self.http = http }
+    /// Remote images never share the account transport: an ephemeral, cookie-less session with no
+    /// auth middleware, so an attacker-chosen host in Markdown cannot receive account credentials.
+    private let remoteSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.urlCache = nil
+        return URLSession(configuration: config)
+    }()
 
     private let cache: NSCache<NSString, NSData> = {
         let cache = NSCache<NSString, NSData>()
@@ -29,22 +35,39 @@ final class MarkdownImageStore {
 
     func cachedData(forKey key: String) -> Data? { cache.object(forKey: key as NSString) as Data? }
 
+    /// Streams an anonymous https response, giving up as soon as the declared or received
+    /// size passes `byteLimit` so an oversized image is never fully buffered.
+    private func fetchRemote(_ url: URL) async -> Data? {
+        var request = URLRequest(url: url, timeoutInterval: 30)
+        request.httpShouldHandleCookies = false
+        guard let (bytes, response) = try? await remoteSession.bytes(for: request),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              response.expectedContentLength <= Int64(Self.byteLimit) else { return nil }
+        var data = Data()
+        if response.expectedContentLength > 0 { data.reserveCapacity(Int(response.expectedContentLength)) }
+        do {
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count > Self.byteLimit { return nil }
+            }
+        } catch { return nil }
+        return data
+    }
+
     /// Bytes for a Markdown image: workspace-relative paths go through the authenticated
-    /// file-download API; http(s) URLs go through the account's
-    /// HTTP transport without credentials or cookies.
+    /// file-download API; https URLs load anonymously,
+    /// streamed with a hard byte cap.
     /// The account's task scope is checked before caching so a closed account never stores late results.
     func load(_ source: MarkdownImageSource,
               workspace: WorkspaceContext?,
               scope: AccountTaskScope) async -> Data? {
         switch source {
         case .remote(let url):
+            // Plain http is not fetched: no TLS for third-party content.
             let key = "remote:" + url.absoluteString
             if let hit = cachedData(forKey: key) { return hit }
-            var request = URLRequest(url: url, timeoutInterval: 30)
-            request.httpShouldHandleCookies = false
-            guard let (data, response) = try? await http.send(request),
-                  (200..<300).contains(response.statusCode),
-                  data.count <= Self.byteLimit,
+            guard url.scheme?.lowercased() == "https",
+                  let data = await fetchRemote(url),
                   scope.isActive else { return nil }
             cache.setObject(data as NSData, forKey: key as NSString, cost: data.count)
             return data
@@ -52,6 +75,7 @@ final class MarkdownImageStore {
             guard let workspace else { return nil }
             let key = "workspace:" + workspace.workspaceJid + "#" + (workspace.sessionId ?? "") + ":" + path
             if let hit = cachedData(forKey: key) { return hit }
+            // Bytes from the user's own authenticated workspace; the server bounds file size.
             guard let data = try? await workspace.client.downloadWorkspaceFile(
                     workspaceJid: workspace.workspaceJid, sessionId: workspace.sessionId, path: path),
                   data.count <= Self.byteLimit,
@@ -63,17 +87,22 @@ final class MarkdownImageStore {
 }
 
 extension MarkdownImageStore {
-    /// Loads `source` for the store's active session: relative paths resolve against that
-    /// session's workspace, and results are dropped once the account's task scope closes.
-    func load(_ source: MarkdownImageSource, for store: AppStore) async -> Data? {
-        await load(source, workspace: Self.workspaceContext(of: store), scope: store.taskScope)
+    /// Loads `source` for the message's own session (`sessionKey`, e.g. `<workspace>#agent:<id>`);
+    /// without one (review pane, streaming turn) the active session is used.
+    func load(_ source: MarkdownImageSource, sessionKey: String?, for store: AppStore) async -> Data? {
+        await load(source, workspace: Self.workspaceContext(of: store, sessionKey: sessionKey), scope: store.taskScope)
     }
 
-    static func workspaceContext(of store: AppStore) -> WorkspaceContext? {
+    static func workspaceContext(of store: AppStore, sessionKey: String?) -> WorkspaceContext? {
         guard let client = store.apiClient else { return nil }
-        let split = store.activeSessionKey.map(SessionAddress.split)
-        guard let workspaceJid = split?.0 ?? store.selectedWorkspaceJid else { return nil }
-        let sessionId = [split?.1, store.selectedSessionId].compactMap { $0 }.first { !$0.isEmpty }
+        let split = (sessionKey.flatMap { $0.isEmpty ? nil : $0 } ?? store.activeSessionKey).map(SessionAddress.split)
+        guard let workspaceJid = split?.workspaceJid ?? store.selectedWorkspaceJid else { return nil }
+        let sessionId: String?
+        if let split {
+            sessionId = split.sessionId.flatMap { $0.isEmpty ? nil : $0 }
+        } else {
+            sessionId = store.selectedSessionId.flatMap { $0.isEmpty ? nil : $0 }
+        }
         return WorkspaceContext(client: client, workspaceJid: workspaceJid, sessionId: sessionId)
     }
 }

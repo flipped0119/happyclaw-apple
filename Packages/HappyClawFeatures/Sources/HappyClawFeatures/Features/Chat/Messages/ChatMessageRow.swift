@@ -130,6 +130,7 @@ struct ChatMessageRow: View {
 
                 if hasText {
                     MarkdownProseText(content: message.content, browserURL: state.browserURL)
+                        .environment(\.markdownImageSessionKey, message.chatJid)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contextMenu { messageActions } preview: {
                             // Opaque, height-capped Telegram-style preview card prevents iOS from lifting

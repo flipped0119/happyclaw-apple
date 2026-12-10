@@ -9,6 +9,7 @@ import HappyClawSession
 struct MarkdownImageView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    @Environment(\.markdownImageSessionKey) private var sessionKey
     let alt: String
     let source: MarkdownImageSource
 
@@ -32,7 +33,7 @@ struct MarkdownImageView: View {
 
     var body: some View {
         content
-            .task(id: identity) { await load() }
+            .task(id: identity + "|" + (sessionKey ?? "")) { await load() }
             .hcImageViewerCover(item: $presented) { item in
                 MarkdownImageLightboxView(data: item.data, bitmap: item.bitmap, identity: item.identity, alt: alt)
             }
@@ -90,7 +91,7 @@ struct MarkdownImageView: View {
     private func load() async {
         phase = .loading
         guard let images = store.accountSession?.markdownImageStore,
-              let data = await images.load(source, for: store) else {
+              let data = await images.load(source, sessionKey: sessionKey, for: store) else {
             if !Task.isCancelled { phase = .failed }
             return
         }
@@ -168,4 +169,10 @@ struct MarkdownImageLightboxView: View {
             .padding(16)
         }
     }
+}
+
+extension EnvironmentValues {
+    /// Session address of the message whose Markdown is rendered; relative image paths resolve
+    /// against that session's workspace instead of whatever session is currently selected.
+    @Entry var markdownImageSessionKey: String? = nil
 }

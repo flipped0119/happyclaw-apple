@@ -36,7 +36,7 @@ public final class AccountSession: Identifiable {
     public let automationsStore: AutomationsStore
     let workItemsStore: WorkItemsStore
     /// Markdown image bytes for this account only; dropped with the session.
-    @ObservationIgnored let markdownImageStore: MarkdownImageStore
+    @ObservationIgnored let markdownImageStore = MarkdownImageStore()
 
     // MARK: - Next-Baton Mount Points (#113 / #111 / #80 / #98)
 
@@ -89,7 +89,6 @@ public final class AccountSession: Identifiable {
         self.serverURL = serverURL
         self.username = username
         self.transports = transports
-        self.markdownImageStore = MarkdownImageStore(http: transports.http)
         self.taskScope = taskScope ?? store.taskScope
         self.store = store
         self.automationsStore = store.sharedData.automationsStore
