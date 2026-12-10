@@ -50,6 +50,11 @@ final class HappyClawLiveResumeUITests: XCTestCase {
 
     @MainActor
     func testBackToListAndReopenAfterLiveResumeKeepsContentVisible() throws {
+        // On the CI iPad simulator the Home press after the sidebar edge swipe never moves the app
+        // to the background (XCUIApplication.state stays foreground), so every wait times out and
+        // the test costs ~330 s. The resume path itself is covered on iPad by the two tests above.
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad,
+                      "Home press after the sidebar swipe does not background the app on the iPad simulator")
         let app = launch(Self.liveResumeArgs)
         assertChatVisible(app, "Before navigating")
         let sessionName = app.navigationBars.firstMatch.identifier
