@@ -3087,7 +3087,9 @@ struct AccountAndSceneSessionTests {
         // Part 3: If `cutoverTemporaryInMemoryStore` returns `false` while the epoch has not changed
         // and the session is not closed, emit an explicit warning diagnostic and stay safely in memory.
         sessionMid.userChangeLocalStoreResetBeforeReopenHook = { [weak sessionMid] in
-            _ = sessionMid?.activeEventRouter.resetForAccountUserChange(temporaryStore: nil)
+            await MainActor.run {
+                _ = sessionMid?.activeEventRouter.resetForAccountUserChange(temporaryStore: nil)
+            }
         }
         let capturedDeclinedCutover = LockedEvents()
         let declinedCutoverTask = HCDiagnosticSink.withScopedHandler({ capturedDeclinedCutover.append($0) }) {
@@ -3106,6 +3108,42 @@ struct AccountAndSceneSessionTests {
             $0.level == .warning
                 && $0.title == "Declined temporary in-memory LocalStore cutover after user-id reset; staying in memory"
         })
+
+        // Part 4: Chained mid-reset user-id epoch supersession (`u5 -> u6` triggered before `u5` reopens
+        // disk SQLite) must transfer `u5`'s temporary in-memory store cleanly to `u6`'s reset task as
+        // `oldStore` without premature/double close errors, then cut over `u6`'s writes to disk.
+        let didTriggerChainedReset = LockedFlag()
+        sessionMid.userChangeLocalStoreResetBeforeReopenHook = { [weak sessionMid] in
+            guard didTriggerChainedReset.setIfFalse() else { return }
+            await MainActor.run {
+                sessionMid?.activeEventRouter.enqueueLastSelectedSessionKeyCommit("web:ws-u5#agent:s-u5")
+                sessionMid?.store.reconcileAuthenticatedAccountUser(
+                    UserPublic(id: "u6", username: "alice", displayName: "Alice 6", role: "admin")
+                )
+                sessionMid?.activeEventRouter.enqueueLastSelectedSessionKeyCommit("web:ws-u6#agent:s-u6")
+            }
+        }
+        let capturedChainedReset = LockedEvents()
+        let chainedResetTask = HCDiagnosticSink.withScopedHandler({ capturedChainedReset.append($0) }) {
+            Task { @MainActor in
+                sessionMid.store.reconcileAuthenticatedAccountUser(
+                    UserPublic(id: "u5", username: "alice", displayName: "Alice 5", role: "admin")
+                )
+                while let activeReset = sessionMid.userChangeLocalStoreResetTask {
+                    await activeReset.value
+                    if sessionMid.userChangeLocalStoreResetTask == activeReset {
+                        break
+                    }
+                }
+                await sessionMid.activeEventRouter.drainPendingWrites()
+            }
+        }
+        await chainedResetTask.value
+        sessionMid.userChangeLocalStoreResetBeforeReopenHook = nil
+        #expect(capturedChainedReset.events.allSatisfy { $0.level != .error })
+        #expect(sessionMid.localStore?.databaseURL != nil)
+        let chainedSyncState = try await #require(sessionMid.localStoreReader).fetchSyncState()
+        #expect(chainedSyncState.lastSelectedSessionKey == "web:ws-u6#agent:s-u6")
 
         await sessionMid.closeAndWait(reason: .signOut(forceDiscardOutbox: true))
     }
@@ -3293,6 +3331,13 @@ private final class LockedFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var flag = false
     func setTrue() { lock.withLock { flag = true } }
+    func setIfFalse() -> Bool {
+        lock.withLock {
+            guard !flag else { return false }
+            flag = true
+            return true
+        }
+    }
     var value: Bool { lock.withLock { flag } }
 }
 

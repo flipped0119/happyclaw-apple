@@ -4,6 +4,19 @@ import HappyClawKit
 import Testing
 @testable import HappyClawSession
 
+private final class LockedDiagnosticEvents: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [HCDiagnosticEvent] = []
+
+    func append(_ event: HCDiagnosticEvent) {
+        lock.withLock { storage.append(event) }
+    }
+
+    var events: [HCDiagnosticEvent] {
+        lock.withLock { storage }
+    }
+}
+
 @MainActor
 private final class RecordingProjectionSink: EventRouterProjectionSink {
     private(set) var streamBatches: [LiveTurnStreamBatch] = []
@@ -554,16 +567,44 @@ struct EventRouterTests {
         defer { try? wrongMem.close() }
         #expect(try await router.cutoverTemporaryInMemoryStore(wrongMem, to: reopenedStore) == false)
 
-        // Closed target store throws `storeClosed` and rolls `router.localStore` back to `memoryStore`.
+        // Closed target store throws `storeClosed`, keeps `router.localStore === memoryStore` throughout,
+        // records stage detail in diagnostics, and preserves concurrent writes on `memoryStore`.
         let closedTarget = try LocalStore.openInMemory(account: account)
         try closedTarget.close()
-        await #expect(throws: LocalStoreError.storeClosed) {
-            _ = try await router.cutoverTemporaryInMemoryStore(memoryStore, to: closedTarget)
+        let capturedCutoverErrors = LockedDiagnosticEvents()
+        let failedCutoverTask = HCDiagnosticSink.withScopedHandler({ event in
+            if event.level == .error {
+                capturedCutoverErrors.append(event)
+            }
+        }) {
+            Task { @MainActor in
+                try await router.cutoverTemporaryInMemoryStore(memoryStore, to: closedTarget)
+            }
         }
+        await Task.yield()
+        router.enqueueLastSelectedSessionKeyCommit("web:home#agent:survived-failed-cutover")
+        await #expect(throws: LocalStoreError.storeClosed) {
+            _ = try await failedCutoverTask.value
+        }
+        await router.drainPendingWrites()
         #expect(router.localStore === memoryStore)
+        #expect(capturedCutoverErrors.events.contains {
+            $0.title == "EventRouter failed to cut over temporary in-memory LocalStore to disk"
+                && $0.detail?.contains("stage=precheck") == true
+        })
+        #expect(try await memoryStore.reader.fetchSyncState().lastSelectedSessionKey == "web:home#agent:survived-failed-cutover")
 
-        // Valid cutover migrates all tables, disjoint coverage intervals, and sync metadata.
-        #expect(try await router.cutoverTemporaryInMemoryStore(memoryStore, to: reopenedStore))
+        // Restore expected selection key and verify valid cutover migrates all tables, disjoint coverage
+        // intervals, and redirects trailing writes queued during cutover onto `reopenedStore` in FIFO order.
+        router.enqueueLastSelectedSessionKeyCommit(key)
+        let validCutoverTask = Task { @MainActor in
+            try await router.cutoverTemporaryInMemoryStore(memoryStore, to: reopenedStore)
+        }
+        await Task.yield()
+        let postCutoverTrailingKey = "web:home#agent:s-post-cutover"
+        router.enqueueLastSelectedSessionKeyCommit(postCutoverTrailingKey)
+        #expect(try await validCutoverTask.value)
+        await router.drainPendingWrites()
         #expect(router.localStore === reopenedStore)
         #expect(router.cursor == 7)
         #expect(router.streamId == "stream-u2")
@@ -579,7 +620,7 @@ struct EventRouterTests {
         let sync = try await reopenedStore.reader.fetchSyncState()
         #expect(sync.cursor == 7)
         #expect(sync.streamId == "stream-u2")
-        #expect(sync.lastSelectedSessionKey == key)
+        #expect(sync.lastSelectedSessionKey == postCutoverTrailingKey)
 
         // Stopped router declines further cutovers immediately.
         await router.stop()

@@ -238,9 +238,10 @@ public final class AccountSession: Identifiable {
         voiceTranscriptionStatus = AudioTranscribeStatus(configured: false)
         let scope = taskScope
         let mountedLocalStore = localStore
-        let mountedEventRouter = eventRouter
+        let routerHook = eventRouter
         let mountedSync = syncCoordinator
         let mountedAuth = authController
+        self.mountedEventRouter.beginStopping()
         localStore = nil
         eventRouter = nil
         syncCoordinator = nil
@@ -269,10 +270,10 @@ public final class AccountSession: Identifiable {
             await teardown.disconnectSocket()
             await scope.cancelAllAndWait()
             await mountedSync?.stop()
-            await mountedEventRouter?.stop()
+            await routerHook?.stop()
             await mountedAuth?.stop()
             await teardown.finishNetworkRevocation()
-            if let mountedLocalStore, let endReason = reason.localStoreEndReason {
+            if let mountedLocalStore, !mountedLocalStore.isClosed, let endReason = reason.localStoreEndReason {
                 do {
                     let outcome = try await mountedLocalStore.end(endReason)
                     if mountedLocalStore.databaseURL != nil,
@@ -296,7 +297,7 @@ public final class AccountSession: Identifiable {
                         detail: "session=\(self?.id.description ?? "nil") reason=\(reason) error=\(error.localizedDescription)"
                     )
                 }
-            } else if let mountedLocalStore {
+            } else if let mountedLocalStore, !mountedLocalStore.isClosed {
                 do {
                     try mountedLocalStore.close()
                 } catch {
@@ -374,7 +375,7 @@ public final class AccountSession: Identifiable {
     }
 
     nonisolated static func closeLocalStoreLoggingFailure(_ store: LocalStore?, context: String) {
-        guard let store else { return }
+        guard let store, !store.isClosed else { return }
         do {
             try store.close()
         } catch {

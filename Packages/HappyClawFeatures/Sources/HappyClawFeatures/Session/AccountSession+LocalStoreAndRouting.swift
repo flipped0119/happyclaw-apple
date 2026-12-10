@@ -126,9 +126,6 @@ public extension AccountSession {
                             }
                             #endif
                             if shouldAbortLocalStoreMount {
-                                if isClosed, let existingTemp = localStore, existingTemp !== candidate {
-                                    Self.closeLocalStoreLoggingFailure(existingTemp, context: "aborted mount temp store")
-                                }
                                 return nil
                             }
                             // Epoch fence: if `reconcileAuthenticatedAccountUser` detected a `user.id`
@@ -176,9 +173,6 @@ public extension AccountSession {
                                     throw error
                                 }
                                 if shouldAbortLocalStoreMount {
-                                    if isClosed {
-                                        Self.closeLocalStoreLoggingFailure(existingTemp, context: "closed session post-cutover temp")
-                                    }
                                     return nil
                                 }
                                 if !didCutover || store.sharedData.messageCacheUserEpoch != attemptEpoch {
