@@ -20,4 +20,26 @@ struct CacheBoundsTests {
     func allProtected() {
         #expect(HCCacheBounds.evictions(["a", "b", "c"], target: 1) { _ in true }.isEmpty)
     }
+
+    @Test("Evicts oldest first along insertion order")
+    func oldestFirst() {
+        let keys: Set<String> = ["new", "mid", "old"]
+        let drop = HCCacheBounds.evictions(keys, insertionOrder: ["old", "mid", "new"], target: 1) { _ in false }
+        #expect(drop == ["old", "mid"])
+    }
+
+    @Test("Insertion order appends new keys and forgets removed ones")
+    func insertionOrderTracking() {
+        let order = HCCacheBounds.updatedInsertionOrder(["a", "b"], old: ["a": 1, "b": 2], new: ["b": 2, "c": 3])
+        #expect(order == ["b", "c"])
+    }
+
+    @Test("Trace keys of visible sessions and their workspace are protected")
+    func traceKeyVisibility() {
+        let visible: Set<String> = ["web:w#agent:s"]
+        #expect(HCCacheBounds.isTraceKey("ns::web:w#agent:s::t1", visibleIn: visible))
+        #expect(HCCacheBounds.isTraceKey("ns::web:w::t1", visibleIn: visible))
+        #expect(!HCCacheBounds.isTraceKey("ns::web:x#agent:s::t1", visibleIn: visible))
+        #expect(!HCCacheBounds.isTraceKey("ns::web:w#agent:s2::t1", visibleIn: visible))
+    }
 }

@@ -585,6 +585,10 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: bash ci/self-hosted/ui-test-lock.sh acquire
 
+      - name: Report skipped iPad UI tests
+        if: ${{ matrix.family == 'ipad' && inputs.skip_ipad_ui_tests }}
+        run: echo "::notice::iPad UI tests skipped (skip_ipad_ui_tests); this job ran no tests."
+
       - name: Create ${{ matrix.family }} simulator
         if: ${{ !(matrix.family == 'ipad' && inputs.skip_ipad_ui_tests) }}
         uses: ./.github/actions/ci-simulator

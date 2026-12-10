@@ -72,7 +72,7 @@ extension HCSharedAppData {
         if !fileListingCache.isEmpty { fileListingCache = [:] }
         let completions = autocompleteRootFilesBySessionKey.filter { visible.contains($0.key) }
         if completions.count != autocompleteRootFilesBySessionKey.count { autocompleteRootFilesBySessionKey = completions }
-        let traces = turnTracesByKey.filter { entry in visible.contains { entry.key.contains("::\($0)::") } }
+        let traces = turnTracesByKey.filter { HCCacheBounds.isTraceKey($0.key, visibleIn: visible) }
         if traces.count != turnTracesByKey.count { turnTracesByKey = traces }
     }
 }
@@ -86,10 +86,34 @@ enum HCCacheBounds {
     static let autocompleteRoots = 32
 
     /// Keys to drop from `keys` so that at most `target` remain, never choosing a protected key.
-    static func evictions<K: Hashable>(_ keys: some Collection<K>, target: Int, isProtected: (K) -> Bool) -> [K] {
+    /// Candidates are taken oldest first along `insertionOrder` (keys missing from it, which should
+    /// not happen, go first); dictionary order is arbitrary and would evict fresh entries.
+    static func evictions<K: Hashable>(
+        _ keys: some Collection<K>, insertionOrder: [K] = [], target: Int, isProtected: (K) -> Bool
+    ) -> [K] {
         let excess = keys.count - target
         guard excess > 0 else { return [] }
-        return Array(keys.filter { !isProtected($0) }.prefix(excess))
+        let present = Set(keys)
+        let ordered = Set(insertionOrder)
+        let candidates = keys.filter { !ordered.contains($0) } + insertionOrder.filter { present.contains($0) }
+        return Array(candidates.lazy.filter { !isProtected($0) }.prefix(excess))
+    }
+
+    /// `insertionOrder` with keys newly added between `old` and `new` appended and removed keys
+    /// dropped. Costs O(n) per write with n bounded by the cache limit.
+    static func updatedInsertionOrder<K: Hashable, V>(_ order: [K], old: [K: V], new: [K: V]) -> [K] {
+        var next = order.filter { new[$0] != nil }
+        for key in new.keys where old[key] == nil { next.append(key) }
+        return next
+    }
+
+    /// Turn-trace cache keys are `namespace::chatJid::turnId`. A trace belongs to a visible session
+    /// when its chat JID is that session's key or the workspace JID the session lives under.
+    static func isTraceKey(_ key: String, visibleIn visible: Set<String>) -> Bool {
+        let parts = key.components(separatedBy: "::")
+        guard parts.count >= 3 else { return false }
+        let chatJid = parts.dropFirst().dropLast().joined(separator: "::")
+        return visible.contains { $0 == chatJid || $0.hasPrefix(chatJid + "#agent:") }
     }
 }
 
@@ -98,9 +122,9 @@ extension HCSharedAppData {
 
     func trimTurnTraces() {
         let visible = visibleSessionKeysForTrim
-        let drop = HCCacheBounds.evictions(turnTracesByKey.keys, target: HCCacheBounds.turnTraces * 3 / 4) { key in
-            visible.contains { key.contains("::\($0)::") }
-        }
+        let drop = HCCacheBounds.evictions(
+            turnTracesByKey.keys, insertionOrder: turnTraceInsertionOrder, target: HCCacheBounds.turnTraces * 3 / 4
+        ) { HCCacheBounds.isTraceKey($0, visibleIn: visible) }
         guard !drop.isEmpty else { return }
         var next = turnTracesByKey
         for key in drop { next[key] = nil }
@@ -108,7 +132,7 @@ extension HCSharedAppData {
     }
 
     func trimFileListings() {
-        let drop = HCCacheBounds.evictions(fileListingCache.keys, target: HCCacheBounds.fileListings * 3 / 4) { _ in false }
+        let drop = HCCacheBounds.evictions(fileListingCache.keys, insertionOrder: fileListingInsertionOrder, target: HCCacheBounds.fileListings * 3 / 4) { _ in false }
         guard !drop.isEmpty else { return }
         var next = fileListingCache
         for key in drop { next[key] = nil }
@@ -117,7 +141,7 @@ extension HCSharedAppData {
 
     func trimAutocompleteRoots() {
         let visible = visibleSessionKeysForTrim
-        let drop = HCCacheBounds.evictions(autocompleteRootFilesBySessionKey.keys, target: HCCacheBounds.autocompleteRoots * 3 / 4) { visible.contains($0) }
+        let drop = HCCacheBounds.evictions(autocompleteRootFilesBySessionKey.keys, insertionOrder: autocompleteRootInsertionOrder, target: HCCacheBounds.autocompleteRoots * 3 / 4) { visible.contains($0) }
         guard !drop.isEmpty else { return }
         var next = autocompleteRootFilesBySessionKey
         for key in drop { next[key] = nil }
