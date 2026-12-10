@@ -281,6 +281,12 @@ struct MarkdownImageFollowupTests {
         #expect(F.sniff(Data("GIF89a".utf8)) == .gif)
         #expect(F.sniff(Data("RIFF\u{0}\u{0}\u{0}\u{0}WEBPVP8 ".utf8)) == .webp)
         #expect(F.sniff(Data([0, 0, 0, 0x18]) + Data("ftypheic".utf8)) == .heic)
+        #expect(F.sniff(Data([0, 0, 0, 0x1C]) + Data("ftypavif".utf8)) == .avif)
+        #expect(F.sniff(Data([0, 0, 0, 0x1C]) + Data("ftypmif1".utf8)) == .heif)
         #expect(F.sniff(Data([1, 2, 3])) == .jpeg)
+        #expect(F.fromMimeType("image/gif") == .gif)
+        #expect(F.fromMimeType("image/heif") == .heif)
+        #expect(F.fromMimeType("image/avif") == .avif)
+        #expect(F.fromMimeType(nil) == .jpeg)
     }
 }
