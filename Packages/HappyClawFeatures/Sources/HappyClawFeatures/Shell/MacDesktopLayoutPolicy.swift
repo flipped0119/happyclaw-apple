@@ -1,0 +1,120 @@
+import Foundation
+import CoreGraphics
+
+/// Pure layout rules for the macOS desktop shell (#189). Kept platform-neutral so they are unit-tested
+/// on every platform; only the macOS shell consumes the `isMac == true` branches.
+
+/// Sidebar width: draggable between `min` and `max`, remembered across launches.
+public enum HCMacSidebarWidthPolicy {
+    public static let min: CGFloat = 240
+    public static let max: CGFloat = 420
+    public static let defaultWidth: CGFloat = 300
+    public static let storageKey = "hc.mac.sidebarWidth"
+
+    /// Clamps a measured or stored width; non-finite or non-positive values fall back to the default.
+    public static func clamp(_ width: CGFloat) -> CGFloat {
+        guard width.isFinite, width > 0 else { return defaultWidth }
+        return Swift.min(Swift.max(width, min), max)
+    }
+
+    /// Whether a newly measured width is worth persisting (ignores sub-point jitter and collapsed columns).
+    public static func shouldPersist(measured: CGFloat, stored: CGFloat) -> Bool {
+        guard measured.isFinite, measured >= min - 1 else { return false }
+        return abs(clamp(measured) - clamp(stored)) >= 1
+    }
+}
+
+/// One centered reading column shared by the transcript and the composer.
+public enum HCReadingColumnPolicy {
+    public static let macMaxWidth: CGFloat = 760
+    public static let defaultContentMaxWidth: CGFloat = 860
+
+    /// Whether the running build is the macOS desktop app.
+    public static var isMacPlatform: Bool {
+        #if canImport(AppKit)
+        true
+        #else
+        false
+        #endif
+    }
+
+    public static func contentMaxWidth(isMac: Bool) -> CGFloat {
+        isMac ? macMaxWidth : defaultContentMaxWidth
+    }
+
+    public static func composerMaxWidth(isMac: Bool) -> CGFloat {
+        isMac ? macMaxWidth : HCComposerLayoutPolicy.composerMaxWidth
+    }
+
+    /// On macOS an empty session lifts the composer toward the vertical center of the column.
+    public static func centersComposer(isMac: Bool, hasMessages: Bool, isLoading: Bool, isStreaming: Bool) -> Bool {
+        isMac && !hasMessages && !isLoading && !isStreaming
+    }
+
+    /// Bottom lift that places a centered composer near the middle of `containerHeight`.
+    public static func centeredComposerLift(containerHeight: CGFloat, composerHeight: CGFloat) -> CGFloat {
+        guard containerHeight.isFinite, composerHeight.isFinite, containerHeight > composerHeight else { return 0 }
+        return Swift.max(0, (containerHeight - composerHeight) / 2 - 40)
+    }
+}
+
+/// Esc stops the running turn only when nothing modal is on screen (a sheet, palette or dialog owns Esc).
+public enum HCEscapeStopPolicy {
+    public struct ModalState: Equatable, Sendable {
+        public var commandPalette = false
+        public var quickSwitcher = false
+        public var createWorkspace = false
+        public var newSession = false
+        public var workspaceFiles = false
+        public var imBinding = false
+        public var contextReset = false
+        public var inbox = false
+
+        public init(
+            commandPalette: Bool = false, quickSwitcher: Bool = false, createWorkspace: Bool = false,
+            newSession: Bool = false, workspaceFiles: Bool = false, imBinding: Bool = false,
+            contextReset: Bool = false, inbox: Bool = false
+        ) {
+            self.commandPalette = commandPalette
+            self.quickSwitcher = quickSwitcher
+            self.createWorkspace = createWorkspace
+            self.newSession = newSession
+            self.workspaceFiles = workspaceFiles
+            self.imBinding = imBinding
+            self.contextReset = contextReset
+            self.inbox = inbox
+        }
+
+        public var anyPresented: Bool {
+            commandPalette || quickSwitcher || createWorkspace || newSession
+                || workspaceFiles || imBinding || contextReset || inbox
+        }
+    }
+
+    public static func shouldStop(isRunning: Bool, isStopping: Bool, modal: ModalState) -> Bool {
+        isRunning && !isStopping && !modal.anyPresented
+    }
+}
+
+/// Compact desktop rows keep the title on one line; the workspace name moves to the hover tooltip.
+public enum HCSessionRowTagPolicy {
+    public static func showsInlineWorkspaceTag(isCompactDesktop: Bool) -> Bool {
+        !isCompactDesktop
+    }
+}
+
+extension SceneSession {
+    /// Everything on screen that owns the Esc key; Esc-to-stop stays off while any of it is up.
+    var escapeModalState: HCEscapeStopPolicy.ModalState {
+        HCEscapeStopPolicy.ModalState(
+            commandPalette: commandPalettePresented,
+            quickSwitcher: showQuickSwitcher,
+            createWorkspace: showCreateWorkspace,
+            newSession: newSessionWorkspaceJid != nil,
+            workspaceFiles: showWorkspaceFilesSheet,
+            imBinding: imBindingTarget != nil,
+            contextReset: contextResetTarget != nil,
+            inbox: chatInboxPresented
+        )
+    }
+}

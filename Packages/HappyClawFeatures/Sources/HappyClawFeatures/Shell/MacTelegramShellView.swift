@@ -38,6 +38,7 @@ struct MacTelegramShellView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var splitVisibility: NavigationSplitViewVisibility = .all
+    @AppStorage(HCMacSidebarWidthPolicy.storageKey) private var storedSidebarWidth: Double = Double(HCMacSidebarWidthPolicy.defaultWidth)
     @State private var sidebarSearchText: String = ""
     @State private var showWorkspaceDirectoryMode = false
     @State private var activeFeedScope: SessionFeed.Scope = .all
@@ -60,21 +61,19 @@ struct MacTelegramShellView: View {
         scene.selectedTab == .workspaces ? .chat : scene.selectedTab
     }
 
-    private var glassTabItems: [HCGlassTabItem] {
-        [
-            HCGlassTabItem(id: AppTab.chat.rawValue, title: "对话", systemImage: "bubble.left.and.text.bubble.right.fill", hasBadgeDot: hasAnyRunningSession),
-            HCGlassTabItem(id: AppTab.agents.rawValue, title: "智能体", systemImage: "sparkles"),
-            HCGlassTabItem(id: AppTab.automations.rawValue, title: "自动化", systemImage: "bolt.badge.clock.fill"),
-            HCGlassTabItem(id: AppTab.platform.rawValue, title: "设置", systemImage: "gearshape.fill"),
-        ]
-    }
-
     var body: some View {
         NavigationSplitView(columnVisibility: $splitVisibility) {
             VStack(spacing: 0) {
-                sidebarTopBar
-
-                Divider().overlay(palette.border.opacity(0.45))
+                MacSidebarHeaderView(
+                    activeTab: activeTab,
+                    hasRunningSession: hasAnyRunningSession,
+                    searchText: $sidebarSearchText,
+                    feedScope: $activeFeedScope,
+                    directoryMode: $showWorkspaceDirectoryMode,
+                    onNewSession: {
+                        if let wsJid = macActiveTargetWorkspace?.jid { scene.newSessionWorkspaceJid = wsJid }
+                    }
+                )
 
                 Group {
                     switch activeTab {
@@ -90,22 +89,18 @@ struct MacTelegramShellView: View {
                 }
                 .transition(.opacity)
                 .animation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion), value: activeTab)
-
-                // Telegram macOS 26 floating Liquid Glass 4-icon bottom switcher docked inside the single sidebar
-                HCGlassTabSwitcherBar(
-                    items: glassTabItems,
-                    selectedId: activeTab.rawValue
-                ) { pickedId in
-                    if let next = AppTab(rawValue: pickedId) {
-                        scene.selectedTab = next
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.top, 6)
-                .padding(.bottom, 12)
             }
             .background(palette.surface.opacity(palette.isDark ? 0.55 : 0.72))
-            .navigationSplitViewColumnWidth(min: 280, ideal: 318, max: 392)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                if HCMacSidebarWidthPolicy.shouldPersist(measured: width, stored: storedSidebarWidth) {
+                    storedSidebarWidth = HCMacSidebarWidthPolicy.clamp(width)
+                }
+            }
+            .navigationSplitViewColumnWidth(
+                min: HCMacSidebarWidthPolicy.min,
+                ideal: HCMacSidebarWidthPolicy.clamp(storedSidebarWidth),
+                max: HCMacSidebarWidthPolicy.max
+            )
         } detail: {
             detailCanvas
                 .padding(.leading, HCMacTitleBarInsetPolicy.detailLeadingInset(isSidebarCollapsed: splitVisibility == .detailOnly))
@@ -195,114 +190,6 @@ struct MacTelegramShellView: View {
             Text("会话名称最多 \(SessionNameLimit.maxLength) 字，输入到上限后不能再继续输入。")
         }
     }
-
-    // MARK: - Sidebar Top Search + Action Header
-
-    private var sidebarTopBar: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.caption)
-                    .foregroundStyle(palette.textMuted)
-                TextField(searchPlaceholder, text: $sidebarSearchText)
-                    .textFieldStyle(.plain)
-                    .font(.subheadline)
-                if !sidebarSearchText.isEmpty {
-                    Button {
-                        sidebarSearchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(palette.textMuted)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(palette.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.05))
-            )
-
-            Button {
-                scene.commandPaletteSearchOnly = false
-                scene.commandPalettePresented = true
-            } label: {
-                Image(systemName: "command")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(palette.textSecondary)
-                    .frame(width: 28, height: 28)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(palette.isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
-                    )
-            }
-            .buttonStyle(.plain)
-            .help("打开命令面板（⌘K）")
-            .accessibilityLabel("打开命令面板")
-
-            if activeTab == .chat {
-                Button {
-                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                        showWorkspaceDirectoryMode.toggle()
-                    }
-                } label: {
-                    Image(systemName: showWorkspaceDirectoryMode ? "list.bullet.below.rectangle" : "list.bullet.indent")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(showWorkspaceDirectoryMode ? palette.accent : palette.textSecondary)
-                        .frame(width: 28, height: 28)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(showWorkspaceDirectoryMode ? palette.accentSoft : (palette.isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04)))
-                        )
-                }
-                .buttonStyle(.plain)
-                .help(showWorkspaceDirectoryMode ? "切换到 Telegram 对话流" : "按工作区目录树查看")
-
-                Menu {
-                    Button {
-                        if let wsJid = macActiveTargetWorkspace?.jid {
-                            scene.newSessionWorkspaceJid = wsJid
-                        }
-                    } label: {
-                        Label("新建会话（⌘N）", systemImage: "square.and.pencil")
-                    }
-                    Button {
-                        scene.showCreateWorkspace = true
-                    } label: {
-                        Label("新建工作区…", systemImage: "folder.badge.plus")
-                    }
-                } label: {
-                    Image(systemName: "square.and.pencil")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(palette.accent)
-                        .frame(width: 28, height: 28)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(palette.accentSoft)
-                        )
-                }
-                .menuStyle(.borderlessButton)
-                .frame(width: 28)
-                .help("新建会话或工作区")
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, HCMacTitleBarInsetPolicy.sidebarTopClearance)
-        .padding(.bottom, 10)
-    }
-
-    private var searchPlaceholder: String {
-        switch activeTab {
-        case .chat, .workspaces: return "搜索工作区或会话"
-        case .agents: return "搜索智能体"
-        case .automations: return "搜索自动化与工作项"
-        case .platform: return "搜索设置与平台能力"
-        }
-    }
-
-    // MARK: - 1. Chat / Workspaces Sidebar (Telegram-Style Collapsible Groups + Hover Actions)
 
     private var trimmedQuery: String {
         sidebarSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -850,218 +737,6 @@ struct MacTelegramShellView: View {
     }
 }
 
-/// Shared incremental minimal session feed for the macOS sidebar (#121 L3), consuming the exact
-/// same `SessionFeedModel`, `SessionListRowView`, `AutomationGroupRowView`, and footer as iOS.
-private struct MacMinimalSessionFeedView: View {
-    let scene: SceneSession
-    private var store: AppStore { scene.store }
-    @Environment(\.hcPalette) private var palette
-    @Binding var searchText: String
-    @Binding var activeScope: SessionFeed.Scope
-    let onRenameSession: (String, SessionInfo) -> Void
-    let onDeleteSession: (String, SessionInfo) -> Void
-
-    @State private var feedModel: SessionFeedModel
-
-    init(
-        scene: SceneSession,
-        searchText: Binding<String>,
-        activeScope: Binding<SessionFeed.Scope>,
-        onRenameSession: @escaping (String, SessionInfo) -> Void,
-        onDeleteSession: @escaping (String, SessionInfo) -> Void
-    ) {
-        self.scene = scene
-        self._searchText = searchText
-        self._activeScope = activeScope
-        self.onRenameSession = onRenameSession
-        self.onDeleteSession = onDeleteSession
-        self._feedModel = State(initialValue: SessionFeedModel(store: scene.store, sceneSession: scene, promotePinned: false))
-    }
-
-    private var rowCallbacks: SessionListRowCallbacks {
-        SessionListRowCallbacks(
-            onOpen: { row in
-                scene.openSessionFromUserAction(workspaceJid: row.workspaceJid, sessionId: row.sessionId)
-            },
-            onTogglePin: { row in
-                guard let full = feedModel.session(for: row.id) else { return }
-                Task { await store.togglePinSession(workspaceJid: full.workspaceJid, session: full.session) }
-            },
-            onRename: { row in
-                guard let full = feedModel.session(for: row.id) else { return }
-                onRenameSession(full.workspaceJid, full.session)
-            },
-            onToggleUnread: { row in
-                feedModel.toggleUnread(workspaceJid: row.workspaceJid, sessionId: row.sessionId)
-            },
-            onOpenWorkspace: { row in
-                feedModel.setScope(.workspace(row.workspaceJid))
-                activeScope = feedModel.scope
-            },
-            onInterrupt: { row in
-                Task { _ = await store.interruptSession(workspaceJid: row.workspaceJid, sessionId: row.sessionId) }
-            },
-            onDelete: { row in
-                guard let full = feedModel.session(for: row.id) else { return }
-                onDeleteSession(full.workspaceJid, full.session)
-            },
-            onBindIm: { row in
-                scene.imBindingTarget = .session(
-                    workspaceJid: row.workspaceJid,
-                    sessionId: row.sessionId,
-                    sessionName: row.title
-                )
-            }
-        )
-    }
-
-    var body: some View {
-        let sections = feedModel.renderedSections
-        let callbacks = rowCallbacks
-        let triggerId = feedModel.prefetchTriggerId
-
-        VStack(spacing: 0) {
-            if !store.workspaces.isEmpty {
-                HStack(spacing: 6) {
-                    Menu {
-                        Button {
-                            feedModel.setScope(.all)
-                            activeScope = feedModel.scope
-                        } label: {
-                            if feedModel.scope == .all {
-                                Label("全部", systemImage: "checkmark")
-                            } else {
-                                Text("全部")
-                            }
-                        }
-                        ForEach(store.workspaces) { ws in
-                            let count = feedModel.conversationCount(in: ws.jid)
-                            let label = count > 0 ? "\(ws.name)（\(count)）" : ws.name
-                            Button {
-                                feedModel.setScope(.workspace(ws.jid))
-                                activeScope = feedModel.scope
-                            } label: {
-                                if feedModel.scope == .workspace(ws.jid) {
-                                    Label(label, systemImage: "checkmark")
-                                } else {
-                                    Text(label)
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(feedModel.scopeTitle)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(palette.textPrimary)
-                                .lineLimit(1)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(palette.textSecondary)
-                        }
-                    }
-                    .menuStyle(.borderlessButton)
-                    Spacer()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                Divider().overlay(palette.border.opacity(0.4))
-            }
-
-            if feedModel.isSearching {
-                HStack(spacing: 6) {
-                    Text("仅搜索已加载的 \(feedModel.loadedRowCountInScope) 个对话")
-                        .font(.caption2)
-                        .foregroundStyle(palette.textMuted)
-                    Spacer()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-            }
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    if sections.isEmpty {
-                        VStack(spacing: 8) {
-                            Image(systemName: "bubble.left.and.text.bubble.right")
-                                .font(.title2)
-                                .foregroundStyle(palette.textMuted)
-                            Text(feedModel.isSearching ? "未找到匹配的对话" : "暂无对话")
-                                .font(.caption)
-                                .foregroundStyle(palette.textSecondary)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 44)
-                    } else {
-                        ForEach(sections) { section in
-                            Text(section.title)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(palette.textMuted)
-                                .padding(.horizontal, 10)
-                                .padding(.top, 8)
-                                .padding(.bottom, 2)
-
-                            ForEach(section.entries) { entry in
-                                switch entry {
-                                case .row(let rowState):
-                                    SessionListRowView(
-                                        state: rowState,
-                                        palette: palette,
-                                        isCompactDesktop: true,
-                                        callbacks: callbacks
-                                    )
-                                    .equatable()
-                                    .onAppear {
-                                        if rowState.id == triggerId {
-                                            feedModel.handleRowAppear(rowState.id)
-                                        }
-                                    }
-                                case .automationGroup(let groupState):
-                                    AutomationGroupRowView(
-                                        state: groupState,
-                                        palette: palette,
-                                        isCompactDesktop: true
-                                    ) {
-                                        feedModel.toggleGroup(groupState.id)
-                                    }
-                                    .equatable()
-                                }
-                            }
-                        }
-
-                        if !feedModel.isSearching, feedModel.loadState != .idle {
-                            SessionFeedFooterView(
-                                loadState: feedModel.loadState,
-                                conversationCount: feedModel.displayedConversationCount,
-                                hasUnloaded: feedModel.hasUnloadedConversations,
-                                palette: palette
-                            ) {
-                                feedModel.retry()
-                            }
-                            .equatable()
-                            .padding(.top, 6)
-                        }
-                    }
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
-            }
-        }
-        .onAppear {
-            feedModel.query = searchText
-            feedModel.start()
-            feedModel.startObserving()
-            activeScope = feedModel.scope
-        }
-        .onDisappear {
-            feedModel.stopObserving()
-        }
-        .onChange(of: searchText) { _, newValue in
-            if feedModel.query != newValue {
-                feedModel.query = newValue
-            }
-        }
-    }
-}
 #endif
 
 /// Shared platform destination router reused by `PlatformHubView` (iOS/iPad/Duo) and `MacTelegramShellView` (macOS).

@@ -50,6 +50,10 @@ public struct HappyClawWindowCommands: Commands {
                 Button("停止生成") { if let scene { Task { await scene.stopActiveSession() } } }
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(scene?.isActiveSessionRunning != true || scene?.isActiveSessionStopping == true)
+                // Esc stops too, but only while no sheet/palette/dialog owns the Esc key (#189).
+                Button("停止生成（Esc）") { if let scene { Task { await scene.stopActiveSession() } } }
+                    .keyboardShortcut(.escape, modifiers: [])
+                    .disabled(!escapeStopsRun)
                 Button("上一个会话") { cycleSession(-1) }
                     .keyboardShortcut("[", modifiers: .command)
                 Button("下一个会话") { cycleSession(1) }
@@ -67,6 +71,15 @@ public struct HappyClawWindowCommands: Commands {
             .disabled(AppLockCoordinator.shared.isLocked || scene == nil)
         }
     }
+    private var escapeStopsRun: Bool {
+        guard let scene else { return false }
+        return HCEscapeStopPolicy.shouldStop(
+            isRunning: scene.isActiveSessionRunning,
+            isStopping: scene.isActiveSessionStopping,
+            modal: scene.escapeModalState
+        )
+    }
+
     /// ⌘[ / ⌘]: previous / next session of the current workspace, in sidebar order (#189).
     private func cycleSession(_ offset: Int) {
         guard let scene, let store, let jid = scene.selectedWorkspaceJid,

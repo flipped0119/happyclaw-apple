@@ -18,6 +18,8 @@ let package = Package(
         .package(path: "../HappyClawDesignSystem"),
         .package(path: "../HappyClawSession"),
         .package(path: "../HappyClawVoice"),
+        // Test-only: macOS layout screenshot baselines (#189). Pinned to an exact release.
+        .package(url: "https://github.com/pointfreeco/swift-snapshot-testing", exact: "1.19.7"),
     ],
     targets: [
         .target(
@@ -45,7 +47,9 @@ let package = Package(
                 .product(name: "HappyClawDemoTesting", package: "HappyClawDemo"),
                 .product(name: "HappyClawKit", package: "HappyClawKit"),
                 .product(name: "HappyClawSession", package: "HappyClawSession"),
+                .product(name: "SnapshotTesting", package: "swift-snapshot-testing"),
             ],
+            exclude: ["__Snapshots__"],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]
