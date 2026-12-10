@@ -1014,9 +1014,7 @@ public final class AppStore {
         if draftDeletions != (normalized.draftDeletions ?? [:]) { draftDeletions = normalized.draftDeletions ?? [:] }
         userDefaults.set(draftDeletions, forKey: PersistenceDefaultsKeys.draftDeletions)
         if draftsBySessionKey != normalized.drafts { draftsBySessionKey = normalized.drafts }
-        if let data = try? JSONEncoder().encode(normalized.drafts) {
-            userDefaults.set(data, forKey: Self.localDraftsDefaultsKey)
-        }
+        if let data = try? JSONEncoder().encode(normalized.drafts) { userDefaults.set(data, forKey: Self.localDraftsDefaultsKey) }
     }
 
     static func loadLocalPinnedSessions(from defaults: UserDefaults, key: String) -> [String: SyncedSessionPin] {
