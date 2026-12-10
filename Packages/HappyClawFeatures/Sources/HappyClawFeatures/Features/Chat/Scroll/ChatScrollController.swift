@@ -144,10 +144,12 @@ final class ChatScrollController {
         case let .prependOlder(anchorId):
             adapter?.scrollTo(anchorId, anchor: .top, animated: false)
             // 新插入的行还在排版、高度会变：下一拍和 80ms 后各再钉一次，用户开始拖动就停。
+            let epoch = intentEpoch, sessionKey = mountedSessionKey
             Task { @MainActor [weak self] in
                 for delay in [0, 80] {
                     if delay > 0 { try? await self?.clock.sleep(for: .milliseconds(delay)) } else { await Task.yield() }
-                    guard let self, !Task.isCancelled, !self.isUserScrolling, !self.followLatch.isFollowing else { return }
+                    guard let self, !Task.isCancelled, self.intentEpoch == epoch, self.mountedSessionKey == sessionKey,
+                          !self.isUserScrolling, !self.followLatch.isFollowing else { return }
                     self.adapter?.scrollTo(anchorId, anchor: .top, animated: false)
                 }
             }
