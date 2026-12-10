@@ -64,14 +64,7 @@ extension AppStore {
             runnerStates: runnerStates, workItems: sharedData.workItemsStore.items, automations: ledger.items,
             runs: ledger.runsByID, settledQuestions: settledQuestions)
     }
-    /// Derived from every reducer, so it changes at the streaming flush rate. Views should read
-    /// `pendingInboxBadgeCount` instead (RFC-0003 P0-1).
     public var pendingInboxCount: Int { inboxItems.filter { $0.kind != .running }.count }
-    /// `pendingInboxCount` republished by the root's snapshot observer only when it changes.
-    public internal(set) var pendingInboxBadgeCount: Int {
-        get { sharedData.pendingInboxBadgeCount }
-        set { sharedData.pendingInboxBadgeCount = newValue }
-    }
     public var activeTodos: [TodoItem] {
         if !activeReducer.todos.isEmpty { return activeReducer.todos }
         for message in activeMessages.reversed() {
