@@ -224,31 +224,9 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
     /// press while busy).
     @MainActor
     private func sendToBackground(_ app: XCUIApplication) {
-        let backgrounded = NSPredicate(
-            format: "state == %@ OR state == %@",
-            NSNumber(value: XCUIApplication.State.runningBackground.rawValue),
-            NSNumber(value: XCUIApplication.State.runningBackgroundSuspended.rawValue)
-        )
-        XCUIDevice.shared.press(.home)
-        let firstWait = XCTWaiter().wait(
-            for: [XCTNSPredicateExpectation(predicate: backgrounded, object: app)],
-            timeout: 6
-        )
-        if firstWait != .completed && app.state == .runningForeground {
-            print("sendToBackground: first Home press left app in foreground (state=\(app.state.rawValue)); retrying")
-            XCUIDevice.shared.press(.home)
-            let secondWait = XCTWaiter().wait(
-                for: [XCTNSPredicateExpectation(predicate: backgrounded, object: app)],
-                timeout: 15
-            )
-            if secondWait != .completed {
-                print("sendToBackground: retry wait finished with result=\(secondWait.rawValue) state=\(app.state.rawValue)")
-            }
-        }
-        let finalState = app.state
         XCTAssertTrue(
-            finalState == .runningBackground || finalState == .runningBackgroundSuspended,
-            "App must reach the background (actual state rawValue=\(finalState.rawValue))"
+            UITestWaits.sendToBackground(app),
+            "App must reach the background (actual state rawValue=\(app.state.rawValue))"
         )
     }
 

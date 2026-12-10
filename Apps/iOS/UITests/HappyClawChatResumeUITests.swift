@@ -48,8 +48,8 @@ final class HappyClawChatResumeUITests: XCTestCase {
 
     @MainActor
     private func backgroundAndResume(_ app: XCUIApplication, seconds: TimeInterval) {
-        XCUIDevice.shared.press(.home)
-        Thread.sleep(forTimeInterval: seconds)
+        XCTAssertTrue(UITestWaits.sendToBackground(app), "App must reach the background")
+        Thread.sleep(forTimeInterval: seconds) // the dwell under test, not a wait
         app.activate()
         XCTAssertTrue(
             app.wait(for: .runningForeground, timeout: 30),

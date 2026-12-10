@@ -1,0 +1,78 @@
+name: iOS Nightly Regression
+
+# The full regression that releases no longer wait for: SwiftPM in Debug and Release -O plus the
+# Full test plan (every unit and UI test) on an iPhone and an iPad, from one build, on the
+# self-hosted Mac (GitHub-hosted fallback via pick-runner). Releases run only the iPhone Smoke plan.
+# A failure opens an issue labelled `nightly-regression`, or comments on the open one; a later
+# green night comments there too, so the issue shows when it was fixed. Closing it is manual.
+
+on:
+  schedule:
+    # 18:30 UTC, the middle of the night in UTC+8, when the Mac is otherwise idle.
+    - cron: "30 18 * * *"
+  workflow_dispatch:
+    inputs:
+      skip_ipad_ui_tests:
+        description: Run the full plan on the iPhone only
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: ios-nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    name: Nightly regression
+    uses: ./.github/workflows/ios-ci.yml
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    with:
+      ref: ${{ github.sha }}
+      full: true
+      ui_scope: full
+      skip_ipad_ui_tests: ${{ inputs.skip_ipad_ui_tests || false }}
+
+  report:
+    name: Report to an issue
+    needs: regression
+    if: ${{ always() && needs.regression.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RESULT: ${{ needs.regression.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      SHA: ${{ github.sha }}
+    steps:
+      - name: Open or update the nightly regression issue
+        run: |
+          set -euo pipefail
+          label=nightly-regression
+          gh label create "$label" --color B60205 --description "iOS nightly regression failed" >/dev/null 2>&1 || true
+          open="$(gh issue list --label "$label" --state open --limit 1 --json number --jq '.[0].number // empty')"
+          day="$(date -u +%Y-%m-%d)"
+          if [ "$RESULT" = "success" ]; then
+            if [ -n "$open" ]; then
+              gh issue comment "$open" --body "✅ $day nightly passed on \`${SHA:0:7}\`: $RUN_URL"
+            fi
+            exit 0
+          fi
+          body="❌ $day nightly regression **$RESULT** on \`${SHA:0:7}\`: $RUN_URL"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --label "$label" --title "iOS nightly regression failing" \
+              --body "$body
+
+          Full test plan (iPhone + iPad) failed. Screenshots and crash reports are in the run's artifacts. Comment here on each later night; close once it is fixed."
+          fi

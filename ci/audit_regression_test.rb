@@ -552,27 +552,30 @@ class AuditRegressionTest
     end
   end
 
-  # The iPad UI tests run as shards listing test classes; a new UITests class must join one shard
-  # or it would silently never run on iPad. UI test classes subclass XCTestCase directly (one
-  # declaration per line); a shared base test class would need this scan extended.
-  def test_ipad_ui_test_shards_cover_every_ui_test_class
+  # UI tests run by test plan, not by class lists: Full (the scheme's default, nightly) runs every
+  # unit and UI test unfiltered, Smoke (releases) selects a few; ci/check_test_plans.py checks that
+  # each selected test still exists. One job builds once and runs iPhone (+ iPad for full).
+  def test_ui_tests_use_full_and_smoke_test_plans
     root = File.expand_path('..', __dir__)
     workflow = YAML.load_file(File.join(root, '.github/workflows/ios-ci.yml'))
-    entries = workflow.dig('jobs', 'ui-tests', 'strategy', 'matrix', 'include') || []
-    ipad = entries.select { |e| e['family'] == 'ipad' }
-    assert(ipad.length >= 2, 'Expected the iPad UI tests to run as shards')
-    targets = ipad.flat_map { |e| e['only'].to_s.split }
-    assert_equal targets.uniq.length, targets.length
-    assert_includes targets, 'HappyClawTests'
-    classes = Dir[File.join(root, 'Apps/iOS/UITests/**/*.swift')].flat_map do |f|
-      File.read(f).scan(/^\s*(?:@\w+\s+)*(?:(?:public|open|final|internal)\s+)*class\s+(\w+)\s*:\s*XCTestCase\b/).flatten
+    job = workflow.dig('jobs', 'ui-tests')
+    assert(job['strategy'].nil?, 'ui-tests must be one job that builds once')
+    full = JSON.parse(File.read(File.join(root, 'Apps/iOS/TestPlans/Full.xctestplan')))
+    names = full['testTargets'].map { |t| t.dig('target', 'name') }
+    assert_equal %w[HappyClawTests HappyClawUITests], names.sort
+    full['testTargets'].each do |t|
+      assert(t['selectedTests'].nil?, 'Full must not filter tests')
+      assert(t['skippedTests'].nil?, 'Full must not skip tests')
     end
-    refute_empty classes
-    classes.each { |c| assert_includes targets, "HappyClawUITests/#{c}" }
-    # And no shard names a class that no longer exists (-only-testing would silently run nothing).
-    assert_equal [], targets - ['HappyClawTests'] - classes.map { |c| "HappyClawUITests/#{c}" }
-    iphone = entries.find { |e| e['family'] == 'iphone' }
-    assert(!iphone.nil? && iphone['only'].to_s.empty?, 'iPhone must run the whole scheme')
+    project = File.read(File.join(root, 'project.yml'))
+    assert(project.match?(%r{path: Apps/iOS/TestPlans/Full\.xctestplan\n\s+defaultPlan: true}), 'Full plan must be the default')
+    run = job['steps'].find { |s| s['run'].to_s.include?('ci/run_ios_smoke_and_audit.sh') }['run']
+    assert_includes run, 'plan=Smoke'
+    assert_includes run, 'EXTRA_SIM_UDIDS="${SIM_UDID_IPAD:-}"'
+    release = YAML.load_file(File.join(root, '.github/workflows/release.yml'))
+    assert_equal 'smoke', release.dig('jobs', 'tests', 'with', 'ui_scope')
+    nightly = YAML.load_file(File.join(root, '.github/workflows/ios-nightly.yml'))
+    assert_equal 'full', nightly.dig('jobs', 'regression', 'with', 'ui_scope')
   end
 end
 

@@ -30,7 +30,8 @@ final class HappyClawSceneRebuildUITests: XCTestCase {
         assertChatVisible(app, "Before backgrounding")
         for trip in 1...2 {
             background(app)
-            Thread.sleep(forTimeInterval: 2)
+            // Replaces a fixed 2 s dwell: returns once iOS suspends the app, otherwise still dwells 3 s.
+            _ = app.wait(for: .runningBackgroundSuspended, timeout: 3)
             captureAppSwitcher("Switcher before the scene is rebuilt \(trip)")
             resume(app)
             assertContentVisible(app, "After the scene was rebuilt (\(trip))")
@@ -48,7 +49,8 @@ final class HappyClawSceneRebuildUITests: XCTestCase {
         assertChatVisible(app, "Before backgrounding")
         for trip in 1...4 {
             background(app)
-            Thread.sleep(forTimeInterval: 2)
+            // Replaces a fixed 2 s dwell: returns once iOS suspends the app, otherwise still dwells 3 s.
+            _ = app.wait(for: .runningBackgroundSuspended, timeout: 3)
             captureAppSwitcher("Switcher before return \(trip)")
             resume(app)
             assertChatVisible(app, "After return \(trip)")
@@ -94,7 +96,8 @@ final class HappyClawSceneRebuildUITests: XCTestCase {
         assertChatVisible(app, "Before backgrounding")
         for trip in 1...2 {
             background(app)
-            Thread.sleep(forTimeInterval: 2)
+            // Replaces a fixed 2 s dwell: returns once iOS suspends the app, otherwise still dwells 3 s.
+            _ = app.wait(for: .runningBackgroundSuspended, timeout: 3)
             app.terminate()
             captureAppSwitcher("Switcher after the process was killed \(trip)")
             app.launch()
@@ -147,15 +150,7 @@ final class HappyClawSceneRebuildUITests: XCTestCase {
 
     @MainActor
     private func background(_ app: XCUIApplication) {
-        XCUIDevice.shared.press(.home)
-        // `XCTWaiter` spins the run loop, which is what delivers `app.state` updates.
-        let backgrounded = NSPredicate(
-            format: "state == %@ OR state == %@",
-            NSNumber(value: XCUIApplication.State.runningBackground.rawValue),
-            NSNumber(value: XCUIApplication.State.runningBackgroundSuspended.rawValue)
-        )
-        let wait = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: backgrounded, object: app)], timeout: 30)
-        XCTAssertEqual(wait, .completed, "App must reach the background (state rawValue=\(app.state.rawValue))")
+        XCTAssertTrue(UITestWaits.sendToBackground(app), "App must reach the background (state rawValue=\(app.state.rawValue))")
     }
 
     @MainActor
