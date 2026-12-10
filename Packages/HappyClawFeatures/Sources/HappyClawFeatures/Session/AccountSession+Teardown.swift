@@ -291,18 +291,39 @@ extension AppStore {
                 return try? AccountIdentityKey(serverURL: resolvedServer, userId: resolvedUser)
             }()
             let previousTail: Task<Void, Never>?
-            if let mountAccount, let freshMemory = try? LocalStore.openInMemory(account: mountAccount) {
-                session.localStore = freshMemory
-                previousTail = session.activeEventRouter.resetForAccountUserChange(temporaryStore: freshMemory)
-                session.startLocalStoreObservations()
+            if let mountAccount {
+                do {
+                    let freshMemory = try session.openInMemoryLocalStore(account: mountAccount)
+                    session.localStore = freshMemory
+                    previousTail = session.activeEventRouter.resetForAccountUserChange(temporaryStore: freshMemory)
+                    session.startLocalStoreObservations()
+                } catch {
+                    session.localStore = nil
+                    previousTail = session.activeEventRouter.resetForAccountUserChange(temporaryStore: nil)
+                    HCDiagnosticSink.record(
+                        category: .app,
+                        level: .error,
+                        title: "Failed to open temporary in-memory LocalStore during mid-mount user-id change",
+                        detail: error.localizedDescription
+                    )
+                }
             } else {
                 session.localStore = nil
                 previousTail = session.activeEventRouter.resetForAccountUserChange(temporaryStore: nil)
+                HCDiagnosticSink.record(
+                    category: .app,
+                    level: .error,
+                    title: "Failed to open temporary in-memory LocalStore during mid-mount user-id change",
+                    detail: "missing valid AccountIdentityKey"
+                )
             }
             if let supersededTemp {
                 session.taskScope.spawn {
                     await previousTail?.value
-                    try? supersededTemp.close()
+                    AccountSession.closeLocalStoreLoggingFailure(
+                        supersededTemp,
+                        context: "superseded mid-mount temporary store"
+                    )
                 }
             }
             HCDiagnosticSink.record(
@@ -347,7 +368,7 @@ extension AppStore {
         let temporaryMemoryStore: LocalStore?
         let previousStoreWriteTail: Task<Void, Never>?
         do {
-            let freshMemory = try LocalStore.openInMemory(account: account)
+            let freshMemory = try session.openInMemoryLocalStore(account: account)
             temporaryMemoryStore = freshMemory
             session.localStore = freshMemory
             previousStoreWriteTail = session.activeEventRouter.resetForAccountUserChange(temporaryStore: freshMemory)
@@ -371,8 +392,11 @@ extension AppStore {
             await previousStoreWriteTail?.value
 
             guard let session else {
-                try? oldStore.close()
-                if let temporaryMemoryStore { try? temporaryMemoryStore.close() }
+                AccountSession.closeLocalStoreLoggingFailure(oldStore, context: "deallocated session oldStore")
+                AccountSession.closeLocalStoreLoggingFailure(
+                    temporaryMemoryStore,
+                    context: "deallocated session temporaryMemoryStore"
+                )
                 return
             }
 
@@ -383,7 +407,7 @@ extension AppStore {
                     discardedSQLiteOutboxCount = try await session.wipeStaleDiskLocalStore(oldStore)
                     diskWipeSucceeded = true
                 } catch {
-                    try? oldStore.close()
+                    AccountSession.closeLocalStoreLoggingFailure(oldStore, context: "failed disk wipe oldStore")
                     diskWipeSucceeded = false
                     HCDiagnosticSink.record(
                         category: .app,
@@ -393,7 +417,24 @@ extension AppStore {
                     )
                 }
             } else {
-                _ = try? await oldStore.end(.signOut(forceDiscardOutbox: true))
+                // `oldStore` is an in-memory store whose writer & outbox drainers were already detached
+                // synchronously above (`cancelAllOutboxTasks()` + `eventRouter.resetForAccountUserChange`).
+                // Finalize its pool with explicit diagnostics, then still enforce any pending on-disk
+                // SQLite wipe so Fail-Closed isolation (`pendingLocalStoreDiskWipeDefaultsKey`) holds.
+                do {
+                    _ = try await oldStore.end(.signOut(forceDiscardOutbox: true))
+                } catch {
+                    AccountSession.closeLocalStoreLoggingFailure(
+                        oldStore,
+                        context: "failed end of previous in-memory LocalStore"
+                    )
+                    HCDiagnosticSink.record(
+                        category: .app,
+                        level: .error,
+                        title: "Failed to end previous in-memory LocalStore on user-id change",
+                        detail: error.localizedDescription
+                    )
+                }
                 if shouldReopenOnDisk, let diskTarget, session.hasPendingLocalStoreDiskWipe {
                     var staleToClose: LocalStore?
                     do {
@@ -407,7 +448,10 @@ extension AppStore {
                         staleToClose = nil
                         diskWipeSucceeded = true
                     } catch {
-                        try? staleToClose?.close()
+                        AccountSession.closeLocalStoreLoggingFailure(
+                            staleToClose,
+                            context: "failed retry wipe staleDisk"
+                        )
                         diskWipeSucceeded = false
                         HCDiagnosticSink.record(
                             category: .app,
@@ -444,9 +488,10 @@ extension AppStore {
 
             guard let self, !session.shouldAbortLocalStoreMount,
                   self.sharedData.messageCacheUserEpoch == resetEpoch else {
-                if let temporaryMemoryStore {
-                    try? temporaryMemoryStore.close()
-                }
+                AccountSession.closeLocalStoreLoggingFailure(
+                    temporaryMemoryStore,
+                    context: "superseded user-id reset temporaryMemoryStore"
+                )
                 return
             }
 
@@ -461,23 +506,18 @@ extension AppStore {
                 var reopenedTransferred = false
                 defer {
                     if !reopenedTransferred {
-                        do {
-                            try reopened.close()
-                        } catch {
-                            HCDiagnosticSink.record(
-                                category: .app,
-                                level: .warning,
-                                title: "Failed to close superseded reopened LocalStore during user-id reset",
-                                detail: error.localizedDescription
-                            )
-                        }
+                        AccountSession.closeLocalStoreLoggingFailure(
+                            reopened,
+                            context: "superseded reopened LocalStore during user-id reset"
+                        )
                     }
                 }
                 guard !session.shouldAbortLocalStoreMount,
                       self.sharedData.messageCacheUserEpoch == resetEpoch else {
-                    if let temporaryMemoryStore {
-                        try? temporaryMemoryStore.close()
-                    }
+                    AccountSession.closeLocalStoreLoggingFailure(
+                        temporaryMemoryStore,
+                        context: "post-reopen superseded temporaryMemoryStore"
+                    )
                     return
                 }
 
@@ -489,7 +529,10 @@ extension AppStore {
                             to: reopened
                         )
                     } catch {
-                        try? reopened.close()
+                        AccountSession.closeLocalStoreLoggingFailure(
+                            reopened,
+                            context: "failed cutover reopened LocalStore"
+                        )
                         reopenedTransferred = true
                         throw error
                     }
@@ -497,22 +540,19 @@ extension AppStore {
                           !session.shouldAbortLocalStoreMount,
                           self.sharedData.messageCacheUserEpoch == resetEpoch else {
                         if session.isClosed || self.sharedData.messageCacheUserEpoch != resetEpoch {
-                            try? temporaryMemoryStore.close()
+                            AccountSession.closeLocalStoreLoggingFailure(
+                                temporaryMemoryStore,
+                                context: "declined cutover temporaryMemoryStore"
+                            )
                         }
                         return
                     }
                     session.localStore = reopened
                     reopenedTransferred = true
-                    do {
-                        try temporaryMemoryStore.close()
-                    } catch {
-                        HCDiagnosticSink.record(
-                            category: .app,
-                            level: .warning,
-                            title: "Failed to close temporary in-memory LocalStore after cutover",
-                            detail: error.localizedDescription
-                        )
-                    }
+                    AccountSession.closeLocalStoreLoggingFailure(
+                        temporaryMemoryStore,
+                        context: "temporary in-memory LocalStore after cutover"
+                    )
                 } else {
                     session.localStore = reopened
                     reopenedTransferred = true

@@ -502,7 +502,7 @@ struct EventRouterTests {
         try await router.route(frame: SequencedSocketFrame(
             seq: 1,
             streamId: "stream-u1",
-            event: .newMessage(jid: key, message: makeMessage(id: "u1-m1", sessionKey: key, content: "old"))
+            event: .newMessage(chatJid: key, message: makeMessage(id: "u1-m1", sessionKey: key, content: "old"))
         ))
         router.beginResyncBuffering(targetCursor: 9, targetStreamId: "stream-u1")
         #expect(router.cursor == 1)

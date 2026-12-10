@@ -62,6 +62,11 @@ private struct SceneSelectionSeedObserver: View {
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+            // Single-pass convergence invariant: if `seedSelectionSynchronouslyIfPossible()` mutates
+            // `scene.selectedWorkspaceJid/SessionId` (or cache bootstrap updates `store.selected*`),
+            // any follow-up `onChange` hits `applySeedSelectionIfReady`'s fast-path guard
+            // (`selectedWorkspaceJid != nil && !isProvisionalReconcile && !canUpgradeZeroSessionSelection`)
+            // and returns immediately with zero state mutations.
             .onChange(of: selectionSeedTrigger, initial: true) { _, _ in
                 scene.seedSelectionSynchronouslyIfPossible()
             }

@@ -5,29 +5,6 @@ import HappyClawKit
 import HappyClawSession
 
 @MainActor
-extension AccountSession {
-    var hasPendingLocalStoreDiskWipe: Bool {
-        pendingPreMountDiskWipe || store.hasPersistedPendingLocalStoreDiskWipe()
-    }
-
-    var shouldAbortLocalStoreMount: Bool {
-        isClosed || activeEventRouter.isStopped || Task.isCancelled || !taskScope.isActive
-    }
-
-    func wipeStaleDiskLocalStore(_ staleStore: LocalStore) async throws -> Int {
-        let discardedOutbox = (try? await staleStore.reader.pendingOutboxCount()) ?? 0
-        #if DEBUG
-        if let override = localStoreWipeOverride {
-            try await override(staleStore)
-            return discardedOutbox
-        }
-        #endif
-        _ = try await staleStore.end(.signOut(forceDiscardOutbox: true))
-        return discardedOutbox
-    }
-}
-
-@MainActor
 public extension AccountSession {
     /// Exposes the read-only reactive message stream for `sessionKey` via
     /// `LocalStoreObservation` (backed by `GRDB.AsyncValueObservation`, RFC-0001 Amendment 2 D10, no `GRDBQuery`).
@@ -105,7 +82,7 @@ public extension AccountSession {
                                         continue
                                     }
                                 } catch {
-                                    try? staleToClose?.close()
+                                    Self.closeLocalStoreLoggingFailure(staleToClose, context: "pre-mount wipe failure")
                                     failedClosedToInMemory = true
                                     store.markPendingLocalStoreDiskWipe(true)
                                     HCDiagnosticSink.record(
@@ -150,7 +127,7 @@ public extension AccountSession {
                             #endif
                             if shouldAbortLocalStoreMount {
                                 if isClosed, let existingTemp = localStore, existingTemp !== candidate {
-                                    try? existingTemp.close()
+                                    Self.closeLocalStoreLoggingFailure(existingTemp, context: "aborted mount temp store")
                                 }
                                 return nil
                             }
@@ -194,13 +171,13 @@ public extension AccountSession {
                                         to: candidate
                                     )
                                 } catch {
-                                    try? candidate.close()
+                                    Self.closeLocalStoreLoggingFailure(candidate, context: "failed cutover candidate")
                                     candidateTransferred = true
                                     throw error
                                 }
                                 if shouldAbortLocalStoreMount {
                                     if isClosed {
-                                        try? existingTemp.close()
+                                        Self.closeLocalStoreLoggingFailure(existingTemp, context: "closed session post-cutover temp")
                                     }
                                     return nil
                                 }
@@ -213,7 +190,7 @@ public extension AccountSession {
                                     }
                                     continue
                                 }
-                                try? existingTemp.close()
+                                Self.closeLocalStoreLoggingFailure(existingTemp, context: "migrated temporary in-memory store")
                                 routerAlreadyAttached = true
                             }
                             pendingDiskResetTarget = nil
@@ -225,14 +202,14 @@ public extension AccountSession {
                                 mountedCandidate = existingTemp
                                 routerAlreadyAttached = true
                             } else {
-                                mountedCandidate = try LocalStore.openInMemory(account: identity)
+                                mountedCandidate = try openInMemoryLocalStore(account: identity)
                             }
                             break
                         }
                     }
                     guard let mountedCandidate, !shouldAbortLocalStoreMount else {
                         if let mountedCandidate, mountedCandidate !== localStore {
-                            try? mountedCandidate.close()
+                            Self.closeLocalStoreLoggingFailure(mountedCandidate, context: "unmounted aborted candidate")
                         }
                         return nil
                     }

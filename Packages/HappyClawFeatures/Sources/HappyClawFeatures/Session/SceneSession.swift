@@ -429,39 +429,13 @@ public final class SceneSession: Identifiable {
         persistsSessionState: Bool
     ) -> (workspaceJid: String, sessionId: String?)? {
         guard !workspaces.isEmpty else { return nil }
-        var sessionIdsByWorkspace: [String: [String]] = [:]
-        for ws in Set([savedWorkspaceJid, workspaces.first?.jid].compactMap { $0 }) {
-            if let ids = sessionsByWorkspace[ws]?.map(\.id), !ids.isEmpty {
-                sessionIdsByWorkspace[ws] = ids
-            }
-        }
         let decision = resolveSeedSelection(
-            SeedSelectionInputs(
-                isConnected: true,
-                workspaceJids: workspaces.map(\.jid),
-                sessionIdsByWorkspace: sessionIdsByWorkspace,
-                hasBlockingPendingSystemRoute: false,
-                needsLiveBootstrapAfterCacheHydration: true,
-                hasAuthenticatedUser: false,
-                isLoadingSessions: false,
-                hasPendingLiveBootstrapTask: true,
-                storeSelectedWorkspaceJid: nil,
-                storeSelectedSessionId: nil,
-                pendingOpenChatDetail: false,
-                populatedMessageSessionKeys: [],
-                nonEmptyPlaceholderSessionKeys: [],
-                persistsSessionState: persistsSessionState,
+            .cacheHydration(
+                workspaces: workspaces,
+                sessionsByWorkspace: sessionsByWorkspace,
                 savedWorkspaceJid: savedWorkspaceJid,
                 savedSessionId: savedSessionId,
-                sceneSelectedWorkspaceJid: nil,
-                sceneSelectedSessionId: nil,
-                sceneExpandedWorkspaces: [],
-                hasProvisionalCacheSeed: false,
-                hasActiveNewSessionSheet: false,
-                hasComposerDraftText: false,
-                hasComposerAttachments: false,
-                selectedTab: .chat,
-                chatInboxPresented: false
+                persistsSessionState: persistsSessionState
             )
         )
         switch decision {
@@ -473,6 +447,52 @@ public final class SceneSession: Identifiable {
              let .selectSession(workspaceJid, sessionId, _, _, _, _, _):
             return (workspaceJid, sessionId)
         }
+    }
+}
+
+extension SceneSession.SeedSelectionInputs {
+    /// Named preset for `AppStore.hydrateFromDiskCache()` cold-start SWR directory seeding before
+    /// live `/api/auth/me` and `/api/groups` reconciliation completes.
+    nonisolated static func cacheHydration(
+        workspaces: [WorkspaceGroup],
+        sessionsByWorkspace: [String: [SessionInfo]],
+        savedWorkspaceJid: String?,
+        savedSessionId: String?,
+        persistsSessionState: Bool
+    ) -> Self {
+        var sessionIdsByWorkspace: [String: [String]] = [:]
+        for ws in Set([savedWorkspaceJid, workspaces.first?.jid].compactMap { $0 }) {
+            if let ids = sessionsByWorkspace[ws]?.map(\.id), !ids.isEmpty {
+                sessionIdsByWorkspace[ws] = ids
+            }
+        }
+        return Self(
+            isConnected: true,
+            workspaceJids: workspaces.map(\.jid),
+            sessionIdsByWorkspace: sessionIdsByWorkspace,
+            hasBlockingPendingSystemRoute: false,
+            needsLiveBootstrapAfterCacheHydration: true,
+            hasAuthenticatedUser: false,
+            isLoadingSessions: false,
+            hasPendingLiveBootstrapTask: true,
+            storeSelectedWorkspaceJid: nil,
+            storeSelectedSessionId: nil,
+            pendingOpenChatDetail: false,
+            populatedMessageSessionKeys: [],
+            nonEmptyPlaceholderSessionKeys: [],
+            persistsSessionState: persistsSessionState,
+            savedWorkspaceJid: savedWorkspaceJid,
+            savedSessionId: savedSessionId,
+            sceneSelectedWorkspaceJid: nil,
+            sceneSelectedSessionId: nil,
+            sceneExpandedWorkspaces: [],
+            hasProvisionalCacheSeed: false,
+            hasActiveNewSessionSheet: false,
+            hasComposerDraftText: false,
+            hasComposerAttachments: false,
+            selectedTab: .chat,
+            chatInboxPresented: false
+        )
     }
 }
 

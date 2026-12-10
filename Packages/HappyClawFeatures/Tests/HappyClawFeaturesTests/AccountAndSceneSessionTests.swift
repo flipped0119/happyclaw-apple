@@ -1995,6 +1995,18 @@ struct AccountAndSceneSessionTests {
     func seedSelectionDecisionTableCoversAllBranchesAndOrphanedSavedSession(_ testCase: SeedDecisionCase) {
         let actual = SceneSession.resolveSeedSelection(testCase.inputs)
         #expect(actual == testCase.expected)
+
+        let cachePreset = SceneSession.SeedSelectionInputs.cacheHydration(
+            workspaces: [WorkspaceGroup(jid: "web:ws1", name: "WS1", folder: "ws1")],
+            sessionsByWorkspace: ["web:ws1": [SessionInfo(id: "s1", name: "S1", createdAt: "2026-12-09T00:00:00Z")]],
+            savedWorkspaceJid: "web:ws1",
+            savedSessionId: "s1",
+            persistsSessionState: true
+        )
+        #expect(cachePreset.needsLiveBootstrapAfterCacheHydration)
+        #expect(!cachePreset.hasAuthenticatedUser)
+        #expect(cachePreset.hasPendingLiveBootstrapTask)
+        #expect(cachePreset.sessionIdsByWorkspace["web:ws1"] == ["s1"])
     }
 
     @Test("Repeated synchronous seed calls are idempotent and mid-refresh user session switch is never overwritten")
@@ -2934,6 +2946,137 @@ struct AccountAndSceneSessionTests {
         await sessionC.closeAndWait(reason: .switchAccount)
         let verifyC = try LocalStore.open(account: accountC, rootDirectory: localRoot)
         #expect(try await verifyC.end(.signOut(forceDiscardOutbox: true)) == .deletedDirectory)
+    }
+
+    @Test("In-memory LocalStore fallback open failure emits diagnostic on mid-mount and mounted user-id resets without leaking u1 data, and recovers on next mount")
+    func inMemoryFallbackOpenFailureEmitsDiagnosticAndRecoversOnNextMount() async throws {
+        struct InjectedInMemoryOpenError: LocalizedError {
+            var errorDescription: String? { "simulated in-memory SQLite open failure" }
+        }
+
+        let suite = "io.happyclaw.tests.inmem-open-fail.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        let localRoot = tempRoot.appendingPathComponent("localstore", isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+
+        let env = AppEnvironment(
+            keychain: SessionTestCredentials(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            stateCacheDirectory: tempRoot.appendingPathComponent("cache", isDirectory: true),
+            localStoreRootDirectory: localRoot,
+            outboxDirectory: tempRoot.appendingPathComponent("outbox", isDirectory: true),
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+
+        // Part 1: Mid-mount `user.id` change when temporary in-memory `LocalStore` open throws.
+        let serverMid = "https://inmem-fail-mid.example"
+        let accountMid = try AccountIdentityKey(serverURL: serverMid, userId: "alice")
+        do {
+            let seededU1 = try LocalStore.open(account: accountMid, rootDirectory: localRoot)
+            let router = EventRouter()
+            await router.attach(localStore: seededU1)
+            try await router.commitOutboxUpsert(
+                LocalOutboxEntry(
+                    clientMessageId: "u1-mid-secret",
+                    sessionKey: "web:ws1#agent:s1",
+                    content: "u1 stale outbox",
+                    timestamp: "2026-12-10T00:00:00Z"
+                )
+            )
+            await router.stop()
+            try seededU1.close()
+        }
+
+        let (_, sessionMid) = env.replaceSession(
+            reason: .switchAccount,
+            state: .restoring,
+            serverURL: serverMid,
+            username: "alice"
+        )
+        sessionMid.store.activateIdentity(serverURL: serverMid, username: "alice")
+        defaults.set("u1", forKey: sessionMid.store.scopedDefaultsKey(AppStore.lastUserIdDefaultsKey))
+        sessionMid.store.sharedData.cachedAccountUserId = "u1"
+        sessionMid.inMemoryLocalStoreOpenOverride = { _ in
+            throw InjectedInMemoryOpenError()
+        }
+        let midGate = FirstInvocationGate()
+        sessionMid.localStoreOpenBeforeReturnHook = {
+            await midGate.interceptIfFirstInvocation()
+        }
+
+        let capturedMid = LockedEvents()
+        try await HCDiagnosticSink.withScopedHandler({ capturedMid.append($0) }) {
+            let mountTask = Task { @MainActor in
+                await sessionMid.mountLocalStoreIfNeeded(
+                    rootDirectory: localRoot,
+                    cacheDirectory: nil,
+                    allowDiskOpen: true
+                )
+            }
+            await midGate.waitUntilFirstInvocationEntered()
+            sessionMid.store.reconcileAuthenticatedAccountUser(
+                UserPublic(id: "u2", username: "alice", displayName: "Alice 2", role: "admin")
+            )
+            #expect(sessionMid.localStore == nil)
+            #expect(sessionMid.store.hasPersistedPendingLocalStoreDiskWipe())
+            #expect(capturedMid.events.contains {
+                $0.level == .error
+                    && $0.title == "Failed to open temporary in-memory LocalStore during mid-mount user-id change"
+                    && $0.detail?.contains("simulated in-memory SQLite open failure") == true
+            })
+
+            // Once `openAsync` resumes, the epoch fence wipes `u1`'s disk SQLite file and mounts a clean disk store for `u2`.
+            await midGate.releaseFirstInvocation()
+            _ = await mountTask.value
+        }
+
+        #expect(sessionMid.localStore?.databaseURL != nil)
+        #expect(!sessionMid.store.hasPersistedPendingLocalStoreDiskWipe())
+        let midOutbox = try await #require(sessionMid.localStoreReader).fetchOutbox()
+        #expect(midOutbox.isEmpty)
+
+        // Part 2: Already-mounted `user.id` change when temporary in-memory `LocalStore` open throws
+        // AND disk wipe initially fails -> degrades cleanly to `localStore == nil` with `pendingLocalStoreDiskWipe`
+        // still enforced, then recovers on the next `mountLocalStoreIfNeeded` once transient errors clear.
+        sessionMid.localStoreWipeOverride = { _ in
+            throw InjectedInMemoryOpenError()
+        }
+        let capturedMounted = LockedEvents()
+        try await HCDiagnosticSink.withScopedHandler({ capturedMounted.append($0) }) {
+            sessionMid.store.reconcileAuthenticatedAccountUser(
+                UserPublic(id: "u3", username: "alice", displayName: "Alice 3", role: "admin")
+            )
+            #expect(sessionMid.localStore == nil)
+            await sessionMid.userChangeLocalStoreResetTask?.value
+        }
+        #expect(capturedMounted.events.contains {
+            $0.level == .error
+                && $0.title == "Failed to open temporary in-memory LocalStore during user-id change reset"
+                && $0.detail?.contains("simulated in-memory SQLite open failure") == true
+        })
+        #expect(sessionMid.store.hasPersistedPendingLocalStoreDiskWipe())
+        #expect(sessionMid.localStore == nil)
+
+        // Clear transient overrides: next `mountLocalStoreIfNeeded` executes the persisted disk wipe and recovers.
+        sessionMid.inMemoryLocalStoreOpenOverride = nil
+        sessionMid.localStoreWipeOverride = nil
+        _ = await sessionMid.mountLocalStoreIfNeeded(
+            rootDirectory: localRoot,
+            cacheDirectory: nil,
+            allowDiskOpen: true
+        )
+        #expect(sessionMid.localStore?.databaseURL != nil)
+        #expect(!sessionMid.store.hasPersistedPendingLocalStoreDiskWipe())
+        await sessionMid.closeAndWait(reason: .signOut(forceDiscardOutbox: true))
     }
     #endif
 
