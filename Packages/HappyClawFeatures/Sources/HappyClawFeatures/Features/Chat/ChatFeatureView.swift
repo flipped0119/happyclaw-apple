@@ -219,7 +219,7 @@ struct ChatFeatureView: View {
                                     // deduplicated by oldest message ID so short conversations never enter a reload loop.
                                     // 本地放出只跟手指走：初始定位期间远离底部不算，否则打开时会一页页放满。
                                     guard !scene.isLoadingOlderMessages,
-                                          scroll.isUserScrolling || (scroll.isFarFromBottom && (rendered.startIndex == 0 || scroll.hasSettledInitialScroll)),
+                                          scroll.isUserScrolling || (scroll.isFarFromBottom && (rendered.startIndex == 0 || (scroll.hasSettledInitialScroll && !scroll.isRestoringAnchor))),
                                           let oldestId = rendered.first?.id,
                                           oldestId != lastAutoPaginatedOldestId else {
                                         return
