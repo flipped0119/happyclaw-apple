@@ -35,6 +35,8 @@ struct ChatFeatureView: View {
     @Namespace private var floatingGlassNS
     @State private var todosExpanded = false
     @State private var isContentUnderTopBar = false
+    @State private var chatColumnHeight: CGFloat = 0
+    @State private var composerHeight: CGFloat = 0
     /// Owns every programmatic movement of the list; the view only forwards events to it.
     @State var scroll = ChatScrollController()
     @State var viewport = SwiftUIChatViewportAdapter()
@@ -72,6 +74,22 @@ struct ChatFeatureView: View {
             hasVerticalSideToolbar: false
         )
         #endif
+    }
+
+    /// macOS: an empty, idle session lifts the composer to the middle of the column (#189).
+    private var centersComposer: Bool {
+        let loading = scene.activeSessionKey.map { store.loadingMessageKeys.contains($0) } ?? false
+        return HCReadingColumnPolicy.centersComposer(
+            isMac: HCReadingColumnPolicy.isMacPlatform,
+            hasMessages: !scene.activeMessages.isEmpty,
+            isLoading: loading,
+            isStreaming: scene.activeReducer.shouldDisplayLiveTurn
+        )
+    }
+
+    private var centeredComposerLift: CGFloat {
+        guard centersComposer else { return 0 }
+        return HCReadingColumnPolicy.centeredComposerLift(containerHeight: chatColumnHeight, composerHeight: composerHeight)
     }
 
     var horizontalPadding: CGFloat {
@@ -245,7 +263,7 @@ struct ChatFeatureView: View {
                     }
                     .padding(.horizontal, horizontalPadding)
                     .padding(.top, 10)
-                    .frame(maxWidth: 860)
+                    .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
                     .frame(maxWidth: .infinity)
                     .coordinateSpace(.named(Self.contentSpace))
                 }
@@ -354,7 +372,7 @@ struct ChatFeatureView: View {
                                     .accessibilityLabel(scroll.unseenCount > 0 ? "有 \(scroll.unseenCount) 条新消息，点击回到底部" : "快速回到底部最新消息")
                                 }
                             }
-                            .frame(maxWidth: 860)
+                            .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
                             .padding(.horizontal, horizontalPadding)
                             .padding(.bottom, 8)
                             .frame(maxWidth: .infinity)
@@ -420,7 +438,7 @@ struct ChatFeatureView: View {
                 // Multi-task delegated background work items strip above composer
                 if !scene.activeSessionDelegations.isEmpty || scene.workspaceWorkItemsError != nil {
                     DelegatedTasksStripView()
-                        .frame(maxWidth: 860)
+                        .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
                         .padding(.horizontal, horizontalPadding)
                         .padding(.bottom, 6)
                         .frame(maxWidth: .infinity)
@@ -433,15 +451,19 @@ struct ChatFeatureView: View {
                     isComposerFocused: $isComposerFocused,
                     isKeyboardActive: isKeyboardActive
                 )
-                .frame(maxWidth: HCComposerLayoutPolicy.composerMaxWidth)
+                .frame(maxWidth: HCReadingColumnPolicy.composerMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
                 .padding(.horizontal, composerHorizontalPadding)
                 .padding(.top, 4)
                 .padding(.bottom, isKeyboardActive ? 4 : 0)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+                .padding(.bottom, centeredComposerLift)
                 .frame(maxWidth: .infinity)
                 .background(palette.canvas.ignoresSafeArea(edges: .bottom))
+                .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: centersComposer)
                 .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: scene.activeFollowUps.count)
             }
             .background(palette.canvas.ignoresSafeArea())
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatColumnHeight = $0 }
             .onChange(of: scroll.scrollActionCount) { _, _ in
                 HCHaptics.light()
             }

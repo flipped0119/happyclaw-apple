@@ -197,7 +197,8 @@ struct SessionListRowView: View, Equatable {
                 .foregroundStyle(state.isAutomationRun ? palette.textSecondary : palette.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            if let workspaceTag = state.workspaceTag {
+            if let workspaceTag = state.workspaceTag,
+               HCSessionRowTagPolicy.showsInlineWorkspaceTag(isCompactDesktop: isCompactDesktop) {
                 Text(workspaceTag)
                     .font(.system(size: 11))
                     .foregroundStyle(palette.textMuted)
@@ -207,6 +208,7 @@ struct SessionListRowView: View, Equatable {
             Spacer(minLength: 6)
             trailingView
         }
+        .help(state.workspaceTag.map { "\(state.title) · \($0)" } ?? state.title)
         .frame(minHeight: 30)
         .padding(.horizontal, 8)
         .padding(.vertical, 2)
