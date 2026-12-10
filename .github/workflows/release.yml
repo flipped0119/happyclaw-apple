@@ -15,6 +15,8 @@ name: Release
 # "Release tests" commit status; a later release of the same commit (say macOS after iOS, or a
 # retry after an upload failure) skips them. force_tests reruns them, skip_tests is an emergency
 # override that skips them without marking the commit as tested.
+# A squash-merged PR whose head has the same tree and passed the unit and UI test jobs counts as
+# tested too, so merging an up-to-date PR and releasing does not rerun the same tests.
 #
 # TestFlight and the macOS package then run one after the other, so on the self-hosted Mac they
 # never compete for disk or a runner instance.
@@ -128,8 +130,25 @@ jobs:
           tested=false
           state="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/status" \
             --jq '[.statuses[] | select(.context == "Release tests")][0].state // ""' 2>/dev/null || true)"
-          if [ "$state" = "success" ] && [ -z "$FORCE_TESTS" ]; then
-            tested=true
+          tested_via=""
+          if [ -z "$FORCE_TESTS" ]; then
+            if [ "$state" = "success" ]; then
+              tested=true; tested_via="this commit"
+            else
+              # A squash merge of an up-to-date PR has the same tree as the PR head. If the PR's CI
+              # already ran the unit tests and UI tests on that tree, the same code was tested.
+              tree="$(gh api "repos/${GITHUB_REPOSITORY}/git/commits/${sha}" --jq .tree.sha 2>/dev/null || true)"
+              for head in $(gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/pulls" --jq '.[].head.sha' 2>/dev/null || true); do
+                head_tree="$(gh api "repos/${GITHUB_REPOSITORY}/git/commits/${head}" --jq .tree.sha 2>/dev/null || true)"
+                [ -n "$tree" ] && [ "$head_tree" = "$tree" ] || continue
+                ok="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${head}/check-runs?per_page=100" --jq '
+                  [.check_runs[] | select(.name == "SwiftPM Unit Tests" or (.name | startswith("iOS UI Tests")))] as $r
+                  | ($r | map(select(.name == "SwiftPM Unit Tests" and .conclusion == "success")) | length > 0)
+                    and ($r | map(select((.name | startswith("iOS UI Tests")) and .conclusion == "success")) | length > 0)
+                    and ($r | map(select(.conclusion != "success")) | length == 0)' 2>/dev/null || echo false)"
+                if [ "$ok" = true ]; then tested=true; tested_via="PR head ${head::12} (same tree)"; break; fi
+              done
+            fi
           fi
           {
             echo "sha=$sha"
@@ -142,7 +161,7 @@ jobs:
             echo "- TestFlight: $ios"
             echo "- macOS: $macos"
             if [ "$tested" = true ]; then
-              echo "- Release tests: already passed for this commit, skipped"
+              echo "- Release tests: already passed on ${tested_via}, skipped"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
