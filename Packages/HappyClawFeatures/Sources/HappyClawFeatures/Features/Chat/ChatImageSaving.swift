@@ -53,6 +53,9 @@ enum HCPhotoLibrarySaver {
 
     @MainActor private static var inFlight: Set<String> = []
 
+    /// Single-flight key for a message attachment, shared by the context menu and the viewer.
+    static func attachmentKey(_ messageId: String, _ index: Int) -> String { "\(messageId)#\(index)" }
+
     /// Single-flight entry for save buttons, per image `key`: repeated taps on the same image while
     /// its original is loading or the save is running are ignored (with a toast), so the library
     /// never gets duplicates; other images stay independent.

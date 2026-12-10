@@ -58,4 +58,23 @@ struct MarkdownImageStoreTests {
         #expect(!MarkdownImageStore.allowsRemoteURL(URL(string: ipURL(224, 0, 0, 1))!))
         #expect(MarkdownImageStore.allowsRemoteURL(URL(string: "https://[2001:4860::8888]/a.png")!))
     }
+
+    @Test func reservedIPv4BlocksAreExactNotSixteenBitWide() {
+        func ip(_ a: UInt32, _ b: UInt32, _ c: UInt32, _ d: UInt32) -> UInt32 { a << 24 | b << 16 | c << 8 | d }
+        #expect(!MarkdownImageStore.isPublicIPv4(ip(203, 0, 113, 9)))
+        #expect(MarkdownImageStore.isPublicIPv4(ip(203, 0, 114, 9)))
+        #expect(!MarkdownImageStore.isPublicIPv4(ip(198, 51, 100, 1)))
+        #expect(MarkdownImageStore.isPublicIPv4(ip(198, 51, 101, 1)))
+        #expect(!MarkdownImageStore.isPublicIPv4(ip(192, 0, 2, 1)))
+        #expect(MarkdownImageStore.isPublicIPv4(ip(192, 0, 3, 1)))
+        #expect(!MarkdownImageStore.isPublicIPv4(ip(100, 64, 0, 1)))
+        #expect(MarkdownImageStore.isPublicIPv4(ip(100, 128, 0, 1)))
+    }
+
+    @Test func ipv6FormsEmbeddingPrivateIPv4AreRefused() {
+        for host in ["[2002:a00:1::1]", "[64:ff9b::a00:1]"] {
+            #expect(!MarkdownImageStore.allowsRemoteURL(URL(string: "https://\(host)/a.png")!), "\(host)")
+        }
+        #expect(MarkdownImageStore.allowsRemoteURL(URL(string: "https://[2002:808:808::1]/a.png")!))
+    }
 }

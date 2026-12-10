@@ -283,7 +283,7 @@ struct MessageAttachmentsView: View {
                 Button {
                     HCHaptics.selection()
                     Task {
-                        await HCPhotoLibrarySaver.saveOnce(key: "\(messageId)#\(attachmentIndex)", toast: store.showToast) {
+                        await HCPhotoLibrarySaver.saveOnce(key: HCPhotoLibrarySaver.attachmentKey(messageId, attachmentIndex), toast: store.showToast) {
                             var original: Data?
                             if item.hasOriginal == true {
                                 original = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: attachmentIndex)
@@ -418,7 +418,7 @@ private struct ImageAttachmentLightboxView: View {
                     if HCPhotoLibrarySaver.isSupported {
                         Button {
                             Task {
-                                await HCPhotoLibrarySaver.saveOnce(key: "\(messageId)#\(attachmentIndex)", toast: store.showToast) {
+                                await HCPhotoLibrarySaver.saveOnce(key: HCPhotoLibrarySaver.attachmentKey(messageId, attachmentIndex), toast: store.showToast) {
                                     var bytes = originalRawData
                                     if bytes == nil, attachment.hasOriginal == true {
                                         bytes = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: attachmentIndex)

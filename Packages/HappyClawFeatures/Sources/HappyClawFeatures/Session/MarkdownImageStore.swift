@@ -46,7 +46,8 @@ final class MarkdownImageStore {
         cache.totalCostLimit = 128 * 1024 * 1024
         return cache
     }()
-    private var inFlight: [String: Task<Data?, Never>] = [:]
+    private struct Flight { let task: Task<Data?, Never>; var waiters: Int }
+    private var inFlight: [String: Flight] = [:]
     func decoded(forKey key: String) -> Decoded? { decodedCache.object(forKey: key as NSString) }
     func storeDecoded(_ decoded: Decoded, forKey key: String) {
         let cost = decoded.data.count + decoded.bitmap.cgImage.bytesPerRow * decoded.bitmap.cgImage.height
@@ -152,6 +153,12 @@ final class MarkdownImageStore {
             if b[0..<10].allSatisfy({ $0 == 0 }), b[10] == 0xff, b[11] == 0xff {
                 return isPublicIPv4(UInt32(b[12]) << 24 | UInt32(b[13]) << 16 | UInt32(b[14]) << 8 | UInt32(b[15]))
             }
+            if b[0] == 0x20, b[1] == 0x02 {                                  // 6to4 embeds an IPv4
+                return isPublicIPv4(UInt32(b[2]) << 24 | UInt32(b[3]) << 16 | UInt32(b[4]) << 8 | UInt32(b[5]))
+            }
+            if b[0..<4] == [0x00, 0x64, 0xff, 0x9b], b[4..<12].allSatisfy({ $0 == 0 }) {  // NAT64
+                return isPublicIPv4(UInt32(b[12]) << 24 | UInt32(b[13]) << 16 | UInt32(b[14]) << 8 | UInt32(b[15]))
+            }
             if b[0..<15].allSatisfy({ $0 == 0 }) { return false }           // :: and ::1
             if b[0] & 0xfe == 0xfc || b[0] == 0xff { return false }          // fc00::/7, multicast
             if b[0] == 0xfe, b[1] & 0x80 == 0x80 { return false }            // fe80::/10, fec0::/10
@@ -161,15 +168,15 @@ final class MarkdownImageStore {
         return true
     }
 
-    private nonisolated static func isPublicIPv4(_ ip: UInt32) -> Bool {
-        let a = ip >> 24, b = (ip >> 16) & 0xff
-        switch (a, b) {
-        case (0, _), (10, _), (127, _), (169, 254), (192, 168): return false
-        case (172, 16...31), (100, 64...127): return false
-        case (192, 0), (198, 18...19), (198, 51), (203, 0): return false     // special-use, benchmarking, docs
-        case (224..., _): return false                                       // multicast, reserved
-        default: return true
-        }
+    /// Non-public IPv4 blocks as (network, prefix length).
+    private nonisolated static let reservedIPv4: [(UInt32, UInt32)] = [
+        (0x0000_0000, 8), (0x0A00_0000, 8), (0x6440_0000, 10), (0x7F00_0000, 8), (0xA9FE_0000, 16),
+        (0xAC10_0000, 12), (0xC000_0000, 24), (0xC000_0200, 24), (0xC0A8_0000, 16), (0xC612_0000, 15),
+        (0xC633_6400, 24), (0xCB00_7100, 24), (0xE000_0000, 3),   // last: multicast and reserved
+    ]
+
+    nonisolated static func isPublicIPv4(_ ip: UInt32) -> Bool {
+        !reservedIPv4.contains { net, bits in (ip ^ net) >> (32 - bits) == 0 }
     }
 
     /// Redirects stay on allowed hosts and stop after 5 hops.
@@ -203,11 +210,30 @@ final class MarkdownImageStore {
             flightKey = "workspace:" + (workspace?.workspaceJid ?? "") + "#" + (workspace?.sessionId ?? "") + ":" + path
         }
         // Rows showing the same image share one request instead of each downloading it.
-        if let running = inFlight[flightKey] { return await running.value }
-        let task = Task { await fetch(source, workspace: workspace, scope: scope) }
-        inFlight[flightKey] = task
-        defer { inFlight[flightKey] = nil }
-        return await task.value
+        // The download is cancelled once every row waiting on it has gone away.
+        let task: Task<Data?, Never>
+        if let running = inFlight[flightKey] {
+            task = running.task
+            inFlight[flightKey]?.waiters += 1
+        } else {
+            task = Task { await fetch(source, workspace: workspace, scope: scope) }
+            inFlight[flightKey] = Flight(task: task, waiters: 1)
+        }
+        let result = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.leave(flightKey, task: task) }
+        }
+        if !Task.isCancelled { leave(flightKey, task: task) }
+        return Task.isCancelled ? nil : result
+    }
+
+    private func leave(_ key: String, task: Task<Data?, Never>) {
+        guard var flight = inFlight[key], flight.task == task else { return }
+        flight.waiters -= 1
+        if flight.waiters > 0 { inFlight[key] = flight; return }
+        inFlight[key] = nil
+        task.cancel()
     }
 
     private func fetch(_ source: MarkdownImageSource,
