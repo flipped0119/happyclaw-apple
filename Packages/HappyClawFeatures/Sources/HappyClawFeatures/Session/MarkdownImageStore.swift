@@ -102,10 +102,11 @@ final class MarkdownImageStore {
 
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
             let tooLarge = lock.withLock {
+                guard !finished else { return false }  // chunks racing a cancel are dropped
                 data.append(chunk)
                 return data.count > MarkdownImageStore.byteLimit
             }
-            if tooLarge { dataTask.cancel(); finish(nil) }
+            if tooLarge { dataTask.cancel(); finish(nil); lock.withLock { data = Data() } }
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -137,18 +138,33 @@ final class MarkdownImageStore {
               let host = url.host()?.lowercased(), !host.isEmpty else { return false }
         if host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local") { return false }
         let bare = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        let octets = bare.split(separator: ".").compactMap { UInt8($0) }
-        if octets.count == 4, bare.split(separator: ".").count == 4 {
-            switch (octets[0], octets[1]) {
-            case (0, _), (10, _), (127, _), (169, 254), (192, 168): return false
-            case (172, 16...31), (100, 64...127): return false
-            default: return true
+        // Parse with the system resolver's own rules so decimal / hex / short forms
+        // (`2130706433`, `0x7f000001`, `127.1`) and IPv4-mapped IPv6 cannot slip past.
+        var v4 = in_addr()
+        if inet_aton(bare, &v4) != 0 { return isPublicIPv4(UInt32(bigEndian: v4.s_addr)) }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, bare, &v6) == 1 {
+            let b = withUnsafeBytes(of: v6) { Array($0) }
+            if b[0..<10].allSatisfy({ $0 == 0 }), b[10] == 0xff, b[11] == 0xff {
+                return isPublicIPv4(UInt32(b[12]) << 24 | UInt32(b[13]) << 16 | UInt32(b[14]) << 8 | UInt32(b[15]))
             }
+            if b[0..<15].allSatisfy({ $0 == 0 }) { return false }           // :: and ::1
+            if b[0] & 0xfe == 0xfc || b[0] == 0xff { return false }          // fc00::/7, multicast
+            if b[0] == 0xfe, b[1] & 0x80 == 0x80 { return false }            // fe80::/10, fec0::/10
+            return true
         }
-        if bare.contains(":") {
-            return !(bare == "::1" || bare == "::" || bare.hasPrefix("fe80") || bare.hasPrefix("fc") || bare.hasPrefix("fd"))
-        }
+        // Names are allowed; a public name resolving to a private address is not detected here.
         return true
+    }
+
+    private nonisolated static func isPublicIPv4(_ ip: UInt32) -> Bool {
+        let a = ip >> 24, b = (ip >> 16) & 0xff
+        switch (a, b) {
+        case (0, _), (10, _), (127, _), (169, 254), (192, 168): return false
+        case (172, 16...31), (100, 64...127): return false
+        case (224..., _): return false                                       // multicast, reserved
+        default: return true
+        }
     }
 
     /// Redirects stay on allowed hosts and stop after 5 hops.

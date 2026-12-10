@@ -104,19 +104,19 @@ struct MarkdownImageView: View {
 
     private func load() async {
         guard let images = store.accountSession?.markdownImageStore else { phase = .failed("图片无法加载"); return }
-        if case .remote(let url) = source, !remoteAllowed,
+        let slot = (sessionKey ?? "") + "|" + identity
+        if case .remote(let url) = source, !remoteAllowed, images.decoded(forKey: slot) == nil,
            images.cachedData(forKey: MarkdownImageStore.remoteCacheKey(url)) == nil {
             guard MarkdownImageStore.allowsRemoteURL(url) else { phase = .failed("仅支持加载公网 https 外链图片"); return }
             phase = .awaitingConsent(url.host() ?? url.absoluteString)
             return
         }
-        let slot = (sessionKey ?? "") + "|" + identity
         if let restored = images.decoded(forKey: slot) {
             phase = .loaded(restored.data, restored.bitmap, slot: slot)
         } else if case .loaded(_, _, let shown) = phase, shown == slot {} else { phase = .loading }
         guard let data = await images.load(source, sessionKey: sessionKey, for: store) else {
             // A failed refresh keeps a still-valid image that was restored for this slot.
-            if !Task.isCancelled, !(phaseIsLoaded) { phase = .failed("图片无法加载") }
+            if !Task.isCancelled, !phaseIsLoaded { phase = .failed("图片无法加载") }
             return
         }
         let bitmap = await OffMainWork.run(priority: .userInitiated) {

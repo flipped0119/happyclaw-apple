@@ -39,9 +39,10 @@ public enum MarkdownImageSource: Sendable, Equatable, Hashable {
             return .remote(url)
         }
         if value.contains(":") { return nil } // data:, file:, javascript: ...
+        // Strip query / fragment before decoding so an encoded `%3F` stays part of the file name.
+        if let cut = value.firstIndex(where: { $0 == "?" || $0 == "#" }) { value = String(value[..<cut]) }
         var path = value.removingPercentEncoding ?? value
         if path.contains(":") { return nil } // also after decoding, e.g. `a%3Ab.png`
-        if let cut = path.firstIndex(where: { $0 == "?" || $0 == "#" }) { path = String(path[..<cut]) }
         while path.hasPrefix("./") { path.removeFirst(2) }
         while path.hasPrefix("/") { path.removeFirst() }
         let parts = path.split(separator: "/", omittingEmptySubsequences: true)

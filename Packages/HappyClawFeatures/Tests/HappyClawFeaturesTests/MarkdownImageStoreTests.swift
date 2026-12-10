@@ -50,4 +50,12 @@ struct MarkdownImageStoreTests {
         for u in refused { #expect(!MarkdownImageStore.allowsRemoteURL(URL(string: u)!), "\(u)") }
         #expect(!MarkdownImageStore.allowsRemoteRedirect(to: URL(string: ipURL(192, 168, 1, 5)), count: 1))
     }
+
+    @Test func alternateAddressSpellingsAreNormalizedBeforeTheCheck() {
+        for host in ["2130706433", "0x7f000001", "[::ffff:7f00:1]", "[fe80::1]", "[fec0::1]", "[ff02::1]"] {
+            #expect(!MarkdownImageStore.allowsRemoteURL(URL(string: "https://\(host)/a.png")!), "\(host)")
+        }
+        #expect(!MarkdownImageStore.allowsRemoteURL(URL(string: ipURL(224, 0, 0, 1))!))
+        #expect(MarkdownImageStore.allowsRemoteURL(URL(string: "https://[2001:4860::8888]/a.png")!))
+    }
 }

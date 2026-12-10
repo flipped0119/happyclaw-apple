@@ -45,6 +45,7 @@ struct MarkdownImageSourceEdgeTests {
         // Colons are refused so schemes (data:, file:) can never pass; legal names like `12:00.png` are a known casualty.
         #expect(MarkdownImageSource.resolve("12:00.png") == nil)
         #expect(MarkdownImageSource.resolve("a%3Ab.png") == nil)
+        #expect(MarkdownImageSource.resolve("a%3F.png?v=2") == .workspace("a?.png"), "encoded ? stays in the name")
     }
 
     @Test func encodedParentTraversalIsRejected() {
