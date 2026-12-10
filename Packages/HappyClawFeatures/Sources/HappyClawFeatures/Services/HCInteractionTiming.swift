@@ -70,6 +70,8 @@ public enum HCInteractionTiming {
         #endif
     }
 
+    /// Cross-window diagnostic/testing snapshot of the most recently completed sample per interaction.
+    /// Prefer `lastCompletedDurationMs(for:scope:)` when reading per-window durations.
     public private(set) static var lastCompletedDurationMs: [Interaction: Double] = [:]
     private static var lastCompletedByKey: [IntervalKey: Double] = [:]
 
@@ -169,6 +171,15 @@ public enum HCInteractionTiming {
             if let entry = pending.removeValue(forKey: key) {
                 signposter.endInterval("interaction", entry.state, "cancelled")
             }
+        }
+    }
+
+    /// Cancels all pending intervals in `scope` and purges retained per-scope samples when a window disconnects.
+    public static func removeScope(_ scope: String) {
+        cancelAll(inScope: scope)
+        let sampleKeys = lastCompletedByKey.keys.filter { $0.scope == scope }
+        for key in sampleKeys {
+            lastCompletedByKey.removeValue(forKey: key)
         }
     }
 
@@ -287,42 +298,5 @@ public enum HCInteractionTimingPolicy {
             && currentTailIsFromAssistant == false
         let insertedNewFollowUp = currentFollowUpCount > priorFollowUpCount
         return !insertedNewUserTail && !insertedNewFollowUp
-    }
-}
-
-@MainActor
-extension SceneSession {
-    /// User-initiated session switch entry point: begins a scene-scoped `.sessionOpen` signpost
-    /// when transitioning to a new session, spawns `selectSession`, and cancels `.sessionOpen`
-    /// if the switch is cancelled, closed, or superseded before landing on the target session.
-    @discardableResult
-    public func openSessionFromUserAction(
-        workspaceJid: String,
-        sessionId: String,
-        switchToChat: Bool = false
-    ) -> Task<Void, Never> {
-        let scope = timingScope
-        let didBeginTiming = HCInteractionTimingPolicy.shouldBeginSessionOpen(
-            currentWorkspaceJid: selectedWorkspaceJid,
-            currentSessionId: selectedSessionId,
-            targetWorkspaceJid: workspaceJid,
-            targetSessionId: sessionId
-        )
-        let timingToken: UInt64? = didBeginTiming
-            ? HCInteractionTiming.begin(.sessionOpen, scope: scope)
-            : nil
-        return Task {
-            await selectSession(workspaceJid: workspaceJid, sessionId: sessionId, switchToChat: switchToChat)
-            if let timingToken, !HCInteractionTimingPolicy.didEstablishTargetSession(
-                isTaskCancelled: Task.isCancelled,
-                isAccountClosed: accountSession?.isClosed ?? false,
-                currentWorkspaceJid: selectedWorkspaceJid,
-                currentSessionId: selectedSessionId,
-                targetWorkspaceJid: workspaceJid,
-                targetSessionId: sessionId
-            ) {
-                HCInteractionTiming.cancel(.sessionOpen, scope: scope, matchingToken: timingToken)
-            }
-        }
     }
 }

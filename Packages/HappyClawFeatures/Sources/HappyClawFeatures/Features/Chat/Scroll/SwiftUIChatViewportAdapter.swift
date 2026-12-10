@@ -22,6 +22,8 @@ final class SwiftUIChatViewportAdapter: ChatListViewportAdapter {
     @ObservationIgnored var proxy: ScrollViewProxy?
     /// Id of the last message row, kept for adapters that re-aim instead of remounting.
     @ObservationIgnored var tailMessageId: () -> String? = { nil }
+    /// Live accessibility Reduce Motion preference supplied by the hosting `ChatFeatureView`.
+    @ObservationIgnored var reduceMotion: () -> Bool = { false }
 
     init(tracker: ChatVisibleRowTracker = ChatVisibleRowTracker()) {
         self.tracker = tracker
@@ -60,8 +62,9 @@ final class SwiftUIChatViewportAdapter: ChatListViewportAdapter {
 
     private func perform(animated: Bool, _ body: (ScrollViewProxy) -> Void) {
         guard let proxy else { return }
-        if animated {
-            withAnimation(HCMotion.smooth) { body(proxy) }
+        let shouldReduceMotion = reduceMotion()
+        if animated, !shouldReduceMotion {
+            withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: shouldReduceMotion)) { body(proxy) }
         } else {
             var transaction = Transaction()
             transaction.disablesAnimations = true

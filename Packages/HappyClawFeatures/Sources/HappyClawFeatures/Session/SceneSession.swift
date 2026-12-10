@@ -136,7 +136,7 @@ public final class SceneSession: Identifiable {
     // MARK: - Derived Projections (Window Selection × Shared AccountStore)
 
     /// Stable per-window scope key for `HCInteractionTiming` so concurrent windows never collide.
-    public var timingScope: String { id.uuidString }
+    public var timingScope: String { id.rawValue.uuidString }
 
     public var activeSessionKey: String? {
         guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return nil }
@@ -292,7 +292,7 @@ public final class SceneSession: Identifiable {
         guard !isDisconnected else { return }
         isDisconnected = true
         voiceDictation.cancel()
-        HCInteractionTiming.cancelAll(inScope: timingScope)
+        HCInteractionTiming.removeScope(timingScope)
         environment.unregisterSceneSession(self)
     }
 

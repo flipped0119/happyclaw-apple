@@ -557,7 +557,7 @@ struct ChatFeatureView: View {
                 // 检查器的一键入口：原来只能从「更多」菜单里点，菜单收起动画结束后才开始呈现，
                 // 体感就是「点了没反应」。菜单里的入口保留。
                 if scene.activeSessionKey != nil {
-                    ChatInspectorToolbarButton(action: toggleInspector)
+                    inspectorToolbarButton()
                 }
 
                 Menu {
@@ -696,6 +696,7 @@ struct ChatFeatureView: View {
         let scene = scene
         let store = store
         viewport.tailMessageId = { scene.activeMessages.last?.id }
+        viewport.reduceMotion = { [reduceMotion] in reduceMotion }
         scroll.attach(viewport)
         scroll.environment = ChatScrollEnvironment(
             messages: { scene.activeMessages },

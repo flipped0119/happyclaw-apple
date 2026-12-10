@@ -105,6 +105,19 @@ if [[ -n "$MOTION_VIOLATIONS" ]]; then
   echo "$MOTION_VIOLATIONS" >&2
   exit 1
 fi
+UNRESOLVED_MOTION_VIOLATIONS="$(
+  grep -rnE --include='*.swift' \
+    '(withAnimation|\.animation)[[:space:]]*\([[:space:]]*HCMotion\.[a-zA-Z0-9_]+' \
+    "${STAGE2_SCAN_DIRS[@]}" Packages/*/Sources 2>/dev/null \
+    | grep -v "^${MOTION_SYSTEM_FILE}:" \
+    | grep -vE 'HCMotion\.(resolve|reduced)([^[:alnum:]_]|$)' \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)"
+if [[ -n "$UNRESOLVED_MOTION_VIOLATIONS" ]]; then
+  echo "ERROR: Direct HCMotion token passed to withAnimation/.animation without HCMotion.resolve(..., reduceMotion:) (#141 M3):" >&2
+  echo "$UNRESOLVED_MOTION_VIOLATIONS" >&2
+  exit 1
+fi
 
 # 9. Stage 2 haptics guard (#141 I7): forbid SwiftUI .sensoryFeedback(...) and direct UI*FeedbackGenerator /
 #    NSHapticFeedbackManager / CHHapticEngine usage outside Haptics.swift so HCHaptics.isEnabled governs all tactile feedback.

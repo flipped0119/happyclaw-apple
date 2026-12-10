@@ -410,15 +410,6 @@ extension SessionsListContentView {
 
     func openSession(workspaceJid: String, sessionId: String) {
         if let onOpenCompactSession {
-            if HCInteractionTimingPolicy.shouldBeginSessionOpen(
-                currentWorkspaceJid: scene.selectedWorkspaceJid,
-                currentSessionId: scene.selectedSessionId,
-                targetWorkspaceJid: workspaceJid,
-                targetSessionId: sessionId,
-                pushesCompactNavigationDetail: true
-            ) {
-                HCInteractionTiming.begin(.sessionOpen, scope: scene.timingScope)
-            }
             onOpenCompactSession(workspaceJid, sessionId)
         } else {
             preferredCompactColumn = .detail

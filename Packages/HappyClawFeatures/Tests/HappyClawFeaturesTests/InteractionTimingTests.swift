@@ -207,15 +207,22 @@ struct InteractionTimingTests {
         #expect(HCInteractionTiming.isPending(.sessionOpen, scope: sceneB.timingScope))
 
         HCInteractionTiming.begin(.foregroundResume, scope: sceneA.timingScope)
+        _ = HCInteractionTiming.end(.foregroundResume, scope: sceneA.timingScope)
+        #expect(HCInteractionTiming.lastCompletedDurationMs(for: .foregroundResume, scope: sceneA.timingScope) != nil)
+        HCInteractionTiming.begin(.foregroundResume, scope: sceneA.timingScope)
         sceneA.disconnect()
         #expect(!HCInteractionTiming.isPending(.foregroundResume, scope: sceneA.timingScope))
+        #expect(HCInteractionTiming.lastCompletedDurationMs(for: .foregroundResume, scope: sceneA.timingScope) == nil)
         #expect(HCInteractionTiming.isPending(.sessionOpen, scope: sceneB.timingScope))
 
+        _ = HCInteractionTiming.end(.sessionOpen, scope: sceneB.timingScope)
+        #expect(HCInteractionTiming.lastCompletedDurationMs(for: .sessionOpen, scope: sceneB.timingScope) != nil)
         sceneB.disconnect()
         #expect(!HCInteractionTiming.isPending(.sessionOpen, scope: sceneB.timingScope))
+        #expect(HCInteractionTiming.lastCompletedDurationMs(for: .sessionOpen, scope: sceneB.timingScope) == nil)
     }
 
-    @Test("SceneSession.openSessionFromUserAction begins scoped sessionOpen only when changing selection")
+    @Test("SceneSession.openSessionFromUserAction and openCompactSessionFromUserAction scope and cancel cleanly")
     func openSessionFromUserActionScoping() async throws {
         HCInteractionTiming.resetForTesting()
         defer { HCInteractionTiming.resetForTesting() }
@@ -240,6 +247,23 @@ struct InteractionTimingTests {
         let repeatTask = scene.openSessionFromUserAction(workspaceJid: "ws-1", sessionId: "s-1")
         #expect(!HCInteractionTiming.isPending(.sessionOpen, scope: scene.timingScope))
         await repeatTask.value
+
+        // Compact NavigationStack tap begins sessionOpen when pushing detail even if already selected,
+        // and stays idle when neither pushing nor switching sessions.
+        scene.openCompactSessionFromUserAction(
+            workspaceJid: "ws-1",
+            sessionId: "s-1",
+            willPushNavigationDetail: false
+        )
+        #expect(!HCInteractionTiming.isPending(.sessionOpen, scope: scene.timingScope))
+
+        scene.openCompactSessionFromUserAction(
+            workspaceJid: "ws-1",
+            sessionId: "s-1",
+            willPushNavigationDetail: true
+        )
+        #expect(HCInteractionTiming.isPending(.sessionOpen, scope: scene.timingScope))
+        _ = HCInteractionTiming.end(.sessionOpen, scope: scene.timingScope)
 
         // Cancelling the spawned switch task before completion cancels the scoped sessionOpen interval.
         let cancelledTask = scene.openSessionFromUserAction(workspaceJid: "ws-1", sessionId: "s-2")
