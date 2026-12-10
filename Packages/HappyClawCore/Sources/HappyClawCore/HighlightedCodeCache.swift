@@ -31,7 +31,7 @@ public enum HighlightedCodeCache {
     /// `language|appearance|SHA-256(code)|length`: the key does not hold a second copy of the code.
     public static func key(code: String, language: String, isDark: Bool) -> String {
         let data = Data(code.utf8)
-        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let digest = HCHex.lowercase(SHA256.hash(data: data))
         return "\(language.lowercased())|\(isDark ? "dark" : "light")|\(digest)|\(data.count)"
     }
 

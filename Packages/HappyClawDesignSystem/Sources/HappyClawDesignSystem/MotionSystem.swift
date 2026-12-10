@@ -45,6 +45,11 @@ public enum HCMotion {
     public static let reduced: Animation = .easeInOut(duration: 0.14)
 
     /// Resolve an animation respecting `accessibilityReduceMotion`.
+    /// Velocity-matched settle for a released drag (swipe-to-quote).
+    public static func gestureSettle(initialVelocity: Double) -> Animation {
+        .interpolatingSpring(duration: 0.28, bounce: 0.12, initialVelocity: initialVelocity)
+    }
+
     public static func resolve(_ animation: Animation, reduceMotion: Bool) -> Animation {
         reduceMotion ? reduced : animation
     }

@@ -3502,10 +3502,8 @@ struct AppStoreTests {
             enableWebSocket: false
         )
         coldAfterDelete.serverURLString = "https://claw.example.com"
-        coldAfterDelete.scheduleHydrateCachedMessages(for: key)
-        await waitUntil(timeoutMs: 1_500) {
-            coldAfterDelete.messagesBySessionKey[key]?.isEmpty == false
-        }
+        // Await the hydration task itself: a wall-clock poll times out when the full suite saturates the main actor.
+        await coldAfterDelete.scheduleHydrateCachedMessages(for: key)?.value
         #expect(coldAfterDelete.messagesBySessionKey[key]?.map(\.id) == ["m-b"])
 
         // 2. Resetting / clearing active history removes disk cache file completely.

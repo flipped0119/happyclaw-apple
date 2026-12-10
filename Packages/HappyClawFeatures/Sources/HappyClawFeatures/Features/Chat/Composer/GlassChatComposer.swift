@@ -20,11 +20,14 @@ struct GlassChatComposer: View {
     @Environment(\.hcPalette) var palette
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
-    var isComposerFocused: FocusState<Bool>.Binding
+    var isComposerFocused: Binding<Bool>
     var isKeyboardActive: Bool
 
     @Namespace private var composerActionNS
     @State private var autocompleteSelection = 0
+    #if !canImport(UIKit)
+    @FocusState private var textFieldFocused: Bool
+    #endif
     @State private var showModelPicker = false
     @State private var showPhotoPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
@@ -33,6 +36,9 @@ struct GlassChatComposer: View {
     #if os(iOS)
     @State private var showCameraPicker = false
     #endif
+    /// Cached `HCClipboard.hasImages`; reading the pasteboard in `body` is a cross-process IPC on
+    /// every render (RFC-0003 P0-2). Refreshed on appear, pasteboard changes and app activation.
+    @State private var pasteboardHasImages = false
 
     private func triggerSendDraft(mode: FollowUpMode? = nil) {
         HCHaptics.medium()
@@ -91,13 +97,20 @@ struct GlassChatComposer: View {
         return true
     }
 
+    private func trackPasteboardImages() async {
+        pasteboardHasImages = HCClipboard.hasImages
+        for await _ in HCClipboard.imageAvailabilityChanges() {
+            pasteboardHasImages = HCClipboard.hasImages
+        }
+    }
+
     var body: some View {
         @Bindable var bindableScene = scene
         let streaming = scene.isActiveSessionRunning
         let stopping = scene.isActiveSessionStopping
         let queuedItems = scene.activeFollowUps
         let hasText = !scene.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hasAttachments = !scene.composerAttachments.isEmpty
+        let hasAttachments = !scene.composerAttachments.isEmpty || !scene.composerPastedBlocks.isEmpty
         let canSend = hasText || hasAttachments
 
         let autocompleteTrigger = ComposerAutocompleteTrigger.detect(in: scene.composerText)
@@ -261,12 +274,50 @@ struct GlassChatComposer: View {
                         }
                     )
 
+                    ComposerPastedTextStrip(
+                        blocks: scene.composerPastedBlocks,
+                        onRemove: { id in
+                            withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
+                                scene.removePastedTextBlock(id: id)
+                            }
+                        }
+                    )
+
+                    Group {
+                    #if canImport(UIKit)
+                    HCComposerTextView(
+                        text: $bindableScene.composerText,
+                        isFocused: isComposerFocused,
+                        placeholder: streaming ? "输入追问，将加入排队或插队引导…" : "发消息，/ 命令，@ 引用文件",
+                        lineLimit: textLineLimit.upperBound,
+                        minHeight: textMinHeight,
+                        textColor: palette.textPrimary,
+                        placeholderColor: palette.textSecondary,
+                        returnKeySends: scene.environment.preferences.appearance.returnKeySendsMessage,
+                        completionActive: autocompleteTrigger != nil,
+                        onReturn: {
+                            if applyCompletion() { return true }
+                            guard scene.environment.preferences.appearance.returnKeySendsMessage else { return false }
+                            if canSend && !scene.isSending {
+                                triggerSendDraft()
+                            }
+                            return true
+                        },
+                        onMoveCompletion: { _ = moveCompletion($0) },
+                        onLargePaste: { text in
+                            withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) { scene.addPastedTextBlock(text) }
+                        }
+                    )
+                    .onChange(of: scene.composerText) { _, _ in autocompleteSelection = 0 }
+                    #else
                     TextField(
                         streaming ? "输入追问，将加入排队或插队引导…" : "发消息，/ 命令，@ 引用文件",
                         text: $bindableScene.composerText,
                         axis: .vertical
                     )
-                    .focused(isComposerFocused).accessibilityIdentifier("chat-composer-input")
+                    .focused($textFieldFocused).accessibilityIdentifier("chat-composer-input")
+                    .onChange(of: textFieldFocused) { _, value in isComposerFocused.wrappedValue = value }
+                    .onChange(of: isComposerFocused.wrappedValue) { _, value in textFieldFocused = value }
                     .lineLimit(textLineLimit)
                     .frame(minHeight: textMinHeight, alignment: .topLeading)
                     .font(.body)
@@ -280,25 +331,7 @@ struct GlassChatComposer: View {
                         guard scene.environment.preferences.appearance.returnKeySendsMessage, canSend && !scene.isSending else { return }
                         triggerSendDraft()
                     }
-                    #if os(iOS)
-                    .onChange(of: scene.composerText) { oldVal, newVal in
-                        // Respect the user's configurable "Return / Send key sends message" preference.
-                        // On iOS, vertical TextField turns the keyboard Send button into a trailing "\n"
-                        // instead of invoking `.onSubmit`. Intercept a single trailing newline keystroke
-                        // (without disturbing multi-line pastes or mid-text edits) when enabled.
-                        guard scene.environment.preferences.appearance.returnKeySendsMessage,
-                              !scene.isSending,
-                              let payload = HCComposerReturnPolicy.extractSendPayload(
-                                oldText: oldVal,
-                                newText: newVal,
-                                hasAttachments: hasAttachments
-                              ) else {
-                            return
-                        }
-                        scene.composerText = payload
-                        triggerSendDraft()
-                    }
-                    #elseif os(macOS)
+                    #if os(macOS)
                     .onKeyPress(.return, phases: .down) { press in
                         if press.modifiers.contains(.command) {
                             if canSend && !scene.isSending {
@@ -332,6 +365,8 @@ struct GlassChatComposer: View {
                         }
                     }
                     #endif
+                    #endif
+                    }
                     .padding(.horizontal, 14)
                     .padding(.top, hasAttachments ? 4 : (queuedItems.isEmpty ? 12 : 9))
 
@@ -373,7 +408,7 @@ struct GlassChatComposer: View {
                                 .disabled(scene.composerAttachments.count >= 10)
                             }
 
-                            if UIPasteboard.general.hasImages {
+                            if pasteboardHasImages {
                                 Button {
                                     if let img = UIPasteboard.general.image,
                                        let data = img.jpegData(compressionQuality: 0.85),
@@ -418,6 +453,7 @@ struct GlassChatComposer: View {
                         }
                         .hcGlassMorphID("composer-plus", in: composerActionNS)
                         .accessibilityLabel("添加文件、图片或浏览工作目录")
+                        .task { await trackPasteboardImages() }
 
                         // Quiet Claude/ChatGPT borderless model selector
                         Button {

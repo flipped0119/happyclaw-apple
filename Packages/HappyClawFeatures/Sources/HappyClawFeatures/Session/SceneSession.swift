@@ -99,6 +99,17 @@ public final class SceneSession: Identifiable {
     public var isLoadingFiles = false
 
     var attachmentsBySessionKey: [String: [OutgoingImageAttachment]] = [:]
+
+    /// Large pastes shown as chips above the composer, per session, in memory only.
+    var pastedBlocksBySessionKey: [String: [HCPastedTextBlock]] = [:]
+
+    public var composerPastedBlocks: [HCPastedTextBlock] {
+        get { activeSessionKey.flatMap { pastedBlocksBySessionKey[$0] } ?? [] }
+        set {
+            guard let key = activeSessionKey else { return }
+            pastedBlocksBySessionKey[key] = newValue.isEmpty ? nil : newValue
+        }
+    }
     var replyingToMessageBySessionKey: [String: ChatMessage] = [:]
 
     public var replyingToMessage: ChatMessage? {
@@ -310,6 +321,7 @@ public final class SceneSession: Identifiable {
         composerText = ""
         composerAttachments = []
         attachmentsBySessionKey = [:]
+        pastedBlocksBySessionKey = [:]
         replyingToMessageBySessionKey = [:]
         isSwitchingSessionDraft = false
         composerFollowUpMode = .queue

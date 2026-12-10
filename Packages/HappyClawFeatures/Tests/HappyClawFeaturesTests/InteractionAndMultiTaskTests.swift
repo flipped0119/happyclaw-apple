@@ -75,6 +75,27 @@ struct InteractionAndMultiTaskTests {
         #expect(HCSwipeToQuotePolicy.didReachTrigger(offset: hard) == true)
     }
 
+    @Test("swipe-to-quote release: flick past half threshold quotes, slow short drag does not, spring inherits velocity")
+    func swipeToQuoteRelease() {
+        // Past trigger always quotes.
+        #expect(HCSwipeToQuotePolicy.shouldQuoteOnRelease(offset: -50, predictedEndTranslationX: -50))
+        // Short of half the threshold: never quotes, however fast.
+        #expect(!HCSwipeToQuotePolicy.shouldQuoteOnRelease(offset: -20, predictedEndTranslationX: -300))
+        // Past half, flicked: projected end decides.
+        #expect(HCSwipeToQuotePolicy.shouldQuoteOnRelease(offset: -30, predictedEndTranslationX: -120))
+        #expect(!HCSwipeToQuotePolicy.shouldQuoteOnRelease(offset: -30, predictedEndTranslationX: -32))
+
+        // Finger still moving left (-600 pt/s) at offset -30: spring starts moving away from 0 (negative).
+        let away = HCSwipeToQuotePolicy.releaseVelocity(offset: -30, translationX: -30, velocityX: -600)
+        #expect(away < 0)
+        // Finger already returning right: spring starts toward 0 (positive).
+        let back = HCSwipeToQuotePolicy.releaseVelocity(offset: -30, translationX: -30, velocityX: 300)
+        #expect(back == 10)
+        // Clamped and zero at rest.
+        #expect(HCSwipeToQuotePolicy.releaseVelocity(offset: -2, translationX: -2, velocityX: -5000) == -20)
+        #expect(HCSwipeToQuotePolicy.releaseVelocity(offset: 0, translationX: 0, velocityX: 500) == 0)
+    }
+
     // MARK: - #10 Multi-Task Delegated Work Items & Feed Noise Filtering
 
     @Test("sessionDelegations shows open items always and ended items only until next human message, ignoring synthetic inputs")

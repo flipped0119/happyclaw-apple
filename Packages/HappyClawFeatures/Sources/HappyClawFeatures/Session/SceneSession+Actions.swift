@@ -23,6 +23,11 @@ extension SceneSession {
     public func sendCurrentDraft(overrideText: String? = nil, mode: FollowUpMode? = nil) async -> Bool {
         let backing = store
         voiceDictation.cancel()
+        if overrideText == nil, !composerPastedBlocks.isEmpty, !isSending {
+            // Fold chips into the draft so the existing draft-preservation path owns them.
+            composerText = HCComposerPastePolicy.merge(text: composerText, blocks: composerPastedBlocks.map(\.text))
+            composerPastedBlocks = []
+        }
         let scope = backing.taskScope
         let submittedDraftText = overrideText == nil ? composerText : nil
         let rawText = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -560,6 +565,13 @@ extension SceneSession {
             break
         }
         return scope.isActive && !lock.isLocked
+    }
+    public func addPastedTextBlock(_ text: String) {
+        composerPastedBlocks.append(HCPastedTextBlock(text: text))
+    }
+
+    public func removePastedTextBlock(id: UUID) {
+        composerPastedBlocks.removeAll { $0.id == id }
     }
 }
 
