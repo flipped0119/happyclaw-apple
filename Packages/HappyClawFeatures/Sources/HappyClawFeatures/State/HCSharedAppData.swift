@@ -104,7 +104,12 @@ final class HCSharedAppData {
     var followUpsBySessionKey: [String: [QueuedFollowUp]] = [:]
     var activeRunIdBySessionKey: [String: String] = [:] {
         // A seen run start or finish supersedes any queued-send hint (ChatRunAdoption.swift).
-        didSet { if !steerHintRunIdBySessionKey.isEmpty { steerHintRunIdBySessionKey = [:] } }
+        didSet {
+            guard !steerHintRunIdBySessionKey.isEmpty else { return }
+            for key in steerHintRunIdBySessionKey.keys where activeRunIdBySessionKey[key] != oldValue[key] {
+                steerHintRunIdBySessionKey[key] = nil
+            }
+        }
     }
     var steerHintRunIdBySessionKey: [String: String] = [:]
     var turnTracesByKey: [String: TurnTraceData] = [:]

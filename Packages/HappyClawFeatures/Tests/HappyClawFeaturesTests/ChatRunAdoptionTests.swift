@@ -40,6 +40,15 @@ struct ChatRunAdoptionTests {
         store.activeRunIdBySessionKey["k"] = nil
         #expect(store.steerRunIdHint(for: "k") == nil)
     }
+
+    @Test("Another session's run change keeps this session's hint")
+    func otherSessionKeepsHint() {
+        let store = makeStore()
+        store.adoptQueuedRunId(chatJid: "a", runId: "hint-a")
+        store.activeRunIdBySessionKey["b"] = "run-b"
+        store.activeRunIdBySessionKey["b"] = nil
+        #expect(store.steerRunIdHint(for: "a") == "hint-a")
+    }
 }
 
 private final class AdoptionCredentials: CredentialStoring, @unchecked Sendable {
