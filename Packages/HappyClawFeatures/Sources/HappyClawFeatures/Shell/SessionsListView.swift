@@ -29,6 +29,7 @@ struct SessionsListContentView: View {
     let scene: SceneSession
     @Environment(\.hcPalette) var palette
     @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Binding var preferredCompactColumn: NavigationSplitViewColumn
     var onOpenCompactSession: ((String, String) -> Void)?
 
@@ -132,6 +133,11 @@ struct SessionsListContentView: View {
         }
     }
 
+    /// Regular width means the iPad split-view sidebar, whose bar is only about 280pt wide.
+    private var scopeTitleMaxWidth: CGFloat {
+        horizontalSizeClass == .regular ? 84 : 220
+    }
+
     private func scopeTitleMenu(_ layout: HCConversationListToolbarLayout) -> some View {
         Menu {
             Section("工作区") {
@@ -181,11 +187,14 @@ struct SessionsListContentView: View {
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.textSecondary)
             }
-            .frame(minHeight: 44)
+            // The bar drops a principal item that does not fit. In the narrow iPad sidebar a long
+            // workspace name would push the menu out, leaving no way back to 全部, so cap its width.
+            .frame(maxWidth: scopeTitleMaxWidth, minHeight: 44)
             .contentShape(Rectangle())
         }
         .accessibilityLabel("切换工作区或更多操作，当前：\(feedModel.scopeTitle)")
