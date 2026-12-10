@@ -2,28 +2,11 @@ import Foundation
 import HappyClawDesignSystem
 #if os(iOS) && canImport(Photos)
 import Photos
-#endif
 
-/// Writes image bytes into the user's photo library (add-only access).
-enum HCPhotoLibrarySaver {
-    enum Outcome: Equatable, Sendable {
-        case saved
-        case denied
-        case failed
-        case unsupported
-    }
+private enum PhotoLibraryBackend {
+    static let isSupported = true
 
-    /// Whether this platform offers "save to Photos" at all.
-    static var isSupported: Bool {
-        #if os(iOS) && canImport(Photos)
-        return true
-        #else
-        return false
-        #endif
-    }
-
-    static func save(_ data: Data) async -> Outcome {
-        #if os(iOS) && canImport(Photos)
+    static func save(_ data: Data) async -> HCPhotoLibrarySaver.Outcome {
         guard !data.isEmpty else { return .failed }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else { return .denied }
@@ -36,12 +19,30 @@ enum HCPhotoLibrarySaver {
         } catch {
             return .failed
         }
-        #else
-        return .unsupported
-        #endif
+    }
+}
+#else
+private enum PhotoLibraryBackend {
+    static let isSupported = false
+    static func save(_ data: Data) async -> HCPhotoLibrarySaver.Outcome { .unsupported }
+}
+#endif
+
+/// Writes image bytes into the user's photo library (add-only access).
+enum HCPhotoLibrarySaver {
+    enum Outcome: Equatable, Sendable {
+        case saved
+        case denied
+        case failed
+        case unsupported
     }
 
-    /// Toast copy for each outcome; `nil` for success-free silent cases.
+    /// Whether this platform offers "save to Photos" at all.
+    static var isSupported: Bool { PhotoLibraryBackend.isSupported }
+
+    static func save(_ data: Data) async -> Outcome { await PhotoLibraryBackend.save(data) }
+
+    /// Toast copy for each outcome.
     static func message(for outcome: Outcome) -> String {
         switch outcome {
         case .saved: "已保存到相册"
@@ -50,18 +51,17 @@ enum HCPhotoLibrarySaver {
         case .unsupported: "当前设备不支持保存到相册"
         }
     }
-}
 
-extension AppStore {
     /// Saves image bytes to Photos and reports the result with a toast and haptic.
-    func saveImageToPhotoLibrary(_ data: Data?) async {
+    @MainActor
+    static func saveAndReport(_ data: Data?, toast: (String) -> Void) async {
         guard let data else {
             HCHaptics.error()
-            showToast(HCPhotoLibrarySaver.message(for: .failed))
+            toast(message(for: .failed))
             return
         }
-        let outcome = await HCPhotoLibrarySaver.save(data)
+        let outcome = await save(data)
         if outcome == .saved { HCHaptics.success() } else { HCHaptics.warning() }
-        showToast(HCPhotoLibrarySaver.message(for: outcome))
+        toast(message(for: outcome))
     }
 }

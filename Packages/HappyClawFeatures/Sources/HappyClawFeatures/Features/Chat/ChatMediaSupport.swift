@@ -205,8 +205,7 @@ struct MessageAttachmentsView: View {
                     }
                 }
             }
-            #if os(iOS)
-            .fullScreenCover(item: $selectedLightbox) { selection in
+            .hcImageViewerCover(item: $selectedLightbox) { selection in
                 ImageAttachmentLightboxView(
                     chatJid: chatJid,
                     messageId: messageId,
@@ -214,17 +213,6 @@ struct MessageAttachmentsView: View {
                     attachment: selection.attachment
                 )
             }
-            #else
-            .sheet(item: $selectedLightbox) { selection in
-                ImageAttachmentLightboxView(
-                    chatJid: chatJid,
-                    messageId: messageId,
-                    attachmentIndex: selection.index,
-                    attachment: selection.attachment
-                )
-                .frame(minWidth: 640, minHeight: 520)
-            }
-            #endif
         }
     }
 
@@ -302,7 +290,7 @@ struct MessageAttachmentsView: View {
                             }
                             return Data(base64Encoded: item.data)
                         }()
-                        await store.saveImageToPhotoLibrary(bytes)
+                        await HCPhotoLibrarySaver.saveAndReport(bytes, toast: store.showToast)
                     }
                 } label: {
                     Label("保存到相册", systemImage: "square.and.arrow.down")
@@ -435,7 +423,7 @@ private struct ImageAttachmentLightboxView: View {
                                 if bytes == nil, attachment.hasOriginal == true {
                                     bytes = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: attachmentIndex)
                                 }
-                                await store.saveImageToPhotoLibrary(bytes ?? Data(base64Encoded: attachment.data))
+                                await HCPhotoLibrarySaver.saveAndReport(bytes ?? Data(base64Encoded: attachment.data), toast: store.showToast)
                             }
                         } label: {
                             HCLightboxIconLabel(systemName: "square.and.arrow.down")

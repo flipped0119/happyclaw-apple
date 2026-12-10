@@ -33,16 +33,9 @@ struct MarkdownImageView: View {
     var body: some View {
         content
             .task(id: identity) { await load() }
-            #if os(iOS)
-            .fullScreenCover(item: $presented) { item in
+            .hcImageViewerCover(item: $presented) { item in
                 MarkdownImageLightboxView(data: item.data, bitmap: item.bitmap, identity: item.identity, alt: alt)
             }
-            #else
-            .sheet(item: $presented) { item in
-                MarkdownImageLightboxView(data: item.data, bitmap: item.bitmap, identity: item.identity, alt: alt)
-                    .frame(minWidth: 640, minHeight: 520)
-            }
-            #endif
     }
 
     @ViewBuilder
@@ -72,7 +65,7 @@ struct MarkdownImageView: View {
                 } label: { Label("复制图片", systemImage: "doc.on.doc") }
                 if HCPhotoLibrarySaver.isSupported {
                     Button {
-                        Task { await store.saveImageToPhotoLibrary(data) }
+                        Task { await HCPhotoLibrarySaver.saveAndReport(data, toast: store.showToast) }
                     } label: { Label("保存到相册", systemImage: "square.and.arrow.down") }
                 }
                 ShareLink(item: MarkdownImageLightboxView.transfer(data: data, identity: identity),
@@ -96,7 +89,8 @@ struct MarkdownImageView: View {
 
     private func load() async {
         phase = .loading
-        guard let data = await store.loadMarkdownImage(source) else {
+        guard let images = store.accountSession?.markdownImageStore,
+              let data = await images.load(source, for: store) else {
             if !Task.isCancelled { phase = .failed }
             return
         }
@@ -152,7 +146,7 @@ struct MarkdownImageLightboxView: View {
 
                     if HCPhotoLibrarySaver.isSupported {
                         Button {
-                            Task { await store.saveImageToPhotoLibrary(data) }
+                            Task { await HCPhotoLibrarySaver.saveAndReport(data, toast: store.showToast) }
                         } label: { HCLightboxIconLabel(systemName: "square.and.arrow.down") }
                         .buttonStyle(HCTactileButtonStyle(.icon))
                         .accessibilityLabel("保存到相册")
