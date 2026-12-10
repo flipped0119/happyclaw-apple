@@ -31,6 +31,15 @@ struct ChatRunAdoptionTests {
         store.activeRunIdBySessionKey["k"] = "live"
         #expect(store.steerRunIdHint(for: "k") == "live")
     }
+
+    @Test("A run start or finish clears stale hints")
+    func runChangeClearsHint() {
+        let store = makeStore()
+        store.adoptQueuedRunId(chatJid: "k", runId: "old")
+        store.activeRunIdBySessionKey["k"] = "live"
+        store.activeRunIdBySessionKey["k"] = nil
+        #expect(store.steerRunIdHint(for: "k") == nil)
+    }
 }
 
 private final class AdoptionCredentials: CredentialStoring, @unchecked Sendable {
