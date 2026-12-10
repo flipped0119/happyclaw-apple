@@ -17,6 +17,7 @@ struct MarkdownImageView: View {
     @State private var phase: Phase = .loading
     /// Remote images wait for a tap: auto-loading would let any URL in a reply track the reader.
     @State private var remoteAllowed = false
+    @State private var attempt = 0
     @State private var presented: LoadedImage?
 
     struct LoadedImage: Identifiable {
@@ -35,7 +36,7 @@ struct MarkdownImageView: View {
 
     var body: some View {
         content
-            .task(id: identity + "|" + (sessionKey ?? "") + (remoteAllowed ? "|allowed" : "")) { await load() }
+            .task(id: identity + "|" + (sessionKey ?? "") + (remoteAllowed ? "|allowed" : "") + "|\(attempt)") { await load() }
             .hcImageViewerCover(item: $presented) { item in
                 MarkdownImageLightboxView(data: item.data, bitmap: item.bitmap, identity: item.identity, alt: alt)
             }
@@ -94,9 +95,12 @@ struct MarkdownImageView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(alt.isEmpty ? "加载外部图片" : "加载外部图片：" + alt)
         case .failed(let reason):
-            Label(alt.isEmpty ? reason : alt + " · " + reason, systemImage: "photo.badge.exclamationmark")
-                .font(.footnote)
-                .foregroundStyle(palette.textMuted)
+            Button { attempt += 1 } label: {
+                Label((alt.isEmpty ? reason : alt + " · " + reason) + " · 点击重试", systemImage: "photo.badge.exclamationmark")
+                    .font(.footnote)
+                    .foregroundStyle(palette.textMuted)
+            }
+            .buttonStyle(.plain)
         }
     }
 
@@ -105,6 +109,8 @@ struct MarkdownImageView: View {
     private func load() async {
         guard let images = store.accountSession?.markdownImageStore else { phase = .failed("图片无法加载"); return }
         let slot = (sessionKey ?? "") + "|" + identity
+        // A decoded or byte-cache hit means this URL was already approved in this account
+        // session, so it shows without asking again; keep both keys URL-derived for that reason.
         if case .remote(let url) = source, !remoteAllowed, images.decoded(forKey: slot) == nil,
            images.cachedData(forKey: MarkdownImageStore.remoteCacheKey(url)) == nil {
             guard MarkdownImageStore.allowsRemoteURL(url) else { phase = .failed("仅支持加载公网 https 外链图片"); return }

@@ -46,6 +46,7 @@ final class MarkdownImageStore {
         cache.totalCostLimit = 128 * 1024 * 1024
         return cache
     }()
+    private var inFlight: [String: Task<Data?, Never>] = [:]
     func decoded(forKey key: String) -> Decoded? { decodedCache.object(forKey: key as NSString) }
     func storeDecoded(_ decoded: Decoded, forKey key: String) {
         let cost = decoded.data.count + decoded.bitmap.cgImage.bytesPerRow * decoded.bitmap.cgImage.height
@@ -74,6 +75,9 @@ final class MarkdownImageStore {
             let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
             defer { session.finishTasksAndInvalidate() }
             let task = session.dataTask(with: request)
+            // `timeoutInterval` is per-idle-gap; this bounds the whole transfer against a slow drip.
+            let deadline = Task { try? await Task.sleep(for: .seconds(60)); task.cancel() }
+            defer { deadline.cancel() }
             return await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
                     lock.withLock { self.continuation = continuation }
@@ -162,6 +166,7 @@ final class MarkdownImageStore {
         switch (a, b) {
         case (0, _), (10, _), (127, _), (169, 254), (192, 168): return false
         case (172, 16...31), (100, 64...127): return false
+        case (192, 0), (198, 18...19), (198, 51), (203, 0): return false     // special-use, benchmarking, docs
         case (224..., _): return false                                       // multicast, reserved
         default: return true
         }
@@ -191,6 +196,23 @@ final class MarkdownImageStore {
     func load(_ source: MarkdownImageSource,
               workspace: WorkspaceContext?,
               scope: AccountTaskScope) async -> Data? {
+        let flightKey: String
+        switch source {
+        case .remote(let url): flightKey = Self.remoteCacheKey(url)
+        case .workspace(let path):
+            flightKey = "workspace:" + (workspace?.workspaceJid ?? "") + "#" + (workspace?.sessionId ?? "") + ":" + path
+        }
+        // Rows showing the same image share one request instead of each downloading it.
+        if let running = inFlight[flightKey] { return await running.value }
+        let task = Task { await fetch(source, workspace: workspace, scope: scope) }
+        inFlight[flightKey] = task
+        defer { inFlight[flightKey] = nil }
+        return await task.value
+    }
+
+    private func fetch(_ source: MarkdownImageSource,
+                       workspace: WorkspaceContext?,
+                       scope: AccountTaskScope) async -> Data? {
         switch source {
         case .remote(let url):
             // Plain http is not fetched: no TLS for third-party content.
