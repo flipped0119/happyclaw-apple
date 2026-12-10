@@ -317,9 +317,7 @@ struct GlassChatComposer: View {
                         axis: .vertical
                     )
                     .focused($textFieldFocused).accessibilityIdentifier("chat-composer-input")
-                    #if os(macOS)
-                    .modifier(MacComposerImagePasteMonitor(isActive: textFieldFocused) { pasteComposerImages() })
-                    #endif
+                    .composerImagePasteMonitor(isActive: textFieldFocused) { pasteComposerImages() }
                     .onChange(of: textFieldFocused) { _, value in isComposerFocused.wrappedValue = value }
                     .onChange(of: isComposerFocused.wrappedValue) { _, value in textFieldFocused = value }
                     .lineLimit(textLineLimit)
