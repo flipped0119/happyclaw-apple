@@ -8,6 +8,7 @@ struct QuickWorkspaceSwitcherSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
 
     @State private var searchText = ""
@@ -114,7 +115,7 @@ struct QuickWorkspaceSwitcherSheet: View {
                     }
                     if remaining > 0 {
                         Button {
-                            withAnimation(.snappy) {
+                            withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
                                 store.showMoreSessions(in: ws.jid)
                             }
                         } label: {
@@ -124,7 +125,7 @@ struct QuickWorkspaceSwitcherSheet: View {
                         }
                     } else if !isSearching && allSessions.count > AppStore.initialSessionsPerWorkspace {
                         Button {
-                            withAnimation(.snappy) {
+                            withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
                                 store.collapseSessionsPage(in: ws.jid)
                             }
                         } label: {
@@ -155,7 +156,7 @@ struct QuickWorkspaceSwitcherSheet: View {
     private func switcherSectionHeader(workspace ws: WorkspaceGroup, isProtectedHome: Bool, sessionCount: Int, isExpanded: Bool) -> some View {
         HStack(spacing: 6) {
             Button {
-                withAnimation(.snappy(duration: 0.22)) {
+                withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
                     scene.toggleWorkspaceExpanded(ws.jid)
                 }
             } label: {
@@ -228,9 +229,7 @@ struct QuickWorkspaceSwitcherSheet: View {
         let draft = store.draftText(for: ws.jid, sessionId: sess.id)
         return Button {
             dismiss()
-            Task {
-                await scene.selectSession(workspaceJid: ws.jid, sessionId: sess.id, switchToChat: true)
-            }
+            scene.openSessionFromUserAction(workspaceJid: ws.jid, sessionId: sess.id, switchToChat: true)
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: sess.isPinned ? "pin.fill" : "bubble.left")

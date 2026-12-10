@@ -259,7 +259,7 @@ struct SessionInspectorView: View {
                     }
                 }
             }
-            .onAppear { HCInteractionTiming.endAfterFirstFrame(.inspectorOpen) }
+            .onAppear { HCInteractionTiming.endAfterFirstFrame(.inspectorOpen, scope: scene.timingScope) }
             .task(id: scene.activeSessionKey) { await scene.browseWorkspaceFiles(subpath: currentSubpath) }
             // 筛选只作用于当前目录：换目录后清空，免得旧关键字把新目录筛空。
             .onChange(of: currentSubpath) { _, _ in fileSearchText = "" }

@@ -17,7 +17,14 @@ Before editing code in this repository, read `ARCHITECTURE.md` (target architect
    - Every new feature MUST cover both happy-path and failure/cancellation paths using isolated `UserDefaults(suiteName:)`, in-memory stores, and `URLProtocol` mocks.
    - Run `bash ci/run_all_tests.sh` before finishing any change and verify 100% pass.
 
-3. **Architecture & Hygiene**:
+3. **Opus sub-agent review before merge (mandatory)**:
+   - Before merging any PR to `main`, the agent preparing it MUST spawn an Opus-model sub-agent locally (contributor's own quota) and give it only the diff (`git diff origin/main...HEAD`) and the touched files — not its own conclusions — asking for correctness, crash-safety, compatibility and missing-test findings.
+   - Fix or explicitly justify every finding, then record model, score, blockers and the fingerprint stamp in the PR's "Opus 评审" section. Re-review if the diff changes materially afterwards.
+   - The reviewer must return a 0–100 score and a blocker count. Merge only with **score ≥ 90 and 0 blockers**; otherwise fix and re-review.
+   - Stamp the result: `python3 ci/opus_review_gate.py stamp --model <opus-model-id> --score <n> --blockers 0` prints `<!-- opus-review {...} -->` with a fingerprint of the current diff (sha256 of `git diff --binary origin/main...HEAD`). Paste it into the PR description. The required `Opus Review Gate` check (script taken from the base commit, not the PR) recomputes the fingerprint; any code change after review invalidates it.
+   - The gate calls no model; do not add workflows that call a model on PRs.
+
+4. **Architecture & Hygiene**:
    - Never commit `.xcodeproj` (edit `project.yml`), signing artifacts (`.p8`, `.p12`, `.mobileprovision`, `Config.xcconfig`), private IPs, or personal credentials.
    - Keep `HappyClawKit` and `HappyClawCore` free of `SwiftUI` imports so protocol/model tests stay fast and cross-platform.
    - `AppStore` is frozen (RFC-0001): never add members to it. New account-scoped state goes into a domain store owned by `AccountSession`; screen-only state goes into that screen's `@Observable` model; foreground/reconnect behaviour goes only into `SyncCoordinator`.

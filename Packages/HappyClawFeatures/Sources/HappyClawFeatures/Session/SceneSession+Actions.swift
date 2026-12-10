@@ -5,128 +5,7 @@ import HappyClawSession
 
 @MainActor
 extension SceneSession {
-    // MARK: - Session Selection
-
-    /// Synchronous half of a session switch scoped strictly to this window: updates this scene's
-    /// selection, restores per-session draft/attachments/quote without clobbering sibling scenes,
-    /// publishes the visible session key to `SceneRegistry`, and triggers SWR cache hydration.
-    @discardableResult
-    public func applySessionSelection(
-        workspaceJid: String,
-        sessionId: String,
-        switchToChat: Bool
-    ) -> String {
-        let backing = store
-        voiceDictation.cancel()
-        backing.tracePrefetchTask?.cancel()
-        backing.tracePrefetchTask = nil
-
-        selectedWorkspaceJid = workspaceJid
-        selectedSessionId = sessionId
-        expandedWorkspaces.insert(workspaceJid)
-        if backing.persistsSessionState {
-            // Persisted as account-scoped "most recently active window" (last-writer-wins) state:
-            // across multiple open windows, the latest selection updates the default restored on
-            // the next launch or newly opened window rather than storing per-SceneID defaults.
-            backing.userDefaults.set(
-                Array(expandedWorkspaces),
-                forKey: backing.scopedDefaultsKey(AppStore.expandedWorkspacesDefaultsKey)
-            )
-            backing.userDefaults.set(workspaceJid, forKey: backing.scopedDefaultsKey(AppStore.lastWorkspaceDefaultsKey))
-            backing.userDefaults.set(sessionId, forKey: backing.scopedDefaultsKey(AppStore.lastSessionDefaultsKey))
-        }
-        backing.chatError = nil
-        if switchToChat {
-            openChatDetail()
-        }
-
-        let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
-        if backing.persistsSessionState {
-            backing.activeEventRouter.enqueueLastSelectedSessionKeyCommit(key)
-        }
-        let viewedAt = environment.now()
-        backing.sharedData.systemUnreadCompletedAt.removeValue(forKey: key)
-        if backing.sharedData.systemRunFailures[key] == true {
-            backing.sharedData.systemAcknowledgedFailureAt[key] = viewedAt
-        }
-
-        isSwitchingSessionDraft = true
-        composerText = backing.draftsBySessionKey[backing.draftKey(key)]?.text ?? ""
-        let pending = backing.pendingDraft(for: key)
-        if attachmentsBySessionKey[key] == nil, let pending, pending.originWindow == nil {
-            if !pending.attachments.isEmpty {
-                attachmentsBySessionKey[key] = pending.attachments
-            }
-            if replyingToMessageBySessionKey[key] == nil {
-                replyingToMessageBySessionKey[key] = pending.quotedReply
-            }
-        }
-        composerAttachments = attachmentsBySessionKey[key] ?? []
-        composerFollowUpMode = pending?.mode ?? .queue
-        isSwitchingSessionDraft = false
-
-        backing.scheduleHydrateCachedMessages(for: key)
-        if backing.apiClient != nil {
-            backing.loadingMessageKeys.insert(key)
-        }
-        requestContentPlacement()
-        return key
-    }
-
-    /// Selects a session inside this window without mutating sibling `SceneSession` instances.
-    public func selectSession(
-        workspaceJid: String,
-        sessionId: String,
-        switchToChat: Bool = false,
-        loadContent: Bool = true
-    ) async {
-        let key = applySessionSelection(
-            workspaceJid: workspaceJid,
-            sessionId: sessionId,
-            switchToChat: switchToChat
-        )
-        guard loadContent, let session = accountSession, !session.isClosed else { return }
-        await session.store.loadSessionContent(
-            workspaceJid: workspaceJid,
-            sessionId: sessionId,
-            key: key
-        )
-    }
-
-    /// Compact-width tap entry: sets selection & cached draft synchronously before NavigationStack
-    /// pushes the chat view, then loads network content asynchronously.
-    public func beginSelectingSession(workspaceJid: String, sessionId: String) {
-        guard selectedWorkspaceJid != workspaceJid || selectedSessionId != sessionId else { return }
-        let key = applySessionSelection(
-            workspaceJid: workspaceJid,
-            sessionId: sessionId,
-            switchToChat: false
-        )
-        guard let session = accountSession, !session.isClosed else { return }
-        let backing = session.store
-        session.taskScope.spawn { [weak backing] in
-            await backing?.loadSessionContent(workspaceJid: workspaceJid, sessionId: sessionId, key: key)
-        }
-    }
-
-    /// Seeds an initial workspace/session for this window if nothing is selected yet.
-    public func seedSelectionIfNeeded() async {
-        guard let session = accountSession, !session.isClosed else { return }
-        let backing = session.store
-        guard case .connected = backing.connectionState, selectedWorkspaceJid == nil else { return }
-        let jid = backing.selectedWorkspaceJid ?? backing.workspaces.first?.jid
-        guard let jid, backing.workspaces.contains(where: { $0.jid == jid }) else { return }
-        let sid = (backing.selectedWorkspaceJid == jid ? backing.selectedSessionId : nil)
-            ?? backing.sessionsByWorkspace[jid]?.first?.id
-        guard let sid else { return }
-        let key = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: sid)
-        await selectSession(
-            workspaceJid: jid,
-            sessionId: sid,
-            switchToChat: backing.pendingOpenChatDetail,
-            loadContent: backing.messagesBySessionKey[key] == nil
-        )
-    }
+    // MARK: - Inbox & Session Navigation
 
     public func openInboxSession(_ key: String) async {
         let (jid, sid) = SessionAddress.split(key)
@@ -144,6 +23,11 @@ extension SceneSession {
     public func sendCurrentDraft(overrideText: String? = nil, mode: FollowUpMode? = nil) async -> Bool {
         let backing = store
         voiceDictation.cancel()
+        if overrideText == nil, !composerPastedBlocks.isEmpty, !isSending {
+            // Fold chips into the draft so the existing draft-preservation path owns them.
+            composerText = HCComposerPastePolicy.merge(text: composerText, blocks: composerPastedBlocks.map(\.text))
+            composerPastedBlocks = []
+        }
         let scope = backing.taskScope
         let submittedDraftText = overrideText == nil ? composerText : nil
         let rawText = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -256,6 +140,7 @@ extension SceneSession {
             draftUpdatedAt: overrideText == nil ? backing.draftsBySessionKey[backing.draftKey(key)]?.updatedAt : nil,
             originWindow: id.rawValue
         )
+        lastSubmittedClientMessageId = pending.id
         return await backing.enqueueOutgoing(pending)
     }
 
@@ -680,6 +565,13 @@ extension SceneSession {
             break
         }
         return scope.isActive && !lock.isLocked
+    }
+    public func addPastedTextBlock(_ text: String) {
+        composerPastedBlocks.append(HCPastedTextBlock(text: text))
+    }
+
+    public func removePastedTextBlock(id: UUID) {
+        composerPastedBlocks.removeAll { $0.id == id }
     }
 }
 

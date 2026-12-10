@@ -528,4 +528,47 @@ struct ChatScrollPaginationTests {
         #expect(!h.adapter.commands.contains(.row("m3", .top, animated: false)))
         #expect(h.controller.intentEpoch == epochAfterMount)
     }
+
+    @Test("ChatFeatureView.syncReduceMotion updates both SwiftUIChatViewportAdapter and ChatScrollController live mid-session")
+    func liveReduceMotionSyncSwitchesViewportExecutionBranchWithoutSurfaceRebuild() {
+        let viewport = SwiftUIChatViewportAdapter()
+        let controller = ChatScrollController()
+        var bodyInvocations = 0
+
+        // Initial bind with Reduce Motion disabled -> animated scroll uses HCMotion.smooth spring.
+        ChatFeatureView.syncReduceMotion(false, viewport: viewport, scroll: controller)
+        #expect(!viewport.reduceMotion())
+        #expect(!controller.environment.reduceMotion())
+        #expect(viewport.surfaceToken == 0)
+        #expect(
+            viewport.executeWithMotionPolicy(animated: true) { bodyInvocations += 1 }
+                == .animatedSmoothSpring
+        )
+        #expect(bodyInvocations == 1)
+
+        // Mid-session Reduce Motion toggle ON (without rebuilding scroll surface) -> reduced branch.
+        ChatFeatureView.syncReduceMotion(true, viewport: viewport, scroll: controller)
+        #expect(viewport.reduceMotion())
+        #expect(controller.environment.reduceMotion())
+        #expect(viewport.surfaceToken == 0)
+        #expect(
+            viewport.executeWithMotionPolicy(animated: true) { bodyInvocations += 1 }
+                == .transactionAnimationsDisabled
+        )
+        #expect(bodyInvocations == 2)
+
+        // Mid-session Reduce Motion toggle OFF -> restores smooth spring for animated scrolls while keeping non-animated disabled.
+        ChatFeatureView.syncReduceMotion(false, viewport: viewport, scroll: controller)
+        #expect(!viewport.reduceMotion())
+        #expect(!controller.environment.reduceMotion())
+        #expect(
+            viewport.executeWithMotionPolicy(animated: true) { bodyInvocations += 1 }
+                == .animatedSmoothSpring
+        )
+        #expect(
+            viewport.executeWithMotionPolicy(animated: false) { bodyInvocations += 1 }
+                == .transactionAnimationsDisabled
+        )
+        #expect(bodyInvocations == 4)
+    }
 }

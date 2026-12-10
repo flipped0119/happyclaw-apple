@@ -52,7 +52,7 @@ struct MessageTurnTraceDisclosure: View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
                 let willExpand = !isExpanded
-                withAnimation(HCMotion.resolve(.easeInOut(duration: 0.2), reduceMotion: reduceMotion)) {
+                withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
                     isExpanded = willExpand
                 }
                 if willExpand, message.hasTrace == true, remoteTrace == nil {

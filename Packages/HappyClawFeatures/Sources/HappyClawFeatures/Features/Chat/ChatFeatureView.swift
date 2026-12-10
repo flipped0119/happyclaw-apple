@@ -25,8 +25,7 @@ struct ChatFeatureView: View {
         let nonce: Int
     }
 
-    /// The visible slice of the viewport in content coordinates, rounded to whole points so the
-    /// scroll-geometry action only fires when it actually moves.
+    /// Visible viewport slice (content coords), quantized by HCChatScrollPolicy.visibleBandQuantum (RFC-0003 P0-4).
     private struct VisibleBand: Equatable {
         let top: Int
         let bottom: Int
@@ -49,47 +48,12 @@ struct ChatFeatureView: View {
     @State var cachedSearchMatchIds: [String] = []
     @State var activeSearchMatchIndex = 0
     @State private var isHardwareOrSoftwareKeyboardShown = false
-    @FocusState var isComposerFocused: Bool
+    @State var isComposerFocused: Bool = false
     private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
     @FocusState var isSearchFieldFocused: Bool
 
-    func recomputeSearchMatches() -> [String] {
-        let q = inChatSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else {
-            cachedSearchMatchIds = []
-            return []
-        }
-        let ids = scene.activeMessages.compactMap { msg in
-            msg.content.lowercased().contains(q) ? msg.id : nil
-        }
-        cachedSearchMatchIds = ids
-        return ids
-    }
-
     /// Coordinate space of the scroll content, shared by the row extents and the visible band.
     nonisolated private static let contentSpace = "chat-scroll-content"
-
-    private func toggleInspector() {
-        HCHaptics.light()
-        if !scene.inspectorPresented { HCInteractionTiming.begin(.inspectorOpen) }
-        scene.inspectorPresented.toggle()
-    }
-
-    /// 「更多」菜单里的「会话详情」入口。菜单本身也是一次呈现，收起动画结束前
-    /// 设置 `inspectorPresented` 时检查器 sheet 会被系统丢弃，状态却停在 true，
-    /// 于是检查器不显示、下一次点工具栏按钮反而把它「关掉」。这里只做打开，
-    /// 并等菜单收起后再呈现。
-    private func openInspectorFromMenu() {
-        HCHaptics.light()
-        guard !scene.inspectorPresented else { return }
-        let key = scene.activeSessionKey
-        Task { @MainActor in
-            await HCMenuPresentation.waitForDismissal()
-            guard scene.activeSessionKey == key, !scene.inspectorPresented else { return }
-            HCInteractionTiming.begin(.inspectorOpen)
-            scene.inspectorPresented = true
-        }
-    }
 
     private var isKeyboardActive: Bool {
         isComposerFocused || isHardwareOrSoftwareKeyboardShown
@@ -127,13 +91,6 @@ struct ChatFeatureView: View {
 
     private var chatContentVStack: some View {
         VStack(spacing: 0) {
-                if !store.wsConnected {
-                    Button { Task { await store.reconnectChat() } } label: {
-                        Label("正在重新连接… 点此立即重连", systemImage: "wifi.exclamationmark")
-                            .font(.caption).frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.plain).foregroundStyle(palette.warning)
-                }
                 if let key = scene.activeSessionKey, let wait = store.usageLimitWaits[key], let at = wait.resumeAt {
                     TimelineView(.periodic(from: .now, by: 30)) { context in
                         Label(HCUsageWaitText.message(resumeAt: at, now: context.date), systemImage: "hourglass")
@@ -313,9 +270,9 @@ struct ChatFeatureView: View {
                         topInset: geo.contentInsets.top
                     )
                     return VisibleBand(
-                        top: Int(band.top.rounded()),
-                        bottom: Int(band.bottom.rounded()),
-                        contentHeight: Int(geo.contentSize.height.rounded())
+                        top: HCChatScrollPolicy.quantizedBandValue(band.top),
+                        bottom: HCChatScrollPolicy.quantizedBandValue(band.bottom),
+                        contentHeight: HCChatScrollPolicy.quantizedBandValue(geo.contentSize.height)
                     )
                 } action: { _, band in
                     viewport.tracker.setViewport(
@@ -406,6 +363,9 @@ struct ChatFeatureView: View {
                         bindScrollEnvironment()
                         renderTargetId = rememberedAnchorId()
                         scroll.handle(.mount(sessionKey: scene.activeSessionKey))
+                        if scene.activeSessionKey != nil {
+                            HCInteractionTiming.endAfterFirstFrame(.sessionOpen, scope: scene.timingScope)
+                        }
                     }
                     .onChange(of: renderWindow) { _, _ in
                         let action = afterWindowChange
@@ -420,12 +380,29 @@ struct ChatFeatureView: View {
                     }
                     .onChange(of: scene.activeMessages.last?.id) { oldTailId, newTailId in
                         scroll.handle(.messagesArrived(oldTailId: oldTailId, newTailId: newTailId))
+                        let tail = scene.activeMessages.last
+                        if HCInteractionTimingPolicy.shouldEndMessageSendOnTailChange(
+                            oldTailId: oldTailId,
+                            newTailId: newTailId,
+                            newTailIsFromAssistant: tail?.isFromMe,
+                            matchesLocalPendingDraft: scene.isLocalOutgoingTailMessage(tail)
+                        ) {
+                            HCInteractionTiming.endAfterFirstFrame(.messageSend, scope: scene.timingScope)
+                        }
+                    }
+                    .onChange(of: scene.activeFollowUps.count) { oldCount, newCount in
+                        if HCInteractionTimingPolicy.shouldEndMessageSendOnFollowUpCountChange(
+                            oldCount: oldCount,
+                            newCount: newCount
+                        ) {
+                            HCInteractionTiming.endAfterFirstFrame(.messageSend, scope: scene.timingScope)
+                        }
                     }
                     .onChange(of: scene.activeReducer.isStreaming) { _, streaming in
                         scroll.handle(.streamingChanged(isStreaming: streaming))
                     }
                     .onChange(of: reduceMotion) { _, value in
-                        scroll.environment.reduceMotion = { value }
+                        Self.syncReduceMotion(value, viewport: viewport, scroll: scroll)
                     }
                     .onChange(of: isKeyboardActive) { _, active in
                         store.isChatKeyboardActive = active
@@ -458,10 +435,12 @@ struct ChatFeatureView: View {
                 .padding(.bottom, isKeyboardActive ? 4 : 0)
                 .frame(maxWidth: .infinity)
                 .background(palette.canvas.ignoresSafeArea(edges: .bottom))
-                .animation(.easeOut(duration: 0.2), value: scene.activeFollowUps.count)
+                .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: scene.activeFollowUps.count)
             }
             .background(palette.canvas.ignoresSafeArea())
-            .sensoryFeedback(.impact(weight: .light), trigger: scroll.scrollActionCount)
+            .onChange(of: scroll.scrollActionCount) { _, _ in
+                HCHaptics.light()
+            }
             .onChange(of: scenePhase, initial: true) { _, phase in
                 switch phase {
                 case .background:
@@ -517,12 +496,13 @@ struct ChatFeatureView: View {
 
     var body: some View {
         chatContentVStack
+            .overlay(alignment: .top) { ChatReconnectBanner() }
             .navigationTitle(scene.selectedSession?.name ?? "HappyClaw")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(horizontalSizeClass == .compact ? .hidden : .automatic, for: .tabBar)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            isHardwareOrSoftwareKeyboardShown = true
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            isHardwareOrSoftwareKeyboardShown = HCKeyboardFramePolicy.coversComposer(note)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             isHardwareOrSoftwareKeyboardShown = false
@@ -577,7 +557,7 @@ struct ChatFeatureView: View {
                 // 检查器的一键入口：原来只能从「更多」菜单里点，菜单收起动画结束后才开始呈现，
                 // 体感就是「点了没反应」。菜单里的入口保留。
                 if scene.activeSessionKey != nil {
-                    ChatInspectorToolbarButton(action: toggleInspector)
+                    inspectorToolbarButton()
                 }
 
                 Menu {
@@ -711,6 +691,17 @@ struct ChatFeatureView: View {
         }
     }
 
+    /// Keeps both `SwiftUIChatViewportAdapter` and `ChatScrollController` synchronized when the
+    /// user toggles Accessibility Reduce Motion mid-session without remounting the scroll surface.
+    static func syncReduceMotion(
+        _ value: Bool,
+        viewport: SwiftUIChatViewportAdapter,
+        scroll: ChatScrollController
+    ) {
+        viewport.reduceMotion = { value }
+        scroll.environment.reduceMotion = { value }
+    }
+
     /// Wires the controller to this view's live state; closures read it when the controller asks.
     private func bindScrollEnvironment() {
         let scene = scene
@@ -727,6 +718,7 @@ struct ChatFeatureView: View {
             messagesForSession: { store.messagesBySessionKey[$0] ?? [] },
             reduceMotion: { [reduceMotion] in reduceMotion }
         )
+        Self.syncReduceMotion(reduceMotion, viewport: viewport, scroll: scroll)
         #if os(macOS)
         scroll.environment.allowsIdleDeceleration = true
         #endif
@@ -765,32 +757,4 @@ struct ChatFeatureView: View {
         }
     }
 
-}
-
-/// 检查器工具栏按钮。图标和朗读文案跟随 `inspectorPresented`，放在独立视图里，
-/// 切换检查器时只重算这个按钮，不连带重算整个对话页（长会话的消息列表）。
-private struct ChatInspectorToolbarButton: View {
-    @Environment(SceneSession.self) var scene
-    @Environment(\.hcPalette) var palette
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: scene.inspectorPresented ? "info.circle.fill" : "info.circle")
-                .foregroundStyle(palette.textPrimary)
-        }
-        .accessibilityLabel(scene.inspectorPresented ? "收起会话详情" : "会话详情")
-        .accessibilityIdentifier("chat-inspector-button")
-    }
-}
-
-
-/// 从菜单动作里呈现 sheet 前需要等待的菜单收起时长。
-enum HCMenuPresentation {
-    static let dismissDelayMilliseconds = 350
-
-    /// Waits until a menu has finished dismissing, on the given clock.
-    static func waitForDismissal(clock: some Clock<Duration> = ContinuousClock()) async {
-        try? await clock.sleep(for: .milliseconds(dismissDelayMilliseconds))
-    }
 }

@@ -57,6 +57,7 @@ enum ReplyImageEncoder {
                 }
             case let .paragraph(_, text), let .math(_, text): append(text)
             case .divider: append("──────────────────")
+            case let .image(_, alt, _): append("[图片" + (alt.isEmpty ? "" : "：" + alt) + "]")
             }
         }
         let framesetter = CTFramesetterCreateWithAttributedString(document)

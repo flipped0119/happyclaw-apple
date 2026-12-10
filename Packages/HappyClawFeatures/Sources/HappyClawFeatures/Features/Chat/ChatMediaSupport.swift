@@ -4,6 +4,7 @@ import ImageIO
 import SwiftUI
 import HappyClawDesignSystem
 import HappyClawDesignTokens
+import HappyClawCore
 import HappyClawKit
 import HappyClawSession
 
@@ -125,8 +126,9 @@ enum ChatImageCodec {
         return nil
     }
 
-    static func bitmap(from data: Data, cacheKey: String, maxDimension: Int = 4096) -> ChatBitmap? {
-        if let hit = ChatImageMemoryCache.shared.image(forKey: cacheKey) { return ChatBitmap(cgImage: hit) }
+    /// `cacheKey: nil` decodes without touching the shared memory cache (for callers with their own).
+    static func bitmap(from data: Data, cacheKey: String?, maxDimension: Int = 4096) -> ChatBitmap? {
+        if let cacheKey, let hit = ChatImageMemoryCache.shared.image(forKey: cacheKey) { return ChatBitmap(cgImage: hit) }
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -134,7 +136,7 @@ enum ChatImageCodec {
                 kCGImageSourceShouldCacheImmediately: true,
                 kCGImageSourceThumbnailMaxPixelSize: maxDimension
               ] as CFDictionary) else { return nil }
-        ChatImageMemoryCache.shared.store(image, forKey: cacheKey, byteCost: image.bytesPerRow * image.height)
+        if let cacheKey { ChatImageMemoryCache.shared.store(image, forKey: cacheKey, byteCost: image.bytesPerRow * image.height) }
         return ChatBitmap(cgImage: image)
     }
     static func attachmentBitmap(_ attachment: MessageAttachment) -> ChatBitmap? {
@@ -205,8 +207,7 @@ struct MessageAttachmentsView: View {
                     }
                 }
             }
-            #if os(iOS)
-            .fullScreenCover(item: $selectedLightbox) { selection in
+            .hcImageViewerCover(item: $selectedLightbox) { selection in
                 ImageAttachmentLightboxView(
                     chatJid: chatJid,
                     messageId: messageId,
@@ -214,17 +215,6 @@ struct MessageAttachmentsView: View {
                     attachment: selection.attachment
                 )
             }
-            #else
-            .sheet(item: $selectedLightbox) { selection in
-                ImageAttachmentLightboxView(
-                    chatJid: chatJid,
-                    messageId: messageId,
-                    attachmentIndex: selection.index,
-                    attachment: selection.attachment
-                )
-                .frame(minWidth: 640, minHeight: 520)
-            }
-            #endif
         }
     }
 
@@ -291,6 +281,18 @@ struct MessageAttachmentsView: View {
                 Label("复制图片", systemImage: "doc.on.doc")
             }
 
+            if HCPhotoLibrarySaver.isSupported {
+                Button {
+                    HCHaptics.selection()
+                    Task {
+                        await saveAttachmentToPhotos(store: store, chatJid: chatJid, messageId: messageId,
+                                                     index: attachmentIndex, attachment: item, loadedOriginal: nil)
+                    }
+                } label: {
+                    Label("保存到相册", systemImage: "square.and.arrow.down")
+                }
+            }
+
             // Lazy Transferable share: performs zero base64 decode and zero disk I/O during body/menu evaluation,
             // and isolates each message attachment by its own data + content-scoped name.
             ShareLink(
@@ -319,8 +321,6 @@ private struct ImageAttachmentLightboxView: View {
     let attachmentIndex: Int
     let attachment: MessageAttachment
 
-    @State private var zoomScale: CGFloat = 1.0
-    @State private var steadyScale: CGFloat = 1.0
     @State private var originalImage: Image?
     @State private var thumbnailImage: Image?
     @State private var originalRawData: Data?
@@ -355,38 +355,7 @@ private struct ImageAttachmentLightboxView: View {
             Color.black.ignoresSafeArea()
 
             if let image = displayedImage {
-                GeometryReader { geo in
-                    ScrollView([.horizontal, .vertical], showsIndicators: false) {
-                        image
-                            .resizable()
-                            .scaledToFit()
-                            .frame(
-                                width: geo.size.width * zoomScale,
-                                height: geo.size.height * zoomScale
-                            )
-                            .frame(minWidth: geo.size.width, minHeight: geo.size.height)
-                    }
-                }
-                .gesture(
-                    MagnifyGesture()
-                        .onChanged { value in
-                            zoomScale = min(5.0, max(1.0, steadyScale * value.magnification))
-                        }
-                        .onEnded { _ in
-                            steadyScale = zoomScale
-                        }
-                )
-                .onTapGesture(count: 2) {
-                    withAnimation(.smooth(duration: 0.24, extraBounce: 0)) {
-                        if zoomScale > 1.05 {
-                            zoomScale = 1.0
-                            steadyScale = 1.0
-                        } else {
-                            zoomScale = 2.4
-                            steadyScale = 2.4
-                        }
-                    }
-                }
+                HCZoomableLightboxImage(image: image)
             } else {
                 VStack(spacing: 10) {
                     Image(systemName: "photo.badge.exclamationmark")
@@ -443,6 +412,19 @@ private struct ImageAttachmentLightboxView: View {
                     .buttonStyle(HCTactileButtonStyle(.icon))
                     .accessibilityLabel("复制图片")
 
+                    if HCPhotoLibrarySaver.isSupported {
+                        Button {
+                            Task {
+                                await saveAttachmentToPhotos(store: store, chatJid: chatJid, messageId: messageId,
+                                                             index: attachmentIndex, attachment: attachment, loadedOriginal: originalRawData)
+                            }
+                        } label: {
+                            HCLightboxIconLabel(systemName: "square.and.arrow.down")
+                        }
+                        .buttonStyle(HCTactileButtonStyle(.icon))
+                        .accessibilityLabel("保存到相册")
+                    }
+
                     ShareLink(
                         item: activeShareTransfer,
                         preview: SharePreview("HappyClaw 原图")
@@ -492,7 +474,7 @@ private struct ImageAttachmentLightboxView: View {
             ) {
                 let bitmap = await OffMainWork.run(priority: .userInitiated) {
                     // Hash/decode away from the main actor; the stable lookup key restores cache hits.
-                    let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                    let digest = HCHex.lowercase(SHA256.hash(data: data))
                     guard let bitmap = ChatImageCodec.bitmap(from: data, cacheKey: digest) else { return nil as ChatBitmap? }
                     return bitmap
                 }
@@ -504,6 +486,51 @@ private struct ImageAttachmentLightboxView: View {
                 originalRawData = data
             }
         }
+    }
+}
+
+// MARK: - Shared Lightbox Pieces
+
+/// Pinch / double-tap zoomable full-screen image used by every image lightbox.
+struct HCZoomableLightboxImage: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let image: Image
+    @State private var zoomScale: CGFloat = 1.0
+    @State private var steadyScale: CGFloat = 1.0
+
+    var body: some View {
+        GeometryReader { geo in
+            ScrollView([.horizontal, .vertical], showsIndicators: false) {
+                image
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: geo.size.width * zoomScale, height: geo.size.height * zoomScale)
+                    .frame(minWidth: geo.size.width, minHeight: geo.size.height)
+            }
+        }
+        .gesture(
+            MagnifyGesture()
+                .onChanged { value in zoomScale = min(5.0, max(1.0, steadyScale * value.magnification)) }
+                .onEnded { _ in steadyScale = zoomScale }
+        )
+        .onTapGesture(count: 2) {
+            withAnimation(HCMotion.resolve(HCMotion.zoom, reduceMotion: reduceMotion)) {
+                if zoomScale > 1.05 { zoomScale = 1.0; steadyScale = 1.0 } else { zoomScale = 2.4; steadyScale = 2.4 }
+            }
+        }
+    }
+}
+
+/// Round translucent icon used by the lightbox top bar.
+struct HCLightboxIconLabel: View {
+    let systemName: String
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 38, height: 38)
+            .contentShape(Circle())
+            .background(Circle().fill(Color.white.opacity(0.20)))
     }
 }
 
@@ -626,5 +653,19 @@ struct AttachmentBitmapView: View {
             guard !Task.isCancelled else { return }
             bitmap = value
         }
+    }
+}
+
+/// Saves a message attachment once per (message, index): the original when it exists (already
+/// loaded or fetched now), otherwise the preview, telling the user when only the preview was saved.
+@MainActor
+private func saveAttachmentToPhotos(store: AppStore, chatJid: String, messageId: String, index: Int,
+                                    attachment: MessageAttachment, loadedOriginal: Data?) async {
+    await HCPhotoLibrarySaver.saveOnce(key: HCPhotoLibrarySaver.attachmentKey(messageId, index), toast: store.showToast) {
+        var bytes = loadedOriginal
+        if bytes == nil, attachment.hasOriginal == true {
+            bytes = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: index)
+        }
+        return (bytes ?? Data(base64Encoded: attachment.data), bytes == nil && attachment.hasOriginal == true)
     }
 }

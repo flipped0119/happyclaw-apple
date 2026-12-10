@@ -19,6 +19,8 @@ How to write an entry:
 
 ### Improvements
 
+- Turning off haptic feedback in Settings now silences every tactile response across the app, Force Touch trackpads on macOS provide subtle haptic ticks, and animations consistently respect Reduce Motion (#141, #157)
+
 - App Lock now protects the Share Extension before any network access, hides session titles on widgets while locked, suppresses foreground notification banners while locked, and persists lock state in the Keychain to prevent UserDefaults tampering on macOS (#115)
 
 - The platform menu makes it clearer which features you can use in the app and which settings open in the browser (#144)
@@ -31,6 +33,8 @@ How to write an entry:
 - Workspace memory loads when you open its page; switching conversations in the same workspace no longer refetches background work items (#150)
 
 ### Fixes
+
+- Returning to the app from the background—including in Dark Mode with the keyboard open, after the system reclaims a background window, or after closing and reopening the app—now keeps your current conversation on screen and loads messages received while away, and deleting a conversation only updates windows viewing it without switching other open windows (#139, #158)
 
 - When you unpin a conversation on the Web, the app reflects it on the next refresh instead of restoring an older pin from iCloud (#151)
 

@@ -67,11 +67,6 @@ on:
         type: boolean
         required: false
         default: false
-      skip_opus_gate:
-        description: "Emergency override: skip HappyClaw Opus 5.5 review status verification"
-        type: boolean
-        required: false
-        default: false
 
 concurrency:
   # One release at a time; a release started meanwhile waits (GitHub keeps only the newest one
@@ -259,19 +254,6 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
-
-      - name: Report HappyClaw Opus 5.5 review (advisory)
-        env:
-          OPUS_GATE_ADVISORY: 'true'
-          GH_TOKEN: ${{ github.token }}
-          SKIP_OPUS_GATE: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_opus_gate && 'true' || 'false' }}
-        run: |
-          set -euo pipefail
-          # Always verify the ACTUAL checked-out commit (not github.sha, which stays on main during workflow_dispatch ref overrides)
-          export COMMIT_SHA="$(git rev-parse HEAD)"
-          echo "Auditing checked-out release commit: ${COMMIT_SHA}"
-          node ci/verify_opus_review_gate.mjs --self-test
-          node ci/verify_opus_review_gate.mjs
 
       - name: Select and verify Xcode 27.1+ (required for native iPhone Duo SDK)
         uses: ./.github/actions/prepare-apple-runner

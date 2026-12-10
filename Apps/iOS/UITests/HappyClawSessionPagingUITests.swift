@@ -89,11 +89,14 @@ final class HappyClawSessionPagingUITests: XCTestCase {
         XCTAssertTrue(homeWorkspace.waitForExistence(timeout: 6), "Scope menu must list workspaces")
         homeWorkspace.tap()
 
+        // On portrait iPad picking a workspace dismisses the overlay sidebar; reveal it again.
         let pinnedHeader = app.descendants(matching: .any)["chat-list-section-0"]  // Bucket.pinned
+        if !pinnedHeader.waitForExistence(timeout: 3) {
+            _ = openConversationList(in: app)
+        }
         XCTAssertTrue(pinnedHeader.waitForExistence(timeout: 6), "A workspace list must lead with its pinned section")
 
-        // Switching back to "全部" via the scope menu works cleanly. On portrait iPad picking a
-        // workspace dismisses the overlay sidebar, so reveal it again first.
+        // Switching back to "全部" via the scope menu works cleanly.
         // The hidden overlay keeps the menu in the tree offscreen, so check hittability, not existence.
         if !(scopeMenu.waitForExistence(timeout: 3) && scopeMenu.isHittable) {
             _ = openConversationList(in: app)

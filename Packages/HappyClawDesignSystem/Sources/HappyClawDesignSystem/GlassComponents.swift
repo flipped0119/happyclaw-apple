@@ -535,7 +535,7 @@ public struct HCLiveAgentOrb: View {
                         .frame(width: size + 8, height: size + 8)
                         .scaleEffect(expanded ? 1.07 : 0.94)
                 } animation: { _ in
-                    .easeInOut(duration: 1.25)
+                    HCMotion.ambientOrbPulse
                 }
             }
             HCBrandMark(size: size)

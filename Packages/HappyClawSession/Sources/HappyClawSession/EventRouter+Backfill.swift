@@ -395,8 +395,8 @@ extension EventRouter {
         canAutoRetry: Bool
     ) {
         guard !isStopped, let store = localStore else { return }
-        enqueueSerialOperation(context: "outbox-status:\(clientMessageId)") {
-            try await store.writer.updateOutboxStatus(
+        enqueueSerialOperation(on: store, context: "outbox-status:\(clientMessageId)") { resolvedStore in
+            try await resolvedStore.writer.updateOutboxStatus(
                 clientMessageId: clientMessageId,
                 error: error,
                 autoRetryCount: autoRetryCount,

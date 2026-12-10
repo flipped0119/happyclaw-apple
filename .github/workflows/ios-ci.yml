@@ -223,9 +223,9 @@ jobs:
   kit-tests:
     name: SwiftPM Unit Tests
     needs: [changes, pick-runner, repo-checks]
-    # Opt-in on pull requests via `run-macos-ci` label (docs-only PRs still skip it).
-    # Releases (`inputs.full`) and manual stage checks (`workflow_dispatch` with `run_macos: true`) run it.
-    if: ${{ !cancelled() && (inputs.full || (github.event_name == 'workflow_dispatch' && inputs.run_macos && needs.repo-checks.result == 'success') || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-macos-ci') && (needs.repo-checks.result != 'success' || needs.changes.outputs.code != 'false'))) }}
+    # Runs on every pull request that changes code (docs-only PRs skip it), releases (`inputs.full`)
+    # and manual stage checks (`workflow_dispatch` with `run_macos: true`).
+    if: ${{ !cancelled() && (inputs.full || (github.event_name == 'workflow_dispatch' && inputs.run_macos && needs.repo-checks.result == 'success') || (github.event_name == 'pull_request' && (needs.repo-checks.result != 'success' || needs.changes.outputs.code != 'false'))) }}
     runs-on: ${{ needs.repo-checks.result == 'success' && fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.full && 35 || 20 }}
 
@@ -509,15 +509,19 @@ jobs:
   # Releases (inputs.full), on-demand workflow_dispatch (ui_tests: true), and PRs carrying the
   # `run-ui-tests` label: runs the configuration TestFlight ships on a disposable iPhone and iPad,
   # and uploads .xcresult bundles, extracted PNG screenshots, and any .ips crash reports.
+  # One job per device family, in parallel on GitHub-hosted runners (free for this public
+  # repository): the self-hosted Mac allows one UI test job at a time and ran both families serially.
   ui-tests:
-    name: iOS UI Tests
+    name: iOS UI Tests (${{ matrix.family }})
     needs: [pick-runner, repo-checks]
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [iphone, ipad]
     if: ${{ !cancelled() && needs.repo-checks.result == 'success' && (inputs.full || (github.event_name == 'workflow_dispatch' && inputs.ui_tests) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-ui-tests'))) }}
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
-    # On the self-hosted Mac the job may first wait up to 45 min for the iOS UI test lock
-    # (ci/self-hosted/ui-test-lock.sh), then needs ~45-60 min. Hosted runners test iPhone and
-    # iPad one after the other (~25-30 min each plus the build and a cold simulator boot).
-    timeout-minutes: ${{ needs.pick-runner.outputs.kind == 'self-hosted' && 120 || 95 }}
+    runs-on: xcode-27
+    # ~25-30 min of tests plus the build and a cold simulator boot.
+    timeout-minutes: 60
     env:
       # Same switches as the TestFlight archive (release.yml). Unsigned simulator builds cannot
       # carry production APNs or Team-prefixed iCloud KVS entitlements, so those two stay off.
@@ -538,9 +542,10 @@ jobs:
           require-sdk: 'iphonesimulator27\.(1|2|[3-9])'
           min-free-gb: "12"
 
-      - name: Cache SwiftPM SourcePackages
+      # Read-only: the parallel iPhone and iPad jobs must not race to save the same key; the build job saves it.
+      - name: Restore SwiftPM SourcePackages
         if: runner.environment == 'github-hosted'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ci-spm-cache/SourcePackages
           key: spm-xcode27-${{ runner.os }}-${{ hashFiles('Packages/**/Package.swift', 'Packages/**/Package.resolved', 'project.yml') }}
@@ -553,16 +558,12 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: bash ci/self-hosted/ui-test-lock.sh acquire
 
-      - name: Create iPhone simulator
-        uses: ./.github/actions/ci-simulator
-
-      - name: Create iPad simulator
+      - name: Create ${{ matrix.family }} simulator
         uses: ./.github/actions/ci-simulator
         with:
-          family: ipad
-          udid-env: IPAD_SIM_UDID
+          family: ${{ matrix.family }}
 
-      - name: Build once, then run Unit + XCUITest smoke suites & runtime fault audit (iPhone and iPad)
+      - name: Build, then run Unit + XCUITest smoke suites & runtime fault audit
         env:
           TRIM_SIM_DAEMONS: "1"
           SHUTDOWN_AFTER_TEST: "1"
@@ -573,7 +574,6 @@ jobs:
           set -euo pipefail
           echo "Capabilities under test: SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS}"
           DERIVED="$HC_DERIVED_DATA_ROOT/ios-sim"
-          EXTRA_SIM_UDIDS="${IPAD_SIM_UDID:-}" \
           DERIVED_DATA="$DERIVED" \
             bash ci/run_ios_smoke_and_audit.sh
           PRODUCTS="$DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app"
@@ -587,7 +587,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-ui-test-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ios-ui-test-screenshots-${{ matrix.family }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/ios-ui-test-artifacts/attachments
             ${{ runner.temp }}/ios-ui-test-artifacts/crash-reports
@@ -598,7 +598,7 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-ui-test-xcresults-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ios-ui-test-xcresults-${{ matrix.family }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ios-ui-test-artifacts/xcresults
           if-no-files-found: ignore
           retention-days: 7
@@ -614,3 +614,26 @@ jobs:
         if: always() && runner.environment == 'self-hosted'
         run: |
           if [ -f ci/self-hosted/ui-test-lock.sh ]; then bash ci/self-hosted/ui-test-lock.sh release; fi
+
+  # The one check branch protection requires besides Repository checks. It always runs, and passes
+  # when every job either succeeded or was skipped by its own rules, so renaming or splitting jobs
+  # never touches branch protection and a skipped job never blocks a merge. Mutation tests are advisory.
+  gate:
+    name: CI Gate
+    if: ${{ always() }}
+    needs: [changes, pick-runner, repo-checks, kit-tests, build, secrets, ui-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check job results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$RESULTS" | python3 -I -c '
+          import json, sys
+          bad = {k: v["result"] for k, v in json.load(sys.stdin).items() if v["result"] not in ("success", "skipped")}
+          for k, r in bad.items():
+              print(f"::error::{k}: {r}")
+          sys.exit(1 if bad else 0)
+          '

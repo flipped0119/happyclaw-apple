@@ -10,12 +10,12 @@ import HappyClawSession
 extension AppStore {
     // MARK: - Foreground / Lifecycle Resync
 
-    /// Called by `AppResumeController` once every scene reached the background. Background
-    /// time is limited; stop the cross-workspace sweep instead of letting it be suspended mid-flight.
+    /// Called by `AppResumeController` once every scene is backgrounded; stop the sweep, flush writes.
     public func handleAppDidEnterBackground() {
         foregroundInboxTask?.cancel()
         foregroundInboxTask = nil
         flushPendingMessageCachePersists()
+        draftPersistence.flush()
     }
 
     var isLiveBootstrapPending: Bool {
@@ -72,7 +72,7 @@ extension AppStore {
                 if let previousUsername, me.user.username != previousUsername {
                     self.loadPersistedOutbox()
                 }
-                self.currentUser = me.user
+                self.reconcileAuthenticatedAccountUser(me.user)
                 self.chatError = nil
                 self.connectionState = .connected(demo: false)
                 self.accountSession?.markLive(serverURL: serverURL, username: me.user.username)

@@ -70,6 +70,7 @@ private struct HappyClawWindowContent: View {
     let environment: AppEnvironment
     @Environment(\.hcScenePhase) private var phase
     @State private var sessionHolder = LazySceneSessionHolder()
+    @State private var wasInBackground = false
 
     var body: some View {
         let store = environment.activeStore
@@ -81,6 +82,28 @@ private struct HappyClawWindowContent: View {
             .focusedSceneValue(\.happyClawSceneSession, sceneSession)
             .focusedSceneValue(\.happyClawWindowStore, store)
             .onChange(of: phase, initial: true) { _, newPhase in
+                if newPhase == .active {
+                    sceneSession.seedSelectionSynchronouslyIfPossible()
+                }
+                let scope = sceneSession.timingScope
+                let action = HCInteractionTimingPolicy.evaluateForegroundPhaseChange(
+                    newPhase: newPhase,
+                    wasInBackground: &wasInBackground,
+                    isPending: HCInteractionTiming.isPending(.foregroundResume, scope: scope)
+                )
+                switch action {
+                case .none:
+                    break
+                case .begin:
+                    HCInteractionTiming.begin(.foregroundResume, scope: scope)
+                case .beginAndEndAfterFirstFrame:
+                    let token = HCInteractionTiming.begin(.foregroundResume, scope: scope)
+                    HCInteractionTiming.endAfterFirstFrame(.foregroundResume, scope: scope, matchingToken: token)
+                case .endAfterFirstFrame:
+                    HCInteractionTiming.endAfterFirstFrame(.foregroundResume, scope: scope)
+                case .cancel:
+                    HCInteractionTiming.cancel(.foregroundResume, scope: scope)
+                }
                 sceneSession.updatePhase(newPhase)
             }
             .onDisappear {
@@ -115,6 +138,8 @@ private struct HappyClawAuxiliaryWindowContent<Content: View>: View {
 }
 
 #if DEBUG
+private let debugSceneRebuildLaunchArgument = "--debug-rebuild-scene-after-background"
+
 /// UI tests read `resume-count` to prove one background trip runs exactly one resync (#109).
 /// `scene-count` is how many distinct scenes this process has built, so a test can prove a
 /// discarded scene really came back as a new one.
@@ -124,7 +149,8 @@ private struct ResumeCountProbe: View {
     let scene: UUID
 
     var body: some View {
-        if ProcessInfo.processInfo.arguments.contains("--demo-live-resume") {
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--demo-live-resume") || args.contains(debugSceneRebuildLaunchArgument) {
             let _ = Self.scenesSeen.insert(scene)
             Color.clear.frame(width: 1, height: 1)
                 .accessibilityElement()
@@ -145,7 +171,6 @@ private struct ResumeCountProbe: View {
 /// is what the app sees when the system reconnects a scene it discarded in the background while
 /// the process lived on.
 private struct DebugSceneRebuild<Content: View>: View {
-    static var launchArgument: String { "--debug-rebuild-scene-after-background" }
     @Environment(\.hcScenePhase) private var phase
     @ViewBuilder let content: () -> Content
     @State private var generation = 0
@@ -155,7 +180,7 @@ private struct DebugSceneRebuild<Content: View>: View {
         content()
             .id(generation)
             .onChange(of: phase) { _, newPhase in
-                guard ProcessInfo.processInfo.arguments.contains(Self.launchArgument) else { return }
+                guard ProcessInfo.processInfo.arguments.contains(debugSceneRebuildLaunchArgument) else { return }
                 switch newPhase {
                 case .background: wasBackgrounded = true
                 case .active where wasBackgrounded:

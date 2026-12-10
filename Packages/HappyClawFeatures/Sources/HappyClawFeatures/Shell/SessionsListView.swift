@@ -35,7 +35,6 @@ struct SessionsListContentView: View {
 
     @State var feedModel: SessionFeedModel
     @State var showWorkspaceDirectoryMode = false
-    @State var pinFeedbackTrigger = 0
     @State var workspacePendingDelete: WorkspaceGroup?
     @State var workspacePendingRename: WorkspaceGroup?
     @State var workspaceRenameDraft = ""
@@ -89,7 +88,7 @@ struct SessionsListContentView: View {
             },
             onTogglePin: { row in
                 guard let full = feedModel.session(for: row.id) else { return }
-                pinFeedbackTrigger += 1
+                HCHaptics.medium()
                 Task { await store.togglePinSession(workspaceJid: full.workspaceJid, session: full.session) }
             },
             onRename: { row in
@@ -337,7 +336,6 @@ struct SessionsListContentView: View {
 
         sidebarList
         .hcListDensity()
-        .sensoryFeedback(.impact(weight: .medium), trigger: pinFeedbackTrigger)
         .searchable(text: $bindableFeed.query, prompt: "搜索已加载的对话")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)

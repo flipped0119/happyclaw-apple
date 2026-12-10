@@ -5,6 +5,19 @@ import HappyClawDesignTokens
 import HappyClawKit
 
 extension ChatFeatureView {
+    func recomputeSearchMatches() -> [String] {
+        let q = inChatSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else {
+            cachedSearchMatchIds = []
+            return []
+        }
+        let ids = scene.activeMessages.compactMap { msg in
+            msg.content.lowercased().contains(q) ? msg.id : nil
+        }
+        cachedSearchMatchIds = ids
+        return ids
+    }
+
     func inChatSearchBar() -> some View {
         let matches = cachedSearchMatchIds
         let total = matches.count
@@ -103,9 +116,4 @@ extension ChatFeatureView {
             Divider().overlay(palette.border.opacity(0.5))
         }
     }
-
-    /// A finger on the list ends following the bottom; letting go there (or coasting back to
-    /// it) starts following again. Geometry buckets alone cannot tell: a drag that starts and
-    /// ends far from the bottom never changes the bucket, and would leave a view parked in the
-    /// history still marked as following.
 }

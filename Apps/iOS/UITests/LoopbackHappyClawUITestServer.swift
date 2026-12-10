@@ -20,6 +20,8 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
     static let expectedUsername = "e2e-tester"
     static let expectedPassword = "e2e-pass-123"
     static let initialAssistantMessage = "历史助手回复 E2E-0"
+    static let secondarySessionTitle = "第二工作区对话"
+    static let secondaryInitialAssistantMessage = "第二工作区历史回复 E2E-SEC-0"
     static let streamedReplyPrefix = "正在通过真实 WebSocket "
     static let streamedReplySuffix = "验证端到端交互闭环。 [E2E-OK]"
     static var fullStreamedReply: String { streamedReplyPrefix + streamedReplySuffix }
@@ -53,6 +55,7 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
     private var _unmappedReadRequests: [String] = []
     var nextMessageCounter = 1
     var persistedMessages: [[String: Any]]
+    var secondaryPersistedMessages: [[String: Any]]
 
     var baseURLString: String { "http://127.0.0.1:\(port)" }
 
@@ -104,6 +107,26 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
                 "sender_name": "HappyClaw",
                 "content": Self.initialAssistantMessage,
                 "timestamp": "2026-12-08T00:01:10.000Z",
+                "is_from_me": true,
+            ],
+        ]
+        self.secondaryPersistedMessages = [
+            [
+                "id": "m-ui-e2e-sec-hist-user",
+                "chat_jid": Self.secondaryRuntimeJid,
+                "sender": "user-1",
+                "sender_name": "E2E Tester",
+                "content": "第二工作区历史提问 E2E-SEC-0",
+                "timestamp": "2026-12-08T00:02:00.000Z",
+                "is_from_me": false,
+            ],
+            [
+                "id": "m-ui-e2e-sec-hist-assistant",
+                "chat_jid": Self.secondaryRuntimeJid,
+                "sender": "assistant",
+                "sender_name": "HappyClaw",
+                "content": Self.secondaryInitialAssistantMessage,
+                "timestamp": "2026-12-08T00:02:10.000Z",
                 "is_from_me": true,
             ],
         ]
@@ -165,30 +188,43 @@ final class LoopbackHappyClawUITestServer: @unchecked Sendable {
         }
     }
 
-    /// Appends a durable assistant message to the primary session and broadcasts it over WebSocket,
-    /// waiting for active WebSocket sends to flush before returning so callers do not need arbitrary sleeps.
-    func appendAwayAssistantMessage(_ content: String) {
+    /// Appends a durable assistant message to the primary or secondary session and optionally broadcasts
+    /// it over WebSocket, waiting for active WebSocket sends to flush before returning.
+    func appendAwayAssistantMessage(
+        _ content: String,
+        isPrimary: Bool = true,
+        broadcastOverWS: Bool = true
+    ) {
+        let targetRuntimeJid = isPrimary ? Self.runtimeJid : Self.secondaryRuntimeJid
+        let targetWorkspaceJid = isPrimary ? Self.workspaceJid : Self.secondaryWorkspaceJid
+        let targetSessionId = isPrimary ? Self.sessionId : Self.secondarySessionId
         let msg: [String: Any] = lock.withLock {
             let idx = nextMessageCounter
             nextMessageCounter += 1
             let created: [String: Any] = [
                 "id": "m-ui-e2e-away-\(idx)",
-                "chat_jid": Self.runtimeJid,
+                "chat_jid": targetRuntimeJid,
                 "sender": "assistant",
                 "sender_name": "HappyClaw",
                 "content": content,
                 "timestamp": String(format: "2026-12-08T02:%02d:00.000Z", min(idx, 59)),
                 "is_from_me": true,
             ]
-            persistedMessages.append(created)
+            if isPrimary {
+                persistedMessages.append(created)
+            } else {
+                secondaryPersistedMessages.append(created)
+            }
             return created
         }
-        broadcastWS([
-            "type": "new_message",
-            "chatJid": Self.workspaceJid,
-            "agentId": Self.sessionId,
-            "message": msg,
-        ], waitForFlush: true)
+        if broadcastOverWS {
+            broadcastWS([
+                "type": "new_message",
+                "chatJid": targetWorkspaceJid,
+                "agentId": targetSessionId,
+                "message": msg,
+            ], waitForFlush: true)
+        }
     }
 
     func broadcastWS(_ payload: [String: Any], waitForFlush: Bool = false) {

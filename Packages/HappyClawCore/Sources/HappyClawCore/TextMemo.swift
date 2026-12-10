@@ -125,11 +125,33 @@ public enum InlineMarkdown {
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) else { return nil }
         if inserted {
-            while let range = result.characters.firstIndex(of: zeroWidthSpace) {
-                result.removeSubrange(range..<result.characters.index(after: range))
-            }
+            result = removingZeroWidthSpaces(from: result)
         }
         return result
+    }
+
+    /// Drops the flanking ZWSPs in one linear pass, keeping every run's attributes. Repeated
+    /// `firstIndex` + `removeSubrange` was O(N²) on long CJK replies (RFC-0003 P0-6).
+    static func removingZeroWidthSpaces(from source: AttributedString) -> AttributedString {
+        let characters = source.characters
+        var output = AttributedString()
+        var segmentStart = characters.startIndex
+        var index = segmentStart
+        while index < characters.endIndex {
+            if characters[index] == zeroWidthSpace {
+                if segmentStart < index {
+                    output.append(source[segmentStart..<index])
+                }
+                index = characters.index(after: index)
+                segmentStart = index
+            } else {
+                index = characters.index(after: index)
+            }
+        }
+        if segmentStart < characters.endIndex {
+            output.append(source[segmentStart..<characters.endIndex])
+        }
+        return output
     }
 
     /// Plain one-line text for session-list previews: Markdown markers (`**`, `` ` ``, `#`, `- `, links)

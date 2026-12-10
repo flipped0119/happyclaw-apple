@@ -157,10 +157,12 @@ public final class AccountTaskScope: Identifiable {
     public func spawnKeyed(
         _ key: String,
         priority: TaskPriority? = nil,
+        onFinish: (@MainActor () -> Void)? = nil,
         _ operation: @escaping @MainActor () async -> Void
     ) -> Task<Void, Never> {
         cancel(key: key)
         guard !isClosed else {
+            onFinish?()
             return Task {}
         }
         let scopeId = id
@@ -168,6 +170,7 @@ public final class AccountTaskScope: Identifiable {
         let task = Self.$currentTrackedTask.withValue(nil) {
             Task(priority: priority) { @MainActor [weak self] in
                 defer {
+                    onFinish?()
                     self?.removeTask(id: taskId, key: key)
                 }
                 guard !Task.isCancelled, self?.isClosed == false else { return }

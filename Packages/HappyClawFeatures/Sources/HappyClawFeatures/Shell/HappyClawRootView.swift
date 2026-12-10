@@ -21,6 +21,58 @@ public struct HappyClawRootView: View {
     }
 }
 
+private struct SelectionSeedTrigger: Equatable {
+    let sceneIdentity: ObjectIdentifier
+    let connectionState: AppStore.ConnectionState
+    let workspaceJids: [String]
+    let sessionsRevision: UInt64
+    let storeSelectedWorkspaceJid: String?
+    let storeSelectedSessionId: String?
+    let currentUserId: String?
+    let needsLiveBootstrap: Bool
+    let isLoadingSessions: Bool
+    let isLocked: Bool
+}
+
+private struct SceneSelectionSeedObserver: View {
+    @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
+    private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
+
+    private var selectionSeedTrigger: SelectionSeedTrigger {
+        // `sharedData.sessionsRevision` is directly observable and increments only when
+        // `workspaces`, `sessionsByWorkspace`, or `sessionPageStateByWorkspace` changes, avoiding
+        // O(W) signature allocations while remaining invisible to 50 ms streaming token mutations.
+        SelectionSeedTrigger(
+            sceneIdentity: ObjectIdentifier(scene),
+            connectionState: store.connectionState,
+            workspaceJids: store.workspaces.map(\.jid),
+            sessionsRevision: store.sharedData.sessionsRevision,
+            storeSelectedWorkspaceJid: store.selectedWorkspaceJid,
+            storeSelectedSessionId: store.selectedSessionId,
+            currentUserId: store.currentUser?.id,
+            needsLiveBootstrap: store.needsLiveBootstrapAfterCacheHydration,
+            isLoadingSessions: store.isLoadingSessions,
+            isLocked: appLock.isLocked
+        )
+    }
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            // Single-pass convergence invariant: if `seedSelectionSynchronouslyIfPossible()` mutates
+            // `scene.selectedWorkspaceJid/SessionId` (or cache bootstrap updates `store.selected*`),
+            // any follow-up `onChange` hits `applySeedSelectionIfReady`'s fast-path guard
+            // (`selectedWorkspaceJid != nil && !isProvisionalReconcile && !canUpgradeZeroSessionSelection`)
+            // and returns immediately with zero state mutations.
+            .onChange(of: selectionSeedTrigger, initial: true) { _, _ in
+                scene.seedSelectionSynchronouslyIfPossible()
+            }
+    }
+}
+
 private struct RootContentContainer: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
@@ -58,6 +110,7 @@ private struct RootContentContainer: View {
                 }
             }
 
+            #if !canImport(UIKit)
             if let toast = store.platformToast {
                 HCToastCapsule(
                     message: toast,
@@ -66,9 +119,10 @@ private struct RootContentContainer: View {
                 )
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                 .zIndex(100)
             }
+            #endif
         }
         .hcAppLockGate(coordinator: appLock)
         .onChange(of: appLock.isLocked, initial: true) { _, locked in
@@ -77,7 +131,12 @@ private struct RootContentContainer: View {
                 store.dismissTransientOverlaysForAppLock()
             }
         }
+        #if canImport(UIKit)
+        // RFC-0003 P1-5: the toast lives in its own pass-through window above sheets.
+        .background(HCToastWindowAnchor(toast: store.platformToast, palette: palette) { store.platformToast = nil })
+        #else
         .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: store.platformToast)
+        #endif
         .confirmationDialog("清空当前会话上下文？", isPresented: Binding(
             get: { scene.contextResetTarget != nil },
             set: { if !$0 { scene.contextResetTarget = nil } }
@@ -115,17 +174,14 @@ private struct RootContentContainer: View {
             store.workspaces.first { $0.jid == jid }.map { HCWebRoute.workspaceSettings(folder: $0.folder) } ?? .home
         }
         .openWebRoute(on: Binding(get: { scene.imBindingTarget }, set: { scene.imBindingTarget = $0 })) { _ in .imBindings }
-        .task(id: store.systemSnapshot) {
-            let scope = store.taskScope
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            guard scope.isActive else { return }
-            await scene.seedSelectionIfNeeded()
-            guard scope.isActive else { return }
-            store.publishSystemSnapshot()
-        }
+        .background { SceneSelectionSeedObserver() }
+        // RFC-0003 P0-1: `systemSnapshot` / `pendingInboxCount` read every reducer, so they change at
+        // the 20Hz streaming flush rate. Observe them in a zero-size leaf so only that leaf re-runs,
+        // not this root body (and everything it rebuilds).
+        .background { HCSystemSnapshotObserver() }
         .task(id: store.connectionState) {
-            await scene.seedSelectionIfNeeded()
             await store.consumePendingSystemRoute()
+            await scene.seedSelectionIfNeeded(respectPendingSystemRoute: true)
         }
         .hcReadsVerticalToolbarEdge($toolbarVerticalEdge)
         .environment(\.hcToolbarVerticalEdge, toolbarVerticalEdge)
@@ -152,7 +208,27 @@ private struct RootContentContainer: View {
         } message: { confirmation in
             Text(confirmation.message)
         }
-        .onChange(of: store.pendingInboxCount) { _, count in store.updateLocalBadge(count: count) }
+    }
+}
+
+/// Zero-size observer for values derived from every session reducer (RFC-0003 P0-1).
+private struct HCSystemSnapshotObserver: View {
+    @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .task(id: store.systemSnapshot) {
+                let scope = store.taskScope
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard scope.isActive else { return }
+                await scene.seedSelectionIfNeeded(respectPendingSystemRoute: true)
+                guard scope.isActive else { return }
+                store.publishSystemSnapshot()
+            }
+            .onChange(of: store.pendingInboxCount) { _, count in store.updateLocalBadge(count: count) }
     }
 }
 
@@ -268,9 +344,14 @@ private struct ChatWorkbenchView: View {
                         onOpenCompactSession: { wsJid, sid in
                             // Select before pushing: the chat's first frame (and the push transition)
                             // must already show this session, not the previous one or nothing.
-                            scene.beginSelectingSession(workspaceJid: wsJid, sessionId: sid)
                             let target = CompactChatRoute.session(.init(workspaceJid: wsJid, sessionId: sid))
-                            if compactPath.last != target {
+                            let willPushDetail = compactPath.last != target
+                            scene.openCompactSessionFromUserAction(
+                                workspaceJid: wsJid,
+                                sessionId: sid,
+                                willPushNavigationDetail: willPushDetail
+                            )
+                            if willPushDetail {
                                 compactPath = [target]
                             }
                         }
@@ -298,6 +379,11 @@ private struct ChatWorkbenchView: View {
                                 .toolbar(.hidden, for: .tabBar)
                                 #endif
                         }
+                    }
+                }
+                .onChange(of: compactPath.isEmpty) { _, isEmpty in
+                    if isEmpty {
+                        HCInteractionTiming.cancel(.sessionOpen, scope: scene.timingScope)
                     }
                 }
                 .sheet(isPresented: $bindableScene.inspectorPresented) {
@@ -337,6 +423,7 @@ private struct ChatWorkbenchView: View {
             }
         }
         .onAppear {
+            scene.seedSelectionSynchronouslyIfPossible()
             seedInitialCompactRouteIfNeeded()
             consumePendingOpenChatDetail()
             if isCompactPhone, scene.chatInboxPresented {

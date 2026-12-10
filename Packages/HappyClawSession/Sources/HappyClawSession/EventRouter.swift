@@ -21,7 +21,13 @@ public final class EventRouter: AccountSessionEventRouterHook {
     /// Upper bound on streaming delta coalescing interval (RFC-0001 Amendment 2 §5.1).
     public static let maxStreamBatchInterval: Duration = .milliseconds(50)
 
+    struct CompletedCutoverRedirect {
+        let sourceStoreID: ObjectIdentifier
+        weak var targetStore: LocalStore?
+    }
+
     var localStore: LocalStore?
+    var completedCutoverRedirect: CompletedCutoverRedirect?
     let streamBatchInterval: Duration
     let sleep: @Sendable (Duration) async throws -> Void
     let now: @Sendable () -> Date
@@ -75,6 +81,10 @@ public final class EventRouter: AccountSessionEventRouterHook {
         localStore?.reader
     }
 
+    public func isAttached(to store: LocalStore) -> Bool {
+        localStore === store
+    }
+
     public var bufferedFrameCount: Int {
         resyncBuffer.count
     }
@@ -100,11 +110,17 @@ public final class EventRouter: AccountSessionEventRouterHook {
     /// Synchronously binds `localStore` so immediate single-writer mutations can enqueue before
     /// asynchronous cursor hydration (`attach(localStore:)`) finishes.
     public func bind(localStore store: LocalStore) {
+        if self.localStore !== store {
+            completedCutoverRedirect = nil
+        }
         self.localStore = store
     }
 
     /// Attaches an opened `LocalStore` and hydrates `(cursor, streamId)` from `meta`.
     public func attach(localStore store: LocalStore) async {
+        if self.localStore !== store {
+            completedCutoverRedirect = nil
+        }
         self.localStore = store
         do {
             let syncState = try await store.reader.fetchSyncState()
@@ -122,6 +138,13 @@ public final class EventRouter: AccountSessionEventRouterHook {
                 detail: error.localizedDescription
             )
         }
+    }
+
+    /// Synchronously fences the router against accepting new writes or completing an in-flight
+    /// temporary-to-disk cutover once `AccountSession.close` begins, while leaving `serialWriteTail`
+    /// intact for `stop()` to drain cleanly.
+    public func beginStopping() {
+        isStopped = true
     }
 
     /// Stops streaming timers, clears pending deltas, and waits for every enqueued background
@@ -434,6 +457,16 @@ public final class EventRouter: AccountSessionEventRouterHook {
         resyncBuffer.append(frame)
     }
 
+    func resolveWriteTargetStore(captured: LocalStore) -> LocalStore {
+        if let redirect = completedCutoverRedirect,
+           ObjectIdentifier(captured) == redirect.sourceStoreID,
+           let target = redirect.targetStore,
+           self.localStore === target {
+            return target
+        }
+        return captured
+    }
+
     func commitBatchSerialized(
         _ batch: LocalEventWriteBatch,
         on store: LocalStore
@@ -442,8 +475,9 @@ public final class EventRouter: AccountSessionEventRouterHook {
         let previous = serialWriteTail
         let commit = Task<Result<Void, any Error>, Never> { @MainActor in
             await previous?.value
+            let targetStore = self.resolveWriteTargetStore(captured: store)
             do {
-                try await store.writer.commitEventBatch(batch)
+                try await targetStore.writer.commitEventBatch(batch)
                 return .success(())
             } catch {
                 return .failure(error)
@@ -467,21 +501,23 @@ public final class EventRouter: AccountSessionEventRouterHook {
         context: String,
         onCommitted: (@MainActor () -> Void)? = nil
     ) {
-        enqueueSerialOperation(context: context, onSuccess: onCommitted) {
-            try await store.writer.commitEventBatch(batch)
+        enqueueSerialOperation(on: store, context: context, onSuccess: onCommitted) { resolvedStore in
+            try await resolvedStore.writer.commitEventBatch(batch)
         }
     }
 
     func enqueueSerialOperation(
+        on store: LocalStore,
         context: String,
         onSuccess: (@MainActor () -> Void)? = nil,
-        operation: @escaping @Sendable () async throws -> Void
+        operation: @escaping @Sendable (LocalStore) async throws -> Void
     ) {
         let previous = serialWriteTail
         let next = Task<Void, Never> { @MainActor in
             await previous?.value
+            let targetStore = self.resolveWriteTargetStore(captured: store)
             do {
-                try await operation()
+                try await operation(targetStore)
                 onSuccess?()
             } catch {
                 HCDiagnosticSink.record(

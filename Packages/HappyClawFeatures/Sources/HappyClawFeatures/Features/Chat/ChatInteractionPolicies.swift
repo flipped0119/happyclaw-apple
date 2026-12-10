@@ -120,6 +120,26 @@ public enum HCSwipeToQuotePolicy {
     public static func didReachTrigger(offset: CGFloat) -> Bool {
         offset <= triggerThreshold
     }
+
+    /// A quick flick quotes even when the finger lifts short of the trigger:
+    /// past half the threshold, the projected end translation decides.
+    public static func shouldQuoteOnRelease(offset: CGFloat, predictedEndTranslationX: CGFloat) -> Bool {
+        if didReachTrigger(offset: offset) { return true }
+        guard offset <= triggerThreshold / 2 else { return false }
+        return didReachTrigger(offset: dampedOffset(for: predictedEndTranslationX))
+    }
+
+    /// Normalised initial velocity for the spring that returns the row from
+    /// `offset` to 0, so the release continues the finger's motion (M5).
+    public static func releaseVelocity(offset: CGFloat, translationX: CGFloat, velocityX: CGFloat) -> Double {
+        guard offset < -0.5, translationX < 0 else { return 0 }
+        // Velocity in offset space: damping scales finger movement past the trigger.
+        let ratio = translationX < triggerThreshold ? 0.35 : 1.0
+        let offsetVelocity = velocityX * ratio
+        // Progress runs 0 -> 1 as offset goes offset -> 0.
+        let normalised = Double(-offsetVelocity / offset)
+        return min(max(normalised, -20), 20)
+    }
 }
 
 // MARK: - #10 Multi-Task Delegated Work Items Policy (1:1 with HappyClaw Web multitask.ts)

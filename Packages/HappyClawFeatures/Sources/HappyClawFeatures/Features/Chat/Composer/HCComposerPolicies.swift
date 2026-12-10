@@ -120,3 +120,64 @@ public enum HCComposerLayoutPolicy {
 
     public static let composerMaxWidth: CGFloat = 920
 }
+
+// MARK: - Large Paste (RFC-0003 F4.3)
+
+/// A large paste kept out of the live text view and shown as a removable chip; it is folded
+/// back into the message text when the draft is sent. Held in memory only, per session.
+public struct HCPastedTextBlock: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let text: String
+
+    public init(id: UUID = UUID(), text: String) {
+        self.id = id
+        self.text = text
+    }
+
+    public var lineCount: Int { text.split(separator: "\n", omittingEmptySubsequences: false).count }
+    public var preview: String { HCComposerPastePolicy.preview(text) }
+}
+
+enum HCComposerPastePolicy {
+    static let maxInlineUTF16 = 3000
+    static let maxInlineBytes = 16 * 1024
+
+    /// Pastes above either bound become a chip instead of being inserted into the text view.
+    static func shouldCollapse(_ text: String) -> Bool {
+        text.utf16.count > maxInlineUTF16 || text.utf8.count > maxInlineBytes
+    }
+
+    /// Message text sent for a draft: typed text first, then each pasted block, blank-line separated.
+    static func merge(text: String, blocks: [String]) -> String {
+        ([text] + blocks)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
+    }
+
+    static func preview(_ text: String, limit: Int = 60) -> String {
+        let line = text.split(whereSeparator: \.isNewline)
+            .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            .map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+        return line.count > limit ? String(line.prefix(limit)) + "…" : line
+    }
+}
+
+// MARK: - Keyboard Frame (RFC-0003 F4.2)
+
+enum HCKeyboardFramePolicy {
+    /// Height below which a docked keyboard frame is only the hardware-keyboard shortcut bar.
+    static let shortcutBarMaxHeight: CGFloat = 120
+
+    /// True only for a software keyboard docked to the bottom edge across the full window width.
+    /// The iPad floating keyboard and the hardware shortcut bar do not cover the composer and
+    /// must not switch it into its "keyboard up" layout.
+    static func coversComposer(endFrame: CGRect, windowBounds: CGRect) -> Bool {
+        let overlap = windowBounds.intersection(endFrame)
+        guard !overlap.isNull, overlap.height >= shortcutBarMaxHeight else { return false }
+        guard endFrame.width >= windowBounds.width - 1 else { return false }
+        // Docked keyboards end at the screen bottom, which is at or below the window's bottom edge
+        // (Stage Manager / Slide Over windows can be shorter than the screen).
+        return endFrame.maxY >= windowBounds.maxY - 1
+    }
+}
