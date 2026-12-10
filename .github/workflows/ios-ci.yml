@@ -570,13 +570,13 @@ jobs:
         run: bash ci/self-hosted/ui-test-lock.sh acquire
 
       - name: Create ${{ matrix.family }} simulator
-        if: ${{ !(matrix.shard == '2' && github.event_name == 'workflow_dispatch' && inputs.only_testing != '') }}
+        if: ${{ !(matrix.shard == '2' && !inputs.full && github.event_name == 'workflow_dispatch' && inputs.only_testing) }}
         uses: ./.github/actions/ci-simulator
         with:
           family: ${{ matrix.family }}
 
       - name: Build, then run Unit + XCUITest smoke suites & runtime fault audit
-        if: ${{ !(matrix.shard == '2' && github.event_name == 'workflow_dispatch' && inputs.only_testing != '') }}
+        if: ${{ !(matrix.shard == '2' && !inputs.full && github.event_name == 'workflow_dispatch' && inputs.only_testing) }}
         env:
           TRIM_SIM_DAEMONS: "1"
           SHUTDOWN_AFTER_TEST: "1"
