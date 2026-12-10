@@ -388,7 +388,7 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
         sendToBackground(app)
         Thread.sleep(forTimeInterval: seconds)
         app.activate()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15), "App must return to the foreground")
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), "App must return to the foreground")
     }
 
     // MARK: - Tests

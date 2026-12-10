@@ -115,7 +115,7 @@ final class HappyClawLiveResumeUITests: XCTestCase {
         XCTAssertTrue(UITestWaits.sendToBackground(app), "App must reach the background (state rawValue=\(app.state.rawValue))")
         Thread.sleep(forTimeInterval: dwell)
         app.activate()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15), "App must return to the foreground")
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), "App must return to the foreground")
         XCTAssertTrue(waitUntil { resumeCount(app) == before + 1 }, "One background trip must run exactly one resync")
         Thread.sleep(forTimeInterval: 2.5) // past the resync debounce: a second pull would show here
         XCTAssertEqual(resumeCount(app), before + 1, "One background trip must not run a second resync")

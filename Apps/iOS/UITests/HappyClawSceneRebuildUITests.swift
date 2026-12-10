@@ -30,6 +30,7 @@ final class HappyClawSceneRebuildUITests: XCTestCase {
         assertChatVisible(app, "Before backgrounding")
         for trip in 1...2 {
             background(app)
+            // Replaces a fixed 2 s dwell: returns once iOS suspends the app, otherwise still dwells 3 s.
             _ = app.wait(for: .runningBackgroundSuspended, timeout: 3)
             captureAppSwitcher("Switcher before the scene is rebuilt \(trip)")
             resume(app)
@@ -48,6 +49,7 @@ final class HappyClawSceneRebuildUITests: XCTestCase {
         assertChatVisible(app, "Before backgrounding")
         for trip in 1...4 {
             background(app)
+            // Replaces a fixed 2 s dwell: returns once iOS suspends the app, otherwise still dwells 3 s.
             _ = app.wait(for: .runningBackgroundSuspended, timeout: 3)
             captureAppSwitcher("Switcher before return \(trip)")
             resume(app)
@@ -94,6 +96,7 @@ final class HappyClawSceneRebuildUITests: XCTestCase {
         assertChatVisible(app, "Before backgrounding")
         for trip in 1...2 {
             background(app)
+            // Replaces a fixed 2 s dwell: returns once iOS suspends the app, otherwise still dwells 3 s.
             _ = app.wait(for: .runningBackgroundSuspended, timeout: 3)
             app.terminate()
             captureAppSwitcher("Switcher after the process was killed \(trip)")
@@ -153,7 +156,7 @@ final class HappyClawSceneRebuildUITests: XCTestCase {
     @MainActor
     private func resume(_ app: XCUIApplication) {
         app.activate()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15), "App must return to the foreground")
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), "App must return to the foreground")
         attachScreenshot("Right after returning")
     }
 

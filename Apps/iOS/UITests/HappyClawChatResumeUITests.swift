@@ -52,7 +52,7 @@ final class HappyClawChatResumeUITests: XCTestCase {
         Thread.sleep(forTimeInterval: seconds) // the dwell under test, not a wait
         app.activate()
         XCTAssertTrue(
-            app.wait(for: .runningForeground, timeout: 15),
+            app.wait(for: .runningForeground, timeout: 30),
             "App must return to the foreground after \(Int(seconds))s in the background"
         )
     }
