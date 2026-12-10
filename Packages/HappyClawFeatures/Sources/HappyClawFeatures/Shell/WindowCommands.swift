@@ -50,6 +50,10 @@ public struct HappyClawWindowCommands: Commands {
                 Button("停止生成") { if let scene { Task { await scene.stopActiveSession() } } }
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(scene?.isActiveSessionRunning != true || scene?.isActiveSessionStopping == true)
+                Button("上一个会话") { cycleSession(-1) }
+                    .keyboardShortcut("[", modifiers: .command)
+                Button("下一个会话") { cycleSession(1) }
+                    .keyboardShortcut("]", modifiers: .command)
                 Button("发送消息") { if let scene { Task { await scene.sendCurrentDraft() } } }
                     .keyboardShortcut(.return, modifiers: .command)
                 Button("引导当前运行") { if let scene { Task { await scene.sendCurrentDraft(mode: .steer) } } }
@@ -63,6 +67,14 @@ public struct HappyClawWindowCommands: Commands {
             .disabled(AppLockCoordinator.shared.isLocked || scene == nil)
         }
     }
+    /// ⌘[ / ⌘]: previous / next session of the current workspace, in sidebar order (#189).
+    private func cycleSession(_ offset: Int) {
+        guard let scene, let store, let jid = scene.selectedWorkspaceJid,
+              let ids = store.sessionsByWorkspace[jid]?.map(\.id),
+              let next = HCSessionCycle.adjacent(in: ids, current: scene.selectedSessionId, offset: offset) else { return }
+        Task { await scene.selectSession(workspaceJid: jid, sessionId: next, switchToChat: true) }
+    }
+
     private func newSession() {
         guard let scene, let store, let jid = scene.selectedWorkspaceJid ?? store.workspaces.first?.jid else { return }
         scene.selectedTab = .chat
@@ -181,5 +193,19 @@ struct CommandPaletteView: View {
     private func activate() {
         guard entries.indices.contains(selected) else { return }
         perform(entries[selected])
+    }
+}
+
+enum HCSessionCycle {
+    /// Next id `offset` steps from `current`, wrapping around; the first (or last) when `current`
+    /// is missing; nil when there is nowhere else to go.
+    static func adjacent(in ids: [String], current: String?, offset: Int) -> String? {
+        guard !ids.isEmpty, offset != 0 else { return nil }
+        guard let current, let index = ids.firstIndex(of: current) else {
+            return offset > 0 ? ids.first : ids.last
+        }
+        guard ids.count > 1 else { return nil }
+        let count = ids.count
+        return ids[((index + offset) % count + count) % count]
     }
 }
