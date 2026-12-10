@@ -25,51 +25,81 @@ final class MarkdownImageStore {
 
     func cachedData(forKey key: String) -> Data? { cache.object(forKey: key as NSString) as Data? }
 
-    /// Remote images never share the account transport: an ephemeral, cookie-less session with no
-    /// auth middleware, so an attacker-chosen host in Markdown cannot receive account credentials.
-    private nonisolated static let remoteSession: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.httpShouldSetCookies = false
-        config.httpCookieAcceptPolicy = .never
-        config.urlCache = nil
-        return URLSession(configuration: config)
-    }()
+    /// Delegate for one anonymous remote fetch: appends body chunks as they arrive, cancels the
+    /// task once the declared or received size passes `byteLimit`, and refuses any redirect that
+    /// leaves https so an https link cannot be bounced to cleartext.
+    private final class RemoteFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+        private var continuation: CheckedContinuation<Data?, Never>?
+        private var finished = false
 
-    /// Refuses any redirect that leaves https, so an https link cannot be bounced to cleartext.
-    private final class HTTPSOnlyRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+        func run(_ request: URLRequest) async -> Data? {
+            // Remote images never share the account transport: an ephemeral, cookie-less session
+            // with no auth middleware, so an attacker-chosen host cannot receive credentials.
+            let config = URLSessionConfiguration.ephemeral
+            config.httpShouldSetCookies = false
+            config.httpCookieAcceptPolicy = .never
+            config.urlCache = nil
+            let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+            defer { session.finishTasksAndInvalidate() }
+            let task = session.dataTask(with: request)
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    lock.withLock { self.continuation = continuation }
+                    task.resume()
+                }
+            } onCancel: { task.cancel() }
+        }
+
+        private func finish(_ result: Data?) {
+            let continuation: CheckedContinuation<Data?, Never>? = lock.withLock {
+                guard !finished else { return nil }
+                finished = true
+                defer { self.continuation = nil }
+                return self.continuation
+            }
+            continuation?.resume(returning: result)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            guard response.url?.scheme?.lowercased() == "https",
+                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  response.expectedContentLength <= Int64(MarkdownImageStore.byteLimit) else {
+                completionHandler(.cancel); finish(nil); return
+            }
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+            let tooLarge = lock.withLock {
+                data.append(chunk)
+                return data.count > MarkdownImageStore.byteLimit
+            }
+            if tooLarge { dataTask.cancel(); finish(nil) }
+        }
+
         func urlSession(_ session: URLSession, task: URLSessionTask,
-                        willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest) async -> URLRequest? {
-            request.url?.scheme?.lowercased() == "https" ? request : nil
+                        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(request.url?.scheme?.lowercased() == "https" ? request : nil)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            finish(error == nil ? lock.withLock { data } : nil)
         }
     }
 
-    /// Streams an anonymous https response off the main actor, giving up as soon as the declared
-    /// or received size passes `byteLimit` so an oversized image is never fully buffered.
+    /// Anonymous https fetch with a hard byte cap, off the main actor.
     private nonisolated static func fetchRemote(_ url: URL) async -> Data? {
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.httpShouldHandleCookies = false
-        guard let (bytes, response) = try? await remoteSession.bytes(for: request, delegate: HTTPSOnlyRedirects()),
-              response.url?.scheme?.lowercased() == "https",
-              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              response.expectedContentLength <= Int64(byteLimit) else { return nil }
-        var data = Data()
-        if response.expectedContentLength > 0 { data.reserveCapacity(Int(response.expectedContentLength)) }
-        var chunk = [UInt8]()
-        chunk.reserveCapacity(64 * 1024)
-        do {
-            for try await byte in bytes {
-                chunk.append(byte)
-                if chunk.count == 64 * 1024 {
-                    data.append(contentsOf: chunk)
-                    chunk.removeAll(keepingCapacity: true)
-                    if data.count > byteLimit { return nil }
-                }
-            }
-        } catch { return nil }
-        data.append(contentsOf: chunk)
-        return data.count > byteLimit ? nil : data
+        return await RemoteFetch().run(request)
     }
+
+    /// Remote images only load after the user asks (they leak IP and read time to the host).
+    static func remoteCacheKey(_ url: URL) -> String { "remote:" + url.absoluteString }
 
     /// Bytes for a Markdown image: workspace-relative paths go through the authenticated
     /// file-download API; https URLs load anonymously,
@@ -81,7 +111,7 @@ final class MarkdownImageStore {
         switch source {
         case .remote(let url):
             // Plain http is not fetched: no TLS for third-party content.
-            let key = "remote:" + url.absoluteString
+            let key = Self.remoteCacheKey(url)
             if let hit = cachedData(forKey: key) { return hit }
             guard url.scheme?.lowercased() == "https",
                   let data = await Self.fetchRemote(url),

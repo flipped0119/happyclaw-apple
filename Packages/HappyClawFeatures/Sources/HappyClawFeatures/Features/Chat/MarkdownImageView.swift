@@ -1,4 +1,3 @@
-import CryptoKit
 import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
@@ -13,8 +12,10 @@ struct MarkdownImageView: View {
     let alt: String
     let source: MarkdownImageSource
 
-    private enum Phase { case loading, loaded(Data, ChatBitmap), failed }
+    private enum Phase { case loading, awaitingConsent(String), loaded(Data, ChatBitmap), failed }
     @State private var phase: Phase = .loading
+    /// Remote images wait for a tap: auto-loading would let any URL in a reply track the reader.
+    @State private var remoteAllowed = false
     @State private var presented: LoadedImage?
 
     struct LoadedImage: Identifiable {
@@ -33,7 +34,7 @@ struct MarkdownImageView: View {
 
     var body: some View {
         content
-            .task(id: identity + "|" + (sessionKey ?? "")) { await load() }
+            .task(id: identity + "|" + (sessionKey ?? "") + (remoteAllowed ? "|allowed" : "")) { await load() }
             .hcImageViewerCover(item: $presented) { item in
                 MarkdownImageLightboxView(data: item.data, bitmap: item.bitmap, identity: item.identity, alt: alt)
             }
@@ -81,6 +82,16 @@ struct MarkdownImageView: View {
                 .frame(width: 160, height: 110)
                 .overlay(ProgressView().controlSize(.small))
                 .accessibilityLabel("正在加载图片")
+        case .awaitingConsent(let host):
+            Button {
+                remoteAllowed = true
+            } label: {
+                Label("点击加载外部图片 · " + host, systemImage: "photo")
+                    .font(.footnote)
+                    .foregroundStyle(palette.textMuted)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(alt.isEmpty ? "加载外部图片" : "加载外部图片：" + alt)
         case .failed:
             Label(alt.isEmpty ? "图片无法加载" : alt, systemImage: "photo.badge.exclamationmark")
                 .font(.footnote)
@@ -89,15 +100,21 @@ struct MarkdownImageView: View {
     }
 
     private func load() async {
-        phase = .loading
-        guard let images = store.accountSession?.markdownImageStore,
-              let data = await images.load(source, sessionKey: sessionKey, for: store) else {
+        guard let images = store.accountSession?.markdownImageStore else { phase = .failed; return }
+        if case .remote(let url) = source, !remoteAllowed,
+           images.cachedData(forKey: MarkdownImageStore.remoteCacheKey(url)) == nil {
+            guard url.scheme?.lowercased() == "https" else { phase = .failed; return }
+            phase = .awaitingConsent(url.host() ?? url.absoluteString)
+            return
+        }
+        if case .loaded = phase {} else { phase = .loading }
+        guard let data = await images.load(source, sessionKey: sessionKey, for: store) else {
             if !Task.isCancelled { phase = .failed }
             return
         }
+        let cacheKey = "md:" + (sessionKey ?? "") + "|" + identity + "|" + String(data.count)
         let bitmap = await OffMainWork.run(priority: .userInitiated) {
-            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-            return ChatImageCodec.bitmap(from: data, cacheKey: "md:" + digest, maxDimension: 2048)
+            ChatImageCodec.bitmap(from: data, cacheKey: cacheKey, maxDimension: 2048)
         }
         guard !Task.isCancelled else { return }
         phase = bitmap.map { .loaded(data, $0) } ?? .failed
@@ -116,8 +133,8 @@ struct MarkdownImageLightboxView: View {
 
     static func transfer(data: Data, identity: String) -> HCShareableImageTransfer {
         let ext = isPNG(data) ? "png" : "jpg"
-        let name = HCChatImageShareHelper.contentScopedFileName(identity: "markdown:" + identity, ext: ext)
-            .replacingOccurrences(of: "." + ext, with: "")
+        let file = HCChatImageShareHelper.contentScopedFileName(identity: "markdown:" + identity, ext: ext)
+        let name = file.hasSuffix("." + ext) ? String(file.dropLast(ext.count + 1)) : file
         return HCShareableImageTransfer(data: data, isPNG: ext == "png", suggestedName: name)
     }
 
