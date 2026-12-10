@@ -1,0 +1,38 @@
+name: Opus Review Gate
+
+# Verifies the local Opus sub-agent review record in the PR description (see CONTRIBUTING.md):
+# Opus model, score >= 90, zero blockers, fingerprint equal to the PR's current diff. Calls no model.
+# Re-runs when the description is edited, so updating the record re-checks without a new push.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+concurrency:
+  group: opus-review-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Opus Review Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Verify review record
+        if: ${{ github.event.pull_request.user.login != 'dependabot[bot]' }}
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          python3 -I ci/opus_review_gate.py --self-test
+          body="$(mktemp)"; printf '%s' "$BODY" > "$body"
+          python3 -I ci/opus_review_gate.py verify --body-file "$body" --base "$BASE" --head "$HEAD"

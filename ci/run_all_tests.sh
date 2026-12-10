@@ -42,6 +42,7 @@ if [ "$INCLUDE_KEYCHAIN_SELFTEST" = "true" ]; then
 else
   echo "Skipping ci/import_signing_cert.sh --self-test on local dev machine (pass --include-keychain-selftest or set CI=true to run keychain round-trip)."
 fi
+python3 -I ci/opus_review_gate.py --self-test
 ruby -ryaml -e 'Dir[".github/workflows/*.yml"].each { |f| YAML.load_file(f) }'
 echo "All CI scripts & workflow YAML checks passed."
 
