@@ -264,7 +264,8 @@ final class MarkdownImageStore {
     /// Asks for the file's declared size first and skips files over `byteLimit` without
     /// downloading them; an unknown size (no header, older server) falls back to the download,
     /// whose bytes are still checked against the limit.
-    nonisolated static func boundedWorkspaceFetch(size: () async -> Int64?, download: () async -> Data?) async -> Data? {
+    nonisolated static func boundedWorkspaceFetch(size: @Sendable () async -> Int64?,
+                                                  download: @Sendable () async -> Data?) async -> Data? {
         if let declared = await size(), declared > Int64(byteLimit) { return nil }
         guard let data = await download(), data.count <= byteLimit else { return nil }
         return data

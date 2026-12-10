@@ -107,7 +107,9 @@ struct MarkdownImageFollowupTests {
     // MARK: workspaceContext
 
     private func makeAppStore() -> AppStore {
-        let defaults = UserDefaults(suiteName: "mdimg-\(UUID())")!
+        let suite = "mdimg-\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let transport = StubHTTPTransport()
         let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults,

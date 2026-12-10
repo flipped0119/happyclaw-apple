@@ -43,18 +43,26 @@ public extension HappyClawAPIClient {
         return try await request("GET", path: "/api/groups/\(encodePathSegment(workspaceJid))/git/diff", queryItems: query, extraHeaders: ["Cache-Control": "no-cache"])
     }
 
-    /// Declared byte size of a workspace file (a HEAD request), or nil when the server does not say.
+    /// Byte size of a workspace file, read from `Content-Range` of a one-byte range request, or nil
+    /// when the server does not say. (A range request rather than HEAD: the server streams the
+    /// requested byte to completion, so it never leaves a file open for a dropped body.)
     func workspaceFileSize(workspaceJid: String, sessionId: String? = nil, path: String) async throws -> Int64? {
         var req = URLRequest(url: try workspaceDownloadURL(workspaceJid: workspaceJid, sessionId: sessionId, path: path),
                              cachePolicy: .reloadIgnoringLocalCacheData)
-        req.httpMethod = "HEAD"
+        req.httpMethod = "GET"
         req.httpShouldHandleCookies = false
+        req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         if let token = currentSessionToken() { Self.applyAuthHeader(token: token, to: &req) }
-        let wire = try await Self.executeWireRequest(req, method: "HEAD", logTitle: "查询工作区文件大小", transport: transport)
+        let wire = try await Self.executeWireRequest(req, method: "GET", logTitle: "查询工作区文件大小", transport: transport)
         if wire.http.statusCode == 401 { throw HappyClawAPIError.unauthorized }
-        guard (200..<300).contains(wire.http.statusCode),
-              let header = wire.http.value(forHTTPHeaderField: "Content-Length"),
-              let size = Int64(header.trimmingCharacters(in: .whitespaces)), size >= 0 else { return nil }
+        guard wire.http.statusCode == 206 || wire.http.statusCode == 416 else { return nil }
+        return Self.totalSize(fromContentRange: wire.http.value(forHTTPHeaderField: "Content-Range"))
+    }
+
+    /// Total from `bytes 0-0/1234` or `bytes */1234`; nil for `*` or a malformed header.
+    static func totalSize(fromContentRange header: String?) -> Int64? {
+        guard let header, let slash = header.lastIndex(of: "/") else { return nil }
+        guard let size = Int64(header[header.index(after: slash)...].trimmingCharacters(in: .whitespaces)), size >= 0 else { return nil }
         return size
     }
 
