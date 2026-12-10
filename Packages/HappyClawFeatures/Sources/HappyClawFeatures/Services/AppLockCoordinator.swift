@@ -356,7 +356,12 @@ public final class AppLockCoordinator {
     /// The lock decision comes before the window's cover is lifted, so a window never shows
     /// content for a frame before the lock covers it.
     public func sceneDidChangePhase(_ scene: UUID, to phase: ScenePhase) {
-        reconcilePersistedState()
+        // Each reconcile is several synchronous Keychain reads. With App Lock off, only a
+        // window becoming active needs the fail-closed check (another process may have turned
+        // the lock on); `.inactive` / `.background` transitions skip it (RFC-0003 P1-1).
+        if isEnabled || phase == .active {
+            reconcilePersistedState()
+        }
         let previousPhase = scenePhases[scene]
         let wasForeground = hasForegroundScene
         scenePhases[scene] = phase
