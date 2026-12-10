@@ -56,7 +56,7 @@ public enum MarkdownImageSource: Sendable, Equatable, Hashable {
 
 public enum MarkdownReader {
     private static let imageLineRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"^!\[([^\]\n]*)\]\(\s*(<[^>\n]+>|[^\s)]+)(?:\s+"[^"\n]*")?\s*\)$"#
+        pattern: #"^!\[([^\]\n]*)\]\(\s*(<[^>\n]+>|(?:[^\s()]|\([^\s()]*\))+)(?:\s+"[^"\n]*")?\s*\)$"#
     )
 
     /// Parses a line that consists of exactly one Markdown image.

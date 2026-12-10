@@ -17,6 +17,8 @@ struct MarkdownImageTests {
         #expect(ref?.alt == "logo")
         #expect(ref?.source == .remote(URL(string: "https://example.com/a.png")!))
         #expect(MarkdownReader.imageReference("![](<docs/my image.png>)")?.source == .workspace("docs/my image.png"))
+        #expect(MarkdownReader.imageReference("![w](https://example.org/File_(1).png)")?.source
+                == .remote(URL(string: "https://example.org/File_(1).png")!), "balanced parentheses stay in the URL")
     }
 
     @Test func workspacePathsAreNormalized() {

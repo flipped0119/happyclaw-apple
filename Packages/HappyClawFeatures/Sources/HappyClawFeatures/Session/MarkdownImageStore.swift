@@ -183,6 +183,8 @@ final class MarkdownImageStore {
                 return isPublicIPv4(UInt32(b[12]) << 24 | UInt32(b[13]) << 16 | UInt32(b[14]) << 8 | UInt32(b[15]))
             }
             if b[0..<4] == [0x20, 0x01, 0x00, 0x00] { return false }         // Teredo hides the real peer
+            if b[0..<4] == [0x20, 0x01, 0x0d, 0xb8] { return false }         // 2001:db8::/32 documentation
+            if b[0..<6] == [0x00, 0x64, 0xff, 0x9b, 0x00, 0x01] { return false } // 64:ff9b:1::/48 local NAT64
             if b[0] & 0xfe == 0xfc || b[0] == 0xff { return false }          // fc00::/7, multicast
             if b[0] == 0xfe, b[1] & 0x80 == 0x80 { return false }            // fe80::/10, fec0::/10
             return true
