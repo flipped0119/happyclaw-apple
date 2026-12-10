@@ -12,7 +12,7 @@ struct MarkdownImageView: View {
     let alt: String
     let source: MarkdownImageSource
 
-    private enum Phase { case loading, awaitingConsent(String), loaded(Data, ChatBitmap), failed }
+    private enum Phase { case loading, awaitingConsent(String), loaded(Data, ChatBitmap), failed(String) }
     @State private var phase: Phase = .loading
     /// Remote images wait for a tap: auto-loading would let any URL in a reply track the reader.
     @State private var remoteAllowed = false
@@ -92,24 +92,24 @@ struct MarkdownImageView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(alt.isEmpty ? "加载外部图片" : "加载外部图片：" + alt)
-        case .failed:
-            Label(alt.isEmpty ? "图片无法加载" : alt, systemImage: "photo.badge.exclamationmark")
+        case .failed(let reason):
+            Label(alt.isEmpty ? reason : alt + " · " + reason, systemImage: "photo.badge.exclamationmark")
                 .font(.footnote)
                 .foregroundStyle(palette.textMuted)
         }
     }
 
     private func load() async {
-        guard let images = store.accountSession?.markdownImageStore else { phase = .failed; return }
+        guard let images = store.accountSession?.markdownImageStore else { phase = .failed("图片无法加载"); return }
         if case .remote(let url) = source, !remoteAllowed,
            images.cachedData(forKey: MarkdownImageStore.remoteCacheKey(url)) == nil {
-            guard url.scheme?.lowercased() == "https" else { phase = .failed; return }
+            guard url.scheme?.lowercased() == "https" else { phase = .failed("仅支持加载 https 外链图片"); return }
             phase = .awaitingConsent(url.host() ?? url.absoluteString)
             return
         }
         if case .loaded = phase {} else { phase = .loading }
         guard let data = await images.load(source, sessionKey: sessionKey, for: store) else {
-            if !Task.isCancelled { phase = .failed }
+            if !Task.isCancelled { phase = .failed("图片无法加载") }
             return
         }
         let cacheKey = "md:" + (sessionKey ?? "") + "|" + identity + "|" + String(data.count)
@@ -117,7 +117,7 @@ struct MarkdownImageView: View {
             ChatImageCodec.bitmap(from: data, cacheKey: cacheKey, maxDimension: 2048)
         }
         guard !Task.isCancelled else { return }
-        phase = bitmap.map { .loaded(data, $0) } ?? .failed
+        phase = bitmap.map { .loaded(data, $0) } ?? .failed("图片格式不受支持")
     }
 }
 

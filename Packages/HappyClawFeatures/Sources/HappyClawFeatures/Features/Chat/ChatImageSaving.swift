@@ -12,8 +12,7 @@ private enum PhotoLibraryBackend {
         guard status == .authorized || status == .limited else { return .denied }
         do {
             try await PHPhotoLibrary.shared().performChanges {
-                let options = PHAssetResourceCreationOptions()
-                PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: options)
+                PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
             }
             return .saved
         } catch {
@@ -54,7 +53,8 @@ enum HCPhotoLibrarySaver {
 
     /// Saves image bytes to Photos and reports the result with a toast and haptic.
     @MainActor
-    static func saveAndReport(_ data: Data?, toast: (String) -> Void) async {
+    /// `previewOnly` marks a fallback to the low-resolution thumbnail so the user knows.
+    static func saveAndReport(_ data: Data?, previewOnly: Bool = false, toast: (String) -> Void) async {
         guard let data else {
             HCHaptics.error()
             toast(message(for: .failed))
@@ -62,6 +62,6 @@ enum HCPhotoLibrarySaver {
         }
         let outcome = await save(data)
         if outcome == .saved { HCHaptics.success() } else { HCHaptics.warning() }
-        toast(message(for: outcome))
+        toast(outcome == .saved && previewOnly ? "原图不可用，已保存预览图到相册" : message(for: outcome))
     }
 }

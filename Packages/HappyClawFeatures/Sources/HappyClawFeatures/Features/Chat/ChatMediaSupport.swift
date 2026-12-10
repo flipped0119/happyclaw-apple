@@ -283,14 +283,13 @@ struct MessageAttachmentsView: View {
                 Button {
                     HCHaptics.selection()
                     Task {
-                        let bytes: Data? = await {
-                            if item.hasOriginal == true,
-                               let orig = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: attachmentIndex) {
-                                return orig
-                            }
-                            return Data(base64Encoded: item.data)
-                        }()
-                        await HCPhotoLibrarySaver.saveAndReport(bytes, toast: store.showToast)
+                        var original: Data?
+                        if item.hasOriginal == true {
+                            original = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: attachmentIndex)
+                        }
+                        await HCPhotoLibrarySaver.saveAndReport(original ?? Data(base64Encoded: item.data),
+                                                                previewOnly: original == nil && item.hasOriginal == true,
+                                                                toast: store.showToast)
                     }
                 } label: {
                     Label("保存到相册", systemImage: "square.and.arrow.down")
@@ -423,7 +422,9 @@ private struct ImageAttachmentLightboxView: View {
                                 if bytes == nil, attachment.hasOriginal == true {
                                     bytes = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: attachmentIndex)
                                 }
-                                await HCPhotoLibrarySaver.saveAndReport(bytes ?? Data(base64Encoded: attachment.data), toast: store.showToast)
+                                await HCPhotoLibrarySaver.saveAndReport(bytes ?? Data(base64Encoded: attachment.data),
+                                                                        previewOnly: bytes == nil && attachment.hasOriginal == true,
+                                                                        toast: store.showToast)
                             }
                         } label: {
                             HCLightboxIconLabel(systemName: "square.and.arrow.down")

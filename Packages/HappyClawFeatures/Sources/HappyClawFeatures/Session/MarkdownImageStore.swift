@@ -66,6 +66,7 @@ final class MarkdownImageStore {
                         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
             guard response.url?.scheme?.lowercased() == "https",
                   let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  response.mimeType?.lowercased().hasPrefix("image/") == true,
                   response.expectedContentLength <= Int64(MarkdownImageStore.byteLimit) else {
                 completionHandler(.cancel); finish(nil); return
             }
@@ -111,6 +112,8 @@ final class MarkdownImageStore {
         switch source {
         case .remote(let url):
             // Plain http is not fetched: no TLS for third-party content.
+            // Keyed by URL alone: once the user has loaded a URL, other copies of it show without
+            // asking again (nothing new is disclosed to that host by reusing the cached bytes).
             let key = Self.remoteCacheKey(url)
             if let hit = cachedData(forKey: key) { return hit }
             guard url.scheme?.lowercased() == "https",
@@ -135,7 +138,8 @@ final class MarkdownImageStore {
 
 extension MarkdownImageStore {
     /// Loads `source` for the message's own session (`sessionKey`, e.g. `<workspace>#agent:<id>`);
-    /// without one (review pane, streaming turn) the active session is used.
+    /// without one (review pane, streaming turn) the active session is used — the streaming row
+    /// always renders the active session's reducer, so the two cannot diverge.
     func load(_ source: MarkdownImageSource, sessionKey: String?, for store: AppStore) async -> Data? {
         await load(source, workspace: Self.workspaceContext(of: store, sessionKey: sessionKey), scope: store.taskScope)
     }
