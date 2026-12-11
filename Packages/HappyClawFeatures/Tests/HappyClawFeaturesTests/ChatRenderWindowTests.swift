@@ -92,4 +92,36 @@ struct ChatRenderWindowEdgeTests {
         w.revealOlder(all, sessionKey: "s")
         #expect(w.visible(all, sessionKey: "s").first?.id == "m156")
     }
+
+    /// 发送时尾部条数先 +1（乐观消息）再 -1（排队回执把它换成隐藏的跟进消息）：未固定的窗口
+    /// 会先把顶行挤出、再把它插回顶部，停在底部的 LazyVStack 因此跳到顶部。固定后顶行不动。
+    @Test func anchoredWindowKeepsTopRowWhileTailCountFluctuates() {
+        let history = rows(100)
+        var unanchored = ChatRenderWindow()
+        let sent = history + [Row(id: "pending")]
+        #expect(unanchored.visible(history, sessionKey: "s").first?.id == "m60")
+        #expect(unanchored.visible(sent, sessionKey: "s").first?.id == "m61") // 复现：顶行被挤出
+        #expect(unanchored.visible(history, sessionKey: "s").first?.id == "m60") // 又插回顶部
+
+        var w = ChatRenderWindow()
+        w.anchor(history, sessionKey: "s")
+        #expect(w.visible(history, sessionKey: "s").first?.id == "m60")
+        #expect(w.visible(sent, sessionKey: "s").first?.id == "m60")
+        #expect(w.visible(sent, sessionKey: "s").last?.id == "pending")
+        #expect(w.visible(history + [Row(id: "server-id")], sessionKey: "s").first?.id == "m60")
+        #expect(w.visible(history, sessionKey: "s").first?.id == "m60")
+        unanchored = w
+        unanchored.anchor(sent, sessionKey: "s") // 已固定：再次调用不变
+        #expect(unanchored == w)
+    }
+
+    @Test func anchorIsPerSessionAndSkipsEmpty() {
+        var w = ChatRenderWindow()
+        w.anchor([Row](), sessionKey: "s")
+        #expect(w == ChatRenderWindow())
+        w.anchor(rows(10), sessionKey: "s")
+        #expect(w.visible(rows(30), sessionKey: "s").count == 30)
+        w.anchor(rows(80), sessionKey: "t")
+        #expect(w.visible(rows(81), sessionKey: "t").first?.id == "m40")
+    }
 }

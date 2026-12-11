@@ -53,6 +53,16 @@ struct ChatRenderWindow: Equatable {
         pin(0, in: messages, sessionKey: sessionKey)
     }
 
+    /// 把窗口固定在当前起点（打开会话或首批消息到达时调用，已固定则不变）。
+    ///
+    /// 未固定的窗口按「末尾 pageSize 条」取后缀：每来一条新消息顶部就挤掉一行，条数回落时
+    /// （排队发送的回执把乐观消息换成隐藏的跟进消息）又把那一行插回顶部。`LazyVStack`
+    /// 在视口上方增删行会让停在底部的列表跳到顶部；固定后新消息只在底部追加。
+    mutating func anchor<Message: Identifiable>(_ messages: [Message], sessionKey: String?) where Message.ID == String {
+        guard !messages.isEmpty, sessionKey != self.sessionKey || startId == nil else { return }
+        pin(max(0, messages.count - Self.pageSize), in: messages, sessionKey: sessionKey)
+    }
+
     /// 让窗口包含 `targetId`（搜索跳转前调用）。目标不在本地时不变。
     mutating func include<Message: Identifiable>(
         _ targetId: String,
