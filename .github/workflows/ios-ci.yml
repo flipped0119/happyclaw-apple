@@ -332,15 +332,18 @@ jobs:
           swift test ${@+"$@"}
           if [ -n "$FULL" ]; then swift test ${@+"$@"} -c release; fi
 
-      # Reference images must be rendered by this runner: a snapshot recorded on another Mac/Xcode
-      # never matches here (#200). On mismatch, download this artifact, check the images and commit
-      # them under Packages/HappyClawFeatures/Tests/HappyClawFeaturesTests/__Snapshots__/.
+      # Reference images must be rendered by the runner that compares them: a snapshot recorded on
+      # another Mac/Xcode/scale never matches here (#200). On failure this uploads the renders of
+      # mismatches (SNAPSHOT_ARTIFACTS) and any reference the run had to record because it was
+      # missing (written into __Snapshots__/). Check the images, then commit them there.
       - name: Upload failed snapshot renders
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: snapshot-failures-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/snapshot-artifacts
+          path: |
+            ${{ runner.temp }}/snapshot-artifacts
+            Packages/HappyClawFeatures/Tests/HappyClawFeaturesTests/__Snapshots__/**/*.png
           if-no-files-found: ignore
           retention-days: 7
 

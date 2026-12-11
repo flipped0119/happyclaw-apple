@@ -10,7 +10,10 @@ import SwiftUI
 import Testing
 
 /// Screenshot baselines of the macOS main window (#189), rendered from demo data at the two
-/// widths the issue asks for. Re-record with `HC_RECORD_SNAPSHOTS=1 swift test --filter MacShellSnapshot`.
+/// widths the issue asks for. References are kept per backing scale (`-1x` / `-2x`, #200):
+/// `HC_RECORD_SNAPSHOTS=1 swift test --filter MacShellSnapshot` re-records only the local scale
+/// (`-2x` on a Retina Mac). The `-1x` references come from the CI `xcode-27` runner: take them from
+/// the `snapshot-failures-*` artifact of a failing SwiftPM Unit Tests job (see ios-ci.yml).
 @Suite("macOS shell snapshots", .serialized, .timeLimit(.minutes(2)))
 @MainActor
 struct MacShellSnapshotTests {
@@ -55,13 +58,16 @@ struct MacShellSnapshotTests {
             try await settle()
 
             // References are per backing scale: the CI runner renders @1x, a Retina Mac @2x, and a
-            // reference recorded at one scale can never match the other (#200).
+            // reference recorded at one scale can never match the other (#200). The offscreen window
+            // takes the scale of the primary display, so a Retina laptop driving a non-Retina primary
+            // monitor compares against the -1x references. No `@` in the name: the library turns
+            // non-word characters into `-`.
             let scale = Int(window.backingScaleFactor.rounded())
             withSnapshotTesting(record: recordMode) {
                 assertSnapshot(
                     of: host,
                     as: .image(precision: 0.97, perceptualPrecision: 0.95),
-                    named: "\(page.rawValue)-\(Int(width))@\(scale)x"
+                    named: "\(page.rawValue)-\(Int(width))-\(scale)x"
                 )
             }
             window.contentView = nil
