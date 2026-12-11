@@ -28,6 +28,19 @@ struct ChatRowStabilityTests {
         #expect(local == false)
     }
 
+    @Test func readingRowsDoesNotFillTheStore() {
+        let store = ChatRowUIStateStore()
+        let fallback = Binding.constant(false)
+        for i in 0..<5_000 {
+            _ = ChatRowUIStateStore.binding(store, scope: "m\(i)", part: "userBubble", fallback: fallback).wrappedValue
+        }
+        #expect(store.count == 0)
+        let open = ChatRowUIStateStore.binding(store, scope: "kept", part: "userBubble", fallback: fallback)
+        open.wrappedValue = true
+        #expect(store.count == 1)
+        #expect(open.wrappedValue)
+    }
+
     @Test func placeholderAspectRatio() {
         #expect(MarkdownImageView.placeholderAspectRatio(pixelSize: .zero) == nil)
         #expect(MarkdownImageView.placeholderAspectRatio(pixelSize: CGSize(width: 400, height: 200)) == 2)
