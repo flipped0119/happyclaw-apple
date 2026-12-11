@@ -20,7 +20,7 @@
 | 7 | 语音听写在采样率为 0 或声道为 0 时调用 `installTap` 崩溃 | 先校验音频格式，无效时不装 tap 并提示 | `voiceDictationAudioFormatValidationGuard`、`ci/check_crash_guards.sh` |
 | 8 | 退出登录后，在途的同步请求返回并改写已清空的状态 | 退出登录取消所有在途同步任务和恢复后的补拉 | `signOutCancelsPendingSocketSyncTasks`、`resumeResyncIsCancellable` |
 | 9 | 网络抖动时恢复会话把 Keychain 里的凭据清掉，用户被迫重新登录 | 只有 401 清凭据，临时错误保留 | `restoreSessionKeychainBehavior` |
-| 10 | 切后台再回来、WebSocket 重连后当前会话消息被清空（白屏） | 消息保留，刷新按并集合并，空白视口才重建 | `backgroundResumeKeepsActiveMessages`、`unionMergePreservesOlderHistoryAndNewerWSMessages`、`foregroundViewportCheck` |
+| 10 | 切后台再回来、WebSocket 重连后当前会话消息被清空（白屏） | 消息保留，刷新按并集合并，空白视口才重建；从消息页返回列表后切后台、再回前台重开会话，仍有消息可见 | `backgroundResumeKeepsActiveMessages`、`unionMergePreservesOlderHistoryAndNewerWSMessages`、`foregroundViewportCheck`、`HappyClawLiveResumeUITests.testBackToListAndReopenAfterLiveResumeKeepsContentVisible` |
 | 11 | 离线冷启动卡在未登录或 WebSocket 不再连接 | 有凭据时同步进入认证中，联网后恢复用户和 WebSocket | `offlineColdStartRecoversUserAndWebSocket`、`restoreSavedSessionSetsAuthenticatingSynchronously` |
 | 12 | 服务端重启后客户端仍用旧游标续传，丢事件 | 服务端回执低于本地游标时回退游标，从新序列续传 | `reconnectAfterServerRestartUsesNewSequence`、`resumeAckRewindsCursor` |
 | 13 | 重连后收到过期的 stream_snapshot，已结束的会话又显示运行中 | 过期快照不复活已结束的运行 | `staleStreamSnapshotDoesNotReviveFinishedRun` |
