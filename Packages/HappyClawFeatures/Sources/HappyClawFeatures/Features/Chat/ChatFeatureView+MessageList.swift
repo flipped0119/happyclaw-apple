@@ -398,12 +398,16 @@ extension ChatFeatureView {
                 // Every session opens on the newest page; a window pinned while reading this
                 // session earlier would otherwise mount all of its history again on return.
                 renderWindow = ChatRenderWindow()
+                renderWindow.anchor(scene.activeMessages, sessionKey: scene.activeSessionKey)
                 // Read the new session's live turn now, not a frame later via the observer.
                 liveTurn = ChatLiveTurnState(reducer: scene.activeReducer)
                 renderTargetId = rememberedAnchorId()
                 isSearchBarVisible = false
                 inChatSearchQuery = ""
                 cachedSearchMatchIds = []
+            }
+            .onChange(of: scene.activeMessages.isEmpty, initial: true) { _, _ in
+                renderWindow.anchor(scene.activeMessages, sessionKey: scene.activeSessionKey)
             }
             .onChange(of: store.focusComposerTrigger) { _, _ in
                 isComposerFocused = true
