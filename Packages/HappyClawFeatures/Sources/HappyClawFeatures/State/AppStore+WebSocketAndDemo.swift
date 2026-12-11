@@ -598,8 +598,7 @@ extension AppStore {
         @MainActor
         func applyFollowUps(_ rawItems: [QueuedFollowUp]?) {
             guard let rawItems, scope.isActive, self.apiClient === client else { return }
-            let items = self.keepingAcceptedPromotions(rawItems, chatJid: chatJid)
-            self.followUpsBySessionKey[chatJid] = items
+            let items = self.keepingAcceptedPromotions(rawItems, chatJid: chatJid); self.followUpsBySessionKey[chatJid] = items
             self.syncFollowUpContentIntoMessages(chatJid: chatJid, items: items)
         }
 
