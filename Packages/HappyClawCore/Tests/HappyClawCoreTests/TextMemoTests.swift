@@ -65,6 +65,29 @@ final class TextMemoTests: XCTestCase {
         XCTAssertEqual(memo.count, 2, "the freed cost budget is available again")
     }
 
+    func testTextCacheResetRejectsAnInFlightBuild() {
+        let memo = TextMemo<Int>()
+        let result = memo.value(for: "同一文本") {
+            // 构建在锁外运行，在这里重置可以精确覆盖清理与回填的交错。
+            memo.removeAll()
+            return 1
+        }
+        XCTAssertEqual(result, 1)
+        XCTAssertNil(memo.cachedValue(for: "同一文本"))
+        XCTAssertEqual(memo.value(for: "同一文本") { 2 }, 2)
+    }
+
+    func testOldTextCacheBuildKeepsItsResultWithoutReplacingNewEntry() {
+        let memo = TextMemo<Int>()
+        let old = memo.value(for: "同一文本") {
+            memo.removeAll()
+            XCTAssertEqual(memo.value(for: "同一文本") { 2 }, 2)
+            return 1
+        }
+        XCTAssertEqual(old, 1)
+        XCTAssertEqual(memo.cachedValue(for: "同一文本"), 2)
+    }
+
     func testInlineMarkdownIsCachedAndParsesInlineSyntax() throws {
         let first = try XCTUnwrap(InlineMarkdown.attributed("**粗体** 与 `code`"))
         XCTAssertEqual(String(first.characters), "粗体 与 code")
