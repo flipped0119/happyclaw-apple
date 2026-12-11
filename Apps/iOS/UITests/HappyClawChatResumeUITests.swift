@@ -4,7 +4,8 @@ import UIKit
 /// Regression: after the app went to the background and came back to the foreground, the chat
 /// page showed an empty message area until the user scrolled by hand.
 ///
-/// Each test leaves through the real home button, comes back with `activate()`, and requires a
+/// Each test leaves through the real home button (on the simulator, the Settings fallback in
+/// `UITestWaits.sendToBackground` when a Home press is ignored, #209), comes back with `activate()`, and requires a
 /// message that is actually on screen (`isHittable`). `exists` is not enough: rows of a stranded
 /// list stay in the accessibility tree while the viewport shows blank space.
 ///

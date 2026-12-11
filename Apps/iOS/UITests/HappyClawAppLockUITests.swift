@@ -6,7 +6,8 @@ import UIKit
 ///
 /// `--demo-app-lock` (debug builds) starts with App Lock enabled and a stub authenticator that
 /// approves after a short delay; `--demo-app-lock=fail` rejects. Each trip leaves through the real
-/// home button and requires a message that is actually on screen (`isHittable`). Older-history
+/// home button (on the simulator, the Settings fallback in `UITestWaits.sendToBackground` when a
+/// Home press is ignored, #209) and requires a message that is actually on screen (`isHittable`). Older-history
 /// reading-anchor preservation and deferred unlock scroll recovery are covered deterministically in
 /// `ChatScrollRestoreStateTests`.
 final class HappyClawAppLockUITests: XCTestCase {
