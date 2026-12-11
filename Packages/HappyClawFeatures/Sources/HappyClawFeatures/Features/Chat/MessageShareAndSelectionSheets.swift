@@ -334,11 +334,34 @@ struct MessageShareCardContext: Identifiable {
     }
 }
 
+/// Size limits for the exported share card (pure, unit-tested).
+enum HCShareCardExportGeometry {
+    /// Tallest card body kept before cutting with a fade; keeps ImageRenderer memory bounded.
+    static let maxBodyHeight: CGFloat = 6_000
+    /// Preferred export scale on iOS.
+    static let preferredScale: CGFloat = 3
+    /// Pixel budget for one exported bitmap (width * height * scale²).
+    static let maxPixels: CGFloat = 14_000_000
+
+    /// Largest scale <= `preferred` whose bitmap stays within `maxPixels`, never below 1.
+    static func exportScale(
+        width: CGFloat,
+        height: CGFloat,
+        preferred: CGFloat = preferredScale,
+        maxPixels: CGFloat = maxPixels
+    ) -> CGFloat {
+        let area = width * height
+        guard area > 0, preferred > 1 else { return max(1, preferred) }
+        guard area * preferred * preferred > maxPixels else { return preferred }
+        return max(1, min(preferred, (maxPixels / area).squareRoot()))
+    }
+}
+
 /// Renders a single chat message into a high-resolution, theme-styled card PNG inspired by Mew's
 /// signature share-as-image sheet, with one-tap ShareSheet export and clipboard image copy.
 struct HCMessageShareCardSheet: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.hcPalette) private var palette
+    @Environment(\.hcPalette) private var appPalette
     @Environment(\.dismiss) private var dismiss
 
     let message: ChatMessage
@@ -348,6 +371,35 @@ struct HCMessageShareCardSheet: View {
     @State private var showMetadataFooter = true
     @State private var renderedPNGData: Data?
     @State private var shareTransfer: HCShareableImageTransfer?
+    @State private var bodyHeight: CGFloat = 0
+
+    /// The card always uses the light variant of the user's theme, in preview and export alike.
+    private var palette: HappyClawPalette {
+        HappyClawPalette(
+            scheme: appPalette.scheme,
+            isDark: false,
+            useAnthropicSerif: appPalette.useAnthropicSerif,
+            fontFamily: appPalette.fontFamily,
+            textSize: appPalette.textSize,
+            wrapsCodeLines: true,
+            codeFontSize: appPalette.codeFontSize,
+            brandAccentPreset: appPalette.brandAccentPreset,
+            assistantIconStyle: appPalette.assistantIconStyle,
+            systemTextScale: appPalette.systemTextScale,
+            reduceGlassEffects: true
+        )
+    }
+
+    private var isTruncated: Bool { bodyHeight > HCShareCardExportGeometry.maxBodyHeight }
+
+    /// Same Markdown view as the chat page, in its non-interactive export mode
+    /// (wrapped code blocks, stacked table rows, no UIKit-backed views).
+    private var markdownBody: some View {
+        MarkdownProseText(content: message.content, allowSelection: false, exportMode: true)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bodyHeight = $0 }
+    }
 
     private var cardContent: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -373,13 +425,21 @@ struct HCMessageShareCardSheet: View {
 
             Divider().overlay(palette.border.opacity(0.55))
 
-            // Message body (capped at 4000 chars for fast, crisp card rendering)
-            Text(String(message.content.prefix(4_000)))
-                .font(palette.proseFont(size: 15))
-                .foregroundStyle(palette.textPrimary)
-                .lineSpacing(4)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            // Message body, cut at a fixed height with a fade so huge replies stay renderable.
+            markdownBody
+                .frame(maxHeight: HCShareCardExportGeometry.maxBodyHeight, alignment: .top)
+                .clipped()
+                .overlay(alignment: .bottom) {
+                    if isTruncated {
+                        LinearGradient(
+                            colors: [palette.surface.opacity(0), palette.surface],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 96)
+                        .allowsHitTesting(false)
+                    }
+                }
 
             if showMetadataFooter {
                 Divider().overlay(palette.border.opacity(0.45))
@@ -415,6 +475,8 @@ struct HCMessageShareCardSheet: View {
             )
         )
         .frame(width: 390)
+        .environment(\.hcPalette, palette)
+        .environment(\.colorScheme, .light)
     }
 
     var body: some View {
@@ -423,11 +485,11 @@ struct HCMessageShareCardSheet: View {
                 ScrollView {
                     cardContent
                         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                        .shadow(color: Color.black.opacity(palette.isDark ? 0.35 : 0.10), radius: 14, y: 6)
+                        .shadow(color: Color.black.opacity(appPalette.isDark ? 0.35 : 0.10), radius: 14, y: 6)
                         .padding(.vertical, 16)
                         .frame(maxWidth: .infinity)
                 }
-                .background(palette.canvas)
+                .background(appPalette.canvas)
 
                 VStack(spacing: 10) {
                     ReplyExportActions(content: message.content)
@@ -461,7 +523,7 @@ struct HCMessageShareCardSheet: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(palette.accent)
+                            .tint(appPalette.accent)
                         } else {
                             Button {
                                 renderShareCardPNG()
@@ -470,14 +532,14 @@ struct HCMessageShareCardSheet: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(palette.accent)
+                            .tint(appPalette.accent)
                         }
                     }
                 }
                 .padding(16)
-                .background(palette.surface)
+                .background(appPalette.surface)
                 .overlay(alignment: .top) {
-                    Divider().overlay(palette.border.opacity(0.55))
+                    Divider().overlay(appPalette.border.opacity(0.55))
                 }
             }
             .navigationTitle("分享回复")
@@ -490,6 +552,10 @@ struct HCMessageShareCardSheet: View {
             .onAppear {
                 renderShareCardPNG()
             }
+            .onChange(of: isTruncated) { _, _ in
+                // The fade depends on the measured body height; re-export once it is known.
+                renderShareCardPNG()
+            }
             .onChange(of: store.loginGeneration) { _, _ in dismiss() }
         }
         .presentationDetents([.large])
@@ -497,18 +563,27 @@ struct HCMessageShareCardSheet: View {
     }
 
     private func renderShareCardPNG() {
-        let renderer = ImageRenderer(content: cardContent.environment(\.hcPalette, palette))
-        renderer.scale = 2.0
+        let renderer = ImageRenderer(content: cardContent)
+        // Measure at 1x first, then pick the largest scale within the pixel budget.
+        renderer.scale = 1
+        let measured = renderer.cgImage.map { CGSize(width: $0.width, height: $0.height) } ?? .zero
+        func applyScale(preferred: CGFloat) {
+            renderer.scale = HCShareCardExportGeometry.exportScale(
+                width: measured.width, height: measured.height, preferred: preferred
+            )
+        }
         let scopedName = HCChatImageShareHelper.contentScopedFileName(
             identity: "card:\(message.chatJid):\(message.id):\(showMetadataFooter)",
             ext: "png"
         ).replacingOccurrences(of: ".png", with: "")
         #if os(iOS)
+        applyScale(preferred: HCShareCardExportGeometry.preferredScale)
         if let uiImage = renderer.uiImage, let png = uiImage.pngData() {
             renderedPNGData = png
             shareTransfer = HCShareableImageTransfer(data: png, isPNG: true, suggestedName: scopedName)
         }
         #elseif os(macOS)
+        applyScale(preferred: 2)
         if let nsImage = renderer.nsImage,
            let tiff = nsImage.tiffRepresentation,
            let rep = NSBitmapImageRep(data: tiff),
