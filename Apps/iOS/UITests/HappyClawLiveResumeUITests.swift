@@ -16,6 +16,7 @@ import UIKit
 /// `-test-iterations 10 -run-tests-until-failure`.
 final class HappyClawLiveResumeUITests: XCTestCase {
     private static let messageScrollID = "chat-message-scroll"
+    private static let demoSessionRowID = "feed-session-web:home::main"
     private static let liveResumeArgs = ["--demo", "--demo-long-history=400", "--reset-read-anchors", "--demo-live-resume"]
 
     override func setUpWithError() throws {
@@ -52,15 +53,16 @@ final class HappyClawLiveResumeUITests: XCTestCase {
     func testBackToListAndReopenAfterLiveResumeKeepsContentVisible() throws {
         let app = launch(Self.liveResumeArgs)
         assertChatVisible(app, "Before navigating")
-        let sessionName = app.navigationBars.firstMatch.identifier
+        // 用演示主会话的完整 ID，避免在恢复后按导航标题遍历候选按钮。
+        let sessionRow = app.buttons[Self.demoSessionRowID].firstMatch
 
         // Back button, scrolled up first so the remembered anchor is not the bottom.
         scrollUp(app)
         let back = app.navigationBars.buttons.element(boundBy: 0)
         XCTAssertTrue(back.waitForExistence(timeout: 10))
         back.tap()
-        assertListVisible(app, "After the back button")
-        openSession(app, named: sessionName)
+        assertSessionRowVisible(sessionRow, "After the back button")
+        sessionRow.tap()
         assertChatVisible(app, "After reopening from the list")
 
         // Edge swipe back, then a background trip while the list is showing. A reopened chat
@@ -71,7 +73,7 @@ final class HappyClawLiveResumeUITests: XCTestCase {
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.5))
             .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)),
                    withVelocity: .fast, thenHoldForDuration: 0)
-        assertListVisible(app, "After the edge swipe back")
+        assertSessionRowVisible(sessionRow, "After the edge swipe back")
         if UIDevice.current.userInterfaceIdiom == .pad {
             // iPad keeps the list as a sidebar beside the chat: the swipe reveals the sidebar
             // and the chat stays on screen next to it.
@@ -81,8 +83,8 @@ final class HappyClawLiveResumeUITests: XCTestCase {
                           "The chat must be gone before the background trip")
         }
         backgroundAndResume(app, afterSidebarNavigation: true)
-        assertListVisible(app, "After resuming on the list")
-        openSession(app, named: sessionName)
+        assertSessionRowVisible(sessionRow, "After resuming on the list")
+        sessionRow.tap()
         assertChatVisible(app, "After reopening once the app resumed")
         backgroundAndResume(app, afterSidebarNavigation: true)
         assertChatVisible(app, "After resuming in the reopened chat")
@@ -146,17 +148,6 @@ final class HappyClawLiveResumeUITests: XCTestCase {
     }
 
     @MainActor
-    private func openSession(_ app: XCUIApplication, named name: String) {
-        let row = app.buttons
-            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "feed-session-"))
-            .matching(NSPredicate(format: "label CONTAINS %@", name))
-            .firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 10), "Session row \(name) must be listed")
-        XCTAssertTrue(waitUntil { row.isHittable }, "Session row \(name) must be on screen before tapping")
-        row.tap()
-    }
-
-    @MainActor
     private func assertChatVisible(_ app: XCUIApplication, _ moment: String) {
         let scroll = app.scrollViews[Self.messageScrollID]
         XCTAssertTrue(scroll.waitForExistence(timeout: 15), "\(moment): message list must exist")
@@ -196,10 +187,9 @@ final class HappyClawLiveResumeUITests: XCTestCase {
     }
 
     @MainActor
-    private func assertListVisible(_ app: XCUIApplication, _ moment: String) {
-        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "feed-session-"))
-        XCTAssertTrue(waitUntil { rows.allElementsBoundByIndex.contains { $0.isHittable } },
-                      "\(moment): at least one session row must be on screen")
+    private func assertSessionRowVisible(_ row: XCUIElement, _ moment: String) {
+        XCTAssertTrue(waitUntil(timeout: 10) { row.isHittable },
+                      "\(moment): the primary demo session row must be on screen and tappable")
     }
 
     @MainActor
