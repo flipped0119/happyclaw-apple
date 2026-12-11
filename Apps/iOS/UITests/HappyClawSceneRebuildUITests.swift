@@ -160,7 +160,9 @@ final class HappyClawSceneRebuildUITests: XCTestCase {
         attachScreenshot("Right after returning")
     }
 
-    /// Opens the app switcher from the home screen, attaches what it shows, and leaves it.
+    /// Opens the app switcher, attaches what it shows, and leaves it. Usually starts from the home
+    /// screen; if `UITestWaits.sendToBackground` had to fall back to Settings (#209), it starts from
+    /// Settings and the screenshot also shows a Settings card (see that trip's fallback activity).
     @MainActor
     private func captureAppSwitcher(_ name: String) {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
