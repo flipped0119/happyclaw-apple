@@ -400,10 +400,9 @@ struct WorkspaceDirectoryStateAndActionIsolationTests {
         #expect(homeActions.trailingSwipe.map(\.id) == [.renameWorkspace, .newSession])
         #expect(homeActions.trailingSwipe.map(\.title) == ["重命名", "新会话"])
         #expect(!homeActions.contextMenu.contains { $0.id == .deleteWorkspace || $0.id == .togglePinWorkspace })
-        #expect(
-            (homeActions.leadingSwipe + homeActions.trailingSwipe + homeActions.contextMenu)
-                .allSatisfy(\.id.isWorkspaceAction)
-        )
+        let homeActionsScoped = (homeActions.leadingSwipe + homeActions.trailingSwipe + homeActions.contextMenu)
+            .allSatisfy { $0.id.isWorkspaceAction }
+        #expect(homeActionsScoped)
 
         // 2. Non-home mutable host workspace header: pin, delete, rename, newSession, host dir, work mode, IM/profile.
         let opsRow = try #require(rowById["ws-header#\(Self.opsJid)"])
@@ -416,10 +415,9 @@ struct WorkspaceDirectoryStateAndActionIsolationTests {
             .openHostDirectory, .toggleWorkMode, .renameWorkspace, .bindProfile,
             .bindWorkspaceIm, .deleteWorkspace,
         ])
-        #expect(
-            (opsActions.leadingSwipe + opsActions.trailingSwipe + opsActions.contextMenu)
-                .allSatisfy(\.id.isWorkspaceAction)
-        )
+        let opsActionsScoped = (opsActions.leadingSwipe + opsActions.trailingSwipe + opsActions.contextMenu)
+            .allSatisfy { $0.id.isWorkspaceAction }
+        #expect(opsActionsScoped)
 
         // 3. Pinned read-only container workspace header: unpin + delete allowed, host/mode/profile/IM omitted.
         let readOnlyRow = try #require(rowById["ws-header#\(Self.emptyJid)"])
@@ -439,10 +437,9 @@ struct WorkspaceDirectoryStateAndActionIsolationTests {
         #expect(runningActions.trailingSwipe.map(\.id) == [.interruptSession, .deleteSession, .renameSession])
         #expect(runningActions.trailingSwipe.first?.title == "中断")
         #expect(runningActions.trailingSwipe.first?.isDisabled == false)
-        #expect(
-            (runningActions.leadingSwipe + runningActions.trailingSwipe + runningActions.contextMenu)
-                .allSatisfy(\.id.isSessionAction)
-        )
+        let runningActionsScoped = (runningActions.leadingSwipe + runningActions.trailingSwipe + runningActions.contextMenu)
+            .allSatisfy { $0.id.isSessionAction }
+        #expect(runningActionsScoped)
 
         // Stopping session disables interrupt action and switches title to "停止中" / "正在停止…".
         stoppingIds.insert("main")
@@ -458,10 +455,9 @@ struct WorkspaceDirectoryStateAndActionIsolationTests {
         #expect(idleActions.leadingSwipe.first?.title == "取消置顶")
         #expect(idleActions.trailingSwipe.map(\.id) == [.deleteSession, .renameSession])
         #expect(!idleActions.contextMenu.contains { $0.id == .interruptSession })
-        #expect(
-            (idleActions.leadingSwipe + idleActions.trailingSwipe + idleActions.contextMenu)
-                .allSatisfy(\.id.isSessionAction)
-        )
+        let idleActionsScoped = (idleActions.leadingSwipe + idleActions.trailingSwipe + idleActions.contextMenu)
+            .allSatisfy { $0.id.isSessionAction }
+        #expect(idleActionsScoped)
 
         // 6. Auxiliary rows (.emptyPrompt) resolve to .empty and dispatch nothing.
         let emptyPromptRow = try #require(rowById["ws-empty#\(Self.emptyJid)"])
