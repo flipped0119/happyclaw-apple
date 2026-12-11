@@ -42,6 +42,30 @@ final class HighlightedCodeCacheTests: XCTestCase {
         XCTAssertLessThan(key.utf8.count, 100)
     }
 
+    func testDeferredDisplaySkipsKeyUntilHighlightingIsEnabled() {
+        let local = HighlightedCode(key: "deferred-display-fixture", value: AttributedString("let value = 42"))
+        var keyBuilds = 0
+        func buildKey() -> String {
+            keyBuilds += 1
+            return local.key
+        }
+
+        let deferred = HighlightedCodeCache.prepareDisplay(deferHighlighting: true, key: buildKey(), local: local)
+        XCTAssertEqual(keyBuilds, 0)
+        XCTAssertNil(deferred.key)
+        XCTAssertNil(deferred.shown)
+
+        let missing = HighlightedCodeCache.prepareDisplay(deferHighlighting: false, key: buildKey(), local: nil)
+        XCTAssertEqual(keyBuilds, 1)
+        XCTAssertEqual(missing.key, local.key)
+        XCTAssertNil(missing.shown)
+
+        let active = HighlightedCodeCache.prepareDisplay(deferHighlighting: false, key: buildKey(), local: local)
+        XCTAssertEqual(keyBuilds, 2)
+        XCTAssertEqual(active.key, local.key)
+        XCTAssertEqual(active.shown, local.value)
+    }
+
     // MARK: - Blocks the shared cache does not keep (Opus review of #126)
 
     /// What a code block's view goes through: plain text first, highlighted off the main actor,
