@@ -303,9 +303,8 @@ private struct MarkdownCodeBlockView: View {
         } else {
             // A block seen before (this view or a recycled one) is highlighted on its first frame.
             let display = HighlightedCodeCache.prepareDisplay(
-                deferHighlighting: deferHighlighting,
-                key: HighlightedCodeCache.key(code: code, language: language, isDark: palette.isDark),
-                local: localHighlight
+                code: code, language: language, isDark: palette.isDark,
+                deferHighlighting: deferHighlighting, local: localHighlight
             )
             let shown = display.shown
             #if DEBUG

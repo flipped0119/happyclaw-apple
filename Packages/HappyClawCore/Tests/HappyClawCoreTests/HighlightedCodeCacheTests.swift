@@ -43,26 +43,34 @@ final class HighlightedCodeCacheTests: XCTestCase {
     }
 
     func testDeferredDisplaySkipsKeyUntilHighlightingIsEnabled() {
-        let local = HighlightedCode(key: "deferred-display-fixture", value: AttributedString("let value = 42"))
-        var keyBuilds = 0
-        func buildKey() -> String {
-            keyBuilds += 1
-            return local.key
+        let code = "let value = 42 // deferred display fixture"
+        let key = HighlightedCodeCache.key(code: code, language: "swift", isDark: false)
+        let local = HighlightedCode(key: key, value: AttributedString(code))
+        var sourceReads = 0
+        func readCode() -> String {
+            sourceReads += 1
+            return code
         }
 
-        let deferred = HighlightedCodeCache.prepareDisplay(deferHighlighting: true, key: buildKey(), local: local)
-        XCTAssertEqual(keyBuilds, 0)
+        let deferred = HighlightedCodeCache.prepareDisplay(
+            code: readCode(), language: "swift", isDark: false, deferHighlighting: true, local: local
+        )
+        XCTAssertEqual(sourceReads, 0)
         XCTAssertNil(deferred.key)
         XCTAssertNil(deferred.shown)
 
-        let missing = HighlightedCodeCache.prepareDisplay(deferHighlighting: false, key: buildKey(), local: nil)
-        XCTAssertEqual(keyBuilds, 1)
-        XCTAssertEqual(missing.key, local.key)
+        let missing = HighlightedCodeCache.prepareDisplay(
+            code: readCode(), language: "swift", isDark: false, deferHighlighting: false, local: nil
+        )
+        XCTAssertEqual(sourceReads, 1)
+        XCTAssertEqual(missing.key, key)
         XCTAssertNil(missing.shown)
 
-        let active = HighlightedCodeCache.prepareDisplay(deferHighlighting: false, key: buildKey(), local: local)
-        XCTAssertEqual(keyBuilds, 2)
-        XCTAssertEqual(active.key, local.key)
+        let active = HighlightedCodeCache.prepareDisplay(
+            code: readCode(), language: "swift", isDark: false, deferHighlighting: false, local: local
+        )
+        XCTAssertEqual(sourceReads, 2)
+        XCTAssertEqual(active.key, key)
         XCTAssertEqual(active.shown, local.value)
     }
 

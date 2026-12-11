@@ -57,10 +57,11 @@ public enum HighlightedCodeCache {
 
     /// 纯文本分支既不查询缓存，也不构造代码摘要；启用高亮时一次求出缓存键及当前可显示的内容。
     public static func prepareDisplay(
-        deferHighlighting: Bool, key buildKey: @autoclosure () -> String, local: HighlightedCode?
+        code: @autoclosure () -> String, language: String, isDark: Bool,
+        deferHighlighting: Bool, local: HighlightedCode?
     ) -> (key: String?, shown: AttributedString?) {
         guard !deferHighlighting else { return (nil, nil) }
-        let key = buildKey()
+        let key = key(code: code(), language: language, isDark: isDark)
         return (key, display(key: key, deferHighlighting: false, local: local))
     }
 
