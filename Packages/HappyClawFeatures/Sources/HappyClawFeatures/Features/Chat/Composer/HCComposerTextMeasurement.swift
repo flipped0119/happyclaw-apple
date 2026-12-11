@@ -43,8 +43,10 @@ struct HCComposerTextMeasurement {
 
 enum HCComposerFocusPolicy {
     /// A tap on the conversation while the composer holds the keyboard gives focus back to the list.
-    static func resignsOnConversationTap(composerFocused: Bool, keyboardShown: Bool) -> Bool {
-        composerFocused || keyboardShown
+    /// With a hardware keyboard attached (iPad, Mac) there is no on-screen keyboard to clear, so
+    /// a tap on the conversation keeps the composer focused.
+    static func resignsOnConversationTap(composerFocused: Bool, keyboardShown: Bool, hardwareKeyboard: Bool = false) -> Bool {
+        !hardwareKeyboard && (composerFocused || keyboardShown)
     }
 
     /// The placeholder hides as soon as the field holds anything, including uncommitted IME text.

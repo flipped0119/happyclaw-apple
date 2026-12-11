@@ -171,7 +171,7 @@ extension ChatFeatureView {
                     .frame(maxWidth: .infinity)
                     .coordinateSpace(.named(Self.contentSpace))
                     .hcResignsComposerOnConversationTap {
-                        guard HCComposerFocusPolicy.resignsOnConversationTap(composerFocused: isComposerFocused, keyboardShown: isHardwareOrSoftwareKeyboardShown) else { return false }
+                        guard HCComposerFocusPolicy.resignsOnConversationTap(composerFocused: isComposerFocused, keyboardShown: isHardwareOrSoftwareKeyboardShown, hardwareKeyboard: HCComposerFocusPolicy.hardwareKeyboardAttached) else { return false }
                         isComposerFocused = false
                         return true
                     }
@@ -288,6 +288,7 @@ extension ChatFeatureView {
                         viewport.proxy = proxy
                         bindScrollEnvironment()
                         renderTargetId = rememberedAnchorId()
+                        liveTurn = ChatLiveTurnState(reducer: scene.activeReducer)
                         scroll.handle(.mount(sessionKey: scene.activeSessionKey))
                         if scene.activeSessionKey != nil {
                             HCInteractionTiming.endAfterFirstFrame(.sessionOpen, scope: scene.timingScope)

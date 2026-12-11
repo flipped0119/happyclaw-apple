@@ -64,7 +64,24 @@ struct ChatPagePerfTests {
         #expect(HCComposerFocusPolicy.resignsOnConversationTap(composerFocused: true, keyboardShown: false))
         #expect(HCComposerFocusPolicy.resignsOnConversationTap(composerFocused: false, keyboardShown: true))
         #expect(!HCComposerFocusPolicy.resignsOnConversationTap(composerFocused: false, keyboardShown: false))
+        #expect(!HCComposerFocusPolicy.resignsOnConversationTap(composerFocused: true, keyboardShown: true, hardwareKeyboard: true))
     }
+
+    @Test func measurementKeyDistinguishesInsets() {
+        let a = HCComposerTextMeasurement.Key(width: 100, text: "x", lineHeight: 20, insets: [8, 0, 8, 0])
+        let b = HCComposerTextMeasurement.Key(width: 100, text: "x", lineHeight: 20, insets: [4, 0, 4, 0])
+        #expect(a != b)
+    }
+
+    #if canImport(UIKit)
+    @MainActor @Test func tapYieldsToDoubleTapOnly() {
+        let coordinator = ChatConversationTapResigner.Coordinator(resignIfNeeded: { true })
+        let double = UITapGestureRecognizer(); double.numberOfTapsRequired = 2
+        #expect(coordinator.gestureRecognizer(coordinator.recognizer, shouldRequireFailureOf: double))
+        #expect(!coordinator.gestureRecognizer(coordinator.recognizer, shouldRequireFailureOf: UITapGestureRecognizer()))
+        #expect(!coordinator.gestureRecognizer(coordinator.recognizer, shouldRequireFailureOf: UIPanGestureRecognizer()))
+    }
+    #endif
 
     #if canImport(UIKit)
     @MainActor @Test func tapRecognizerMovesAndUninstalls() {
