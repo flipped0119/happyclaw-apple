@@ -301,9 +301,12 @@ private struct MarkdownCodeBlockView: View {
             }
             .textSelection(.enabled)
         } else {
-            let cacheKey = HighlightedCodeCache.key(code: code, language: language, isDark: palette.isDark)
             // A block seen before (this view or a recycled one) is highlighted on its first frame.
-            let shown = HighlightedCodeCache.display(key: cacheKey, deferHighlighting: deferHighlighting, local: localHighlight)
+            let display = HighlightedCodeCache.prepareDisplay(
+                code: code, language: language, isDark: palette.isDark,
+                deferHighlighting: deferHighlighting, local: localHighlight
+            )
+            let shown = display.shown
             #if DEBUG
             let _ = shown.map { _ in RenderProbe.hit(RenderProbe.highlightedCodeShown, scope: probeScope) }
             #endif
@@ -311,8 +314,8 @@ private struct MarkdownCodeBlockView: View {
                 .font(palette.codeFont)
                 .foregroundStyle(palette.textPrimary)
                 .textSelection(.enabled)
-                .task(id: deferHighlighting || shown != nil ? nil : cacheKey) {
-                    guard !deferHighlighting, shown == nil else { return }
+                .task(id: shown == nil ? display.key : nil) {
+                    guard let cacheKey = display.key, shown == nil else { return }
                     let rawCode = code
                     let rawLang = language
                     let dark = palette.isDark

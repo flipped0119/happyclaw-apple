@@ -55,6 +55,16 @@ public enum HighlightedCodeCache {
         HighlightedCode(key: key, value: value(for: key, codeByteCount: code.utf8.count, render: render))
     }
 
+    /// 纯文本分支既不查询缓存，也不构造代码摘要；启用高亮时一次求出缓存键及当前可显示的内容。
+    public static func prepareDisplay(
+        code: @autoclosure () -> String, language: String, isDark: Bool,
+        deferHighlighting: Bool, local: HighlightedCode?
+    ) -> (key: String?, shown: AttributedString?) {
+        guard !deferHighlighting else { return (nil, nil) }
+        let key = key(code: code(), language: language, isDark: isDark)
+        return (key, display(key: key, deferHighlighting: false, local: local))
+    }
+
     /// What a code block shows: the shared cache, else the view's own result for this key, else
     /// `nil` for plain text. Deferred highlighting (no selection, e.g. export) always shows plain text.
     public static func display(key: String, deferHighlighting: Bool, local: HighlightedCode?) -> AttributedString? {

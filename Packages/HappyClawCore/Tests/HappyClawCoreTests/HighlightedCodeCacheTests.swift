@@ -42,6 +42,50 @@ final class HighlightedCodeCacheTests: XCTestCase {
         XCTAssertLessThan(key.utf8.count, 100)
     }
 
+    func testDeferredDisplaySkipsKeyUntilHighlightingIsEnabled() {
+        let code = "let value = 42 // deferred display fixture"
+        let key = HighlightedCodeCache.key(code: code, language: "swift", isDark: false)
+        var localText = AttributedString(code)
+        localText.foregroundColor = .purple
+        let local = HighlightedCode(key: key, value: localText)
+        var sourceReads = 0
+        func readCode() -> String {
+            sourceReads += 1
+            return code
+        }
+
+        let deferred = HighlightedCodeCache.prepareDisplay(
+            code: readCode(), language: "swift", isDark: false, deferHighlighting: true, local: local
+        )
+        XCTAssertEqual(sourceReads, 0)
+        XCTAssertNil(deferred.key)
+        XCTAssertNil(deferred.shown)
+
+        let missing = HighlightedCodeCache.prepareDisplay(
+            code: readCode(), language: "swift", isDark: false, deferHighlighting: false, local: nil
+        )
+        XCTAssertEqual(sourceReads, 1)
+        XCTAssertEqual(missing.key, key)
+        XCTAssertNil(missing.shown)
+
+        let active = HighlightedCodeCache.prepareDisplay(
+            code: readCode(), language: "swift", isDark: false, deferHighlighting: false, local: local
+        )
+        XCTAssertEqual(sourceReads, 2)
+        XCTAssertEqual(active.key, key)
+        XCTAssertEqual(active.shown, local.value)
+
+        var cachedText = AttributedString(code)
+        cachedText.foregroundColor = .orange
+        _ = HighlightedCodeCache.value(for: key, codeByteCount: code.utf8.count) { cachedText }
+        let shared = HighlightedCodeCache.prepareDisplay(
+            code: readCode(), language: "swift", isDark: false, deferHighlighting: false, local: nil
+        )
+        XCTAssertEqual(sourceReads, 3)
+        XCTAssertEqual(shared.key, key)
+        XCTAssertEqual(shared.shown, cachedText)
+    }
+
     // MARK: - Blocks the shared cache does not keep (Opus review of #126)
 
     /// What a code block's view goes through: plain text first, highlighted off the main actor,

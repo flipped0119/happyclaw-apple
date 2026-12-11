@@ -218,6 +218,32 @@ struct ChatRenderBudgetTests {
         #expect(shown, "code block bodies=\(RenderProbe.count(RenderProbe.markdownCodeBlockView, in: probe))")
     }
 
+    @Test("Deferred code stays plain and starts highlighting when selection becomes available")
+    func deferredCodeBlockHighlightsWhenEnabled() async throws {
+        let probe = RenderProbe.Scope()
+        defer { RenderProbe.reset(probe) }
+        let code = "let value = 42 // \(UUID().uuidString)"
+        let block = MarkdownBlock.codeBlock(id: 0, language: "swift", code: code)
+        func view(allowSelection: Bool) -> some View {
+            MarkdownBlockView(block: block, sealed: true, allowSelection: allowSelection,
+                              exportMode: false, browserURL: nil)
+                .renderProbeScope(probe)
+        }
+        let (window, hosting) = host(view(allowSelection: false))
+        defer { window.close() }
+        let initiallyEvaluated = try await settle(hosting) {
+            RenderProbe.count(RenderProbe.markdownCodeBlockView, in: probe) >= 1
+        }
+        #expect(initiallyEvaluated)
+        #expect(RenderProbe.count(RenderProbe.highlightedCodeShown, in: probe) == 0)
+
+        hosting.rootView = view(allowSelection: true)
+        let highlighted = try await settle(hosting) {
+            RenderProbe.count(RenderProbe.highlightedCodeShown, in: probe) >= 1
+        }
+        #expect(highlighted)
+    }
+
     /// One concrete type for every root assigned to a hosting view, scoped to `probe`.
     private func scoped(_ view: MarkdownProseText, _ probe: RenderProbe.Scope) -> some View {
         view.renderProbeScope(probe)
