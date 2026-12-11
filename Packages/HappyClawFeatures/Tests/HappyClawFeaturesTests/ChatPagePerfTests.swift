@@ -97,4 +97,23 @@ struct ChatPagePerfTests {
         #expect(HCComposerFocusPolicy.hidesPlaceholder(boundText: "x", fieldText: nil))
         #expect(!HCComposerFocusPolicy.hidesPlaceholder(boundText: "", fieldText: ""))
     }
+
+    @Test func focusSyncOnlyWhenOutOfStep() {
+        #expect(!HCComposerFocusPolicy.needsSync(wantsFocus: true, isFirstResponder: true, inWindow: true, wantsScroll: nil, isScrollEnabled: false))
+        #expect(HCComposerFocusPolicy.needsSync(wantsFocus: true, isFirstResponder: false, inWindow: true, wantsScroll: nil, isScrollEnabled: false))
+        #expect(!HCComposerFocusPolicy.needsSync(wantsFocus: true, isFirstResponder: false, inWindow: false, wantsScroll: nil, isScrollEnabled: false))
+        #expect(HCComposerFocusPolicy.needsSync(wantsFocus: false, isFirstResponder: true, inWindow: true, wantsScroll: nil, isScrollEnabled: false))
+        #expect(HCComposerFocusPolicy.needsSync(wantsFocus: false, isFirstResponder: false, inWindow: true, wantsScroll: true, isScrollEnabled: false))
+        #expect(!HCComposerFocusPolicy.needsSync(wantsFocus: false, isFirstResponder: false, inWindow: true, wantsScroll: false, isScrollEnabled: false))
+    }
+
+    @Test func scrollSampleReportsOnlyChangedParts() {
+        let band = ChatFeatureView.VisibleBand(top: 0, bottom: 800, contentHeight: 4000)
+        let base = ScrollSample(isContentUnderTopBar: false, band: band, bucket: nil)
+        #expect(ScrollSample.changes(from: base, to: base).isEmpty)
+        var moved = base
+        moved.band = ChatFeatureView.VisibleBand(top: 4, bottom: 804, contentHeight: 4000)
+        moved.isContentUnderTopBar = true
+        #expect(ScrollSample.changes(from: base, to: moved) == [.underTopBar(true), .band(moved.band)])
+    }
 }

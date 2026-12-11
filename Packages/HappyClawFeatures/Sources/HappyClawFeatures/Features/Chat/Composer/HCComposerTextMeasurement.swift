@@ -50,4 +50,11 @@ enum HCComposerFocusPolicy {
     static func hidesPlaceholder(boundText: String, fieldText: String?) -> Bool {
         !boundText.isEmpty || !(fieldText ?? "").isEmpty
     }
+
+    /// Whether the text view is out of step with the binding. Focus needs a window to take hold.
+    static func needsSync(wantsFocus: Bool, isFirstResponder: Bool, inWindow: Bool, wantsScroll: Bool?, isScrollEnabled: Bool) -> Bool {
+        if let wantsScroll, wantsScroll != isScrollEnabled { return true }
+        if wantsFocus { return !isFirstResponder && inWindow }
+        return isFirstResponder
+    }
 }

@@ -171,9 +171,6 @@ extension ChatFeatureView {
                 }
                 .hcSoftScrollEdge()
                 .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
-                .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 1 } action: { _, under in
-                    isContentUnderTopBar = under
-                }
                 .accessibilityIdentifier("chat-message-scroll")
                 // Persona ChatPanel / Apple iOS 18+ fine-grained scroll anchors:
                 // - `.top` for alignment so short threads sit naturally at the top
@@ -187,38 +184,36 @@ extension ChatFeatureView {
                 .onScrollPhaseChange { oldPhase, newPhase in
                     scroll.handle(.scrollPhaseChanged(old: .init(oldPhase), new: .init(newPhase)))
                 }
-                .onScrollGeometryChange(for: VisibleBand.self) { geo in
-                    let band = HCChatScrollPolicy.visibleVerticalBand(
-                        contentOffsetY: geo.contentOffset.y,
-                        containerHeight: geo.containerSize.height,
-                        topInset: geo.contentInsets.top
+                // One observer instead of three: SwiftUI runs every transform on every scrolled
+                // frame, so the top-bar flag, the reading band and the bottom bucket are sampled
+                // together and each consumer is told only when its own part changed.
+                .onScrollGeometryChange(for: ScrollSample.self) { geo in
+                    ScrollSample(
+                        isContentUnderTopBar: geo.contentOffset.y + geo.contentInsets.top > 1,
+                        band: VisibleBand(geo),
+                        // `nil` before container layout so no synthetic bucket is emitted.
+                        bucket: geo.containerSize.height > 0 ? HCChatScrollPolicy.bottomBucket(
+                            contentOffsetY: geo.contentOffset.y,
+                            contentHeight: geo.contentSize.height,
+                            containerHeight: geo.containerSize.height,
+                            topInset: geo.contentInsets.top
+                        ) : nil
                     )
-                    return VisibleBand(
-                        top: HCChatScrollPolicy.quantizedBandValue(band.top),
-                        bottom: HCChatScrollPolicy.quantizedBandValue(band.bottom),
-                        contentHeight: HCChatScrollPolicy.quantizedBandValue(geo.contentSize.height)
-                    )
-                } action: { _, band in
-                    viewport.tracker.setViewport(
-                        top: CGFloat(band.top),
-                        bottom: CGFloat(band.bottom),
-                        contentHeight: CGFloat(band.contentHeight)
-                    )
-                }
-                .onScrollGeometryChange(for: ScrollBottomBucket?.self) { geo in
-                    // Return `nil` before container layout so we skip emitting a synthetic bucket;
-                    // `HCChatScrollPolicy.bottomBucket` keeps the same `containerHeight > 0` guard
-                    // defensively for direct/non-view callers.
-                    guard geo.containerSize.height > 0 else { return nil }
-                    return HCChatScrollPolicy.bottomBucket(
-                        contentOffsetY: geo.contentOffset.y,
-                        contentHeight: geo.contentSize.height,
-                        containerHeight: geo.containerSize.height,
-                        topInset: geo.contentInsets.top
-                    )
-                } action: { _, bucket in
-                    guard let bucket else { return }
-                    scroll.handle(.bucketChanged(bucket))
+                } action: { old, new in
+                    for change in ScrollSample.changes(from: old, to: new) {
+                        switch change {
+                        case .underTopBar(let under):
+                            isContentUnderTopBar = under
+                        case .band(let band):
+                            viewport.tracker.setViewport(
+                                top: CGFloat(band.top),
+                                bottom: CGFloat(band.bottom),
+                                contentHeight: CGFloat(band.contentHeight)
+                            )
+                        case .bucket(let bucket):
+                            scroll.handle(.bucketChanged(bucket))
+                        }
+                    }
                 }
                 .overlay(alignment: .bottom) {
                     // Only float RunStatusBar when the user scrolled away from the live turn at the bottom,
