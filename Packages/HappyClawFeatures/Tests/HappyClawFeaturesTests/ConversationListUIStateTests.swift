@@ -538,9 +538,10 @@ struct CompactChatInboxNavigationStateTests {
 
         // 3. Simulate compact NavigationStack back pop from PendingInboxView (HappyClawRootView.onChange(of: compactPath)).
         _ = compactPath.popLast()
-        if scene.chatInboxPresented, !compactPath.contains(.inbox) {
-            scene.chatInboxPresented = false
-        }
+        scene.chatInboxPresented = HCAdaptiveNavigationPolicy.inboxPresented(
+            afterCompactPathChange: compactPath,
+            currentlyPresented: scene.chatInboxPresented
+        )
         #expect(compactPath.isEmpty)
         #expect(!scene.chatInboxPresented)
         #expect(scene.selectedTab == .chat)

@@ -63,7 +63,8 @@ jobs:
           import datetime, json, sys
           try:
               jobs = json.load(sys.stdin).get("jobs", [])
-          except Exception:
+          except Exception as exc:
+              print(f"::warning title=Nightly Full UI Timing::could not parse jobs API response: {exc}", file=sys.stderr)
               sys.exit(0)
           ui = next((j for j in jobs if "iOS UI Tests" in j.get("name", "")), None)
           if not ui or not ui.get("started_at") or not ui.get("completed_at"):
@@ -77,8 +78,9 @@ jobs:
           mm, ss = divmod(secs, 60)
           rem = budget * 60 - secs
           note = f"{rem // 60}m {rem % 60:02d}s under {budget}m budget" if rem >= 0 else f"{(-rem) // 60}m {(-rem) % 60:02d}s over {budget}m budget"
-          print(f"`{kind}` full UI job: **{mm}m {ss:02d}s** ({note}, conclusion=`{ui.get(\"conclusion\")}`)")
-          ' || true)"
+          concl = ui.get("conclusion")
+          print(f"`{kind}` full UI job: **{mm}m {ss:02d}s** ({note}, conclusion=`{concl}`)")
+          ' || echo "::warning title=Nightly Full UI Timing::timing script failed" >&2)"
           if [ -n "$timing_line" ]; then
             echo "::notice title=Nightly Full UI Timing::$timing_line"
             {

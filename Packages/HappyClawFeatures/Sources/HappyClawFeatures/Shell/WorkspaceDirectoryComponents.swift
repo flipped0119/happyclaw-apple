@@ -359,15 +359,20 @@ struct HCDirectoryRowActionsModifier: ViewModifier {
     let scope: HCWorkspaceDirectorySwipeScope
     let handlers: HCDirectoryRowActionHandlers
 
+    /// Only tinted actions get `.tint`: an untinted button (delete) must keep the system role
+    /// colour rather than inherit `.tint(nil)` semantics under the list's accent tint.
     @ViewBuilder
     private func swipeButton(for item: HCDirectoryRowActionItem) -> some View {
-        Button(role: item.isDestructive ? .destructive : nil) {
+        let button = Button(role: item.isDestructive ? .destructive : nil) {
             handlers.invoke(item.id, for: scope)
         } label: {
             Label(item.title, systemImage: item.systemImage)
         }
-        .tint(handlers.tintColor(for: item.tint))
-        .disabled(item.isDisabled)
+        if let tint = handlers.tintColor(for: item.tint) {
+            button.tint(tint).disabled(item.isDisabled)
+        } else {
+            button.disabled(item.isDisabled)
+        }
     }
 
     @ViewBuilder

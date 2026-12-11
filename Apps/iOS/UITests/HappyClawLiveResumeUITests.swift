@@ -42,11 +42,20 @@ final class HappyClawLiveResumeUITests: XCTestCase {
         let app = launch(Self.liveResumeArgs + ["--demo-live-resume-double"])
         assertChatVisible(app, "Before backgrounding")
         let phaseProbe = app.descendants(matching: .any).matching(identifier: "resume-phase").firstMatch
+        let countProbe = app.descendants(matching: .any).matching(identifier: "resume-count").firstMatch
+        func resyncCount() -> Int { Int((countProbe.value as? String) ?? "") ?? 0 }
         for trip in 1...2 {
+            let countBefore = resyncCount()
             backgroundAndResume(app)
             XCTAssertTrue(
                 app.scrollViews[Self.messageScrollID].staticTexts["离开期间的回复 \(trip)"].waitForExistence(timeout: 10),
                 "First reconcile reply must arrive on double-reconcile resume \(trip)"
+            )
+            // The resync of this trip must have started; otherwise `live` below could be the phase
+            // left over from before backgrounding and would prove nothing.
+            XCTAssertTrue(
+                waitUntil(timeout: 15) { resyncCount() > countBefore },
+                "Resume \(trip) must start a resync (resume-count above \(countBefore))"
             )
             // `resume-phase` stays `syncing` across pull #1, the 200ms gap, and pull #2 before settling to `live`.
             XCTAssertTrue(

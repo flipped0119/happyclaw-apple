@@ -90,8 +90,9 @@ def resolve_pbxproj_targets(
         except ValueError as exc:
             return None, "invalid", [f"{pbx}: {exc}"]
 
+    # --require-xcodegen compares against a freshly generated project, never a possibly stale checkout copy.
     existing = root / "HappyClaw.xcodeproj/project.pbxproj"
-    if existing.is_file():
+    if existing.is_file() and not require_xcodegen:
         try:
             return native_targets_from_pbxproj(existing.read_text(encoding="utf-8")), "HappyClaw.xcodeproj", []
         except ValueError as exc:
