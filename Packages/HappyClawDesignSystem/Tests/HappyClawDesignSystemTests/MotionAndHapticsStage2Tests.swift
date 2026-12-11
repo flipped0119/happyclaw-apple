@@ -18,7 +18,6 @@ struct MotionAndHapticsStage2Tests {
             HCMotion.tactileIcon,
             HCMotion.tactilePress,
             HCMotion.zoom,
-            HCMotion.gestureReset,
             HCMotion.audioMeter,
             HCMotion.ambientOrbPulse,
             HCMotion.ambientDotPulse,

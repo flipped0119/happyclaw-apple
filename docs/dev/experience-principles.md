@@ -95,10 +95,10 @@
     回退到阈值内再越过不重复发（与 I2 滞回同一阈值）。
   - 同一语义同一强度：选择变化 `selection()`、轻点 `light()`、发送/置顶 `medium()`、完成 `success()`、
     停止运行等需警示的 `warning()`、失败 `error()`。
-  - 已知会马上触发的场景（手势开始、长按开始）先调用 `HCHaptics.prepare(_:)` 预热，消除首发 50–100 ms 的引擎唤醒延迟。
+  - 生成器在 `HCHaptics` 里是常驻实例，不在每次触发前调用 `prepare()`（每次都会唤醒 Taptic 引擎，RFC-0003 / #167）。
 - **守卫**：`ci/check_engineering_guards.sh` Guard 9（禁止 `Haptics.swift` 之外出现 `.sensoryFeedback(`、
   `UI*FeedbackGenerator`、`NSHapticFeedbackManager`、`CHHapticEngine`）；`MotionAndHapticsStage2Tests`；
-  待建：`prepare` 预热的单测（#186 集成时预热被删，须补回）。
+  Guard 10（禁止逐次 `prepare()`）。
 - **归属**：ui · DesignSystem（`HCHaptics`）。
 
 ### I8 惯性滚动
@@ -189,7 +189,7 @@
   - 跟手或可能被打断的动画（拖动回弹、面板、输入框形变、列表增删）只用弹簧（`.spring` / `.smooth` /
     `.interpolatingSpring`）；贝塞尔曲线（`.timingCurve`、`.easeOut`）不能从当前速度接续，只允许用于不可打断的一次性过渡，
     token 注释里必须写明理由。现有 `composerSwap`、`composerPress`、`composerRelease` 属于此类，改动时优先换成等效弹簧。
-  - 同一语义只留一个 token：`gestureReset` 与 `gestureSettle(initialVelocity:)` 重复，前者删除。
+  - 同一语义只留一个 token（已删除与 `gestureSettle` 重复的 `gestureReset`）。
   - 长期方向：把 token 从 `Animation` 改成不透明的 `HCMotionToken`，只有 `resolve` 能产出 `Animation`，
     由类型系统而不是正则保证「不经 resolve 就用不了」，Guard 8 的局部变量漏洞随之消失。
 - **守卫**：`ci/check_engineering_guards.sh` Guard 8（拦截 `MotionSystem.swift` 之外的硬编码曲线，以及同一行把未包装
@@ -211,8 +211,8 @@
 - **规则**：拖动结束后的回弹、吸附一律用 `HCMotion.gestureSettle(initialVelocity:)`，速度取 `DragGesture.Value.velocity`；
   `initialVelocity` 是归一化速度：`手势末速度 ÷ 剩余位移`（剩余位移为 0 时传 0），直接传 pt/s 会让弹簧瞬间弹飞。
   归一化写在策略纯函数里。拖动过程中位置直接跟手，不包 `withAnimation`。
-- **守卫**：待建：归一化函数单测（含剩余位移为 0、反向速度）。现状：`gestureSettle` 尚无调用方，左滑引用回弹仍用
-  不带速度的弹簧，本条未落地。
+- **守卫**：`HCSwipeToQuotePolicy.releaseVelocity` 单测（左滑引用已按此实现，含阻尼段的速度换算与 ±20 截断）；
+  新增的跟手控件照此写策略函数并单测。
 - **归属**：ui · 聊天行（#84）。
 
 ### M6 对象恒常
@@ -444,7 +444,7 @@
 | I4 | 手势消歧 | 交互 | `HCSwipeToQuotePolicy` 1.5 比例 / 10 pt | #84 | 策略单测；滚动性能 UI 测试 |
 | I5 | 指针捕获 | 交互 | 开始时判定一次，写进 `@GestureState` | #84 | 策略单测；待建：反向 UI 测试 |
 | I6 | 指针取消 | 交互 | `@GestureState`，取消不触发动作 | #84 | 待建：手势基线、切后台 UI 测试 |
-| I7 | 触觉反馈 | 交互 | 只经 `HCHaptics`，与视觉同帧，预热 | DesignSystem | Guard 9；待建：预热单测 |
+| I7 | 触觉反馈 | 交互 | 只经 `HCHaptics`，与视觉同帧，每手势一次 | DesignSystem | Guard 9、10 |
 | I8 | 惯性滚动 | 交互 | 用户滚动时不程序化滚动 | #84 | 滚动性能 UI 测试；回归 17 |
 | I9 | 滚动吸附 | 交互 | 锚点顶对齐，容差 30 pt | #84 | 回归 16 |
 | I10 | 橡皮筋 | 交互 | `dampedOffset`，上限 68 pt | #84 | 策略单测 |
@@ -456,7 +456,7 @@
 | M2 | 帧间隔稳定 | 动效 | body 不计算，≤8 ms/帧 | #92 #121 #114 | 滚动性能 UI 测试；RenderProbe |
 | M3 | 弹簧动画 | 动效 | `HCMotion` token，可打断处只用弹簧 | DesignSystem | Guard 8 |
 | M4 | 可中断动画 | 动效 | 状态驱动，不 sleep / asyncAfter 串接 | #84 | 待建：asyncAfter 基线 |
-| M5 | 速度连续 | 动效 | `gestureSettle` 接归一化末速度 | #84 | 待建：归一化单测（未落地） |
+| M5 | 速度连续 | 动效 | `gestureSettle` 接归一化末速度 | #84 | `releaseVelocity` 单测 |
 | M6 | 对象恒常 | 动效 | 稳定 id，不整块 `.id` 重建 | #84 #91 | 回归 10 |
 | M7 | 空间连续 | 动效 | 系统转场、zoom | #103 | 评审 |
 | M8 | 乐观更新 | 动效 | 先改本地，失败回滚 | #91 #92 | 回归 18、20 |

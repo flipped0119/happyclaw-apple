@@ -32,9 +32,6 @@ public enum HCMotion {
     /// Critically damped double-tap zoom spring for media lightbox inspection.
     public static let zoom: Animation = .smooth(duration: 0.24, extraBounce: 0)
 
-    /// Interactive drag/swipe release spring (e.g. swipe-left-to-quote rebound).
-    public static let gestureReset: Animation = .spring(response: 0.28, dampingFraction: 0.78)
-
     /// High-frequency real-time audio meter tracking spring.
     public static let audioMeter: Animation = .spring(duration: 0.08, bounce: 0)
 
