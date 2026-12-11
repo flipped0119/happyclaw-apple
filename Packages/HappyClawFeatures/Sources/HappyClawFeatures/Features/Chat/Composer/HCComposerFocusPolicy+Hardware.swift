@@ -6,7 +6,7 @@ import GameController
 extension HCComposerFocusPolicy {
     /// Whether a physical keyboard is connected.
     @MainActor static var hardwareKeyboardAttached: Bool {
-        #if os(macOS) || targetEnvironment(macCatalyst)
+        #if targetEnvironment(macCatalyst)
         return true
         #elseif canImport(GameController)
         return GCKeyboard.coalesced != nil
