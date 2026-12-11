@@ -45,6 +45,15 @@ public enum HCMotion {
     /// Gentle fallback curve when `accessibilityReduceMotion` is enabled.
     public static let reduced: Animation = .easeInOut(duration: 0.14)
 
+    // Composer (timings from nwverse/persona's input spec, MIT; itself measured from Telegram).
+    /// Capsule ↔ card, moving with the keyboard: iOS 26's keyboard spring.
+    public static let composerKeyboard: Animation = .interpolatingSpring(mass: 1, stiffness: 555.027, damping: 47.118)
+    /// Send growing into the round button's place, and what it replaces leaving.
+    public static let composerSwap: Animation = .timingCurve(0.38, 0.7, 0.125, 1, duration: 0.4)
+    /// Round composer button: slow press, quick release.
+    public static let composerPress: Animation = .easeOut(duration: 0.4)
+    public static let composerRelease: Animation = .timingCurve(0.38, 0.7, 0.125, 1, duration: 0.25)
+
     /// Velocity-matched settle for a released drag (swipe-to-quote).
     public static func gestureSettle(initialVelocity: Double) -> Animation {
         .interpolatingSpring(duration: 0.28, bounce: 0.12, initialVelocity: initialVelocity)

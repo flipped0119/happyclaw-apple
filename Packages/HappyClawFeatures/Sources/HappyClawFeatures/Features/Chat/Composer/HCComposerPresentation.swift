@@ -1,5 +1,6 @@
 import SwiftUI
 import HappyClawCore
+import HappyClawDesignSystem
 
 // Composer shape and motion. Interaction design adapted from nwverse/persona (MIT License,
 // Copyright (c) 2026 nwverse): its shell composer rests on one line and opens into a card,
@@ -26,10 +27,9 @@ public enum HCComposerPresentation: Equatable, Sendable {
 
 public enum HCComposerMotion {
     /// The card opening with the keyboard: iOS 26's keyboard spring (critically damped).
-    public static let keyboard = Animation.interpolatingSpring(mass: 1, stiffness: 555.027, damping: 47.118)
+    public static let keyboard = HCMotion.composerKeyboard
     /// Send growing into the round button's place, and what it replaces leaving.
-    public static let swap = Animation.timingCurve(0.38, 0.7, 0.125, 1, duration: 0.4)
-    public static let swapFade = Animation.easeInOut(duration: 0.2)
+    public static let swap = HCMotion.composerSwap
     /// Where the incoming button grows from: small, not zero, so scale has a size to start at.
     public static let swapFrom: CGFloat = 0.001
     /// The outgoing button shrinks to this as it fades.
@@ -37,8 +37,8 @@ public enum HCComposerMotion {
     public static let swapBlur: CGFloat = 4
     /// The round button pressed: shrinks slowly, comes back quicker.
     public static let pressScale: CGFloat = 0.75
-    public static let press = Animation.easeOut(duration: 0.4)
-    public static let release = Animation.timingCurve(0.38, 0.7, 0.125, 1, duration: 0.25)
+    public static let press = HCMotion.composerPress
+    public static let release = HCMotion.composerRelease
 }
 
 private struct HCComposerSwapModifier: ViewModifier {
