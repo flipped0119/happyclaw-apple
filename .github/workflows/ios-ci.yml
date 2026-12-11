@@ -334,16 +334,27 @@ jobs:
 
       # Reference images must be rendered by the runner that compares them: a snapshot recorded on
       # another Mac/Xcode/scale never matches here (#200). On failure this uploads the renders of
-      # mismatches (SNAPSHOT_ARTIFACTS) and any reference the run had to record because it was
-      # missing (written into __Snapshots__/). Check the images, then commit them there.
+      # mismatches (SNAPSHOT_ARTIFACTS) plus any reference the run had to record because it was
+      # missing (an untracked file under __Snapshots__/). Check the images, then commit them there.
+      - name: Collect snapshots recorded for missing references
+        if: failure() && runner.os == 'macOS'
+        env:
+          SNAPSHOT_ARTIFACTS: ${{ runner.temp }}/snapshot-artifacts
+        run: |
+          set -euo pipefail
+          dest="$SNAPSHOT_ARTIFACTS/recorded-missing"
+          git ls-files -z --others --exclude-standard -- '*/__Snapshots__/*.png' |
+            while IFS= read -r -d '' f; do
+              mkdir -p "$dest/$(dirname "$f")"
+              cp "$f" "$dest/$f"
+            done
+
       - name: Upload failed snapshot renders
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: snapshot-failures-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/snapshot-artifacts
-            Packages/HappyClawFeatures/Tests/HappyClawFeaturesTests/__Snapshots__/**/*.png
+          path: ${{ runner.temp }}/snapshot-artifacts
           if-no-files-found: ignore
           retention-days: 7
 
