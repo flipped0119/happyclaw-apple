@@ -119,6 +119,21 @@ if [[ -n "$UNRESOLVED_MOTION_VIOLATIONS" ]]; then
   exit 1
 fi
 
+# 8b. Indirect tokens (#157 review): any single-line withAnimation/.animation argument must go through
+#     HCMotion.resolve (or be nil / HCMotion.reduced); a local variable or ternary of tokens otherwise skips Reduce Motion.
+INDIRECT_MOTION_VIOLATIONS="$(
+  grep -rnE --include='*.swift' '(withAnimation|\.animation)[[:space:]]*\([[:space:]]*[^)[:space:]]' \
+    "${STAGE2_SCAN_DIRS[@]}" Packages/*/Sources 2>/dev/null \
+    | grep -v "^${MOTION_SYSTEM_FILE}:" \
+    | grep -vE '(withAnimation|\.animation)[[:space:]]*\([[:space:]]*(HCMotion\.(resolve|reduced)|nil)([^[:alnum:]_]|$)' \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)"
+if [[ -n "$INDIRECT_MOTION_VIOLATIONS" ]]; then
+  echo "ERROR: withAnimation/.animation argument must be HCMotion.resolve(..., reduceMotion:) (#141 M3):" >&2
+  echo "$INDIRECT_MOTION_VIOLATIONS" >&2
+  exit 1
+fi
+
 # 9. Stage 2 haptics guard (#141 I7): forbid SwiftUI .sensoryFeedback(...) and direct UI*FeedbackGenerator /
 #    NSHapticFeedbackManager / CHHapticEngine usage outside Haptics.swift so HCHaptics.isEnabled governs all tactile feedback.
 HAPTICS_FILE="Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/Haptics.swift"

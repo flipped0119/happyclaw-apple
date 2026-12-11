@@ -32,9 +32,6 @@ public enum HCMotion {
     /// Critically damped double-tap zoom spring for media lightbox inspection.
     public static let zoom: Animation = .smooth(duration: 0.24, extraBounce: 0)
 
-    /// Interactive drag/swipe release spring (e.g. swipe-left-to-quote rebound).
-    public static let gestureReset: Animation = .spring(response: 0.28, dampingFraction: 0.78)
-
     /// High-frequency real-time audio meter tracking spring.
     public static let audioMeter: Animation = .spring(duration: 0.08, bounce: 0)
 
@@ -49,10 +46,11 @@ public enum HCMotion {
     /// Capsule ↔ card, moving with the keyboard: iOS 26's keyboard spring.
     public static let composerKeyboard: Animation = .interpolatingSpring(mass: 1, stiffness: 555.027, damping: 47.118)
     /// Send growing into the round button's place, and what it replaces leaving.
-    public static let composerSwap: Animation = .timingCurve(0.38, 0.7, 0.125, 1, duration: 0.4)
-    /// Round composer button: slow press, quick release.
-    public static let composerPress: Animation = .easeOut(duration: 0.4)
-    public static let composerRelease: Animation = .timingCurve(0.38, 0.7, 0.125, 1, duration: 0.25)
+    public static let composerSwap: Animation = .smooth(duration: 0.4, extraBounce: 0)
+    /// Round composer button: slow press, quick release. Springs, not bezier curves, so a release
+    /// mid-press retargets with the current velocity instead of restarting (M4 interruptible).
+    public static let composerPress: Animation = .smooth(duration: 0.4, extraBounce: 0)
+    public static let composerRelease: Animation = .smooth(duration: 0.25, extraBounce: 0)
 
     /// Velocity-matched settle for a released drag (swipe-to-quote).
     public static func gestureSettle(initialVelocity: Double) -> Animation {
