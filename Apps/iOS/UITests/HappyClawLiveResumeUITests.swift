@@ -57,7 +57,7 @@ final class HappyClawLiveResumeUITests: XCTestCase {
             )
             // `resume-phase` stays `syncing` across pull #1, the 200ms gap, and pull #2 before settling to `live`.
             XCTAssertTrue(
-                waitUntil(timeout: 15) { (phaseProbe.value as? String) == "live" },
+                waitUntil(timeout: 15) { phaseProbe.exists && (phaseProbe.value as? String) == "live" },
                 "Both double-reconcile pulls must finish and settle resume-phase to live on trip \(trip)"
             )
             assertChatSettled(app, "After double-reconcile resume \(trip)")
@@ -134,7 +134,10 @@ final class HappyClawLiveResumeUITests: XCTestCase {
 
     @MainActor
     private func resumeCount(_ app: XCUIApplication) -> Int {
+        // Reading `.value` of a missing element records a failure in XCUITest; while the tree is
+        // rebuilt right after activation the probe may briefly be absent, so poll it as 0.
         let probe = app.descendants(matching: .any).matching(identifier: "resume-count").firstMatch
+        guard probe.exists else { return 0 }
         return Int((probe.value as? String) ?? "") ?? 0
     }
 
