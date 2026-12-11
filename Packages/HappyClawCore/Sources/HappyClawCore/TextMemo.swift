@@ -19,6 +19,7 @@ final class TextMemo<Value: Sendable>: @unchecked Sendable {
     private var entries: [String: Entry] = [:]
     private var totalCost = 0
     private var clock: UInt64 = 0
+    private var resetGeneration: UInt64 = 0
 
     /// - Parameters:
     ///   - capacity: maximum number of cached sources.
@@ -42,6 +43,7 @@ final class TextMemo<Value: Sendable>: @unchecked Sendable {
             lock.unlock()
             return entry.value
         }
+        let generationAtLookup = resetGeneration
         lock.unlock()
 
         // Build outside the lock so concurrent callers parsing other text are not serialized.
@@ -50,6 +52,8 @@ final class TextMemo<Value: Sendable>: @unchecked Sendable {
         guard cost <= maxEntryCost else { return value }
 
         lock.lock(); defer { lock.unlock() }
+        // 清理前开始的构建只返回给原调用者，不再写回缓存或读取清理后的同键结果。
+        guard generationAtLookup == resetGeneration else { return value }
         clock &+= 1
         if let existing = entries[source] { return existing.value }
         if entries.count >= capacity || totalCost + cost > maxTotalCost {
@@ -62,6 +66,7 @@ final class TextMemo<Value: Sendable>: @unchecked Sendable {
 
     func removeAll() {
         lock.lock(); defer { lock.unlock() }
+        resetGeneration &+= 1
         entries.removeAll()
         totalCost = 0
     }
