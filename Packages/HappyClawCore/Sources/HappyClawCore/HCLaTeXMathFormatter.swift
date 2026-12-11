@@ -36,23 +36,28 @@ public enum HCLaTeXMathFormatter {
     private static let superscriptRegex = try? NSRegularExpression(pattern: #"\^(?:\{([^{}]+)\}|([A-Za-z0-9+-]))"#)
     private static let subscriptRegex = try? NSRegularExpression(pattern: #"_(?:\{([^{}]+)\}|([A-Za-z0-9+-]))"#)
 
-    // 源码和结果共享 512 KiB 的估算成本预算；大公式仍格式化，但不进入缓存。
-    private static let maxCachedSourceBytes = 4_096
+    // 超长公式直接展示源码，不在视图求值时运行正则。
+    private static let maximumSourceBytes = 4_096
     private static let costPerSourceByte = 4
     static let cache = TextMemo<String>(
         capacity: 256,
-        maxTotalCost: 512 * 1_024,
-        maxEntryCost: maxCachedSourceBytes * costPerSourceByte
+        maxTotalCost: 2 * 1_024 * 1_024,
+        maxEntryCost: maximumSourceBytes * costPerSourceByte
     )
 
+    /// 是否在离线格式化的 UTF-8 字节预算内。
+    public static func canFormat(_ latex: String) -> Bool {
+        latex.utf8.count <= maximumSourceBytes
+    }
+
+    /// 超出预算时返回完整源码。
     public static func format(_ latex: String) -> String {
         format(latex, using: cache)
     }
 
     static func format(_ latex: String, using memo: TextMemo<String>) -> String {
-        let sourceBytes = latex.utf8.count
-        guard sourceBytes <= maxCachedSourceBytes else { return render(latex) }
-        return memo.value(for: latex, cost: sourceBytes * costPerSourceByte) { render(latex) }
+        guard canFormat(latex) else { return latex }
+        return memo.value(for: latex, cost: latex.utf8.count * costPerSourceByte) { render(latex) }
     }
 
     private static func render(_ latex: String) -> String {

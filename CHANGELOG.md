@@ -20,6 +20,7 @@ How to write an entry:
 ### Improvements
 
 - When sharing a reply, very long code blocks are shown in full as plain text instead of taking extra time to apply syntax highlighting (#203)
+- Very long LaTeX formulas are shown as complete source text instead of being reformatted while the conversation is drawn (#205)
 
 - Turning off haptic feedback in Settings now silences every tactile response across the app, Force Touch trackpads on macOS provide subtle haptic ticks, and animations consistently respect Reduce Motion (#141, #157)
 

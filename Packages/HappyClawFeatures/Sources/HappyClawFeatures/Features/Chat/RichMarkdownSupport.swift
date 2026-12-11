@@ -196,27 +196,30 @@ struct HCLaTeXBlockView: View {
 
     var body: some View {
         let radius = max(10, palette.cardCornerRadius - 2)
+        let canFormat = HCLaTeXMathFormatter.canFormat(latex)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "function")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(palette.accent)
-                Text("公式")
+                Text(canFormat ? "公式" : "LaTeX 源码")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(palette.textMuted)
                 Spacer()
-                Button {
-                    HCHaptics.selection()
-                    showRaw.toggle()
-                } label: {
-                    Text(showRaw ? "渲染视图" : "LaTeX 源码")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(palette.accent)
+                if canFormat {
+                    Button {
+                        HCHaptics.selection()
+                        showRaw.toggle()
+                    } label: {
+                        Text(showRaw ? "渲染视图" : "LaTeX 源码")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(palette.accent)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
 
-            if showRaw {
+            if showRaw || !canFormat {
                 Text(latex)
                     .font(palette.codeFont)
                     .foregroundStyle(palette.textSecondary)
