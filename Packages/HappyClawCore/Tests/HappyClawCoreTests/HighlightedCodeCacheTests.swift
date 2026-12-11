@@ -111,11 +111,15 @@ final class HighlightedCodeCacheTests: XCTestCase {
         XCTAssertEqual(HighlightedCodeCache.cached(key), first)
     }
 
-    func testSignOutClearsHighlightedCode() {
+    func testSignOutClearsHighlightedCodeAndFormulas() {
         let key = HighlightedCodeCache.key(code: "x", language: "swift", isDark: true)
+        let formula = #"\alpha + cachePurgeFixture"#
         _ = HighlightedCodeCache.value(for: key, codeByteCount: 1) { AttributedString("x") }
+        _ = HCLaTeXMathFormatter.format(formula)
         XCTAssertEqual(HighlightedCodeCache.cachedEntryCount, 1)
+        XCTAssertTrue(HCLaTeXMathFormatter.cache.contains(formula))
         ParsedTextCaches.removeAll()
         XCTAssertNil(HighlightedCodeCache.cached(key))
+        XCTAssertFalse(HCLaTeXMathFormatter.cache.contains(formula))
     }
 }
