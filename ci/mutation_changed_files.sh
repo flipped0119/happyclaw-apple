@@ -28,6 +28,8 @@ MUTER_SHA256=77d8fd147fadb25d838e8673cfc78747bf6f17c1b73727197b77c20e3ab54210
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 write_conf() {
+  local workers="${MUTATION_WORKERS:-4}"
+  case "$workers" in ''|0|*[!0-9]*) workers=4 ;; esac
   cat > "$1/muter.conf.yml" <<YAML
 executable: swift
 arguments:
@@ -36,7 +38,7 @@ exclude:
 - Package.swift
 - Tests/
 excludeCalls: []
-mutationTestWorkers: ${MUTATION_WORKERS:-4}
+mutationTestWorkers: ${workers}
 YAML
 }
 

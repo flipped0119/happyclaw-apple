@@ -287,47 +287,74 @@ jobs:
           swift test ${@+"$@"} --enable-code-coverage
           if [ -n "$FULL" ]; then swift test ${@+"$@"} -c release; fi
 
-      - name: Run HappyClawDiagnostics unit tests
-        working-directory: Packages/HappyClawDiagnostics
+      - name: Run supporting package unit tests (Diagnostics, Core, Demo, Session, Voice, DesignSystem)
+        env:
+          HC_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
-          set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawDiagnostics"}
-          swift test ${@+"$@"}
-
-      - name: Run HappyClawCore unit tests
-        working-directory: Packages/HappyClawCore
-        run: |
-          set -euo pipefail
-          set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawCore"}
-          swift test ${@+"$@"}
-
-      - name: Run HappyClawDemo unit tests
-        working-directory: Packages/HappyClawDemo
-        run: |
-          set -euo pipefail
-          set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawDemo"}
-          swift test ${@+"$@"}
-
-      - name: Run HappyClawSession unit tests
-        working-directory: Packages/HappyClawSession
-        run: |
-          set -euo pipefail
-          set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawSession"}
-          swift test ${@+"$@"}
-
-      - name: Run HappyClawVoice unit tests
-        working-directory: Packages/HappyClawVoice
-        run: |
-          set -euo pipefail
-          set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawVoice"}
-          swift test ${@+"$@"}
-
-      - name: Run HappyClawDesignSystem token & WCAG contrast tests
-        working-directory: Packages/HappyClawDesignSystem
-        run: |
-          set -euo pipefail
-          set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawDesignSystem"}
-          swift test ${@+"$@"}
+          pkgs=(
+            Packages/HappyClawDiagnostics
+            Packages/HappyClawCore
+            Packages/HappyClawDemo
+            Packages/HappyClawSession
+            Packages/HappyClawVoice
+            Packages/HappyClawDesignSystem
+          )
+          run_pkg() {
+            local pkg_path="$1"
+            local pkg="${pkg_path##*/}"
+            local args=()
+            if [ -n "${SPM_SCRATCH_ROOT:-}" ]; then
+              args+=(--scratch-path "$SPM_SCRATCH_ROOT/$pkg")
+            fi
+            if [ "$HC_RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+              args+=(-j 4)
+            fi
+            (cd "$pkg_path" && swift test ${args[@]+"${args[@]}"})
+          }
+          if [ "$HC_RUNNER_ENVIRONMENT" != "self-hosted" ]; then
+            for pkg_path in "${pkgs[@]}"; do
+              echo "::group::${pkg_path##*/}"
+              rc=0
+              run_pkg "$pkg_path" || rc=$?
+              echo "::endgroup::"
+              if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+            done
+            exit 0
+          fi
+          # Self-hosted M4 Pro (8P+4E, 48 GB): derive 3-package parallel waves from pkgs,
+          # capping each swift test at -j 4 and buffering logs cleanly per package.
+          log_dir="$RUNNER_TEMP/spm-pkg-logs"
+          mkdir -p "$log_dir"
+          fail=0
+          idx=0
+          while [ "$idx" -lt "${#pkgs[@]}" ]; do
+            pids=()
+            wave_pkgs=()
+            for offset in 0 1 2; do
+              pos=$((idx + offset))
+              [ "$pos" -lt "${#pkgs[@]}" ] || break
+              pkg_path="${pkgs[$pos]}"
+              pkg="${pkg_path##*/}"
+              wave_pkgs+=("$pkg")
+              run_pkg "$pkg_path" >"$log_dir/$pkg.log" 2>&1 &
+              pids+=($!)
+            done
+            for i in "${!wave_pkgs[@]}"; do
+              pkg="${wave_pkgs[$i]}"
+              rc=0
+              wait "${pids[$i]}" || rc=$?
+              echo "::group::$pkg (exit $rc)"
+              cat "$log_dir/$pkg.log"
+              echo "::endgroup::"
+              if [ "$rc" -ne 0 ]; then
+                echo "::error::$pkg unit tests failed (exit $rc)"
+                fail=1
+              fi
+            done
+            if [ "$fail" -ne 0 ]; then exit 1; fi
+            idx=$((idx + 3))
+          done
 
       - name: Run HappyClawFeatures unit & loopback E2E tests (Debug, + Release -O for releases)
         working-directory: Packages/HappyClawFeatures
@@ -463,9 +490,8 @@ jobs:
   # runs the release UI tests; this job takes up to 45 minutes. So it waits for both required macOS
   # checks of the same PR (kit-tests and build) and only starts when both succeeded: it can no
   # longer take the slot they need, nor compete with them for CPU, and a PR whose tests or build fail
-  # spends nothing on it. It can still hold one slot while another PR's checks queue; that is why it
-  # runs with 2 parallel `swift test` workers on the self-hosted Mac (light enough that the other slot
-  # keeps its CPU) and 4 on hosted runners.
+  # spends nothing on it. It can still hold one slot while another PR's checks queue; on the M4 Pro
+  # (8P+4E, 48 GB) 4 parallel `swift test` workers leave ample headroom for the other runner slot.
   mutation:
     name: Mutation Tests (changed files)
     needs: [changes, pick-runner, repo-checks, kit-tests, build]
@@ -493,7 +519,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MUTATION_OUT: ${{ runner.temp }}/mutation
-          MUTATION_WORKERS: ${{ needs.pick-runner.outputs.kind == 'self-hosted' && '2' || '4' }}
+          MUTATION_WORKERS: ${{ needs.pick-runner.outputs.kind == 'self-hosted' && (vars.HC_MUTATION_WORKERS || '4') || '4' }}
         run: |
           set -euo pipefail
           status=0
@@ -565,7 +591,7 @@ jobs:
   # `full` (nightly, dispatch, `run-ui-tests` label) runs the Full plan on an iPhone and an iPad from
   # the same products: concurrently on the self-hosted Mac, one after the other on GitHub-hosted
   # runners. Test classes are split across parallel simulator clones (PARALLEL_WORKERS per
-  # destination, sized for the 16 GB Mac).
+  # destination, sized for the 48 GB M4 Pro Mac).
   ui-tests:
     name: iOS UI Tests (${{ (inputs.ui_scope || 'full') == 'smoke' && 'iPhone smoke' || 'full' }})
     needs: [pick-runner, repo-checks]
@@ -607,7 +633,7 @@ jobs:
 
       # One iOS UI test job at a time on the whole self-hosted Mac (both runner instances, other
       # releases). iPhone and iPad run inside this one job from one build, so the lock no longer
-      # serialises them; it only keeps a second build plus its simulators off the 16 GB Mac.
+      # serialises them; it keeps CPU and WindowServer dedicated to one UI run's parallel clones.
       - name: Wait for the Mac's iOS UI test slot
         if: runner.environment == 'self-hosted'
         run: bash ci/self-hosted/ui-test-lock.sh acquire
@@ -640,16 +666,18 @@ jobs:
           ONLY_TESTING: ${{ github.event_name == 'workflow_dispatch' && inputs.only_testing || '' }}
           EXPORT_XCRESULTS: ${{ runner.environment == 'github-hosted' && (github.event_name == 'workflow_dispatch' && inputs.export_xcresults || 'auto') || 'never' }}
           HC_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          HC_UI_WORKERS_SINGLE: ${{ vars.HC_UI_WORKERS_SINGLE || '4' }}
+          HC_UI_WORKERS_DUAL: ${{ vars.HC_UI_WORKERS_DUAL || '3' }}
         run: |
           set -euo pipefail
           echo "Capabilities under test: SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS}"
           # A dispatch `only_testing` filter may name any test, so it always runs against Full.
           if [ "$UI_SCOPE" = "smoke" ] && [ -z "$ONLY_TESTING" ]; then plan=Smoke; else plan=Full; fi
-          # Workers per destination: 3 for the iPhone-only smoke run, 2 per device when iPhone and
-          # iPad run side by side (4 clones plus 2 hosts fit 16 GB); hosted runners stay serial.
+          # Workers per destination on the 48 GB M4 Pro (8P+4E): 4 for iPhone-only smoke, 3 per
+          # device (6 clones total) when iPhone and iPad run side by side; hosted runners stay serial.
           if [ "$HC_RUNNER_ENVIRONMENT" != "self-hosted" ]; then workers=1
-          elif [ "$RUN_IPAD" = "true" ]; then workers=2
-          else workers=3; fi
+          elif [ "$RUN_IPAD" = "true" ]; then workers="${HC_UI_WORKERS_DUAL:-3}"
+          else workers="${HC_UI_WORKERS_SINGLE:-4}"; fi
           DERIVED="$HC_DERIVED_DATA_ROOT/ios-sim"
           DERIVED_DATA="$DERIVED" \
           TEST_PLAN="$plan" \

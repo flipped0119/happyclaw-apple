@@ -71,13 +71,19 @@ decide() {
     printf 'hosted\tNo heartbeat (repository variable HC_MINI_RUNNER missing)\n'
     return 0
   fi
-  local parsed online busy ts free_gb age
+  local parsed online busy ts free_gb idle_slots total_slots sim_ready age
   if ! parsed="$(jq -r 'if (type == "object") and (.online | type == "boolean") and (.busy | type == "boolean") and (.ts | type == "number")
-      then "\(.online) \(.busy) \(.ts | floor) \(if (.free_gb | type) == "number" then (.free_gb | floor) else "-" end)" else error("bad") end' <<< "$heartbeat" 2>/dev/null)"; then
+      then
+        (if .free_gb == null then "-" elif (.free_gb | type) == "number" then (.free_gb | floor | tostring) else error("bad") end) as $fg |
+        (if .idle == null then (if .busy then 0 else 1 end) elif (.idle | type) == "number" and .idle >= 0 then (.idle | floor) else error("bad") end) as $idle |
+        (if .slots == null then $idle elif (.slots | type) == "number" and .slots >= 0 then (.slots | floor) else error("bad") end) as $slots |
+        (if .sim_ready == null then true elif (.sim_ready | type) == "boolean" then .sim_ready else error("bad") end) as $sim |
+        "\(.online) \(.busy) \(.ts | floor) \($fg) \($idle) \($slots) \($sim)"
+      else error("bad") end' <<< "$heartbeat" 2>/dev/null)"; then
     printf 'hosted\tHeartbeat could not be parsed\n'
     return 0
   fi
-  read -r online busy ts free_gb <<< "$parsed"
+  read -r online busy ts free_gb idle_slots total_slots sim_ready <<< "$parsed"
   age=$((now - ts))
   if [ "$age" -gt "$MAX_AGE" ]; then
     printf 'hosted\tHeartbeat is stale (%ss old, limit %ss)\n' "$age" "$MAX_AGE"
@@ -85,6 +91,10 @@ decide() {
   fi
   if [ "$age" -lt -60 ]; then
     printf 'hosted\tHeartbeat timestamp is in the future (%ss)\n' "$((-age))"
+    return 0
+  fi
+  if [ "$sim_ready" != "true" ]; then
+    printf 'hosted\tSelf-hosted runner %s is missing an iOS 27 simulator runtime (heartbeat %ss old)\n' "$LABEL" "$age"
     return 0
   fi
   if [ "$online" != "true" ]; then
@@ -95,16 +105,16 @@ decide() {
     fi
     return 0
   fi
-  if [ "$busy" != "false" ]; then
+  if [ "$busy" != "false" ] || [ "$idle_slots" -lt 1 ]; then
     printf 'hosted\tSelf-hosted runner %s is busy (heartbeat %ss old)\n' "$LABEL" "$age"
     return 0
   fi
   if [ "$queued" = "unknown" ]; then
-    printf 'self-hosted\tSelf-hosted runner %s is online and idle (heartbeat %ss old, queue length unknown)\n' "$LABEL" "$age"
-  elif [ "$queued" -gt 0 ]; then
-    printf 'hosted\tSelf-hosted runner %s is idle but %s job(s) are already queued or running on it\n' "$LABEL" "$queued"
+    printf 'self-hosted\tSelf-hosted runner %s is online with %s/%s idle slot(s) (heartbeat %ss old, queue length unknown)\n' "$LABEL" "$idle_slots" "$total_slots" "$age"
+  elif [ "$queued" -ge "$total_slots" ]; then
+    printf 'hosted\tSelf-hosted runner %s has %s slot(s) (%s idle) but %s job(s) are already queued or running on it\n' "$LABEL" "$total_slots" "$idle_slots" "$queued"
   else
-    printf 'self-hosted\tSelf-hosted runner %s is online and idle (heartbeat %ss old)\n' "$LABEL" "$age"
+    printf 'self-hosted\tSelf-hosted runner %s is online with %s/%s idle slot(s) (%s queued/running, heartbeat %ss old)\n' "$LABEL" "$idle_slots" "$total_slots" "$queued" "$age"
   fi
 }
 
@@ -207,6 +217,17 @@ self_test() {
   check self-hosted auto "$idle" "$now" unknown 1 1
   check self-hosted auto "$edge" "$now" 0 1 1
   check self-hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":40}" "$now" 0 1 1
+  check self-hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":2,\"slots\":2,\"sim_ready\":true}" "$now" 1 1 1
+  # One of two slots running (idle=1, slots=2) with 1 in_progress job must not double-count.
+  check self-hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":1,\"slots\":2,\"sim_ready\":true}" "$now" 1 1 1
+  check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":1,\"slots\":2,\"sim_ready\":true}" "$now" 2 1 1
+  check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":2,\"slots\":2,\"sim_ready\":true}" "$now" 2 1 1
+  check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":0,\"slots\":2,\"sim_ready\":true}" "$now" 0 1 1
+  check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":2,\"slots\":2,\"sim_ready\":false}" "$now" 0 1 1
+  check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"idle\":-1}" "$now" 0 1 1
+  check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"idle\":\"2\"}" "$now" 0 1 1
+  check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"slots\":-1}" "$now" 0 1 1
+  check hosted auto "$idle" "$now" 1 1 1
   check hosted auto "{\"online\":false,\"busy\":false,\"ts\":${fresh},\"free_gb\":6}" "$now" 0 1 1
   check hosted auto "$idle" "$now" 2 1 1
   check hosted auto "$busy" "$now" 0 1 1
