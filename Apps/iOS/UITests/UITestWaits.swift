@@ -21,6 +21,8 @@ enum UITestWaits {
     }
 
     /// 按 Home 并等待系统报告 App 已进入后台；模拟器漏掉按键时短暂等待后重试。
+    /// 模拟器上 Home 全部无效时（iPad 偶发吞键，#181、#209），兜底切到系统「设置」进后台：
+    /// 不终止被测 App，也不修改系统设置；回前台仍由调用方 `app.activate()`。
     @MainActor
     @discardableResult
     static func sendToBackground(_ app: XCUIApplication, attempts: Int = 3, timeout: TimeInterval = 6) -> Bool {
@@ -31,6 +33,14 @@ enum UITestWaits {
             if waitForBackground(app, timeout: timeout) { return true }
             print("sendToBackground: attempt \(attempt) left the app in state \(app.state.rawValue)")
         }
+        #if targetEnvironment(simulator)
+        if app.state == .runningForeground {
+            print("sendToBackground: Home ignored \(attempts)x; falling back to activating Settings (#209)")
+            XCUIApplication(bundleIdentifier: "com.apple.Preferences").activate()
+            if waitForBackground(app, timeout: timeout) { return true }
+            print("sendToBackground: Settings fallback left the app in state \(app.state.rawValue)")
+        }
+        #endif
         return app.state == .runningBackground || app.state == .runningBackgroundSuspended
     }
 
