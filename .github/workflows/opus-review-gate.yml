@@ -28,7 +28,7 @@ jobs:
   gate:
     name: Opus Review Gate
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       # Run the gate script from the base commit, never from the PR: a PR could otherwise rewrite
       # the check it is judged by. The PR head is fetched only as data for the diff.
@@ -46,6 +46,7 @@ jobs:
           BODY: ${{ github.event.pull_request.body }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          ACTION: ${{ github.event.action }}
         run: |
           set -euo pipefail
           if [ ! -f ci/opus_review_gate.py ]; then
@@ -55,7 +56,17 @@ jobs:
           test "$(git rev-parse refs/remotes/pr/head)" = "$HEAD"
           python3 -I ci/opus_review_gate.py --self-test
           body="$(mktemp)"; printf '%s' "$BODY" > "$body"
-          python3 -I ci/opus_review_gate.py verify --body-file "$body" --base "$BASE" --head "$HEAD"
+          if python3 -I ci/opus_review_gate.py verify --body-file "$body" --base "$BASE" --head "$HEAD"; then
+            exit 0
+          fi
+          # A push or a new PR is normally followed within a minute by the description edit that adds
+          # the review record. Wait before failing: that edit starts a new run, and the concurrency group
+          # cancels this one, so no failure (and no failure email) is recorded for the gap.
+          if [ "$ACTION" = opened ] || [ "$ACTION" = synchronize ] || [ "$ACTION" = reopened ]; then
+            echo "::notice::No matching review record yet; waiting 120 s for the description to be updated."
+            sleep 120
+          fi
+          exit 1
       - name: Flag edits to the gate itself
         if: ${{ always() }}
         env:
