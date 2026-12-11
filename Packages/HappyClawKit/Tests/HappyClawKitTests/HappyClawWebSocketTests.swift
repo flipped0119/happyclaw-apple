@@ -1,3 +1,4 @@
+import Synchronization
 import Foundation
 import Testing
 @testable import HappyClawKit
@@ -81,20 +82,42 @@ private final class TransportCloseCounter: @unchecked Sendable {
 private final class BackoffGate: Sendable {
     let delays: AsyncStream<UInt64>
     private let delayContinuation: AsyncStream<UInt64>.Continuation
-    private let resumes: AsyncStream<Void>
-    private let resumeContinuation: AsyncStream<Void>.Continuation
+    /// One waiter per sleep. An `AsyncStream` of resumes would not do: cancelling the task that
+    /// iterates it finishes the whole stream, so after `resume()` cancels a sleep every later
+    /// sleep would return at once and the client would run an extra attempt.
+    private let state = Mutex<(waiters: [UInt64: CheckedContinuation<Void, Never>], pending: Int, next: UInt64)>(
+        (waiters: [:], pending: 0, next: 0))
 
     init() {
         (delays, delayContinuation) = AsyncStream.makeStream(of: UInt64.self)
-        (resumes, resumeContinuation) = AsyncStream.makeStream(of: Void.self)
     }
 
     func sleep(_ seconds: UInt64) async {
+        let id = state.withLock { s -> UInt64 in s.next += 1; return s.next }
         delayContinuation.yield(seconds)
-        for await _ in resumes { break }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                let resumeNow = state.withLock { s -> Bool in
+                    if Task.isCancelled { return true }
+                    if s.pending > 0 { s.pending -= 1; return true }
+                    s.waiters[id] = c
+                    return false
+                }
+                if resumeNow { c.resume() }
+            }
+        } onCancel: {
+            state.withLock { $0.waiters.removeValue(forKey: id) }?.resume()
+        }
     }
 
-    func resume() { resumeContinuation.yield(()) }
+    /// Releases the oldest waiting sleep, or the next one to start.
+    func resume() {
+        let waiter = state.withLock { s -> CheckedContinuation<Void, Never>? in
+            guard let id = s.waiters.keys.min() else { s.pending += 1; return nil }
+            return s.waiters.removeValue(forKey: id)
+        }
+        waiter?.resume()
+    }
 }
 
 /// Holds a transport's `open()` until the test releases it, to pin a handshake in flight.
