@@ -54,11 +54,14 @@ struct MacShellSnapshotTests {
             window.contentView = host
             try await settle()
 
+            // References are per backing scale: the CI runner renders @1x, a Retina Mac @2x, and a
+            // reference recorded at one scale can never match the other (#200).
+            let scale = Int(window.backingScaleFactor.rounded())
             withSnapshotTesting(record: recordMode) {
                 assertSnapshot(
                     of: host,
                     as: .image(precision: 0.97, perceptualPrecision: 0.95),
-                    named: "\(page.rawValue)-\(Int(width))"
+                    named: "\(page.rawValue)-\(Int(width))@\(scale)x"
                 )
             }
             window.contentView = nil
