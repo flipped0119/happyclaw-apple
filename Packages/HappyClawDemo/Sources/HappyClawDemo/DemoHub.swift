@@ -29,6 +29,9 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         public var simulateDoubleResume: Bool
         /// 仅供测试按需记录近期请求；正常演示会话不保留请求历史。
         public var recordsRequests: Bool
+        /// Simulated network latency for session message reads (`--demo-latency-ms=N`), used to
+        /// prove that opening a conversation paints before the network answers.
+        public var messageReadLatencyMs: Int
 
         public init(
             replyStepDelayMs: Int = 180,
@@ -37,7 +40,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             enableStressDataset: Bool = false,
             simulateLiveResume: Bool = false,
             simulateDoubleResume: Bool = false,
-            recordsRequests: Bool = false
+            recordsRequests: Bool = false,
+            messageReadLatencyMs: Int = 0
         ) {
             self.replyStepDelayMs = max(0, replyStepDelayMs)
             self.longHistoryCount = longHistoryCount
@@ -46,6 +50,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             self.simulateLiveResume = simulateLiveResume
             self.simulateDoubleResume = simulateDoubleResume
             self.recordsRequests = recordsRequests
+            self.messageReadLatencyMs = max(0, messageReadLatencyMs)
         }
 
         public static let standard = Configuration()
@@ -72,12 +77,16 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                       let count = Int(raw), count > 0 else { return nil }
                 return min(count, 5_000)
             }()
+            let latencyPrefix = "--demo-latency-ms="
+            let latency = arguments.last(where: { $0.hasPrefix(latencyPrefix) })
+                .flatMap { Int($0.dropFirst(latencyPrefix.count)) } ?? 0
             return Configuration(
                 replyStepDelayMs: 180,
                 longHistoryCount: longHistory,
                 enableStressDataset: arguments.contains("--demo-stress"),
                 simulateLiveResume: arguments.contains("--demo-live-resume"),
-                simulateDoubleResume: arguments.contains("--demo-live-resume-double")
+                simulateDoubleResume: arguments.contains("--demo-live-resume-double"),
+                messageReadLatencyMs: min(latency, 30_000)
             )
         }
         #endif
@@ -245,6 +254,19 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                 #endif
                 assignMonotonicSequences(&seeded)
                 messagesBySessionKey[primaryKey] = seeded
+                // With simulated latency, give the other sessions a server-only history too, so
+                // opening one exercises the "nothing known yet, messages arrive later" path.
+                if config.messageReadLatencyMs > 0, let count = config.longHistoryCount, count > 0 {
+                    for (wsJid, sessions) in sessionsByWorkspace {
+                        for session in sessions {
+                            let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: session.id)
+                            guard key != primaryKey else { continue }
+                            var history = Self.makeLongHistory(count: count, chatJid: key)
+                            assignMonotonicSequences(&history)
+                            messagesBySessionKey[key] = history
+                        }
+                    }
+                }
                 contextUsageBySessionKey[primaryKey] = ContextUsage(
                     usedTokens: 48_200,
                     contextWindow: 200_000,
@@ -382,7 +404,16 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
     // MARK: - HTTPTransport
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        handleHTTP(request)
+        let latency = configuration.messageReadLatencyMs
+        if latency > 0, Self.isSessionMessageRead(request) {
+            try await Task.sleep(for: .milliseconds(latency))
+        }
+        return handleHTTP(request)
+    }
+
+    static func isSessionMessageRead(_ request: URLRequest) -> Bool {
+        guard (request.httpMethod ?? "GET") == "GET", let path = request.url?.path else { return false }
+        return path.hasPrefix("/api/groups/") && (path.hasSuffix("/hydrate") || path.hasSuffix("/messages"))
     }
 
     // MARK: - EventTransport
