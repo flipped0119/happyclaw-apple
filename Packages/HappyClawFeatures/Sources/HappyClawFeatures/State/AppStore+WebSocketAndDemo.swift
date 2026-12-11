@@ -395,7 +395,7 @@ extension AppStore {
             reducer.applySnapshot(snapshot)
             reducerBySessionKey[chatJid] = reducer
         case let .followUpUpdate(chatJid, items, transition):
-            followUpsBySessionKey[chatJid] = items
+            followUpsBySessionKey[chatJid] = keepingAcceptedPromotions(items, chatJid: chatJid)
             if let transition {
                 applyFollowUpTransitionToMessages(chatJid: chatJid, transition: transition)
             }
@@ -596,10 +596,10 @@ extension AppStore {
         }
 
         @MainActor
-        func applyFollowUps(_ items: [QueuedFollowUp]?) {
-            guard let items, scope.isActive, self.apiClient === client else { return }
-            self.followUpsBySessionKey[chatJid] = items
-            self.syncFollowUpContentIntoMessages(chatJid: chatJid, items: items)
+        func applyFollowUps(_ rawItems: [QueuedFollowUp]?) {
+            guard let rawItems, scope.isActive, self.apiClient === client else { return }
+            self.followUpsBySessionKey[chatJid] = self.keepingAcceptedPromotions(rawItems, chatJid: chatJid)
+            self.syncFollowUpContentIntoMessages(chatJid: chatJid, items: self.followUpsBySessionKey[chatJid] ?? [])
         }
 
         @MainActor

@@ -50,3 +50,4 @@ mark	AppStore.swift	// MARK: - Derived State	#83
 mark	AppStore.swift	// MARK: - Persistence	#102,#113
 mark	AppStore.swift	// MARK: - Passkey & APNs	#98,#100
 mark	AppStore.swift	// MARK: - Auth Lifecycle	#82,#98
+file	FollowUpPromotions.swift	#91	Queued follow-up promoting overlay & optimistic rollback (M1 ChatStore)

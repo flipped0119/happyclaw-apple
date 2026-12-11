@@ -123,6 +123,9 @@ final class HCSharedAppData {
         }
     }
     var steerHintRunIdBySessionKey: [String: String] = [:]
+    /// Follow-ups being steered/interrupted (key: chatJid + \u{1} + messageId), with the send time and mode. A refetch
+    /// that still lists them as queued must not flip the row back before the run picks them up.
+    var promotedFollowUpAt: [String: (at: Date, mode: String)] = [:]
     var turnTracesByKey: [String: TurnTraceData] = [:] {
         // `trim*` reassigns this property, so didSet re-enters once; the trim leaves 3/4 of the
         // bound, so the second pass is a no-op. Insertion order drives oldest-first eviction.

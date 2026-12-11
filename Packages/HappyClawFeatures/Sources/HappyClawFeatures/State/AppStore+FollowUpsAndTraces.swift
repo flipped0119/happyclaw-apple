@@ -96,6 +96,7 @@ extension AppStore {
               let targetJid = chatJid ?? activeSessionKey else { return }
         if let items = try? await client.fetchFollowUps(chatJid: targetJid) {
             guard scope.isActive else { return }
+            let items = keepingAcceptedPromotions(items, chatJid: targetJid)
             followUpsBySessionKey[targetJid] = items
             syncFollowUpContentIntoMessages(chatJid: targetJid, items: items)
         }
@@ -174,6 +175,12 @@ extension AppStore {
         actingFollowUpIds.insert(messageId)
         defer { if !scope.isClosed { actingFollowUpIds.remove(messageId) } }
 
+        // Hold "promoting" from the moment the request is sent: a queue broadcast arriving while it
+        // is in flight must not flip the row back. Dropped again unless the server accepts it.
+        let promotionKey = beginFollowUpPromotion(chatJid: key, messageId: messageId, action: effectiveAction)
+        var promotionAccepted = false
+        defer { if !promotionAccepted { endFollowUpPromotion(promotionKey) } }
+
         do {
             let expectedRunId = (effectiveAction == .steer || effectiveAction == .interruptAndRun)
                 ? steerRunIdHint(for: key)
@@ -185,8 +192,10 @@ extension AppStore {
                 expectedRunId: expectedRunId,
                 content: content
             )
+            if response.ok { promotionAccepted = true }  // keep the mark even if the scope ended
             guard scope.isActive else { return false }
             if !response.ok {
+                endFollowUpPromotion(promotionKey)
                 rollbackOptimisticFollowUp(
                     messageId: messageId,
                     previousItem: previousItem,
@@ -204,6 +213,7 @@ extension AppStore {
             return true
         } catch {
             guard scope.isActive else { return false }
+            endFollowUpPromotion(promotionKey)
             rollbackOptimisticFollowUp(
                 messageId: messageId,
                 previousItem: previousItem,
@@ -216,35 +226,6 @@ extension AppStore {
             guard scope.isActive else { return false }
             return false
         }
-    }
-
-    private func rollbackOptimisticFollowUp(
-        messageId: String,
-        previousItem: QueuedFollowUp?,
-        previousIndex: Int?,
-        action: FollowUpQueueAction,
-        for key: String
-    ) {
-        guard let previousItem else { return }
-        var current = followUpsBySessionKey[key] ?? []
-        switch action {
-        case .cancel:
-            if !current.contains(where: { $0.id == messageId }) {
-                let insertAt = min(previousIndex ?? current.count, current.count)
-                current.insert(previousItem, at: insertAt)
-            }
-        case .steer, .interruptAndRun, .edit:
-            if let idx = current.firstIndex(where: { $0.id == messageId }) {
-                current[idx] = previousItem
-            }
-        case .moveUp, .moveDown:
-            if let currentIdx = current.firstIndex(where: { $0.id == messageId }),
-               let originalIdx = previousIndex {
-                let item = current.remove(at: currentIdx)
-                current.insert(item, at: min(originalIdx, current.count))
-            }
-        }
-        followUpsBySessionKey[key] = current
     }
 
 }
