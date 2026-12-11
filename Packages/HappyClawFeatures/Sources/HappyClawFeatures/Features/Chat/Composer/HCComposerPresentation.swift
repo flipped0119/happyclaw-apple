@@ -78,7 +78,7 @@ struct HCComposerPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduceMotion ? HCComposerMotion.pressScale : 1)
-            .animation(configuration.isPressed ? HCComposerMotion.press : HCComposerMotion.release, value: configuration.isPressed)
+            .animation(HCMotion.resolve(configuration.isPressed ? HCComposerMotion.press : HCComposerMotion.release, reduceMotion: reduceMotion), value: configuration.isPressed)
     }
 }
 

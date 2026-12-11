@@ -389,6 +389,8 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
     @GestureState private var gestureAlive = false
     @State private var offset: CGFloat = 0
     @State private var isEngaged = false
+    /// One haptic per gesture: re-crossing the trigger while still dragging stays silent (I7).
+    @State private var didFireTriggerHaptic = false
 
     func body(content: Content) -> some View {
         let progress = HCSwipeToQuotePolicy.progress(for: offset)
@@ -416,6 +418,7 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
                             if !isEngaged {
                                 guard HCSwipeToQuotePolicy.shouldEngage(translation: value.translation) else { return }
                                 isEngaged = true
+                                didFireTriggerHaptic = false
                             }
                             offset = HCSwipeToQuotePolicy.dampedOffset(for: value.translation.width)
                         }
@@ -436,7 +439,9 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
                 )
         }
         .onChange(of: reached) { wasReached, isReached in
-            if isReached && !wasReached { HCHaptics.medium() }
+            guard isEngaged, isReached, !wasReached, !didFireTriggerHaptic else { return }
+            didFireTriggerHaptic = true
+            HCHaptics.medium()
         }
         .onChange(of: gestureAlive) { _, alive in
             // Cancelled without onEnded: return to rest.

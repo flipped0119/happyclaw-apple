@@ -52,37 +52,67 @@ struct HCComposerTextView: UIViewRepresentable {
         view.textColor = UIColor(textColor)
         view.placeholderLabel.text = placeholder
         view.placeholderLabel.textColor = UIColor(placeholderColor)
-        view.placeholderLabel.isHidden = !text.isEmpty
+        view.placeholderLabel.isHidden = HCComposerFocusPolicy.hidesPlaceholder(boundText: text, fieldText: view.text)
         view.returnKeyType = returnKeySends ? .send : .default
         view.accessibilityLabel = placeholder
-        if isFocused, !view.isFirstResponder, view.window != nil {
-            DispatchQueue.main.async { _ = view.becomeFirstResponder() }
-        } else if !isFocused, view.isFirstResponder {
-            DispatchQueue.main.async { _ = view.resignFirstResponder() }
-        }
+        context.coordinator.requestSync(view)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: HCComposerUITextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
         let lineHeight = view.font?.lineHeight ?? 20
-        let maxHeight = ceil(lineHeight * CGFloat(max(lineLimit, 1)))
-        let fitting = ceil(view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
-        let height = min(max(fitting, minHeight, lineHeight), maxHeight)
-        let shouldScroll = fitting > maxHeight
-        if view.isScrollEnabled != shouldScroll {
-            DispatchQueue.main.async { view.isScrollEnabled = shouldScroll }
+        let key = HCComposerTextMeasurement.Key(width: width, text: view.text ?? "", lineHeight: lineHeight, font: view.font?.fontName ?? "", pointSize: view.font?.pointSize ?? 0, insets: { let i = view.textContainerInset; return [i.top, i.left, i.bottom, i.right] }())
+        let fitting = context.coordinator.measurement.fittingHeight(for: key) {
+            ceil(view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
         }
+        let (height, shouldScroll) = HCComposerTextMeasurement.resolve(
+            fitting: fitting, lineHeight: lineHeight, minHeight: minHeight, lineLimit: lineLimit
+        )
+        context.coordinator.desiredScrollEnabled = shouldScroll
+        if view.isScrollEnabled != shouldScroll { context.coordinator.requestSync(view) }
         return CGSize(width: width, height: height)
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: HCComposerTextView
         var insertsLiteralNewline = false
+        var measurement = HCComposerTextMeasurement()
+
+        /// Set by `sizeThatFits`; applied outside layout because UIKit forbids it mid-pass.
+        var desiredScrollEnabled: Bool?
+        private var syncScheduled = false
 
         init(_ parent: HCComposerTextView) { self.parent = parent }
 
+        /// Coalesces focus and scroll changes into one hop after the current SwiftUI pass.
+        /// The hop reads the latest binding instead of a captured intent, so a focus→unfocus
+        /// pair within one frame can no longer land out of order, and only one hop is queued.
+        func requestSync(_ view: HCComposerUITextView) {
+            guard !syncScheduled, HCComposerFocusPolicy.needsSync(
+                wantsFocus: parent.isFocused, isFirstResponder: view.isFirstResponder, inWindow: view.window != nil,
+                wantsScroll: desiredScrollEnabled, isScrollEnabled: view.isScrollEnabled
+            ) else { return }
+            syncScheduled = true
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self else { return }
+                self.syncScheduled = false
+                if let view { self.applySync(view) }
+            }
+        }
+
+        func applySync(_ view: HCComposerUITextView) {
+            if let want = desiredScrollEnabled, view.isScrollEnabled != want { view.isScrollEnabled = want }
+            if parent.isFocused, !view.isFirstResponder, view.window != nil {
+                _ = view.becomeFirstResponder()
+            } else if !parent.isFocused, view.isFirstResponder {
+                _ = view.resignFirstResponder()
+            }
+        }
+
         func textViewDidChange(_ textView: UITextView) {
             if parent.text != textView.text { parent.text = textView.text }
+            (textView as? HCComposerUITextView)?.placeholderLabel.isHidden =
+                HCComposerFocusPolicy.hidesPlaceholder(boundText: parent.text, fieldText: textView.text)
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
@@ -121,6 +151,12 @@ final class HCComposerUITextView: UITextView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
+
+    /// A focus request made before the view joined a window is honoured on attach.
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { coordinator?.requestSync(self) }
+    }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(paste(_:)), isEditable, HCPasteboardImageReader.hasImageContent {
