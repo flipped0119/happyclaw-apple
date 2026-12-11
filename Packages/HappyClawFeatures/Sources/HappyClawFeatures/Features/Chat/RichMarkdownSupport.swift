@@ -360,9 +360,7 @@ enum HCMermaidParseMemo {
         return parsed
     }
 
-    #if DEBUG
     static func isCached(_ source: String) -> Bool { cache.object(forKey: source as NSString) != nil }
-    #endif
 }
 
 struct HCMermaidDiagramCard: View {
