@@ -44,6 +44,33 @@ struct ReviewTests {
         #expect(tokens.contains { $0.kind == .comment && $0.text == comment })
         #expect(tokens.contains { $0.kind == .number && $0.text == "42" })
     }
+    @Test func lightweightSyntaxHighlightsAtUTF8Limit() {
+        let prefix = "let value = 42\n"
+        let source = prefix + String(repeating: " ", count: 16_384 - prefix.utf8.count)
+        let tokens = LightweightSyntax.tokens(source, language: "swift")
+        #expect(tokens.map(\.text).joined() == source)
+        #expect(tokens.contains { $0.kind == .keyword && $0.text == "let" })
+        #expect(tokens.contains { $0.kind == .number && $0.text == "42" })
+    }
+
+    @Test func lightweightSyntaxFallsBackOneByteOverLimit() {
+        let prefix = "let value = 42\n"
+        let source = prefix + String(repeating: " ", count: 16_385 - prefix.utf8.count)
+        assertUncachedPlainSyntax(source)
+    }
+
+    @Test func oversizedLightweightSyntaxKeepsSourceWithoutCaching() throws {
+        let source = "let value = 42\n" + String(repeating: "中", count: 5_500)
+        try #require(source.count < 16_384 && source.utf8.count > 16_384)
+        assertUncachedPlainSyntax(source)
+    }
+
+    private func assertUncachedPlainSyntax(_ source: String) {
+        let tokens = LightweightSyntax.tokens(source, language: "swift")
+        #expect(tokens == [CodeToken(text: source, kind: .plain)])
+        #expect(!LightweightSyntax.tokenCache.contains("swift\0" + source))
+    }
+
     @Test func workspaceReferencesNeverAcceptTraversalOrExternalURLs() {
         let text = #"查看 `src/a.ts` 与 @"中文/readme.md" [说明](docs/file.pdf)，`../secret.txt`，`/etc/passwd`，[外链](https://e.test/a.md) 和 /workspace/group/out/image.png"#
         #expect(WorkspacePath.references(in: text) == ["src/a.ts", "中文/readme.md", "docs/file.pdf", "out/image.png"])

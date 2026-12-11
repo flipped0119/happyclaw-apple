@@ -136,6 +136,8 @@ public struct CodeToken: Sendable, Equatable {
     public let kind: CodeTokenKind
 }
 public enum LightweightSyntax {
+    // 分享页同步渲染，单独限制正则输入；超出预算仍显示完整纯文本。
+    private static let maximumSourceBytes = 16_384
     static let tokenCache = TextMemo<[CodeToken]>()
     private static let regexes: [String: NSRegularExpression] = {
         let suffix = #"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z_0-9]*\b"#
@@ -144,7 +146,10 @@ public enum LightweightSyntax {
     }()
 
     public static func tokens(_ code: String, language: String) -> [CodeToken] {
-        tokenCache.value(for: language + "\0" + code) { uncachedTokens(code, language: language) }
+        guard code.utf8.count <= maximumSourceBytes else {
+            return [CodeToken(text: code, kind: .plain)]
+        }
+        return tokenCache.value(for: language + "\0" + code) { uncachedTokens(code, language: language) }
     }
     private static func uncachedTokens(_ code: String, language: String) -> [CodeToken] {
         let lang = language.lowercased()
