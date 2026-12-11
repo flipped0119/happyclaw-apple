@@ -35,10 +35,19 @@ enum UITestWaits {
         }
         #if targetEnvironment(simulator)
         if app.state == .runningForeground {
-            print("sendToBackground: Home ignored \(attempts)x; falling back to activating Settings (#209)")
-            XCUIApplication(bundleIdentifier: "com.apple.Preferences").activate()
-            if waitForBackground(app, timeout: timeout) { return true }
-            print("sendToBackground: Settings fallback left the app in state \(app.state.rawValue)")
+            // Recorded in the test report (not just the log) so a rising fallback rate stays visible.
+            let reached = XCTContext.runActivity(named: "Home ignored \(attempts)x; fallback to Settings (#209)") { activity in
+                XCUIApplication(bundleIdentifier: "com.apple.Preferences").activate()
+                let backgrounded = waitForBackground(app, timeout: timeout)
+                let note = XCTAttachment(string: "Home press ignored \(attempts)x on the simulator; "
+                    + "activated Settings; app state afterwards: \(app.state.rawValue)")
+                note.name = "sendToBackground fallback (#209)"
+                note.lifetime = .keepAlways
+                activity.add(note)
+                return backgrounded
+            }
+            print("sendToBackground: Settings fallback (#209) \(reached ? "reached" : "did not reach") the background")
+            if reached { return true }
         }
         #endif
         return app.state == .runningBackground || app.state == .runningBackgroundSuspended
