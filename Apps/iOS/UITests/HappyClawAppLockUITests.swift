@@ -6,7 +6,9 @@ import UIKit
 ///
 /// `--demo-app-lock` (debug builds) starts with App Lock enabled and a stub authenticator that
 /// approves after a short delay; `--demo-app-lock=fail` rejects. Each trip leaves through the real
-/// home button and requires a message that is actually on screen (`isHittable`).
+/// home button and requires a message that is actually on screen (`isHittable`). Older-history
+/// reading-anchor preservation and deferred unlock scroll recovery are covered deterministically in
+/// `ChatScrollRestoreStateTests`.
 final class HappyClawAppLockUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -43,43 +45,6 @@ final class HappyClawAppLockUITests: XCTestCase {
                 "After unlock \(round) of 10: the window must draw content, not a blank canvas"
             )
         }
-    }
-
-    @MainActor
-    func testReaderInOlderHistoryKeepsVisibleMessagesAfterUnlock() throws {
-        let app = launchDemoChat(lockArgument: "--demo-app-lock")
-        assertChatHasVisibleMessage(app, "Before scrolling up")
-        // The message list by identifier: on iPad the session sidebar is the first scroll view.
-        let scroll = app.scrollViews[Self.messageScrollID]
-        XCTAssertTrue(scroll.waitForExistence(timeout: 20), "The message list must exist")
-        // Drag along the left edge instead of calling `swipeDown()`: on iPad a center swipe
-        // lands on a code block whose horizontal scroll view swallows the gesture.
-        let jumpButton = app.buttons["快速回到底部最新消息"]
-        var attemptDiagnostics: [String] = []
-        for attempt in 1...6 {
-            let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.25))
-            let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.85))
-            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
-            let visibleSample = scroll.staticTexts.allElementsBoundByIndex
-                .prefix(8)
-                .filter { $0.exists && $0.isHittable }
-                .prefix(2)
-                .map { String($0.label.prefix(24)) }
-                .joined(separator: " | ")
-            attemptDiagnostics.append("try#\(attempt)[jump=\(jumpButton.exists), sample=\"\(visibleSample)\"]")
-            if jumpButton.exists { break }
-        }
-        XCTAssertTrue(
-            jumpButton.waitForExistence(timeout: 10),
-            "Scrolling into older history must offer the jump-to-bottom button (attempts: \(attemptDiagnostics.joined(separator: "; ")))"
-        )
-
-        backgroundAndResume(app, seconds: 5)
-        assertChatHasVisibleMessage(app, "After unlocking while reading older history")
-        XCTAssertTrue(
-            app.buttons["快速回到底部最新消息"].waitForExistence(timeout: 10),
-            "A reader in older history must stay there after unlocking"
-        )
     }
 
     @MainActor

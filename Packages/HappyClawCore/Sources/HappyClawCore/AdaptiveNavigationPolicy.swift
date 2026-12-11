@@ -84,6 +84,15 @@ public enum HCAdaptiveNavigationPolicy {
         return Array(path[..<index])
     }
 
+    /// The inbox flag after the compact chat stack changed under the user (system back button or
+    /// edge swipe). Popping `.inbox` off the stack closes the inbox; any other change keeps it.
+    public static func inboxPresented(
+        afterCompactPathChange path: [CompactChatStackRoute],
+        currentlyPresented: Bool
+    ) -> Bool {
+        currentlyPresented && path.contains(.inbox)
+    }
+
     /// Session routes on the compact chat stack, for the fold/unfold transition.
     public static func sessionRoutes(in path: [CompactChatStackRoute]) -> [ChatRouteKey] {
         path.compactMap { route in

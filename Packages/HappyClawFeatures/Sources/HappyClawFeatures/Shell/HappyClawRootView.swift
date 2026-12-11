@@ -445,9 +445,12 @@ private struct ChatWorkbenchView: View {
         }
         .onChange(of: compactPath) { _, path in
             // 用户从收件箱返回（系统返回按钮或侧滑）时同步收起状态。
-            if isCompactPhone, scene.chatInboxPresented, !path.contains(.inbox) {
-                scene.chatInboxPresented = false
-            }
+            guard isCompactPhone else { return }
+            let presented = HCAdaptiveNavigationPolicy.inboxPresented(
+                afterCompactPathChange: path,
+                currentlyPresented: scene.chatInboxPresented
+            )
+            if presented != scene.chatInboxPresented { scene.chatInboxPresented = presented }
         }
         .onChange(of: scene.openChatDetailTrigger) { _, _ in
             consumePendingOpenChatDetail()

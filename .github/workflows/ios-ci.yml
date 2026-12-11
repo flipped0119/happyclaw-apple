@@ -189,6 +189,7 @@ jobs:
           bash ci/self-hosted/ci-sims.sh --self-test
           python3 -I ci/report_test_failures.py --self-test
           python3 -I ci/extract_stream_event_types.py --self-test
+          python3 -I ci/check_test_plans.py --self-test
           python3 -I ci/check_test_plans.py
           bash -n ci/self-hosted/ephemeral-runner.sh
           bash -n ci/self-hosted/spm-cache.sh
@@ -263,6 +264,15 @@ jobs:
         uses: ./.github/actions/prepare-apple-runner
         with:
           xcodegen: "false"
+
+      - name: Verify test plan target IDs against XcodeGen (when installed)
+        run: |
+          set -euo pipefail
+          if command -v xcodegen >/dev/null 2>&1; then
+            python3 -I ci/check_test_plans.py --require-xcodegen
+          else
+            echo "xcodegen not preinstalled on this runner; Xcode 27 Build and UI tests enforce --xcodeproj."
+          fi
 
       - name: Run HappyClawKit unit tests (Debug, + Release -O for releases)
         working-directory: Packages/HappyClawKit
