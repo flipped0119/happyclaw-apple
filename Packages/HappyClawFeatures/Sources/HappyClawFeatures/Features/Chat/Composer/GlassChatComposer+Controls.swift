@@ -40,51 +40,107 @@ extension GlassChatComposer {
                     }
                 }
             } label: {
+                // Borderless, so model and effort read as one quiet label ("Opus 5.5 · 高"), as in persona.
                 HStack(spacing: 3) {
-                    Image(systemName: "brain.head.profile")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(palette.accent)
-                    Text(ModelEffortLabels.display(for: currentEffort))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.accent)
+                    Text("· \(ModelEffortLabels.display(for: currentEffort))")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: true, vertical: false)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(palette.accent.opacity(0.75))
+                        .hcScaledFont(size: 9, weight: .semibold)
+                        .foregroundStyle(palette.textMuted)
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 7)
-                .background(
-                    Capsule()
-                        .fill(palette.accent.opacity(palette.isDark ? 0.22 : 0.13))
-                        .overlay(
-                            Capsule().strokeBorder(palette.accent.opacity(0.32), lineWidth: 0.75)
-                        )
-                )
-                .contentShape(Capsule())
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
             }
             .accessibilityLabel("切换思考强度：\(ModelEffortLabels.display(for: currentEffort))")
         } else {
-            HStack(spacing: 3) {
-                Image(systemName: "brain.head.profile")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(palette.textSecondary)
-                Text(ModelEffortLabels.display(for: currentEffort))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(palette.textSecondary)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
-            .background(
-                Capsule()
-                    .fill(palette.surface.opacity(0.85))
-                    .overlay(
-                        Capsule().strokeBorder(palette.border.opacity(0.6), lineWidth: 0.65)
-                    )
-            )
+            Text("· \(ModelEffortLabels.display(for: currentEffort))")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.textMuted)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.vertical, 6)
             .accessibilityLabel("当前模型固定思考强度：\(ModelEffortLabels.display(for: currentEffort))")
         }
+    }
+
+    /// `+`: attachments and workspace files. Shared by the capsule and the card.
+    var plusMenu: some View {
+        // Claude / ChatGPT minimalist `+` attachment & workspace files menu on the leading edge
+        Menu {
+            if scene.selectedWorkspace != nil {
+                Button {
+                    HCHaptics.light()
+                    isComposerFocused.wrappedValue = false
+                    scene.showWorkspaceFilesSheet = true
+                } label: {
+                    Label("浏览工作区文件与目录", systemImage: "folder")
+                }
+            }
+
+            Button {
+                showFileImporter = true
+            } label: {
+                Label("上传文件到工作区并引用", systemImage: "doc.badge.plus")
+            }
+
+            Divider()
+
+            Button {
+                showPhotoPicker = true
+            } label: {
+                Label("从相册选择图片", systemImage: "photo.on.rectangle.angled")
+            }
+            .disabled(scene.composerAttachments.count >= 10)
+
+            #if os(iOS)
+            if CameraImagePickerSheet.isCameraAvailable {
+                Button {
+                    showCameraPicker = true
+                } label: {
+                    Label("拍照添加图片", systemImage: "camera")
+                }
+                .disabled(scene.composerAttachments.count >= 10)
+            }
+
+            if pasteboardHasImages {
+                Button {
+                    if !pasteComposerImages() { store.showToast("剪贴板中没有可用图片") }
+                } label: {
+                    Label("粘贴剪贴板图片", systemImage: "doc.on.clipboard")
+                }
+                .disabled(scene.composerAttachments.count >= 10)
+            }
+            #endif
+
+            #if os(macOS)
+            Button {
+                if !pasteComposerImages() { store.showToast("剪贴板中没有可用图片") }
+            } label: {
+                Label("粘贴剪贴板截图/图片", systemImage: "doc.on.clipboard")
+            }
+            .disabled(scene.composerAttachments.count >= 10)
+            #endif
+        } label: {
+            Group {
+                if store.isUploadingFile {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: "plus")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                }
+            }
+            .frame(width: 32, height: 32)
+            .contentShape(Circle())
+            .background(
+                Circle()
+                    .fill(palette.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
+            )
+        }
+        .hcGlassMorphID("composer-plus", in: composerActionNS)
+        .accessibilityLabel("添加文件、图片或浏览工作目录")
     }
 
     /// Attaches pasteboard images (#188). Returns false when the pasteboard holds no image.
