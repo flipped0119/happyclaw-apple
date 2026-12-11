@@ -5,6 +5,12 @@ import HappyClawDesignTokens
 import HappyClawKit
 
 extension ChatFeatureView {
+    /// Placeholder until the first messages of the open session are known (see `ChatOpeningPhase`).
+    var openingPhase: ChatOpeningPhase {
+        let loading = scene.activeSessionKey.map { store.loadingMessageKeys.contains($0) } ?? false
+        return ChatOpeningPhase.resolve(isLoading: loading, hasMessages: !scene.activeMessages.isEmpty)
+    }
+
     var chatContentVStack: some View {
         VStack(spacing: 0) {
                 if let key = scene.activeSessionKey, let wait = store.usageLimitWaits[key], let at = wait.resumeAt {
@@ -60,8 +66,9 @@ extension ChatFeatureView {
                 ScrollViewReader { proxy in
                     ScrollView {
                     LazyVStack(spacing: 16) {
-                        if let key = scene.activeSessionKey, store.loadingMessageKeys.contains(key), scene.activeMessages.isEmpty {
-                            ProgressView("正在加载会话消息…").frame(minHeight: 120)
+                        if openingPhase == .loading, !showsLiveTurn {
+                            ChatLoadingPlaceholder()
+                                .frame(minHeight: 120)
                         } else if scene.activeMessages.isEmpty && !showsLiveTurn {
                             emptyConversationHero
                         } else {
@@ -330,7 +337,7 @@ extension ChatFeatureView {
                 }
                 // One scroll surface per session; the adapter's token remounts it to recover a
                 // stranded LazyVStack (#44/#58/#136).
-                .id("\(scene.activeSessionKey ?? "no-session")#\(viewport.surfaceToken)")
+                .id(ChatOpeningPhase.surfaceIdentity(sessionKey: scene.activeSessionKey, surfaceToken: viewport.surfaceToken, phase: openingPhase))
 
                 // Multi-task delegated background work items strip above composer
                 if !scene.activeSessionDelegations.isEmpty || scene.workspaceWorkItemsError != nil {
@@ -387,6 +394,9 @@ extension ChatFeatureView {
                 scroll.handle(.sessionWillChange(oldKey: oldKey))
                 lastAutoPaginatedOldestId = nil
                 afterWindowChange = nil
+                // Every session opens on the newest page; a window pinned while reading this
+                // session earlier would otherwise mount all of its history again on return.
+                renderWindow = ChatRenderWindow()
                 renderTargetId = rememberedAnchorId()
                 isSearchBarVisible = false
                 inChatSearchQuery = ""

@@ -15,6 +15,18 @@ struct ChatRenderWindowTests {
         #expect(w.visible(rows(10), sessionKey: "s").count == 10)
     }
 
+    /// A→B→A: the window pinned while reading A is keyed by A's session key, so keeping it across
+    /// the switch mounts all of A's history again on return. The chat replaces it on every switch.
+    @Test func sessionSwitchStartsFromTailPage() {
+        let a = rows(300)
+        var w = ChatRenderWindow()
+        w.revealAll(a, sessionKey: "a")
+        #expect(w.visible(a, sessionKey: "a").count == 300)
+        #expect(w.visible(rows(80), sessionKey: "b").count == ChatRenderWindow.pageSize)
+        w = ChatRenderWindow() // `onChange(of: activeSessionKey)`
+        #expect(w.visible(a, sessionKey: "a").count == ChatRenderWindow.pageSize)
+    }
+
     @Test func revealOlderGrowsByPageAndStopsAtTop() {
         var w = ChatRenderWindow()
         let all = rows(90)
