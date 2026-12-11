@@ -96,6 +96,7 @@ extension AppStore {
               let targetJid = chatJid ?? activeSessionKey else { return }
         if let items = try? await client.fetchFollowUps(chatJid: targetJid) {
             guard scope.isActive else { return }
+            let items = keepingAcceptedPromotions(items, chatJid: targetJid)
             followUpsBySessionKey[targetJid] = items
             syncFollowUpContentIntoMessages(chatJid: targetJid, items: items)
         }
@@ -174,6 +175,16 @@ extension AppStore {
         actingFollowUpIds.insert(messageId)
         defer { if !scope.isClosed { actingFollowUpIds.remove(messageId) } }
 
+        // Hold "promoting" from the moment the request is sent: a queue broadcast arriving while it
+        // is in flight must not flip the row back. Dropped again unless the server accepts it.
+        let promotes = effectiveAction == .steer || effectiveAction == .interruptAndRun
+        let promotionKey = Self.promotionKey(chatJid: key, messageId: messageId)
+        var promotionAccepted = false
+        if promotes {
+            sharedData.promotedFollowUpAt[promotionKey] = (Date(), effectiveAction.rawValue)
+        }
+        defer { if promotes && !promotionAccepted { sharedData.promotedFollowUpAt[promotionKey] = nil } }
+
         do {
             let expectedRunId = (effectiveAction == .steer || effectiveAction == .interruptAndRun)
                 ? steerRunIdHint(for: key)
@@ -185,8 +196,12 @@ extension AppStore {
                 expectedRunId: expectedRunId,
                 content: content
             )
+            // Keep the mark once the server accepted the steer, even if this view's scope ended:
+            // the session's next queue refresh must still not flash the row back to queued.
+            if response.ok { promotionAccepted = true }
             guard scope.isActive else { return false }
             if !response.ok {
+                sharedData.promotedFollowUpAt[promotionKey] = nil
                 rollbackOptimisticFollowUp(
                     messageId: messageId,
                     previousItem: previousItem,
@@ -204,6 +219,7 @@ extension AppStore {
             return true
         } catch {
             guard scope.isActive else { return false }
+            sharedData.promotedFollowUpAt[promotionKey] = nil
             rollbackOptimisticFollowUp(
                 messageId: messageId,
                 previousItem: previousItem,
@@ -215,6 +231,36 @@ extension AppStore {
             await loadFollowUps(for: key)
             guard scope.isActive else { return false }
             return false
+        }
+    }
+
+    static func promotionKey(chatJid: String, messageId: String) -> String {
+        chatJid + "\u{1}" + messageId
+    }
+
+    /// Keeps a just-steered follow-up shown as promoting while the server still lists it as queued
+    /// (the run has not picked it up yet), so the row does not flash back to queued. Bounded to 10s.
+    func keepingAcceptedPromotions(_ items: [QueuedFollowUp], chatJid: String) -> [QueuedFollowUp] {
+        let marks = sharedData.promotedFollowUpAt
+        guard !marks.isEmpty else { return items }
+        let now = Date()
+        let prefix = chatJid + "\u{1}"
+        let present = Set(items.map { Self.promotionKey(chatJid: chatJid, messageId: $0.id) })
+        let kept = marks.filter { key, mark in
+            now.timeIntervalSince(mark.at) < 10 && (!key.hasPrefix(prefix) || present.contains(key))
+        }
+        // Only reassign when something was dropped, so frequent queue pushes don't invalidate observers.
+        if kept.count != marks.count { sharedData.promotedFollowUpAt = kept }
+        return items.map { item in
+            guard item.deliveryStatus != "promoting",
+                  let mark = kept[Self.promotionKey(chatJid: chatJid, messageId: item.id)]
+            else { return item }
+            return QueuedFollowUp(
+                id: item.id, chatJid: item.chatJid, sender: item.sender, senderName: item.senderName,
+                content: item.content, timestamp: item.timestamp, deliveryStatus: "promoting",
+                deliveryMode: mark.mode, deliveryUpdatedAt: item.deliveryUpdatedAt,
+                attachments: item.attachments
+            )
         }
     }
 
