@@ -342,7 +342,15 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
             _ = waitUntil(timeout: 3) { row.exists && row.isHittable }
         }
         XCTAssertTrue(row.waitForExistence(timeout: 10), "Session row \(rowId) must exist in conversation feed")
-        XCTAssertTrue(waitUntil(timeout: 10) { row.isHittable }, "Session row \(rowId) must become hittable")
+        // The system "Save Password?" sheet can surface late on a loaded runner and cover the list,
+        // so keep dismissing it while waiting for the row.
+        XCTAssertTrue(
+            waitUntil(timeout: 10) {
+                dismissSystemSavePasswordPromptIfPresent(in: app)
+                return row.isHittable
+            },
+            "Session row \(rowId) must become hittable"
+        )
         row.tap()
 
         // On iPad portrait, tapping a row inside an overlay sidebar leaves the overlay above detail until dismissed.
