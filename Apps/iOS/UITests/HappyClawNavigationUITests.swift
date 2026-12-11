@@ -2,7 +2,8 @@ import XCTest
 import UIKit
 
 /// 页面跳转回归：
-/// - 对话页 → 收件箱 → 返回，必须回到对话页，不切到「平台」，返回目标不能是「账号与服务器设置」。
+/// - 窄屏对话页 ↔ 收件箱路由栈与「平台」标签页隔离已迁至 `CompactChatInboxNavigationStateTests`。
+/// - 宽屏 iPad 收件箱以 sheet 打开并关闭后仍停在对话页。
 /// - 会话检查器在长会话里反复打开（耗时由 App 内 `io.happyclaw.interaction` 打点记录）。
 final class HappyClawNavigationUITests: XCTestCase {
     override func setUpWithError() throws {
@@ -11,46 +12,6 @@ final class HappyClawNavigationUITests: XCTestCase {
 
     override func tearDownWithError() throws {
         XCUIDevice.shared.orientation = .portrait
-    }
-
-    @MainActor
-    func testChatInboxBackReturnsToConversationList() throws {
-        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "窄屏导航栈用例只在 iPhone 上跑")
-
-        let app = XCUIApplication()
-        app.launchArguments = ["--demo"]
-        app.launch()
-
-        // 先在平台标签页里停在「账号与服务器设置」，复现旧问题的前置条件。
-        let back = app.navigationBars.buttons.element(boundBy: 0)
-        XCTAssertTrue(back.waitForExistence(timeout: 12), "演示模式启动后应在对话详情页")
-        back.tap()
-        let tabBar = app.tabBars.firstMatch
-        XCTAssertTrue(tabBar.waitForExistence(timeout: 6))
-        tabBar.buttons["设置"].tap()
-        let settingsRow = app.staticTexts["账号与服务器设置"]
-        for _ in 0..<4 where !settingsRow.isHittable { app.swipeUp() }
-        XCTAssertTrue(settingsRow.waitForExistence(timeout: 6), "「设置」应有「账号与服务器设置」")
-        settingsRow.tap()
-        XCTAssertTrue(app.navigationBars["账号与服务器设置"].waitForExistence(timeout: 6))
-        tabBar.buttons["对话"].tap()
-
-        // 从对话页打开收件箱。
-        // 收件箱有待处理项时在顶栏，否则在「⋯」菜单里。
-        app.conversationListAction(app.buttons["chat-inbox-button"]).tap()
-        let inboxBar = app.navigationBars.matching(NSPredicate(format: "identifier BEGINSWITH '待处理收件箱'")).firstMatch
-        XCTAssertTrue(inboxBar.waitForExistence(timeout: 6), "收件箱应在对话导航栈内打开")
-        XCTAssertFalse(app.navigationBars["账号与服务器设置"].exists, "打开收件箱不能切到「平台」标签页")
-
-        let inboxBack = inboxBar.buttons.element(boundBy: 0)
-        XCTAssertTrue(inboxBack.waitForExistence(timeout: 4))
-        XCTAssertNotEqual(inboxBack.label, "账号与服务器设置", "收件箱的返回目标不能是「账号与服务器设置」")
-        inboxBack.tap()
-
-        XCTAssertTrue(app.navigationBars["对话"].waitForExistence(timeout: 6), "返回后应回到对话页")
-        XCTAssertTrue(app.buttons["chat-list-new-session"].waitForExistence(timeout: 4), "返回后对话列表顶栏仍在")
-        XCTAssertTrue(tabBar.buttons["对话"].isSelected, "返回后仍停在「对话」标签页")
-        XCTAssertFalse(app.navigationBars["账号与服务器设置"].exists)
     }
 
     @MainActor

@@ -236,48 +236,10 @@ final class HappyClawSmokeUITests: XCTestCase {
         let homeCell = assertNoDirectoryHeaderOverlap(in: app, sidebar: sidebar, context: "after toggling directory mode")
 
         // 4. Exercise `.refreshable` pull-to-refresh in directory mode and re-assert zero overlap.
+        // Expand/collapse row projection and workspace-vs-session swipe/context-menu isolation are
+        // covered deterministically in `WorkspaceDirectoryStateAndActionIsolationTests`.
         homeCell.swipeDown()
         _ = assertNoDirectoryHeaderOverlap(in: app, sidebar: sidebar, context: "after pull-to-refresh in directory mode")
-
-        // 5. Collapse Home first, then expand non-home 'iOS 26 Liquid Glass' via deterministic identifiers.
-        let homeSession = sidebar.buttons["dir-session-web:home-sess-design"]
-        XCTAssertTrue(homeSession.waitForExistence(timeout: 5), "Home running session must render when Home is expanded")
-        let homeDisclosure = sidebar.buttons["dir-ws-web:home"]
-        XCTAssertTrue(homeDisclosure.waitForExistence(timeout: 5), "Home workspace disclosure button must exist")
-        homeDisclosure.tap()
-        XCTAssertTrue(homeSession.waitForNonExistence(timeout: 5), "Home session must disappear on collapse")
-
-        let targetDisclosure = sidebar.buttons["dir-ws-web:ios-redesign"]
-        XCTAssertTrue(targetDisclosure.waitForExistence(timeout: 5), "Non-home workspace disclosure button must exist")
-        targetDisclosure.tap()
-
-        let workspaceCell = sidebar.cells.containing(.button, identifier: "dir-ws-web:ios-redesign").firstMatch
-        XCTAssertTrue(workspaceCell.waitForExistence(timeout: 5), "Non-home workspace header row must exist")
-        XCTAssertEqual(targetDisclosure.value as? String, "已展开")
-
-        let nonHomeSessionCell = sidebar.cells.containing(.button, identifier: "dir-session-web:ios-redesign-sess-design").firstMatch
-        XCTAssertTrue(nonHomeSessionCell.waitForExistence(timeout: 5), "Expanding the workspace must reveal its running session")
-        XCTAssertGreaterThanOrEqual(nonHomeSessionCell.frame.minY, workspaceCell.frame.maxY - 2)
-        nonHomeSessionCell.swipeLeft()
-
-        let deleteButtons = sidebar.buttons.matching(identifier: "删除")
-        XCTAssertTrue(deleteButtons.firstMatch.waitForExistence(timeout: 4), "Session swipe must reveal a Delete button")
-        XCTAssertEqual(deleteButtons.count, 1, "Swiping a session row must show exactly 1 Delete button (no leaked workspace Delete)")
-        let renameButtons = sidebar.buttons.matching(identifier: "重命名")
-        XCTAssertEqual(renameButtons.count, 1, "Swiping a session row must show exactly 1 Rename button (no leaked workspace Rename)")
-        XCTAssertEqual(sidebar.buttons.matching(identifier: "中断").count, 1, "Swiping a running session row must preserve the session-level Interrupt action")
-        XCTAssertEqual(sidebar.buttons.matching(identifier: "新会话").count, 0, "Swiping a session row must not leak workspace '新会话' action")
-
-        // Dismiss session swipe actions cleanly.
-        nonHomeSessionCell.swipeRight()
-
-        // 6. Swipe left on the non-home workspace header row and verify workspace actions still work independently.
-        workspaceCell.swipeLeft()
-
-        XCTAssertTrue(sidebar.buttons["新会话"].waitForExistence(timeout: 4), "Workspace header swipe must reveal '新会话'")
-        XCTAssertEqual(sidebar.buttons.matching(identifier: "删除").count, 1, "Workspace header swipe must show exactly 1 Delete button")
-        XCTAssertEqual(sidebar.buttons.matching(identifier: "重命名").count, 1, "Workspace header swipe must show exactly 1 Rename button")
-        XCTAssertEqual(sidebar.buttons.matching(identifier: "中断").count, 0, "Workspace swipe must not leak session actions")
         XCTAssertEqual(app.state, .runningForeground)
     }
 

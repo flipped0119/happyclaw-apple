@@ -18,6 +18,10 @@ begin
     output, status = Open3.capture2e(env, 'ruby', 'ci/generate_project.rb')
     raise output unless status.success?
 
+    plan_output, plan_status = Open3.capture2e('python3', '-I', 'ci/check_test_plans.py', '--xcodeproj', 'HappyClaw.xcodeproj')
+    raise plan_output unless plan_status.success?
+    checks += 1
+
     graph = File.read('HappyClaw.xcodeproj/project.pbxproj')
     pbx_json, pbx_status = Open3.capture2e('plutil', '-convert', 'json', '-o', '-', 'HappyClaw.xcodeproj/project.pbxproj')
     raise pbx_json unless pbx_status.success?

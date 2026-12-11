@@ -342,6 +342,113 @@ struct AppResumeControllerTests {
         let messageFetches = requests.value.filter { $0.hasSuffix("/messages") }.count
         #expect(messageFetches == 1)
     }
+
+    @Test("Consecutive foreground trips pull at most once per trip and stay quiet past resyncDebounce (#109)")
+    func consecutiveTripsPullAtMostOnceAndStayQuietPastDebounce() async throws {
+        let (store, defaults, suite) = try makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (controller, executor, clock) = makeController { _ in
+            await Task.yield()
+            try Task.checkCancellation()
+            // Keep grace timer parked until cancelled unless a test explicitly wants timeout.
+            while !Task.isCancelled { await Task.yield() }
+            throw CancellationError()
+        }
+
+        // Trip 1: resume handshake reports gap:true -> exactly 1 pull; advancing past 2.5s debounce + unlock adds 0.
+        trip(controller, scene: scene, window: store)
+        await settle { executor.socketResumes == 1 }
+        controller.handle(.socketConnected(resuming: true))
+        await controller.handle(.socketResumed(gap: true))?.value
+        #expect(controller.resyncCount == 1)
+        #expect(executor.resyncs.count == 1)
+
+        clock.advance(HCReconnectPlan.resyncDebounce + 1)
+        _ = controller.handle(.unlock)
+        _ = controller.handle(.networkRestored)
+        controller.update(scene: scene, phase: .inactive, window: store)
+        controller.update(scene: scene, phase: .active, window: store)
+        controller.handle(.socketResumed(gap: true))
+        #expect(controller.resyncCount == 1)
+        #expect(executor.resyncs.count == 1)
+
+        // Trip 2 (with App Lock unlock): resume handshake reports gap:false -> 0 pulls even past resyncDebounce.
+        trip(controller, scene: scene, window: store)
+        await settle { executor.socketResumes == 2 }
+        controller.handle(.socketConnected(resuming: true))
+        controller.handle(.socketResumed(gap: false))
+        NotificationCenter.default.post(name: AppLockCoordinator.didUnlockNotification, object: nil)
+        clock.advance(HCReconnectPlan.resyncDebounce + 1)
+        await settle { !controller.awaitingResumeAck }
+        #expect(controller.resyncCount == 1)
+        #expect(executor.resyncs.count == 1)
+
+        // Trip 3: fresh socket connection (resuming:false) -> +1 pull (total 2), zero follow-up pulls past debounce.
+        trip(controller, scene: scene, window: store)
+        await settle { executor.socketResumes == 3 }
+        await controller.handle(.socketConnected(resuming: false))?.value
+        clock.advance(HCReconnectPlan.resyncDebounce + 1)
+        _ = controller.handle(.unlock)
+        _ = controller.handle(.networkRestored)
+        #expect(controller.resyncCount == 2)
+        #expect(executor.resyncs.count == 2)
+    }
+
+    @Test("Through AppStore: consecutive resume cycles fetch /messages at most once per gap and never follow up after debounce (#109)")
+    func storeConsecutiveResumeCyclesBoundMessageFetches() async throws {
+        let (store, defaults, suite, host) = try makeStoreWithHost()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let clock = TestClock()
+        let requests = LockedBox<[String]>([])
+        transport.handler = { req in
+            if req.url?.host == host { requests.withLock { $0.append(req.url!.path) } }
+            let body = req.url!.path.hasSuffix("/messages")
+                ? #"{"messages":[{"id":"m1","chatJid":"web:w1#s1","sender":"bot","senderName":"Assistant","content":"ok","timestamp":"2026-12-09T00:00:00Z","isFromMe":true,"isBotMessage":true}],"hasMore":false}"#
+                : "{}"
+            return StubHTTPTransport.response(for: req, status: 200, body: body)
+        }
+        store.resume.now = { clock.now }
+        store.resume.sleep = { _ in
+            while !Task.isCancelled { await Task.yield() }
+            throw CancellationError()
+        }
+
+        func messageFetchCount() -> Int {
+            requests.value.filter { $0.hasSuffix("/messages") }.count
+        }
+
+        // Cycle 1: gap:true -> 1 /messages pull; advancing past resyncDebounce + unlock adds 0.
+        await store.handleSocketEventCommitted(.connected(resuming: true))
+        await store.handleSocketEventCommitted(.resumed(replayed: 0, gap: true))
+        await store.resume.resyncTask?.value
+        #expect(store.resume.resyncCount == 1)
+        #expect(messageFetchCount() == 1)
+
+        clock.advance(HCReconnectPlan.resyncDebounce + 1)
+        NotificationCenter.default.post(name: AppLockCoordinator.didUnlockNotification, object: nil)
+        store.resume.update(scene: scene, phase: .active, window: store)
+        store.resume.update(scene: scene, phase: .inactive, window: store)
+        store.resume.update(scene: scene, phase: .active, window: store)
+        await store.resume.resyncTask?.value
+        #expect(store.resume.resyncCount == 1)
+        #expect(messageFetchCount() == 1)
+
+        // Cycle 2: gap:false -> 0 pulls even after resyncDebounce has elapsed.
+        await store.handleSocketEventCommitted(.connected(resuming: true))
+        await store.handleSocketEventCommitted(.resumed(replayed: 4, gap: false))
+        clock.advance(HCReconnectPlan.resyncDebounce + 1)
+        await store.resume.resyncTask?.value
+        #expect(store.resume.resyncCount == 1)
+        #expect(messageFetchCount() == 1)
+
+        // Cycle 3: fresh connect (resuming:false) -> +1 pull (total 2), active messages preserved.
+        await store.handleSocketEventCommitted(.connected(resuming: false))
+        await store.resume.resyncTask?.value
+        clock.advance(HCReconnectPlan.resyncDebounce + 1)
+        #expect(store.resume.resyncCount == 2)
+        #expect(messageFetchCount() == 2)
+        #expect(store.messagesBySessionKey["web:w1#s1"]?.map(\.id) == ["m1"])
+    }
 }
 
 /// Records sleep durations and returns immediately (the ack timer fires at once).
