@@ -24,25 +24,25 @@ struct GlassChatComposer: View {
     var isComposerFocused: Binding<Bool>
     var isKeyboardActive: Bool
 
-    @Namespace private var composerActionNS
+    @Namespace var composerActionNS
     @State private var autocompleteSelection = 0
     #if !canImport(UIKit)
     @FocusState private var textFieldFocused: Bool
     #endif
     @State private var showModelPicker = false
-    @State private var showPhotoPicker = false
+    @State var showPhotoPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
-    @State private var showFileImporter = false
+    @State var showFileImporter = false
     // RFC-0003 P0-1: run state derives from the reducer and changes every streaming flush;
     // a leaf observer republishes it so the composer body re-renders only on transitions.
     @State private var runState = ComposerRunState()
     private var voiceDictation: ComposerVoiceDictation { scene.voiceDictation }
     #if os(iOS)
-    @State private var showCameraPicker = false
+    @State var showCameraPicker = false
     #endif
     /// Cached `HCClipboard.hasImages`; reading the pasteboard in `body` is a cross-process IPC on
     /// every render (RFC-0003 P0-2). Refreshed on appear, pasteboard changes and app activation.
-    @State private var pasteboardHasImages = false
+    @State var pasteboardHasImages = false
 
     private func triggerSendDraft(mode: FollowUpMode? = nil) {
         HCHaptics.medium()
@@ -118,6 +118,19 @@ struct GlassChatComposer: View {
         let canSend = hasText || hasAttachments
 
         let autocompleteTrigger = ComposerAutocompleteTrigger.detect(in: scene.composerText)
+        #if canImport(UIKit)
+        let isDesktop = UIDevice.current.userInterfaceIdiom != .phone
+        #else
+        let isDesktop = true
+        #endif
+        let presentation = HCComposerPresentation.resolve(
+            isDesktop: isDesktop,
+            focused: isKeyboardActive || isComposerFocused.wrappedValue,
+            hasDraft: hasText,
+            hasAttachments: hasAttachments,
+            hasQueuedItems: !queuedItems.isEmpty
+        )
+        let isCapsule = presentation == .capsule
 
         VStack(spacing: isKeyboardActive ? 0 : 6) {
             if let error = voiceDictation.errorMessage {
@@ -268,7 +281,7 @@ struct GlassChatComposer: View {
                     hasQueuedItems: !queuedItems.isEmpty
                 )
 
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: isCapsule ? 0 : 8) {
                     ComposerAttachmentPreviewStrip(
                         attachments: scene.composerAttachments,
                         onRemove: { id in
@@ -287,14 +300,20 @@ struct GlassChatComposer: View {
                         }
                     )
 
+                    HStack(alignment: .bottom, spacing: 6) {
+                        if isCapsule {
+                            plusMenu
+                                .padding(.bottom, 6)
+                                .transition(.opacity)
+                        }
                     Group {
                     #if canImport(UIKit)
                     HCComposerTextView(
                         text: $bindableScene.composerText,
                         isFocused: isComposerFocused,
-                        placeholder: streaming ? "输入追问，将加入排队或插队引导…" : "发消息，/ 命令，@ 引用文件",
+                        placeholder: HCComposerPlaceholder.text(streaming: streaming, steer: scene.composerFollowUpMode == .steer),
                         lineLimit: textLineLimit.upperBound,
-                        minHeight: textMinHeight,
+                        minHeight: isCapsule ? 44 : textMinHeight,
                         textColor: palette.textPrimary,
                         placeholderColor: palette.textSecondary,
                         returnKeySends: scene.environment.preferences.appearance.returnKeySendsMessage,
@@ -316,7 +335,7 @@ struct GlassChatComposer: View {
                     .onChange(of: scene.composerText) { _, _ in autocompleteSelection = 0 }
                     #else
                     TextField(
-                        streaming ? "输入追问，将加入排队或插队引导…" : "发消息，/ 命令，@ 引用文件",
+                        HCComposerPlaceholder.text(streaming: streaming, steer: scene.composerFollowUpMode == .steer),
                         text: $bindableScene.composerText,
                         axis: .vertical
                     )
@@ -325,7 +344,7 @@ struct GlassChatComposer: View {
                     .onChange(of: textFieldFocused) { _, value in isComposerFocused.wrappedValue = value }
                     .onChange(of: isComposerFocused.wrappedValue) { _, value in textFieldFocused = value }
                     .lineLimit(textLineLimit)
-                    .frame(minHeight: textMinHeight, alignment: .topLeading)
+                    .frame(minHeight: isCapsule ? 44 : textMinHeight, alignment: .topLeading)
                     .font(.body)
                     .foregroundStyle(palette.textPrimary)
                     .submitLabel(scene.environment.preferences.appearance.returnKeySendsMessage ? .send : .return)
@@ -373,298 +392,30 @@ struct GlassChatComposer: View {
                     #endif
                     #endif
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.top, hasAttachments ? 4 : (queuedItems.isEmpty ? 12 : 9))
-
-                    HStack(spacing: 8) {
-                        // Claude / ChatGPT minimalist `+` attachment & workspace files menu on the leading edge
-                        Menu {
-                            if scene.selectedWorkspace != nil {
-                                Button {
-                                    HCHaptics.light()
-                                    isComposerFocused.wrappedValue = false
-                                    scene.showWorkspaceFilesSheet = true
-                                } label: {
-                                    Label("浏览工作区文件与目录", systemImage: "folder")
-                                }
-                            }
-
-                            Button {
-                                showFileImporter = true
-                            } label: {
-                                Label("上传文件到工作区并引用", systemImage: "doc.badge.plus")
-                            }
-
-                            Divider()
-
-                            Button {
-                                showPhotoPicker = true
-                            } label: {
-                                Label("从相册选择图片", systemImage: "photo.on.rectangle.angled")
-                            }
-                            .disabled(scene.composerAttachments.count >= 10)
-
-                            #if os(iOS)
-                            if CameraImagePickerSheet.isCameraAvailable {
-                                Button {
-                                    showCameraPicker = true
-                                } label: {
-                                    Label("拍照添加图片", systemImage: "camera")
-                                }
-                                .disabled(scene.composerAttachments.count >= 10)
-                            }
-
-                            if pasteboardHasImages {
-                                Button {
-                                    if !pasteComposerImages() { store.showToast("剪贴板中没有可用图片") }
-                                } label: {
-                                    Label("粘贴剪贴板图片", systemImage: "doc.on.clipboard")
-                                }
-                                .disabled(scene.composerAttachments.count >= 10)
-                            }
-                            #endif
-
-                            #if os(macOS)
-                            Button {
-                                if !pasteComposerImages() { store.showToast("剪贴板中没有可用图片") }
-                            } label: {
-                                Label("粘贴剪贴板截图/图片", systemImage: "doc.on.clipboard")
-                            }
-                            .disabled(scene.composerAttachments.count >= 10)
-                            #endif
-                        } label: {
-                            Group {
-                                if store.isUploadingFile {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                } else {
-                                    Image(systemName: "plus")
-                                        .font(.system(size: 16, weight: .medium))
-                                        .foregroundStyle(palette.textSecondary)
-                                }
-                            }
-                            .frame(width: 32, height: 32)
-                            .contentShape(Circle())
-                            .background(
-                                Circle()
-                                    .fill(palette.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
-                            )
-                        }
-                        .hcGlassMorphID("composer-plus", in: composerActionNS)
-                        .accessibilityLabel("添加文件、图片或浏览工作目录")
-                        .task { await trackPasteboardImages() }
-
-                        // Quiet Claude/ChatGPT borderless model selector
-                        Button {
-                            HCHaptics.light()
-                            isComposerFocused.wrappedValue = false
-                            showModelPicker = true
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(activeModelLabel)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(palette.textSecondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Image(systemName: "chevron.down")
-                                    .hcScaledFont(size: 9, weight: .semibold)
-                                    .foregroundStyle(palette.textMuted)
-                            }
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 6)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .layoutPriority(1)
-                        .accessibilityLabel("选择模型：\(activeModelLabel)")
-
-                        if let selection = scene.activeModelSelection, !selection.effortSwitchTargets.isEmpty {
-                            effortSelectorControl(selection: selection)
-                        }
-
-                        Spacer(minLength: 4)
-
-                        HCGlassEffectGroup(spacing: 6) {
-                            HStack(spacing: 6) {
-                                // Show follow-up mode toggle only while streaming or when steer mode is active
-                                if streaming || scene.composerFollowUpMode == .steer {
-                                    Menu {
-                                        Button {
-                                            if scene.composerFollowUpMode != .queue {
-                                                HCHaptics.selection()
-                                            }
-                                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                                scene.composerFollowUpMode = .queue
-                                            }
-                                        } label: {
-                                            Label(
-                                                scene.composerFollowUpMode == .queue ? "排队发送（当前）" : "排队发送",
-                                                systemImage: scene.composerFollowUpMode == .queue ? "checkmark" : "text.line.last.and.arrowtriangle.forward"
-                                            )
-                                        }
-
-                                        Button {
-                                            if scene.composerFollowUpMode != .steer {
-                                                HCHaptics.selection()
-                                            }
-                                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                                scene.composerFollowUpMode = .steer
-                                            }
-                                        } label: {
-                                            Label(
-                                                scene.composerFollowUpMode == .steer ? "插队引导（当前）" : "插队引导",
-                                                systemImage: scene.composerFollowUpMode == .steer ? "checkmark" : "bolt.fill"
-                                            )
-                                        }
-                                    } label: {
-                                        let isSteer = scene.composerFollowUpMode == .steer
-                                        Image(systemName: isSteer ? "bolt.fill" : "text.line.last.and.arrowtriangle.forward")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .hcSymbolReplace()
-                                            .foregroundStyle(isSteer ? palette.accent : palette.textSecondary)
-                                            .frame(width: 30, height: 30)
-                                            .contentShape(Circle())
-                                            .background(
-                                                Circle().fill(isSteer ? palette.accentSoft : Color.clear)
-                                            )
-                                    }
-                                    .accessibilityLabel(scene.composerFollowUpMode == .steer ? "发送模式：插队引导" : "发送模式：排队发送")
-                                }
-
-                                if !canSend && !streaming || voiceDictation.state != .idle {
-                                    Button {
-                                        HCHaptics.medium()
-                                        voiceDictation.toggle(environment: scene.environment, scene: scene, currentText: scene.composerText) { nextText in
-                                            scene.composerText = nextText
-                                        }
-                                    } label: {
-                                        Group {
-                                            if voiceDictation.isTranscribing {
-                                                ProgressView()
-                                                    .controlSize(.small)
-                                                    .tint(palette.accent)
-                                            } else {
-                                                Image(systemName: voiceDictation.isRecording ? "stop.fill" : "mic")
-                                                    .font(.system(size: voiceDictation.isRecording ? 11 : 15, weight: .medium))
-                                                    .foregroundStyle(voiceDictation.isRecording ? .white : palette.textSecondary)
-                                                    .hcSymbolPulse(isActive: voiceDictation.isRecording)
-                                            }
-                                        }
-                                        .frame(width: 32, height: 32)
-                                        .contentShape(Circle())
-                                        .background(
-                                            Circle()
-                                                .fill(voiceDictation.isRecording ? palette.danger : Color.clear)
-                                        )
-                                    }
-                                    .buttonStyle(HCTactileButtonStyle(.icon))
-                                    .contextMenu {
-                                        if let degraded = HCVoiceEngineAvailability.evaluate(
-                                            engine: scene.environment.voicePreferences.engine,
-                                            serverConfigured: scene.accountSession?.voiceTranscriptionStatus.configured == true
-                                        ).detail {
-                                            Section {
-                                                Label(degraded, systemImage: "exclamationmark.triangle")
-                                            }
-                                        }
-                                        Section("切换语音识别引擎") {
-                                            ForEach(HCVoiceEngine.allCases) { engine in
-                                                Button {
-                                                    HCHaptics.selection()
-                                                    scene.environment.voicePreferences.engine = engine
-                                                    store.showToast("已切换语音引擎：\(engine.displayName)")
-                                                } label: {
-                                                    if scene.environment.voicePreferences.engine == engine {
-                                                        Label(engine.displayName, systemImage: "checkmark")
-                                                    } else {
-                                                        Label(engine.displayName, systemImage: engine.systemImage)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        Divider()
-                                        Button {
-                                            scene.openPlatformDestination(.voiceInput)
-                                        } label: {
-                                            Label("语音设置…", systemImage: "slider.horizontal.3")
-                                        }
-                                    }
-                                    .hcGlassMorphID("composer-mic", in: composerActionNS)
-                                    .accessibilityLabel(voiceDictation.isRecording ? "停止并转写语音" : (voiceDictation.state != .idle ? "取消语音输入" : "语音输入（长按切换引擎）"))
-                                }
-
-                                // Primary Action Buttons:
-                                // Always allow sending when user has typed text or attached images, even while streaming.
-                                if streaming || stopping {
-                                    Button {
-                                        HCHaptics.medium()
-                                        Task { await scene.stopActiveSession() }
-                                    } label: {
-                                        Group {
-                                            if stopping {
-                                                ProgressView()
-                                                    .controlSize(.mini)
-                                                    .tint(.white)
-                                            } else {
-                                                Image(systemName: "stop.fill")
-                                                    .hcScaledFont(size: 11, weight: .bold)
-                                                    .foregroundStyle(palette.isDark ? Color.black : Color.white)
-                                            }
-                                        }
-                                        .frame(width: 32, height: 32)
-                                        .contentShape(Circle())
-                                        .background(Circle().fill(stopping ? palette.warning : palette.textPrimary))
-                                    }
-                                    .buttonStyle(HCTactileButtonStyle(.icon))
-                                    .disabled(stopping)
-                                    .hcGlassMorphID("composer-stop", in: composerActionNS)
-                                    .transition(.scale(scale: 0.78).combined(with: .opacity))
-                                    .accessibilityLabel(stopping ? "正在停止生成" : "停止生成")
-                                }
-
-                                if !(streaming || stopping) || canSend {
-                                    Button {
-                                        triggerSendDraft()
-                                    } label: {
-                                        Group {
-                                            if scene.isSending {
-                                                ProgressView()
-                                                    .controlSize(.small)
-                                                    .tint(palette.onAccent)
-                                            } else {
-                                                Image(systemName: "arrow.up")
-                                                    .hcScaledFont(size: 14, weight: .bold)
-                                                    .foregroundStyle(canSend ? palette.onAccent : palette.textMuted)
-                                                    .hcSymbolReplace()
-                                            }
-                                        }
-                                        .frame(width: 32, height: 32)
-                                        .contentShape(Circle())
-                                        .background(
-                                            Circle()
-                                                .fill(canSend ? palette.accent : (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
-                                        )
-                                    }
-                                    .buttonStyle(HCTactileButtonStyle(.icon))
-                                    .disabled(!canSend || scene.isSending)
-                                    #if os(macOS)
-                                    .keyboardShortcut(.return, modifiers: .command)
-                                    .help("发送消息（⌘↩）")
-                                    #endif
-                                    .hcGlassMorphID("composer-send", in: composerActionNS)
-                                    .transition(.scale(scale: 0.82).combined(with: .opacity))
-                                    .accessibilityLabel(streaming ? "发送追问消息" : "发送消息").accessibilityIdentifier("chat-send-button")
-                                }
-                            }
-                            .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: streaming)
-                            .animation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion), value: canSend)
+                        .padding(.horizontal, isCapsule ? 0 : 14)
+                        .padding(.top, isCapsule ? 0 : (hasAttachments ? 4 : (queuedItems.isEmpty ? 12 : 9)))
+                        if isCapsule {
+                            trailingActions(streaming: streaming, stopping: stopping, canSend: canSend, compact: true)
+                                .padding(.bottom, 6)
+                                .transition(.opacity)
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 11)
+                    .padding(.horizontal, isCapsule ? 6 : 0)
+
+                    if !isCapsule {
+                        HStack(spacing: 8) {
+                            plusMenu
+                            modelControl
+                            Spacer(minLength: 4)
+                            trailingActions(streaming: streaming, stopping: stopping, canSend: canSend, compact: false)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 11)
+                        .transition(.opacity.combined(with: .offset(y: 6)))
+                    }
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: isCapsule ? 28 : 24, style: .continuous))
             // Keep container non-interactive so typing inside TextField never triggers Liquid Glass press-bounce distortion.
             .hcConcentricLiquidGlass(radius: .composer, interactive: false)
             #if os(macOS)
@@ -673,7 +424,9 @@ struct GlassChatComposer: View {
             }
             #endif
             .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: scene.composerAttachments.count)
+            .animation(HCMotion.resolve(HCComposerMotion.keyboard, reduceMotion: reduceMotion), value: presentation)
         }
+        .task { await trackPasteboardImages() }
         .background { ComposerRunStateObserver(runState: $runState) }
         .sheet(isPresented: $showModelPicker) {
             ModelPickerSheet()
@@ -763,6 +516,217 @@ struct GlassChatComposer: View {
                     store.chatError = "选择文件失败：\(message)"
                 }
             }
+        }
+    }
+
+    // MARK: - Composer pieces shared by the capsule and card shapes
+
+    @ViewBuilder
+    private var modelControl: some View {
+        // Quiet Claude/ChatGPT borderless model selector
+        Button {
+            HCHaptics.light()
+            isComposerFocused.wrappedValue = false
+            showModelPicker = true
+        } label: {
+            HStack(spacing: 4) {
+                Text(activeModelLabel)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Image(systemName: "chevron.down")
+                    .hcScaledFont(size: 9, weight: .semibold)
+                    .foregroundStyle(palette.textMuted)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .layoutPriority(1)
+        .accessibilityLabel("选择模型：\(activeModelLabel)")
+
+        if let selection = scene.activeModelSelection, !selection.effortSwitchTargets.isEmpty {
+            effortSelectorControl(selection: selection)
+        }
+    }
+
+    private func trailingActions(streaming: Bool, stopping: Bool, canSend: Bool, compact: Bool) -> some View {
+        HCGlassEffectGroup(spacing: 6) {
+            HStack(spacing: 6) {
+                // Show follow-up mode toggle only while streaming or when steer mode is active
+                if streaming || scene.composerFollowUpMode == .steer {
+                    Menu {
+                        Button {
+                            if scene.composerFollowUpMode != .queue {
+                                HCHaptics.selection()
+                            }
+                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                scene.composerFollowUpMode = .queue
+                            }
+                        } label: {
+                            Label(
+                                scene.composerFollowUpMode == .queue ? "排队发送（当前）" : "排队发送",
+                                systemImage: scene.composerFollowUpMode == .queue ? "checkmark" : "text.line.last.and.arrowtriangle.forward"
+                            )
+                        }
+
+                        Button {
+                            if scene.composerFollowUpMode != .steer {
+                                HCHaptics.selection()
+                            }
+                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                scene.composerFollowUpMode = .steer
+                            }
+                        } label: {
+                            Label(
+                                scene.composerFollowUpMode == .steer ? "插队引导（当前）" : "插队引导",
+                                systemImage: scene.composerFollowUpMode == .steer ? "checkmark" : "bolt.fill"
+                            )
+                        }
+                    } label: {
+                        let isSteer = scene.composerFollowUpMode == .steer
+                        Image(systemName: isSteer ? "bolt.fill" : "text.line.last.and.arrowtriangle.forward")
+                            .font(.system(size: 12, weight: .semibold))
+                            .hcSymbolReplace()
+                            .foregroundStyle(isSteer ? palette.accent : palette.textSecondary)
+                            .frame(width: 30, height: 30)
+                            .contentShape(Circle())
+                            .background(
+                                Circle().fill(isSteer ? palette.accentSoft : Color.clear)
+                            )
+                    }
+                    .accessibilityLabel(scene.composerFollowUpMode == .steer ? "发送模式：插队引导" : "发送模式：排队发送")
+                }
+
+                if !canSend && !streaming || voiceDictation.state != .idle {
+                    Button {
+                        HCHaptics.medium()
+                        voiceDictation.toggle(environment: scene.environment, scene: scene, currentText: scene.composerText) { nextText in
+                            scene.composerText = nextText
+                        }
+                    } label: {
+                        Group {
+                            if voiceDictation.isTranscribing {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(palette.accent)
+                            } else {
+                                Image(systemName: voiceDictation.isRecording ? "stop.fill" : "mic")
+                                    .font(.system(size: voiceDictation.isRecording ? 11 : 15, weight: .medium))
+                                    .foregroundStyle(voiceDictation.isRecording ? .white : palette.textSecondary)
+                                    .hcSymbolPulse(isActive: voiceDictation.isRecording)
+                            }
+                        }
+                        .frame(width: 32, height: 32)
+                        .contentShape(Circle())
+                        .background(
+                            Circle()
+                                .fill(voiceDictation.isRecording ? palette.danger : Color.clear)
+                        )
+                    }
+                    .buttonStyle(HCTactileButtonStyle(.icon))
+                    .contextMenu {
+                        if let degraded = HCVoiceEngineAvailability.evaluate(
+                            engine: scene.environment.voicePreferences.engine,
+                            serverConfigured: scene.accountSession?.voiceTranscriptionStatus.configured == true
+                        ).detail {
+                            Section {
+                                Label(degraded, systemImage: "exclamationmark.triangle")
+                            }
+                        }
+                        Section("切换语音识别引擎") {
+                            ForEach(HCVoiceEngine.allCases) { engine in
+                                Button {
+                                    HCHaptics.selection()
+                                    scene.environment.voicePreferences.engine = engine
+                                    store.showToast("已切换语音引擎：\(engine.displayName)")
+                                } label: {
+                                    if scene.environment.voicePreferences.engine == engine {
+                                        Label(engine.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Label(engine.displayName, systemImage: engine.systemImage)
+                                    }
+                                }
+                            }
+                        }
+                        Divider()
+                        Button {
+                            scene.openPlatformDestination(.voiceInput)
+                        } label: {
+                            Label("语音设置…", systemImage: "slider.horizontal.3")
+                        }
+                    }
+                    .hcGlassMorphID("composer-mic", in: composerActionNS)
+                    .accessibilityLabel(voiceDictation.isRecording ? "停止并转写语音" : (voiceDictation.state != .idle ? "取消语音输入" : "语音输入（长按切换引擎）"))
+                }
+
+                // Primary Action Buttons:
+                // Always allow sending when user has typed text or attached images, even while streaming.
+                if streaming || stopping {
+                    Button {
+                        HCHaptics.medium()
+                        Task { await scene.stopActiveSession() }
+                    } label: {
+                        Group {
+                            if stopping {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .tint(.white)
+                            } else {
+                                Image(systemName: "stop.fill")
+                                    .hcScaledFont(size: 11, weight: .bold)
+                                    .foregroundStyle(palette.isDark ? Color.black : Color.white)
+                            }
+                        }
+                        .frame(width: 32, height: 32)
+                        .contentShape(Circle())
+                        .background(Circle().fill(stopping ? palette.warning : palette.textPrimary))
+                    }
+                    .buttonStyle(HCComposerPressStyle())
+                    .disabled(stopping)
+                    .hcGlassMorphID("composer-stop", in: composerActionNS)
+                    .transition(.hcComposerSwap(reduceMotion: reduceMotion))
+                    .accessibilityLabel(stopping ? "正在停止生成" : "停止生成")
+                }
+
+                if (!(streaming || stopping) && !(compact && !canSend)) || canSend {
+                    Button {
+                        triggerSendDraft()
+                    } label: {
+                        Group {
+                            if scene.isSending {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(palette.onAccent)
+                            } else {
+                                Image(systemName: "arrow.up")
+                                    .hcScaledFont(size: 14, weight: .bold)
+                                    .foregroundStyle(canSend ? palette.onAccent : palette.textMuted)
+                                    .hcSymbolReplace()
+                            }
+                        }
+                        .frame(width: 32, height: 32)
+                        .contentShape(Circle())
+                        .background(
+                            Circle()
+                                .fill(canSend ? palette.accent : (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
+                        )
+                    }
+                    .buttonStyle(HCComposerPressStyle())
+                    .disabled(!canSend || scene.isSending)
+                    #if os(macOS)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help("发送消息（⌘↩）")
+                    #endif
+                    .hcGlassMorphID("composer-send", in: composerActionNS)
+                    .transition(.hcComposerSwap(reduceMotion: reduceMotion))
+                    .accessibilityLabel(streaming ? "发送追问消息" : "发送消息").accessibilityIdentifier("chat-send-button")
+                }
+            }
+            .animation(HCMotion.resolve(HCComposerMotion.swap, reduceMotion: reduceMotion), value: streaming)
+            .animation(HCMotion.resolve(HCComposerMotion.swap, reduceMotion: reduceMotion), value: canSend)
         }
     }
 }
