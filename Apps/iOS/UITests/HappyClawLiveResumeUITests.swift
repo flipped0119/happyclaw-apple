@@ -42,10 +42,8 @@ final class HappyClawLiveResumeUITests: XCTestCase {
         let app = launch(Self.liveResumeArgs + ["--demo-live-resume-double"])
         assertChatVisible(app, "Before backgrounding")
         let phaseProbe = app.descendants(matching: .any).matching(identifier: "resume-phase").firstMatch
-        let countProbe = app.descendants(matching: .any).matching(identifier: "resume-count").firstMatch
-        func resyncCount() -> Int { Int((countProbe.value as? String) ?? "") ?? 0 }
         for trip in 1...2 {
-            let countBefore = resyncCount()
+            let countBefore = resumeCount(app)
             backgroundAndResume(app)
             XCTAssertTrue(
                 app.scrollViews[Self.messageScrollID].staticTexts["离开期间的回复 \(trip)"].waitForExistence(timeout: 10),
@@ -54,7 +52,7 @@ final class HappyClawLiveResumeUITests: XCTestCase {
             // The resync of this trip must have started; otherwise `live` below could be the phase
             // left over from before backgrounding and would prove nothing.
             XCTAssertTrue(
-                waitUntil(timeout: 15) { resyncCount() > countBefore },
+                waitUntil(timeout: 15) { resumeCount(app) > countBefore },
                 "Resume \(trip) must start a resync (resume-count above \(countBefore))"
             )
             // `resume-phase` stays `syncing` across pull #1, the 200ms gap, and pull #2 before settling to `live`.
@@ -118,16 +116,26 @@ final class HappyClawLiveResumeUITests: XCTestCase {
         return app
     }
 
-    /// Backgrounds the app, waits until the system reports it in the background, dwells, and
-    /// brings it back. Single-resync-per-trip and post-debounce quiescence (#109) are verified
-    /// deterministically in `AppResumeControllerTests`.
+    /// Backgrounds the app, waits until the system reports it in the background, dwells, brings it
+    /// back, and waits until the real scene-phase change started a resync. Exactly one resync per
+    /// trip and post-debounce quiescence (#109) are verified deterministically in
+    /// `AppResumeControllerTests`; here only "at least one" is checked, so no debounce sleep.
     @MainActor
     private func backgroundAndResume(_ app: XCUIApplication, afterSidebarNavigation: Bool = false, dwell: TimeInterval = 1) {
+        let before = resumeCount(app)
         XCTAssertTrue(sendToBackground(app, afterSidebarNavigation: afterSidebarNavigation),
                       "App must reach the background (state rawValue=\(app.state.rawValue))")
         Thread.sleep(forTimeInterval: dwell)
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), "App must return to the foreground")
+        XCTAssertTrue(waitUntil(timeout: 15) { resumeCount(app) > before },
+                      "Returning to the foreground must start a resync (resume-count above \(before))")
+    }
+
+    @MainActor
+    private func resumeCount(_ app: XCUIApplication) -> Int {
+        let probe = app.descendants(matching: .any).matching(identifier: "resume-count").firstMatch
+        return Int((probe.value as? String) ?? "") ?? 0
     }
 
     @MainActor
