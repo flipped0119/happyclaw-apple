@@ -14,8 +14,15 @@ struct MessageTurnTraceDisclosure: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.chatRowUIState) private var rowUI
     let message: ChatMessage
-    @State private var isExpanded = false
+    @State private var localExpanded = false
+
+    /// Kept at list scope by message id, so a recycled row reopens with the trace as it was.
+    private var expandedBinding: Binding<Bool> {
+        ChatRowUIStateStore.binding(rowUI, scope: message.id, part: "turnTrace", fallback: $localExpanded)
+    }
+    private var isExpanded: Bool { expandedBinding.wrappedValue }
 
     private var remoteTrace: TurnTraceData? {
         store.turnTrace(for: message)
@@ -53,7 +60,7 @@ struct MessageTurnTraceDisclosure: View {
             Button {
                 let willExpand = !isExpanded
                 withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
-                    isExpanded = willExpand
+                    expandedBinding.wrappedValue = willExpand
                 }
                 if willExpand, message.hasTrace == true, remoteTrace == nil {
                     Task { await store.loadTurnTrace(for: message) }
@@ -129,6 +136,12 @@ struct MessageTurnTraceDisclosure: View {
             }
         }
         .sheet(item: $detailStep) { ToolStepDetail(step: $0) }
+        .task(id: isExpanded) {
+            // A row rebuilt while expanded refetches a trace the store no longer holds.
+            if isExpanded, message.hasTrace == true, remoteTrace == nil, !isLoading, !didFail {
+                await store.loadTurnTrace(for: message)
+            }
+        }
         .padding(11)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)

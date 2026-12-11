@@ -11,7 +11,8 @@ struct MarkdownProseText: View {
     @Environment(\.renderProbeScope) private var probeScope
     #endif
     /// Streaming replies re-parse incrementally, keeping finished blocks (per view, not cached globally).
-    @State private var streamingParser = MarkdownStreamingParser()
+    /// Created only while this view streams: settled rows (nearly all of them) allocate nothing.
+    @State private var streamingParser: MarkdownStreamingParser?
     let content: String
     var allowSelection: Bool = true
 
@@ -28,7 +29,9 @@ struct MarkdownProseText: View {
         #if DEBUG
         let _ = RenderProbe.hit(RenderProbe.markdownProseText, scope: probeScope)
         #endif
-        let current = isStreaming ? streamingParser.blocks(for: content) : blocks
+        let current = isStreaming
+            ? (streamingParser?.blocks(for: content) ?? MarkdownReader.parse(content, cacheResult: false))
+            : blocks
         let lastID = current.last?.id
         VStack(alignment: .leading, spacing: 10) {
             ForEach(current) { block in
@@ -43,6 +46,13 @@ struct MarkdownProseText: View {
             }
         }
         .modifier(HCConditionalTextSelection(enabled: allowSelection))
+        .onChange(of: isStreaming, initial: true) { _, streaming in
+            if streaming {
+                if streamingParser == nil { streamingParser = MarkdownStreamingParser() }
+            } else if streamingParser != nil {
+                streamingParser = nil
+            }
+        }
     }
 }
 
