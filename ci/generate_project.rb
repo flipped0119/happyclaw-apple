@@ -14,6 +14,8 @@ flags = {
 }
 
 root = File.expand_path('..', __dir__)
+project_out_dir = ENV['HAPPYCLAW_XCODEPROJ_DIR'].to_s.strip
+ephemeral_out = !project_out_dir.empty? && File.expand_path(project_out_dir) != root
 properties = {}
 properties['com.apple.developer.ubiquity-kvstore-identifier'] = '$(TeamIdentifierPrefix)$(HAPPYCLAW_BUNDLE_ID)' if flags['icloud']
 properties['aps-environment'] = 'production' if flags['apns']
@@ -46,7 +48,27 @@ else
 end
 
 Dir.mktmpdir('happyclaw-project-') do |dir|
+  if ephemeral_out
+    # Redirect synthesized entitlements (both root targets and targets introduced via `include`)
+    # into the scratch directory so ephemeral verification leaves the git working tree untouched.
+    entitlement_targets = spec.fetch('targets').select { |_, t| t.is_a?(Hash) && t['entitlements'].is_a?(Hash) }.keys
+    Array(spec['include']).each do |inc|
+      inc_path = inc.is_a?(Hash) ? inc['path'] : inc.to_s
+      inc_spec = YAML.load_file(inc_path)
+      next unless inc_spec.is_a?(Hash) && inc_spec['targets'].is_a?(Hash)
+
+      inc_spec['targets'].each do |target_name, target_spec|
+        entitlement_targets << target_name if target_spec.is_a?(Hash) && target_spec['entitlements'].is_a?(Hash)
+      end
+    end
+    entitlement_targets.uniq.each do |target_name|
+      target_spec = (spec['targets'][target_name] ||= {})
+      existing = target_spec['entitlements'].is_a?(Hash) ? target_spec['entitlements'] : {}
+      target_spec['entitlements'] = existing.merge('path' => File.join(dir, "#{target_name}.generated.entitlements"))
+    end
+  end
+  target_project_dir = ephemeral_out ? File.expand_path(project_out_dir) : root
   path = File.join(dir, 'project.yml')
   File.write(path, YAML.dump(spec))
-  abort 'XcodeGen generation failed' unless system('xcodegen', 'generate', '--spec', path, '--project', root, '--project-root', root)
+  abort 'XcodeGen generation failed' unless system('xcodegen', 'generate', '--spec', path, '--project', target_project_dir, '--project-root', root)
 end

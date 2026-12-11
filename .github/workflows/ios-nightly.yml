@@ -46,28 +46,63 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       issues: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RESULT: ${{ needs.regression.result }}
+      RUN_ID: ${{ github.run_id }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       SHA: ${{ github.sha }}
     steps:
-      - name: Open or update the nightly regression issue
+      - name: Record full UI duration and update nightly regression issue
         run: |
           set -euo pipefail
+          timing_line="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" 2>/dev/null | python3 -I -c '
+          import datetime, json, sys
+          try:
+              jobs = json.load(sys.stdin).get("jobs", [])
+          except Exception as exc:
+              print(f"::warning title=Nightly Full UI Timing::could not parse jobs API response: {exc}", file=sys.stderr)
+              sys.exit(0)
+          ui = next((j for j in jobs if "iOS UI Tests" in j.get("name", "")), None)
+          if not ui or not ui.get("started_at") or not ui.get("completed_at"):
+              sys.exit(0)
+          start = datetime.datetime.fromisoformat(ui["started_at"].replace("Z", "+00:00"))
+          end = datetime.datetime.fromisoformat(ui["completed_at"].replace("Z", "+00:00"))
+          secs = max(0, int((end - start).total_seconds()))
+          labels = ui.get("labels") or []
+          kind = "self-hosted" if "self-hosted" in labels else "github-hosted"
+          budget = 50 if kind == "self-hosted" else 120
+          mm, ss = divmod(secs, 60)
+          rem = budget * 60 - secs
+          note = f"{rem // 60}m {rem % 60:02d}s under {budget}m budget" if rem >= 0 else f"{(-rem) // 60}m {(-rem) % 60:02d}s over {budget}m budget"
+          concl = ui.get("conclusion")
+          print(f"`{kind}` full UI job: **{mm}m {ss:02d}s** ({note}, conclusion=`{concl}`)")
+          ' || echo "::warning title=Nightly Full UI Timing::timing script failed" >&2)"
+          if [ -n "$timing_line" ]; then
+            echo "::notice title=Nightly Full UI Timing::$timing_line"
+            {
+              echo "### Nightly Full Regression Timing"
+              echo ""
+              echo "- Commit: \`${SHA:0:7}\`"
+              echo "- Result: \`$RESULT\`"
+              echo "- $timing_line"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          timing_suffix="${timing_line:+ — $timing_line}"
           label=nightly-regression
           gh label create "$label" --color B60205 --description "iOS nightly regression failed" >/dev/null 2>&1 || true
           open="$(gh issue list --label "$label" --state open --limit 1 --json number --jq '.[0].number // empty')"
           day="$(date -u +%Y-%m-%d)"
           if [ "$RESULT" = "success" ]; then
             if [ -n "$open" ]; then
-              gh issue comment "$open" --body "✅ $day nightly passed on \`${SHA:0:7}\`: $RUN_URL"
+              gh issue comment "$open" --body "✅ $day nightly passed on \`${SHA:0:7}\`$timing_suffix: $RUN_URL"
             fi
             exit 0
           fi
-          body="❌ $day nightly regression **$RESULT** on \`${SHA:0:7}\`: $RUN_URL"
+          body="❌ $day nightly regression **$RESULT** on \`${SHA:0:7}\`$timing_suffix: $RUN_URL"
           if [ -n "$open" ]; then
             gh issue comment "$open" --body "$body"
           else

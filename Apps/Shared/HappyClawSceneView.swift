@@ -141,7 +141,8 @@ private struct HappyClawAuxiliaryWindowContent<Content: View>: View {
 #if DEBUG
 private let debugSceneRebuildLaunchArgument = "--debug-rebuild-scene-after-background"
 
-/// UI tests read `resume-count` to prove one background trip runs exactly one resync (#109).
+/// `resume-count` counts resyncs (one per background trip, #109; asserted in
+/// `AppResumeControllerTests`) and `resume-phase` lets UI tests wait for a resync to finish.
 /// `scene-count` is how many distinct scenes this process has built, so a test can prove a
 /// discarded scene really came back as a new one.
 private struct ResumeCountProbe: View {
@@ -157,6 +158,11 @@ private struct ResumeCountProbe: View {
                 .accessibilityElement()
                 .accessibilityIdentifier("resume-count")
                 .accessibilityValue("\(controller.resyncCount)")
+                .allowsHitTesting(false)
+            Color.clear.frame(width: 1, height: 1)
+                .accessibilityElement()
+                .accessibilityIdentifier("resume-phase")
+                .accessibilityValue(controller.phase.rawValue)
                 .allowsHitTesting(false)
             Color.clear.frame(width: 1, height: 1)
                 .accessibilityElement()

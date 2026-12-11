@@ -202,6 +202,12 @@ struct AppPreferencesTests {
         // 中间残留的收件箱被移到栈顶，不会出现两个收件箱。
         let stale: [Route] = [.inbox, .session(a)]
         #expect(HCAdaptiveNavigationPolicy.compactChatPath(stale, inboxPresented: true) == [.session(a), .inbox])
+
+        // 用户从收件箱返回（系统返回或侧滑）：栈里没有收件箱就收起；其他变化不收起，也从不打开。
+        #expect(!HCAdaptiveNavigationPolicy.inboxPresented(afterCompactPathChange: [], currentlyPresented: true))
+        #expect(!HCAdaptiveNavigationPolicy.inboxPresented(afterCompactPathChange: [.session(a)], currentlyPresented: true))
+        #expect(HCAdaptiveNavigationPolicy.inboxPresented(afterCompactPathChange: [.session(a), .inbox], currentlyPresented: true))
+        #expect(!HCAdaptiveNavigationPolicy.inboxPresented(afterCompactPathChange: [.inbox], currentlyPresented: false))
         // 折叠/展开只关心会话路由。
         #expect(HCAdaptiveNavigationPolicy.sessionRoutes(in: pushed) == [a])
     }

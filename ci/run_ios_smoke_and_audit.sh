@@ -87,7 +87,17 @@ fi
 # Regenerate with the same opt-in capability flags as the archive. Custom projects remain caller-owned.
 if [ "$PROJECT_PATH" = "HappyClaw.xcodeproj" ]; then
   ruby ci/generate_project.rb
+  python3 -I "$(dirname "$0")/check_test_plans.py" --xcodeproj "$PROJECT_PATH"
 fi
+
+SCRIPT_START_EPOCH="$(date +%s)"
+BUILD_DURATION_SECONDS=0
+TEST_DURATION_SECONDS=0
+
+format_mmss() {
+  local s="${1:-0}"
+  printf '%dm %02ds' "$((s / 60))" "$((s % 60))"
+}
 
 if [ -z "$SIM_UDID" ]; then
   SIM_UDID="$(xcrun simctl list devices available -j | python3 -c '
@@ -183,6 +193,7 @@ if [ "$SKIP_BUILD" != "1" ]; then
     BUILD_ARGS+=(-disableAutomaticPackageResolution)
   fi
   echo "=== Building for testing (once for all destinations) ==="
+  _build_start_epoch="$(date +%s)"
   # Ad-hoc signing stays on: the app and UI test runner need their entitlements applied in the simulator.
   xcodebuild build-for-testing \
     "${XCODE_COMMON_ARGS[@]}" \
@@ -197,6 +208,8 @@ if [ "$SKIP_BUILD" != "1" ]; then
     ONLY_ACTIVE_ARCH=YES \
     COMPILER_INDEX_STORE_ENABLE=NO \
     DEBUG_INFORMATION_FORMAT=dwarf
+  BUILD_DURATION_SECONDS="$(( $(date +%s) - _build_start_epoch ))"
+  unset _build_start_epoch
 fi
 
 prepare_simulator() {
@@ -237,6 +250,8 @@ run_tests() {
   echo "=== Running tests${TEST_PLAN:+ (plan $TEST_PLAN)}${PARALLEL_WORKERS:+, $PARALLEL_WORKERS worker(s)} (Unit + XCUITest) on $* ${ONLY_TESTING:+(filter: $ONLY_TESTING)} ==="
   RUN_INDEX=$((RUN_INDEX + 1))
   local bundle="$DERIVED_DATA/Logs/Test/ci-run-$RUN_INDEX.xcresult"
+  local _test_start_epoch
+  _test_start_epoch="$(date +%s)"
   rm -rf "$bundle"
   xcodebuild test-without-building \
     "${XCODE_COMMON_ARGS[@]}" \
@@ -246,6 +261,7 @@ run_tests() {
     -default-test-execution-time-allowance "${TEST_ALLOWANCE_SECONDS:-300}" \
     -maximum-test-execution-time-allowance "${TEST_ALLOWANCE_SECONDS:-300}" \
     -enableCodeCoverage NO || status=$?
+  TEST_DURATION_SECONDS="$(( TEST_DURATION_SECONDS + $(date +%s) - _test_start_epoch ))"
   export_run_artifacts "$bundle" "$RUN_INDEX" "$status"
   if [ "$status" -ne 0 ]; then
     echo "::error::xcodebuild test-without-building failed with exit code $status" >&2
@@ -372,6 +388,42 @@ if [ -n "$CRASH_REPORTS" ]; then
   FAIL=1
 else
   echo "Crash report audit clean: 0 new .ips crash reports."
+fi
+
+TOTAL_DURATION_SECONDS="$(( $(date +%s) - SCRIPT_START_EPOCH ))"
+EFFECTIVE_PLAN="${TEST_PLAN:-Full}"
+RUNNER_KIND="${RUNNER_ENVIRONMENT:-local}"
+if [ "$EFFECTIVE_PLAN" = "Smoke" ]; then
+  BUDGET_MINUTES=30
+elif [ "$RUNNER_KIND" = "self-hosted" ]; then
+  BUDGET_MINUTES=50
+else
+  BUDGET_MINUTES=120
+fi
+BUDGET_SECONDS="$(( BUDGET_MINUTES * 60 ))"
+HEADROOM_SECONDS="$(( BUDGET_SECONDS - TOTAL_DURATION_SECONDS ))"
+if [ "$HEADROOM_SECONDS" -ge 0 ]; then
+  BUDGET_NOTE="within ${BUDGET_MINUTES}m budget ($(format_mmss "$HEADROOM_SECONDS") remaining)"
+else
+  BUDGET_NOTE="exceeded ${BUDGET_MINUTES}m budget by $(format_mmss "$(( -HEADROOM_SECONDS ))")"
+fi
+
+echo "::notice title=iOS UI Test Duration::plan=${EFFECTIVE_PLAN} runner=${RUNNER_KIND} destinations=${#ALL_UDIDS[@]} workers=${PARALLEL_WORKERS} build=$(format_mmss "$BUILD_DURATION_SECONDS") test=$(format_mmss "$TEST_DURATION_SECONDS") total=$(format_mmss "$TOTAL_DURATION_SECONDS") (${BUDGET_NOTE})"
+
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  {
+    echo "### iOS UI Test Duration (\`${EFFECTIVE_PLAN}\`)"
+    echo ""
+    echo "| Metric | Value |"
+    echo "|---|---|"
+    echo "| Runner | \`${RUNNER_KIND}\` |"
+    echo "| Destinations | ${#ALL_UDIDS[@]} (concurrent=${CONCURRENT_DESTINATIONS}, workers=${PARALLEL_WORKERS}) |"
+    echo "| Build (\`build-for-testing\`) | $(format_mmss "$BUILD_DURATION_SECONDS") |"
+    echo "| Tests (\`test-without-building\`) | $(format_mmss "$TEST_DURATION_SECONDS") |"
+    echo "| Total script wall-clock | **$(format_mmss "$TOTAL_DURATION_SECONDS")** |"
+    echo "| Job timeout budget | ${BUDGET_MINUTES}m 00s (${BUDGET_NOTE}) |"
+    echo ""
+  } >> "$GITHUB_STEP_SUMMARY" || true
 fi
 
 exit "$FAIL"

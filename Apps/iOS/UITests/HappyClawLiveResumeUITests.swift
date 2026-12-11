@@ -11,9 +11,8 @@ import UIKit
 /// Every check requires a message that is actually on screen (`isHittable`), because rows of a
 /// stranded list stay in the accessibility tree while the viewport shows blank space.
 ///
-/// Since #109 one background trip runs exactly one resync; each trip asserts that through the
-/// DEBUG `resume-count` probe. The tests must pass 10 iterations in a row without retries:
-/// `-test-iterations 10 -run-tests-until-failure`.
+/// Single-resync-per-trip and post-debounce quiescence (#109) are covered deterministically in
+/// `AppResumeControllerTests`; this UI suite verifies real viewport rendering across live resume.
 final class HappyClawLiveResumeUITests: XCTestCase {
     private static let messageScrollID = "chat-message-scroll"
     private static let demoSessionRowID = "feed-session-web:home::main"
@@ -43,8 +42,26 @@ final class HappyClawLiveResumeUITests: XCTestCase {
     func testDoubleReconcileOnResumeKeepsChatVisible() throws {
         let app = launch(Self.liveResumeArgs + ["--demo-live-resume-double"])
         assertChatVisible(app, "Before backgrounding")
+        let phaseProbe = app.descendants(matching: .any).matching(identifier: "resume-phase").firstMatch
         for trip in 1...2 {
+            let countBefore = resumeCount(app)
             backgroundAndResume(app)
+            XCTAssertTrue(
+                app.scrollViews[Self.messageScrollID].staticTexts["离开期间的回复 \(trip)"].waitForExistence(timeout: 10),
+                "First reconcile reply must arrive on double-reconcile resume \(trip)"
+            )
+            // The resync of this trip must have started; otherwise `live` below could be the phase
+            // left over from before backgrounding and would prove nothing.
+            XCTAssertTrue(
+                waitUntil(timeout: 15) { resumeCount(app) > countBefore },
+                "Resume \(trip) must start a resync (resume-count above \(countBefore))"
+            )
+            // `resume-phase` stays `syncing` across pull #1, the 200ms gap, and pull #2 before settling to `live`.
+            XCTAssertTrue(
+                waitUntil(timeout: 15) { phaseProbe.exists && (phaseProbe.value as? String) == "live" },
+                "Both double-reconcile pulls must finish and settle resume-phase to live on trip \(trip)"
+            )
+            assertChatSettled(app, "After double-reconcile resume \(trip)")
             assertChatVisible(app, "After double-reconcile resume \(trip)")
         }
     }
@@ -82,11 +99,11 @@ final class HappyClawLiveResumeUITests: XCTestCase {
             XCTAssertTrue(waitUntil { !app.scrollViews[Self.messageScrollID].exists },
                           "The chat must be gone before the background trip")
         }
-        backgroundAndResume(app, afterSidebarNavigation: true)
+        backgroundAndResume(app)
         assertSessionRowVisible(sessionRow, "After resuming on the list")
         sessionRow.tap()
         assertChatVisible(app, "After reopening once the app resumed")
-        backgroundAndResume(app, afterSidebarNavigation: true)
+        backgroundAndResume(app)
         assertChatVisible(app, "After resuming in the reopened chat")
     }
 
@@ -101,39 +118,29 @@ final class HappyClawLiveResumeUITests: XCTestCase {
         return app
     }
 
-    /// Backgrounds the app, waits until the system reports it in the background, dwells, and
-    /// brings it back. The trip must add exactly one resync.
+    /// Backgrounds the app, waits until the system reports it in the background, dwells, brings it
+    /// back, and waits until the real scene-phase change started a resync. Exactly one resync per
+    /// trip and post-debounce quiescence (#109) are verified deterministically in
+    /// `AppResumeControllerTests`; here only "at least one" is checked, so no debounce sleep.
     @MainActor
-    private func backgroundAndResume(_ app: XCUIApplication, afterSidebarNavigation: Bool = false, dwell: TimeInterval = 1) {
+    private func backgroundAndResume(_ app: XCUIApplication, dwell: TimeInterval = 1) {
         let before = resumeCount(app)
-        XCTAssertTrue(sendToBackground(app, afterSidebarNavigation: afterSidebarNavigation),
+        XCTAssertTrue(UITestWaits.sendToBackground(app),
                       "App must reach the background (state rawValue=\(app.state.rawValue))")
         Thread.sleep(forTimeInterval: dwell)
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), "App must return to the foreground")
-        XCTAssertTrue(waitUntil { resumeCount(app) == before + 1 }, "One background trip must run exactly one resync")
-        Thread.sleep(forTimeInterval: 2.5) // past the resync debounce: a second pull would show here
-        XCTAssertEqual(resumeCount(app), before + 1, "One background trip must not run a second resync")
-    }
-
-    @MainActor
-    private func sendToBackground(_ app: XCUIApplication, afterSidebarNavigation: Bool) -> Bool {
-        #if targetEnvironment(simulator)
-        if afterSidebarNavigation, UIDevice.current.userInterfaceIdiom == .pad {
-            // #181：旧版 CI 在重开会话后的第二次 Home 按键也会卡在前台。
-            // 这个场景的两次往返都切到「设置」，不终止被测 App，也不修改系统设置。
-            XCUIApplication(bundleIdentifier: "com.apple.Preferences").activate()
-            return UITestWaits.waitForBackground(app)
-        }
-        #endif
-        return UITestWaits.sendToBackground(app)
+        XCTAssertTrue(waitUntil(timeout: 15) { resumeCount(app) > before },
+                      "Returning to the foreground must start a resync (resume-count above \(before))")
     }
 
     @MainActor
     private func resumeCount(_ app: XCUIApplication) -> Int {
-        let probe = app.descendants(matching: .any)["resume-count"]
-        XCTAssertTrue(probe.waitForExistence(timeout: 10), "DEBUG resume-count probe must exist")
-        return Int(probe.value as? String ?? "") ?? -1
+        // Reading `.value` of a missing element records a failure in XCUITest; while the tree is
+        // rebuilt right after activation the probe may briefly be absent, so poll it as 0.
+        let probe = app.descendants(matching: .any).matching(identifier: "resume-count").firstMatch
+        guard probe.exists else { return 0 }
+        return Int((probe.value as? String) ?? "") ?? 0
     }
 
     @MainActor
