@@ -80,11 +80,11 @@ final class HappyClawLiveResumeUITests: XCTestCase {
             XCTAssertTrue(waitUntil { !app.scrollViews[Self.messageScrollID].exists },
                           "The chat must be gone before the background trip")
         }
-        backgroundAndResume(app, afterEdgeSwipe: true)
+        backgroundAndResume(app, afterSidebarNavigation: true)
         assertListVisible(app, "After resuming on the list")
         openSession(app, named: sessionName)
         assertChatVisible(app, "After reopening once the app resumed")
-        backgroundAndResume(app)
+        backgroundAndResume(app, afterSidebarNavigation: true)
         assertChatVisible(app, "After resuming in the reopened chat")
     }
 
@@ -102,9 +102,9 @@ final class HappyClawLiveResumeUITests: XCTestCase {
     /// Backgrounds the app, waits until the system reports it in the background, dwells, and
     /// brings it back. The trip must add exactly one resync.
     @MainActor
-    private func backgroundAndResume(_ app: XCUIApplication, afterEdgeSwipe: Bool = false, dwell: TimeInterval = 1) {
+    private func backgroundAndResume(_ app: XCUIApplication, afterSidebarNavigation: Bool = false, dwell: TimeInterval = 1) {
         let before = resumeCount(app)
-        XCTAssertTrue(sendToBackground(app, afterEdgeSwipe: afterEdgeSwipe),
+        XCTAssertTrue(sendToBackground(app, afterSidebarNavigation: afterSidebarNavigation),
                       "App must reach the background (state rawValue=\(app.state.rawValue))")
         Thread.sleep(forTimeInterval: dwell)
         app.activate()
@@ -115,11 +115,11 @@ final class HappyClawLiveResumeUITests: XCTestCase {
     }
 
     @MainActor
-    private func sendToBackground(_ app: XCUIApplication, afterEdgeSwipe: Bool) -> Bool {
+    private func sendToBackground(_ app: XCUIApplication, afterSidebarNavigation: Bool) -> Bool {
         #if targetEnvironment(simulator)
-        if afterEdgeSwipe, UIDevice.current.userInterfaceIdiom == .pad {
-            // #181：iPad 模拟器在划出侧栏后可能吞掉 Home 按键。切到「设置」触发真实的后台切换，
-            // 不终止被测 App，也不修改任何系统设置。
+        if afterSidebarNavigation, UIDevice.current.userInterfaceIdiom == .pad {
+            // #181：旧版 CI 在重开会话后的第二次 Home 按键也会卡在前台。
+            // 这个场景的两次往返都切到「设置」，不终止被测 App，也不修改系统设置。
             XCUIApplication(bundleIdentifier: "com.apple.Preferences").activate()
             return UITestWaits.waitForBackground(app)
         }
