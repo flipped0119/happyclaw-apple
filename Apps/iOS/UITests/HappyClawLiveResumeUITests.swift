@@ -164,20 +164,34 @@ final class HappyClawLiveResumeUITests: XCTestCase {
                       "\(moment): at least one message must be on screen")
     }
 
-    /// The message list is not scrolling: the on-screen messages keep the same frames across two
-    /// snapshots half a second apart.
+    /// 至少半秒内可见消息的抽样位置不变，才发送边缘手势。
     @MainActor
     private func assertChatSettled(_ app: XCUIApplication, _ moment: String) {
         let scroll = app.scrollViews[Self.messageScrollID]
-        func visibleFrames() -> [CGRect] {
-            scroll.staticTexts.allElementsBoundByIndex.filter(\.isHittable).prefix(6).map(\.frame)
-        }
-        var previous = visibleFrames()
-        Thread.sleep(forTimeInterval: 0.5)
+        let clock = ContinuousClock()
+        var previous: [CGRect] = []
+        var stableSince: ContinuousClock.Instant?
+
         XCTAssertTrue(waitUntil(timeout: 15) {
-            let current = visibleFrames()
-            defer { previous = current }
-            return !current.isEmpty && current == previous
+            var frames: [CGRect] = []
+            // isHittable 是 XCTest 查询；收齐样本后停止，不遍历剩余的长会话消息。
+            for text in scroll.staticTexts.allElementsBoundByIndex where text.isHittable {
+                frames.append(text.frame)
+                if frames.count == 6 { break }
+            }
+            guard !frames.isEmpty else {
+                previous = []
+                stableSince = nil
+                return false
+            }
+
+            let sampledAt = clock.now
+            guard frames == previous, let start = stableSince else {
+                previous = frames
+                stableSince = sampledAt
+                return false
+            }
+            return start.duration(to: sampledAt) >= .milliseconds(500)
         }, "\(moment): the message list must stop scrolling")
     }
 
