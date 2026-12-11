@@ -50,14 +50,6 @@ final class HappyClawLiveResumeUITests: XCTestCase {
 
     @MainActor
     func testBackToListAndReopenAfterLiveResumeKeepsContentVisible() throws {
-        // On the iPad simulator (seen on CI) the Home press after the sidebar edge swipe never moves the app
-        // to the background (XCUIApplication.state stays foreground), so every wait times out and
-        // the test costs ~330 s. The resume path itself is covered on iPad by the two tests above.
-        // Tracked in #181: remove this skip once the simulator backgrounds the app here again.
-        #if targetEnvironment(simulator)
-        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad,
-                      "Home press after the sidebar swipe does not background the app on the iPad simulator")
-        #endif
         let app = launch(Self.liveResumeArgs)
         assertChatVisible(app, "Before navigating")
         let sessionName = app.navigationBars.firstMatch.identifier
@@ -88,11 +80,11 @@ final class HappyClawLiveResumeUITests: XCTestCase {
             XCTAssertTrue(waitUntil { !app.scrollViews[Self.messageScrollID].exists },
                           "The chat must be gone before the background trip")
         }
-        backgroundAndResume(app)
+        backgroundAndResume(app, afterSidebarNavigation: true)
         assertListVisible(app, "After resuming on the list")
         openSession(app, named: sessionName)
         assertChatVisible(app, "After reopening once the app resumed")
-        backgroundAndResume(app)
+        backgroundAndResume(app, afterSidebarNavigation: true)
         assertChatVisible(app, "After resuming in the reopened chat")
     }
 
@@ -110,15 +102,29 @@ final class HappyClawLiveResumeUITests: XCTestCase {
     /// Backgrounds the app, waits until the system reports it in the background, dwells, and
     /// brings it back. The trip must add exactly one resync.
     @MainActor
-    private func backgroundAndResume(_ app: XCUIApplication, dwell: TimeInterval = 1) {
+    private func backgroundAndResume(_ app: XCUIApplication, afterSidebarNavigation: Bool = false, dwell: TimeInterval = 1) {
         let before = resumeCount(app)
-        XCTAssertTrue(UITestWaits.sendToBackground(app), "App must reach the background (state rawValue=\(app.state.rawValue))")
+        XCTAssertTrue(sendToBackground(app, afterSidebarNavigation: afterSidebarNavigation),
+                      "App must reach the background (state rawValue=\(app.state.rawValue))")
         Thread.sleep(forTimeInterval: dwell)
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), "App must return to the foreground")
         XCTAssertTrue(waitUntil { resumeCount(app) == before + 1 }, "One background trip must run exactly one resync")
         Thread.sleep(forTimeInterval: 2.5) // past the resync debounce: a second pull would show here
         XCTAssertEqual(resumeCount(app), before + 1, "One background trip must not run a second resync")
+    }
+
+    @MainActor
+    private func sendToBackground(_ app: XCUIApplication, afterSidebarNavigation: Bool) -> Bool {
+        #if targetEnvironment(simulator)
+        if afterSidebarNavigation, UIDevice.current.userInterfaceIdiom == .pad {
+            // #181：旧版 CI 在重开会话后的第二次 Home 按键也会卡在前台。
+            // 这个场景的两次往返都切到「设置」，不终止被测 App，也不修改系统设置。
+            XCUIApplication(bundleIdentifier: "com.apple.Preferences").activate()
+            return UITestWaits.waitForBackground(app)
+        }
+        #endif
+        return UITestWaits.sendToBackground(app)
     }
 
     @MainActor

@@ -11,9 +11,16 @@ enum UITestWaits {
         )
     }
 
-    /// Presses Home and waits until the system reports the app in the background. A Home press the
-    /// simulator swallows (seen on iPad after an edge swipe, #181) is retried up to twice with short
-    /// waits rather than one long wait. Returns whether the app reached the background.
+    @MainActor
+    static func waitForBackground(_ app: XCUIApplication, timeout: TimeInterval = 6) -> Bool {
+        // XCTWaiter 推进运行循环，确保能收到 app.state 的变化。
+        XCTWaiter().wait(
+            for: [XCTNSPredicateExpectation(predicate: backgrounded, object: app)],
+            timeout: timeout
+        ) == .completed
+    }
+
+    /// 按 Home 并等待系统报告 App 已进入后台；模拟器漏掉按键时短暂等待后重试。
     @MainActor
     @discardableResult
     static func sendToBackground(_ app: XCUIApplication, attempts: Int = 3, timeout: TimeInterval = 6) -> Bool {
@@ -21,12 +28,7 @@ enum UITestWaits {
             if app.state == .runningForeground || attempt == 1 {
                 XCUIDevice.shared.press(.home)
             }
-            // `XCTWaiter` spins the run loop, which is what delivers `app.state` updates.
-            let result = XCTWaiter().wait(
-                for: [XCTNSPredicateExpectation(predicate: backgrounded, object: app)],
-                timeout: timeout
-            )
-            if result == .completed { return true }
+            if waitForBackground(app, timeout: timeout) { return true }
             print("sendToBackground: attempt \(attempt) left the app in state \(app.state.rawValue)")
         }
         return app.state == .runningBackground || app.state == .runningBackgroundSuspended
