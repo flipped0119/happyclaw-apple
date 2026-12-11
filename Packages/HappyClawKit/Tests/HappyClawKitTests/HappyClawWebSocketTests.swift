@@ -540,8 +540,9 @@ struct HappyClawWebSocketTests {
         // Woken out of the 16 s sleep without the gate opening: the next attempt runs now.
         await client.resume()
         _ = await events.next()
-        #expect(await script.recordedRequests.count == 6)
+        // The next backoff only starts after the new attempt has run, so wait for it before counting.
         #expect(await delays.next() == 1)
+        #expect(await script.recordedRequests.count == 6)
         await client.disconnect()
         gate.resume()
     }
