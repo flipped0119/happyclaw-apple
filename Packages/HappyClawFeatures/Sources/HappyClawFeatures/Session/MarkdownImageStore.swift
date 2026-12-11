@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import HappyClawCore
 import HappyClawKit
@@ -87,6 +88,41 @@ final class MarkdownImageStore {
     func storeDecoded(_ decoded: Decoded, forKey key: String) {
         let cost = decoded.data.count + decoded.bitmap.cgImage.bytesPerRow * decoded.bitmap.cgImage.height
         decodedCache.setObject(decoded, forKey: key as NSString, cost: cost)
+        recordPixelSize(CGSize(width: decoded.bitmap.cgImage.width, height: decoded.bitmap.cgImage.height), forKey: key)
+    }
+
+    /// Pixel size of every image decoded for a slot. Outlives the decoded bitmap (a few bytes
+    /// each), so a row whose bitmap was evicted still reserves the final height while it reloads.
+    private var pixelSizes: [String: CGSize] = [:]
+    nonisolated static let pixelSizeLimit = 1_000
+    func pixelSize(forKey key: String) -> CGSize? { pixelSizes[key] }
+    func recordPixelSize(_ size: CGSize, forKey key: String) {
+        guard size.width > 0, size.height > 0 else { return }
+        if pixelSizes[key] == nil, pixelSizes.count >= Self.pixelSizeLimit { pixelSizes.removeAll(keepingCapacity: true) }
+        pixelSizes[key] = size
+    }
+
+    /// What a Markdown image row shows on its first frame, decided without awaiting anything, so
+    /// a row LazyVStack rebuilds has its final height at once instead of growing after `.task`.
+    enum FirstFrame {
+        case restored(Decoded)
+        case askConsent(host: String)
+        case unsupported(String)
+        /// Loading; `pixelSize` is the last known size of this slot's image, if any.
+        case loading(pixelSize: CGSize?)
+    }
+
+    func firstFrame(_ source: MarkdownImageSource, slot: String, remoteApproved: Bool) -> FirstFrame {
+        if let hit = decoded(forKey: slot) { return .restored(hit) }
+        let cachedBytes: Bool
+        if case .remote(let url) = source {
+            cachedBytes = cachedData(forKey: Self.remoteCacheKey(url)) != nil
+        } else { cachedBytes = false }
+        switch Self.loadGate(source, remoteApproved: remoteApproved, hasDecoded: false, hasCachedBytes: cachedBytes) {
+        case .askConsent(let host): return .askConsent(host: host)
+        case .unsupported(let reason): return .unsupported(reason)
+        case .proceed: return .loading(pixelSize: pixelSize(forKey: slot))
+        }
     }
 
     func cachedData(forKey key: String) -> Data? { cache.object(forKey: key as NSString) as Data? }

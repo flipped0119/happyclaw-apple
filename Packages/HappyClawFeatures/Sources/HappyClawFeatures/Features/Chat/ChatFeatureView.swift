@@ -54,6 +54,8 @@ struct ChatFeatureView: View {
     @State var isHardwareOrSoftwareKeyboardShown = false
     @State var isComposerFocused: Bool = false
     @State var liveTurn = ChatLiveTurnState()
+    @State var rowUIState = ChatRowUIStateStore()
+    @State var rowAction: ChatRowAction?
     var appLock: AppLockCoordinator { AppLockCoordinator.shared }
     @FocusState var isSearchFieldFocused: Bool
 

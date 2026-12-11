@@ -46,9 +46,27 @@ struct MarkdownImageView: View {
             }
     }
 
+    private var slot: String { (sessionKey ?? "") + "|" + identity }
+
+    /// The phase to draw now. While the stored phase is still `.loading` (a freshly built or
+    /// recycled row) the decision is made synchronously from the account caches, so the row's
+    /// first frame already has its final height instead of growing once `.task` finishes.
+    private var displayPhase: Phase {
+        if case .loaded(_, _, let shown) = phase, shown == slot { return phase }
+        let isLoading: Bool
+        if case .loading = phase { isLoading = true } else { isLoading = false }
+        guard let images = store.accountSession?.markdownImageStore else { return phase }
+        switch images.firstFrame(source, slot: slot, remoteApproved: remoteAllowed) {
+        case .restored(let hit): return .loaded(hit.data, hit.bitmap, slot: slot)
+        case .askConsent(let host): return isLoading ? .awaitingConsent(host) : phase
+        case .unsupported(let reason): return isLoading ? .unsupported(reason) : phase
+        case .loading: return phase
+        }
+    }
+
     @ViewBuilder
     private var content: some View {
-        switch phase {
+        switch displayPhase {
         case .loaded(let data, let bitmap, let slot):
             Button {
                 HCHaptics.light()
@@ -57,7 +75,7 @@ struct MarkdownImageView: View {
                 bitmap.image
                     .resizable()
                     .scaledToFit()
-                    .frame(maxWidth: 280, maxHeight: 280, alignment: .leading)
+                    .frame(maxWidth: Self.thumbnailMaxSide, maxHeight: Self.thumbnailMaxSide, alignment: .leading)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -83,9 +101,7 @@ struct MarkdownImageView: View {
             }
             .accessibilityLabel(alt.isEmpty ? "查看图片" : alt)
         case .loading:
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(palette.surface.opacity(0.6))
-                .frame(width: 160, height: 110)
+            placeholder
                 .overlay(ProgressView().controlSize(.small))
                 .accessibilityLabel("正在加载图片")
         case .awaitingConsent(let host):
@@ -112,11 +128,35 @@ struct MarkdownImageView: View {
         }
     }
 
+    /// Reserves the loaded thumbnail's exact frame when this slot's image size is known (the
+    /// bitmap was evicted but its size was recorded), so the row does not jump when it arrives.
+    @ViewBuilder
+    private var placeholder: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        if let size = store.accountSession?.markdownImageStore.pixelSize(forKey: slot),
+           let ratio = Self.placeholderAspectRatio(pixelSize: size) {
+            shape.fill(palette.surface.opacity(0.6))
+                .aspectRatio(ratio, contentMode: .fit)
+                .frame(maxWidth: Self.thumbnailMaxSide, maxHeight: Self.thumbnailMaxSide, alignment: .leading)
+        } else {
+            shape.fill(palette.surface.opacity(0.6))
+                .frame(width: 160, height: 110)
+        }
+    }
+
+    static let thumbnailMaxSide: CGFloat = 280
+
+    /// Width / height of a known image, or nil when the size is unusable.
+    static func placeholderAspectRatio(pixelSize: CGSize) -> CGFloat? {
+        guard pixelSize.width > 0, pixelSize.height > 0, pixelSize.width.isFinite, pixelSize.height.isFinite else { return nil }
+        return pixelSize.width / pixelSize.height
+    }
+
     private var phaseIsLoaded: Bool { if case .loaded = phase { true } else { false } }
 
     private func load() async {
         guard let images = store.accountSession?.markdownImageStore else { phase = .failed("图片无法加载"); return }
-        let slot = (sessionKey ?? "") + "|" + identity
+        let slot = self.slot
         // A decoded or byte-cache hit means this URL was already approved in this account
         // session, so it shows without asking again; keep both keys URL-derived for that reason.
         let cachedBytes: Bool

@@ -179,6 +179,10 @@ extension ChatFeatureView {
                 .hcSoftScrollEdge()
                 .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
                 .accessibilityIdentifier("chat-message-scroll")
+                // Row expand/collapse flags and row sheets live at list scope so a recycled row
+                // comes back with its state on its first frame (no height jump on re-entry).
+                .environment(\.chatRowUIState, rowUIState)
+                .modifier(ChatRowActionPresenter(action: $rowAction))
                 // Persona ChatPanel / Apple iOS 18+ fine-grained scroll anchors:
                 // - `.top` for alignment so short threads sit naturally at the top
                 // - `.bottom` for initialOffset so opening a session lands at the newest message

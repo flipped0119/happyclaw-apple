@@ -191,12 +191,19 @@ enum HCSyntaxHighlighter {
 
 struct HCLaTeXBlockView: View {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.chatRowUIState) private var rowUI
+    @Environment(\.chatRowStateScope) private var rowScope
     let latex: String
-    @State private var showRaw = false
+    @State private var localShowRaw = false
+
+    private var showRawBinding: Binding<Bool> {
+        ChatRowUIStateStore.binding(rowUI, scope: rowScope, part: "latex:" + String(latex.hashValue), fallback: $localShowRaw)
+    }
 
     var body: some View {
         let radius = max(10, palette.cardCornerRadius - 2)
         let canFormat = HCLaTeXMathFormatter.canFormat(latex)
+        let showRaw = showRawBinding.wrappedValue
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "function")
@@ -209,7 +216,7 @@ struct HCLaTeXBlockView: View {
                 if canFormat {
                     Button {
                         HCHaptics.selection()
-                        showRaw.toggle()
+                        showRawBinding.wrappedValue.toggle()
                     } label: {
                         Text(showRaw ? "渲染视图" : "LaTeX 源码")
                             .font(.caption2.weight(.medium))
@@ -320,16 +327,63 @@ enum HCMermaidParser {
     }
 }
 
+/// Parsed Mermaid previews by source, shared by every card. Parsing is a bounded pair of regex
+/// passes (at most 24 edges), so a card parses synchronously on a miss and has its final layout
+/// on its first frame; a recycled card hits the cache.
+@MainActor
+enum HCMermaidParseMemo {
+    struct Parsed: Equatable {
+        let title: String
+        let edges: [HCMermaidEdge]
+    }
+
+    final class Box {
+        let parsed: Parsed
+        init(_ parsed: Parsed) { self.parsed = parsed }
+    }
+
+    private static let cache: NSCache<NSString, Box> = {
+        let cache = NSCache<NSString, Box>()
+        cache.countLimit = 200
+        return cache
+    }()
+
+    /// Above this size the card shows the source as-is instead of parsing on the main actor
+    /// (RFC-0003 P0-5): still a final layout on the first frame, never a later jump.
+    nonisolated static let maxParsedUTF16 = 16_000
+
+    static func parsed(_ source: String) -> Parsed {
+        if let hit = cache.object(forKey: source as NSString) { return hit.parsed }
+        let edges = source.utf16.count > maxParsedUTF16 ? [] : HCMermaidParser.parseEdges(source)
+        let parsed = Parsed(title: HCMermaidParser.diagramKindTitle(source), edges: edges)
+        cache.setObject(Box(parsed), forKey: source as NSString)
+        return parsed
+    }
+
+    #if DEBUG
+    static func isCached(_ source: String) -> Bool { cache.object(forKey: source as NSString) != nil }
+    #endif
+}
+
 struct HCMermaidDiagramCard: View {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.chatRowUIState) private var rowUI
+    @Environment(\.chatRowStateScope) private var rowScope
     let source: String
-    @State private var showSource = false
+    @State private var localShowSource = false
     @State private var copied = false
-    @State private var cachedEdges: [HCMermaidEdge] = []
-    @State private var cachedTitle: String = "Mermaid 结构预览"
+
+    /// Source/preview toggle survives LazyVStack recycling: it lives in the list-scope store.
+    private var showSourceBinding: Binding<Bool> {
+        ChatRowUIStateStore.binding(rowUI, scope: rowScope, part: "mermaid:" + String(source.hashValue), fallback: $localShowSource)
+    }
 
     var body: some View {
         let radius = max(10, palette.cardCornerRadius - 2)
+        let parsed = HCMermaidParseMemo.parsed(source)
+        let cachedTitle = parsed.title
+        let cachedEdges = parsed.edges
+        let showSource = showSourceBinding.wrappedValue
 
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
@@ -342,7 +396,7 @@ struct HCMermaidDiagramCard: View {
                 Spacer()
                 Button {
                     HCHaptics.selection()
-                    showSource.toggle()
+                    showSourceBinding.wrappedValue.toggle()
                 } label: {
                     Text(showSource ? "结构预览" : "源码")
                         .font(.caption2.weight(.medium))
@@ -442,16 +496,6 @@ struct HCMermaidDiagramCard: View {
                 )
         )
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .task(id: source) {
-            // RFC-0003 P0-5: two regex passes over the whole diagram; keep them off the main actor.
-            let source = source
-            let parsed = await OffMainWork.run(priority: .userInitiated) {
-                (HCMermaidParser.diagramKindTitle(source), HCMermaidParser.parseEdges(source))
-            }
-            guard !Task.isCancelled else { return }
-            cachedTitle = parsed.0
-            cachedEdges = parsed.1
-        }
     }
 }
 

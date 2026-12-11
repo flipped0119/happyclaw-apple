@@ -20,13 +20,24 @@ struct ChatMessageRow: View {
     let message: ChatMessage
     /// Store-derived values this row shows; the store itself is read only by actions.
     let state: ChatMessageRowState
-    @State private var previewTarget: WorkspaceReviewTarget?
-    @State private var confirmDelete = false
+    @Environment(\.chatRowActionHandler) private var actionHandler
+    @Environment(\.chatRowUIState) private var rowUI
     @State private var copied = false
-    @State private var showSelectableText = false
-    @State private var shareCard: MessageShareCardContext?
-    @State private var isUserBubbleExpanded = false
+    @State private var localUserBubbleExpanded = false
     @State private var isHovered = false
+
+    /// Kept at list scope by message id, so a recycled row comes back at the height it had.
+    private var userBubbleExpanded: Binding<Bool> {
+        ChatRowUIStateStore.binding(rowUI, scope: message.id, part: "userBubble", fallback: $localUserBubbleExpanded)
+    }
+
+    private func request(_ kind: ChatRowAction.Kind) {
+        actionHandler?.perform(ChatRowAction(message: message, kind: kind))
+    }
+
+    private func preview(_ target: WorkspaceReviewTarget?) {
+        if let target { request(.previewFile(target)) }
+    }
 
     /// macOS shows the per-message action strip on hover only (#189); touch platforms keep it.
     private var showsHoverActions: Bool {
@@ -48,7 +59,7 @@ struct ChatMessageRow: View {
             messageContent
             if !message.isSystemMessage {
                 ForEach(WorkspacePath.references(in: message.content), id: \.self) { path in
-                    Button { previewTarget = scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path) } label: {
+                    Button { preview(scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path)) } label: {
                         Label(path, systemImage: "doc.text.magnifyingglass").font(.caption).lineLimit(2)
                     }.frame(minHeight: 44).accessibilityLabel("预览文件 \(path)")
                 }
@@ -65,7 +76,7 @@ struct ChatMessageRow: View {
             .environment(\.openURL, OpenURLAction { url in
                 switch WorkspacePath.linkTarget(url, root: (scene?.selectedWorkspace ?? store.selectedWorkspace)?.customCwd) {
                 case .workspace(let path):
-                    previewTarget = scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path)
+                    preview(scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path))
                     return .handled
                 case .unmapped:
                     store.showToast("App 只能打开工作区内的文件，这个链接是宿主机上的绝对路径")
@@ -74,14 +85,7 @@ struct ChatMessageRow: View {
                     return .systemAction
                 }
             })
-            .sheet(item: $previewTarget) { WorkspaceFilePreview(target: $0) }
-            .sheet(isPresented: $showSelectableText) {
-                HCSelectableTextSheet(title: "自由选择文本", text: message.content)
-            }
-            .sheet(item: $shareCard) { HCMessageShareCardSheet(message: message, workspaceName: $0.workspaceName, modelName: $0.modelName) }
-            .confirmationDialog("删除这条消息？", isPresented: $confirmDelete, titleVisibility: .visible) {
-                Button("删除消息", role: .destructive) { Task { await store.deleteMessage(message) } }
-            } message: { Text("将删除聊天记录；已进入运行中的输入不会因此撤回。") }
+            .environment(\.chatRowStateScope, message.id)
     }
 
     private var moreMenu: some View {
@@ -91,13 +95,13 @@ struct ChatMessageRow: View {
     }
     @ViewBuilder private var messageActions: some View {
         if hasText {
-            Button("分享回复", systemImage: "square.and.arrow.up") { shareCard = MessageShareCardContext(store: store, scene: scene) }
+            Button("分享回复", systemImage: "square.and.arrow.up") { request(.shareCard(MessageShareCardContext(store: store, scene: scene))) }
             Button("复制全文", systemImage: "doc.on.doc") { copyMessageText(message.content) }
-            Button("自由选择文本", systemImage: "selection.pin.in.out") { showSelectableText = true }
+            Button("自由选择文本", systemImage: "selection.pin.in.out") { request(.selectText) }
             Button("引用并追问", systemImage: "quote.bubble") { quoteMessageIntoComposer(message.content) }
         }
         if state.canDelete {
-            Button("删除消息", systemImage: "trash", role: .destructive) { confirmDelete = true }
+            Button("删除消息", systemImage: "trash", role: .destructive) { request(.confirmDelete) }
                 .disabled(state.deleteBusy)
         }
     }
@@ -193,7 +197,7 @@ struct ChatMessageRow: View {
 
                         Button {
                             HCHaptics.light()
-                            showSelectableText = true
+                            request(.selectText)
                         } label: {
                             Image(systemName: "text.cursor")
                                 .font(.system(size: 12, weight: .medium))
@@ -206,7 +210,7 @@ struct ChatMessageRow: View {
 
                         Button {
                             HCHaptics.light()
-                            shareCard = MessageShareCardContext(store: store, scene: scene)
+                            request(.shareCard(MessageShareCardContext(store: store, scene: scene)))
                         } label: {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.system(size: 12, weight: .medium))
@@ -284,6 +288,7 @@ struct ChatMessageRow: View {
                     }
                     if hasText {
                         let foldable = HCUserBubbleFoldPolicy.shouldFold(message.content)
+                        let isUserBubbleExpanded = userBubbleExpanded.wrappedValue
                         VStack(alignment: .leading, spacing: 6) {
                             Text(message.content)
                                 .font(.body)
@@ -294,7 +299,7 @@ struct ChatMessageRow: View {
                                 Button {
                                     HCHaptics.light()
                                     withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                        isUserBubbleExpanded.toggle()
+                                        userBubbleExpanded.wrappedValue.toggle()
                                     }
                                 } label: {
                                     HStack(spacing: 4) {
