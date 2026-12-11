@@ -136,7 +136,7 @@ public struct CodeToken: Sendable, Equatable {
     public let kind: CodeTokenKind
 }
 public enum LightweightSyntax {
-    // 与聊天代码块的预算一致；超长分享内容在同步渲染前降级为完整纯文本。
+    // 分享页同步渲染，单独限制正则输入；超出预算仍显示完整纯文本。
     private static let maximumSourceBytes = 16_384
     static let tokenCache = TextMemo<[CodeToken]>()
     private static let regexes: [String: NSRegularExpression] = {

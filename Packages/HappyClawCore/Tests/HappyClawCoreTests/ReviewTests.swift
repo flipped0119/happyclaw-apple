@@ -53,9 +53,19 @@ struct ReviewTests {
         #expect(tokens.contains { $0.kind == .number && $0.text == "42" })
     }
 
-    @Test func oversizedLightweightSyntaxKeepsSourceWithoutCaching() {
+    @Test func lightweightSyntaxFallsBackOneByteOverLimit() {
+        let prefix = "let value = 42\n"
+        let source = prefix + String(repeating: " ", count: 16_385 - prefix.utf8.count)
+        assertUncachedPlainSyntax(source)
+    }
+
+    @Test func oversizedLightweightSyntaxKeepsSourceWithoutCaching() throws {
         let source = "let value = 42\n" + String(repeating: "中", count: 5_500)
-        #require(source.count < 16_384 && source.utf8.count > 16_384)
+        try #require(source.count < 16_384 && source.utf8.count > 16_384)
+        assertUncachedPlainSyntax(source)
+    }
+
+    private func assertUncachedPlainSyntax(_ source: String) {
         let tokens = LightweightSyntax.tokens(source, language: "swift")
         #expect(tokens == [CodeToken(text: source, kind: .plain)])
         #expect(!LightweightSyntax.tokenCache.contains("swift\0" + source))
