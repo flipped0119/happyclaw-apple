@@ -561,7 +561,7 @@ struct CompactChatInboxNavigationStateTests {
 
         // 5. Selecting an inbox item closes inbox and routes directly to the target session on .chat.
         scene.openInbox()
-        await scene.openInboxSession("web:home#main")
+        await scene.openInboxSession("web:home#agent:main")
         #expect(!scene.chatInboxPresented)
         #expect(scene.selectedTab == .chat)
         #expect(scene.selectedWorkspaceJid == "web:home")

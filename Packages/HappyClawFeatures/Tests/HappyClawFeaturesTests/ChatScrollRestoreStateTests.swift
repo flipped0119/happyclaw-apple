@@ -101,8 +101,8 @@ private final class ScrollRestoreRig {
     static let workspaceJid = "web:default"
     static let mainSessionId = "main"
     static let secondSessionId = "ops-review"
-    static let mainSessionKey = "web:default#main"
-    static let secondSessionKey = "web:default#ops-review"
+    static let mainSessionKey = "web:default#agent:main"
+    static let secondSessionKey = "web:default#agent:ops-review"
 
     let defaults: UserDefaults
     let clock: ManualTestClock

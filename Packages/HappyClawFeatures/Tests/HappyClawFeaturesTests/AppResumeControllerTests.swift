@@ -403,7 +403,7 @@ struct AppResumeControllerTests {
         transport.handler = { req in
             if req.url?.host == host { requests.withLock { $0.append(req.url!.path) } }
             let body = req.url!.path.hasSuffix("/messages")
-                ? #"{"messages":[{"id":"m1","chatJid":"web:w1#s1","sender":"bot","senderName":"Assistant","content":"ok","timestamp":"2026-12-09T00:00:00Z","isFromMe":true,"isBotMessage":true}],"hasMore":false}"#
+                ? #"{"messages":[{"id":"m1","chatJid":"web:w1#agent:s1","sender":"bot","senderName":"Assistant","content":"ok","timestamp":"2026-12-09T00:00:00Z","isFromMe":true,"isBotMessage":true}],"hasMore":false}"#
                 : "{}"
             return StubHTTPTransport.response(for: req, status: 200, body: body)
         }
@@ -447,7 +447,7 @@ struct AppResumeControllerTests {
         clock.advance(HCReconnectPlan.resyncDebounce + 1)
         #expect(store.resume.resyncCount == 2)
         #expect(messageFetchCount() == 2)
-        #expect(store.messagesBySessionKey["web:w1#s1"]?.map(\.id) == ["m1"])
+        #expect(store.messagesBySessionKey["web:w1#agent:s1"]?.map(\.id) == ["m1"])
     }
 }
 
