@@ -397,6 +397,8 @@ extension ChatFeatureView {
                 // Every session opens on the newest page; a window pinned while reading this
                 // session earlier would otherwise mount all of its history again on return.
                 renderWindow = ChatRenderWindow()
+                // Read the new session's live turn now, not a frame later via the observer.
+                liveTurn = ChatLiveTurnState(reducer: scene.activeReducer)
                 renderTargetId = rememberedAnchorId()
                 isSearchBarVisible = false
                 inChatSearchQuery = ""

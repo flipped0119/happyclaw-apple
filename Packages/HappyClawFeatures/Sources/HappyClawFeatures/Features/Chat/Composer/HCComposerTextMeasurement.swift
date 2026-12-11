@@ -15,6 +15,7 @@ struct HCComposerTextMeasurement {
         var lineHeight: CGFloat
         var font = ""
         var pointSize: CGFloat = 0
+        var insets: [CGFloat] = []
     }
 
     static let capacity = 4

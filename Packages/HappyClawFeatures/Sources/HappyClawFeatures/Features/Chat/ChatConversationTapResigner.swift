@@ -83,6 +83,11 @@ struct ChatConversationTapResigner: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+        // A double tap selects text; let it win instead of also dropping the keyboard.
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
+            (other as? UITapGestureRecognizer).map { $0.numberOfTapsRequired > 1 } ?? false
+        }
     }
 
     final class AnchorView: UIView {

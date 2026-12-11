@@ -61,7 +61,7 @@ struct HCComposerTextView: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: HCComposerUITextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
         let lineHeight = view.font?.lineHeight ?? 20
-        let key = HCComposerTextMeasurement.Key(width: width, text: view.text ?? "", lineHeight: lineHeight, font: view.font?.fontName ?? "", pointSize: view.font?.pointSize ?? 0)
+        let key = HCComposerTextMeasurement.Key(width: width, text: view.text ?? "", lineHeight: lineHeight, font: view.font?.fontName ?? "", pointSize: view.font?.pointSize ?? 0, insets: { let i = view.textContainerInset; return [i.top, i.left, i.bottom, i.right] }())
         let fitting = context.coordinator.measurement.fittingHeight(for: key) {
             ceil(view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
         }
