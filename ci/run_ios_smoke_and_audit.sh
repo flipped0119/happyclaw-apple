@@ -257,6 +257,8 @@ run_tests() {
     "${XCODE_COMMON_ARGS[@]}" \
     "${args[@]}" \
     -resultBundlePath "$bundle" \
+    -test-iterations 10 \
+    -run-tests-until-failure \
     -test-timeouts-enabled YES \
     -default-test-execution-time-allowance "${TEST_ALLOWANCE_SECONDS:-300}" \
     -maximum-test-execution-time-allowance "${TEST_ALLOWANCE_SECONDS:-300}" \

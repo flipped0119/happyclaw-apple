@@ -573,7 +573,7 @@ jobs:
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
     # Smoke: one iPhone plan. Full: iPhone and iPad concurrently on the Mac, but one after the other on
     # hosted runners (no concurrent destinations there), which a single iPad pass alone pushed past 60 min.
-    timeout-minutes: ${{ (inputs.ui_scope || 'full') == 'smoke' && 30 || (needs.pick-runner.outputs.kind == 'self-hosted' && 50 || 120) }}
+    timeout-minutes: 120
     env:
       # Same switches as the TestFlight archive (release.yml). Unsigned simulator builds cannot
       # carry production APNs or Team-prefixed iCloud KVS entitlements, so those two stay off.
