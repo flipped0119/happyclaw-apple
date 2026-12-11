@@ -118,11 +118,11 @@ extension ChatFeatureView {
                                     }
                             }
                             if showsLiveTurn {
-                                if !store.wsConnected && scene.activeReducer.isActivelyRunning {
+                                if !store.wsConnected && liveTurn.isActivelyRunning {
                                     Label("实时输出已中断，重连后将同步", systemImage: "wifi.slash")
                                         .font(.caption).foregroundStyle(palette.warning)
                                 }
-                                StreamingTurnRow(reducer: scene.activeReducer, isStopping: scene.isActiveSessionStopping)
+                                ChatLiveStreamingTurnRow()
                                     .id("streaming-turn")
                             }
                         }
@@ -163,6 +163,11 @@ extension ChatFeatureView {
                     .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
                     .frame(maxWidth: .infinity)
                     .coordinateSpace(.named(Self.contentSpace))
+                    .hcResignsComposerOnConversationTap {
+                        guard HCComposerFocusPolicy.resignsOnConversationTap(composerFocused: isComposerFocused, keyboardShown: isHardwareOrSoftwareKeyboardShown) else { return false }
+                        isComposerFocused = false
+                        return true
+                    }
                 }
                 .hcSoftScrollEdge()
                 .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
@@ -227,7 +232,7 @@ extension ChatFeatureView {
                                     Button {
                                         scroll.perform(.followBottom)
                                     } label: {
-                                        RunStatusBar(reducer: scene.activeReducer, isStopping: scene.isActiveSessionStopping)
+                                        ChatLiveRunStatusBar()
                                     }
                                     .buttonStyle(HCTactileButtonStyle(.capsule))
                                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -317,7 +322,7 @@ extension ChatFeatureView {
                             HCInteractionTiming.endAfterFirstFrame(.messageSend, scope: scene.timingScope)
                         }
                     }
-                    .onChange(of: scene.activeReducer.isStreaming) { _, streaming in
+                    .onChange(of: liveTurn.isStreaming) { _, streaming in
                         scroll.handle(.streamingChanged(isStreaming: streaming))
                     }
                     .onChange(of: reduceMotion) { _, value in
@@ -352,7 +357,9 @@ extension ChatFeatureView {
                 .padding(.horizontal, composerHorizontalPadding)
                 .padding(.top, 4)
                 .padding(.bottom, isKeyboardActive ? 4 : 0)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+                // Only the macOS centred composer reads these heights; on iOS they changed every
+                // keyboard frame and re-rendered the page for nothing, so iOS reports a constant.
+                .onGeometryChange(for: CGFloat.self) { Self.macOnlyHeight($0) } action: { composerHeight = $0 }
                 .padding(.bottom, centeredComposerLift)
                 .frame(maxWidth: .infinity)
                 .background(palette.canvas.ignoresSafeArea(edges: .bottom))
@@ -360,7 +367,8 @@ extension ChatFeatureView {
                 .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: scene.activeFollowUps.count)
             }
             .background(palette.canvas.ignoresSafeArea())
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatColumnHeight = $0 }
+            .onGeometryChange(for: CGFloat.self) { Self.macOnlyHeight($0) } action: { chatColumnHeight = $0 }
+            .background { ChatLiveTurnObserver(state: $liveTurn) { scroll.handle(.streamDeltaArrived) } }
             .onChange(of: scroll.scrollActionCount) { _, _ in
                 HCHaptics.light()
             }
@@ -388,14 +396,6 @@ extension ChatFeatureView {
                 isSearchBarVisible = false
                 inChatSearchQuery = ""
                 cachedSearchMatchIds = []
-            }
-            .onChange(of: scene.activeReducer.partialText.count) { _, _ in
-                // Native `.defaultScrollAnchor(.bottom, for: .sizeChanges)` keeps the bottom pinned;
-                // a token delta only marks unread content while scrolled up.
-                scroll.handle(.streamDeltaArrived)
-            }
-            .onChange(of: scene.activeReducer.steps.count) { _, _ in
-                scroll.handle(.streamDeltaArrived)
             }
             .onChange(of: store.focusComposerTrigger) { _, _ in
                 isComposerFocused = true

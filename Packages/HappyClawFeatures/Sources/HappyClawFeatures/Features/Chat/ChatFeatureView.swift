@@ -35,6 +35,7 @@ struct ChatFeatureView: View {
     @Namespace var floatingGlassNS
     @State var todosExpanded = false
     @State var isContentUnderTopBar = false
+    // macOS only (`macOnlyHeight`): iOS keeps these at 0 and must not read them.
     @State var chatColumnHeight: CGFloat = 0
     @State var composerHeight: CGFloat = 0
     /// Owns every programmatic movement of the list; the view only forwards events to it.
@@ -52,6 +53,7 @@ struct ChatFeatureView: View {
     @State var activeSearchMatchIndex = 0
     @State var isHardwareOrSoftwareKeyboardShown = false
     @State var isComposerFocused: Bool = false
+    @State var liveTurn = ChatLiveTurnState()
     var appLock: AppLockCoordinator { AppLockCoordinator.shared }
     @FocusState var isSearchFieldFocused: Bool
 
@@ -77,13 +79,19 @@ struct ChatFeatureView: View {
     }
 
     /// macOS: an empty, idle session lifts the composer to the middle of the column (#189).
+    nonisolated static func macOnlyHeight(_ proxy: GeometryProxy) -> CGFloat {
+        HCReadingColumnPolicy.isMacPlatform ? proxy.size.height : 0
+    }
+
     var centersComposer: Bool {
+        // iOS never centres; returning early keeps this off the per-render dependency list.
+        guard HCReadingColumnPolicy.isMacPlatform else { return false }
         let loading = scene.activeSessionKey.map { store.loadingMessageKeys.contains($0) } ?? false
         return HCReadingColumnPolicy.centersComposer(
             isMac: HCReadingColumnPolicy.isMacPlatform,
             hasMessages: !scene.activeMessages.isEmpty,
             isLoading: loading,
-            isStreaming: scene.activeReducer.shouldDisplayLiveTurn
+            isStreaming: liveTurn.isVisible
         )
     }
 

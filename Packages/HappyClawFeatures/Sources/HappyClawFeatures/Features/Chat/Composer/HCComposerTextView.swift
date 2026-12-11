@@ -52,7 +52,7 @@ struct HCComposerTextView: UIViewRepresentable {
         view.textColor = UIColor(textColor)
         view.placeholderLabel.text = placeholder
         view.placeholderLabel.textColor = UIColor(placeholderColor)
-        view.placeholderLabel.isHidden = !text.isEmpty
+        view.placeholderLabel.isHidden = HCComposerFocusPolicy.hidesPlaceholder(boundText: text, fieldText: view.text)
         view.returnKeyType = returnKeySends ? .send : .default
         view.accessibilityLabel = placeholder
         if isFocused, !view.isFirstResponder, view.window != nil {
@@ -65,10 +65,13 @@ struct HCComposerTextView: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: HCComposerUITextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
         let lineHeight = view.font?.lineHeight ?? 20
-        let maxHeight = ceil(lineHeight * CGFloat(max(lineLimit, 1)))
-        let fitting = ceil(view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
-        let height = min(max(fitting, minHeight, lineHeight), maxHeight)
-        let shouldScroll = fitting > maxHeight
+        let key = HCComposerTextMeasurement.Key(width: width, text: view.text ?? "", lineHeight: lineHeight, font: view.font?.fontName ?? "", pointSize: view.font?.pointSize ?? 0)
+        let fitting = context.coordinator.measurement.fittingHeight(for: key) {
+            ceil(view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+        }
+        let (height, shouldScroll) = HCComposerTextMeasurement.resolve(
+            fitting: fitting, lineHeight: lineHeight, minHeight: minHeight, lineLimit: lineLimit
+        )
         if view.isScrollEnabled != shouldScroll {
             DispatchQueue.main.async { view.isScrollEnabled = shouldScroll }
         }
@@ -78,11 +81,14 @@ struct HCComposerTextView: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: HCComposerTextView
         var insertsLiteralNewline = false
+        var measurement = HCComposerTextMeasurement()
 
         init(_ parent: HCComposerTextView) { self.parent = parent }
 
         func textViewDidChange(_ textView: UITextView) {
             if parent.text != textView.text { parent.text = textView.text }
+            (textView as? HCComposerUITextView)?.placeholderLabel.isHidden =
+                HCComposerFocusPolicy.hidesPlaceholder(boundText: parent.text, fieldText: textView.text)
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {

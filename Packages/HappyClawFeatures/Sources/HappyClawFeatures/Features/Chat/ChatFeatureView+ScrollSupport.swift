@@ -6,7 +6,7 @@ import HappyClawKit
 
 extension ChatFeatureView {
     /// Whether the in-flight turn (streaming row, status bar) is shown below the history.
-    var showsLiveTurn: Bool { scene.activeReducer.shouldDisplayLiveTurn }
+    var showsLiveTurn: Bool { liveTurn.isVisible }
 
     /// Wires the controller to this view's live state; closures read it when the controller asks.
     func bindScrollEnvironment() {
