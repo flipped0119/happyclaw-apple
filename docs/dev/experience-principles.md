@@ -69,28 +69,36 @@
 - **归属**：ui · 聊天行（#84 拆分 ChatComponents）。
 
 ### I5 指针捕获
-
 - **定义**：手势一旦被某个控件接管，在结束前后续事件都归它，不在中途转交。
-- **规则**：用 `@GestureState` 保存手势中的临时状态（结束或取消时由系统复位）；一个手势接管后，
-  同一手势序列里不再重新做消歧判定。
-- **守卫**：手势策略单测（纯函数部分）；交互本身靠 UI 测试，待建。
+- **规则**：消歧只在手势开始的那一次判定，结果写进 `@GestureState`（如 `.undecided / .horizontal / .vertical`）；
+  判定为 `.vertical` 后本序列内自定义手势不再响应，判定为 `.horizontal` 后不再把事件让给滚动。
+  消歧阈值与判定函数放在同一个纯函数策略里（I4），视图只读结果。
+- **守卫**：策略单测覆盖「接管后反向移动不改判」；待建：拖动中途反向的 UI 测试。
 - **归属**：ui · 聊天行（#84）。
 
 ### I6 指针取消
-
-- **定义**：手势被系统打断（来电、滚动接管、视图消失）时，状态回到起点，不触发动作。
-- **规则**：手势相关的 `@State` 标志必须在取消路径上复位；不能只在 `onEnded` 里复位，因为取消时
-  `onEnded` 不会被调用。优先把这类标志放进 `@GestureState`。
-- **守卫**：待建：手势取消的 UI 测试（拖到一半触发滚动）。
+- **定义**：手势被系统打断（来电、滚动接管、视图消失、App 进后台）时，状态回到起点，不触发动作。
+- **规则**：手势中的临时状态一律放 `@GestureState`（取消时系统自动复位）；确需 `@State` 的，必须同时在
+  `onEnded`、`.onDisappear` 和 `scenePhase != .active` 三处复位。动作只在 `onEnded` 且位移过阈值时触发，
+  取消路径不触发动作、不发触觉。
+- **守卫**：待建：`check_engineering_guards.sh` 统计 `DragGesture` 所在文件里不带 `@GestureState` 的手势
+  （基线只降不升）；待建：拖到一半切后台的 UI 测试。
 - **归属**：ui · 聊天行（#84）。
 
 ### I7 触觉反馈
-
 - **定义**：触觉确认一个已发生的离散事件，不用来装饰。
-- **规则**：只经 `HCHaptics`（预热的 UIKit 生成器，尊重用户开关）发出；一个用户动作最多一次触觉；
-  连续事件（滚动、流式输出）不发触觉；同一语义用同一强度：选择变化 `selection()`、轻点 `light()`、
-  发送 `medium()`、完成 `success()`。不在新代码里用 `.sensoryFeedback`，避免两套开关。
-- **守卫**：`ci/check_engineering_guards.sh` Guard 9（禁止生产代码出现 `.sensoryFeedback(` 与 `Haptics.swift` 之外直接创建 `UI*FeedbackGenerator` / `NSHapticFeedbackManager` / `CHHapticEngine`）；`MotionAndHapticsStage2Tests`。
+- **规则**：
+  - 只经 `HCHaptics` 发出，尊重用户开关；不在新代码里用 `.sensoryFeedback`，避免两套开关。
+  - 与视觉同帧：触觉在改变界面的同一个主线程回合里发出，不等网络回包（发送在点击时 `medium()`，
+    不在服务端确认后）；网络结果另用 `success()` / `error()`，且只在用户仍停留在该界面时发。
+  - 一个用户动作最多一次触觉；连续事件（滚动、流式输出、拖动过程）不发触觉；手势只在越过触发阈值的那一刻发一次，
+    回退到阈值内再越过不重复发（与 I2 滞回同一阈值）。
+  - 同一语义同一强度：选择变化 `selection()`、轻点 `light()`、发送/置顶 `medium()`、完成 `success()`、
+    停止运行等需警示的 `warning()`、失败 `error()`。
+  - 已知会马上触发的场景（手势开始、长按开始）先调用 `HCHaptics.prepare(_:)` 预热，消除首发 50–100 ms 的引擎唤醒延迟。
+- **守卫**：`ci/check_engineering_guards.sh` Guard 9（禁止 `Haptics.swift` 之外出现 `.sensoryFeedback(`、
+  `UI*FeedbackGenerator`、`NSHapticFeedbackManager`、`CHHapticEngine`）；`MotionAndHapticsStage2Tests`；
+  待建：`prepare` 预热的单测（#186 集成时预热被删，须补回）。
 - **归属**：ui · DesignSystem（`HCHaptics`）。
 
 ### I8 惯性滚动
@@ -118,12 +126,13 @@
 - **归属**：ui · 聊天行（#84）。
 
 ### I11 悬停意图
-
 - **定义**：指针经过不等于想看；短暂停留后才展开悬停内容，离开后略延迟再收起。
 - **规则**：macOS/iPadOS 指针悬停显示的操作（行内按钮、预览）进入延迟 ≥150 ms，离开延迟 ≥100 ms；
-  悬停只能显示，不能改变状态。
-- **守卫**：评审；暂无自动守卫。
-- **归属**：ui · 平台壳（#103）。
+  指针在两个悬停目标间移动时，已展开的内容直接切换，不重新计进入延迟。悬停只能显示，不能改变状态；
+  同样的操作必须另有点击或上下文菜单入口（触屏没有悬停）。统一经一个 `hcHoverIntent` 修饰符实现，
+  不在业务代码里直接写 `.onHover` 加计时器。
+- **守卫**：待建：`check_engineering_guards.sh` 禁止 DesignSystem 之外出现 `.onHover(`；修饰符的计时用纯函数单测。
+- **归属**：ui · DesignSystem、平台壳（#103）。
 
 ### I12 防重复点击（补充）
 
@@ -174,28 +183,37 @@
 - **归属**：ui · SessionFeedModel（#92、#121）、ChatStore 与渲染预算（#91、#114）。
 
 ### M3 弹簧动画
-
 - **定义**：交互动画用物理弹簧，不用固定时长的缓动曲线。
-- **规则**：动画参数只取 `HCMotion` 的 token（`snappy`、`smooth`、`bouncy`、`quick`、`composerChrome`），
-  经 `HCMotion.resolve` 尊重减少动态效果。Sources 里不出现 `.easeOut(duration:`、`.easeInOut(duration:`、
-  带参数的 `.snappy(`、`.smooth(`、`.spring(`（`MotionSystem.swift` 除外）。需要新曲线就加 token。
-- **守卫**：`ci/check_engineering_guards.sh` Guard 8（零容忍拦截 `MotionSystem.swift` 之外的硬编码 SwiftUI 缓动/弹簧曲线，以及在同一行直接把未包装 `HCMotion.<token>` 传给 `withAnimation`/`.animation` 的写法；已知行级静态扫描局限：若先把 `HCMotion.<token>` 赋给局部变量再传入 `withAnimation(anim)` 不会被正则命中，因此业务层禁止先存未解析局部变量，必须直接调用 `HCMotion.resolve(_:reduceMotion:)` 并由评审把关）；`MotionAndHapticsStage2Tests`。
+- **规则**：
+  - 动画参数只取 `HCMotion` 的 token，经 `HCMotion.resolve(_:reduceMotion:)` 尊重减少动态效果；需要新曲线就加 token。
+  - 跟手或可能被打断的动画（拖动回弹、面板、输入框形变、列表增删）只用弹簧（`.spring` / `.smooth` /
+    `.interpolatingSpring`）；贝塞尔曲线（`.timingCurve`、`.easeOut`）不能从当前速度接续，只允许用于不可打断的一次性过渡，
+    token 注释里必须写明理由。现有 `composerSwap`、`composerPress`、`composerRelease` 属于此类，改动时优先换成等效弹簧。
+  - 同一语义只留一个 token：`gestureReset` 与 `gestureSettle(initialVelocity:)` 重复，前者删除。
+  - 长期方向：把 token 从 `Animation` 改成不透明的 `HCMotionToken`，只有 `resolve` 能产出 `Animation`，
+    由类型系统而不是正则保证「不经 resolve 就用不了」，Guard 8 的局部变量漏洞随之消失。
+- **守卫**：`ci/check_engineering_guards.sh` Guard 8（拦截 `MotionSystem.swift` 之外的硬编码曲线，以及同一行把未包装
+  `HCMotion.<token>` 传给 `withAnimation` / `.animation`；先赋给局部变量再传入不会被命中，评审把关，直到改成 `HCMotionToken`）；
+  `MotionAndHapticsStage2Tests`。
 - **归属**：ui · DesignSystem（`HCMotion`）。
 
 ### M4 可中断动画
-
 - **定义**：动画进行中用户可以再次操作，新动画从当前状态接着走，不等上一个结束。
-- **规则**：用基于状态的 SwiftUI 动画（弹簧可从当前速度重定向），不用 `Task.sleep` 串接动画步骤；
-  动画期间不禁用交互。
-- **守卫**：评审；`Task.sleep` 数量由 #84 的守卫收敛。
+- **规则**：用基于状态的 SwiftUI 动画，目标值变了就直接 `withAnimation` 到新目标，弹簧会从当前位置和速度重定向；
+  不用 `Task.sleep` / `DispatchQueue.main.asyncAfter` 串接动画步骤（多段用 `completion:` 或 `PhaseAnimator` /
+  `KeyframeAnimator`）；动画期间不禁用交互，不设 `isAnimating` 之类的锁去忽略点击。
+- **守卫**：待建：`check_engineering_guards.sh` 禁止新增与 `withAnimation` 同文件的 `asyncAfter`（基线只降不升）；
+  `Task.sleep` 数量由 #84 的守卫收敛。
 - **归属**：ui · DesignSystem、ChatScrollController（#84）。
 
 ### M5 速度连续
-
 - **定义**：手势松手时的速度传给后续动画，物体不突然停或突然加速。
-- **规则**：拖动结束后的回弹、吸附用弹簧动画，并在 API 支持时传入手势末速度；`withAnimation` 不包在拖动过程中。
-- **守卫**：评审。
-- **归属**：ui。
+- **规则**：拖动结束后的回弹、吸附一律用 `HCMotion.gestureSettle(initialVelocity:)`，速度取 `DragGesture.Value.velocity`；
+  `initialVelocity` 是归一化速度：`手势末速度 ÷ 剩余位移`（剩余位移为 0 时传 0），直接传 pt/s 会让弹簧瞬间弹飞。
+  归一化写在策略纯函数里。拖动过程中位置直接跟手，不包 `withAnimation`。
+- **守卫**：待建：归一化函数单测（含剩余位移为 0、反向速度）。现状：`gestureSettle` 尚无调用方，左滑引用回弹仍用
+  不带速度的弹簧，本条未落地。
+- **归属**：ui · 聊天行（#84）。
 
 ### M6 对象恒常
 
@@ -206,10 +224,10 @@
 - **归属**：ui · ChatScrollController（#84）、ChatStore（#91）。
 
 ### M7 空间连续
-
 - **定义**：界面切换说明东西从哪来、到哪去。
 - **规则**：从列表进聊天用系统导航转场；附件预览用 `.matchedTransitionSource` + `.navigationTransition(.zoom)`；
-  新消息从输入框方向进入（`HCMotion.freshRowTransition`）。不在没有空间关系的地方做位移动画。
+  新消息从输入框方向进入（`HCMotion.freshRowTransition`）；浮层从触发它的控件方向出现、收回原处。
+  不在没有空间关系的地方做位移动画；减少动态效果时位移改为淡入淡出，不取消状态变化本身。
 - **守卫**：评审。
 - **归属**：ui · Shell（#103）。
 
@@ -424,21 +442,21 @@
 | I2 | 滞回 | 交互 | `HCChatScrollPolicy` 14/80/150 pt | #84 | 策略单测；回归 17 |
 | I3 | 输入缓冲 | 交互 | 跟进队列，失败回填输入框 | #91 | 回归 20 |
 | I4 | 手势消歧 | 交互 | `HCSwipeToQuotePolicy` 1.5 比例 / 10 pt | #84 | 策略单测；滚动性能 UI 测试 |
-| I5 | 指针捕获 | 交互 | `@GestureState` | #84 | 待建：手势 UI 测试 |
-| I6 | 指针取消 | 交互 | 取消路径复位 | #84 | 待建：手势取消 UI 测试 |
-| I7 | 触觉反馈 | 交互 | 只经 `HCHaptics` | DesignSystem | 待建：禁止 `sensoryFeedback` |
+| I5 | 指针捕获 | 交互 | 开始时判定一次，写进 `@GestureState` | #84 | 策略单测；待建：反向 UI 测试 |
+| I6 | 指针取消 | 交互 | `@GestureState`，取消不触发动作 | #84 | 待建：手势基线、切后台 UI 测试 |
+| I7 | 触觉反馈 | 交互 | 只经 `HCHaptics`，与视觉同帧，预热 | DesignSystem | Guard 9；待建：预热单测 |
 | I8 | 惯性滚动 | 交互 | 用户滚动时不程序化滚动 | #84 | 滚动性能 UI 测试；回归 17 |
 | I9 | 滚动吸附 | 交互 | 锚点顶对齐，容差 30 pt | #84 | 回归 16 |
 | I10 | 橡皮筋 | 交互 | `dampedOffset`，上限 68 pt | #84 | 策略单测 |
-| I11 | 悬停意图 | 交互 | 进入 150 ms / 离开 100 ms | #103 | 评审 |
+| I11 | 悬停意图 | 交互 | `hcHoverIntent` 150/100 ms | #103 | 待建：禁止散落 `.onHover` |
 | I12 | 防重复点击（补充） | 交互 | `isSending` 闸 + 幂等 id | #91 | 回归 20 |
 | I13 | 键盘避让（补充） | 交互 | safe area + `keyboardShown` 意图 | #84 | 待建 |
 | I14 | 可访问性（补充） | 交互 | 语义字号、label、`HCMotion.resolve` | #102 | 待建：可访问性审计 |
 | M1 | 感知延迟 | 动效 | 先反馈后网络，≤100 ms | #91 #92 | `HCInteractionTiming` |
 | M2 | 帧间隔稳定 | 动效 | body 不计算，≤8 ms/帧 | #92 #121 #114 | 滚动性能 UI 测试；RenderProbe |
-| M3 | 弹簧动画 | 动效 | `HCMotion` token | DesignSystem | 待建：禁止硬编码曲线 |
-| M4 | 可中断动画 | 动效 | 状态驱动，不 sleep 串接 | #84 | 评审 |
-| M5 | 速度连续 | 动效 | 弹簧接手势末速度 | — | 评审 |
+| M3 | 弹簧动画 | 动效 | `HCMotion` token，可打断处只用弹簧 | DesignSystem | Guard 8 |
+| M4 | 可中断动画 | 动效 | 状态驱动，不 sleep / asyncAfter 串接 | #84 | 待建：asyncAfter 基线 |
+| M5 | 速度连续 | 动效 | `gestureSettle` 接归一化末速度 | #84 | 待建：归一化单测（未落地） |
 | M6 | 对象恒常 | 动效 | 稳定 id，不整块 `.id` 重建 | #84 #91 | 回归 10 |
 | M7 | 空间连续 | 动效 | 系统转场、zoom | #103 | 评审 |
 | M8 | 乐观更新 | 动效 | 先改本地，失败回滚 | #91 #92 | 回归 18、20 |
