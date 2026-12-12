@@ -432,4 +432,42 @@ struct StreamStepsTests {
         #expect(resolved[0].at == expectedMs)
         #expect(resolved[1].at == expectedMs)
     }
+
+    @Test("Reply text separated by a tool call starts a new paragraph")
+    func separatesTextBlocksAcrossToolCalls() {
+        var reducer = StreamTurnReducer()
+        reducer.start()
+        reducer.apply(StreamEventPayload(eventType: "text_delta", text: "Now I'll build it."), nowMs: 1000)
+        reducer.apply(StreamEventPayload(eventType: "tool_use_start", toolUseId: "call_1", toolName: "Bash"), nowMs: 1100)
+        reducer.apply(StreamEventPayload(eventType: "tool_use_end", toolUseId: "call_1"), nowMs: 1200)
+        reducer.apply(StreamEventPayload(eventType: "text_delta", text: "Next I'll check"), nowMs: 1300)
+        reducer.apply(StreamEventPayload(eventType: "text_delta", text: " the Dock."), nowMs: 1310)
+        #expect(reducer.partialText == "Now I'll build it.\n\nNext I'll check the Dock.")
+        #expect(reducer.partialTextCount == reducer.partialText.count)
+    }
+
+    @Test("Block break never doubles existing newlines or applies before any text")
+    func blockBreakEdgeCases() {
+        #expect(StreamTurnReducer.joiningBlock("a", after: "", breakNeeded: true) == "a")
+        #expect(StreamTurnReducer.joiningBlock("b", after: "x\n\n", breakNeeded: true) == "b")
+        #expect(StreamTurnReducer.joiningBlock("\nb", after: "x\n", breakNeeded: true) == "\nb")
+        #expect(StreamTurnReducer.joiningBlock("b", after: "x", breakNeeded: false) == "b")
+        var reducer = StreamTurnReducer()
+        reducer.start()
+        reducer.apply(StreamEventPayload(eventType: "tool_use_start", toolUseId: "call_1", toolName: "Read"), nowMs: 1000)
+        reducer.apply(StreamEventPayload(eventType: "text_delta", text: "First words"), nowMs: 1100)
+        #expect(reducer.partialText == "First words")
+    }
+
+    @Test("Phase status texts from the server never show as the run label")
+    func hidesPhaseStatusTexts() {
+        var reducer = StreamTurnReducer()
+        reducer.start()
+        reducer.apply(StreamEventPayload(eventType: "status", statusText: "requesting"), nowMs: 1000)
+        #expect(reducer.phaseLabel != "requesting")
+        reducer.apply(StreamEventPayload(eventType: "status", statusText: "正在深入分析…"), nowMs: 1100)
+        #expect(reducer.phaseLabel != "正在深入分析…")
+        reducer.apply(StreamEventPayload(eventType: "status", statusText: "后台任务 2/3"), nowMs: 1200)
+        #expect(reducer.phaseLabel == "后台任务 2/3")
+    }
 }

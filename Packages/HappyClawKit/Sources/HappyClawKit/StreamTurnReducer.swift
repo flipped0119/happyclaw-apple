@@ -15,6 +15,9 @@ public struct StreamTurnReducer: Sendable, Equatable {
     public private(set) var partialText: String = ""
     /// `partialText.count`, kept as text arrives so per-token observers never recount the whole reply.
     public private(set) var partialTextCount = 0
+    /// A tool call ran since the last reply text: the next text starts a new paragraph instead of
+    /// running into the previous sentence ("…copy.Next I'll…").
+    private var textNeedsBlockBreak = false
     public internal(set) var steps: [StreamingStep] = []
     public private(set) var statusText: String?
     public private(set) var isStreaming: Bool = false
@@ -90,6 +93,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
         todos = []
         partialText = ""
         partialTextCount = 0
+        textNeedsBlockBreak = false
         steps = []
         statusText = nil
         isStreaming = false
@@ -188,7 +192,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
         }
         if let status = statusText, !status.isEmpty {
             if status == "compacting" { return "压缩上下文中" }
-            if status != "idle" { return status }
+            if status != "idle", !Self.phaseStatusTexts.contains(status) { return status }
         }
         if isThinkingActive {
             return "思考中"
@@ -209,6 +213,16 @@ public struct StreamTurnReducer: Sendable, Equatable {
             return "等待模型响应"
         }
         return "思考中"
+    }
+
+    /// Status texts that name the run's phase (shown by the derived label), not news for the reader.
+    static let phaseStatusTexts: Set<String> = ["requesting", "正在深入分析…"]
+
+    /// `delta` as appended after `existing`: a blank line first when a tool call separated them.
+    static func joiningBlock(_ delta: String, after existing: String, breakNeeded: Bool) -> String {
+        guard breakNeeded, !existing.isEmpty, !existing.hasSuffix("\n\n") else { return delta }
+        let trimmed = String(delta.drop(while: { $0 == "\n" }))
+        return (existing.hasSuffix("\n") ? "\n" : "\n\n") + trimmed
     }
 
     public mutating func apply(_ event: StreamEventPayload, nowMs: TimeInterval = Date().timeIntervalSince1970 * 1000) {
@@ -257,8 +271,10 @@ public struct StreamTurnReducer: Sendable, Equatable {
             if let delta = event.text, !delta.isEmpty {
                 awaitingModel = false
                 closeOpenThinking(at: nowMs)
-                partialText += delta
-                partialTextCount += delta.count
+                let piece = Self.joiningBlock(delta, after: partialText, breakNeeded: textNeedsBlockBreak)
+                textNeedsBlockBreak = false
+                partialText += piece
+                partialTextCount += piece.count
             }
 
         case "commentary":
@@ -320,6 +336,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
         case "tool_use_start":
             awaitingModel = false
             closeOpenThinking(at: nowMs)
+            if !partialText.isEmpty { textNeedsBlockBreak = true }
             let toolId = event.toolUseId ?? nextId(prefix: "tool")
             let name = event.toolName ?? "Tool"
             if let idx = steps.lastIndex(where: { $0.kind == .tool && $0.toolUseId == toolId }) {
