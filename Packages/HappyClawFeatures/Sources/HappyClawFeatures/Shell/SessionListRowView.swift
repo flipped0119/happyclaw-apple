@@ -189,18 +189,18 @@ struct SessionListRowView: View, Equatable {
             }
             if state.isAutomationRun {
                 Image(systemName: "arrow.2.circlepath")
-                    .font(.system(size: 11, weight: .medium))
+                    .hcFont(.micro, weight: .medium)
                     .foregroundStyle(palette.textMuted)
             }
             Text(state.title)
-                .font(.system(size: 13, weight: state.isUnread ? .semibold : .regular))
+                .hcFont(.section, weight: state.isUnread ? .semibold : .regular)
                 .foregroundStyle(state.isAutomationRun ? palette.textSecondary : palette.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.tail)
             if let workspaceTag = state.workspaceTag,
                HCSessionRowTagPolicy.showsInlineWorkspaceTag(isCompactDesktop: isCompactDesktop) {
                 Text(workspaceTag)
-                    .font(.system(size: 11))
+                    .hcFont(.micro, weight: .regular)
                     .foregroundStyle(palette.textMuted)
                     .lineLimit(1)
                     .layoutPriority(-1)
@@ -293,13 +293,13 @@ struct SessionListRowView: View, Equatable {
                         .frame(width: 6, height: 6)
                 }
                 Text(status.label)
-                    .font(.system(size: isCompactDesktop ? 11 : 12, weight: .medium))
+                    .hcFont(isCompactDesktop ? .micro : .caption, weight: .medium)
                     .foregroundStyle(statusColor(status))
                     .lineLimit(1)
             }
         } else if let timeLabel = state.timeLabel {
             Text(timeLabel)
-                .font(.system(size: isCompactDesktop ? 11 : 12).monospacedDigit())
+                .font(Font.hc(isCompactDesktop ? .micro : .caption, weight: .regular).monospacedDigit())
                 .foregroundStyle(palette.textMuted)
                 .lineLimit(1)
         }
@@ -358,15 +358,15 @@ struct AutomationGroupRowView: View, Equatable {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.2.circlepath")
-                    .font(.system(size: isCompactDesktop ? 11 : 12, weight: .medium))
+                    .hcFont(isCompactDesktop ? .micro : .caption, weight: .medium)
                     .foregroundStyle(state.failedCount > 0 ? palette.danger : palette.textMuted)
                 Text(state.summaryText)
-                    .font(.system(size: isCompactDesktop ? 12 : 13))
+                    .hcFont(isCompactDesktop ? .caption : .section, weight: .regular)
                     .foregroundStyle(palette.textSecondary)
                     .lineLimit(1)
                 Spacer(minLength: 6)
                 Text(state.isExpanded ? "收起" : "显示")
-                    .font(.system(size: isCompactDesktop ? 11 : 12, weight: .medium))
+                    .hcFont(isCompactDesktop ? .micro : .caption, weight: .medium)
                     .foregroundStyle(palette.accent)
             }
             .font(isCompactDesktop ? nil : .subheadline)

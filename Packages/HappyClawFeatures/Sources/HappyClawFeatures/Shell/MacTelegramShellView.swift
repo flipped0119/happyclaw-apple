@@ -263,7 +263,7 @@ struct MacTelegramShellView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .bold))
+                            .hcFont(.micro, weight: .bold)
                             .foregroundStyle(palette.textMuted)
                             .rotationEffect(.degrees(isExpanded ? 90 : 0))
                         if let emoji = workspace.agentProfileAvatarEmoji, !emoji.isEmpty {
@@ -277,7 +277,7 @@ struct MacTelegramShellView: View {
                             .lineLimit(1)
                         if workspace.isPinned && !isProtectedHome {
                             Image(systemName: "pin.fill")
-                                .font(.system(size: 9))
+                                .hcFont(.micro, weight: .regular)
                                 .foregroundStyle(.orange)
                         }
                         Spacer(minLength: 4)
@@ -293,7 +293,8 @@ struct MacTelegramShellView: View {
                     scene.newSessionWorkspaceJid = workspace.jid
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .semibold))
+                        .hcFont(.micro, weight: .semibold)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
                         .foregroundStyle(palette.textMuted)
                         .frame(width: 22, height: 22)
                 }
@@ -686,7 +687,7 @@ struct MacTelegramShellView: View {
                                             .lineLimit(1)
                                         Spacer(minLength: 4)
                                         Image(systemName: "chevron.right")
-                                            .font(.system(size: 10, weight: .semibold))
+                                            .hcFont(.micro, weight: .semibold)
                                             .foregroundStyle(palette.textMuted.opacity(0.6))
                                     }
                                 }

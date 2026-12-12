@@ -296,7 +296,7 @@ struct WorkspaceFilesBrowserSheet: View {
                     ForEach(Array(breadcrumbSegments.enumerated()), id: \.offset) { idx, seg in
                         if idx > 0 {
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 9, weight: .semibold))
+                                .hcFont(.micro, weight: .semibold)
                                 .foregroundStyle(palette.textMuted)
                         }
                         Button {
@@ -372,7 +372,7 @@ struct WorkspaceFilesBrowserSheet: View {
     private func fileRow(_ entry: WorkspaceFileEntry) -> some View {
         HStack(spacing: 11) {
             Image(systemName: iconName(for: entry))
-                .font(.system(size: 16, weight: .medium))
+                .hcFont(.body, weight: .medium)
                 .foregroundStyle(entry.isDirectory ? palette.accent : palette.textSecondary)
                 .frame(width: 24)
 

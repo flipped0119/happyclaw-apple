@@ -693,7 +693,7 @@ public struct HCTaskRows: View {
             }
         case .running:
             Image(systemName: "circle.dotted")
-                .font(.system(size: 18, weight: .semibold))
+                .hcFont(.body, weight: .semibold)
                 .foregroundStyle(palette.accent)
                 .symbolEffect(.rotate, isActive: !reduceMotion)
                 .frame(width: 22, height: 22)

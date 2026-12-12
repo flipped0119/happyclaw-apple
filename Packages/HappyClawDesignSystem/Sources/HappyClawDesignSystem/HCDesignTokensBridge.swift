@@ -36,12 +36,20 @@ public extension HappyClawFontWeight {
 
 public extension Font {
     /// Font for a text role, scaled by Dynamic Type.
+    ///
+    /// macOS has no Dynamic Type and its text styles are smaller than iOS's (footnote is 10 pt), so
+    /// there the role keeps the iOS default point size.
     static func hc(
         _ role: HappyClawTypeRole,
         weight: Font.Weight? = nil,
         design: Font.Design = .default
     ) -> Font {
-        Font.system(role.textStyle.swiftUI, design: design, weight: weight ?? role.defaultWeight.swiftUI)
+        let resolvedWeight = weight ?? role.defaultWeight.swiftUI
+        #if os(macOS)
+        return .system(size: CGFloat(role.textStyle.basePointSize), weight: resolvedWeight, design: design) // hc-allow-fixed-font: macOS has no Dynamic Type
+        #else
+        return .system(role.textStyle.swiftUI, design: design, weight: resolvedWeight)
+        #endif
     }
 }
 
@@ -72,7 +80,7 @@ private struct HCRoleFont: ViewModifier {
             return .hc(role, weight: resolvedWeight, design: design)
         }
         // The in-app text size scales on top of Dynamic Type; `scaledSize` already follows it.
-        return .system(size: scaledSize * CGFloat(multiplier), weight: resolvedWeight, design: design)
+        return .system(size: scaledSize * CGFloat(multiplier), weight: resolvedWeight, design: design) // hc-allow-fixed-font: scaledSize follows Dynamic Type
     }
 }
 

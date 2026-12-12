@@ -189,7 +189,7 @@ struct SessionsListContentView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 11, weight: .semibold))
+                    .hcFont(.micro, weight: .semibold)
                     .foregroundStyle(palette.textSecondary)
             }
             // The bar drops a principal item that does not fit. In the narrow iPad sidebar a long

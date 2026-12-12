@@ -14,9 +14,9 @@ struct HCLinkedImBadge: View {
         if !groups.isEmpty {
             HStack(spacing: 3) {
                 Image(systemName: iconName)
-                    .font(.system(size: 8.5, weight: .semibold))
+                    .hcFont(.micro, weight: .semibold)
                 Text(labelText)
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .hcFont(.micro, weight: .semibold)
                     .lineLimit(1)
             }
             .foregroundStyle(tintColor)

@@ -1,3 +1,4 @@
+import SwiftUI
 import HappyClawCore
 import Testing
 @testable import HappyClawFeatures
@@ -32,5 +33,17 @@ struct PlatformTabNamingTests {
     func platformTabTitle() {
         #expect(AppTab.platform.title == "设置")
         #expect(AppTab.platform.systemImage == "gearshape")
+    }
+}
+
+@Suite("设置页账号卡片")
+struct PlatformAccountHeaderLayoutTests {
+    @Test("辅助功能字号下账号卡片改为纵向排布，常规字号保持横排")
+    func stacksOnlyAtAccessibilitySizes() {
+        for size in DynamicTypeSize.allCases {
+            #expect(PlatformHubView.stacksAccountHeader(size) == size.isAccessibilitySize)
+        }
+        #expect(!PlatformHubView.stacksAccountHeader(.xxxLarge))
+        #expect(PlatformHubView.stacksAccountHeader(.accessibility1))
     }
 }

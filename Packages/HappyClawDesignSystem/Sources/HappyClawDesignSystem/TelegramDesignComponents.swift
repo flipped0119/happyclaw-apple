@@ -33,7 +33,7 @@ public struct HCTelegramSettingsIcon: View {
                         .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.6)
                 )
             Image(systemName: systemName)
-                .font(.system(size: size * 0.50, weight: .semibold))
+                .font(.system(size: size * 0.50, weight: .semibold)) // hc-allow-fixed-font: glyph scales with its container
                 .foregroundStyle(.white)
         }
         .frame(width: size, height: size)
@@ -149,7 +149,7 @@ public struct HCGlassTabSwitcherBar: View {
                     VStack(spacing: 3) {
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: item.systemImage)
-                                .font(.system(size: 16, weight: active ? .semibold : .medium))
+                                .hcFont(.body, weight: active ? .semibold : .medium)
                                 .foregroundStyle(active ? palette.accent : palette.textSecondary)
                                 .hcSymbolBounce(value: active)
                             if item.hasBadgeDot {
@@ -160,7 +160,7 @@ public struct HCGlassTabSwitcherBar: View {
                             }
                         }
                         Text(item.title)
-                            .font(.system(size: 10, weight: active ? .semibold : .medium))
+                            .hcFont(.micro, weight: active ? .semibold : .medium)
                             .foregroundStyle(active ? palette.accent : palette.textMuted)
                             .lineLimit(1)
                     }

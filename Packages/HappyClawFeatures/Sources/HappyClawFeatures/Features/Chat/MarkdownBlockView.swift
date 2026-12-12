@@ -155,7 +155,7 @@ struct MarkdownBlockView: View, Equatable {
             Divider().padding(.vertical, 6)
         case .math(_, let source):
             if exportMode {
-                Text(HCLaTeXMathFormatter.format(source)).font(.system(size: 16, design: .serif))
+                Text(HCLaTeXMathFormatter.format(source)).hcFont(.body, weight: .regular, design: .serif)
             } else {
                 HCLaTeXBlockView(latex: source)
             }

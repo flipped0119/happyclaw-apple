@@ -595,7 +595,8 @@ struct GlassChatComposer: View {
                     } label: {
                         let isSteer = scene.composerFollowUpMode == .steer
                         Image(systemName: isSteer ? "bolt.fill" : "text.line.last.and.arrowtriangle.forward")
-                            .font(.system(size: 12, weight: .semibold))
+                            .hcFont(.caption, weight: .semibold)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
                             .hcSymbolReplace()
                             .foregroundStyle(isSteer ? palette.accent : palette.textSecondary)
                             .frame(width: 30, height: 30)
@@ -621,7 +622,7 @@ struct GlassChatComposer: View {
                                     .tint(palette.accent)
                             } else {
                                 Image(systemName: voiceDictation.isRecording ? "stop.fill" : "mic")
-                                    .font(.system(size: voiceDictation.isRecording ? 11 : 15, weight: .medium))
+                                    .hcFont(voiceDictation.isRecording ? .micro : .meta, weight: .medium)
                                     .foregroundStyle(voiceDictation.isRecording ? .white : palette.textSecondary)
                                     .hcSymbolPulse(isActive: voiceDictation.isRecording)
                             }

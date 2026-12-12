@@ -234,7 +234,7 @@ struct HCLaTeXBlockView: View {
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     Text(HCLaTeXMathFormatter.format(latex))
-                        .font(.system(size: 17, weight: .medium, design: .serif))
+                        .hcFont(.body, weight: .medium, design: .serif)
                         .foregroundStyle(palette.textPrimary)
                         .padding(.vertical, 4)
                 }
@@ -456,7 +456,7 @@ struct HCMermaidDiagramCard: View {
                             VStack(spacing: 1) {
                                 if let lbl = edge.label {
                                     Text(lbl)
-                                        .font(.system(size: 10, weight: .medium))
+                                        .hcFont(.micro, weight: .medium)
                                         .foregroundStyle(palette.accent)
                                         .lineLimit(1)
                                 }

@@ -41,7 +41,7 @@ struct DelegatedTasksStripView: View {
                         }
                         Spacer(minLength: 4)
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
+                            .hcFont(.micro, weight: .semibold)
                             .foregroundStyle(palette.textMuted)
                             .rotationEffect(.degrees(isExpanded ? 90 : 0))
                     }

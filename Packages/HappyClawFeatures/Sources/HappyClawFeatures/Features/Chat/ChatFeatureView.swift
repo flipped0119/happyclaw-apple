@@ -146,7 +146,7 @@ struct ChatFeatureView: View {
                                 .foregroundStyle(palette.textPrimary)
                                 .lineLimit(1)
                             Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .semibold))
+                                .hcFont(.micro, weight: .semibold)
                                 .foregroundStyle(palette.textMuted)
                         }
                         ChatConnectionSubtitle(workspaceName: scene.selectedWorkspace?.name ?? "HappyClaw")
