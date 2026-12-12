@@ -441,8 +441,15 @@ struct HCMessageShareCardSheet: View {
                     }
                 }
 
+            Divider().overlay(palette.border.opacity(0.45))
+            HStack(spacing: 6) {
+                HCBrandMark(size: 14)
+                Text("来自 HappyClaw")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                Spacer(minLength: 0)
+            }
             if showMetadataFooter {
-                Divider().overlay(palette.border.opacity(0.45))
                 HStack(spacing: 6) {
                     if let modelName, !modelName.isEmpty {
                         Text(modelName)
@@ -495,6 +502,8 @@ struct HCMessageShareCardSheet: View {
                     ReplyExportActions(content: message.content)
                     Toggle("显示模型与时间落款", isOn: $showMetadataFooter)
                         .font(.subheadline)
+                        .foregroundStyle(appPalette.textPrimary)
+                        .tint(appPalette.accent)
                         .onChange(of: showMetadataFooter) { _, _ in
                             renderShareCardPNG()
                         }
@@ -511,16 +520,19 @@ struct HCMessageShareCardSheet: View {
                         } label: {
                             Label("复制图片", systemImage: "doc.on.doc")
                                 .frame(maxWidth: .infinity)
+                                .foregroundStyle(appPalette.textPrimary)
                         }
                         .buttonStyle(.bordered)
+                        .tint(appPalette.textSecondary)
 
                         if let shareTransfer {
                             ShareLink(
                                 item: shareTransfer,
-                                preview: SharePreview("HappyClaw 消息分享卡片")
+                                preview: SharePreview("来自 HappyClaw 的分享")
                             ) {
                                 Label("分享图片", systemImage: "square.and.arrow.up")
                                     .frame(maxWidth: .infinity)
+                                    .foregroundStyle(appPalette.onAccent)
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(appPalette.accent)
@@ -530,6 +542,7 @@ struct HCMessageShareCardSheet: View {
                             } label: {
                                 Label("生成分享图片", systemImage: "photo")
                                     .frame(maxWidth: .infinity)
+                                    .foregroundStyle(appPalette.onAccent)
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(appPalette.accent)
