@@ -1,7 +1,6 @@
 #if DEBUG
 @testable import HappyClawFeatures
 import Testing
-import HappyClawDesignTokens
 import SwiftUI
 
 @Suite("Conversation list round-3 redesign: chips, preview, badge")
@@ -85,8 +84,8 @@ struct SessionListRedesignTests {
 
     @Test func filterChipDotColours() {
         #expect(SessionStatusFilterBar.dotStatus(.all) == nil)
-        #expect(SessionStatusFilterBar.dotStatus(.running) == .running)
-        #expect(SessionStatusFilterBar.dotStatus(.unreadDone) == .done)
+        #expect(SessionStatusFilterBar.dotStatus(.running)?.rawValue == "running")
+        #expect(SessionStatusFilterBar.dotStatus(.unreadDone)?.rawValue == "done")
     }
 
     @Test func searchPromptNamesSearchableFields() {
