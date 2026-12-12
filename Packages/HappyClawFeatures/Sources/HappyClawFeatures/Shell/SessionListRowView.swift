@@ -25,8 +25,6 @@ struct SessionListRowView: View, Equatable {
     let state: SessionRowViewState
     let palette: HappyClawPalette
     let isCompactDesktop: Bool
-    /// iPhone / iPad: slice of the section card this row draws; `nil` on the Mac sidebar.
-    let cardPosition: SessionCardPosition?
     let callbacks: SessionListRowCallbacks
 
     #if DEBUG
@@ -37,20 +35,17 @@ struct SessionListRowView: View, Equatable {
         state: SessionRowViewState,
         palette: HappyClawPalette,
         isCompactDesktop: Bool = false,
-        cardPosition: SessionCardPosition? = nil,
         callbacks: SessionListRowCallbacks
     ) {
         self.state = state
         self.palette = palette
         self.isCompactDesktop = isCompactDesktop
-        self.cardPosition = cardPosition
         self.callbacks = callbacks
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.state == rhs.state
             && lhs.isCompactDesktop == rhs.isCompactDesktop
-            && lhs.cardPosition == rhs.cardPosition
             && lhs.palette == rhs.palette
     }
 
@@ -74,10 +69,10 @@ struct SessionListRowView: View, Equatable {
         .listRowInsets(
             isCompactDesktop
                 ? EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
-                : EdgeInsets(top: 11, leading: cardContentInset, bottom: 11, trailing: cardContentInset)
+                : EdgeInsets(top: 11, leading: 16, bottom: 11, trailing: 16)
         )
-        .listRowSeparator(cardPosition == nil ? .automatic : .hidden)
-        .listRowBackground(rowBackgroundView)
+        .listRowSeparatorTint(palette.border.opacity(0.6))
+        .listRowBackground(rowBackground)
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             Button {
                 callbacks.onTogglePin(state)
@@ -162,20 +157,9 @@ struct SessionListRowView: View, Equatable {
     /// Keeps a readable slice of the preview in narrow columns (iPad sidebar); the tag truncates instead.
     @ScaledMetric(relativeTo: .subheadline) private var previewMinWidth: CGFloat = 96
 
-    private var cardContentInset: CGFloat {
-        cardPosition == nil ? 16 : SessionCardMetrics.outerInset + SessionCardMetrics.contentInset
-    }
-
-    @ViewBuilder
-    private var rowBackgroundView: some View {
-        let fill = state.isSelected
-            ? palette.accentSoft.opacity(0.45)
-            : (isCompactDesktop ? palette.canvas : palette.groupedCard)
-        if let cardPosition {
-            SessionCardRowBackground(position: cardPosition, fill: fill, palette: palette)
-        } else {
-            fill
-        }
+    private var rowBackground: Color {
+        if state.isSelected { return palette.accentSoft.opacity(0.45) }
+        return palette.canvas
     }
 
     /// Mac sidebar: the dense single line.
@@ -223,66 +207,84 @@ struct SessionListRowView: View, Equatable {
         .contentShape(Rectangle())
     }
 
-    /// iPhone / iPad: status dot, title + relative time, preview + workspace tag, live status line.
+    /// iPhone / iPad inbox row: status dot, title + relative time, preview, then a meta line with
+    /// the hashed workspace colour and the live status in its semantic colour.
     private var cardLabel: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             SessionStatusDot(kind: SessionStatusDot.Kind(state: state), palette: palette)
-                // 卡片下方的状态行已朗读同一状态，圆点不再重复。
+                // The meta line already reads the same status aloud.
                 .accessibilityHidden(state.trailingStatus != nil)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if state.isAutomationRun {
                         Image(systemName: "arrow.2.circlepath")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.textMuted)
+                            .accessibilityLabel("自动化运行")
                     }
                     Text(state.title)
-                        .font(.body.weight(.semibold))
+                        .font(.body.weight(state.isUnread ? .semibold : .medium))
                         .foregroundStyle(state.isAutomationRun ? palette.textSecondary : palette.textPrimary)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                     Spacer(minLength: 8)
                     if let timeLabel = state.timeLabel {
                         Text(timeLabel)
                             .font(.footnote.monospacedDigit())
-                            .foregroundStyle(palette.textMuted)
+                            .foregroundStyle(state.isUnread ? palette.accent : palette.textMuted)
                             .lineLimit(1)
                             .layoutPriority(1)
                     }
                 }
-                if state.preview != nil || state.workspaceTag != nil {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(state.preview ?? "")
-                            .font(.subheadline)
-                            .foregroundStyle(palette.textSecondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(minWidth: previewMinWidth, alignment: .leading)
-                        Spacer(minLength: 8)
-                        if let workspaceTag = state.workspaceTag {
-                            Text(workspaceTag)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.textSecondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(palette.surface.opacity(palette.isDark ? 1 : 0.9)))
-                                .overlay(Capsule().strokeBorder(palette.border.opacity(0.6), lineWidth: 0.5))
-                                .layoutPriority(1)
-                        }
-                    }
-                }
-                if let status = state.trailingStatus {
-                    Text(status.label)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(statusColor(status))
+                if let preview = state.preview, !preview.isEmpty {
+                    Text(preview)
+                        .font(.subheadline)
+                        .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                if state.workspaceTag != nil || state.trailingStatus != nil {
+                    metaLine
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+    }
+
+    /// `● 工作区 · 运行中`: the workspace keeps its hashed colour across launches and themes.
+    private var metaLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if let workspaceTag = state.workspaceTag {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Circle()
+                        .fill(palette.workspaceColor(for: state.workspaceJid))
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                    Text(workspaceTag)
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("工作区：\(workspaceTag)")
+            }
+            if let status = state.trailingStatus {
+                if state.workspaceTag != nil {
+                    Text("·")
+                        .font(.caption)
+                        .foregroundStyle(palette.textMuted)
+                        .accessibilityHidden(true)
+                }
+                Text(status.label)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(statusColor(status))
+                    .lineLimit(1)
+                    .layoutPriority(1)
+            }
+        }
     }
 
     @ViewBuilder
@@ -308,11 +310,7 @@ struct SessionListRowView: View, Equatable {
     }
 
     private func statusColor(_ status: SessionRowTrailingStatus) -> Color {
-        switch status {
-        case .running: return isCompactDesktop ? palette.accent : palette.warning
-        case .stopping, .waitingAnswer, .usageLimitWait: return palette.warning
-        case .failed: return palette.danger
-        }
+        palette.status(SessionStatusDot.Kind.runStatus(for: status))
     }
 }
 
@@ -321,7 +319,6 @@ struct AutomationGroupRowView: View, Equatable {
     let state: AutomationGroupViewState
     let palette: HappyClawPalette
     let isCompactDesktop: Bool
-    let cardPosition: SessionCardPosition?
     let onToggle: () -> Void
 
     #if DEBUG
@@ -332,20 +329,17 @@ struct AutomationGroupRowView: View, Equatable {
         state: AutomationGroupViewState,
         palette: HappyClawPalette,
         isCompactDesktop: Bool = false,
-        cardPosition: SessionCardPosition? = nil,
         onToggle: @escaping () -> Void
     ) {
         self.state = state
         self.palette = palette
         self.isCompactDesktop = isCompactDesktop
-        self.cardPosition = cardPosition
         self.onToggle = onToggle
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.state == rhs.state
             && lhs.isCompactDesktop == rhs.isCompactDesktop
-            && lhs.cardPosition == rhs.cardPosition
             && lhs.palette == rhs.palette
     }
 
@@ -372,7 +366,7 @@ struct AutomationGroupRowView: View, Equatable {
                     .foregroundStyle(palette.accent)
             }
             .font(isCompactDesktop ? nil : .subheadline)
-            .frame(minHeight: isCompactDesktop ? 28 : 40)
+            .frame(minHeight: isCompactDesktop ? 28 : 44)
             .padding(.horizontal, isCompactDesktop ? 8 : 0)
             .contentShape(Rectangle())
         }
@@ -381,23 +375,10 @@ struct AutomationGroupRowView: View, Equatable {
         .listRowInsets(
             isCompactDesktop
                 ? EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
-                : EdgeInsets(top: 6, leading: inset, bottom: 6, trailing: inset)
+                : EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)
         )
-        .listRowSeparator(cardPosition == nil ? .automatic : .hidden)
-        .listRowBackground(background)
-    }
-
-    private var inset: CGFloat {
-        cardPosition == nil ? 16 : SessionCardMetrics.outerInset + SessionCardMetrics.contentInset
-    }
-
-    @ViewBuilder
-    private var background: some View {
-        if let cardPosition {
-            SessionCardRowBackground(position: cardPosition, fill: palette.groupedCard, palette: palette)
-        } else {
-            palette.canvas
-        }
+        .listRowSeparatorTint(palette.border.opacity(0.6))
+        .listRowBackground(palette.canvas)
     }
 }
 
@@ -459,8 +440,8 @@ struct SessionFeedFooterView: View, Equatable {
     }
 }
 
-/// Leading dot on iPhone / iPad rows: green finished-unread, orange ring running, red failed,
-/// orange waiting, gray idle.
+/// Leading dot on iPhone / iPad rows, coloured by the semantic run-status tokens: accent ring
+/// running, warning waiting, danger failed, success finished-unread, faint gray idle.
 struct SessionStatusDot: View {
     enum Kind: Equatable {
         case idle, unreadDone, running, waiting, failed
@@ -472,6 +453,25 @@ struct SessionStatusDot: View {
             case .failed?: self = .failed
             case .unreadDone?: self = .unreadDone
             case .all?, nil: self = .idle
+            }
+        }
+
+        /// Semantic status token; idle rows have none.
+        var runStatus: HappyClawRunStatus? {
+            switch self {
+            case .idle: return nil
+            case .unreadDone: return .done
+            case .running: return .running
+            case .waiting: return .waiting
+            case .failed: return .failed
+            }
+        }
+
+        static func runStatus(for status: SessionRowTrailingStatus) -> HappyClawRunStatus {
+            switch status {
+            case .running, .stopping: return .running
+            case .waitingAnswer, .usageLimitWait: return .waiting
+            case .failed: return .failed
             }
         }
 
@@ -508,11 +508,7 @@ struct SessionStatusDot: View {
     }
 
     private var color: Color {
-        switch kind {
-        case .idle: return palette.textMuted.opacity(0.45)
-        case .unreadDone: return palette.success
-        case .running, .waiting: return palette.warning
-        case .failed: return palette.danger
-        }
+        guard let status = kind.runStatus else { return palette.textMuted.opacity(0.45) }
+        return palette.status(status)
     }
 }

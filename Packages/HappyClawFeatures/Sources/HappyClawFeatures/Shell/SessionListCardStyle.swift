@@ -2,59 +2,10 @@ import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
 
-/// Where a row sits inside its section card; decides which corners are rounded.
-enum SessionCardPosition: Equatable, Sendable {
-    case only, first, middle, last
-
-    init(index: Int, count: Int) {
-        switch (index, count) {
-        case (_, ...1): self = .only
-        case (0, _): self = .first
-        case (count - 1, _): self = .last
-        default: self = .middle
-        }
-    }
-
-    var topRadius: CGFloat { self == .only || self == .first ? SessionCardMetrics.radius : 0 }
-    var bottomRadius: CGFloat { self == .only || self == .last ? SessionCardMetrics.radius : 0 }
-    var showsSeparator: Bool { self == .first || self == .middle }
-}
-
+/// Shared insets of the iOS conversation feed (filter bar, section headers).
 enum SessionCardMetrics {
-    static let radius: CGFloat = 18
-    /// Card inset from the list edge; row content is indented by this plus `contentInset`.
+    /// Inset from the list edge.
     static let outerInset: CGFloat = 16
-    static let contentInset: CGFloat = 14
-}
-
-/// Row background that draws one slice of a rounded section card on the grouped page colour.
-/// The feed keeps a plain `List` (shared with directory mode), so cards are composed per row.
-struct SessionCardRowBackground: View {
-    let position: SessionCardPosition
-    let fill: Color
-    let palette: HappyClawPalette
-
-    var body: some View {
-        ZStack(alignment: .bottom) {
-            palette.groupedBackground
-            UnevenRoundedRectangle(
-                topLeadingRadius: position.topRadius,
-                bottomLeadingRadius: position.bottomRadius,
-                bottomTrailingRadius: position.bottomRadius,
-                topTrailingRadius: position.topRadius,
-                style: .continuous
-            )
-            .fill(fill)
-            .padding(.horizontal, SessionCardMetrics.outerInset)
-            if position.showsSeparator {
-                Rectangle()
-                    .fill(palette.border.opacity(0.5))
-                    .frame(height: 0.5)
-                    .padding(.leading, SessionCardMetrics.outerInset + SessionCardMetrics.contentInset + 25)
-                    .padding(.trailing, SessionCardMetrics.outerInset + SessionCardMetrics.contentInset)
-            }
-        }
-    }
 }
 
 /// Section title outside the card: gray medium text with an optional count badge.
@@ -145,33 +96,5 @@ struct SessionStatusFilterBar: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier(filter.accessibilityId)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-extension View {
-    /// List-row traits for the iOS card feed. Applied outside `.equatable()`: `EquatableView`
-    /// hides row traits (background, separator) from the enclosing `List`.
-    @ViewBuilder
-    func sessionCardRowChrome(
-        position: SessionCardPosition?,
-        isSelected: Bool,
-        verticalInset: CGFloat = 11,
-        palette: HappyClawPalette
-    ) -> some View {
-        if let position {
-            let inset = SessionCardMetrics.outerInset + SessionCardMetrics.contentInset
-            self
-                .listRowInsets(EdgeInsets(top: verticalInset, leading: inset, bottom: verticalInset, trailing: inset))
-                .listRowSeparator(.hidden)
-                .listRowBackground(
-                    SessionCardRowBackground(
-                        position: position,
-                        fill: isSelected ? palette.accentSoft.opacity(0.45) : palette.groupedCard,
-                        palette: palette
-                    )
-                )
-        } else {
-            self
-        }
     }
 }

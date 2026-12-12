@@ -122,7 +122,7 @@ struct MacSidebarHeaderView: View {
                     }
                 }
                 Section("显示") {
-                    Toggle("按工作区目录查看", isOn: $directoryMode)
+                    Toggle("按工作区分组", isOn: $directoryMode)
                 }
                 Section {
                     Button("新建会话", systemImage: "square.and.pencil", action: onNewSession)
