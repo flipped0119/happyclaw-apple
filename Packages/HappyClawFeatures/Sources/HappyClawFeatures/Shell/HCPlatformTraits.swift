@@ -1,4 +1,5 @@
 import SwiftUI
+import HappyClawDesignSystem
 #if canImport(AppKit)
 import AppKit
 #endif
@@ -24,6 +25,20 @@ extension View {
         modifier(MacComposerImagePasteMonitor(isActive: isActive, onImagePaste: onImagePaste))
         #else
         self
+        #endif
+    }
+
+    /// iPhone: the tab bar shrinks while scrolling down (iOS 26). iPad, macOS and older systems keep it.
+    @MainActor @ViewBuilder
+    func hcTabBarMinimizesOnScrollDown() -> some View {
+        #if canImport(AppKit)
+        self
+        #else
+        if #available(iOS 26.0, *), HCPlatform.isPhone {
+            self.tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            self
+        }
         #endif
     }
 }
