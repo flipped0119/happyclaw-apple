@@ -44,6 +44,11 @@ struct ChatTimelineShapeTests {
                                               to: ChatTimelineShape(tailIds: ["x"], showsLiveTurn: false)))
     }
 
+    @Test func localEchoReplacedByServerIdIsNotReshaped() {
+        let old = ChatTimelineShape(tailIds: ["a", "b", "local"], showsLiveTurn: false)
+        #expect(!ChatTimelineShape.isReshaped(from: old, to: ChatTimelineShape(tailIds: ["a", "b", "server"], showsLiveTurn: false)))
+    }
+
     @Test func sessionSwitchIsNotReshaped() {
         let old = ChatTimelineShape(sessionKey: "a", tailIds: ["a1", "a2"], showsLiveTurn: true)
         let new = ChatTimelineShape(sessionKey: "b", tailIds: ["b1"], showsLiveTurn: false)

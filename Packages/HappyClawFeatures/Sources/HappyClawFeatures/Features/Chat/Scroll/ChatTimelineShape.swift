@@ -30,6 +30,9 @@ struct ChatTimelineShape: Equatable {
     static func isReshaped(from old: ChatTimelineShape, to new: ChatTimelineShape) -> Bool {
         guard old.sessionKey == new.sessionKey, old != new else { return false }
         if old.tailIds.isEmpty { return false }
+        // 只有最后一行换了 id（本地回显换成服务端 id）：位置不变，交给 `messagesArrived`。
+        if old.tailIds.count == new.tailIds.count, old.tailIds.dropLast() == new.tailIds.dropLast(),
+           old.showsLiveTurn == new.showsLiveTurn { return false }
         // old 中仍在 new 里的最早一行；末尾追加时更早的行会滑出 suffix。
         guard let first = old.tailIds.firstIndex(where: { new.tailIds.contains($0) }),
               let start = new.tailIds.firstIndex(of: old.tailIds[first]) else { return true }
