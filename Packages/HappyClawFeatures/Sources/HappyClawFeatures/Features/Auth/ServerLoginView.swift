@@ -372,9 +372,7 @@ struct ServerLoginView: View {
     @ViewBuilder
     private var passwordLoginSection: some View {
         Section {
-            Text("省略协议时，localhost、单标签主机名、.local、局域网 IP 及 Tailscale 地址默认 HTTP；公网域名默认 HTTPS，且明文 http:// 仅允许上述本地或 Tailscale 地址。")
-                .font(.caption).foregroundStyle(.secondary)
-            TextField("https://happyclaw.example.com 或 http://localhost:3000", text: $serverURL)
+            TextField("服务器地址", text: $serverURL, prompt: Text(verbatim: "https://happyclaw.example.com"))
                 #if os(iOS)
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
@@ -387,6 +385,7 @@ struct ServerLoginView: View {
                 .onChange(of: serverURL) { _, _ in
                     probeResult = nil
                 }
+                .accessibilityLabel("服务器地址")
                 .accessibilityIdentifier("login-server-url")
 
             if let blocked = atsBlockedReason {
@@ -406,6 +405,7 @@ struct ServerLoginView: View {
                 .focused($focusedField, equals: .username)
                 .submitLabel(.next)
                 .onSubmit { focusedField = .password }
+                .accessibilityLabel("用户名")
                 .accessibilityIdentifier("login-username")
 
             SecureField("密码", text: $password)
@@ -418,6 +418,7 @@ struct ServerLoginView: View {
                     guard canSubmitPassword else { return }
                     triggerPasswordSignIn()
                 }
+                .accessibilityLabel("密码")
                 .accessibilityIdentifier("login-password")
 
             HStack {
@@ -484,9 +485,12 @@ struct ServerLoginView: View {
         } header: {
             Text("连接服务器")
         } footer: {
-            Text("重新登录成功后会替换旧会话凭据；登录失败保留原凭据。进入 Demo 会退出当前已登录账号。")
-                .font(.caption).foregroundStyle(.secondary)
-            Text("兼容全部原版 HappyClaw 与增强版服务端：支持公网 HTTPS、局域网/Tailscale HTTP（如 http://hostname:3000）以及 2FA 两步验证。")
+            VStack(alignment: .leading, spacing: 4) {
+                Text("不写协议时，局域网与 Tailscale 地址用 HTTP，公网域名用 HTTPS。")
+                if !store.serverURLString.isEmpty {
+                    Text("登录成功后替换当前账号；失败则保留。")
+                }
+            }
         }
 
         Section {

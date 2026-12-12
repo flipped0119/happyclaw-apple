@@ -139,7 +139,7 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(filesBtn.waitForExistence(timeout: 12), "iPad chat toolbar '工作区文件与 Git 变更' must appear")
         let moreBtn = app.buttons["更多会话操作"]
         XCTAssertTrue(moreBtn.waitForExistence(timeout: 5), "iPad chat overflow menu must appear")
-        XCTAssertFalse(app.navigationBars["会话检查器"].exists, "Session inspector must stay collapsed at launch on iPad")
+        XCTAssertFalse(app.navigationBars["会话详情"].exists, "Session inspector must stay collapsed at launch on iPad")
 
         // 2. Open and dismiss Workspace Files browser sheet on iPad.
         filesBtn.tap()

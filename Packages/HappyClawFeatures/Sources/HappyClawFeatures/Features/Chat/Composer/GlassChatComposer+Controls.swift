@@ -74,14 +74,14 @@ extension GlassChatComposer {
                     isComposerFocused.wrappedValue = false
                     scene.showWorkspaceFilesSheet = true
                 } label: {
-                    Label("浏览工作区文件与目录", systemImage: "folder")
+                    Label("浏览工作区文件", systemImage: "folder")
                 }
             }
 
             Button {
                 showFileImporter = true
             } label: {
-                Label("上传文件到工作区并引用", systemImage: "doc.badge.plus")
+                Label("上传文件", systemImage: "doc.badge.plus")
             }
 
             Divider()
@@ -89,7 +89,7 @@ extension GlassChatComposer {
             Button {
                 showPhotoPicker = true
             } label: {
-                Label("从相册选择图片", systemImage: "photo.on.rectangle.angled")
+                Label("从相册选择", systemImage: "photo.on.rectangle.angled")
             }
             .disabled(scene.composerAttachments.count >= 10)
 
@@ -107,7 +107,7 @@ extension GlassChatComposer {
                 Button {
                     if !pasteComposerImages() { store.showToast("剪贴板中没有可用图片") }
                 } label: {
-                    Label("粘贴剪贴板图片", systemImage: "doc.on.clipboard")
+                    Label("粘贴图片", systemImage: "doc.on.clipboard")
                 }
                 .disabled(scene.composerAttachments.count >= 10)
             }
@@ -117,7 +117,7 @@ extension GlassChatComposer {
             Button {
                 if !pasteComposerImages() { store.showToast("剪贴板中没有可用图片") }
             } label: {
-                Label("粘贴剪贴板截图/图片", systemImage: "doc.on.clipboard")
+                Label("粘贴图片", systemImage: "doc.on.clipboard")
             }
             .disabled(scene.composerAttachments.count >= 10)
             #endif

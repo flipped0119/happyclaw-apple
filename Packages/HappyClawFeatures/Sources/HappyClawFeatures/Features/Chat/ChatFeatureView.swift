@@ -204,10 +204,12 @@ struct ChatFeatureView: View {
                                 )
                             } label: {
                                 let count = (session.linkedImGroups ?? []).count
-                                Label(
-                                    count > 0 ? "飞书 / IM 绑定（已绑 \(count)）" : "飞书 / IM 会话绑定",
-                                    systemImage: "paperplane"
-                                )
+                                Label {
+                                    Text("飞书 / IM 绑定")
+                                    Text(count > 0 ? "已绑定 \(count) 个群聊" : "绑定飞书等群聊")
+                                } icon: {
+                                    Image(systemName: "paperplane")
+                                }
                             }
                         }
                     }
@@ -232,7 +234,12 @@ struct ChatFeatureView: View {
                         openInspectorFromMenu()
                     } label: {
                         if let usage = scene.activeContextUsage, let pct = usage.percentage {
-                            Label("会话详情（上下文 \(Int(pct.rounded()))%）", systemImage: "info.circle")
+                            Label {
+                                Text("会话详情")
+                                Text("上下文已用 \(Int(pct.rounded()))%")
+                            } icon: {
+                                Image(systemName: "info.circle")
+                            }
                         } else {
                             Label("会话详情与导出", systemImage: "info.circle")
                         }
@@ -260,7 +267,7 @@ struct ChatFeatureView: View {
                                 )
                             }
                         } label: {
-                            Label("在宿主机打开工作目录", systemImage: "arrow.up.forward.app")
+                            Label("在电脑上打开目录", systemImage: "arrow.up.forward.app")
                         }
                     }
 
