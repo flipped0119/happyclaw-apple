@@ -215,51 +215,31 @@ struct MarkdownImageLightboxView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
+        ZStack {
             Color.black.ignoresSafeArea()
             HCZoomableLightboxImage(image: bitmap.image)
-            HStack {
-                if !alt.isEmpty {
-                    Text(alt)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(Capsule().fill(Color.white.opacity(0.18)))
-                }
-                Spacer()
-                HStack(spacing: 10) {
-                    Button {
-                        if HCChatImageShareHelper.copyImageDataToPasteboard(data) {
-                            HCHaptics.success(); store.showToast("已复制图片到剪贴板")
-                        } else { store.showToast("复制图片失败") }
-                    } label: { HCLightboxIconLabel(systemName: "doc.on.doc") }
-                    .buttonStyle(HCTactileButtonStyle(.icon))
-                    .accessibilityLabel("复制图片")
+        }
+        .hcLightboxChrome(status: alt.isEmpty ? nil : .caption(alt), dismiss: { HCHaptics.light(); dismiss() }) {
+            Button {
+                if HCChatImageShareHelper.copyImageDataToPasteboard(data) {
+                    HCHaptics.success(); store.showToast("已复制图片到剪贴板")
+                } else { store.showToast("复制图片失败") }
+            } label: { HCLightboxIconLabel(systemName: "doc.on.doc") }
+            .buttonStyle(HCTactileButtonStyle(.icon))
+            .accessibilityLabel("复制图片")
 
-                    if HCPhotoLibrarySaver.isSupported {
-                        Button {
-                            Task { await HCPhotoLibrarySaver.saveOnce(key: saveKey, toast: store.showToast) { (data, false) } }
-                        } label: { HCLightboxIconLabel(systemName: "square.and.arrow.down") }
-                        .buttonStyle(HCTactileButtonStyle(.icon))
-                        .accessibilityLabel("保存到相册")
-                    }
-
-                    ShareLink(item: Self.transfer(data: data, identity: identity), preview: SharePreview("HappyClaw 图片")) {
-                        HCLightboxIconLabel(systemName: "square.and.arrow.up")
-                    }
-                    .accessibilityLabel("分享图片")
-
-                    Button {
-                        HCHaptics.light()
-                        dismiss()
-                    } label: { HCLightboxIconLabel(systemName: "xmark") }
-                    .buttonStyle(HCTactileButtonStyle(.icon))
-                    .accessibilityLabel("关闭图片预览")
-                }
+            if HCPhotoLibrarySaver.isSupported {
+                Button {
+                    Task { await HCPhotoLibrarySaver.saveOnce(key: saveKey, toast: store.showToast) { (data, false) } }
+                } label: { HCLightboxIconLabel(systemName: "square.and.arrow.down") }
+                .buttonStyle(HCTactileButtonStyle(.icon))
+                .accessibilityLabel("保存到相册")
             }
-            .padding(16)
+
+            ShareLink(item: Self.transfer(data: data, identity: identity), preview: SharePreview("HappyClaw 图片")) {
+                HCLightboxIconLabel(systemName: "square.and.arrow.up")
+            }
+            .accessibilityLabel("分享图片")
         }
     }
 }
