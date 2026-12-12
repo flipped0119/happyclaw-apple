@@ -532,16 +532,12 @@ private struct ChatWorkbenchView: View {
 
 private extension View {
     /// iPhone: the tab bar shrinks while scrolling down (iOS 26). Other idioms and older systems keep it.
-    @ViewBuilder
+    @MainActor @ViewBuilder
     func hcTabBarMinimizesOnScrollDown() -> some View {
-        #if os(iOS)
-        if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .phone {
+        if #available(iOS 26.0, macOS 26.0, *), HCPlatform.isPhone {
             self.tabBarMinimizeBehavior(.onScrollDown)
         } else {
             self
         }
-        #else
-        self
-        #endif
     }
 }

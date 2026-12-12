@@ -149,11 +149,10 @@ public struct HappyClawPalette: Sendable, Equatable {
     public func proseFont(size: CGFloat = 16) -> Font {
         // At the default in-app size, standard sizes use the native text style so prose follows
         // Dynamic Type exactly (same point size at Large). Other sizes keep the proportional path.
-        #if os(iOS)
-        if textSize.multiplier == 1, fontFamily != .mono, let style = Self.proseTextStyle(forSize: size) {
+        if !HCPlatform.isMac, textSize.multiplier == 1, fontFamily != .mono,
+           let style = Self.proseTextStyle(forSize: size) {
             return .system(style, design: proseDesign)
         }
-        #endif
         let scaled = size * textSize.multiplier * systemTextScale
         switch fontFamily {
         case .system:
