@@ -5,8 +5,8 @@ to the GitHub-hosted `xcode-27` runner. `.github/workflows/pick-runner.yml` make
 
 | Situation | Runner |
 | --- | --- |
-| Heartbeat ≤120 s old says online and idle, nothing queued or running on it, actor trusted | self-hosted |
-| Heartbeat says offline or busy, or other jobs are queued or running on it | `xcode-27` |
+| Heartbeat ≤120 s old says online with an iOS 27 runtime, free disk ≥12 GB, at least 1 idle slot, and `queued + in_progress < slots`, actor trusted | self-hosted |
+| Heartbeat says offline, busy, missing iOS 27 runtime, or `queued + in_progress >= slots` | `xcode-27` |
 | Free disk on the Mac below 12 GB (the heartbeat then reports offline) | `xcode-27` |
 | Heartbeat missing, unparsable or older than 120 s (Mac or heartbeat down) | `xcode-27` |
 | Actor not trusted (fork pull requests, collaborators) | `xcode-27` |
@@ -14,8 +14,8 @@ to the GitHub-hosted `xcode-27` runner. `.github/workflows/pick-runner.yml` make
 | Repository variable `RUNNER_PREFERENCE=self-hosted` | self-hosted without a heartbeat check (trusted actors only) |
 
 The picker uses no secrets. The heartbeat (`heartbeat.sh`, a LaunchAgent on the Mac running
-every 30 s) reads the status of every runner instance on the Mac (see below) with the Mac user's own `gh` login and writes the repository
-variable `HC_MINI_RUNNER` as `{"online":bool,"busy":bool,"ts":<unix seconds>,"free_gb":<int>}` when the value
+every 30 s) reads the status of every runner instance on the Mac (see below) with the Mac user's own `gh` login, checks free disk space and that an iOS 27 simulator runtime is installed, and writes the repository
+variable `HC_MINI_RUNNER` as `{"online":bool,"busy":bool,"ts":<unix seconds>,"free_gb":<int>,"idle":<int>,"slots":<int>,"sim_ready":bool}` when the value
 changes or at least once a minute. It uses about 120 API reads and at most 60 variable writes
 per hour. The heartbeat can lag by up to a minute, so two runs may both pick the Mac; the later
 one then waits in the runner queue.

@@ -4,9 +4,11 @@
 # Reads the status of the Mac's runner instances (HC_HEARTBEAT_RUNNERS, `name=dir` pairs) from
 # the GitHub API with the Mac user's own `gh` login and checks that each local runner process is
 # alive, then writes the repository variable HC_MINI_RUNNER as
-# {"online":bool,"busy":bool,"ts":<unix seconds>,"free_gb":<int>,"idle":<int>} when the value
-# changed or at least once a minute. online: at least one instance is online; busy: none of the
-# online instances is idle; idle: how many are. An instance that is not registered (an ephemeral
+# {"online":bool,"busy":bool,"ts":<unix seconds>,"free_gb":<int>,"idle":<int>,"slots":<int>,"sim_ready":bool}
+# when the value changed or at least once a minute. online: at least one instance is online (and
+# free disk >= HC_HEARTBEAT_MIN_FREE_GB and iOS 27 runtime is installed when
+# HC_HEARTBEAT_REQUIRE_IOS_RUNTIME=1); busy: none of the online instances is idle; idle: how many
+# are idle; slots: total online instances. An instance that is not registered (an ephemeral
 # runner between two jobs, or an instance that does not exist) counts as offline.
 # It reports offline while free disk space is below HC_HEARTBEAT_MIN_FREE_GB (default 12): a job
 # started on a nearly full disk can fill it, and the runner process dies when the disk is full (a
@@ -26,6 +28,7 @@ STATE_FILE="${HC_HEARTBEAT_STATE:-$RUNNER_DIR/.heartbeat-state}"
 LOG_FILE="${HC_HEARTBEAT_LOG:-$HOME/Library/Logs/hc-apple-runner-heartbeat.log}"
 REFRESH_SECONDS="${HC_HEARTBEAT_REFRESH:-55}"
 MIN_FREE_GB="${HC_HEARTBEAT_MIN_FREE_GB:-12}"
+REQUIRE_IOS_RUNTIME="${HC_HEARTBEAT_REQUIRE_IOS_RUNTIME:-1}"
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 log() {
@@ -103,22 +106,64 @@ if [ "$free_gb" -lt "$MIN_FREE_GB" ]; then
   online=false
 fi
 
+sim_ready=true
+if [ "$REQUIRE_IOS_RUNTIME" = "1" ]; then
+  dev_dir="${DEVELOPER_DIR:-}"
+  if [ -z "$dev_dir" ]; then
+    for candidate in /Applications/Xcode_27.2.app /Applications/Xcode-27.2.app /Applications/Xcode_27.1.app /Applications/Xcode-27.1.app /Applications/Xcode.app; do
+      if [ -d "$candidate/Contents/Developer" ]; then
+        dev_dir="$candidate/Contents/Developer"
+        break
+      fi
+    done
+  fi
+  sim_tmp="$(mktemp)"
+  sim_cmd=(xcrun simctl list runtimes -j)
+  if [ -n "$dev_dir" ]; then
+    sim_cmd=(env "DEVELOPER_DIR=$dev_dir" "${sim_cmd[@]}")
+  fi
+  "${sim_cmd[@]}" >"$sim_tmp" 2>/dev/null &
+  sim_pid=$!
+  sim_ticks=150
+  while [ "$sim_ticks" -gt 0 ] && kill -0 "$sim_pid" 2>/dev/null; do
+    sleep 0.1
+    sim_ticks=$((sim_ticks - 1))
+  done
+  if kill -0 "$sim_pid" 2>/dev/null; then
+    kill -9 "$sim_pid" 2>/dev/null || true
+    wait "$sim_pid" 2>/dev/null || true
+    sim_ready=false
+    online=false
+    log "simctl list runtimes timed out after 15s"
+  else
+    wait "$sim_pid" 2>/dev/null || true
+    if ! jq -e '[.runtimes[]? | select(.isAvailable == true and .platform == "iOS" and ((.version // "") | startswith("27.")))] | length > 0' "$sim_tmp" >/dev/null 2>&1; then
+      sim_ready=false
+      online=false
+    fi
+  fi
+  rm -f "$sim_tmp"
+fi
+
 now="$(date +%s)"
-prev_online="" prev_busy="" prev_ts=0
+prev_online="" prev_busy="" prev_ts=0 prev_idle="" prev_slots="" prev_sim=""
 if [ -f "$STATE_FILE" ]; then
-  read -r prev_online prev_busy prev_ts < "$STATE_FILE" || true
+  read -r prev_online prev_busy prev_ts prev_idle prev_slots prev_sim < "$STATE_FILE" || true
 fi
 case "$prev_ts" in ''|*[!0-9]*) prev_ts=0 ;; esac
 
-if [ "$online" = "$prev_online" ] && [ "$busy" = "$prev_busy" ] && [ $((now - prev_ts)) -lt "$REFRESH_SECONDS" ]; then
+if [ "$online" = "$prev_online" ] && [ "$busy" = "$prev_busy" ] \
+  && [ "$idle_count" = "$prev_idle" ] && [ "$online_count" = "$prev_slots" ] \
+  && [ "$sim_ready" = "$prev_sim" ] \
+  && [ $((now - prev_ts)) -lt "$REFRESH_SECONDS" ]; then
   exit 0
 fi
 
-value="{\"online\":$online,\"busy\":$busy,\"ts\":$now,\"free_gb\":$free_gb,\"idle\":$idle_count}"
+value="{\"online\":$online,\"busy\":$busy,\"ts\":$now,\"free_gb\":$free_gb,\"idle\":$idle_count,\"slots\":$online_count,\"sim_ready\":$sim_ready}"
 if gh variable set "$VARIABLE" --repo "$REPO" --body "$value" >/dev/null 2>&1; then
-  printf '%s %s %s\n' "$online" "$busy" "$now" > "$STATE_FILE"
-  if [ "$online" != "$prev_online" ] || [ "$busy" != "$prev_busy" ]; then
-    log "online=$online busy=$busy idle=$idle_count (${api_status:-api error} free_gb=$free_gb low_disk=$low_disk)"
+  printf '%s %s %s %s %s %s\n' "$online" "$busy" "$now" "$idle_count" "$online_count" "$sim_ready" > "$STATE_FILE"
+  if [ "$online" != "$prev_online" ] || [ "$busy" != "$prev_busy" ] || [ "$sim_ready" != "$prev_sim" ]; then
+    log "online=$online busy=$busy idle=$idle_count slots=$online_count sim_ready=$sim_ready (${api_status:-api error} free_gb=$free_gb low_disk=$low_disk)"
   fi
 else
   log "failed to write $VARIABLE"

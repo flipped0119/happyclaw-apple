@@ -18,8 +18,8 @@ name: Release
 # A squash-merged PR whose head has the same tree and passed the unit and UI test jobs counts as
 # tested too, so merging an up-to-date PR and releasing does not rerun the same tests.
 #
-# TestFlight and the macOS package then run one after the other, so on the self-hosted Mac they
-# never compete for disk or a runner instance.
+# TestFlight and the macOS package run in parallel across the two self-hosted runner instances
+# (each instance has its own RUNNER_TEMP and DerivedData).
 
 on:
   push:
@@ -100,6 +100,7 @@ jobs:
       ios: ${{ steps.resolve.outputs.ios }}
       macos: ${{ steps.resolve.outputs.macos }}
       tested: ${{ steps.resolve.outputs.tested }}
+      has_preexisting_release: ${{ steps.resolve.outputs.has_preexisting_release }}
     steps:
       - name: Resolve
         id: resolve
@@ -110,6 +111,7 @@ jobs:
           FORCE_TESTS: ${{ inputs.force_tests && '1' || '' }}
         run: |
           set -euo pipefail
+          has_preexisting_release=false
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             sha="${GITHUB_SHA}"
             case "${GITHUB_REF_NAME}" in
@@ -117,6 +119,9 @@ jobs:
               macos-v*) targets=macos ;;
               *) targets=both ;;
             esac
+            if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+              has_preexisting_release=true
+            fi
           else
             ref="${INPUT_REF:-main}"
             sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${ref}" --jq .sha)"
@@ -155,6 +160,7 @@ jobs:
             echo "ios=$ios"
             echo "macos=$macos"
             echo "tested=$tested"
+            echo "has_preexisting_release=$has_preexisting_release"
           } >> "$GITHUB_OUTPUT"
           {
             echo "### Release ${sha::12}"
@@ -356,6 +362,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_NOTES: ${{ inputs.release_notes }}
+          HAS_PREEXISTING_RELEASE: ${{ needs.resolve.outputs.has_preexisting_release }}
         run: |
           set -euo pipefail
           # GITHUB_SHA is main's tip for workflow_dispatch; name the built commit.
@@ -367,7 +374,11 @@ jobs:
 
           release_body=""
           if [ -n "$tag_name" ]; then
-            release_body="$(gh release view "$tag_name" --repo "${GITHUB_REPOSITORY}" --json body --jq '.body' 2>/dev/null || true)"
+            # Only read a GitHub Release body that already existed before this workflow run started,
+            # so a concurrent `macos` job creating a v* release never overrides iOS TestFlight notes.
+            if [ "${HAS_PREEXISTING_RELEASE}" = "true" ]; then
+              release_body="$(gh release view "$tag_name" --repo "${GITHUB_REPOSITORY}" --json body --jq '.body' 2>/dev/null || true)"
+            fi
             if [ -z "$release_body" ]; then
               release_body="$(git tag -l --format='%(contents)' "$tag_name" 2>/dev/null | sed '/^$/d' || true)"
             fi
@@ -597,10 +608,17 @@ jobs:
         run: |
           set -euo pipefail
           if ! gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release create "${GITHUB_REF_NAME}" \
+            # macos and testflight run in parallel on v* tags; tolerate already_exists if the sibling created it first.
+            case "${GITHUB_REF_NAME}" in
+              ios-v*) rel_title="HappyClaw iOS ${MARKETING_VERSION} (Build ${BUILD_NUMBER})" ;;
+              *) rel_title="HappyClaw ${MARKETING_VERSION}" ;;
+            esac
+            if ! gh release create "${GITHUB_REF_NAME}" \
               --repo "${GITHUB_REPOSITORY}" \
-              --title "HappyClaw iOS ${MARKETING_VERSION} (Build ${BUILD_NUMBER})" \
-              --generate-notes
+              --title "$rel_title" \
+              --generate-notes; then
+              gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1
+            fi
           fi
 
       - name: Remove App Store Connect API key file
@@ -619,8 +637,9 @@ jobs:
 
   macos:
     name: Build & Package HappyClawMac (Xcode 27)
-    # After TestFlight, whatever its outcome: the two jobs never share the Mac at the same time.
-    needs: [resolve, tests, pick-macos, testflight]
+    # Runs in parallel with TestFlight: the self-hosted Mac (M4 Pro 48 GB / 512 GB) has two
+    # independent runner instances with separate RUNNER_TEMP and DerivedData roots.
+    needs: [resolve, tests, pick-macos]
     if: >-
       ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.macos == 'true' &&
           (needs.tests.result == 'success' || needs.tests.result == 'skipped') }}
@@ -736,14 +755,26 @@ jobs:
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             release_tag="${GITHUB_REF_NAME}"
             if gh release view "$release_tag" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-              # A v* tag: the TestFlight job created the release; only add the macOS assets.
+              # Release already exists (pre-created or created concurrently by TestFlight); attach macOS assets.
               gh release upload "$release_tag" "${MAC_DMG_PATH}" "${MAC_ZIP_PATH}" --repo "${GITHUB_REPOSITORY}" --clobber
-            else
-              gh release create "$release_tag" "${MAC_DMG_PATH}" "${MAC_ZIP_PATH}" \
+            elif [[ "$release_tag" == macos-v* ]]; then
+              # macOS-only tag uses macOS-specific title and notes.
+              if ! gh release create "$release_tag" "${MAC_DMG_PATH}" "${MAC_ZIP_PATH}" \
                 --repo "${GITHUB_REPOSITORY}" \
                 --title "HappyClaw macOS ${MARKETING_VERSION} (Build ${BUILD_NUMBER})" \
                 --notes "$(printf '%b' "$notes")" \
-                --verify-tag
+                --verify-tag; then
+                gh release upload "$release_tag" "${MAC_DMG_PATH}" "${MAC_ZIP_PATH}" --repo "${GITHUB_REPOSITORY}" --clobber
+              fi
+            else
+              # Unified v* tag: use unified title and --generate-notes; fall back to upload if TestFlight created it first.
+              if ! gh release create "$release_tag" "${MAC_DMG_PATH}" "${MAC_ZIP_PATH}" \
+                --repo "${GITHUB_REPOSITORY}" \
+                --title "HappyClaw ${MARKETING_VERSION}" \
+                --generate-notes \
+                --verify-tag; then
+                gh release upload "$release_tag" "${MAC_DMG_PATH}" "${MAC_ZIP_PATH}" --repo "${GITHUB_REPOSITORY}" --clobber
+              fi
             fi
             exit 0
           fi

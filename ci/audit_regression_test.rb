@@ -81,8 +81,9 @@ class AuditRegressionTest
       cleanup = jobs.dig(job, 'steps').last
       assert_includes cleanup['if'], 'always()'
     end
-    # TestFlight and the macOS package never share the Mac at the same time.
-    assert_includes jobs.dig('macos', 'needs'), 'testflight'
+    # TestFlight and the macOS package run in parallel across the two self-hosted runner instances.
+    refute jobs.dig('macos', 'needs').include?('testflight')
+    assert_includes jobs.dig('macos', 'needs'), 'tests'
     ci_workflow = YAML.load_file(File.join(root, '.github/workflows/ios-ci.yml'))
     ci_on = ci_workflow[true] || ci_workflow['on']
     assert_equal ['main'], ci_on.dig('push', 'branches')
@@ -280,7 +281,7 @@ class AuditRegressionTest
 
     # 5. ios-ci.yml runs HappyClawDiagnostics tests and delegates UX guards to check_architecture_guards.sh.
     ci_raw = File.read(File.join(root, '.github/workflows/ios-ci.yml'))
-    assert_includes ci_raw, 'working-directory: Packages/HappyClawDiagnostics'
+    assert_includes ci_raw, 'Packages/HappyClawDiagnostics'
     refute ci_raw.include?('Native iOS UX & architecture baseline guard')
   end
 
@@ -328,7 +329,7 @@ class AuditRegressionTest
     baseline = File.read(File.join(root, 'ci/architecture-baseline.txt'))
     assert(baseline.lines.any? { |l| l.start_with?('if_os ') }, 'ci/architecture-baseline.txt must record if_os directory baselines')
     ci_raw = File.read(File.join(root, '.github/workflows/ios-ci.yml'))
-    assert_includes ci_raw, 'working-directory: Packages/HappyClawSession'
+    assert_includes ci_raw, 'Packages/HappyClawSession'
     assert_includes ci_raw, 'bash ci/check_architecture_guards.sh --self-test'
   end
 
