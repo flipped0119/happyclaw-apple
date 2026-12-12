@@ -23,7 +23,7 @@ struct ChatLoadFailedState: View {
     var body: some View {
         VStack(spacing: 12) {
             Image(systemName: "exclamationmark.bubble")
-                .font(.system(size: 34, weight: .regular))
+                .font(.largeTitle)
                 .foregroundStyle(palette.textMuted)
             Text("对话记录没能加载出来")
                 .font(.headline)
