@@ -129,10 +129,18 @@ struct SessionsListContentView: View {
     @ToolbarContentBuilder
     private var conversationListToolbar: some ToolbarContent {
         let layout = HCConversationListToolbarLayout(pendingInboxCount: store.pendingInboxBadgeCount)
+        if usesCardFeed {
+            ToolbarItem(placement: .navigation) {
+                accountAvatarButton
+            }
+        }
         ToolbarItem(placement: .principal) {
             scopeTitleMenu(layout)
         }
         ToolbarItemGroup(placement: .primaryAction) {
+            if usesCardFeed {
+                moreActionsMenu(layout)
+            }
             ForEach(layout.barItems, id: \.self) { item in
                 switch item {
                 case let .action(action):
@@ -140,6 +148,50 @@ struct SessionsListContentView: View {
                 }
             }
         }
+    }
+
+    /// Leading account avatar (iPhone / iPad card feed): opens 设置, where the account lives.
+    private var accountAvatarButton: some View {
+        let user = store.currentUser
+        let name = user?.displayName ?? user?.username ?? ""
+        return Button {
+            HCHaptics.selection()
+            scene.selectedTab = .platform
+        } label: {
+            ZStack {
+                Circle().fill(palette.accent.opacity(0.18))
+                if let emoji = user?.avatarEmoji, !emoji.isEmpty {
+                    Text(emoji).font(.body)
+                } else {
+                    Text(String(name.prefix(1)).uppercased())
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.accent)
+                }
+            }
+            .frame(width: 32, height: 32)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(name.isEmpty ? "账号与设置" : "账号与设置，\(name)")
+        .accessibilityIdentifier("chat-list-account-avatar")
+    }
+
+    /// Round "更多" bar button holding the secondary actions (card feed only; the Mac sidebar keeps
+    /// them inside the title menu).
+    private func moreActionsMenu(_ layout: HCConversationListToolbarLayout) -> some View {
+        Menu {
+            ForEach(Array(layout.menuSections.enumerated()), id: \.offset) { index, section in
+                if index > 0 { Divider() }
+                ForEach(section, id: \.self) { action in
+                    conversationListActionButton(action, inBar: false)
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel("更多操作")
+        .accessibilityIdentifier("chat-list-more-menu")
     }
 
     /// Regular width means the iPad split-view sidebar, whose bar is only about 280pt wide.
@@ -184,7 +236,7 @@ struct SessionsListContentView: View {
                 }
             }
 
-            ForEach(Array(layout.menuSections.enumerated()), id: \.offset) { _, section in
+            ForEach(Array((usesCardFeed ? [] : layout.menuSections).enumerated()), id: \.offset) { _, section in
                 Divider()
                 ForEach(section, id: \.self) { action in
                     conversationListActionButton(action, inBar: false)
