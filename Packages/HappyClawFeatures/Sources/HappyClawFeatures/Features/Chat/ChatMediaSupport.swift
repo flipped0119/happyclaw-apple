@@ -328,8 +328,19 @@ private struct ImageAttachmentLightboxView: View {
         return "\(max(1, bytes / 1024)) KB"
     }
 
+    /// Original-image state for the bottom status pill (fades out once the original is in).
+    private var lightboxStatus: HCLightboxStatus? {
+        if isLoadingOriginal {
+            return .loading(originalSizeLabel.map { "正在加载原图 · \($0)" } ?? "正在加载原图…")
+        }
+        if originalImage != nil {
+            return .done(originalSizeLabel.map { "已加载原图 · \($0)" } ?? "已加载原图")
+        }
+        return nil
+    }
+
     var body: some View {
-        ZStack(alignment: .top) {
+        ZStack {
             Color.black.ignoresSafeArea()
 
             if let image = displayedImage {
@@ -346,95 +357,35 @@ private struct ImageAttachmentLightboxView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            HStack {
-                if isLoadingOriginal {
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(.white)
-                        Text(originalSizeLabel.map { "正在加载原图 (\($0))…" } ?? "正在加载原图…")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.white)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(Capsule().fill(Color.white.opacity(0.18)))
-                } else if originalImage != nil {
-                    Label(originalSizeLabel.map { "已加载原图 · \($0)" } ?? "原图", systemImage: "checkmark.circle.fill")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(Capsule().fill(Color.white.opacity(0.18)))
+        }
+        .hcLightboxChrome(status: lightboxStatus, dismiss: { HCHaptics.light(); dismiss() }) {
+            Button {
+                let bytes = originalRawData ?? Data(base64Encoded: attachment.data)
+                if let bytes, HCChatImageShareHelper.copyImageDataToPasteboard(bytes) {
+                    HCHaptics.success()
+                    store.showToast("已复制原图到剪贴板")
+                } else {
+                    store.showToast("复制图片失败")
                 }
+            } label: { HCLightboxIconLabel(systemName: "doc.on.doc") }
+            .buttonStyle(HCTactileButtonStyle(.icon))
+            .accessibilityLabel("复制图片")
 
-                Spacer()
-
-                HStack(spacing: 10) {
-                    Button {
-                        let bytes = originalRawData ?? Data(base64Encoded: attachment.data)
-                        if let bytes, HCChatImageShareHelper.copyImageDataToPasteboard(bytes) {
-                            HCHaptics.success()
-                            store.showToast("已复制原图到剪贴板")
-                        } else {
-                            store.showToast("复制图片失败")
-                        }
-                    } label: {
-                        Image(systemName: "doc.on.doc")
-                            .hcFont(.meta, weight: .semibold)
-                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
-                            .foregroundStyle(.white)
-                            .frame(width: 38, height: 38)
-                            .contentShape(Circle())
-                            .background(Circle().fill(Color.white.opacity(0.20)))
+            if HCPhotoLibrarySaver.isSupported {
+                Button {
+                    Task {
+                        await saveAttachmentToPhotos(store: store, chatJid: chatJid, messageId: messageId,
+                                                     index: attachmentIndex, attachment: attachment, loadedOriginal: originalRawData)
                     }
-                    .buttonStyle(HCTactileButtonStyle(.icon))
-                    .accessibilityLabel("复制图片")
-
-                    if HCPhotoLibrarySaver.isSupported {
-                        Button {
-                            Task {
-                                await saveAttachmentToPhotos(store: store, chatJid: chatJid, messageId: messageId,
-                                                             index: attachmentIndex, attachment: attachment, loadedOriginal: originalRawData)
-                            }
-                        } label: {
-                            HCLightboxIconLabel(systemName: "square.and.arrow.down")
-                        }
-                        .buttonStyle(HCTactileButtonStyle(.icon))
-                        .accessibilityLabel("保存到相册")
-                    }
-
-                    ShareLink(
-                        item: activeShareTransfer,
-                        preview: SharePreview("HappyClaw 原图")
-                    ) {
-                        Image(systemName: "square.and.arrow.up")
-                            .hcFont(.meta, weight: .semibold)
-                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
-                            .foregroundStyle(.white)
-                            .frame(width: 38, height: 38)
-                            .contentShape(Circle())
-                            .background(Circle().fill(Color.white.opacity(0.20)))
-                    }
-                    .accessibilityLabel("分享图片")
-
-                    Button {
-                        HCHaptics.light()
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .hcFont(.meta, weight: .semibold)
-                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
-                            .foregroundStyle(.white)
-                            .frame(width: 38, height: 38)
-                            .contentShape(Circle())
-                            .background(Circle().fill(Color.white.opacity(0.20)))
-                    }
-                    .buttonStyle(HCTactileButtonStyle(.icon))
-                    .accessibilityLabel("关闭图片预览")
-                }
+                } label: { HCLightboxIconLabel(systemName: "square.and.arrow.down") }
+                .buttonStyle(HCTactileButtonStyle(.icon))
+                .accessibilityLabel("保存到相册")
             }
-            .padding(16)
+
+            ShareLink(item: activeShareTransfer, preview: SharePreview("HappyClaw 原图")) {
+                HCLightboxIconLabel(systemName: "square.and.arrow.up")
+            }
+            .accessibilityLabel("分享图片")
         }
         .task(id: "\(chatJid)#\(messageId)#\(attachmentIndex)") {
             let scope = store.taskScope
@@ -502,17 +453,112 @@ struct HCZoomableLightboxImage: View {
     }
 }
 
-/// Round translucent icon used by the lightbox top bar.
+/// 44pt glass icon used by the lightbox top bar.
 struct HCLightboxIconLabel: View {
     let systemName: String
     var body: some View {
         Image(systemName: systemName)
-            .hcFont(.meta, weight: .semibold)
+            .hcFont(.body, weight: .semibold)
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
             .foregroundStyle(.white)
-            .frame(width: 38, height: 38)
+            .frame(width: HCLightboxLayout.buttonSize, height: HCLightboxLayout.buttonSize)
+            .background(.ultraThinMaterial, in: Circle())
+            .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5))
             .contentShape(Circle())
-            .background(Circle().fill(Color.white.opacity(0.20)))
+    }
+}
+
+enum HCLightboxLayout {
+    /// Minimum tap target; the bar sits below the safe area, never in the status bar / Dynamic Island.
+    static let buttonSize: CGFloat = 44
+    static let barPadding: CGFloat = 12
+    /// How long the "loaded original" pill stays before fading.
+    static let doneStatusSeconds: Double = 2.5
+}
+
+/// Text shown in the bottom pill of an image viewer.
+enum HCLightboxStatus: Equatable {
+    case loading(String)
+    /// Brief confirmation; fades after `HCLightboxLayout.doneStatusSeconds`.
+    case done(String)
+    /// Persistent caption (Markdown alt text).
+    case caption(String)
+
+    var text: String {
+        switch self {
+        case .loading(let t), .done(let t), .caption(let t): t
+        }
+    }
+
+    var fadesOut: Bool { if case .done = self { true } else { false } }
+}
+
+private struct HCLightboxChrome<Actions: View>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let status: HCLightboxStatus?
+    let dismiss: () -> Void
+    @ViewBuilder let actions: () -> Actions
+    @State private var visibleStatus: HCLightboxStatus?
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack(spacing: 10) {
+                    Button(action: dismiss) { HCLightboxIconLabel(systemName: "xmark") }
+                        .buttonStyle(HCTactileButtonStyle(.icon))
+                        .accessibilityLabel("关闭图片预览")
+                        .keyboardShortcut(.cancelAction)
+                    Spacer(minLength: 0)
+                    actions()
+                }
+                .padding(.horizontal, HCLightboxLayout.barPadding)
+                .padding(.vertical, 8)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                ZStack {
+                    if let visibleStatus {
+                        HStack(spacing: 8) {
+                            switch visibleStatus {
+                            case .loading: ProgressView().controlSize(.small).tint(.white)
+                            case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                            case .caption: EmptyView()
+                            }
+                            Text(visibleStatus.text)
+                                .hcFont(.meta, weight: .medium)
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .transition(.opacity)
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .padding(.bottom, 12)
+                .padding(.horizontal, 24)
+            }
+            .environment(\.colorScheme, .dark)
+            .onAppear { visibleStatus = status }
+            .task(id: status) {
+                withAnimation(HCMotion.resolve(.easeInOut(duration: 0.2), reduceMotion: reduceMotion)) { visibleStatus = status }
+                guard let status, status.fadesOut else { return }
+                try? await Task.sleep(for: .seconds(HCLightboxLayout.doneStatusSeconds))
+                guard !Task.isCancelled else { return }
+                withAnimation(HCMotion.resolve(.easeInOut(duration: 0.35), reduceMotion: reduceMotion)) { visibleStatus = nil }
+            }
+    }
+}
+
+extension View {
+    /// Full-screen image viewer chrome: a close button and actions as 44pt glass buttons below
+    /// the safe area, and a status pill above the bottom safe area.
+    func hcLightboxChrome<Actions: View>(
+        status: HCLightboxStatus?,
+        dismiss: @escaping () -> Void,
+        @ViewBuilder actions: @escaping () -> Actions
+    ) -> some View {
+        modifier(HCLightboxChrome(status: status, dismiss: dismiss, actions: actions))
     }
 }
 
