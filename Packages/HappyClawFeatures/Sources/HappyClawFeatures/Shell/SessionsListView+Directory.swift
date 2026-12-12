@@ -16,11 +16,13 @@ extension SessionsListContentView {
             initialSessionsPerWorkspace: AppStore.initialSessionsPerWorkspace,
             unloadedSessionCount: { store.unloadedSessionCount(in: $0) },
             foldsIdleWhenCollapsed: usesCardFeed,
-            keepsVisibleWhenFolded: { wsJid, session in
-                // Live run state (not the list payload's status) plus the open conversation.
+            // Live run state, not the list payload's status: header dot and fold agree.
+            isRunning: { wsJid, session in
                 store.isSessionRunning(workspaceJid: wsJid, sessionId: session.id)
                     || store.isSessionStopping(workspaceJid: wsJid, sessionId: session.id)
-                    || (scene.selectedWorkspaceJid == wsJid && scene.selectedSessionId == session.id)
+            },
+            keepsVisibleWhenFolded: { wsJid, session in
+                scene.selectedWorkspaceJid == wsJid && scene.selectedSessionId == session.id
             }
         )
     }
