@@ -34,9 +34,14 @@ struct HCComposerTextMeasurement {
         return fitting
     }
 
+    /// Top and bottom text inset that centres one line of text inside `minHeight`.
+    static func verticalInset(minHeight: CGFloat, lineHeight: CGFloat) -> CGFloat {
+        max(0, floor((minHeight - lineHeight) / 2))
+    }
+
     /// Clamps the fitted height between one line (or `minHeight`) and `lineLimit` lines.
-    static func resolve(fitting: CGFloat, lineHeight: CGFloat, minHeight: CGFloat, lineLimit: Int) -> (height: CGFloat, scrolls: Bool) {
-        let maxHeight = ceil(lineHeight * CGFloat(max(lineLimit, 1)))
+    static func resolve(fitting: CGFloat, lineHeight: CGFloat, minHeight: CGFloat, lineLimit: Int, verticalInset: CGFloat = 0) -> (height: CGFloat, scrolls: Bool) {
+        let maxHeight = ceil(lineHeight * CGFloat(max(lineLimit, 1)) + verticalInset * 2)
         return (min(max(fitting, minHeight, lineHeight), maxHeight), fitting > maxHeight)
     }
 }

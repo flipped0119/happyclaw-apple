@@ -320,6 +320,7 @@ struct GlassChatComposer: View {
                         placeholder: HCComposerPlaceholder.text(streaming: streaming, steer: scene.composerFollowUpMode == .steer),
                         lineLimit: textLineLimit.upperBound,
                         minHeight: isCapsule ? 44 : textMinHeight,
+                        centersSingleLine: isCapsule,
                         textColor: palette.textPrimary,
                         placeholderColor: palette.textSecondary,
                         returnKeySends: scene.environment.preferences.appearance.returnKeySendsMessage,

@@ -15,6 +15,8 @@ struct HCComposerTextView: UIViewRepresentable {
     var placeholder: String
     var lineLimit: Int
     var minHeight: CGFloat
+    /// Centres a single line inside `minHeight` (the capsule composer); otherwise text sits at the top.
+    var centersSingleLine: Bool = false
     var textColor: Color
     var placeholderColor: Color
     var returnKeySends: Bool
@@ -70,6 +72,15 @@ struct HCComposerTextView: UIViewRepresentable {
         }
         context.coordinator.lastSyncedText = text
         view.textColor = UIColor(textColor)
+        // Centre a single line inside minHeight: the text and placeholder sat on the top edge.
+        let inset = centersSingleLine
+            ? HCComposerTextMeasurement.verticalInset(minHeight: minHeight, lineHeight: view.font?.lineHeight ?? 20)
+            : 0
+        if view.textContainerInset.top != inset {
+            view.textContainerInset = UIEdgeInsets(top: inset, left: 0, bottom: inset, right: 0)
+            view.placeholderTop?.constant = inset
+            view.invalidateIntrinsicContentSize()
+        }
         view.placeholderLabel.text = placeholder
         view.placeholderLabel.textColor = UIColor(placeholderColor)
         view.placeholderLabel.isHidden = HCComposerFocusPolicy.hidesPlaceholder(boundText: text, fieldText: view.text)
@@ -86,7 +97,8 @@ struct HCComposerTextView: UIViewRepresentable {
             ceil(view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
         }
         let (height, shouldScroll) = HCComposerTextMeasurement.resolve(
-            fitting: fitting, lineHeight: lineHeight, minHeight: minHeight, lineLimit: lineLimit
+            fitting: fitting, lineHeight: lineHeight, minHeight: minHeight, lineLimit: lineLimit,
+            verticalInset: view.textContainerInset.top
         )
         context.coordinator.desiredScrollEnabled = shouldScroll
         if view.isScrollEnabled != shouldScroll { context.coordinator.requestSync(view) }
@@ -173,6 +185,7 @@ final class HCComposerCompositionCommitter {
 final class HCComposerUITextView: UITextView {
     weak var coordinator: HCComposerTextView.Coordinator?
     let placeholderLabel = UILabel()
+    var placeholderTop: NSLayoutConstraint?
 
     override init(frame: CGRect, textContainer: NSTextContainer?) {
         super.init(frame: frame, textContainer: textContainer)
@@ -182,9 +195,11 @@ final class HCComposerUITextView: UITextView {
         placeholderLabel.isAccessibilityElement = false
         placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(placeholderLabel)
+        let top = placeholderLabel.topAnchor.constraint(equalTo: topAnchor)
+        placeholderTop = top
         NSLayoutConstraint.activate([
             placeholderLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            placeholderLabel.topAnchor.constraint(equalTo: topAnchor),
+            top,
             placeholderLabel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor),
         ])
     }
