@@ -422,7 +422,7 @@ struct ChatScrollControllerTests {
         h.controller.handle(.timelineReshaped)
         #expect(h.adapter.commands.first == .bottom(animated: false))
         await h.clock.run(for: .seconds(2))
-        #expect(h.adapter.commands.contains(.row(h.tailId, .bottom, animated: false)) || h.adapter.commands.contains(.rebuild))
+        #expect(h.adapter.commands.contains(.rebuild))
         #expect(h.controller.followLatch.isFollowing)
     }
 

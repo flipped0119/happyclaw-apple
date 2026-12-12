@@ -442,6 +442,7 @@ extension ChatFeatureView {
     /// The rendered tail the list lays out, for `ChatTimelineShape.isReshaped`.
     var timelineShape: ChatTimelineShape {
         ChatTimelineShape(
+            sessionKey: scene.activeSessionKey,
             rendered: renderWindow.visible(scene.activeMessages, sessionKey: scene.activeSessionKey, including: renderTargetId),
             showsLiveTurn: showsLiveTurn
         )

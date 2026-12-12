@@ -28,16 +28,26 @@ struct ChatTimelineShapeTests {
         newIds.insert("steer", at: 9)
         #expect(ChatTimelineShape.isReshaped(from: old, to: ChatTimelineShape(tailIds: newIds, showsLiveTurn: true)))
         #expect(ChatTimelineShape.isReshaped(from: old, to: ChatTimelineShape(tailIds: ids(0..<10), showsLiveTurn: false)))
+        // A reply that finishes normally hands over to its final row: not a reshape.
+        #expect(!ChatTimelineShape.isReshaped(from: old, to: ChatTimelineShape(tailIds: ids(0..<11), showsLiveTurn: false)))
         #expect(ChatTimelineShape.isReshaped(from: old, to: ChatTimelineShape(tailIds: ids(0..<9), showsLiveTurn: true)))
     }
 
     @Test func reorderAndRowsAboveOldTopAreReshaped() {
         let old = ChatTimelineShape(tailIds: ["a", "b", "c"], showsLiveTurn: false)
         #expect(ChatTimelineShape.isReshaped(from: old, to: ChatTimelineShape(tailIds: ["a", "c", "b"], showsLiveTurn: false)))
-        #expect(ChatTimelineShape.isReshaped(from: old, to: ChatTimelineShape(tailIds: ["x", "a", "b", "c"], showsLiveTurn: false)))
+        // Older rows revealed above a short window are not a reshape.
+        #expect(!ChatTimelineShape.isReshaped(from: old, to: ChatTimelineShape(tailIds: ["x", "a", "b", "c"], showsLiveTurn: false)))
+        #expect(ChatTimelineShape.isReshaped(from: old, to: ChatTimelineShape(tailIds: ["a", "x", "b", "c"], showsLiveTurn: false)))
         #expect(ChatTimelineShape.isReshaped(from: old, to: ChatTimelineShape(tailIds: ["x", "y"], showsLiveTurn: false)))
         #expect(!ChatTimelineShape.isReshaped(from: ChatTimelineShape(tailIds: [], showsLiveTurn: false),
                                               to: ChatTimelineShape(tailIds: ["x"], showsLiveTurn: false)))
+    }
+
+    @Test func sessionSwitchIsNotReshaped() {
+        let old = ChatTimelineShape(sessionKey: "a", tailIds: ["a1", "a2"], showsLiveTurn: true)
+        let new = ChatTimelineShape(sessionKey: "b", tailIds: ["b1"], showsLiveTurn: false)
+        #expect(!ChatTimelineShape.isReshaped(from: old, to: new))
     }
 
     /// A pinned window whose first row is replaced (local echo -> server id) after more rows were

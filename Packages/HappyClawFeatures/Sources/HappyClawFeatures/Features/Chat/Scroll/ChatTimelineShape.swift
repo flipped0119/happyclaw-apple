@@ -10,32 +10,36 @@ struct ChatTimelineShape: Equatable {
     /// 参与比较的末尾行数；更早的行在视口外，变化不影响贴底。
     static let trackedTailCount = 24
 
+    let sessionKey: String?
     let tailIds: [String]
     let showsLiveTurn: Bool
 
-    init<Messages: Collection>(rendered: Messages, showsLiveTurn: Bool) where Messages.Element: Identifiable, Messages.Element.ID == String {
-        tailIds = rendered.suffix(Self.trackedTailCount).map(\.id)
-        self.showsLiveTurn = showsLiveTurn
+    init<Messages: Collection>(sessionKey: String?, rendered: Messages, showsLiveTurn: Bool) where Messages.Element: Identifiable, Messages.Element.ID == String {
+        self.init(sessionKey: sessionKey, tailIds: rendered.suffix(Self.trackedTailCount).map(\.id), showsLiveTurn: showsLiveTurn)
     }
 
-    init(tailIds: [String], showsLiveTurn: Bool) {
+    init(sessionKey: String? = nil, tailIds: [String], showsLiveTurn: Bool) {
+        self.sessionKey = sessionKey
         self.tailIds = Array(tailIds.suffix(Self.trackedTailCount))
         self.showsLiveTurn = showsLiveTurn
     }
 
     /// 从 `old` 变到 `new` 是否不只是在末尾追加：有行插到已有行之间、被撤下或换了顺序，
-    /// 或者正在回复的行被撤下。纯追加（发消息、新回复、新一轮开始）交给 `messagesArrived`。
+    /// 或者正在回复的行被撤下而末尾没有接上新行。纯追加（发消息、新回复、回复正常结束）、
+    /// 在顶部补上更早的行和切换会话（由会话定位负责）都不算。
     static func isReshaped(from old: ChatTimelineShape, to new: ChatTimelineShape) -> Bool {
-        if old.showsLiveTurn && !new.showsLiveTurn { return true }
-        guard old.tailIds != new.tailIds else { return false }
-        // 末尾追加时 old 最早的几行会滑出 suffix：找 old 中仍在 new 里的最早一行，它必须是
-        // new 的第一行，且 old 从它开始原样是 new 的前缀，否则就是中间插入、删除或重排。
+        guard old.sessionKey == new.sessionKey, old != new else { return false }
+        if old.tailIds.isEmpty { return false }
+        // old 中仍在 new 里的最早一行；末尾追加时更早的行会滑出 suffix。
         guard let first = old.tailIds.firstIndex(where: { new.tailIds.contains($0) }),
-              let start = new.tailIds.firstIndex(of: old.tailIds[first]) else {
-            return !old.tailIds.isEmpty
-        }
+              let start = new.tailIds.firstIndex(of: old.tailIds[first]) else { return true }
         let kept = old.tailIds[first...]
-        let head = new.tailIds[start...].prefix(kept.count)
-        return start != 0 || !head.elementsEqual(kept)
+        // old 从这一行起必须原样连续出现在 new 里；它前面多出的行只能是顶部补上的更早消息
+        // （此时 old 没有行滑出），否则就是中间插入、删除或重排。
+        guard new.tailIds[start...].prefix(kept.count).elementsEqual(kept),
+              start == 0 || first == 0 else { return true }
+        let appended = new.tailIds.count > start + kept.count
+        // 正在回复的行撤下：回复正常结束时末尾会接上最终消息；没有新行接上就是被中断。
+        return old.showsLiveTurn && !new.showsLiveTurn && !appended
     }
 }
