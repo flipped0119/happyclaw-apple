@@ -269,7 +269,7 @@ enum HCWorkspaceDirectoryRowKind: Equatable, Sendable {
     case collapse(workspaceJid: String, initialLimit: Int)
     /// Card feed: a collapsed workspace keeps its running sessions visible and folds the idle
     /// ones into this single row (「还有 N 个空闲」); tapping it expands the workspace.
-    case idleFold(workspaceJid: String, count: Int)
+    case idleFold(workspaceJid: String, count: Int, includesUnloaded: Bool)
 }
 
 struct HCWorkspaceDirectoryRow: Identifiable, Equatable, Sendable {
@@ -463,7 +463,8 @@ enum HCWorkspaceDirectoryLayout {
         visibleSessionLimit: (String) -> Int,
         initialSessionsPerWorkspace: Int,
         unloadedSessionCount: (String) -> Int = { _ in 0 },
-        foldsIdleWhenCollapsed: Bool = false
+        foldsIdleWhenCollapsed: Bool = false,
+        isSelected: (String, SessionInfo) -> Bool = { _, _ in false }
     ) -> [HCWorkspaceDirectoryRow] {
         let isSearching = !trimmedQuery.isEmpty
         var result: [HCWorkspaceDirectoryRow] = []
@@ -498,7 +499,9 @@ enum HCWorkspaceDirectoryLayout {
 
             guard isExpanded else {
                 if foldsIdleWhenCollapsed {
-                    let running = allSessions.filter(\.isRunning)
+                    // Directory rows only know the running state; the selected session stays too so
+                    // the open conversation never vanishes from the list.
+                    let running = allSessions.filter { $0.isRunning || isSelected(workspace.jid, $0) }
                     for session in running {
                         result.append(
                             HCWorkspaceDirectoryRow(
@@ -507,12 +510,12 @@ enum HCWorkspaceDirectoryLayout {
                             )
                         )
                     }
-                    let idle = allSessions.count - running.count + unloaded
-                    if idle > 0 {
+                    let hidden = allSessions.count - running.count + unloaded
+                    if hidden > 0 {
                         result.append(
                             HCWorkspaceDirectoryRow(
                                 id: "ws-idle#\(workspace.jid)",
-                                kind: .idleFold(workspaceJid: workspace.jid, count: idle)
+                                kind: .idleFold(workspaceJid: workspace.jid, count: hidden, includesUnloaded: unloaded > 0)
                             )
                         )
                     }

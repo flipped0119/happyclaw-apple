@@ -15,7 +15,10 @@ extension SessionsListContentView {
             visibleSessionLimit: { store.visibleSessionLimit(for: $0) },
             initialSessionsPerWorkspace: AppStore.initialSessionsPerWorkspace,
             unloadedSessionCount: { store.unloadedSessionCount(in: $0) },
-            foldsIdleWhenCollapsed: usesCardFeed
+            foldsIdleWhenCollapsed: usesCardFeed,
+            isSelected: { wsJid, session in
+                scene.selectedWorkspaceJid == wsJid && scene.selectedSessionId == session.id
+            }
         )
     }
 
@@ -177,7 +180,7 @@ extension SessionsListContentView {
             }
             .padding(.leading, directoryChildIndent)
             .listRowBackground(directoryRowBackground)
-        case let .idleFold(workspaceJid, count):
+        case let .idleFold(workspaceJid, count, includesUnloaded):
             Button {
                 HCHaptics.light()
                 withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
@@ -185,7 +188,7 @@ extension SessionsListContentView {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Text("还有 \(count) 个空闲")
+                    Text(includesUnloaded ? "还有 \(count) 个会话" : "还有 \(count) 个空闲")
                         .font(.subheadline)
                         .foregroundStyle(palette.textSecondary)
                     Spacer(minLength: 4)

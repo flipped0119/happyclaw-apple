@@ -71,10 +71,30 @@ struct SessionListRedesignTests {
             foldsIdleWhenCollapsed: true
         )
         #expect(rows.map(\.id) == ["ws-header#web:p", "web:p#s2", "ws-idle#web:p"])
-        if case .idleFold(_, let count)? = rows.last?.kind { #expect(count == 3) } else { Issue.record("no fold row") }
+        if case .idleFold(_, let count, let unloaded)? = rows.last?.kind { #expect(count == 3); #expect(!unloaded) } else { Issue.record("no fold row") }
         let groups = HCWorkspaceDirectoryLayout.groups(rows)
         #expect(groups.count == 1)
         #expect(groups.first?.rows.count == 2)
+    }
+
+    @Test func collapsedWorkspaceKeepsSelectedSession() {
+        let ws = WorkspaceGroup(jid: "web:p", name: "项目", folder: "p", isHome: false, isMyHome: false)
+        let sessions: [SessionInfo] = (1...3).map { i in
+            SessionInfo(id: "s\(i)", name: "会话\(i)", status: "idle", createdAt: "2026-12-06T00:00:00Z")
+        }
+        let rows = HCWorkspaceDirectoryLayout.rows(
+            workspaces: [ws], sessionsByWorkspace: [ws.jid: sessions], trimmedQuery: "",
+            isLoadingSessions: false, isWorkspaceExpanded: { _ in false },
+            visibleSessionLimit: { _ in 6 }, initialSessionsPerWorkspace: 6,
+            unloadedSessionCount: { _ in 4 },
+            foldsIdleWhenCollapsed: true,
+            isSelected: { _, s in s.id == "s3" }
+        )
+        #expect(rows.map(\.id) == ["ws-header#web:p", "web:p#s3", "ws-idle#web:p"])
+        if case .idleFold(_, let count, let unloaded)? = rows.last?.kind {
+            #expect(count == 6)
+            #expect(unloaded)
+        } else { Issue.record("no fold row") }
     }
 
     @Test func cardWidthIsCapped() {
