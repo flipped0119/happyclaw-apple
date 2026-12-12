@@ -212,6 +212,8 @@ final class ChatScrollController {
             cancelAll()
         case let .messagesArrived(oldTailId, newTailId):
             messagesArrived(oldTailId: oldTailId, newTailId: newTailId)
+        case .timelineReshaped:
+            timelineReshaped()
         case .placementRequested:
             placementRequested()
         case .streamDeltaArrived:

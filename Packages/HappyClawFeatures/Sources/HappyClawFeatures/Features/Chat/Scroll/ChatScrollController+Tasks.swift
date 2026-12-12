@@ -154,6 +154,23 @@ extension ChatScrollController {
         arbitrator.endForegroundVerification()
     }
 
+    // MARK: - Reshaped tail
+
+    /// A reader following the bottom stays there: land again after the reshaped rows lay out,
+    /// with the settle pass that rebuilds a blank viewport. A reader in history keeps the spot,
+    /// unless the reshape left the viewport past the content (blank), which is recovered.
+    func timelineReshaped() {
+        guard placement.acceptsEvents(forActiveSession: environment.activeSessionKey()),
+              hasSettledInitialScroll, !isUserScrolling,
+              !environment.messages().isEmpty else { return }
+        if followLatch.isFollowing {
+            cancelPlacementWork(keepVerification: true)
+            settleInitialScrollToBottom()
+        } else if isGeometryStranded {
+            perform(.recoverStranded)
+        }
+    }
+
     // MARK: - Surface rebuild
 
     /// Re-materializes a blank viewport and lands again: on the newest message, or on the
