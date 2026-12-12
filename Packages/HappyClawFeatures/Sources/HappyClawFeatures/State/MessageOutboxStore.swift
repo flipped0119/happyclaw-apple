@@ -1,4 +1,5 @@
 import Foundation
+import HappyClawCore
 import HappyClawKit
 
 /// Outcome of loading the persisted Outbox manifest with per-entry fault tolerance.
@@ -96,7 +97,7 @@ public enum HCMessageOutboxStore {
             }
             // Version 1 originally stored dates as whole-second ISO 8601 strings.
             let text = try value.decode(String.self)
-            guard let date = ISO8601DateFormatter().date(from: text) else {
+            guard let date = HCISO8601.plain.date(from: text) else {
                 throw DecodingError.dataCorruptedError(in: value, debugDescription: "Invalid outbox date")
             }
             return date

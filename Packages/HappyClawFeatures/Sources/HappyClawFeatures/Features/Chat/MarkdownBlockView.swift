@@ -43,9 +43,11 @@ struct MarkdownProseText: View {
                     browserURL: browserURL
                 )
                 .equatable()
+                // Per-block, not on the whole stack: a container-level textSelection makes every
+                // streaming re-render re-propagate selection state across all blocks.
+                .modifier(HCConditionalTextSelection(enabled: allowSelection))
             }
         }
-        .modifier(HCConditionalTextSelection(enabled: allowSelection))
         .onChange(of: isStreaming, initial: true) { _, streaming in
             if streaming {
                 if streamingParser == nil { streamingParser = MarkdownStreamingParser() }

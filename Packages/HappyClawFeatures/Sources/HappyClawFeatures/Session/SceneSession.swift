@@ -172,16 +172,12 @@ public final class SceneSession: Identifiable {
     public var activeMessages: [ChatMessage] {
         guard let key = activeSessionKey else { return [] }
         let backing = store
-        let pending = backing.pendingOutgoing.values
-            .filter { $0.sessionKey == key }
-            .sorted { $0.id < $1.id }
-            .map { $0.message(sender: backing.currentUser?.id ?? "me", senderName: backing.currentUser?.displayName ?? "我") }
-        return activeMessagesMemo.timeline(for: ActiveMessagesMemo.Inputs(
-            sessionKey: key,
-            messages: backing.messagesBySessionKey[key] ?? [],
-            pending: pending,
-            queuedFollowUpIds: Set((backing.followUpsBySessionKey[key] ?? []).map(\.id))
-        ))
+        // currentUser is read only when there is pending outbox work, so a profile refresh
+        // doesn't invalidate chat views that have none.
+        return activeMessagesMemo.timeline(
+            sessionKey: key, messages: backing.messagesBySessionKey[key] ?? [],
+            pendingOutgoing: backing.pendingOutgoing, followUps: backing.followUpsBySessionKey[key] ?? [],
+            sender: backing.currentUser?.id ?? "me", senderName: backing.currentUser?.displayName ?? "我")
     }
 
     public var activeHasMoreMessages: Bool {

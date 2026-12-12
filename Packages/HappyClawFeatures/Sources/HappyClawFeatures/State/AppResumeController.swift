@@ -395,6 +395,25 @@ final class AppStoreSyncExecutor: SyncExecuting {
         }
     }
 
+    /// A full delta page means the gap may be larger: page normally instead.
+    nonisolated static let deltaPageLimit = 50
+
+    /// The newest confirmed `ingest_sequence` to resync after, or nil when only a latest page is safe
+    /// (disk-cache placeholders still need replacing, or nothing confirmed is loaded).
+    nonisolated static func deltaCursor(existing: [ChatMessage], hasPlaceholders: Bool) -> Int? {
+        guard !hasPlaceholders else { return nil }
+        return existing.lazy.filter { !SessionMessageDiskCachePolicy.isEphemeralMessage($0) }.compactMap(\.ingestSequence).max()
+    }
+
+    /// Confirmed rows already loaded plus the delta, oldest first; reconciled like a latest page that overlaps them.
+    nonisolated static func mergeDelta(existing: [ChatMessage], delta: [ChatMessage]) -> [ChatMessage] {
+        let deltaIds = Set(delta.map(\.id))
+        let confirmed = existing.filter {
+            !SessionMessageDiskCachePolicy.isEphemeralMessage($0) && $0.ingestSequence != nil && !deltaIds.contains($0.id)
+        }
+        return (confirmed + delta).sorted { ($0.ingestSequence ?? 0) < ($1.ingestSequence ?? 0) }
+    }
+
     private static func resyncSession(
         key: String,
         domains: Set<HCSyncDomain>,
@@ -409,9 +428,20 @@ final class AppStoreSyncExecutor: SyncExecuting {
         let live = { !Task.isCancelled && store.apiClient === client }
         let liveGen = store.currentLiveMessageGen(for: key)
 
+        let existing = store.messagesBySessionKey[key] ?? []
+        let deltaCursor = Self.deltaCursor(existing: existing,
+            hasPlaceholders: !(store.cachePlaceholderIdsBySessionKey[key]?.isEmpty ?? true))
+        let storedHasMore = store.hasMoreMessagesBySessionKey[key] ?? true
         async let pageResult: (messages: [ChatMessage], hasMore: Bool)? = {
             guard domains.contains(.messages) else { return nil }
             do {
+                if let deltaCursor {
+                    let delta = try await client.fetchMessagesAfter(workspaceJid: workspaceJid, sessionId: sid,
+                        afterSequence: deltaCursor, limit: Self.deltaPageLimit)
+                    if delta.honored && delta.messages.count < Self.deltaPageLimit {
+                        return (Self.mergeDelta(existing: existing, delta: delta.messages), storedHasMore)
+                    }
+                }
                 return try await client.fetchMessagesPage(workspaceJid: workspaceJid, sessionId: sid)
             } catch {
                 HCDiagnosticSink.record(

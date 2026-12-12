@@ -10,6 +10,8 @@ struct ChatRenderWindow: Equatable {
     static let pageSize = 40
     /// 包含跳转目标时，在目标上方多留的行数，免得目标贴着窗口顶部触发分页。
     static let targetMargin = 4
+    /// 渲染行数上限：超过它、且回到底部空闲时，窗口收回到末尾 `pageSize` 条。
+    static let maxRendered = 120
 
     private(set) var sessionKey: String?
     private(set) var startId: String?
@@ -47,10 +49,24 @@ struct ChatRenderWindow: Equatable {
         return true
     }
 
-    /// 放出全部已在本地的消息（例如网络分页拿到更早一页之后）。
+    /// 网络分页拿到更早一页之后放出一页（而不是全部），长历史不会一次排版上百行。
     mutating func revealAll<Message: Identifiable>(_ messages: [Message], sessionKey: String?) where Message.ID == String {
         guard !messages.isEmpty else { return }
-        pin(0, in: messages, sessionKey: sessionKey)
+        revealOlder(messages, sessionKey: sessionKey)
+    }
+
+    /// 渲染行数超过 `maxRendered` 时收回到末尾 `pageSize` 条；返回是否收回。
+    /// 只在停在底部、没有流式输出、手指没在滑时调用，调用方随后重新贴底。
+    @discardableResult
+    mutating func collapseToTail<Message: Identifiable>(
+        _ messages: [Message],
+        sessionKey: String?,
+        including targetId: String? = nil
+    ) -> Bool where Message.ID == String {
+        let start = startIndex(in: messages, sessionKey: sessionKey, including: targetId)
+        guard messages.count - start > Self.maxRendered else { return false }
+        pin(max(0, messages.count - Self.pageSize), in: messages, sessionKey: sessionKey)
+        return true
     }
 
     /// 把窗口固定在当前起点（打开会话或首批消息到达时调用，已固定则不变）。

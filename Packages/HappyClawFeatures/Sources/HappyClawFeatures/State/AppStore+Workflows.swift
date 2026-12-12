@@ -51,14 +51,16 @@ extension AppStore {
     }
 
     public var inboxItems: [PendingInboxItem] {
-        var settledQuestions: [String: String] = [:]
+        var localQuestions: [String: PendingInbox.LocalSettledQuestion] = [:]
         for (key, messages) in messagesBySessionKey {
             var stepsByTurn: [String: [StreamingStep]] = [:]
             for message in messages {
                 if let turn = message.turnId { stepsByTurn[turn] = turnTracesByKey[turnTraceCacheKey(chatJid: key, turnId: turn)]?.resolvedSteps }
             }
-            settledQuestions[key] = PendingInbox.unansweredQuestion(messages: messages, stepsByTurn: stepsByTurn)
+            localQuestions[key] = PendingInbox.settledQuestion(messages: messages, stepsByTurn: stepsByTurn)
         }
+        let settledQuestions = PendingInbox.mergedSettledQuestions(local: localQuestions,
+            server: sharedData.inboxQuestionsStore.serverQuestions, messagesByKey: messagesBySessionKey)
         let ledger = sharedData.automationsStore
         return PendingInbox.build(workspaces: workspaces, sessions: sessionsByWorkspace, reducers: reducerBySessionKey,
             runnerStates: runnerStates, workItems: sharedData.workItemsStore.items, automations: ledger.items,
@@ -137,99 +139,7 @@ extension AppStore {
     }
 }
 
-private struct InboxSessionRead: Sendable {
-    let workspaceJid: String
-    let sessionId: String
-    let key: String
-    let reconcileGen: Int
-    let liveGen: UInt64
-    let page: (messages: [ChatMessage], hasMore: Bool)?
-    let traces: [TurnTraceData]
-    let error: String?
-}
-
 extension AppStore {
-    /// Fetch each session's recent turn, with four sessions in flight at most.
-    /// Persisted AskUserQuestion steps remain pending after the runner has settled.
-    func refreshInboxQuestions(skipSessionKeys: Set<String> = []) async {
-        let scope = taskScope
-        guard let client = apiClient else { return }
-        let addresses = workspaces.flatMap { workspace in
-            (sessionsByWorkspace[workspace.jid] ?? []).compactMap { session -> (String, String)? in
-                let key = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: session.id)
-                if skipSessionKeys.contains(key) { return nil }
-                return (workspace.jid, session.id)
-            }
-        }
-        var errors: [String] = []
-        await withTaskGroup(of: InboxSessionRead.self) { group in
-            var index = 0
-            @MainActor func enqueue(_ address: (String, String)) {
-                let (jid, sid) = address
-                let key = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: sid)
-                let reconcileGen = authoritativeMessageReconcileGenBySessionKey[key] ?? 0
-                let liveGen = currentLiveMessageGen(for: key)
-                group.addTask {
-                    do {
-                        let page = try await client.fetchMessagesPage(workspaceJid: jid, sessionId: sid, limit: 50)
-                        var traces: [TurnTraceData] = []
-                        var seen: Set<String> = []
-                        var traceError: String?
-                        for message in page.messages.reversed() where !message.isHiddenFollowUpInTimeline {
-                            if !message.isFromMe { break }
-                            if message.hasTrace == true, let turn = message.turnId, seen.insert(turn).inserted {
-                                do { traces.append(try await client.fetchTurnTrace(chatJid: key, turnId: turn)) }
-                                catch { traceError = error.localizedDescription }
-                            }
-                        }
-                        return InboxSessionRead(
-                            workspaceJid: jid,
-                            sessionId: sid,
-                            key: key,
-                            reconcileGen: reconcileGen,
-                            liveGen: liveGen,
-                            page: page,
-                            traces: traces,
-                            error: traceError
-                        )
-                    } catch {
-                        return InboxSessionRead(
-                            workspaceJid: jid,
-                            sessionId: sid,
-                            key: key,
-                            reconcileGen: reconcileGen,
-                            liveGen: liveGen,
-                            page: nil,
-                            traces: [],
-                            error: error.localizedDescription
-                        )
-                    }
-                }
-            }
-            while index < min(4, addresses.count) { enqueue(addresses[index]); index += 1 }
-            for await result in group {
-                guard scope.isActive else { group.cancelAll(); return }
-                let sessionStillExists = sessionsByWorkspace[result.workspaceJid]?.contains(where: { $0.id == result.sessionId }) == true
-                let currentReconcileGen = authoritativeMessageReconcileGenBySessionKey[result.key] ?? 0
-                if let page = result.page,
-                   sessionStillExists,
-                   currentReconcileGen == result.reconcileGen {
-                    _ = reconcileLatestMessagesPage(
-                        fresh: page.messages,
-                        hasMore: page.hasMore,
-                        for: result.key,
-                        startedAtLiveGen: result.liveGen
-                    )
-                    // One assignment per batch: turnTracesByKey's didSet copies and re-orders on each write.
-                    turnTracesByKey.merge(result.traces.map { (turnTraceCacheKey(chatJid: result.key, turnId: $0.turnId), $0) }) { $1 }
-                }
-                if let error = result.error { errors.append(error) }
-                if index < addresses.count { enqueue(addresses[index]); index += 1 }
-            }
-        }
-        guard scope.isActive else { return }
-        domainErrors[PlatformDomainKey.inboxQuestions] = errors.isEmpty ? nil : "部分会话提问同步失败（\(errors.count)）：\(errors.first ?? "")"
-    }
     func loadInboxTrace(chatJid: String, turnId: String) async {
         guard let client = apiClient else { return }
         let key = turnTraceCacheKey(chatJid: chatJid, turnId: turnId)

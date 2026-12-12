@@ -29,6 +29,7 @@ private final class SessionPagingTransport: HTTPTransport, @unchecked Sendable {
     let lock = NSLock()
     var server = Server(sessions: [])
     var requests: [(limit: Int?, offset: Int?)] = []
+    /// `cursor` and `view` of each agents request.
     /// `sessions_limit` of each `GET /api/groups` request (`nil` when absent).
     var groupsRequests: [Int?] = []
     private var pendingPermits = 0

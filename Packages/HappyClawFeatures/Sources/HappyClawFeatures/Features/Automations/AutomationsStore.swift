@@ -1,4 +1,5 @@
 import Foundation
+import HappyClawCore
 import Observation
 import HappyClawKit
 import HappyClawSession
@@ -175,7 +176,7 @@ public final class AutomationsStore {
             guard !unread.isEmpty else { return }
             try await client.markAutomationRunsRead(id: id, runIds: unread)
             guard self.actionToken == token, access.isCurrent() else { return }
-            self.markRunsRead(id: id, runIDs: Set(unread), at: ISO8601DateFormatter().string(from: Date()))
+            self.markRunsRead(id: id, runIDs: Set(unread), at: HCISO8601.plain.string(from: Date()))
             access.updateBadge()
         }
     }
