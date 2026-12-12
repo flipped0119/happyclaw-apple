@@ -70,7 +70,10 @@ extension ChatFeatureView {
                             ChatLoadingPlaceholder()
                                 .frame(minHeight: 120)
                         } else if scene.activeMessages.isEmpty && !showsLiveTurn {
-                            emptyConversationHero
+                            switch ChatEmptySurface.resolve(chatError: store.chatError) {
+                            case .loadFailed(let message): ChatLoadFailedState(message: message)
+                            case .hero: emptyConversationHero
+                            }
                         } else {
                             let rendered = renderWindow.visible(scene.activeMessages, sessionKey: scene.activeSessionKey, including: renderTargetId)
                             if scene.activeHasMoreMessages || rendered.startIndex > 0 {
@@ -142,7 +145,7 @@ extension ChatFeatureView {
                             }
                         }
 
-                        if let error = store.chatError {
+                        if let error = store.chatError, !(scene.activeMessages.isEmpty && !showsLiveTurn) {
                             ChatErrorBanner(message: error)
                         }
 

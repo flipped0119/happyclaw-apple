@@ -18,7 +18,7 @@ public enum SessionStatusFilter: String, CaseIterable, Identifiable, Hashable, S
         case .all: return "全部"
         case .unreadDone: return "完成未看"
         case .running: return "运行中"
-        case .waiting: return "排队/等待"
+        case .waiting: return "等待"
         case .failed: return "出错"
         }
     }

@@ -45,7 +45,7 @@ struct SessionStatusFilterBar: View {
     var body: some View {
         HStack(spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     ForEach(SessionStatusFilter.allCases) { filter in
                         chip(filter)
                     }
@@ -53,6 +53,12 @@ struct SessionStatusFilterBar: View {
                 .padding(.horizontal, SessionCardMetrics.outerInset)
                 .padding(.vertical, 2)
             }
+            .mask(
+                LinearGradient(
+                    stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
+                    startPoint: .leading, endPoint: .trailing
+                )
+            )
             Menu {
                 Picker("筛选", selection: Binding(get: { selected }, set: { onSelect($0) })) {
                     ForEach(SessionStatusFilter.allCases) { filter in
@@ -87,7 +93,7 @@ struct SessionStatusFilterBar: View {
                     .foregroundStyle(isSelected ? palette.onAccent.opacity(0.85) : palette.textMuted)
             }
             .foregroundStyle(isSelected ? palette.onAccent : palette.textPrimary)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(Capsule().fill(isSelected ? palette.accent : palette.groupedCard))
             .overlay(Capsule().strokeBorder(palette.border.opacity(isSelected ? 0 : 0.6), lineWidth: 0.5))
