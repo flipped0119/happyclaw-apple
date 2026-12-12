@@ -38,6 +38,10 @@ extension SceneSession {
         backing.tracePrefetchTask?.cancel()
         backing.tracePrefetchTask = nil
         hasProvisionalCacheSeed = isProvisionalSeed
+        // Images picked while no session was selected (cold start before the seed lands, an empty
+        // workspace) live only in `composerAttachments`: `attachmentsBySessionKey` has no key for
+        // them, so the restore below used to replace them with the target's empty entry.
+        let unkeyedAttachments = activeSessionKey == nil ? composerAttachments : []
 
         selectedWorkspaceJid = workspaceJid
         selectedSessionId = sessionId
@@ -70,6 +74,9 @@ extension SceneSession {
             if replyingToMessageBySessionKey[key] == nil {
                 replyingToMessageBySessionKey[key] = pending.quotedReply
             }
+        }
+        if !unkeyedAttachments.isEmpty, attachmentsBySessionKey[key]?.isEmpty ?? true {
+            attachmentsBySessionKey[key] = unkeyedAttachments
         }
         composerAttachments = attachmentsBySessionKey[key] ?? []
         composerFollowUpMode = pending?.mode ?? .queue

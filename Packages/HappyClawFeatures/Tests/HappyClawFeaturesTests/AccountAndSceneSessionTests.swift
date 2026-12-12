@@ -369,6 +369,33 @@ struct AccountAndSceneSessionTests {
         #expect(try HCMessageOutboxStore.load(in: outboxDirA).isEmpty)
     }
 
+    @Test("Images added before any session is selected survive the first session selection")
+    func unkeyedComposerAttachmentsCarryIntoFirstSelectedSession() async throws {
+        let clock = SessionTestClock()
+        let (env, defaults, suite) = try makeEnvironment(clock: clock)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let session = env.enterDemoSession()
+        let scene = env.makeSceneSession(isMainWindow: true)
+        let ws = try #require(session.store.workspaces.first)
+        let sessions = try #require(session.store.sessionsByWorkspace[ws.jid])
+        #expect(sessions.count >= 2)
+
+        scene.selectedWorkspaceJid = nil
+        scene.selectedSessionId = nil
+        let image = OutgoingImageAttachment(data: "aA==")
+        scene.composerAttachments = [image]
+
+        await scene.selectSession(workspaceJid: ws.jid, sessionId: sessions[0].id, loadContent: false)
+        #expect(scene.composerAttachments == [image])
+
+        // Once keyed, attachments stay with their session and do not leak into the next one.
+        await scene.selectSession(workspaceJid: ws.jid, sessionId: sessions[1].id, loadContent: false)
+        #expect(scene.composerAttachments.isEmpty)
+        await scene.selectSession(workspaceJid: ws.jid, sessionId: sessions[0].id, loadContent: false)
+        #expect(scene.composerAttachments == [image])
+    }
+
     @Test("Two SceneSessions share one AccountSession without cloning AppStore and keep selections isolated")
     func twoScenesShareAccountSessionWithoutClonedStore() async throws {
         let clock = SessionTestClock()

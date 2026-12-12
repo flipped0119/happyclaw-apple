@@ -615,7 +615,7 @@ public actor HappyClawAPIClient {
             let parsed = Self.parseErrorEnvelope(data: data, response: http, decoder: decoder)
             throw HappyClawAPIError.serverError(
                 status: http.statusCode,
-                message: parsed.message ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode),
+                message: parsed.message ?? Self.fallbackErrorMessage(status: http.statusCode),
                 code: parsed.code,
                 retryAfter: parsed.retryAfter,
                 extra: parsed.extra
@@ -1032,7 +1032,7 @@ public actor HappyClawAPIClient {
                 else { return nil }
                 return raw
             }()
-            let msg = parsed.message ?? plainTextBody ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+            let msg = parsed.message ?? plainTextBody ?? Self.fallbackErrorMessage(status: http.statusCode)
             throw HappyClawAPIError.serverError(
                 status: http.statusCode,
                 message: msg,

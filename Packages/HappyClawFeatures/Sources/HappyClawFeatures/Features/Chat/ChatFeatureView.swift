@@ -121,7 +121,6 @@ struct ChatFeatureView: View {
 
     var body: some View {
         chatContentVStack
-            .overlay(alignment: .top) { ChatReconnectBanner() }
             .navigationTitle(scene.selectedSession?.name ?? "HappyClaw")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -148,18 +147,7 @@ struct ChatFeatureView: View {
                                 .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(palette.textMuted)
                         }
-                        HStack(spacing: 4) {
-                            Text(scene.selectedWorkspace?.name ?? "HappyClaw")
-                                .font(.caption2)
-                                .foregroundStyle(palette.textMuted)
-                                .lineLimit(1)
-                            if !store.wsConnected {
-                                Circle()
-                                    .fill(palette.warning)
-                                    .frame(width: 5, height: 5)
-                                    .accessibilityLabel("重连中")
-                            }
-                        }
+                        ChatConnectionSubtitle(workspaceName: scene.selectedWorkspace?.name ?? "HappyClaw")
                     }
                 }
                 .buttonStyle(.plain)
@@ -186,6 +174,13 @@ struct ChatFeatureView: View {
                 }
 
                 Menu {
+                    if !store.wsConnected {
+                        Button {
+                            Task { await store.reconnectChat() }
+                        } label: {
+                            Label("立即重连", systemImage: "arrow.clockwise")
+                        }
+                    }
                     if let wsJid = scene.selectedWorkspaceJid, let session = scene.selectedSession {
                         Button {
                             HCHaptics.selection()

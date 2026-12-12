@@ -25,6 +25,8 @@ struct HCComposerTextView: UIViewRepresentable {
     var onLargePaste: (String) -> Void
     /// Paste with an image on the pasteboard (#188). Return true when handled as attachments.
     var onImagePaste: () -> Bool = { false }
+    /// Lets the composer commit a pending IME composition right before it sends.
+    var compositionCommitter: HCComposerCompositionCommitter?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -41,14 +43,32 @@ struct HCComposerTextView: UIViewRepresentable {
         view.accessibilityIdentifier = "chat-composer-input"
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.text = text
+        context.coordinator.lastSyncedText = text
+        compositionCommitter?.view = view
         return view
     }
 
     func updateUIView(_ view: HCComposerUITextView, context: Context) {
         context.coordinator.parent = self
-        if view.text != text, view.markedTextRange == nil {
+        compositionCommitter?.view = view
+        switch HCComposerIMEPolicy.externalUpdate(
+            boundText: text,
+            fieldText: view.text ?? "",
+            lastSyncedText: context.coordinator.lastSyncedText,
+            hasMarkedText: view.markedTextRange != nil
+        ) {
+        case .keep:
+            break
+        case let .apply(discardComposition):
+            // The binding changed from outside (sent, cleared, switched session) while the IME was
+            // still composing: drop the composition, otherwise the old pinyin stays in the field and
+            // comes back into the draft when the IME commits it.
+            context.coordinator.isApplyingExternalText = true
+            if discardComposition { view.unmarkText() }
             view.text = text
+            context.coordinator.isApplyingExternalText = false
         }
+        context.coordinator.lastSyncedText = text
         view.textColor = UIColor(textColor)
         view.placeholderLabel.text = placeholder
         view.placeholderLabel.textColor = UIColor(placeholderColor)
@@ -77,6 +97,10 @@ struct HCComposerTextView: UIViewRepresentable {
         var parent: HCComposerTextView
         var insertsLiteralNewline = false
         var measurement = HCComposerTextMeasurement()
+        /// The text both the field and the binding last agreed on; tells a lagging binding
+        /// (mid-composition) apart from an external change.
+        var lastSyncedText = ""
+        var isApplyingExternalText = false
 
         /// Set by `sizeThatFits`; applied outside layout because UIKit forbids it mid-pass.
         var desiredScrollEnabled: Bool?
@@ -110,6 +134,8 @@ struct HCComposerTextView: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
+            guard !isApplyingExternalText else { return }
+            lastSyncedText = textView.text
             if parent.text != textView.text { parent.text = textView.text }
             (textView as? HCComposerUITextView)?.placeholderLabel.isHidden =
                 HCComposerFocusPolicy.hidesPlaceholder(boundText: parent.text, fieldText: textView.text)
@@ -127,6 +153,20 @@ struct HCComposerTextView: UIViewRepresentable {
             guard replacement == "\n", textView.markedTextRange == nil, !insertsLiteralNewline else { return true }
             return !parent.onReturn()
         }
+    }
+}
+
+/// Handle the composer keeps so a send can first commit whatever the IME is composing:
+/// the binding already holds the raw marked text, and sending it as-is leaves the
+/// composition behind in the field.
+@MainActor
+final class HCComposerCompositionCommitter {
+    weak var view: HCComposerUITextView?
+
+    func commit() {
+        guard let view, view.markedTextRange != nil else { return }
+        view.unmarkText()
+        view.coordinator?.textViewDidChange(view)
     }
 }
 

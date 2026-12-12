@@ -43,8 +43,14 @@ struct GlassChatComposer: View {
     /// Cached `HCClipboard.hasImages`; reading the pasteboard in `body` is a cross-process IPC on
     /// every render (RFC-0003 P0-2). Refreshed on appear, pasteboard changes and app activation.
     @State var pasteboardHasImages = false
+    #if canImport(UIKit)
+    @State private var compositionCommitter = HCComposerCompositionCommitter()
+    #endif
 
     private func triggerSendDraft(mode: FollowUpMode? = nil) {
+        #if canImport(UIKit)
+        compositionCommitter.commit()
+        #endif
         HCHaptics.medium()
         let scope = scene.timingScope
         let priorTailId = scene.activeMessages.last?.id
@@ -330,7 +336,8 @@ struct GlassChatComposer: View {
                         onLargePaste: { text in
                             withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) { scene.addPastedTextBlock(text) }
                         },
-                        onImagePaste: { pasteComposerImages() }
+                        onImagePaste: { pasteComposerImages() },
+                        compositionCommitter: compositionCommitter
                     )
                     .onChange(of: scene.composerText) { _, _ in autocompleteSelection = 0 }
                     #else

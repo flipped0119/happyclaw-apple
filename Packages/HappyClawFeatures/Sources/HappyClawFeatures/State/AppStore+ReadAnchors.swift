@@ -83,10 +83,19 @@ extension AppStore {
 
     /// Where opening `sessionKey` should land, given the messages currently loaded for it.
     public func initialScrollPlacement(for sessionKey: String) -> HCChatScrollPolicy.InitialPlacement {
-        let loaded = messagesBySessionKey[sessionKey] ?? []
+        // Validate the anchor against the rows the timeline actually renders, not the raw cache:
+        // a queued or steer message is read as a visible optimistic row, then its receipt turns it
+        // into a hidden follow-up with the same id. Its id stays in `messagesBySessionKey`, so the
+        // anchor used to resolve, the list scrolled to a row that does not exist and opened blank.
+        let rendered = ActiveMessagesMemo.build(ActiveMessagesMemo.Inputs(
+            sessionKey: sessionKey,
+            messages: messagesBySessionKey[sessionKey] ?? [],
+            pending: [],
+            queuedFollowUpIds: Set((followUpsBySessionKey[sessionKey] ?? []).map(\.id))
+        ))
         return HCChatScrollPolicy.resolveInitialPlacement(
             rememberedAnchorId: lastReadAnchorBySessionKey[sessionKey]?.messageId,
-            loadedMessageIds: Set(loaded.map(\.id))
+            loadedMessageIds: Set(rendered.map(\.id))
         )
     }
 

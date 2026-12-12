@@ -135,24 +135,7 @@ extension ChatFeatureView {
                         }
 
                         if let error = store.chatError {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "exclamationmark.circle.fill")
-                                    Text(error)
-                                        .font(.caption)
-                                }
-                                if store.hasUnrecoverableOutboxError {
-                                    Button("丢弃无法恢复的待发消息", role: .destructive) {
-                                        store.discardUnrecoverableOutbox()
-                                    }
-                                    .font(.caption.weight(.semibold))
-                                    .frame(minHeight: 36)
-                                }
-                            }
-                            .foregroundStyle(palette.danger)
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: 12).fill(palette.danger.opacity(0.10)))
+                            ChatErrorBanner(message: error)
                         }
 
                         // Keep bottom clearance inside the anchor itself instead of outer `.padding(.bottom, 16)`:

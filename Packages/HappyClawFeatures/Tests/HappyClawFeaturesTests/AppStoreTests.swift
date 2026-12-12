@@ -3395,6 +3395,11 @@ struct AppStoreTests {
         #expect(store.activeMessages.first?.id == "srv-msg-1")
 
         // Cold restart: a brand-new AppStore asynchronously hydrates cached messages before any network request.
+        // The send path persists through a 450ms debounce and hydration reads the disk exactly once, so the
+        // simulated relaunch must happen after the write lands (as the real app does on backgrounding),
+        // otherwise the cold read races the debounce and finds nothing.
+        store.flushPendingMessageCachePersists()
+        HCStateCache.flush()
         let coldStore = AppStore(
             keychain: InMemoryCredentialStore(),
             userDefaults: defaults,
