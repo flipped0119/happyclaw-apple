@@ -177,4 +177,18 @@ if grep -nE 'Generator[A-Za-z]*\.prepare\(\)|generator\.prepare\(\)' "$HAPTICS_F
   exit 1
 fi
 
+# 11. Dynamic Type: UI text uses type roles (.hcFont / Font.hc) so it follows the system text size.
+#     Fixed point sizes need an explicit `hc-allow-fixed-font: <reason>` marker on the same line.
+FIXED_FONT_VIOLATIONS="$(
+  grep -rnE --include='*.swift' '\.system\([[:space:]]*size:' \
+    Apps/iOS/Sources Apps/macOS/Sources Packages/*/Sources 2>/dev/null \
+    | grep -v 'hc-allow-fixed-font' \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)"
+if [[ -n "$FIXED_FONT_VIOLATIONS" ]]; then
+  echo "ERROR: Fixed font sizes are forbidden. Use .hcFont(role) / Font.hc(role), or mark the line with hc-allow-fixed-font: <reason>:" >&2
+  echo "$FIXED_FONT_VIOLATIONS" >&2
+  exit 1
+fi
+
 echo "All engineering & crash-safety guards passed."

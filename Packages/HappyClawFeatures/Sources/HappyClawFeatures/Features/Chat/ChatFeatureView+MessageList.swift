@@ -251,7 +251,7 @@ extension ChatFeatureView {
 
                                             if scroll.unseenCount > 0 {
                                                 Text(scroll.unseenCount > 99 ? "99+" : "\(scroll.unseenCount)")
-                                                    .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                                    .font(Font.hc(.micro, weight: .bold).monospacedDigit())
                                                     .contentTransition(.numericText())
                                                     .foregroundStyle(palette.onAccent)
                                                     .padding(.horizontal, 5)

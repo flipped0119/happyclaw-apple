@@ -381,7 +381,8 @@ private struct ImageAttachmentLightboxView: View {
                         }
                     } label: {
                         Image(systemName: "doc.on.doc")
-                            .font(.system(size: 14, weight: .semibold))
+                            .hcFont(.meta, weight: .semibold)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
                             .foregroundStyle(.white)
                             .frame(width: 38, height: 38)
                             .contentShape(Circle())
@@ -408,7 +409,8 @@ private struct ImageAttachmentLightboxView: View {
                         preview: SharePreview("HappyClaw 原图")
                     ) {
                         Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 14, weight: .semibold))
+                            .hcFont(.meta, weight: .semibold)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
                             .foregroundStyle(.white)
                             .frame(width: 38, height: 38)
                             .contentShape(Circle())
@@ -421,7 +423,8 @@ private struct ImageAttachmentLightboxView: View {
                         dismiss()
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .semibold))
+                            .hcFont(.meta, weight: .semibold)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
                             .foregroundStyle(.white)
                             .frame(width: 38, height: 38)
                             .contentShape(Circle())
@@ -504,7 +507,8 @@ struct HCLightboxIconLabel: View {
     let systemName: String
     var body: some View {
         Image(systemName: systemName)
-            .font(.system(size: 14, weight: .semibold))
+            .hcFont(.meta, weight: .semibold)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
             .foregroundStyle(.white)
             .frame(width: 38, height: 38)
             .contentShape(Circle())

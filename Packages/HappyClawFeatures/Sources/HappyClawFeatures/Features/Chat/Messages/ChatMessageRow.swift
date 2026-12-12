@@ -187,7 +187,8 @@ struct ChatMessageRow: View {
                             }
                         } label: {
                             Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 12, weight: .medium))
+                                .hcFont(.caption, weight: .medium)
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
                                 .foregroundStyle(copied ? palette.success : palette.textMuted)
                                 .hcSymbolReplace()
                                 .frame(width: 36, height: 32)
@@ -201,7 +202,8 @@ struct ChatMessageRow: View {
                             request(.selectText)
                         } label: {
                             Image(systemName: "text.cursor")
-                                .font(.system(size: 12, weight: .medium))
+                                .hcFont(.caption, weight: .medium)
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
                                 .foregroundStyle(palette.textMuted)
                                 .frame(width: 36, height: 32)
                                 .contentShape(Rectangle())
@@ -214,7 +216,8 @@ struct ChatMessageRow: View {
                             request(.shareCard(MessageShareCardContext(store: store, scene: scene)))
                         } label: {
                             Image(systemName: "square.and.arrow.up")
-                                .font(.system(size: 12, weight: .medium))
+                                .hcFont(.caption, weight: .medium)
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
                                 .foregroundStyle(palette.textMuted)
                                 .frame(width: 36, height: 32)
                                 .contentShape(Rectangle())
@@ -226,7 +229,8 @@ struct ChatMessageRow: View {
                             quoteMessageIntoComposer(message.content)
                         } label: {
                             Image(systemName: "arrowshape.turn.up.left")
-                                .font(.system(size: 12, weight: .medium))
+                                .hcFont(.caption, weight: .medium)
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
                                 .foregroundStyle(palette.textMuted)
                                 .frame(width: 36, height: 32)
                                 .contentShape(Rectangle())
@@ -405,7 +409,8 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
         ZStack(alignment: .trailing) {
             // Always mounted; only opacity changes, so no mid-drag structural insert.
             Image(systemName: "arrowshape.turn.up.left.fill")
-                .font(.system(size: 13, weight: .semibold))
+                .hcFont(.section, weight: .semibold)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
                 .foregroundStyle(reached ? palette.onAccent : palette.accent)
                 .frame(width: 30, height: 30)
                 .background(Circle().fill(reached ? palette.accent : palette.accentSoft))

@@ -128,7 +128,7 @@ extension GlassChatComposer {
                         .controlSize(.small)
                 } else {
                     Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .medium))
+                        .hcFont(.body, weight: .medium)
                         .foregroundStyle(palette.textSecondary)
                 }
             }

@@ -147,24 +147,51 @@ public struct HappyClawPalette: Sendable, Equatable {
     /// Reading font for assistant prose supporting San Francisco, SF Rounded, Claude Serif,
     /// SF Mono, and 5-step Hermex-style reading size scaling.
     public func proseFont(size: CGFloat = 16) -> Font {
+        // At the default in-app size, standard sizes use the native text style so prose follows
+        // Dynamic Type exactly (same point size at Large). Other sizes keep the proportional path.
+        #if os(iOS)
+        if textSize.multiplier == 1, fontFamily != .mono, let style = Self.proseTextStyle(forSize: size) {
+            return .system(style, design: proseDesign)
+        }
+        #endif
         let scaled = size * textSize.multiplier * systemTextScale
         switch fontFamily {
         case .system:
             return useAnthropicSerif
-                ? .system(size: scaled, weight: .regular, design: .serif)
-                : .system(size: scaled, weight: .regular, design: .default)
+                ? .system(size: scaled, weight: .regular, design: .serif) // hc-allow-fixed-font: scaled by systemTextScale and the in-app size
+                : .system(size: scaled, weight: .regular, design: .default) // hc-allow-fixed-font: scaled by systemTextScale and the in-app size
         case .rounded:
-            return .system(size: scaled, weight: .regular, design: .rounded)
+            return .system(size: scaled, weight: .regular, design: .rounded) // hc-allow-fixed-font: scaled by systemTextScale and the in-app size
         case .serif:
-            return .system(size: scaled, weight: .regular, design: .serif)
+            return .system(size: scaled, weight: .regular, design: .serif) // hc-allow-fixed-font: scaled by systemTextScale and the in-app size
         case .mono:
-            return .system(size: max(12.5, scaled - 1), weight: .regular, design: .monospaced)
+            return .system(size: max(12.5, scaled - 1), weight: .regular, design: .monospaced) // hc-allow-fixed-font: scaled by systemTextScale and the in-app size
+        }
+    }
+
+    /// Text style whose default (Large) point size equals `size`, if any.
+    static func proseTextStyle(forSize size: CGFloat) -> Font.TextStyle? {
+        switch size {
+        case 17: return .body
+        case 16: return .callout
+        case 15: return .subheadline
+        case 13: return .footnote
+        default: return nil
+        }
+    }
+
+    private var proseDesign: Font.Design {
+        switch fontFamily {
+        case .system: return useAnthropicSerif ? .serif : .default
+        case .rounded: return .rounded
+        case .serif: return .serif
+        case .mono: return .monospaced
         }
     }
 
     /// Dedicated monospaced font for code blocks and diffs obeying the user's `codeFontSize`.
     public var codeFont: Font {
-        .system(size: CGFloat(codeFontSize) * textSize.multiplier * systemTextScale, weight: .regular, design: .monospaced)
+        .system(size: CGFloat(codeFontSize) * textSize.multiplier * systemTextScale, weight: .regular, design: .monospaced) // hc-allow-fixed-font: scaled by systemTextScale and the in-app size
     }
 }
 
@@ -248,7 +275,7 @@ private struct HCScaledFont: ViewModifier {
         self.design = design
     }
     func body(content: Content) -> some View {
-        content.font(.system(size: size * palette.textSize.multiplier, weight: weight, design: design))
+        content.font(.system(size: size * palette.textSize.multiplier, weight: weight, design: design)) // hc-allow-fixed-font: legacy explicit-size API, scaled by the in-app size
     }
 }
 

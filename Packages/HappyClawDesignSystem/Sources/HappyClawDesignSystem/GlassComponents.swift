@@ -328,7 +328,7 @@ public struct HCBrandMark: View {
             ZStack {
                 Color(red: 1.0, green: 249.0 / 255.0, blue: 224.0 / 255.0)
                 Image(systemName: "terminal.fill")
-                    .font(.system(size: size * 0.48, weight: .bold))
+                    .font(.system(size: size * 0.48, weight: .bold)) // hc-allow-fixed-font: glyph scales with its container
                     .foregroundStyle(Color(red: 245.0 / 255.0, green: 127.0 / 255.0, blue: 40.0 / 255.0))
             }
         }
@@ -445,7 +445,7 @@ public struct HCBrandMark: View {
                 .frame(width: size * 0.72, height: size * 0.38)
                 .rotationEffect(.degrees(28))
             Image(systemName: "sparkle")
-                .font(.system(size: size * 0.34, weight: .bold))
+                .font(.system(size: size * 0.34, weight: .bold)) // hc-allow-fixed-font: glyph scales with its container
                 .foregroundStyle(palette.brandAccent)
         }
     }
@@ -490,7 +490,7 @@ public struct HCBrandMark: View {
             )
             HStack(spacing: size * 0.04) {
                 Text(">_")
-                    .font(.system(size: size * 0.40, weight: .bold, design: .monospaced))
+                    .font(.system(size: size * 0.40, weight: .bold, design: .monospaced)) // hc-allow-fixed-font: glyph scales with its container
                     .foregroundStyle(palette.brandAccent)
             }
         }
@@ -507,7 +507,7 @@ public struct HCBrandMark: View {
                 endPoint: .bottomTrailing
             )
             Image(systemName: "pawprint.fill")
-                .font(.system(size: size * 0.48, weight: .semibold))
+                .font(.system(size: size * 0.48, weight: .semibold)) // hc-allow-fixed-font: glyph scales with its container
                 .foregroundStyle(palette.brandAccent)
         }
     }

@@ -35,7 +35,7 @@ extension ChatFeatureView {
                             .foregroundStyle(palette.textSecondary)
                             .lineLimit(1)
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
+                            .hcFont(.micro, weight: .semibold)
                             .foregroundStyle(palette.textMuted)
                     }
                     .padding(.horizontal, 12)

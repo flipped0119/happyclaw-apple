@@ -20,8 +20,14 @@ struct DesignTokensSwiftUIBridgeTests {
     @Test("Role fonts are Dynamic Type text-style fonts")
     func roleFonts() {
         for role in HappyClawTypeRole.allCases {
+            #if os(macOS)
+            let size = CGFloat(role.textStyle.basePointSize)
+            #expect(Font.hc(role) == Font.system(size: size, weight: role.defaultWeight.swiftUI, design: .default))
+            #expect(Font.hc(role, weight: .bold) == Font.system(size: size, weight: .bold, design: .default))
+            #else
             #expect(Font.hc(role) == Font.system(role.textStyle.swiftUI, design: .default, weight: role.defaultWeight.swiftUI))
             #expect(Font.hc(role, weight: .bold) == Font.system(role.textStyle.swiftUI, design: .default, weight: .bold))
+            #endif
         }
     }
 

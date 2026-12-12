@@ -5,6 +5,7 @@ import HappyClawDesignTokens
 
 /// 「设置」标签页：紧凑宽度使用单列导航，常规宽度使用分栏导航。
 struct PlatformHubView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
@@ -163,23 +164,38 @@ struct PlatformHubView: View {
         PlatformDomainKey.overview.filter { domainErrors[$0] != nil }
     }
 
+    /// At accessibility text sizes the name, server and status stack vertically instead of being
+    /// squeezed into one row (they were clipped there).
+    nonisolated static func stacksAccountHeader(_ size: DynamicTypeSize) -> Bool {
+        size.isAccessibilitySize
+    }
+
     private var accountHeaderRow: some View {
-        HStack(spacing: 12) {
-            HCBrandMark(size: 42)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(store.currentUser?.displayName ?? store.currentUser?.username ?? "HappyClaw")
-                    .font(.headline)
-                Text(store.serverURLString)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        let stacked = Self.stacksAccountHeader(dynamicTypeSize)
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            HStack(spacing: 12) {
+                HCBrandMark(size: 42)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(store.currentUser?.displayName ?? store.currentUser?.username ?? "HappyClaw")
+                        .font(.headline)
+                    Text(store.serverURLString)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(stacked ? 3 : 1)
+                        .truncationMode(.middle)
+                }
+                .layoutPriority(1)
             }
-            Spacer()
+            if !stacked { Spacer(minLength: 8) }
             HCStatusBadge(
                 store.wsConnected ? "实时在线" : "未实时连接",
                 tone: store.wsConnected ? .success : .neutral,
                 showDot: true
             )
+            .fixedSize()
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(store.wsConnected ? "实时连接已建立" : "实时连接未建立")
         }

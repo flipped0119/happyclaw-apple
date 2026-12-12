@@ -84,7 +84,7 @@ struct MessageTurnTraceDisclosure: View {
                         Spacer(minLength: 4)
                     }
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
+                        .hcFont(.micro, weight: .semibold)
                         .foregroundStyle(palette.textMuted)
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
                 }
@@ -347,12 +347,12 @@ struct StepsTraceDisclosure: View {
                                 Group {
                                     if step.status == .running {
                                         Image(systemName: "circle.dotted")
-                                            .font(.system(size: 11, weight: .semibold))
+                                            .hcFont(.micro, weight: .semibold)
                                             .foregroundStyle(palette.accent)
                                             .symbolEffect(.rotate, isActive: !reduceMotion)
                                     } else {
                                         Image(systemName: step.kind == .thinking ? "brain" : (step.status == .error ? "exclamationmark.circle" : "checkmark.circle"))
-                                            .font(.system(size: 11, weight: .medium))
+                                            .hcFont(.micro, weight: .medium)
                                             .foregroundStyle(step.status == .error ? palette.danger : palette.textMuted)
                                     }
                                 }

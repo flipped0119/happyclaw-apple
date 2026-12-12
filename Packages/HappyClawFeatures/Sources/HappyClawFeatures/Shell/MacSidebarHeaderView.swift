@@ -55,7 +55,8 @@ struct MacSidebarHeaderView: View {
             scene.selectedTab = item.tab
         } label: {
             Image(systemName: item.systemImage)
-                .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                .hcFont(.section, weight: selected ? .semibold : .regular)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
                 .foregroundStyle(selected ? palette.accent : palette.textSecondary)
                 .frame(width: 30, height: 26)
                 .background(
@@ -129,7 +130,7 @@ struct MacSidebarHeaderView: View {
                 }
             } label: {
                 Image(systemName: isFiltered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                    .font(.system(size: 15))
+                    .hcFont(.meta, weight: .regular)
                     .foregroundStyle(isFiltered ? palette.accent : palette.textSecondary)
             }
             .menuStyle(.borderlessButton)
