@@ -411,7 +411,7 @@ struct ChatScrollControllerTests {
         #expect(!h.adapter.commands.contains(.bottom(animated: true)))
     }
 
-    @Test("Steer reshapes the tail while following: the list lands on the bottom again, rebuilding a blank viewport")
+    @Test("Steer reshapes the tail while following: the list lands on the newest row again")
     func steerReshapeWhileFollowingSettlesAtBottom() async {
         let h = Harness()
         await h.mountSettled()
@@ -422,7 +422,7 @@ struct ChatScrollControllerTests {
         h.controller.handle(.timelineReshaped)
         #expect(h.adapter.commands.first == .bottom(animated: false))
         await h.clock.run(for: .seconds(2))
-        #expect(h.adapter.commands.contains(.rebuild))
+        #expect(h.adapter.commands.contains(.row(h.tailId, .bottom, animated: false)))
         #expect(h.controller.followLatch.isFollowing)
     }
 
