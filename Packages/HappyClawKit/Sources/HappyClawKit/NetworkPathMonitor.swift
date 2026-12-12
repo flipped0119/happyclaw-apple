@@ -47,6 +47,12 @@ public final class HCNetworkPathMonitor {
         return now.timeIntervalSince(lastNotifiedAt) >= interfaceChangeMinInterval
     }
 
+    /// Seconds still to wait before a change inside the window may notify (trailing edge), 0 when allowed now.
+    nonisolated static func interfaceChangeDelay(lastNotifiedAt: Date?, now: Date) -> TimeInterval {
+        guard let lastNotifiedAt else { return 0 }
+        return max(0, interfaceChangeMinInterval - now.timeIntervalSince(lastNotifiedAt))
+    }
+
     nonisolated static func shouldNotifyInterfaceChanged(
         isInitialPath: Bool,
         wasSatisfied: Bool,
@@ -131,10 +137,14 @@ public final class HCNetworkPathMonitor {
         pendingInterfaceChange = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.interfaceChangeDebounce)
             guard !Task.isCancelled, let self, self.isSatisfied else { return }
+            // Inside the rate-limit window the change is deferred to the window's end, not dropped.
+            let delay = Self.interfaceChangeDelay(lastNotifiedAt: self.lastInterfaceChangeNotifiedAt, now: Date())
+            if delay > 0 {
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, self.isSatisfied else { return }
+            }
             self.pendingInterfaceChange = nil
-            let now = Date()
-            guard Self.allowsInterfaceChangeNotify(lastNotifiedAt: self.lastInterfaceChangeNotifiedAt, now: now) else { return }
-            self.lastInterfaceChangeNotifiedAt = now
+            self.lastInterfaceChangeNotifiedAt = Date()
             HCDiagnosticSink.record(category: .network, level: .info, title: "网络接口切换（\(self.interfaceDescription)）", detail: nil)
             self.onInterfaceChanged?()
         }

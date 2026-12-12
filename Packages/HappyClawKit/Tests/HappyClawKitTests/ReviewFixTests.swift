@@ -33,6 +33,10 @@ struct NetworkPathMonitorTests {
         #expect(!HCNetworkPathMonitor.allowsInterfaceChangeNotify(lastNotifiedAt: now.addingTimeInterval(-3), now: now))
         #expect(HCNetworkPathMonitor.allowsInterfaceChangeNotify(
             lastNotifiedAt: now.addingTimeInterval(-HCNetworkPathMonitor.interfaceChangeMinInterval), now: now))
+        #expect(HCNetworkPathMonitor.interfaceChangeDelay(lastNotifiedAt: nil, now: now) == 0)
+        #expect(HCNetworkPathMonitor.interfaceChangeDelay(lastNotifiedAt: now.addingTimeInterval(-3), now: now)
+            == HCNetworkPathMonitor.interfaceChangeMinInterval - 3)
+        #expect(HCNetworkPathMonitor.interfaceChangeDelay(lastNotifiedAt: now.addingTimeInterval(-60), now: now) == 0)
     }
 
     @Test("Initial path report never counts as a network restoration")
