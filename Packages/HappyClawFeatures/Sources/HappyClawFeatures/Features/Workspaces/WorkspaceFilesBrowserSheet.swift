@@ -125,7 +125,7 @@ struct WorkspaceFilesBrowserSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                HCSheetClose(doneOnMac: true) { dismiss() }
+                HCSheetClose { dismiss() }
                 if selectedTab == .files && !isReadOnly {
                     ToolbarItemGroup(placement: .primaryAction) {
                         Button {

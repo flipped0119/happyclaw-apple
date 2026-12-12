@@ -255,7 +255,7 @@ struct SessionInspectorView: View {
             #endif
             .toolbar {
                 if showsDismissButton {
-                    HCSheetClose(doneOnMac: true) {
+                    HCSheetClose {
                         scene.inspectorPresented = false
                         dismiss()
                     }
