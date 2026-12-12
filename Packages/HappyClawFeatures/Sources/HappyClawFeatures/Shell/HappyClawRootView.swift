@@ -264,6 +264,7 @@ private struct MainShellView: View {
             }
         }
         .tabViewStyle(.sidebarAdaptable)
+        .hcTabBarMinimizesOnScrollDown()
         .tabViewSidebarHeader {
             HStack(spacing: 10) {
                 HCBrandMark(size: 28)
@@ -526,5 +527,21 @@ private struct ChatWorkbenchView: View {
         scene.pendingOpenChatDetail = false
         preferredCompactColumn = .detail
         pushActiveSessionInCompact()
+    }
+}
+
+private extension View {
+    /// iPhone: the tab bar shrinks while scrolling down (iOS 26). Other idioms and older systems keep it.
+    @ViewBuilder
+    func hcTabBarMinimizesOnScrollDown() -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .phone {
+            self.tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
     }
 }

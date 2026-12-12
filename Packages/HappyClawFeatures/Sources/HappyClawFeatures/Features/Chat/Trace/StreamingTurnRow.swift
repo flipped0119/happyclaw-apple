@@ -10,6 +10,7 @@ import HappyClawKit
 struct StreamingTurnRow: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.chatRowPin) private var rowPin
     let reducer: StreamTurnReducer
     var isStopping: Bool = false
     @State private var expandFullThinking = false
@@ -117,7 +118,7 @@ struct StreamingTurnRow: View {
             }
 
             if !reducer.partialText.isEmpty {
-                MarkdownProseText(content: reducer.partialText, allowSelection: false, isStreaming: true)
+                StreamRevealText(text: reducer.partialText, isStreaming: reducer.isActivelyRunning)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -150,6 +151,7 @@ struct StreamingTurnRow: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             Button {
+                rowPin?.hold()
                 withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
                     expandFullThinking.toggle()
                 }

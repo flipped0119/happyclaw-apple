@@ -56,6 +56,8 @@ struct ChatFeatureView: View {
     @State var liveTurn = ChatLiveTurnState()
     @State var rowUIState = ChatRowUIStateStore()
     @State var rowAction: ChatRowAction?
+    @State var freshRows = ChatFreshRows()
+    @State var rowPin = ChatRowPin()
     var appLock: AppLockCoordinator { AppLockCoordinator.shared }
     @FocusState var isSearchFieldFocused: Bool
 

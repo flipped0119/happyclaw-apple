@@ -249,6 +249,7 @@ struct StepsTraceDisclosure: View {
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.chatRowPin) private var rowPin
     let steps: [StreamingStep]
     var title: String? = nil
     @Binding var isExpanded: Bool
@@ -281,6 +282,7 @@ struct StepsTraceDisclosure: View {
             VStack(alignment: .leading, spacing: 8) {
                 Button {
                     HCHaptics.selection()
+                    rowPin?.hold()
                     withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
                         isExpanded.toggle()
                     }
