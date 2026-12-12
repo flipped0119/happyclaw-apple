@@ -19,7 +19,11 @@ enum ChatErrorText {
         where normalized == HTTPURLResponse.localizedString(forStatusCode: status).lowercased() {
             return bareEnglish[statusKey(status)] ?? unreachable
         }
-        return trimmed
+        if normalized.contains("unauthorized") || normalized.hasPrefix("401") {
+            return "登录已过期，请重新登录。"
+        }
+        // 其余英文原话（多半来自上游）保留，但加上中文说明，用户至少知道是请求失败了。
+        return "请求失败：\(trimmed)"
     }
 
     private static func statusKey(_ status: Int) -> String {

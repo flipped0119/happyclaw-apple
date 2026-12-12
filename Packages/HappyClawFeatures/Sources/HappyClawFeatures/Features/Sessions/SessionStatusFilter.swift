@@ -18,7 +18,7 @@ public enum SessionStatusFilter: String, CaseIterable, Identifiable, Hashable, S
         case .all: return "全部"
         case .unreadDone: return "完成未看"
         case .running: return "运行中"
-        case .waiting: return "排队/等待"
+        case .waiting: return "等待"
         case .failed: return "出错"
         }
     }
@@ -92,11 +92,17 @@ extension SessionFeedModel {
 extension SessionStatusFilter {
     static let platformShowsTooltips = HCPlatformTraits.showsTooltips
 
-    /// Caption under the filter chips. On macOS the "only loaded sessions" note moves into the
-    /// chips' tooltip (#189); the "still loading" note for a narrowed filter stays visible.
+    /// Caption under the filter chips. The "counts only cover loaded sessions" caveat was noise on
+    /// every platform (round 3), so only the "still loading" note for a narrowed filter remains.
     static func partialCountsNote(isPartial: Bool, filter: SessionStatusFilter, showsTooltips: Bool) -> String? {
-        guard isPartial else { return nil }
-        if filter == .all { return showsTooltips ? nil : "计数只含已加载的对话" }
+        guard isPartial, filter != .all else { return nil }
         return "正在加载更多对话，结果暂不完整"
+    }
+
+    /// Chips worth showing: 全部 plus every status with at least one loaded row; the selected chip
+    /// always stays so the user can see what is applied. Empty when nothing but 全部 would show.
+    static func visibleChips(counts: SessionStatusCounts, selected: SessionStatusFilter) -> [SessionStatusFilter] {
+        let chips = allCases.filter { $0 == .all || $0 == selected || counts[$0] > 0 }
+        return chips == [.all] ? [] : chips
     }
 }

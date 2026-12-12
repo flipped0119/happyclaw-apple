@@ -208,12 +208,12 @@ struct SessionsListContentView: View {
         case .inbox:
             if inBar {
                 Button { HCHaptics.light(); scene.openInbox() } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "tray")
-                        Text("\(store.pendingInboxBadgeCount)").font(.caption2.bold()).monospacedDigit()
-                            .foregroundStyle(palette.onAccent).padding(4)
-                            .background(Capsule().fill(palette.accent))
-                    }.frame(minWidth: 44, minHeight: 44)
+                    Image(systemName: "tray")
+                        .overlay(alignment: .topTrailing) {
+                            HCToolbarBadge(count: store.pendingInboxBadgeCount, palette: palette)
+                                .offset(x: 9, y: -7)
+                        }
+                        .frame(minWidth: 44, minHeight: 44)
                 }
                 .accessibilityLabel("收件箱，\(store.pendingInboxBadgeCount) 项待处理")
                 .accessibilityIdentifier("chat-inbox-button")
@@ -338,7 +338,7 @@ struct SessionsListContentView: View {
 
         sidebarList
         .hcListDensity()
-        .searchable(text: $bindableFeed.query, prompt: "搜索已加载的对话")
+        .searchable(text: $bindableFeed.query, prompt: "搜索对话")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -453,30 +453,33 @@ struct SessionsListContentView: View {
         let triggerId = feedModel.prefetchTriggerId
 
         if usesCardFeed, !feedModel.isSearching {
-            Section {
-                SessionStatusFilterBar(
-                    selected: feedModel.statusFilter,
-                    counts: feedModel.statusCounts,
-                    palette: palette
-                ) { filter in
-                    HCHaptics.light()
-                    feedModel.statusFilter = filter
-                }
-                .help(feedModel.statusCountsArePartial ? "计数只含已加载的对话" : "")
-                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 2, trailing: 0))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                if let note = SessionStatusFilter.partialCountsNote(
-                    isPartial: feedModel.statusCountsArePartial,
-                    filter: feedModel.statusFilter,
-                    showsTooltips: SessionStatusFilter.platformShowsTooltips
-                ) {
-                    Text(note)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("session-filter-partial")
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+            let chips = SessionStatusFilter.visibleChips(counts: feedModel.statusCounts, selected: feedModel.statusFilter)
+            if !chips.isEmpty {
+                Section {
+                    SessionStatusFilterBar(
+                        chips: chips,
+                        selected: feedModel.statusFilter,
+                        counts: feedModel.statusCounts,
+                        palette: palette
+                    ) { filter in
+                        HCHaptics.light()
+                        feedModel.statusFilter = filter
+                    }
+                    .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 0, trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    if let note = SessionStatusFilter.partialCountsNote(
+                        isPartial: feedModel.statusCountsArePartial,
+                        filter: feedModel.statusFilter,
+                        showsTooltips: SessionStatusFilter.platformShowsTooltips
+                    ) {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("session-filter-partial")
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
                 }
             }
         }
@@ -578,6 +581,13 @@ struct SessionsListContentView: View {
                                 callbacks: callbacks
                             )
                             .equatable()
+                            // Applied outside `.equatable()`: the trait set inside the row did not
+                            // reach the cell, leaving rows white against the canvas headers.
+                            // The selection tint only means something beside the detail column (iPad split view).
+                            .listRowBackground(
+                                rowState.isSelected && horizontalSizeClass == .regular
+                                    ? palette.accentSoft.opacity(0.45) : palette.canvas
+                            )
                             .onAppear {
                                 if rowState.id == triggerId {
                                     feedModel.handleRowAppear(rowState.id)
@@ -617,7 +627,7 @@ struct SessionsListContentView: View {
     @ViewBuilder
     private func sectionHeader(_ section: SessionFeedRenderedSection) -> some View {
         if usesCardFeed {
-            SessionCardSectionHeader(title: section.title, count: section.rowCount, palette: palette)
+            SessionCardSectionHeader(title: section.title, palette: palette)
         } else {
             Text(section.title)
                 .font(.caption.weight(.semibold))

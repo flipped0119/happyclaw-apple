@@ -196,11 +196,7 @@ struct SessionRowLiveInput: Equatable, Sendable {
             ? row.activityTimestamp
             : SessionTimestampCache.shared.time(of: row.session)
         let timeLabel = SessionTimeDisplay.relativeFormat(timestamp: timestamp, boundaries: boundaries, calendar: calendar)
-        let preview = row.session.lastMessagePreview?
-            .split(whereSeparator: \.isNewline)
-            .lazy
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .first { !$0.isEmpty }
+        let preview = SessionPreviewText.plain(row.session.lastMessagePreview)
         return SessionRowViewState(
             id: row.id,
             runtimeKey: runtimeKey,

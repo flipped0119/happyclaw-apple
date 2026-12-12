@@ -69,7 +69,7 @@ struct SessionListRowView: View, Equatable {
         .listRowInsets(
             isCompactDesktop
                 ? EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
-                : EdgeInsets(top: 11, leading: 16, bottom: 11, trailing: 16)
+                : EdgeInsets(top: 9, leading: 12, bottom: 9, trailing: 16)
         )
         .listRowSeparatorTint(palette.border.opacity(0.6))
         .listRowBackground(rowBackground)
@@ -155,8 +155,6 @@ struct SessionListRowView: View, Equatable {
     }
 
     /// Keeps a readable slice of the preview in narrow columns (iPad sidebar); the tag truncates instead.
-    @ScaledMetric(relativeTo: .subheadline) private var previewMinWidth: CGFloat = 96
-    @ScaledMetric(relativeTo: .caption) private var workspaceDotSize: CGFloat = 7
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var rowBackground: Color {
@@ -209,14 +207,17 @@ struct SessionListRowView: View, Equatable {
         .contentShape(Rectangle())
     }
 
-    /// iPhone / iPad inbox row: status dot, title + relative time, preview, then a meta line with
-    /// the hashed workspace colour and the live status in its semantic colour.
+    /// iPhone / iPad inbox row, two lines like Messages / Telegram:
+    /// 1. indicator · title · time (or the live status in its semantic colour)
+    /// 2. workspace tag (hashed colour) · plain-text preview
+    /// The leading indicator column is reserved on every row so titles stay aligned, but it is
+    /// only drawn for running, waiting, failed or unread rows.
     private var cardLabel: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             SessionStatusDot(kind: SessionStatusDot.Kind(state: state), palette: palette)
-                // The meta line already reads the same status aloud.
+                // The trailing status label already reads the same status aloud.
                 .accessibilityHidden(state.trailingStatus != nil)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if state.isAutomationRun {
                         Image(systemName: "arrow.2.circlepath")
@@ -225,29 +226,17 @@ struct SessionListRowView: View, Equatable {
                             .accessibilityLabel("自动化运行")
                     }
                     Text(state.title)
-                        .font(.body.weight(state.isUnread ? .semibold : .medium))
+                        .font(.body.weight(state.isUnread ? .semibold : .regular))
                         .foregroundStyle(state.isAutomationRun ? palette.textSecondary : palette.textPrimary)
                         .lineLimit(SessionRowTypography.titleLineLimit(dynamicTypeSize))
                         .truncationMode(.tail)
                         .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                     Spacer(minLength: 8)
-                    if let timeLabel = state.timeLabel {
-                        Text(timeLabel)
-                            .font(.footnote.monospacedDigit())
-                            .foregroundStyle(state.isUnread ? palette.accent : palette.textMuted)
-                            .lineLimit(1)
-                            .layoutPriority(1)
-                    }
+                    cardTrailing
+                        .layoutPriority(1)
                 }
-                if let preview = state.preview, !preview.isEmpty {
-                    Text(preview)
-                        .font(.subheadline)
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                if state.workspaceTag != nil || state.trailingStatus != nil {
-                    metaLine
+                if state.workspaceTag != nil || state.preview?.isEmpty == false {
+                    secondLine
                 }
             }
         }
@@ -255,38 +244,35 @@ struct SessionListRowView: View, Equatable {
         .contentShape(Rectangle())
     }
 
-    /// `● 工作区 · 运行中`: the workspace keeps its hashed colour across launches and themes.
-    private var metaLine: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            if let workspaceTag = state.workspaceTag {
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Circle()
-                        .fill(palette.workspaceColor(for: state.workspaceJid))
-                        .frame(width: workspaceDotSize, height: workspaceDotSize)
-                        .accessibilityHidden(true)
-                    Text(workspaceTag)
-                        .font(.caption)
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("工作区：\(workspaceTag)")
-            }
-            if let status = state.trailingStatus {
-                if state.workspaceTag != nil {
-                    Text("·")
-                        .font(.caption)
-                        .foregroundStyle(palette.textMuted)
-                        .accessibilityHidden(true)
-                }
-                Text(status.label)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(statusColor(status))
-                    .lineLimit(1)
-                    .layoutPriority(1)
-            }
+    @ViewBuilder
+    private var cardTrailing: some View {
+        if let status = state.trailingStatus {
+            Text(status.label)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(statusColor(status))
+                .lineLimit(1)
+        } else if let timeLabel = state.timeLabel {
+            Text(timeLabel)
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(state.isUnread ? palette.accent : palette.textMuted)
+                .lineLimit(1)
         }
+    }
+
+    /// `工作区 · 预览` as one Text so the separator hugs the tag: the tag keeps its hashed workspace
+    /// colour and is capped by characters (see `SessionRowSecondLine.tag`); the preview takes the rest.
+    private var secondLine: some View {
+        Text(SessionRowSecondLine.attributed(
+            tag: state.workspaceTag,
+            preview: state.preview,
+            tagColor: palette.workspaceColor(for: state.workspaceJid),
+            separatorColor: palette.textMuted,
+            previewColor: palette.textSecondary
+        ))
+        .font(.subheadline)
+        .lineLimit(SessionRowTypography.titleLineLimit(dynamicTypeSize))
+        .truncationMode(.tail)
+        .accessibilityLabel(SessionRowSecondLine.accessibilityLabel(tag: state.workspaceTag, preview: state.preview))
     }
 
     @ViewBuilder
@@ -490,7 +476,7 @@ struct SessionStatusDot: View {
 
     let kind: Kind
     let palette: HappyClawPalette
-    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 9
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 8
 
     var body: some View {
         Circle()
@@ -510,7 +496,8 @@ struct SessionStatusDot: View {
     }
 
     private var color: Color {
-        guard let status = kind.runStatus else { return palette.textMuted.opacity(0.45) }
+        // Idle rows keep the column (titles stay aligned) but draw nothing.
+        guard let status = kind.runStatus else { return .clear }
         return palette.status(status)
     }
 }
@@ -519,5 +506,46 @@ struct SessionStatusDot: View {
 enum SessionRowTypography {
     static func titleLineLimit(_ size: DynamicTypeSize) -> Int {
         size.isAccessibilitySize ? 2 : 1
+    }
+}
+
+/// Second line of an inbox row: `工作区 · 预览`.
+enum SessionRowSecondLine {
+    /// Longer workspace names are cut so the preview keeps most of the line.
+    static let tagCharacterLimit = 10
+
+    static func tag(_ name: String) -> String {
+        name.count > tagCharacterLimit ? String(name.prefix(tagCharacterLimit - 1)) + "…" : name
+    }
+
+    static func plainText(tag: String?, preview: String?) -> String {
+        [tag.map(Self.tag), preview].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
+    }
+
+    static func accessibilityLabel(tag: String?, preview: String?) -> String {
+        [tag.map { "工作区：\($0)" }, preview].compactMap { $0 }.joined(separator: "，")
+    }
+
+    static func attributed(
+        tag: String?, preview: String?, tagColor: Color, separatorColor: Color, previewColor: Color
+    ) -> AttributedString {
+        var out = AttributedString()
+        if let tag, !tag.isEmpty {
+            var t = AttributedString(Self.tag(tag))
+            t.foregroundColor = tagColor
+            t.font = .subheadline.weight(.medium)
+            out += t
+        }
+        if let preview, !preview.isEmpty {
+            if !out.characters.isEmpty {
+                var sep = AttributedString(" · ")
+                sep.foregroundColor = separatorColor
+                out += sep
+            }
+            var p = AttributedString(preview)
+            p.foregroundColor = previewColor
+            out += p
+        }
+        return out
     }
 }

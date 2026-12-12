@@ -8,93 +8,94 @@ enum SessionCardMetrics {
     static let outerInset: CGFloat = 16
 }
 
-/// Section title outside the card: gray medium text with an optional count badge.
+/// Plain section title (置顶 / 今天 / …): small secondary text on the canvas, no band and no
+/// count pill, so it reads as a quiet divider between groups of rows.
 struct SessionCardSectionHeader: View {
     let title: String
-    let count: Int?
     let palette: HappyClawPalette
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text(title)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(palette.textSecondary)
-            if let count {
-                Text("\(count)")
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(palette.textMuted)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(Capsule().fill(palette.groupedCard))
-            }
-            Spacer(minLength: 0)
-        }
-        .textCase(nil)
-        .padding(.leading, SessionCardMetrics.outerInset + 4 - 16)
-        .padding(.top, 6)
+        Text(title)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(palette.textSecondary)
+            .textCase(nil)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 14)
+            .padding(.bottom, 2)
     }
 }
 
-/// Horizontally scrolling status chips with counts, plus a filter menu on the right.
+/// Compact status chips: 全部 plus only the statuses that currently have rows (see
+/// `SessionStatusFilter.visibleChips`). Hidden entirely when every row is idle.
 struct SessionStatusFilterBar: View {
+    let chips: [SessionStatusFilter]
     let selected: SessionStatusFilter
     let counts: SessionStatusCounts
     let palette: HappyClawPalette
     let onSelect: (SessionStatusFilter) -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(SessionStatusFilter.allCases) { filter in
-                        chip(filter)
-                    }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(chips) { filter in
+                    chip(filter)
                 }
-                .padding(.horizontal, SessionCardMetrics.outerInset)
-                .padding(.vertical, 2)
             }
-            Menu {
-                Picker("筛选", selection: Binding(get: { selected }, set: { onSelect($0) })) {
-                    ForEach(SessionStatusFilter.allCases) { filter in
-                        Text("\(filter.title)（\(counts[filter])）").tag(filter)
-                    }
-                }
-            } label: {
-                Image(systemName: selected == .all
-                      ? "line.3.horizontal.decrease.circle"
-                      : "line.3.horizontal.decrease.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(selected == .all ? palette.textSecondary : palette.accent)
-                    .frame(minWidth: 44, minHeight: 44)
-            }
-            .accessibilityLabel("筛选")
-            .accessibilityIdentifier("chat-list-filter-menu")
-            .padding(.trailing, SessionCardMetrics.outerInset - 8)
+            .padding(.horizontal, SessionCardMetrics.outerInset)
         }
+        .accessibilityIdentifier("chat-list-filter-bar")
     }
 
     private func chip(_ filter: SessionStatusFilter) -> some View {
         let isSelected = filter == selected
+        let count = counts[filter]
         return Button {
             HCHaptics.selection()
             onSelect(filter)
         } label: {
             HStack(spacing: 4) {
                 Text(filter.title)
-                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                Text("\(counts[filter])")
-                    .font(.footnote.monospacedDigit())
-                    .foregroundStyle(isSelected ? palette.onAccent.opacity(0.85) : palette.textMuted)
+                    .font(.footnote.weight(isSelected ? .semibold : .medium))
+                if filter != .all, count > 0 {
+                    Text("\(count)")
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(isSelected ? palette.onAccent.opacity(0.85) : palette.textMuted)
+                }
             }
             .foregroundStyle(isSelected ? palette.onAccent : palette.textPrimary)
             .padding(.horizontal, 12)
-            .padding(.vertical, 7)
+            .frame(minHeight: 30)
             .background(Capsule().fill(isSelected ? palette.accent : palette.groupedCard))
-            .overlay(Capsule().strokeBorder(palette.border.opacity(isSelected ? 0 : 0.6), lineWidth: 0.5))
-            .contentShape(Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(filter.accessibilityId)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// Small count badge pinned to a toolbar icon's corner (the inbox), like a tab-bar badge
+/// instead of a capsule next to the icon.
+struct HCToolbarBadge: View {
+    let count: Int
+    let palette: HappyClawPalette
+
+    static func text(for count: Int) -> String? {
+        guard count > 0 else { return nil }
+        return count > 99 ? "99+" : "\(count)"
+    }
+
+    var body: some View {
+        if let text = Self.text(for: count) {
+            Text(text)
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(palette.onAccent)
+                .padding(.horizontal, 4)
+                .frame(minWidth: 17, minHeight: 17)
+                .background(Capsule().fill(palette.accent))
+                .fixedSize()
+                .accessibilityHidden(true)
+        }
     }
 }

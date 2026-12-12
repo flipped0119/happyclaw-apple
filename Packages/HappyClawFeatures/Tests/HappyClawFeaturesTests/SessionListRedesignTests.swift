@@ -1,0 +1,58 @@
+#if DEBUG
+@testable import HappyClawFeatures
+import Testing
+
+@Suite("Conversation list round-3 redesign: chips, preview, badge")
+struct SessionListRedesignTests {
+    private func counts(_ pairs: [(SessionStatusFilter?, Int)]) -> SessionStatusCounts {
+        var c = SessionStatusCounts()
+        for (category, n) in pairs { for _ in 0..<n { c.add(category) } }
+        return c
+    }
+
+    @Test func chipsHideZeroCounts() {
+        let c = counts([(nil, 50), (.running, 1), (.failed, 2)])
+        #expect(SessionStatusFilter.visibleChips(counts: c, selected: .all) == [.all, .running, .failed])
+    }
+
+    @Test func chipBarHiddenWhenAllIdle() {
+        let c = counts([(nil, 12)])
+        #expect(SessionStatusFilter.visibleChips(counts: c, selected: .all).isEmpty)
+    }
+
+    @Test func selectedChipStaysAtZero() {
+        let c = counts([(nil, 3)])
+        #expect(SessionStatusFilter.visibleChips(counts: c, selected: .waiting) == [.all, .waiting])
+    }
+
+    @Test func previewStripsInlineMarkdown() {
+        #expect(SessionPreviewText.plain("**完成** 了 `make check`，见 [PR](https://x.test/1)") == "完成 了 make check，见 PR")
+        #expect(SessionPreviewText.plain("_斜体_ 和 *强调* 与 snake_case_name") == "斜体 和 强调 与 snake_case_name")
+        #expect(SessionPreviewText.plain("~~旧~~新 ![图](a.png)") == "旧新 图")
+    }
+
+    @Test func previewStripsBlockMarkdown() {
+        #expect(SessionPreviewText.plain("\n\n## 结论\n正文") == "结论")
+        #expect(SessionPreviewText.plain("> - [x] 已部署") == "已部署")
+        #expect(SessionPreviewText.plain("12. 第一步") == "第一步")
+        #expect(SessionPreviewText.plain("```swift\nlet a = 1\n```") == "let a = 1")
+        #expect(SessionPreviewText.plain("| 名称 | 状态 |\n|---|---|") == "名称 · 状态")
+        #expect(SessionPreviewText.plain("#话题 不是标题") == "#话题 不是标题")
+        #expect(SessionPreviewText.plain("**") == nil)
+        #expect(SessionPreviewText.plain(nil) == nil)
+    }
+
+    @Test func secondLineCombinesTagAndPreview() {
+        #expect(SessionRowSecondLine.plainText(tag: "研发运维群", preview: "已完成") == "研发运维群 · 已完成")
+        #expect(SessionRowSecondLine.plainText(tag: "HappyClaw Home Workspace", preview: nil) == "HappyClaw…")
+        #expect(SessionRowSecondLine.plainText(tag: nil, preview: "仅预览") == "仅预览")
+        #expect(SessionRowSecondLine.plainText(tag: "", preview: "") == "")
+    }
+
+    @Test func toolbarBadgeText() {
+        #expect(HCToolbarBadge.text(for: 0) == nil)
+        #expect(HCToolbarBadge.text(for: 72) == "72")
+        #expect(HCToolbarBadge.text(for: 140) == "99+")
+    }
+}
+#endif
