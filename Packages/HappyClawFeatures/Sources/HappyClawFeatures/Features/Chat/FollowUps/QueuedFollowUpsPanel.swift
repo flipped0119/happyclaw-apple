@@ -84,7 +84,7 @@ struct QueuedFollowUpsPanel: View {
                         .padding(.bottom, sizing.showFooterHint ? 6 : 8)
                 }
 
-                if sizing.showFooterHint {
+                if sizing.showFooterHint, !HCPlatform.isMac {  // the header already says it on the Mac
                     Text("所有排队消息将在当前回复结束后合并发送")
                         .hcScaledFont(size: 11)
                         .foregroundStyle(palette.textMuted)
@@ -313,10 +313,13 @@ struct QueuedFollowUpsPanel: View {
                             Image(systemName: "ellipsis")
                                 .hcScaledFont(size: 12, weight: .semibold)
                                 .foregroundStyle(palette.textSecondary)
-                                .frame(width: 44, height: 44)
+                                // 44pt touch target on touch screens; a pointer needs no halo.
+                                .frame(width: HCPlatform.isMac ? 24 : 44, height: HCPlatform.isMac ? 24 : 44)
                                 .background(
                                     Circle().fill(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
+                                        .opacity(HCPlatform.isMac ? 0 : 1)
                                 )
+                                .contentShape(Circle())
                         }
                         .disabled(isActing || isPromoting)
                         .accessibilityLabel("排队消息操作")

@@ -275,30 +275,35 @@ struct HCElapsedTimerLabel: View {
     let startedAt: Date
     var prefix: String? = nil
 
+    /// The system timer text redraws only its digits once a second; the periodic timeline this replaced re-ran
+    /// the label's body every second inside the live reply row.
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
-            timerContent(at: ctx.date)
-        }
+        let timer = Text(timerInterval: Self.interval(startedAt: startedAt), countsDown: false)
+        timerContent(timer)
+    }
+
+    /// From the start (never later than now) to the far future, so the count keeps going up.
+    static func interval(startedAt: Date, now: Date = .now) -> ClosedRange<Date> {
+        min(startedAt, now)...Date.distantFuture
     }
 
     @ViewBuilder
-    private func timerContent(at date: Date) -> some View {
-        let sec = max(0, Int(date.timeIntervalSince(startedAt)))
+    private func timerContent(_ timer: Text) -> some View {
         if let prefix {
-            let text = sec > 0 ? "\(prefix) · \(sec)s" : prefix
-            Text(text)
-                .font(.caption.weight(.semibold).monospacedDigit())
+            Text("\(prefix) · \(timer)")
+                .font(ChatTraceStyle.caption.weight(.semibold).monospacedDigit())
                 .foregroundStyle(palette.textPrimary)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         } else {
-            Text(HCStreamingElapsedFormatter.format(seconds: sec))
-                .font(.caption2.weight(.medium).monospacedDigit())
+            timer
+                .font(ChatTraceStyle.caption2.weight(.medium).monospacedDigit())
                 .foregroundStyle(palette.textMuted)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
+                // Mac: plain muted digits beside the header, no capsule.
+                .padding(.horizontal, HCPlatform.isMac ? 0 : 7)
+                .padding(.vertical, HCPlatform.isMac ? 0 : 3)
                 .background(
                     Capsule()
                         .fill(palette.surface.opacity(palette.isDark ? 0.85 : 0.95))
@@ -306,6 +311,7 @@ struct HCElapsedTimerLabel: View {
                             Capsule()
                                 .strokeBorder(palette.border.opacity(0.6), lineWidth: 0.5)
                         )
+                        .opacity(HCPlatform.isMac ? 0 : 1)
                 )
         }
     }

@@ -298,6 +298,8 @@ struct ChatFeatureView: View {
                 .help("更多会话操作")
                 .accessibilityLabel("更多会话操作")
             }
+            // Mac: plain toolbar glyphs like Mail and NetNewsWire, not one large glass capsule.
+            .hcPlainToolbarGlyphsOnMac()
         }
         .task { await store.loadChatSkillsIfNeeded() }
         .sheet(item: Binding<WorkspaceGroup?>(

@@ -351,6 +351,10 @@ struct GlassChatComposer: View {
                         text: $bindableScene.composerText,
                         axis: .vertical
                     )
+                    // Plain field inside the composer card: the default bezel plus the accent focus
+                    // ring drew a second, orange-outlined box inside the card.
+                    .textFieldStyle(.plain)
+                    .focusEffectDisabled()
                     .focused($textFieldFocused).accessibilityIdentifier("chat-composer-input")
                     .composerImagePasteMonitor(isActive: textFieldFocused) { pasteComposerImages() }
                     .onChange(of: textFieldFocused) { _, value in isComposerFocused.wrappedValue = value }

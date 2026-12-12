@@ -208,8 +208,9 @@ struct SessionListRowView: View, Equatable {
         .background(
             Group {
                 if state.isSelected {
+                    // Neutral selection like the system sidebar; the accent stays for unread and status.
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(palette.accentSoft.opacity(0.65))
+                        .fill(palette.textPrimary.opacity(palette.isDark ? 0.12 : 0.08))
                 }
             }
         )

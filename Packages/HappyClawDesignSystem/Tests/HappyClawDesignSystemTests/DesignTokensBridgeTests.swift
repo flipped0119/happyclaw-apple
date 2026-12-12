@@ -25,7 +25,9 @@ struct DesignTokensBridgeTests {
                         isDark: isDark,
                         useAnthropicSerif: false
                     )
-                    #expect(palette.tokens == HappyClawColorTokens.resolve(palette: expectedPalette, isDark: isDark))
+                    let resolved = HappyClawColorTokens.resolve(palette: expectedPalette, isDark: isDark)
+                    // The Mac draws the theme on neutral greys (`neutralizingSurfaces`).
+                    #expect(palette.tokens == (HCPlatform.isMac ? resolved.neutralizingSurfaces() : resolved))
                 }
             }
         }
