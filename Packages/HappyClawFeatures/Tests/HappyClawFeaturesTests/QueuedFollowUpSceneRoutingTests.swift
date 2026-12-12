@@ -13,9 +13,11 @@ import Testing
 struct QueuedFollowUpSceneRoutingTests {
     private final class ActionLog: @unchecked Sendable {
         private let lock = NSLock()
-        private var entries: [(chatJid: String, action: String)] = []
-        func record(_ chatJid: String, _ action: String) { lock.withLock { entries.append((chatJid, action)) } }
-        var value: [(chatJid: String, action: String)] { lock.withLock { entries } }
+        private var entries: [(chatJid: String, action: String, content: String?)] = []
+        func record(_ chatJid: String, _ action: String, _ content: String?) {
+            lock.withLock { entries.append((chatJid, action, content)) }
+        }
+        var value: [(chatJid: String, action: String, content: String?)] { lock.withLock { entries } }
     }
 
     private static let staleKey = "web:stale#agent:s-old"
@@ -59,7 +61,7 @@ struct QueuedFollowUpSceneRoutingTests {
             let path = request.url?.path ?? ""
             if path.hasPrefix("/api/follow-ups/"), path.hasSuffix("/action") {
                 let obj = (try? JSONSerialization.jsonObject(with: Self.body(of: request))) as? [String: Any]
-                log.record(obj?["chatJid"] as? String ?? "", obj?["action"] as? String ?? "")
+                log.record(obj?["chatJid"] as? String ?? "", obj?["action"] as? String ?? "", obj?["content"] as? String)
                 return Self.json(request, actionReply)
             }
             if path == "/api/follow-ups" { return Self.json(request, remainingQueue) }
@@ -68,9 +70,14 @@ struct QueuedFollowUpSceneRoutingTests {
         let suite = "io.happyclaw.tests.followup-scene.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         let env = AppEnvironment(
             keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
-            httpTransport: transport, autoRestore: false, enableWebSocket: false,
+            httpTransport: transport,
+            stateCacheDirectory: tempRoot.appendingPathComponent("cache", isDirectory: true),
+            localStoreRootDirectory: tempRoot.appendingPathComponent("accounts", isDirectory: true),
+            outboxDirectory: tempRoot.appendingPathComponent("outbox", isDirectory: true),
+            autoRestore: false, enableWebSocket: false,
             registerAsActive: false, wireSystemServices: false
         )
         let (_, account) = env.replaceSession(reason: .switchAccount, state: .live,
@@ -95,7 +102,10 @@ struct QueuedFollowUpSceneRoutingTests {
 
         store.followUpsBySessionKey[windowKey] = [Self.item("fu-window", key: windowKey)]
         store.followUpsBySessionKey[Self.staleKey] = [Self.item("fu-stale", key: Self.staleKey)]
-        return (env, scene, store, windowKey, log, { defaults.removePersistentDomain(forName: suite) })
+        return (env, scene, store, windowKey, log, {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tempRoot)
+        })
     }
 
     @Test("Cancel from a window deletes that window's queued row, not the store-selected session's")
@@ -163,6 +173,67 @@ struct QueuedFollowUpSceneRoutingTests {
         #expect(await f.scene.actOnFollowUp(messageId: "fu-window", action: .cancel) == false)
         #expect(f.log.value.isEmpty)
         #expect(f.store.followUpsBySessionKey[f.windowKey]?.map(\.id) == ["fu-window"])
+        await f.env.closeCurrentSession(reason: .cancelled)?.value
+    }
+
+    @Test("A read-only window workspace downgrades interrupt to steer even when the store-selected one may interrupt")
+    func readOnlyWindowWorkspaceDowngradesInterrupt() async throws {
+        let f = try await makeFixture(
+            actionReply: #"{"ok":true,"state":"steered"}"#,
+            remainingQueue: #"{"items":[]}"#,
+            windowCanModify: false,
+            staleCanModify: true
+        )
+        defer { f.cleanup() }
+
+        #expect(await f.scene.actOnFollowUp(messageId: "fu-window", action: .interruptAndRun) == true)
+
+        #expect(f.log.value.map { $0.action } == ["steer"])
+        #expect(f.log.value.map { $0.chatJid } == [f.windowKey])
+        #expect(f.store.platformToast?.contains("已改为引导运行") == true)
+        await f.env.closeCurrentSession(reason: .cancelled)?.value
+    }
+
+    @Test("Steer, edit and reorder from a window all target the window's session")
+    func steerEditAndReorderUseWindowSessionKey() async throws {
+        let f = try await makeFixture(actionReply: #"{"ok":true,"state":"queued"}"#, remainingQueue: #"{"items":[]}"#)
+        defer { f.cleanup() }
+        f.store.followUpsBySessionKey[f.windowKey] = [
+            Self.item("fu-window", key: f.windowKey), Self.item("fu-window-2", key: f.windowKey),
+        ]
+
+        #expect(await f.scene.actOnFollowUp(messageId: "fu-window", action: .edit, content: "改过的追问") == true)
+        f.store.followUpsBySessionKey[f.windowKey] = [
+            Self.item("fu-window", key: f.windowKey), Self.item("fu-window-2", key: f.windowKey),
+        ]
+        #expect(await f.scene.actOnFollowUp(messageId: "fu-window-2", action: .moveUp) == true)
+        f.store.followUpsBySessionKey[f.windowKey] = [Self.item("fu-window", key: f.windowKey)]
+        #expect(await f.scene.actOnFollowUp(messageId: "fu-window", action: .steer) == true)
+
+        let log = f.log.value
+        #expect(log.map { $0.action } == ["edit", "move_up", "steer"])
+        #expect(log.allSatisfy { $0.chatJid == f.windowKey })
+        #expect(log.first?.content == "改过的追问")
+        #expect(f.store.followUpsBySessionKey[Self.staleKey]?.map(\.id) == ["fu-stale"])
+        await f.env.closeCurrentSession(reason: .cancelled)?.value
+    }
+
+    @Test("A key captured when the row rendered wins over the window's later selection")
+    func capturedRowKeyWinsOverLaterSelection() async throws {
+        let f = try await makeFixture(
+            actionReply: #"{"ok":true,"state":"cancelled"}"#,
+            remainingQueue: #"{"items":[]}"#
+        )
+        defer { f.cleanup() }
+        let rowKey = f.windowKey
+        await f.scene.selectSession(workspaceJid: "web:stale", sessionId: "s-old", loadContent: false)
+        #expect(f.scene.activeSessionKey == Self.staleKey)
+
+        #expect(await f.scene.actOnFollowUp(messageId: "fu-window", action: .cancel, sessionKey: rowKey) == true)
+
+        #expect(f.log.value.map { $0.chatJid } == [rowKey])
+        #expect(f.store.followUpsBySessionKey[rowKey]?.isEmpty == true)
+        #expect(f.store.followUpsBySessionKey[Self.staleKey]?.map(\.id) == ["fu-stale"])
         await f.env.closeCurrentSession(reason: .cancelled)?.value
     }
 }

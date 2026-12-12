@@ -102,9 +102,10 @@ extension AppStore {
         }
     }
 
-    /// Acts on a queued follow-up of `sessionKey`. Window UI must pass its own scene's session key
-    /// (and interrupt permission): the store-level selection is not updated when a window switches
-    /// sessions, so falling back to it would send the action to a different conversation.
+    /// Acts on a queued follow-up of `sessionKey`. Window UI must pass its own scene's session key:
+    /// the store-level selection is not updated when a window switches sessions, so falling back to
+    /// it would send the action to a different conversation. Without an explicit `canInterrupt`, the
+    /// permission is read from the workspace of the target key, never from the selected workspace.
     @discardableResult
     public func actOnFollowUp(
         messageId: String,
@@ -121,7 +122,12 @@ extension AppStore {
         if previousList.first(where: { $0.id == messageId })?.deliveryStatus == "promoting" {
             return false
         }
-        let downgradedFromInterrupt = (action == .interruptAndRun && !(canInterrupt ?? canInterruptActiveWorkspaceRun))
+        let (targetWorkspaceJid, _) = SessionAddress.split(key)
+        let targetWorkspace = workspaces.first { $0.jid == targetWorkspaceJid }
+        let interruptAllowed = canInterrupt ?? targetWorkspace.map { workspace in
+            workspace.readOnly != true && (workspace.canModify ?? true)
+        } ?? false
+        let downgradedFromInterrupt = (action == .interruptAndRun && !interruptAllowed)
         let effectiveAction: FollowUpQueueAction = downgradedFromInterrupt ? .steer : action
         if downgradedFromInterrupt {
             showToast("当前工作区无权中断运行，已改为引导运行")

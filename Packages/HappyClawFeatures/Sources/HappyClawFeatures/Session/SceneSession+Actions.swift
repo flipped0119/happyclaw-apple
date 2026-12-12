@@ -296,20 +296,22 @@ extension SceneSession {
         await store.clearActiveHistory(sessionKey: sessionKey ?? activeSessionKey)
     }
 
-    /// Queue-row actions (steer / interrupt / edit / reorder / cancel) on this window's session.
+    /// Queue-row actions (steer / interrupt / edit / reorder / cancel) on this window's session, or
+    /// on `sessionKey` captured when the row was shown. Never falls back to the store-level selection,
+    /// which a window's session switch does not update. Interrupt permission follows the target key.
     @discardableResult
     public func actOnFollowUp(
         messageId: String,
         action: FollowUpQueueAction,
-        content: String? = nil
+        content: String? = nil,
+        sessionKey: String? = nil
     ) async -> Bool {
-        guard let key = activeSessionKey else { return false }
+        guard let key = sessionKey ?? activeSessionKey else { return false }
         return await store.actOnFollowUp(
             messageId: messageId,
             action: action,
             content: content,
-            sessionKey: key,
-            canInterrupt: canInterruptActiveWorkspaceRun
+            sessionKey: key
         )
     }
 
