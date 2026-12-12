@@ -20,9 +20,16 @@ enum ChatOpeningPhase: String, Equatable {
         isLoading && !hasMessages ? .loading : .content
     }
 
-    /// Identity of the scroll surface: one per session, recovery remount and opening phase.
-    static func surfaceIdentity(sessionKey: String?, surfaceToken: Int, phase: ChatOpeningPhase) -> String {
-        "\(sessionKey ?? "no-session")#\(surfaceToken)#\(phase.rawValue)"
+    /// Identity of the scroll surface: one per session, recovery remount, opening phase and
+    /// list engine (the Mac table takes over from the SwiftUI list once a conversation has rows).
+    static func surfaceIdentity(
+        sessionKey: String?,
+        surfaceToken: Int,
+        phase: ChatOpeningPhase,
+        engine: HCChatListEngine = .swiftUI
+    ) -> String {
+        let base = "\(sessionKey ?? "no-session")#\(surfaceToken)#\(phase.rawValue)"
+        return engine == .swiftUI ? base : base + "#" + engine.rawValue
     }
 }
 

@@ -1,0 +1,135 @@
+import CoreGraphics
+import Foundation
+import HappyClawKit
+
+/// One row of the table chat list, identified by a stable id (the message id for messages).
+///
+/// The payload is what the row shows from outside its own observation: a changed payload reloads
+/// that row and nothing else. The live turn reads the reducer inside its own hosting view, so a
+/// streaming reply never changes its payload; only its height changes.
+struct ChatTableRow: Equatable, Identifiable {
+    enum Kind: Equatable {
+        case topSpacer
+        case loadOlder(isLoading: Bool)
+        case message(ChatMessage, ChatMessageRowState)
+        case connectionWarning
+        case liveTurn
+        case error(String)
+        case bottomSpacer
+    }
+
+    let id: String
+    let kind: Kind
+
+    static let topSpacerId = "chat-table-top"
+    static let loadOlderId = "chat-table-load-older"
+    static let connectionWarningId = "chat-table-connection-warning"
+    static let liveTurnId = "streaming-turn"
+    static let errorId = "chat-table-error"
+    /// Same id as the SwiftUI list's bottom anchor.
+    static let bottomSpacerId = "chat-bottom-anchor"
+
+    /// The `LazyVStack` lays rows out with 16 pt spacing after 10 pt top padding, and ends with a
+    /// 28 pt bottom anchor. The table has no inter-cell spacing: each content row carries its gap.
+    static let rowSpacing: CGFloat = 16
+    static let topPadding: CGFloat = 10
+    static let bottomAnchorHeight: CGFloat = 28
+
+    var messageId: String? {
+        if case .message = kind { return id }
+        return nil
+    }
+
+    /// Spacers have a known height and are never measured.
+    var fixedHeight: CGFloat? {
+        switch kind {
+        case .topSpacer: return Self.topPadding
+        case .bottomSpacer: return Self.bottomAnchorHeight
+        default: return nil
+        }
+    }
+
+    /// Gap the row keeps below its content (`LazyVStack` spacing).
+    var spacingBelow: CGFloat { fixedHeight == nil ? Self.rowSpacing : 0 }
+
+    /// Measured offscreen with a separate hosting controller. The load-older row triggers
+    /// pagination from `onAppear`, so only its on-screen cell ever measures it.
+    var isMeasurableOffscreen: Bool {
+        switch kind {
+        case .loadOlder, .topSpacer, .bottomSpacer: return false
+        default: return true
+        }
+    }
+
+    /// A row the viewport may be anchored to when rows above it change.
+    var isAnchorCandidate: Bool {
+        switch kind {
+        case .topSpacer, .loadOlder: return false
+        default: return true
+        }
+    }
+
+    /// The rows of a non-empty conversation, in the order the `LazyVStack` lays them out.
+    /// Duplicate message ids keep their first occurrence: the table needs unique row ids.
+    static func timeline<Messages: Sequence>(
+        messages: Messages,
+        state: (ChatMessage) -> ChatMessageRowState,
+        showsLoadOlder: Bool,
+        isLoadingOlder: Bool,
+        showsConnectionWarning: Bool,
+        showsLiveTurn: Bool,
+        error: String?
+    ) -> [ChatTableRow] where Messages.Element == ChatMessage {
+        var rows = [ChatTableRow(id: topSpacerId, kind: .topSpacer)]
+        if showsLoadOlder { rows.append(ChatTableRow(id: loadOlderId, kind: .loadOlder(isLoading: isLoadingOlder))) }
+        var seen: Set<String> = [topSpacerId, loadOlderId, connectionWarningId, liveTurnId, errorId, bottomSpacerId]
+        for message in messages where seen.insert(message.id).inserted {
+            rows.append(ChatTableRow(id: message.id, kind: .message(message, state(message))))
+        }
+        if showsLiveTurn {
+            if showsConnectionWarning { rows.append(ChatTableRow(id: connectionWarningId, kind: .connectionWarning)) }
+            rows.append(ChatTableRow(id: liveTurnId, kind: .liveTurn))
+        }
+        if let error { rows.append(ChatTableRow(id: errorId, kind: .error(error))) }
+        rows.append(ChatTableRow(id: bottomSpacerId, kind: .bottomSpacer))
+        return rows
+    }
+}
+
+/// The table operations that turn one row list into the next: delete and insert by id, and
+/// reload only the rows whose payload changed.
+struct ChatTableUpdate: Equatable {
+    /// Indexes in the old rows.
+    var removed = IndexSet()
+    /// Indexes in the new rows.
+    var inserted = IndexSet()
+    /// Indexes in the new rows of rows kept with a changed payload.
+    var reloaded = IndexSet()
+    /// Too many changes to apply row by row (or no old rows): reload the table.
+    var requiresFullReload = false
+
+    var isEmpty: Bool { removed.isEmpty && inserted.isEmpty && reloaded.isEmpty && !requiresFullReload }
+
+    /// Row-by-row changes beyond this count (and beyond the new row count) reload the table.
+    static let fullReloadThreshold = 80
+
+    static func between(_ old: [ChatTableRow], _ new: [ChatTableRow]) -> ChatTableUpdate {
+        if old == new { return ChatTableUpdate() }
+        if old.isEmpty || new.isEmpty { return ChatTableUpdate(requiresFullReload: true) }
+        var update = ChatTableUpdate()
+        let difference = new.map(\.id).difference(from: old.map(\.id))
+        for change in difference {
+            switch change {
+            case let .remove(offset, _, _): update.removed.insert(offset)
+            case let .insert(offset, _, _): update.inserted.insert(offset)
+            }
+        }
+        let oldById = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for (index, row) in new.enumerated() where !update.inserted.contains(index) {
+            if let previous = oldById[row.id], previous.kind != row.kind { update.reloaded.insert(index) }
+        }
+        let changes = update.removed.count + update.inserted.count
+        if changes > max(fullReloadThreshold, new.count) { return ChatTableUpdate(requiresFullReload: true) }
+        return update
+    }
+}

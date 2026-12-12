@@ -9,11 +9,11 @@ extension ChatFeatureView {
     var showsLiveTurn: Bool { liveTurn.isVisible }
 
     /// Wires the controller to this view's live state; closures read it when the controller asks.
-    func bindScrollEnvironment() {
+    func bindScrollEnvironment(adapter: any ChatListViewportAdapter) {
         let scene = scene
         let store = store
         viewport.tailMessageId = { scene.activeMessages.last?.id }
-        scroll.attach(viewport)
+        scroll.attach(adapter)
         scroll.environment = ChatScrollEnvironment(
             messages: { scene.activeMessages },
             activeSessionKey: { scene.activeSessionKey },
@@ -24,7 +24,7 @@ extension ChatFeatureView {
             messagesForSession: { store.messagesBySessionKey[$0] ?? [] },
             reduceMotion: { [reduceMotion] in reduceMotion }
         )
-        Self.syncReduceMotion(reduceMotion, viewport: viewport, scroll: scroll)
+        Self.syncReduceMotion(reduceMotion, viewport: viewport, scroll: scroll, tableViewport: tableViewport)
         #if os(macOS)
         scroll.environment.allowsIdleDeceleration = true
         #endif
@@ -59,7 +59,7 @@ extension ChatFeatureView {
 
     /// Loads an older page and keeps the row the reader was looking at in place.
     func loadOlderMessagesKeepingPosition() {
-        let anchorId = viewport.topVisibleId(in: scene.activeMessages)
+        let anchorId = (scroll.adapter ?? viewport).topVisibleId(in: scene.activeMessages)
         let ticket = scroll.beginPagination()
         let key = scene.activeSessionKey
         // 本地还有未渲染的更早消息时先放出它们，不走网络。

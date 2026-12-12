@@ -41,6 +41,8 @@ struct ChatFeatureView: View {
     /// Owns every programmatic movement of the list; the view only forwards events to it.
     @State var scroll = ChatScrollController()
     @State var viewport = SwiftUIChatViewportAdapter()
+    /// The Mac table engine's adapter (`HCChatListEnginePolicy`); idle on other platforms.
+    @State var tableViewport = TableChatViewportAdapter()
     @State var lastAutoPaginatedOldestId: String?
     @State var renderWindow = ChatRenderWindow()
     /// 窗口变化后要执行的滚动：新行进入视图树之后 `scrollTo` 才找得到它们。
@@ -333,14 +335,16 @@ struct ChatFeatureView: View {
         }
     }
 
-    /// Keeps both `SwiftUIChatViewportAdapter` and `ChatScrollController` synchronized when the
-    /// user toggles Accessibility Reduce Motion mid-session without remounting the scroll surface.
+    /// Keeps the viewport adapters and `ChatScrollController` synchronized when the user
+    /// toggles Accessibility Reduce Motion mid-session without remounting the scroll surface.
     static func syncReduceMotion(
         _ value: Bool,
         viewport: SwiftUIChatViewportAdapter,
-        scroll: ChatScrollController
+        scroll: ChatScrollController,
+        tableViewport: TableChatViewportAdapter? = nil
     ) {
         viewport.reduceMotion = { value }
+        tableViewport?.reduceMotion = { value }
         scroll.environment.reduceMotion = { value }
     }
 
