@@ -34,6 +34,7 @@ struct SessionsListContentView: View {
     var onOpenCompactSession: ((String, String) -> Void)?
 
     @State var feedModel: SessionFeedModel
+    /// Alternate view (B): sessions grouped under their workspace. The flat inbox (A) is the default.
     @State var showWorkspaceDirectoryMode = false
     @State var workspacePendingDelete: WorkspaceGroup?
     @State var workspacePendingRename: WorkspaceGroup?
@@ -245,8 +246,8 @@ struct SessionsListContentView: View {
                 showWorkspaceDirectoryMode.toggle()
             } label: {
                 Label(
-                    showWorkspaceDirectoryMode ? "切换到对话流" : "按工作区目录查看",
-                    systemImage: showWorkspaceDirectoryMode ? "list.bullet.below.rectangle" : "list.bullet.indent"
+                    showWorkspaceDirectoryMode ? "平铺显示对话" : "按工作区分组",
+                    systemImage: showWorkspaceDirectoryMode ? "list.bullet" : "list.bullet.indent"
                 )
             }
         case .newWorkspace:
@@ -327,7 +328,7 @@ struct SessionsListContentView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .hcSoftScrollEdge()
-        .background(showWorkspaceDirectoryMode ? palette.canvas : palette.groupedBackground)
+        .background(palette.canvas)
         .tint(palette.accent)
     }
     #endif
@@ -566,20 +567,17 @@ struct SessionsListContentView: View {
                         .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
                         .accessibilityAddTraits(.isHeader)
                         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                        .listRowBackground(Color.clear)
+                        .listRowBackground(palette.canvas)
                         .listRowSeparator(.hidden)
-                    ForEach(Array(section.entries.enumerated()), id: \.element.id) { index, entry in
-                        let position = cardPosition(index: index, count: section.entries.count)
+                    ForEach(section.entries, id: \.id) { entry in
                         switch entry {
                         case .row(let rowState):
                             SessionListRowView(
                                 state: rowState,
                                 palette: palette,
-                                cardPosition: position,
                                 callbacks: callbacks
                             )
                             .equatable()
-                            .sessionCardRowChrome(position: position, isSelected: rowState.isSelected, palette: palette)
                             .onAppear {
                                 if rowState.id == triggerId {
                                     feedModel.handleRowAppear(rowState.id)
@@ -588,13 +586,11 @@ struct SessionsListContentView: View {
                         case .automationGroup(let groupState):
                             AutomationGroupRowView(
                                 state: groupState,
-                                palette: palette,
-                                cardPosition: position
+                                palette: palette
                             ) {
                                 feedModel.toggleGroup(groupState.id)
                             }
                             .equatable()
-                            .sessionCardRowChrome(position: position, isSelected: false, verticalInset: 6, palette: palette)
                         }
                     }
                 }
@@ -616,10 +612,6 @@ struct SessionsListContentView: View {
                 }
             }
         }
-    }
-
-    private func cardPosition(index: Int, count: Int) -> SessionCardPosition? {
-        usesCardFeed ? SessionCardPosition(index: index, count: count) : nil
     }
 
     @ViewBuilder

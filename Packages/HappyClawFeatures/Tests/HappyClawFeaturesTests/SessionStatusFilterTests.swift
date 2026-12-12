@@ -2,6 +2,7 @@
 import Foundation
 import HappyClawCore
 import HappyClawDesignSystem
+import HappyClawDesignTokens
 @testable import HappyClawFeatures
 import HappyClawKit
 import SwiftUI
@@ -135,14 +136,15 @@ struct SessionStatusFilterTests {
         #expect(model.renderedSections.map(\.rowCount).reduce(0, +) == 3)
     }
 
-    @Test("Card position rounds only the ends of a section")
-    func cardPositions() {
-        #expect(SessionCardPosition(index: 0, count: 1) == .only)
-        #expect(SessionCardPosition(index: 0, count: 3) == .first)
-        #expect(SessionCardPosition(index: 1, count: 3) == .middle)
-        #expect(SessionCardPosition(index: 2, count: 3) == .last)
-        #expect(!SessionCardPosition.last.showsSeparator)
-        #expect(SessionCardPosition.first.showsSeparator)
+    @Test("Row status maps onto the semantic run-status tokens")
+    func statusTokens() {
+        #expect(SessionStatusDot.Kind.runStatus(for: .running) == .running)
+        #expect(SessionStatusDot.Kind.runStatus(for: .stopping) == .running)
+        #expect(SessionStatusDot.Kind.runStatus(for: .waitingAnswer) == .waiting)
+        #expect(SessionStatusDot.Kind.runStatus(for: .usageLimitWait) == .waiting)
+        #expect(SessionStatusDot.Kind.runStatus(for: .failed) == .failed)
+        #expect(SessionStatusDot.Kind.unreadDone.runStatus == .done)
+        #expect(SessionStatusDot.Kind.idle.runStatus == nil)
     }
 }
 #endif
