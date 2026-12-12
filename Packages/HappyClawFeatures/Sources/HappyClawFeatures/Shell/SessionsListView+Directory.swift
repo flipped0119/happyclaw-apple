@@ -54,7 +54,6 @@ extension SessionsListContentView {
                 } header: {
                     workspaceDirectoryRowView(group.header)
                         .textCase(nil)
-                        .accessibilityAddTraits(.isHeader)
                 }
             }
         } else {
@@ -247,6 +246,7 @@ extension SessionsListContentView {
                         .font(usesCardFeed ? .footnote.weight(.semibold) : .subheadline.weight(.semibold))
                         .foregroundStyle(usesCardFeed ? palette.textSecondary : palette.textPrimary)
                         .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
                     if isProtectedHome {
                         Text("主空间")
                             .hcScaledFont(size: 10, weight: .semibold)

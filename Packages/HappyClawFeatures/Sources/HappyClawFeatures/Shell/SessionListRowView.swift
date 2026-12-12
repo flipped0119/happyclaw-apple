@@ -241,7 +241,7 @@ struct SessionListRowView: View, Equatable {
                     }
                 }
                 let hasSecondLine = state.workspaceTag != nil || state.preview?.isEmpty == false
-                if dynamicTypeSize.isAccessibilitySize {
+                if dynamicTypeSize >= .xxLarge {
                     if hasSecondLine { secondLine }
                     if let status = state.trailingStatus { statusPill(status) }
                 } else if hasSecondLine || state.trailingStatus != nil {
