@@ -296,6 +296,23 @@ extension SceneSession {
         await store.clearActiveHistory(sessionKey: sessionKey ?? activeSessionKey)
     }
 
+    /// Queue-row actions (steer / interrupt / edit / reorder / cancel) on this window's session.
+    @discardableResult
+    public func actOnFollowUp(
+        messageId: String,
+        action: FollowUpQueueAction,
+        content: String? = nil
+    ) async -> Bool {
+        guard let key = activeSessionKey else { return false }
+        return await store.actOnFollowUp(
+            messageId: messageId,
+            action: action,
+            content: content,
+            sessionKey: key,
+            canInterrupt: canInterruptActiveWorkspaceRun
+        )
+    }
+
     public func loadOlderMessages() async {
         guard !isLoadingOlderMessages,
               let wsJid = selectedWorkspaceJid,

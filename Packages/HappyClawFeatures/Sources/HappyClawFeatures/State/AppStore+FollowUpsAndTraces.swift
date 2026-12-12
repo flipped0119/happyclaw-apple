@@ -102,21 +102,26 @@ extension AppStore {
         }
     }
 
+    /// Acts on a queued follow-up of `sessionKey`. Window UI must pass its own scene's session key
+    /// (and interrupt permission): the store-level selection is not updated when a window switches
+    /// sessions, so falling back to it would send the action to a different conversation.
     @discardableResult
     public func actOnFollowUp(
         messageId: String,
         action: FollowUpQueueAction,
-        content: String? = nil
+        content: String? = nil,
+        sessionKey: String? = nil,
+        canInterrupt: Bool? = nil
     ) async -> Bool {
         let scope = taskScope
-        guard let key = activeSessionKey, !actingFollowUpIds.contains(messageId) else { return false }
+        guard let key = sessionKey ?? activeSessionKey, !actingFollowUpIds.contains(messageId) else { return false }
 
         guard let client = apiClient else { return false }
         let previousList = followUpsBySessionKey[key] ?? []
         if previousList.first(where: { $0.id == messageId })?.deliveryStatus == "promoting" {
             return false
         }
-        let downgradedFromInterrupt = (action == .interruptAndRun && !canInterruptActiveWorkspaceRun)
+        let downgradedFromInterrupt = (action == .interruptAndRun && !(canInterrupt ?? canInterruptActiveWorkspaceRun))
         let effectiveAction: FollowUpQueueAction = downgradedFromInterrupt ? .steer : action
         if downgradedFromInterrupt {
             showToast("当前工作区无权中断运行，已改为引导运行")

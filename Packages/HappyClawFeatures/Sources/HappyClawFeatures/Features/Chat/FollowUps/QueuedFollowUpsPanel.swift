@@ -119,7 +119,10 @@ struct QueuedFollowUpsPanel: View {
         let isExpanded = expandedIds.contains(item.id)
 
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 8) {
+            // First-baseline alignment keeps the index badge, the message's first line and the
+            // trailing pill on one line whether the text is one line (centred in a 44pt tap row),
+            // expanded to many lines, or being edited. Top alignment pinned the badge above the text.
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 // Numbered index badge
                 Text("\(index + 1)")
                     .hcScaledFont(size: 11, weight: .bold, design: .monospaced)
@@ -128,7 +131,6 @@ struct QueuedFollowUpsPanel: View {
                     .background(
                         Circle().fill(palette.accent.opacity(palette.isDark ? 0.22 : 0.14))
                     )
-                    .padding(.top, 1)
 
                 if isEditing {
                     VStack(alignment: .leading, spacing: 6) {
@@ -162,7 +164,7 @@ struct QueuedFollowUpsPanel: View {
                                 let nextText = editingDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                                 guard !nextText.isEmpty else { return }
                                 Task {
-                                    let saved = await store.actOnFollowUp(
+                                    let saved = await scene.actOnFollowUp(
                                         messageId: item.id,
                                         action: .edit,
                                         content: nextText
@@ -219,7 +221,7 @@ struct QueuedFollowUpsPanel: View {
                         // Immediate Steer pill: "↩ 立即发送"
                         Button {
                             Task {
-                                _ = await store.actOnFollowUp(messageId: item.id, action: .steer)
+                                _ = await scene.actOnFollowUp(messageId: item.id, action: .steer)
                             }
                         } label: {
                             HStack(spacing: 3) {
@@ -252,25 +254,25 @@ struct QueuedFollowUpsPanel: View {
                         // Overflow actions menu ("···"): 上移 / 下移 / 编辑 / 删除
                         Menu {
                             Button("引导当前运行（steer）：把追问交给当前任务") {
-                                Task { _ = await store.actOnFollowUp(messageId: item.id, action: .steer) }
+                                Task { _ = await scene.actOnFollowUp(messageId: item.id, action: .steer) }
                             }
                             .disabled(isActing || isPromoting)
                             if scene.canInterruptActiveWorkspaceRun {
                                 Button("中断后执行：停止当前任务再执行追问") {
-                                    Task { _ = await store.actOnFollowUp(messageId: item.id, action: .interruptAndRun) }
+                                    Task { _ = await scene.actOnFollowUp(messageId: item.id, action: .interruptAndRun) }
                                 }
                                 .disabled(isActing || isPromoting)
                             }
                             Divider()
                             Button {
-                                Task { _ = await store.actOnFollowUp(messageId: item.id, action: .moveUp) }
+                                Task { _ = await scene.actOnFollowUp(messageId: item.id, action: .moveUp) }
                             } label: {
                                 Label("上移", systemImage: "arrow.up")
                             }
                             .disabled(index == 0 || isActing || isPromoting)
 
                             Button {
-                                Task { _ = await store.actOnFollowUp(messageId: item.id, action: .moveDown) }
+                                Task { _ = await scene.actOnFollowUp(messageId: item.id, action: .moveDown) }
                             } label: {
                                 Label("下移", systemImage: "arrow.down")
                             }
@@ -287,7 +289,7 @@ struct QueuedFollowUpsPanel: View {
                             Divider()
 
                             Button(role: .destructive) {
-                                Task { _ = await store.actOnFollowUp(messageId: item.id, action: .cancel) }
+                                Task { _ = await scene.actOnFollowUp(messageId: item.id, action: .cancel) }
                             } label: {
                                 Label("删除", systemImage: "trash")
                             }
