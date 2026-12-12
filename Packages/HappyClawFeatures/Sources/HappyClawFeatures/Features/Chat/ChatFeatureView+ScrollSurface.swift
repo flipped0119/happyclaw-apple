@@ -40,6 +40,9 @@ extension ChatFeatureView {
             ScrollView {
                 swiftUIListContent(timeline: timeline)
             }
+            // iOS / iPadOS: the `UICollectionView` list takes the ScrollView's place; the modifiers
+            // below apply to whichever is drawn.
+            .chatListEngine(self, timeline: timeline)
             .hcSoftScrollEdge()
             .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
             .overlay(alignment: .bottom) { HCFooterFog(color: palette.canvas) }
@@ -85,7 +88,7 @@ extension ChatFeatureView {
             }
             .onAppear {
                 viewport.proxy = proxy
-                mountScrollSurface(viewport)
+                mountScrollSurface(activeListViewport)
             }
         }
     }

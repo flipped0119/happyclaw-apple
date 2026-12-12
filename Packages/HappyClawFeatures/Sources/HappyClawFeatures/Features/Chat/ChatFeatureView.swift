@@ -60,6 +60,8 @@ struct ChatFeatureView: View {
     @State var rowAction: ChatRowAction?
     @State var freshRows = ChatFreshRows()
     @State var rowPin = ChatRowPin()
+    /// Adapter of the `UICollectionView` list engine (`HCChatListEnginePolicy`).
+    @State var collectionViewport = CollectionChatViewportAdapter()
     var appLock: AppLockCoordinator { AppLockCoordinator.shared }
     @FocusState var isSearchFieldFocused: Bool
 

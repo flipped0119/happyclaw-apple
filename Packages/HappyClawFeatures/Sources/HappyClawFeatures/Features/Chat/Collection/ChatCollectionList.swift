@@ -1,0 +1,251 @@
+#if canImport(UIKit)
+import HappyClawCore
+import HappyClawDesignSystem
+import SwiftUI
+import UIKit
+
+/// The collection view behind the chat list. It reports live geometry to
+/// `CollectionChatViewportAdapter` and keeps a following reader on the newest content.
+///
+/// - **Bottom pin.** While the controller follows the bottom, a change of content height,
+///   viewport height or insets (a streaming reply growing, the keyboard) keeps the offset at the
+///   bottom after the layout pass, as SwiftUI's `.defaultScrollAnchor(.bottom, for: .sizeChanges)`
+///   did.
+/// - **Reader's row.** Rows above the viewport that self-size from their estimate while the
+///   reader scrolls up are compensated by the compositional layout itself (it adjusts the content
+///   offset), so the view adds nothing there. Snapshot changes above the reader (older pages) are
+///   compensated by `ChatCollectionListCoordinator`.
+@MainActor
+final class ChatMessageCollectionView: UICollectionView, ChatCollectionSurface {
+    /// Whether the controller currently follows the bottom (bottom pin).
+    var isFollowingBottom: () -> Bool = { false }
+    /// Runs after every layout pass, once the bottom pin was applied.
+    var didLayout: (ChatMessageCollectionView) -> Void = { _ in }
+    /// Runs when the view enters a window.
+    var didEnterWindow: () -> Void = {}
+    /// Resolves an item to its index path in the data source.
+    var indexPathForItem: (ChatCollectionItemID) -> IndexPath? = { _ in nil }
+
+    var suppressesLayoutCorrections = false
+    /// Between `setContentOffset(_:animated: true)` (or a scroll-to-top) and its end: the
+    /// animation owns the offset, so the bottom pin waits.
+    var isAnimatingProgrammaticScroll = false
+    private var isInLayout = false
+    private var lastGeometry: ChatCollectionGeometry?
+
+    // MARK: ChatCollectionSurface
+
+    /// Off-window the list holds no rows yet (see `ChatCollectionListCoordinator.update`), so it
+    /// reports itself unmeasured and scroll commands wait for the first layout in a window.
+    var geometry: ChatCollectionGeometry {
+        ChatCollectionGeometry(
+            contentOffsetY: contentOffset.y,
+            contentHeight: contentSize.height,
+            boundsHeight: window == nil ? 0 : bounds.height,
+            insetTop: adjustedContentInset.top,
+            insetBottom: adjustedContentInset.bottom
+        )
+    }
+
+    var visibleMessageFrames: [(id: String, frame: CGRect)] {
+        visibleCells.compactMap { cell in
+            guard let id = (cell as? ChatCollectionCell)?.itemID?.messageId else { return nil }
+            return (id, cell.frame)
+        }
+    }
+
+    func frame(ofMessage id: String) -> CGRect? { frame(of: .message(id)) }
+
+    func frame(of item: ChatCollectionItemID) -> CGRect? {
+        guard let indexPath = indexPathForItem(item) else { return nil }
+        return layoutAttributesForItem(at: indexPath)?.frame
+    }
+
+    func setContentOffsetY(_ offsetY: CGFloat, animated: Bool) {
+        let target = CGPoint(x: contentOffset.x, y: offsetY)
+        if animated {
+            isAnimatingProgrammaticScroll = true
+            setContentOffset(target, animated: true)
+        } else {
+            isAnimatingProgrammaticScroll = false
+            contentOffset = target
+        }
+    }
+
+    /// A nested `layoutIfNeeded()` from inside `layoutSubviews` is skipped: the offset change
+    /// already scheduled the next pass.
+    func layoutNow() {
+        guard !isInLayout else { return }
+        layoutIfNeeded()
+    }
+
+    func reloadAll() {
+        reloadData()
+        layoutNow()
+        resetCorrectionBaseline()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { didEnterWindow() }
+    }
+
+    // MARK: Bottom pin
+
+    override func layoutSubviews() {
+        isInLayout = true
+        super.layoutSubviews()
+        pinToBottomIfFollowing()
+        lastGeometry = geometry
+        didLayout(self)
+        isInLayout = false
+    }
+
+    private func pinToBottomIfFollowing() {
+        guard !suppressesLayoutCorrections else { return }
+        let current = geometry
+        guard ChatCollectionBottomPin.shouldPin(
+            isFollowing: isFollowingBottom(),
+            isUserDriving: isTracking || isDecelerating || isAnimatingProgrammaticScroll,
+            previous: lastGeometry,
+            current: current
+        ) else { return }
+        contentOffset.y = current.maxOffsetY
+    }
+
+    /// Re-reads the baseline after the offset was set outside a layout pass (snapshot applies).
+    func resetCorrectionBaseline() { lastGeometry = geometry }
+
+    /// The row the coordinator keeps in place across a snapshot change.
+    func currentAnchor() -> ChatCollectionAnchor? {
+        let rows = visibleCells.compactMap { cell -> (id: ChatCollectionItemID, frame: CGRect)? in
+            guard let id = (cell as? ChatCollectionCell)?.itemID else { return nil }
+            return (id, cell.frame)
+        }
+        return ChatCollectionAnchor.pick(rows: rows, geometry: geometry)
+    }
+}
+
+/// A cell that remembers which item it shows, so geometry and corrections can name rows
+/// without resolving index paths that a pending update may have shifted.
+final class ChatCollectionCell: UICollectionViewCell {
+    var itemID: ChatCollectionItemID?
+    /// `ChatCollectionListCoordinator.hostGeneration` the hosting view was built under.
+    var hostGeneration = 0
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        itemID = nil
+    }
+}
+
+/// Everything one render of the chat page hands the collection list.
+struct ChatCollectionListModel {
+    var itemIDs: [ChatCollectionItemID]
+    /// What an item shows now; `nil` once it left the list.
+    var content: (ChatCollectionItemID) -> ChatCollectionRowContent?
+    /// The row view for a content value, before the reading-column layout is applied.
+    var view: (ChatCollectionRowContent) -> AnyView
+    var column: ChatCollectionColumn
+}
+
+/// The reading column every row is laid out in.
+struct ChatCollectionColumn: Equatable {
+    var horizontalPadding: CGFloat
+    var contentMaxWidth: CGFloat
+}
+
+/// Inputs every hosted row depends on besides its own content: a change reconfigures all
+/// visible rows (column width, theme, text size).
+struct ChatCollectionAppearance: Equatable {
+    var column: ChatCollectionColumn
+    var palette: HappyClawPalette
+    var colorScheme: ColorScheme
+    var dynamicTypeSize: DynamicTypeSize
+    var reduceMotion: Bool
+
+    init(column: ChatCollectionColumn, environment: EnvironmentValues) {
+        self.column = column
+        palette = environment.hcPalette
+        colorScheme = environment.colorScheme
+        dynamicTypeSize = environment.dynamicTypeSize
+        reduceMotion = environment.accessibilityReduceMotion
+    }
+}
+
+/// What the list reports back to the chat page and asks of it.
+@MainActor
+struct ChatCollectionCallbacks {
+    var scrollPhaseChanged: (HCChatScrollPolicy.ScrollPhaseKind, HCChatScrollPolicy.ScrollPhaseKind) -> Void
+    var bucketChanged: (HCChatScrollPolicy.BottomBucket) -> Void
+    var contentUnderTopBarChanged: (Bool) -> Void
+    var loadOlderBecameVisible: () -> Void
+    /// Following the bottom with nothing else (finger, jump, row disclosure) owning the list.
+    var isFollowingBottom: () -> Bool
+    /// The tap-to-dismiss-keyboard rule of `hcResignsComposerOnConversationTap`.
+    var resignComposerOnTap: () -> Bool
+
+    static let inert = ChatCollectionCallbacks(
+        scrollPhaseChanged: { _, _ in },
+        bucketChanged: { _ in },
+        contentUnderTopBarChanged: { _ in },
+        loadOlderBecameVisible: {},
+        isFollowingBottom: { false },
+        resignComposerOnTap: { false }
+    )
+}
+
+/// `UICollectionView` chat list with the existing SwiftUI rows hosted in its cells
+/// (`UIHostingConfiguration`). One section, estimated self-sizing heights, a diffable data source
+/// keyed by message id; a changed row is reconfigured in place.
+struct ChatCollectionList: UIViewRepresentable {
+    let model: ChatCollectionListModel
+    let adapter: CollectionChatViewportAdapter
+    let callbacks: ChatCollectionCallbacks
+
+    func makeCoordinator() -> ChatCollectionListCoordinator { ChatCollectionListCoordinator() }
+
+    func makeUIView(context: Context) -> ChatMessageCollectionView {
+        let view = ChatMessageCollectionView(frame: .zero, collectionViewLayout: Self.makeLayout())
+        view.backgroundColor = .clear
+        view.alwaysBounceVertical = true
+        view.keyboardDismissMode = .interactive
+        view.contentInsetAdjustmentBehavior = .always
+        view.selfSizingInvalidation = .enabled
+        view.accessibilityIdentifier = "chat-message-scroll"
+        if #available(iOS 26.0, *) {
+            view.topEdgeEffect.style = .soft
+            view.bottomEdgeEffect.style = .soft
+        }
+        context.coordinator.callbacks = callbacks
+        context.coordinator.attach(view, adapter: adapter)
+        return view
+    }
+
+    func updateUIView(_ view: ChatMessageCollectionView, context: Context) {
+        context.coordinator.callbacks = callbacks
+        context.coordinator.update(model: model, environment: context.environment)
+    }
+
+    static func dismantleUIView(_ view: ChatMessageCollectionView, coordinator: ChatCollectionListCoordinator) {
+        coordinator.detach()
+    }
+
+    static func makeLayout() -> UICollectionViewCompositionalLayout {
+        let size = NSCollectionLayoutSize(
+            widthDimension: .fractionalWidth(1),
+            heightDimension: .estimated(ChatCollectionMetrics.estimatedRowHeight)
+        )
+        let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)])
+        let section = NSCollectionLayoutSection(group: group)
+        section.interGroupSpacing = ChatCollectionMetrics.rowSpacing
+        section.contentInsets = NSDirectionalEdgeInsets(
+            top: ChatCollectionMetrics.topPadding,
+            leading: 0,
+            bottom: ChatCollectionMetrics.bottomClearance,
+            trailing: 0
+        )
+        return UICollectionViewCompositionalLayout(section: section)
+    }
+}
+#endif
