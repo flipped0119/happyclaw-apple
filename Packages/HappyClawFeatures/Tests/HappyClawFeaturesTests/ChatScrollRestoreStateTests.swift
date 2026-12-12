@@ -223,6 +223,31 @@ struct ChatScrollRestoreStateTests {
         return (defaults, suite)
     }
 
+    @Test("A remembered anchor on a queued or steer message that the timeline now hides opens at the bottom, not blank")
+    func anchorOnHiddenFollowUpFallsBackToBottom() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let rig = ScrollRestoreRig(defaults: defaults)
+        let key = ScrollRestoreRig.mainSessionKey
+        // The reader stopped on a queued message while it was still a visible row...
+        rig.store.rememberReadAnchor("follow-1", for: key)
+        // ...then its receipt arrived as a hidden follow-up with the same id.
+        rig.store.messagesBySessionKey[key]?.append(ChatMessage(
+            id: "follow-1", chatJid: key, sender: "user", senderName: "User",
+            content: "排队中的消息", timestamp: "2026-12-09T00:00:59Z",
+            isFromMe: false, deliveryStatus: "queued", deliveryMode: "steer"
+        ))
+        #expect(!rig.scene.activeMessages.contains { $0.id == "follow-1" })
+        #expect(rig.store.initialScrollPlacement(for: key) == .bottom)
+
+        // Once the follow-up is released into the transcript the anchor is honoured again.
+        if let i = rig.store.messagesBySessionKey[key]?.firstIndex(where: { $0.id == "follow-1" }) {
+            rig.store.messagesBySessionKey[key]?[i].deliveryStatus = "released"
+        }
+        #expect(rig.store.initialScrollPlacement(for: key) == .anchor(messageId: "follow-1"))
+    }
+
     @Test("1. Switching sessions after reading older history restores the top visible anchor and shows jump-to-bottom")
     func switchingSessionsRestoresHistoryAnchorAndShowsJumpButton() async throws {
         let (defaults, suite) = try makeDefaults()

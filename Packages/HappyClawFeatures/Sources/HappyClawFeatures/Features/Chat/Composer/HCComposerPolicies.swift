@@ -107,7 +107,9 @@ public enum HCComposerLayoutPolicy {
         isKeyboardActive: Bool,
         hasQueuedItems: Bool
     ) -> CGFloat {
-        (isKeyboardActive && hasQueuedItems) ? 34 : 44
+        // 键盘弹起时只留一行（正文行高约 22pt）：原来的 44pt 让占位文字下面空出一整行，
+        // 输入区显得又高又空，还把消息流往上顶。点按区域由下方按钮行和整块输入框提供。
+        isKeyboardActive ? 24 : 44
     }
 
     public static func composerHorizontalPadding(
@@ -179,5 +181,27 @@ enum HCKeyboardFramePolicy {
         // Docked keyboards end at the screen bottom, which is at or below the window's bottom edge
         // (Stage Manager / Slide Over windows can be shorter than the screen).
         return endFrame.maxY >= windowBounds.maxY - 1
+    }
+}
+
+/// How the composer text view reacts when its binding and its field disagree.
+enum HCComposerIMEPolicy {
+    enum Update: Equatable {
+        case keep
+        case apply(discardComposition: Bool)
+    }
+
+    /// - The field may run ahead of the binding while the IME composes; that is not a change.
+    /// - A binding that moved away from the last agreed text was changed outside (send, clear,
+    ///   session switch) and wins, even mid-composition: the composition is discarded.
+    static func externalUpdate(
+        boundText: String,
+        fieldText: String,
+        lastSyncedText: String,
+        hasMarkedText: Bool
+    ) -> Update {
+        guard boundText != fieldText else { return .keep }
+        guard hasMarkedText else { return .apply(discardComposition: false) }
+        return boundText == lastSyncedText ? .keep : .apply(discardComposition: true)
     }
 }
