@@ -34,7 +34,7 @@ public struct HappyClawWindowCommands: Commands {
                     .keyboardShortcut("k", modifiers: [.command, .shift])
                 Button("刷新工作区与会话") { if let store { Task { await store.refreshWorkspaces() } } }
                     .keyboardShortcut("r", modifiers: .command)
-                Button("显示或隐藏会话检查器") { scene?.inspectorPresented.toggle() }
+                Button("显示或隐藏会话详情") { scene?.inspectorPresented.toggle() }
                     .keyboardShortcut("i", modifiers: [.command, .option])
                 Divider()
                 Button("命令面板") {

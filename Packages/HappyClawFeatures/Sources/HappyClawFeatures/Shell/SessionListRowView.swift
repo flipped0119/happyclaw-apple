@@ -227,6 +227,8 @@ struct SessionListRowView: View, Equatable {
     private var cardLabel: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             SessionStatusDot(kind: SessionStatusDot.Kind(state: state), palette: palette)
+                // 卡片下方的状态行已朗读同一状态，圆点不再重复。
+                .accessibilityHidden(state.trailingStatus != nil)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if state.isAutomationRun {

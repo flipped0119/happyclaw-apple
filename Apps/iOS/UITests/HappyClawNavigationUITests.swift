@@ -76,7 +76,7 @@ final class HappyClawNavigationUITests: XCTestCase {
             if isPad {
                 toggleInspector()
             } else {
-                let inspectorBar = app.navigationBars["会话检查器"]
+                let inspectorBar = app.navigationBars["会话详情"]
                 XCTAssertTrue(inspectorBar.waitForExistence(timeout: 4))
                 inspectorBar.buttons.element(boundBy: 0).tap()
             }

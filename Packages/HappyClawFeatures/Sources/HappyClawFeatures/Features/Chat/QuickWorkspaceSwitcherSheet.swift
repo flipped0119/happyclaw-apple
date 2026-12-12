@@ -154,7 +154,7 @@ struct QuickWorkspaceSwitcherSheet: View {
     }
 
     private func switcherSectionHeader(workspace ws: WorkspaceGroup, isProtectedHome: Bool, sessionCount: Int, isExpanded: Bool) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 0) {
             Button {
                 withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
                     scene.toggleWorkspaceExpanded(ws.jid)
@@ -176,15 +176,21 @@ struct QuickWorkspaceSwitcherSheet: View {
                     if ws.isPinned {
                         Image(systemName: "pin.fill")
                             .hcScaledFont(size: 9, weight: .semibold)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(palette.warning)
                     }
                     Text("\(sessionCount)")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .hcNumericTransition()
                 }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(ws.name)，\(sessionCount) 个会话")
+            .accessibilityValue(isExpanded ? "已展开" : "已收起")
+            .accessibilityAddTraits(.isHeader)
 
             Spacer()
 
@@ -194,7 +200,9 @@ struct QuickWorkspaceSwitcherSheet: View {
                 } label: {
                     Image(systemName: ws.isPinned ? "pin.slash" : "pin")
                         .font(.caption)
-                        .foregroundStyle(ws.isPinned ? .orange : .secondary)
+                        .foregroundStyle(ws.isPinned ? palette.warning : palette.textSecondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(ws.isPinned ? "取消置顶工作区" : "置顶工作区")
@@ -207,8 +215,11 @@ struct QuickWorkspaceSwitcherSheet: View {
                 Image(systemName: "plus")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.accent)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("在此工作区新建会话")
 
             if !isProtectedHome {
                 Button(role: .destructive) {
@@ -217,8 +228,11 @@ struct QuickWorkspaceSwitcherSheet: View {
                     Image(systemName: "trash")
                         .font(.caption)
                         .foregroundStyle(palette.danger)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("删除工作区")
             }
         }
         .textCase(nil)
@@ -234,7 +248,7 @@ struct QuickWorkspaceSwitcherSheet: View {
             HStack(spacing: 10) {
                 Image(systemName: sess.isPinned ? "pin.fill" : "bubble.left")
                     .font(.caption)
-                    .foregroundStyle(sess.isPinned ? .orange : (isSelected ? palette.accent : .secondary))
+                    .foregroundStyle(sess.isPinned ? palette.warning : (isSelected ? palette.accent : palette.textSecondary))
                     .hcSymbolReplace()
                     .hcSymbolBounce(value: sess.isPinned)
                 VStack(alignment: .leading, spacing: 2) {
@@ -250,7 +264,7 @@ struct QuickWorkspaceSwitcherSheet: View {
                     } else if let preview = sess.lastMessagePreview, !preview.isEmpty {
                         Text(InlineMarkdown.plainPreview(preview))
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.textSecondary)
                             .lineLimit(1)
                     }
                 }

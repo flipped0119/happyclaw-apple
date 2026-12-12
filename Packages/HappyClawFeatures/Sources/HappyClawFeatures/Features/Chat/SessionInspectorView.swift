@@ -109,7 +109,7 @@ struct SessionInspectorView: View {
                                         : (scene.activeModelSelection?.defaultDescription ?? "跟随工作区默认模型")
                                 )
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(palette.textSecondary)
                                 .lineLimit(2)
                             }
                             Spacer()
@@ -151,9 +151,10 @@ struct SessionInspectorView: View {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.caption)
                                     .foregroundStyle(palette.textMuted)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .frame(minWidth: 44, minHeight: 44)
                             .accessibilityLabel("清除筛选")
                         }
                     }
@@ -212,9 +213,10 @@ struct SessionInspectorView: View {
                         } label: {
                             Image(systemName: "arrow.clockwise")
                                 .font(.caption)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .frame(minWidth: 44, minHeight: 44)
                         .accessibilityLabel("刷新文件列表")
                     }
                     .textCase(nil)
@@ -247,7 +249,7 @@ struct SessionInspectorView: View {
                 }
             }
             .hcGroupedListStyle()
-            .navigationTitle("会话检查器")
+            .navigationTitle("会话详情")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -343,7 +345,7 @@ struct SessionInspectorView: View {
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: file.isDirectory ? "folder.fill" : "doc.text")
-                    .foregroundStyle(file.isDirectory ? palette.accent : .secondary)
+                    .foregroundStyle(file.isDirectory ? palette.accent : palette.textSecondary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(file.name)
                         .font(.subheadline)
@@ -352,7 +354,7 @@ struct SessionInspectorView: View {
                     if let size = file.size, !file.isDirectory {
                         Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
                             .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.textSecondary)
                     }
                 }
                 Spacer()
