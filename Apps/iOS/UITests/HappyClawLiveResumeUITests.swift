@@ -14,7 +14,6 @@ import UIKit
 /// Single-resync-per-trip and post-debounce quiescence (#109) are covered deterministically in
 /// `AppResumeControllerTests`; this UI suite verifies real viewport rendering across live resume.
 final class HappyClawLiveResumeUITests: XCTestCase {
-    private static let messageScrollID = "chat-message-scroll"
     private static let demoSessionRowID = "feed-session-web:home::main"
     private static let liveResumeArgs = ["--demo", "--demo-long-history=400", "--reset-read-anchors", "--demo-live-resume"]
 
@@ -30,7 +29,7 @@ final class HappyClawLiveResumeUITests: XCTestCase {
             backgroundAndResume(app)
             assertChatVisible(app, "After live resume \(trip)")
             XCTAssertTrue(
-                app.scrollViews[Self.messageScrollID].staticTexts["离开期间的回复 \(trip)"].waitForExistence(timeout: 10),
+                app.chatMessageList.staticTexts["离开期间的回复 \(trip)"].waitForExistence(timeout: 10),
                 "The reply that arrived while away must be shown after resume \(trip)"
             )
         }
@@ -47,7 +46,7 @@ final class HappyClawLiveResumeUITests: XCTestCase {
             let countBefore = resumeCount(app)
             backgroundAndResume(app)
             XCTAssertTrue(
-                app.scrollViews[Self.messageScrollID].staticTexts["离开期间的回复 \(trip)"].waitForExistence(timeout: 10),
+                app.chatMessageList.staticTexts["离开期间的回复 \(trip)"].waitForExistence(timeout: 10),
                 "First reconcile reply must arrive on double-reconcile resume \(trip)"
             )
             // The resync of this trip must have started; otherwise `live` below could be the phase
@@ -96,7 +95,7 @@ final class HappyClawLiveResumeUITests: XCTestCase {
             // and the chat stays on screen next to it.
             assertChatVisible(app, "Beside the sidebar after the edge swipe")
         } else {
-            XCTAssertTrue(waitUntil { !app.scrollViews[Self.messageScrollID].exists },
+            XCTAssertTrue(waitUntil { !app.chatMessageList.exists },
                           "The chat must be gone before the background trip")
         }
         backgroundAndResume(app)
@@ -145,7 +144,7 @@ final class HappyClawLiveResumeUITests: XCTestCase {
 
     @MainActor
     private func scrollUp(_ app: XCUIApplication) {
-        let scroll = app.scrollViews[Self.messageScrollID]
+        let scroll = app.chatMessageList
         XCTAssertTrue(scroll.waitForExistence(timeout: 10))
         for _ in 0..<4 {
             scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.25))
@@ -156,7 +155,7 @@ final class HappyClawLiveResumeUITests: XCTestCase {
 
     @MainActor
     private func assertChatVisible(_ app: XCUIApplication, _ moment: String) {
-        let scroll = app.scrollViews[Self.messageScrollID]
+        let scroll = app.chatMessageList
         XCTAssertTrue(scroll.waitForExistence(timeout: 15), "\(moment): message list must exist")
         XCTAssertTrue(waitUntil { scroll.staticTexts.allElementsBoundByIndex.contains { $0.isHittable } },
                       "\(moment): at least one message must be on screen")
@@ -165,7 +164,7 @@ final class HappyClawLiveResumeUITests: XCTestCase {
     /// 至少半秒内可见消息的抽样位置不变，才发送边缘手势。
     @MainActor
     private func assertChatSettled(_ app: XCUIApplication, _ moment: String) {
-        let scroll = app.scrollViews[Self.messageScrollID]
+        let scroll = app.chatMessageList
         let clock = ContinuousClock()
         var previous: [CGRect] = []
         var stableSince: ContinuousClock.Instant?

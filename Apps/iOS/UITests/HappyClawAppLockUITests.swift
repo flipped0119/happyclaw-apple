@@ -66,7 +66,7 @@ final class HappyClawAppLockUITests: XCTestCase {
         // check is that the lock covers them (VoiceOver skips them: the lock is modal).
         // Ask whether the list exists before reading its children: a query for descendants of an
         // element that is not in the tree at all says nothing about what the lock hides.
-        let scroll = app.scrollViews[Self.messageScrollID]
+        let scroll = app.chatMessageList
         let exposedMessages = scroll.exists
             ? scroll.staticTexts.allElementsBoundByIndex.filter { $0.exists && $0.isHittable }.count
             : 0
@@ -81,7 +81,6 @@ final class HappyClawAppLockUITests: XCTestCase {
 
     // MARK: - Helpers
 
-    private static let messageScrollID = "chat-message-scroll"
 
     @MainActor
     private func launchDemoChat(lockArgument: String) -> XCUIApplication {
@@ -112,7 +111,7 @@ final class HappyClawAppLockUITests: XCTestCase {
             app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 20),
             "\(context): chat toolbar must be rendered (App Lock must have unlocked)"
         )
-        let scroll = app.scrollViews[Self.messageScrollID]
+        let scroll = app.chatMessageList
         XCTAssertTrue(scroll.waitForExistence(timeout: 20), "\(context): message list must exist")
 
         let deadline = Date().addingTimeInterval(20)

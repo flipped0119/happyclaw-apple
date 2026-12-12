@@ -173,6 +173,7 @@ extension ChatFeatureView {
                         return true
                     }
                 }
+                .chatListEngine(self, timeline: timeline)
                 .hcSoftScrollEdge()
                 .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
                 .overlay(alignment: .bottom) { HCFooterFog(color: palette.canvas) }

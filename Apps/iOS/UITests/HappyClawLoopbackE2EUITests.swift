@@ -16,7 +16,6 @@ import UIKit
 /// Every milestone attaches a `.keepAlways` screenshot to the `.xcresult` bundle so CI exports visual
 /// proof alongside failure diagnostics.
 final class HappyClawLoopbackE2EUITests: XCTestCase {
-    private static let messageScrollID = "chat-message-scroll"
     private var activeServer: LoopbackHappyClawUITestServer?
 
     override func setUpWithError() throws {
@@ -117,7 +116,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
             "Real login must establish live WebSocket connection to loopback server"
         )
 
-        let messageScroll = app.scrollViews[Self.messageScrollID]
+        let messageScroll = app.chatMessageList
         XCTAssertTrue(messageScroll.waitForExistence(timeout: 10), "Chat message scroll view must render")
         XCTAssertTrue(
             messageScroll.staticTexts[LoopbackHappyClawUITestServer.initialAssistantMessage].waitForExistence(timeout: 10),
@@ -239,7 +238,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
         XCTAssertTrue(waitUntil(timeout: 5) { submitButton.isEnabled && submitButton.isHittable }, "Login submit button must enable")
         submitButton.tap()
 
-        let messageScroll = app.scrollViews[Self.messageScrollID]
+        let messageScroll = app.chatMessageList
         XCTAssertTrue(messageScroll.waitForExistence(timeout: 20), "Dark Mode login must bootstrap into ChatFeatureView")
         XCTAssertTrue(
             messageScroll.staticTexts[LoopbackHappyClawUITestServer.initialAssistantMessage].waitForExistence(timeout: 10),
@@ -300,7 +299,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
         app.launch()
         XCUIDevice.shared.appearance = .dark
 
-        let relaunchedScroll = app.scrollViews[Self.messageScrollID]
+        let relaunchedScroll = app.chatMessageList
         XCTAssertTrue(relaunchedScroll.waitForExistence(timeout: 20), "Signed-in cold relaunch must open ChatFeatureView directly")
         XCTAssertTrue(
             relaunchedScroll.staticTexts[LoopbackHappyClawUITestServer.secondaryInitialAssistantMessage].waitForExistence(timeout: 15),
@@ -355,7 +354,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
 
         // On iPad portrait, tapping a row inside an overlay sidebar leaves the overlay above detail until dismissed.
         if UIDevice.current.userInterfaceIdiom == .pad {
-            let scroll = app.scrollViews[Self.messageScrollID].firstMatch
+            let scroll = app.chatMessageList
             if waitUntil(timeout: 1.5, {
                 row.exists && row.isHittable && scroll.exists && row.frame.maxX > scroll.frame.minX + 40
             }) {

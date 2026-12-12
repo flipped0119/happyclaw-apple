@@ -14,7 +14,7 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
 
     @MainActor
     private func messageScroll(_ app: XCUIApplication) -> XCUIElement {
-        app.scrollViews["chat-message-scroll"]
+        app.chatMessageList
     }
 
     @MainActor

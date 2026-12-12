@@ -16,7 +16,6 @@ import UIKit
 /// or the tab bar inside the window) and in the pixels of the window, because a laid-out view
 /// can stay in the tree while nothing is drawn.
 final class HappyClawSceneRebuildUITests: XCTestCase {
-    private static let messageScrollID = "chat-message-scroll"
     private static let discardArg = "--debug-rebuild-scene-after-background"
     private static let baseArgs = ["--demo", "--demo-long-history=400", "--reset-read-anchors", "--demo-live-resume"]
 
@@ -186,7 +185,7 @@ final class HappyClawSceneRebuildUITests: XCTestCase {
 
     @MainActor
     private func assertChatVisible(_ app: XCUIApplication, _ moment: String) {
-        let scroll = mainWindow(app).scrollViews[Self.messageScrollID]
+        let scroll = mainWindow(app).chatMessageList
         XCTAssertTrue(scroll.waitForExistence(timeout: 15), "\(moment): message list must exist")
         XCTAssertTrue(waitUntil { scroll.staticTexts.allElementsBoundByIndex.contains { onScreen($0, in: app) } },
                       "\(moment): at least one message must be on screen")
@@ -196,7 +195,7 @@ final class HappyClawSceneRebuildUITests: XCTestCase {
     /// screen.
     @MainActor
     private func assertContentVisible(_ app: XCUIApplication, _ moment: String) {
-        let scroll = mainWindow(app).scrollViews[Self.messageScrollID]
+        let scroll = mainWindow(app).chatMessageList
         let rows = mainWindow(app).buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "feed-session-"))
         let visible = waitUntil(timeout: 15) {
             scroll.staticTexts.allElementsBoundByIndex.contains { onScreen($0, in: app) }
