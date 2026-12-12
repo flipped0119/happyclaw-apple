@@ -11,11 +11,14 @@ import HappyClawDesignTokens
 public struct HCSheetClose: ToolbarContent {
     private let id: String
     private let disabled: Bool
+    private let doneOnMac: Bool
     private let action: () -> Void
 
-    public init(id: String = "hc-sheet-close", disabled: Bool = false, action: @escaping () -> Void) {
+    /// `doneOnMac`: read-only sheets close with 完成 on macOS; sheets that discard input keep 取消.
+    public init(id: String = "hc-sheet-close", disabled: Bool = false, doneOnMac: Bool = false, action: @escaping () -> Void) {
         self.id = id
         self.disabled = disabled
+        self.doneOnMac = doneOnMac
         self.action = action
     }
 
@@ -25,34 +28,31 @@ public struct HCSheetClose: ToolbarContent {
                 .tint(Color.primary)
                 .disabled(disabled)
                 .keyboardShortcut(.cancelAction)
-                .accessibilityLabel(Text("关闭"))
                 .accessibilityIdentifier(id)
         }
     }
 
     @ViewBuilder
     private var closeButton: some View {
-        #if compiler(>=6.2)
+        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+        // Mac sheets use a worded Cancel button (System Settings, Xcode); an icon-only ✕ reads as an iPad leftover.
+        Button(doneOnMac ? "完成" : "取消", role: doneOnMac ? nil : .cancel, action: action)
+        #elseif compiler(>=6.2)
         if #available(iOS 26.0, macOS 26.0, *) {
-            Button(role: .close, action: action) {
-                Image(systemName: "xmark")
-                    .hcScaledFont(size: 14, weight: .semibold)
-                    .foregroundStyle(Color.primary)
-            }
+            Button(role: .close, action: action) { xmark }
         } else {
-            Button(action: action) {
-                Image(systemName: "xmark")
-                    .hcScaledFont(size: 14, weight: .semibold)
-                    .foregroundStyle(Color.primary)
-            }
+            Button(action: action) { xmark }
         }
         #else
-        Button(action: action) {
-            Image(systemName: "xmark")
-                .hcScaledFont(size: 14, weight: .semibold)
-                .foregroundStyle(Color.primary)
-        }
+        Button(action: action) { xmark }
         #endif
+    }
+
+    private var xmark: some View {
+        Image(systemName: "xmark")
+            .hcScaledFont(size: 14, weight: .semibold)
+            .foregroundStyle(Color.primary)
+            .accessibilityLabel(Text("关闭"))
     }
 }
 

@@ -45,6 +45,7 @@ private struct ChatInspectorToolbarButton: View {
             Image(systemName: scene.inspectorPresented ? "info.circle.fill" : "info.circle")
                 .foregroundStyle(palette.textPrimary)
         }
+        .help(scene.inspectorPresented ? "收起会话详情（⌥⌘I）" : "会话详情（⌥⌘I）")
         .accessibilityLabel(scene.inspectorPresented ? "收起会话详情" : "会话详情")
         .accessibilityIdentifier("chat-inspector-button")
     }

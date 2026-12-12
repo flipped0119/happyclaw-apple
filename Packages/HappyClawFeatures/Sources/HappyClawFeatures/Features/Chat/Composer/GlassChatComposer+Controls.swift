@@ -53,6 +53,7 @@ extension GlassChatComposer {
                 .padding(.vertical, 6)
                 .contentShape(Rectangle())
             }
+            .hcQuietMenu()
             .accessibilityLabel("切换思考强度：\(ModelEffortLabels.display(for: currentEffort))")
         } else {
             Text("· \(ModelEffortLabels.display(for: currentEffort))")
@@ -142,6 +143,7 @@ extension GlassChatComposer {
             .contentShape(Rectangle())
             .padding(-HCComposerHitTarget.outset)
         }
+        .hcQuietMenu()
         .hcGlassMorphID("composer-plus", in: composerActionNS)
         .accessibilityLabel("添加文件、图片或浏览工作目录")
     }
