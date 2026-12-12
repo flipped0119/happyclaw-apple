@@ -94,8 +94,8 @@ extension AppStore {
                 questionsStore.markUnsupported(now: Date())
             } catch {
                 guard scope.isActive else { return }
+                // A transient failure (timeout, 5xx) still shows what the local scan finds.
                 domainErrors[PlatformDomainKey.inboxQuestions] = "提问同步失败：\(error.localizedDescription)"
-                return
             }
         }
         let addresses = InboxQuestionsStore.recentAddresses(workspaces: workspaces, sessionsByWorkspace: sessionsByWorkspace,

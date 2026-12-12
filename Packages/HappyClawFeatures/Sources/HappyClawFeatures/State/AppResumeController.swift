@@ -395,6 +395,17 @@ final class AppStoreSyncExecutor: SyncExecuting {
         }
     }
 
+    /// Delta resync only appends rows past the cursor, so rows edited or retracted below it are corrected
+    /// only by a latest page. Each session gets a latest page at least this often.
+    nonisolated static let fullPageRefreshInterval: TimeInterval = 600
+
+    @MainActor static var lastFullPageAt: [String: Date] = [:]
+
+    nonisolated static func allowsDelta(lastFullPageAt: Date?, now: Date) -> Bool {
+        guard let lastFullPageAt else { return false }
+        return now.timeIntervalSince(lastFullPageAt) < fullPageRefreshInterval
+    }
+
     /// A full delta page means the gap may be larger: page normally instead.
     nonisolated static let deltaPageLimit = 50
 
@@ -429,8 +440,9 @@ final class AppStoreSyncExecutor: SyncExecuting {
         let liveGen = store.currentLiveMessageGen(for: key)
 
         let existing = store.messagesBySessionKey[key] ?? []
-        let deltaCursor = Self.deltaCursor(existing: existing,
-            hasPlaceholders: !(store.cachePlaceholderIdsBySessionKey[key]?.isEmpty ?? true))
+        let deltaCursor = Self.allowsDelta(lastFullPageAt: Self.lastFullPageAt[key], now: Date())
+            ? Self.deltaCursor(existing: existing, hasPlaceholders: !(store.cachePlaceholderIdsBySessionKey[key]?.isEmpty ?? true))
+            : nil
         let storedHasMore = store.hasMoreMessagesBySessionKey[key] ?? true
         async let pageResult: (messages: [ChatMessage], hasMore: Bool)? = {
             guard domains.contains(.messages) else { return nil }
@@ -442,7 +454,9 @@ final class AppStoreSyncExecutor: SyncExecuting {
                         return (Self.mergeDelta(existing: existing, delta: delta.messages), storedHasMore)
                     }
                 }
-                return try await client.fetchMessagesPage(workspaceJid: workspaceJid, sessionId: sid)
+                let page = try await client.fetchMessagesPage(workspaceJid: workspaceJid, sessionId: sid)
+                await MainActor.run { Self.lastFullPageAt[key] = Date() }
+                return page
             } catch {
                 HCDiagnosticSink.record(
                     category: .websocket,

@@ -26,6 +26,15 @@ struct ReviewFixTests {
 
 @Suite("Network path monitor")
 struct NetworkPathMonitorTests {
+    @Test("Interface-change resumes are rate limited")
+    func interfaceChangeMinInterval() {
+        let now = Date()
+        #expect(HCNetworkPathMonitor.allowsInterfaceChangeNotify(lastNotifiedAt: nil, now: now))
+        #expect(!HCNetworkPathMonitor.allowsInterfaceChangeNotify(lastNotifiedAt: now.addingTimeInterval(-3), now: now))
+        #expect(HCNetworkPathMonitor.allowsInterfaceChangeNotify(
+            lastNotifiedAt: now.addingTimeInterval(-HCNetworkPathMonitor.interfaceChangeMinInterval), now: now))
+    }
+
     @Test("Initial path report never counts as a network restoration")
     func initialPathIsNotARestoration() {
         #expect(!HCNetworkPathMonitor.shouldNotifyRestored(isInitialPath: true, satisfied: true))

@@ -19,6 +19,7 @@ public final class HCNetworkPathMonitor {
     /// Interface type plus the first interface's name, so Wi-Fi → another Wi-Fi (en0 → en1) or a VPN counts too.
     private var interfaceKey = ""
     private var pendingInterfaceChange: Task<Void, Never>?
+    private var lastInterfaceChangeNotifiedAt: Date?
     /// Quiet time before an interface change is reported: a hand-over usually emits several path updates.
     public nonisolated static let interfaceChangeDebounce: Duration = .milliseconds(500)
 
@@ -37,6 +38,15 @@ public final class HCNetworkPathMonitor {
     }
 
     /// The path stayed satisfied (online before and after) but the interface under it changed.
+    /// Forced resumes for interface changes are at least this far apart, so a flapping path does not
+    /// keep dropping a healthy socket.
+    nonisolated static let interfaceChangeMinInterval: TimeInterval = 10
+
+    nonisolated static func allowsInterfaceChangeNotify(lastNotifiedAt: Date?, now: Date) -> Bool {
+        guard let lastNotifiedAt else { return true }
+        return now.timeIntervalSince(lastNotifiedAt) >= interfaceChangeMinInterval
+    }
+
     nonisolated static func shouldNotifyInterfaceChanged(
         isInitialPath: Bool,
         wasSatisfied: Bool,
@@ -70,7 +80,10 @@ public final class HCNetworkPathMonitor {
             } else {
                 iface = "在线"
             }
-            let key = satisfied ? "\(iface)|\(path.availableInterfaces.first?.name ?? "")" : ""
+            // Key on the primary physical interface: VPN tunnels (utun, ipsec) appearing or reordering
+            // do not change the route the socket uses.
+            let primary = path.availableInterfaces.first { $0.type != .other && path.usesInterfaceType($0.type) }
+            let key = satisfied ? "\(iface)|\(primary?.name ?? "")" : ""
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let previousIface = self.interfaceDescription
@@ -119,6 +132,9 @@ public final class HCNetworkPathMonitor {
             try? await Task.sleep(for: Self.interfaceChangeDebounce)
             guard !Task.isCancelled, let self, self.isSatisfied else { return }
             self.pendingInterfaceChange = nil
+            let now = Date()
+            guard Self.allowsInterfaceChangeNotify(lastNotifiedAt: self.lastInterfaceChangeNotifiedAt, now: now) else { return }
+            self.lastInterfaceChangeNotifiedAt = now
             HCDiagnosticSink.record(category: .network, level: .info, title: "网络接口切换（\(self.interfaceDescription)）", detail: nil)
             self.onInterfaceChanged?()
         }

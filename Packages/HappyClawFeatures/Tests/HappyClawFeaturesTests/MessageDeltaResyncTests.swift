@@ -12,6 +12,14 @@ struct MessageDeltaResyncTests {
         return m
     }
 
+    @Test func deltaOnlyWithinFullPageWindow() {
+        let now = Date()
+        #expect(!AppStoreSyncExecutor.allowsDelta(lastFullPageAt: nil, now: now))
+        #expect(AppStoreSyncExecutor.allowsDelta(lastFullPageAt: now.addingTimeInterval(-60), now: now))
+        #expect(!AppStoreSyncExecutor.allowsDelta(
+            lastFullPageAt: now.addingTimeInterval(-AppStoreSyncExecutor.fullPageRefreshInterval), now: now))
+    }
+
     @Test func cursorIsNewestConfirmedSequence() {
         let rows = [message("a", 3), message("b", 7), message("local-x", 99), message("ws", nil)]
         #expect(AppStoreSyncExecutor.deltaCursor(existing: rows, hasPlaceholders: false) == 7)
