@@ -83,7 +83,13 @@ public final class AppStore {
     }
     public var expandedWorkspaces: Set<String> = []
     public var selectedWorkspaceJid: String?
-    public var selectedSessionId: String?
+    public var selectedSessionId: String? {
+        didSet {
+            // Leaving a chat flushes its throttled cache write so reopening it shows the latest turn.
+            guard oldValue != selectedSessionId, let wsJid = selectedWorkspaceJid, let old = oldValue else { return }
+            flushPendingMessageCachePersist(for: SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: old))
+        }
+    }
 
     public var pendingOutgoing: [String: PendingOutgoingMessage] {
         get { sharedData.pendingOutgoing }
@@ -473,6 +479,8 @@ public final class AppStore {
     @ObservationIgnored var wsListenerTask: Task<Void, Never>?
     @ObservationIgnored var messageCacheHydrateTasks: [String: MessageCacheHydrateEntry] = [:]
     @ObservationIgnored var messageCachePersistTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var inboxRefreshPending = false
+    @ObservationIgnored var lastMessageCachePersistAt: [String: ContinuousClock.Instant] = [:]
     @ObservationIgnored let draftPersistence = HCCoalescedWrite(delay: .milliseconds(400))
     @ObservationIgnored let localDraftWrite = HCCoalescedWrite(delay: HCDraftPersistencePolicy.localWriteDelay)
     var cloudObserver: (any NSObjectProtocol)?

@@ -88,9 +88,21 @@ extension AppStore {
         skipMessageSessionKeys: Set<String> = []
     ) async {
         let scope = taskScope
-        guard apiClient != nil, !isRefreshingInbox else { return }
+        guard apiClient != nil else { return }
+        // A request that arrives mid-refresh used to be dropped and its change lost until the next
+        // trigger. It now leaves one pending follow-up, so a burst of triggers costs exactly one more pass.
+        guard !isRefreshingInbox else { inboxRefreshPending = true; return }
         isRefreshingInbox = true
         defer { if !scope.isClosed { isRefreshingInbox = false } }
+        await performInboxRefresh(skipWorkspacesRefresh: skipWorkspacesRefresh, skipMessageSessionKeys: skipMessageSessionKeys)
+        while inboxRefreshPending, scope.isActive, apiClient != nil {
+            inboxRefreshPending = false
+            await performInboxRefresh(skipWorkspacesRefresh: false, skipMessageSessionKeys: [])
+        }
+    }
+
+    private func performInboxRefresh(skipWorkspacesRefresh: Bool, skipMessageSessionKeys: Set<String>) async {
+        let scope = taskScope
         if !skipWorkspacesRefresh {
             await refreshWorkspaces()
             guard scope.isActive else { return }
