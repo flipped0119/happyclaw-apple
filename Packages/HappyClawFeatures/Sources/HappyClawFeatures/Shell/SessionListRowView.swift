@@ -245,6 +245,8 @@ struct SessionListRowView: View, Equatable {
                         // The time slot carried the unread accent; keep the cue as a leading dot.
                         if state.isUnread {
                             Circle().fill(palette.accent).frame(width: 6, height: 6)
+                                // Centre the dot on the footnote x-height instead of resting on the baseline.
+                                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 3 }
                         }
                         Text(status.label)
                             .font(.footnote.weight(.semibold))
