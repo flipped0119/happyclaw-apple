@@ -54,6 +54,7 @@ extension SessionsListContentView {
                 } header: {
                     workspaceDirectoryRowView(group.header)
                         .textCase(nil)
+                        .accessibilityAddTraits(.isHeader)
                 }
             }
         } else {

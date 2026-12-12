@@ -72,6 +72,8 @@ struct SessionListRedesignTests {
         )
         #expect(rows.map(\.id) == ["ws-header#web:p", "web:p#s2", "ws-idle#web:p"])
         if case .idleFold(_, let count, let unloaded)? = rows.last?.kind { #expect(count == 3); #expect(!unloaded) } else { Issue.record("no fold row") }
+        // Every workspace starts with its header, so `groups` never drops leading rows.
+        #expect(rows.first.map { if case .workspaceHeader = $0.kind { true } else { false } } == true)
         let groups = HCWorkspaceDirectoryLayout.groups(rows)
         #expect(groups.count == 1)
         #expect(groups.first?.rows.count == 2)

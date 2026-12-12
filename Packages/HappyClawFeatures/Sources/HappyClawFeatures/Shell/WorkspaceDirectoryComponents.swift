@@ -575,8 +575,9 @@ enum HCWorkspaceDirectoryLayout {
         for row in rows {
             if case .workspaceHeader = row.kind {
                 groups.append(HCWorkspaceDirectoryGroup(header: row, rows: []))
-            } else if !groups.isEmpty {
-                groups[groups.count - 1].rows.append(row)
+            } else {
+                assert(!groups.isEmpty, "rows() always emits a workspace header first")
+                if !groups.isEmpty { groups[groups.count - 1].rows.append(row) }
             }
         }
         return groups

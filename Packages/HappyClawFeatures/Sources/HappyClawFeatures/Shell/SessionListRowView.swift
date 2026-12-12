@@ -257,6 +257,8 @@ struct SessionListRowView: View, Equatable {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+        // Titles are always semibold now, so unread is also spoken, not only shown by the dot.
+        .accessibilityValue(state.isUnread ? "未读" : "")
     }
 
     private func statusPill(_ status: SessionRowTrailingStatus) -> some View {

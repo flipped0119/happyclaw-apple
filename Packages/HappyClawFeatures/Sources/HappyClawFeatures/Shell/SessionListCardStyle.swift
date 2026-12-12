@@ -49,6 +49,7 @@ struct SessionStatusFilterBar: View {
     let counts: SessionStatusCounts
     let palette: HappyClawPalette
     let onSelect: (SessionStatusFilter) -> Void
+    @ScaledMetric(relativeTo: .footnote) private var dotSize: CGFloat = 7
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -59,9 +60,8 @@ struct SessionStatusFilterBar: View {
             }
             .padding(.horizontal, 6)
         }
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous).fill(palette.groupedCard)
-        )
+        .background(palette.groupedCard)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         // The inset-grouped section margin already lines this up with the cards.
         .accessibilityIdentifier("chat-list-filter-bar")
     }
@@ -93,7 +93,7 @@ struct SessionStatusFilterBar: View {
             onSelect(filter)
         } label: {
             HStack(spacing: 6) {
-                Circle().fill(dotColor(filter)).frame(width: 7, height: 7)
+                Circle().fill(dotColor(filter)).frame(width: dotSize, height: dotSize)
                 Text(filter.title)
                     .font(.footnote.weight(isSelected ? .semibold : .medium))
                     .foregroundStyle(palette.textPrimary)
