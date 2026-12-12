@@ -89,8 +89,8 @@ struct SessionListRedesignTests {
     }
 
     @Test func searchPromptNamesSearchableFields() {
-        #expect(SessionsListView.searchPrompt.contains("工作区"))
-        #expect(SessionsListView.searchPrompt.contains("最近消息"))
+        #expect(SessionsListContentView.searchPrompt.contains("工作区"))
+        #expect(SessionsListContentView.searchPrompt.contains("最近消息"))
     }
 }
 #endif
