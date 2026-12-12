@@ -68,7 +68,8 @@ struct SessionListRedesignTests {
             workspaces: [ws], sessionsByWorkspace: [ws.jid: sessions], trimmedQuery: "",
             isLoadingSessions: false, isWorkspaceExpanded: { _ in false },
             visibleSessionLimit: { _ in 6 }, initialSessionsPerWorkspace: 6,
-            foldsIdleWhenCollapsed: true
+            foldsIdleWhenCollapsed: true,
+            keepsVisibleWhenFolded: { _, s in s.isRunning }
         )
         #expect(rows.map(\.id) == ["ws-header#web:p", "web:p#s2", "ws-idle#web:p"])
         if case .idleFold(_, let count, let unloaded)? = rows.last?.kind { #expect(count == 3); #expect(!unloaded) } else { Issue.record("no fold row") }
@@ -90,7 +91,7 @@ struct SessionListRedesignTests {
             visibleSessionLimit: { _ in 6 }, initialSessionsPerWorkspace: 6,
             unloadedSessionCount: { _ in 4 },
             foldsIdleWhenCollapsed: true,
-            isSelected: { _, s in s.id == "s3" }
+            keepsVisibleWhenFolded: { _, s in s.isRunning || s.id == "s3" }
         )
         #expect(rows.map(\.id) == ["ws-header#web:p", "web:p#s3", "ws-idle#web:p"])
         if case .idleFold(_, let count, let unloaded)? = rows.last?.kind {

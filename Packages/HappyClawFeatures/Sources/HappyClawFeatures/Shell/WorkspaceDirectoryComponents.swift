@@ -464,7 +464,7 @@ enum HCWorkspaceDirectoryLayout {
         initialSessionsPerWorkspace: Int,
         unloadedSessionCount: (String) -> Int = { _ in 0 },
         foldsIdleWhenCollapsed: Bool = false,
-        isSelected: (String, SessionInfo) -> Bool = { _, _ in false }
+        keepsVisibleWhenFolded: (String, SessionInfo) -> Bool = { _, _ in false }
     ) -> [HCWorkspaceDirectoryRow] {
         let isSearching = !trimmedQuery.isEmpty
         var result: [HCWorkspaceDirectoryRow] = []
@@ -499,9 +499,9 @@ enum HCWorkspaceDirectoryLayout {
 
             guard isExpanded else {
                 if foldsIdleWhenCollapsed {
-                    // Directory rows only know the running state; the selected session stays too so
-                    // the open conversation never vanishes (unless it sits on an unloaded page).
-                    let keptVisible = allSessions.filter { $0.isRunning || isSelected(workspace.jid, $0) }
+                    // The caller decides what stays (live running/stopping and the open conversation);
+                    // sessions on an unloaded page cannot be kept and count as hidden.
+                    let keptVisible = allSessions.filter { keepsVisibleWhenFolded(workspace.jid, $0) }
                     for session in keptVisible {
                         result.append(
                             HCWorkspaceDirectoryRow(

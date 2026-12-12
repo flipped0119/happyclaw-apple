@@ -79,7 +79,10 @@ struct SessionsListContentView: View {
                 return true
             }
             let sessions = store.sessionsByWorkspace[ws.jid] ?? []
-            return sessions.contains { $0.name.lowercased().contains(trimmedQuery) }
+            return sessions.contains {
+                $0.name.lowercased().contains(trimmedQuery)
+                    || ($0.lastMessagePreview?.lowercased().contains(trimmedQuery) ?? false)
+            }
         }
     }
 

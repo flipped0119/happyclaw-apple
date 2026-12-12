@@ -16,10 +16,24 @@ extension SessionsListContentView {
             initialSessionsPerWorkspace: AppStore.initialSessionsPerWorkspace,
             unloadedSessionCount: { store.unloadedSessionCount(in: $0) },
             foldsIdleWhenCollapsed: usesCardFeed,
-            isSelected: { wsJid, session in
-                scene.selectedWorkspaceJid == wsJid && scene.selectedSessionId == session.id
+            keepsVisibleWhenFolded: { wsJid, session in
+                // Live run state (not the list payload's status) plus the open conversation.
+                store.isSessionRunning(workspaceJid: wsJid, sessionId: session.id)
+                    || store.isSessionStopping(workspaceJid: wsJid, sessionId: session.id)
+                    || (scene.selectedWorkspaceJid == wsJid && scene.selectedSessionId == session.id)
             }
         )
+    }
+
+    var directoryConnectionStatus: some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(store.wsConnected ? palette.success : palette.warning)
+                .frame(width: 6, height: 6)
+            Text(store.wsConnected ? "实时在线" : "重连中")
+                .font(.caption2)
+                .foregroundStyle(store.wsConnected ? palette.success : palette.textMuted)
+        }
     }
 
     /// Classic collapsible workspace-tree directory mode (1-tap toggleable from the top toolbar).
@@ -46,14 +60,19 @@ extension SessionsListContentView {
             }
         } else if usesCardFeed {
             // One inset card per workspace, its header as plain text above the card.
-            ForEach(HCWorkspaceDirectoryLayout.groups(workspaceDirectoryFlatRows)) { group in
+            let groups = HCWorkspaceDirectoryLayout.groups(workspaceDirectoryFlatRows)
+            let firstGroupId = groups.first?.id
+            ForEach(groups) { group in
                 Section {
                     ForEach(group.rows) { row in
                         workspaceDirectoryRowView(row)
                     }
                 } header: {
-                    workspaceDirectoryRowView(group.header)
-                        .textCase(nil)
+                    VStack(alignment: .leading, spacing: 8) {
+                        if group.id == firstGroupId { directoryConnectionStatus }
+                        workspaceDirectoryRowView(group.header)
+                    }
+                    .textCase(nil)
                 }
             }
         } else {
@@ -65,14 +84,7 @@ extension SessionsListContentView {
                 HStack(spacing: 6) {
                     Text("工作区与会话")
                     Spacer()
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(store.wsConnected ? palette.success : palette.warning)
-                            .frame(width: 6, height: 6)
-                        Text(store.wsConnected ? "实时在线" : "重连中")
-                            .font(.caption2)
-                            .foregroundStyle(store.wsConnected ? palette.success : palette.textMuted)
-                    }
+                    directoryConnectionStatus
                 }
                 .listRowBackground(directoryRowBackground)
             }
@@ -246,7 +258,6 @@ extension SessionsListContentView {
                         .font(usesCardFeed ? .footnote.weight(.semibold) : .subheadline.weight(.semibold))
                         .foregroundStyle(usesCardFeed ? palette.textSecondary : palette.textPrimary)
                         .lineLimit(1)
-                        .accessibilityAddTraits(.isHeader)
                     if isProtectedHome {
                         Text("主空间")
                             .hcScaledFont(size: 10, weight: .semibold)
@@ -283,7 +294,7 @@ extension SessionsListContentView {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("dir-ws-\(workspace.jid)")
-            .accessibilityAddTraits(.isButton)
+            .accessibilityAddTraits(usesCardFeed ? [.isButton, .isHeader] : .isButton)
             .accessibilityLabel("\(workspace.name)，\(totalSessionCount) 个会话")
             .accessibilityValue(isExpanded ? "已展开" : "已折叠")
             .accessibilityHint(isSearching ? "搜索结果已自动展开" : (isExpanded ? "轻点折叠工作区" : "轻点展开工作区"))
@@ -449,6 +460,11 @@ extension SessionsListContentView {
         }
         .accessibilityLabel("会话 \(session.name) 更多操作")
         }
-        .listRowBackground(isSelected ? palette.accentSoft.opacity(0.45) : directoryRowBackground)
+        .listRowBackground(
+            ZStack {
+                directoryRowBackground
+                if isSelected { palette.accentSoft.opacity(0.45) }
+            }
+        )
     }
 }
