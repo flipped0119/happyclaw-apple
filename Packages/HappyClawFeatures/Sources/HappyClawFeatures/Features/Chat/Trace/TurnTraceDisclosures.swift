@@ -89,7 +89,8 @@ struct MessageTurnTraceDisclosure: View {
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
                 }
                 // The card padding belongs to the header's hit area: the label alone was 14 pt tall.
-                .padding(.vertical, 11)
+                .padding(.vertical, 8)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
