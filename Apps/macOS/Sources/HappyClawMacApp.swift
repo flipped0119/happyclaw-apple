@@ -28,9 +28,15 @@ struct HappyClawMacApp: App {
                 .frame(minWidth: 920, minHeight: 620)
         }
         .defaultSize(width: 1240, height: 820)
-        .windowStyle(.hiddenTitleBar)
-        .windowToolbarStyle(.unified(showsTitle: false))
-        .commands { HappyClawWindowCommands() }
+        // Standard title bar: the system draws the session title and subtitle next to the
+        // sidebar, and the traffic lights and sidebar toggle sit in the toolbar, so no view
+        // has to reserve clearance for them.
+        .windowToolbarStyle(.unified(showsTitle: true))
+        .commands {
+            // View ▸ Show/Hide Sidebar (⌃⌘S) and the toolbar customisation items, as in every Mac app.
+            SidebarCommands()
+            HappyClawWindowCommands()
+        }
 
         MenuBarExtra {
             MacMenuBarContent(environment: environment)

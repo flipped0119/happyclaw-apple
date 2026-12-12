@@ -1,5 +1,6 @@
 import SwiftUI
 import HappyClawCore
+import HappyClawDesignSystem
 
 private struct HappyClawWindowStoreKey: FocusedValueKey { typealias Value = AppStore }
 public extension FocusedValues {
@@ -36,6 +37,14 @@ public struct HappyClawWindowCommands: Commands {
                     .keyboardShortcut("r", modifiers: .command)
                 Button("显示或隐藏会话详情") { scene?.inspectorPresented.toggle() }
                     .keyboardShortcut("i", modifiers: [.command, .option])
+                Button(currentSessionPinned ? "取消置顶当前会话" : "置顶当前会话") { togglePinCurrentSession() }
+                    .keyboardShortcut("p", modifiers: [.command, .option])
+                    .disabled(scene?.selectedSession == nil)
+                #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+                Button("工作区文件与 Git 变更") { scene?.openWorkspaceFiles() }
+                    .keyboardShortcut("o", modifiers: [.command, .shift])
+                    .disabled(scene?.canOpenWorkspaceFilesFromCommand != true)
+                #endif
                 Divider()
                 Button("命令面板") {
                     scene?.commandPaletteSearchOnly = false
@@ -86,6 +95,13 @@ public struct HappyClawWindowCommands: Commands {
               let ids = store.sessionsByWorkspace[jid]?.map(\.id),
               let next = HCSessionCycle.adjacent(in: ids, current: scene.selectedSessionId, offset: offset) else { return }
         Task { await scene.selectSession(workspaceJid: jid, sessionId: next, switchToChat: true) }
+    }
+
+    private var currentSessionPinned: Bool { scene?.selectedSession?.isPinned == true }
+
+    private func togglePinCurrentSession() {
+        guard let scene, let store, let jid = scene.selectedWorkspaceJid, let session = scene.selectedSession else { return }
+        Task { await store.togglePinSession(workspaceJid: jid, session: session) }
     }
 
     private func newSession() {
@@ -177,7 +193,7 @@ struct CommandPaletteView: View {
                     List(Array(entries.enumerated()), id: \.element.id) { index, entry in
                         Button { perform(entry) } label: {
                             HStack { Text(entry.title); Spacer(); Text(entry.subtitle).foregroundStyle(.secondary) }
-                                .frame(minHeight: 44).contentShape(Rectangle())
+                                .frame(minHeight: HCPointerMetrics.listRowMinHeight).contentShape(Rectangle())
                         }.buttonStyle(.plain)
                             .listRowBackground(index == selected ? Color.accentColor.opacity(0.14) : Color.clear)
                             .id(entry.id)
@@ -188,7 +204,7 @@ struct CommandPaletteView: View {
                 if entries.isEmpty { ContentUnavailableView.search(text: query) }
             }
             .navigationTitle(scene.commandPaletteSearchOnly ? "搜索会话" : "命令面板")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.frame(minHeight: 44) } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.frame(minHeight: HCPointerMetrics.listRowMinHeight) } }
         }
         .frame(minWidth: 320, idealWidth: 560, minHeight: 360, idealHeight: 500)
         .onChange(of: query) { _, _ in selected = 0 }

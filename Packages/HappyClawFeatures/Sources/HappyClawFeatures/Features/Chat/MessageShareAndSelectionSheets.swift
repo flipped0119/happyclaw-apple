@@ -221,7 +221,7 @@ struct HCSelectableTextSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                HCSheetClose { dismiss() }
+                HCSheetClose(doneOnMac: true) { dismiss() }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         #if os(iOS)
@@ -547,7 +547,7 @@ struct HCMessageShareCardSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                HCSheetClose { dismiss() }
+                HCSheetClose(doneOnMac: true) { dismiss() }
             }
             .onAppear {
                 renderShareCardPNG()

@@ -2,21 +2,6 @@ import Foundation
 import HappyClawCore
 import HappyClawKit
 
-// MARK: - #7 macOS .hiddenTitleBar Traffic-Light Clearance Policy
-
-/// Deterministic clearance insets for macOS `.windowStyle(.hiddenTitleBar)` shells
-/// so window traffic-light controls never collide with sidebar search bars or collapsed detail toolbars.
-public enum HCMacTitleBarInsetPolicy {
-    /// Minimum top inset above the sidebar search bar so traffic lights (x: 12...78, y: 8...26) stay clear.
-    public static let sidebarTopClearance: CGFloat = 34
-    /// Horizontal leading inset applied to detail-column headers when the sidebar is collapsed (`.detailOnly`).
-    public static let collapsedDetailLeadingClearance: CGFloat = 78
-
-    public static func detailLeadingInset(isSidebarCollapsed: Bool) -> CGFloat {
-        isSidebarCollapsed ? collapsedDetailLeadingClearance : 0
-    }
-}
-
 // MARK: - #8 Claude-Style Collapsible Tool Trace Summary Policy
 
 /// Determines when a settled turn's tool trace collapses into a single compact summary pill

@@ -515,11 +515,10 @@ extension SceneSession {
             }
         case let .files(_, subpath):
             selectedWorkspaceJid = ws.jid
-            selectedTab = .chat
             if !subpath.isEmpty {
                 pendingFilesBrowserSubpath = subpath
             }
-            showWorkspaceFilesSheet = true
+            openWorkspaceFiles()
             return true
         case let .newTask(_, prompt, newSession), let .ask(prompt, _, newSession):
             if !composerText.isEmpty || !composerAttachments.isEmpty {
@@ -572,6 +571,20 @@ extension SceneSession {
 
     public func removePastedTextBlock(id: UUID) {
         composerPastedBlocks.removeAll { $0.id == id }
+    }
+
+    /// The files sheet is attached to the chat view, so it can only appear while the chat tab is
+    /// mounted; switching first keeps the menu command and deep link from arming a sheet that
+    /// would pop up later, out of context.
+    func openWorkspaceFiles() {
+        selectedTab = .chat
+        showWorkspaceFilesSheet = true
+    }
+
+    /// The menu command needs a workspace and a free window: with another sheet up the flag would
+    /// linger and the files sheet would appear only after that sheet closes.
+    var canOpenWorkspaceFilesFromCommand: Bool {
+        selectedWorkspace != nil && !escapeModalState.anyPresented
     }
 }
 

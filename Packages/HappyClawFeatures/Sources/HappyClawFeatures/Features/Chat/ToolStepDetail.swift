@@ -20,7 +20,7 @@ struct ToolStepDetail: View {
             .textSelection(.enabled)
             .navigationTitle(step.toolName ?? step.title ?? "步骤详情")
             .toolbar {
-                HCSheetClose { dismiss() }
+                HCSheetClose(doneOnMac: true) { dismiss() }
                 ToolbarItem(placement: .primaryAction) {
                     Button("复制详情") {
                         HCClipboard.copy([step.toolInput ?? step.summary, step.text, step.resultPreview].compactMap { $0 }.joined(separator: "\n\n"))
