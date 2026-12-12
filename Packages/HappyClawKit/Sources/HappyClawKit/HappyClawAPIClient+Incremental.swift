@@ -60,7 +60,8 @@ public extension HappyClawAPIClient {
         struct Envelope: Decodable { let questions: ResilientArray<PendingQuestionInfo>? }
         do {
             let envelope: Envelope = try await request("GET", path: "/api/inbox/pending-questions", queryItems: [])
-            return envelope.questions?.elements ?? []
+            // A 200 without `questions` is not this route (catch-all or proxy page): treat it as missing.
+            return envelope.questions?.elements
         } catch let error as HappyClawAPIError where Self.isRouteMissing(error) {
             return nil
         }
