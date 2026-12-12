@@ -16,6 +16,12 @@ enum SessionCardMetrics {
     static func extraSideMargin(forListWidth width: CGFloat) -> CGFloat {
         max(0, (width - maxCardWidth - outerInset * 2) / 2)
     }
+
+    /// Full horizontal content margin of the card list: the card inset plus the width cap.
+    /// (A zero `contentMargins` would put the cards flush against the screen edges.)
+    static func sideMargin(forListWidth width: CGFloat) -> CGFloat {
+        outerInset + extraSideMargin(forListWidth: width)
+    }
 }
 
 /// Plain section title (置顶 / 今天 / …): small secondary text on the canvas, no band and no

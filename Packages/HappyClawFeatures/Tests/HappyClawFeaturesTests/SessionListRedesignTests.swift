@@ -79,6 +79,7 @@ struct SessionListRedesignTests {
 
     @Test func cardWidthIsCapped() {
         #expect(SessionCardMetrics.extraSideMargin(forListWidth: 390) == 0)
+        #expect(SessionCardMetrics.sideMargin(forListWidth: 390) == SessionCardMetrics.outerInset)
         let wide: CGFloat = 1200
         let margin = SessionCardMetrics.extraSideMargin(forListWidth: wide)
         #expect(wide - 2 * (margin + SessionCardMetrics.outerInset) <= SessionCardMetrics.maxCardWidth)

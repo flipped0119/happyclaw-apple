@@ -342,7 +342,7 @@ struct SessionsListContentView: View {
         .scrollContentBackground(.hidden)
         .contentMargins(
             .horizontal,
-            SessionCardMetrics.extraSideMargin(forListWidth: listWidth),
+            SessionCardMetrics.sideMargin(forListWidth: listWidth),
             for: .scrollContent
         )
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { listWidth = $0 }
