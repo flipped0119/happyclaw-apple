@@ -1097,6 +1097,9 @@ jobs:
         uses: apple-actions/upload-testflight-build@665328adbecbc3ad929d3da710696d928b8a7ba9 # v5
         env:
           HOME: ${{ env.UPLOAD_HOME }}
+          # The action writes the key to $HOME/private_keys, but altool resolves `~` to the
+          # account's real home and would not find it there; point altool at it explicitly.
+          API_PRIVATE_KEYS_DIR: ${{ env.UPLOAD_HOME }}/private_keys
         with:
           app-path: ${{ env.MAC_TF_PKG_PATH }}
           app-type: macos
