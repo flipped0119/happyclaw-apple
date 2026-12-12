@@ -808,3 +808,261 @@ jobs:
           rm -rf "${RUNNER_TEMP:?}/HappyClawMac.xcarchive" "${RUNNER_TEMP}/DerivedData-macos-release" \
             "${RUNNER_TEMP}/dmg-staging" "${RUNNER_TEMP}/SourcePackages-release" \
             "${RUNNER_TEMP}"/HappyClaw-macOS-*.dmg "${RUNNER_TEMP}"/HappyClaw-macOS-*.zip
+
+  mac-testflight:
+    name: Archive & Upload HappyClawMac to TestFlight (Xcode 27)
+    # The macOS app ships in the same App Store Connect record as iOS (universal purchase:
+    # bundle ID IOS_BUNDLE_ID, macOS platform added to the app). Signing mirrors the iOS job:
+    # the reusable Apple Development certificate signs the archive, and the export uses
+    # cloud-managed distribution certificates through the App Store Connect key. The unsigned
+    # DMG/ZIP of the `macos` job is unaffected.
+    # ios-testflight only admits main and v* / ios-v* tags; macos-v* tags and other branches
+    # skip this job instead of failing on the environment's branch policy.
+    needs: [resolve, tests, pick-macos]
+    if: >-
+      ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.macos == 'true' &&
+          (needs.tests.result == 'success' || needs.tests.result == 'skipped') &&
+          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/ios-v')) }}
+    runs-on: ${{ fromJSON(needs.pick-macos.outputs.runner || '"xcode-27"') }}
+    environment: ios-testflight
+    timeout-minutes: 60
+
+    env:
+      APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+      APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+      APPLE_DEV_CERT_P12_BASE64: ${{ secrets.APPLE_DEV_CERT_P12_BASE64 }}
+      APPLE_DEV_CERT_PASSWORD: ${{ secrets.APPLE_DEV_CERT_PASSWORD }}
+      APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+      IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID || 'io.happyclaw.ios' }}
+      TESTFLIGHT_GROUPS: ${{ inputs.groups || vars.TESTFLIGHT_GROUPS || '' }}
+      TESTFLIGHT_EXTERNAL_GROUPS: ${{ vars.TESTFLIGHT_EXTERNAL_GROUPS || '' }}
+      ASC_PLATFORM: MAC_OS
+
+    steps:
+      - name: Validate required Apple secrets and variables
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID APP_STORE_CONNECT_PRIVATE_KEY APPLE_TEAM_ID APPLE_DEV_CERT_P12_BASE64 APPLE_DEV_CERT_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing required secret/variable for the macOS TestFlight upload: $name" >&2
+              missing=1
+            fi
+          done
+          # The reusable certificate is required (not just preferred): without it Xcode would mint
+          # an ephemeral development identity on every run.
+          exit "$missing"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select Xcode 27.1+
+        uses: ./.github/actions/prepare-apple-runner
+        with:
+          release: "true"
+          min-free-gb: "10"
+
+      - name: Resolve marketing version
+        env:
+          INPUT_VERSION: ${{ inputs.marketing_version }}
+        run: |
+          set -euo pipefail
+          version="$INPUT_VERSION"
+          if [ -z "$version" ] && [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#ios-v}"
+            version="${version#v}"
+          fi
+          if [ -z "$version" ]; then
+            version="$(awk '/^MARKETING_VERSION =/ { print $3; exit }' Config.defaults.xcconfig)"
+          fi
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Invalid MARKETING_VERSION derived: '$version'" >&2
+            exit 1
+          fi
+          echo "MARKETING_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Write App Store Connect API key
+        run: |
+          set -euo pipefail
+          key_path="${RUNNER_TEMP}/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+          if [[ "${APP_STORE_CONNECT_PRIVATE_KEY}" == *"\\n"* ]]; then
+            printf '%s' "${APP_STORE_CONNECT_PRIVATE_KEY}" | perl -pe 's/\\n/\n/g' > "$key_path"
+          else
+            printf '%s' "${APP_STORE_CONNECT_PRIVATE_KEY}" > "$key_path"
+          fi
+          chmod 600 "$key_path"
+          echo "APP_STORE_CONNECT_KEY_PATH=$key_path" >> "$GITHUB_ENV"
+
+      - name: Check the macOS pre-release train and pick a build number
+        env:
+          BUNDLE_ID: ${{ env.IOS_BUNDLE_ID }}
+          REQUESTED_BUILD_NUMBER: ${{ inputs.build_number }}
+          ENFORCE_OPEN_TRAIN: "1"
+          AUTO_ADVANCE_CLOSED_TRAIN: ${{ github.ref_type == 'branch' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          # Build numbers are unique per platform, so this may equal the iOS job's number; the
+          # ASC lookups below filter on ASC_PLATFORM=MAC_OS.
+          commit_count="$(git rev-list --count HEAD 2>/dev/null || echo 0)"
+          build_number="$(MIN_BUILD_NUMBER="$commit_count" ruby ci/select_testflight_build_number.rb --github-env)"
+          echo "Selected macOS ${MARKETING_VERSION} (Build ${build_number}, git commits=${commit_count})"
+
+      - name: Format TestFlight release notes
+        env:
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          GITHUB_SHA="$(git rev-parse HEAD)"; export GITHUB_SHA
+          prev_sha=""
+          if [ -z "${INPUT_NOTES}" ] && prev_tag="$(git describe --tags --match 'testflight/*' --abbrev=0 HEAD 2>/dev/null)"; then
+            prev_sha="$(git rev-list -n 1 "$prev_tag")"
+          fi
+          notes_zh_file="${RUNNER_TEMP}/release-notes-zh-Hans.txt"
+          notes_en_file="${RUNNER_TEMP}/release-notes-en-US.txt"
+          CUSTOM_RELEASE_NOTES="${INPUT_NOTES}" PREV_RELEASE_SHA="${prev_sha}" OUTPUT_FILE="${notes_zh_file}" \
+            ruby ci/generate_release_notes.rb --locale zh-Hans
+          CUSTOM_RELEASE_NOTES="${INPUT_NOTES}" PREV_RELEASE_SHA="${prev_sha}" OUTPUT_FILE="${notes_en_file}" \
+            ruby ci/generate_release_notes.rb --locale en-US >/dev/null
+          echo "RELEASE_NOTES_ZH_FILE=$notes_zh_file" >> "$GITHUB_ENV"
+          echo "RELEASE_NOTES_EN_FILE=$notes_en_file" >> "$GITHUB_ENV"
+          {
+            echo "DEFAULT_RELEASE_NOTES<<EOF_HC_NOTES"
+            cat "$notes_zh_file"
+            echo ""
+            echo "EOF_HC_NOTES"
+          } >> "$GITHUB_ENV"
+
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          ruby ci/generate_project.rb
+
+      - name: Snapshot login keychain identities (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          set -euo pipefail
+          bash ci/self-hosted/login_identities.sh snapshot "${RUNNER_TEMP}/hc-login-identities-before"
+
+      - name: Import reusable Apple Development certificate
+        run: |
+          set -euo pipefail
+          bash ci/import_signing_cert.sh
+
+      - name: Archive and export for App Store Connect (automatic signing via ASC API key)
+        run: |
+          set -euo pipefail
+          archive_path="${RUNNER_TEMP}/HappyClawMac-TestFlight.xcarchive"
+          export_path="${RUNNER_TEMP}/export-macos"
+          echo "MAC_TF_ARCHIVE_PATH=$archive_path" >> "$GITHUB_ENV"
+
+          xcodebuild \
+            -project HappyClaw.xcodeproj \
+            -scheme HappyClawMac \
+            -configuration Release \
+            -destination "generic/platform=macOS" \
+            -archivePath "$archive_path" \
+            -derivedDataPath "${RUNNER_TEMP}/DerivedData-mac-testflight" \
+            -clonedSourcePackagesDirPath "${CLONED_SOURCE_PACKAGES_DIR}" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "${APP_STORE_CONNECT_KEY_PATH}" \
+            -authenticationKeyID "${APP_STORE_CONNECT_KEY_ID}" \
+            -authenticationKeyIssuerID "${APP_STORE_CONNECT_ISSUER_ID}" \
+            DEVELOPMENT_TEAM="${APPLE_TEAM_ID}" \
+            HAPPYCLAW_MAC_BUNDLE_ID="${IOS_BUNDLE_ID}" \
+            MARKETING_VERSION="${MARKETING_VERSION}" \
+            CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
+            archive
+
+          xcodebuild \
+            -exportArchive \
+            -archivePath "$archive_path" \
+            -exportPath "$export_path" \
+            -exportOptionsPlist ci/ExportOptions-macOS.plist \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "${APP_STORE_CONNECT_KEY_PATH}" \
+            -authenticationKeyID "${APP_STORE_CONNECT_KEY_ID}" \
+            -authenticationKeyIssuerID "${APP_STORE_CONNECT_ISSUER_ID}"
+
+          pkg_path="$(find "$export_path" -maxdepth 1 -name '*.pkg' -print -quit)"
+          if [ -z "$pkg_path" ]; then
+            echo "::error::Export produced no .pkg in $export_path" >&2
+            ls -la "$export_path" >&2 || true
+            exit 1
+          fi
+          echo "MAC_TF_PKG_PATH=$pkg_path" >> "$GITHUB_ENV"
+
+      - name: Cleanup temporary signing keychain
+        if: always() && env.HAPPYCLAW_SIGNING_KEYCHAIN != ''
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          bash ci/import_signing_cert.sh --cleanup
+
+      - name: Verify the shared login keychain was not changed (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          set -euo pipefail
+          if [ -f "${RUNNER_TEMP}/hc-login-identities-before" ]; then
+            bash ci/self-hosted/login_identities.sh compare "${RUNNER_TEMP}/hc-login-identities-before"
+          fi
+
+      - name: Prepare an isolated HOME for the TestFlight upload
+        run: |
+          set -euo pipefail
+          upload_home="${RUNNER_TEMP}/upload-home-macos"
+          rm -rf "$upload_home"
+          mkdir -p "$upload_home"
+          chmod 700 "$upload_home"
+          echo "UPLOAD_HOME=$upload_home" >> "$GITHUB_ENV"
+
+      - name: Upload macOS package to TestFlight
+        uses: apple-actions/upload-testflight-build@665328adbecbc3ad929d3da710696d928b8a7ba9 # v5
+        env:
+          HOME: ${{ env.UPLOAD_HOME }}
+        with:
+          app-path: ${{ env.MAC_TF_PKG_PATH }}
+          app-type: macos
+          issuer-id: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          api-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          api-private-key: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+          release-notes: ${{ env.DEFAULT_RELEASE_NOTES }}
+          # ITSAppUsesNonExemptEncryption=false is declared in Apps/macOS/Info.plist.
+          wait-for-processing: true
+
+      - name: Sync localized TestFlight release notes (zh-Hans & en-US)
+        continue-on-error: true
+        env:
+          BUNDLE_ID: ${{ env.IOS_BUNDLE_ID }}
+        run: |
+          set -euo pipefail
+          ruby ci/sync_testflight_localizations.rb
+
+      - name: Attach TestFlight beta groups & submit external review (best-effort)
+        if: env.TESTFLIGHT_GROUPS != '' || env.TESTFLIGHT_EXTERNAL_GROUPS != ''
+        continue-on-error: true
+        env:
+          BUNDLE_ID: ${{ env.IOS_BUNDLE_ID }}
+        run: |
+          set -euo pipefail
+          ruby ci/attach_testflight_groups.rb
+
+      - name: Summarize the macOS TestFlight build
+        continue-on-error: true
+        run: |
+          echo "🖥️ macOS TestFlight: ${MARKETING_VERSION} (${BUILD_NUMBER}) uploaded to ${IOS_BUNDLE_ID}. Install with the TestFlight app on a Mac signed in as a tester." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove App Store Connect API key file
+        if: always() && env.APP_STORE_CONNECT_KEY_PATH != ''
+        continue-on-error: true
+        run: rm -f "${APP_STORE_CONNECT_KEY_PATH}"
+
+      - name: Remove release build products (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          rm -rf "${RUNNER_TEMP:?}/HappyClawMac-TestFlight.xcarchive" "${RUNNER_TEMP}/export-macos" \
+            "${RUNNER_TEMP}/DerivedData-mac-testflight" "${RUNNER_TEMP}/upload-home-macos"

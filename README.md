@@ -71,7 +71,9 @@ Configure these in GitHub **Settings → Environments → `ios-testflight`**:
 
 ## macOS Releases
 
-[The release workflow](.github/workflows/release.yml) also produces an unsigned DMG and ZIP for artifacts, tagged GitHub Releases and, with `-f publish_macos_github_release=true`, the rolling `macos-latest` prerelease. Signing, notarization and Mac TestFlight delivery are not implemented.
+[The release workflow](.github/workflows/release.yml) also produces an unsigned DMG and ZIP for artifacts, tagged GitHub Releases and, with `-f publish_macos_github_release=true`, the rolling `macos-latest` prerelease.
+
+**Mac TestFlight.** The `mac-testflight` job signs and uploads the native macOS app to TestFlight in the same App Store Connect record as iOS (universal purchase): the TestFlight build uses `IOS_BUNDLE_ID` as its bundle ID, so the macOS platform must be added to that app once in App Store Connect (App → Distribution → Add Platform → macOS). Signing mirrors iOS: the reusable Apple Development certificate (`APPLE_DEV_CERT_P12_BASE64`, required here) signs the archive and the export uses cloud-managed distribution certificates via the App Store Connect key. It runs whenever the macOS target is released from `main` or a `v*` / `ios-v*` tag (the `ios-testflight` environment's branch policy); `macos-v*` tags only build the unsigned DMG/ZIP. Testers install it with the TestFlight app on a Mac. Local and unsigned builds keep `HAPPYCLAW_MAC_BUNDLE_ID` (`io.happyclaw.macos`), so they install side by side with the TestFlight build. Developer ID signing and notarization for the DMG are not implemented.
 
 iOS 签名证书清理沿用 main 的方案：配置固定可复用的 `APPLE_DEV_CERT_P12_BASE64` 时跳过清理；否则 `ci/cleanup_ephemeral_dev_certs.rb` 仅撤销名称含 “Created via API” 的开发证书，可用 `PRESERVE_DEV_CERT_ID` / `PRESERVE_DEV_CERT_SERIAL` 保护指定证书，`--dry-run` 只列出不撤销。详见 `docs/DEVELOPMENT_GUIDELINES.md`。
 
