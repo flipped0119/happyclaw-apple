@@ -1,11 +1,27 @@
 import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
+import HappyClawDesignTokens
 
 /// Shared insets of the iOS conversation feed (filter bar, section headers).
 enum SessionCardMetrics {
     /// Inset from the list edge.
     static let outerInset: CGFloat = 16
+    /// Gap between grouped cards.
+    static let sectionSpacing: CGFloat = 20
+    /// Widest a card gets on iPad / large windows.
+    static let maxCardWidth: CGFloat = 720
+
+    /// Extra horizontal content margin that keeps cards at most `maxCardWidth` wide.
+    static func extraSideMargin(forListWidth width: CGFloat) -> CGFloat {
+        max(0, (width - maxCardWidth - outerInset * 2) / 2)
+    }
+
+    /// Full horizontal content margin of the card list: the card inset plus the width cap.
+    /// (A zero `contentMargins` would put the cards flush against the screen edges.)
+    static func sideMargin(forListWidth width: CGFloat) -> CGFloat {
+        outerInset + extraSideMargin(forListWidth: width)
+    }
 }
 
 /// Plain section title (置顶 / 今天 / …): small secondary text on the canvas, no band and no
@@ -33,6 +49,7 @@ struct SessionStatusFilterBar: View {
     let counts: SessionStatusCounts
     let palette: HappyClawPalette
     let onSelect: (SessionStatusFilter) -> Void
+    @ScaledMetric(relativeTo: .footnote) private var dotSize: CGFloat = 7
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -41,9 +58,31 @@ struct SessionStatusFilterBar: View {
                     chip(filter)
                 }
             }
-            .padding(.horizontal, SessionCardMetrics.outerInset)
+            .padding(.horizontal, 6)
         }
+        .background(palette.groupedCard)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        // The list's horizontal content margin (SessionCardMetrics.sideMargin) lines this up with the cards.
         .accessibilityIdentifier("chat-list-filter-bar")
+    }
+
+    /// Dot colour for a chip; 全部 uses the accent.
+    static func dotStatus(_ filter: SessionStatusFilter) -> HappyClawRunStatus? {
+        switch filter {
+        case .all: return nil
+        case .running: return .running
+        case .waiting: return .waiting
+        case .failed: return .failed
+        case .unreadDone: return .done
+        }
+    }
+
+    private func dotColor(_ filter: SessionStatusFilter) -> Color {
+        Self.dotStatus(filter).map { palette.status($0) } ?? palette.accent
+    }
+
+    private func selectedFill(_ filter: SessionStatusFilter) -> Color {
+        Self.dotStatus(filter).map { palette.statusSoft($0) } ?? palette.accentSoft
     }
 
     private func chip(_ filter: SessionStatusFilter) -> some View {
@@ -53,19 +92,18 @@ struct SessionStatusFilterBar: View {
             HCHaptics.selection()
             onSelect(filter)
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
+                Circle().fill(dotColor(filter)).frame(width: dotSize, height: dotSize)
                 Text(filter.title)
                     .font(.footnote.weight(isSelected ? .semibold : .medium))
-                if filter != .all, count > 0 {
-                    Text("\(count)")
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(isSelected ? palette.onAccent.opacity(0.85) : palette.textMuted)
-                }
+                    .foregroundStyle(palette.textPrimary)
+                Text("\(count)")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(palette.textMuted)
             }
-            .foregroundStyle(isSelected ? palette.onAccent : palette.textPrimary)
             .padding(.horizontal, 12)
-            .frame(minHeight: 30)
-            .background(Capsule().fill(isSelected ? palette.accent : palette.groupedCard))
+            .frame(minHeight: 32)
+            .background(Capsule().fill(isSelected ? selectedFill(filter) : Color.clear))
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }

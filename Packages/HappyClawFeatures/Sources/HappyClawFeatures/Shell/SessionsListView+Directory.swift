@@ -14,8 +14,37 @@ extension SessionsListContentView {
             isWorkspaceExpanded: { scene.isWorkspaceExpanded($0) },
             visibleSessionLimit: { store.visibleSessionLimit(for: $0) },
             initialSessionsPerWorkspace: AppStore.initialSessionsPerWorkspace,
-            unloadedSessionCount: { store.unloadedSessionCount(in: $0) }
+            unloadedSessionCount: { store.unloadedSessionCount(in: $0) },
+            foldsIdleWhenCollapsed: usesCardFeed,
+            // Live run state, not the list payload's status: header dot and fold agree.
+            isRunning: { wsJid, session in
+                store.isSessionRunning(workspaceJid: wsJid, sessionId: session.id)
+                    || store.isSessionStopping(workspaceJid: wsJid, sessionId: session.id)
+            },
+            // Folding hides only idle sessions: anything that wants attention stays out.
+            keepsVisibleWhenFolded: { wsJid, session in
+                if scene.selectedWorkspaceJid == wsJid && scene.selectedSessionId == session.id { return true }
+                if session.status == "error" { return true }
+                let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: session.id)
+                let shared = store.sharedData
+                return shared.waitingQuestionSessionKeys.contains(key)
+                    || shared.workItemsStore.waitingAnswerKeys.contains(key)
+                    || shared.systemRunFailures[key] == true
+                    || shared.usageLimitWaits[key] != nil
+                    || shared.systemUnreadCompletedAt[key] != nil
+            }
         )
+    }
+
+    var directoryConnectionStatus: some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(store.wsConnected ? palette.success : palette.warning)
+                .frame(width: 6, height: 6)
+            Text(store.wsConnected ? "实时在线" : "重连中")
+                .font(.caption2)
+                .foregroundStyle(store.wsConnected ? palette.success : palette.textMuted)
+        }
     }
 
     /// Classic collapsible workspace-tree directory mode (1-tap toggleable from the top toolbar).
@@ -40,6 +69,23 @@ extension SessionsListContentView {
                     .listRowSeparator(.hidden)
                 }
             }
+        } else if usesCardFeed {
+            // One inset card per workspace, its header as plain text above the card.
+            let groups = HCWorkspaceDirectoryLayout.groups(workspaceDirectoryFlatRows)
+            let firstGroupId = groups.first?.id
+            ForEach(groups) { group in
+                Section {
+                    ForEach(group.rows) { row in
+                        workspaceDirectoryRowView(row)
+                    }
+                } header: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if group.id == firstGroupId { directoryConnectionStatus }
+                        workspaceDirectoryRowView(group.header)
+                    }
+                    .textCase(nil)
+                }
+            }
         } else {
             Section {
                 ForEach(workspaceDirectoryFlatRows) { row in
@@ -49,14 +95,7 @@ extension SessionsListContentView {
                 HStack(spacing: 6) {
                     Text("工作区与会话")
                     Spacer()
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(store.wsConnected ? palette.success : palette.warning)
-                            .frame(width: 6, height: 6)
-                        Text(store.wsConnected ? "实时在线" : "重连中")
-                            .font(.caption2)
-                            .foregroundStyle(store.wsConnected ? palette.success : palette.textMuted)
-                    }
+                    directoryConnectionStatus
                 }
                 .listRowBackground(directoryRowBackground)
             }
@@ -141,17 +180,17 @@ extension SessionsListContentView {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            .padding(.leading, 12)
+            .padding(.leading, directoryChildIndent)
             .listRowBackground(directoryRowBackground)
         case let .emptyPrompt(workspace):
             emptyWorkspaceSessionPrompt(workspace: workspace)
-                .padding(.leading, 12)
+                .padding(.leading, directoryChildIndent)
                 .listRowBackground(directoryRowBackground)
         case let .session(workspace, session):
             let isSelected = scene.selectedWorkspaceJid == workspace.jid
                 && scene.selectedSessionId == session.id
             sessionRow(workspace: workspace, session: session, isSelected: isSelected)
-                .padding(.leading, 12)
+                .padding(.leading, directoryChildIndent)
         case let .showMore(workspaceJid, remaining):
             Button {
                 withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
@@ -162,7 +201,31 @@ extension SessionsListContentView {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.accent)
             }
-            .padding(.leading, 12)
+            .padding(.leading, directoryChildIndent)
+            .listRowBackground(directoryRowBackground)
+        case let .idleFold(workspaceJid, count, includesUnloaded):
+            Button {
+                HCHaptics.light()
+                withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
+                    scene.toggleWorkspaceExpanded(workspaceJid)
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(includesUnloaded ? "还有 \(count) 个会话" : "还有 \(count) 个空闲")
+                        .font(.subheadline)
+                        .foregroundStyle(palette.textSecondary)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textMuted)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("dir-ws-idle-\(workspaceJid)")
+            .accessibilityHint("轻点展开工作区")
             .listRowBackground(directoryRowBackground)
         case let .collapse(workspaceJid, initialLimit):
             Button {
@@ -174,7 +237,7 @@ extension SessionsListContentView {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            .padding(.leading, 12)
+            .padding(.leading, directoryChildIndent)
             .listRowBackground(directoryRowBackground)
         }
     }
@@ -203,8 +266,8 @@ extension SessionsListContentView {
                         HCBrandMark(size: 18)
                     }
                     Text(workspace.name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
+                        .font(usesCardFeed ? .footnote.weight(.semibold) : .subheadline.weight(.semibold))
+                        .foregroundStyle(usesCardFeed ? palette.textSecondary : palette.textPrimary)
                         .lineLimit(1)
                     if isProtectedHome {
                         Text("主空间")
@@ -222,7 +285,7 @@ extension SessionsListContentView {
                     Spacer(minLength: 4)
                     if hasRunning {
                         Circle()
-                            .fill(palette.success)
+                            .fill(palette.status(.running))
                             .frame(width: 6, height: 6)
                             .accessibilityLabel("运行中")
                     }
@@ -242,7 +305,7 @@ extension SessionsListContentView {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("dir-ws-\(workspace.jid)")
-            .accessibilityAddTraits(.isButton)
+            .accessibilityAddTraits(usesCardFeed ? [.isButton, .isHeader] : .isButton)
             .accessibilityLabel("\(workspace.name)，\(totalSessionCount) 个会话")
             .accessibilityValue(isExpanded ? "已展开" : "已折叠")
             .accessibilityHint(isSearching ? "搜索结果已自动展开" : (isExpanded ? "轻点折叠工作区" : "轻点展开工作区"))
@@ -309,105 +372,6 @@ extension SessionsListContentView {
         .disabled(store.isCreatingSession)
     }
 
-    private func workspaceSectionHeader(
-        workspace: WorkspaceGroup,
-        isProtectedHome: Bool,
-        sessionCount: Int,
-        hasRunning: Bool,
-        isExpanded: Bool
-    ) -> some View {
-        HStack(spacing: 8) {
-            Button {
-                withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
-                    scene.toggleWorkspaceExpanded(workspace.jid)
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-
-                    if let emoji = workspace.agentProfileAvatarEmoji, !emoji.isEmpty {
-                        Text(emoji)
-                            .font(.subheadline)
-                    } else {
-                        HCBrandMark(size: 16)
-                    }
-
-                    Text(workspace.name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-
-                    Text("\(sessionCount)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-
-                    if hasRunning {
-                        Circle()
-                            .fill(palette.success)
-                            .frame(width: 6, height: 6)
-                        .accessibilityLabel("运行中")
-                    }
-
-                    if isProtectedHome {
-                        Text("主空间")
-                            .hcScaledFont(size: 10, weight: .semibold)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(Color.secondary.opacity(0.14)))
-                    }
-                    Spacer(minLength: 4)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                scene.newSessionWorkspaceJid = workspace.jid
-            } label: {
-                Image(systemName: "plus")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.accent)
-            }
-            .buttonStyle(.plain)
-            .disabled(store.isCreatingSession)
-            .accessibilityLabel("在 \(workspace.name) 新建会话")
-
-            Menu {
-                Button {
-                    scene.newSessionWorkspaceJid = workspace.jid
-                } label: {
-                    Label("新建会话", systemImage: "square.and.pencil")
-                }
-
-                Button {
-                    workspaceRenameDraft = workspace.name
-                    workspacePendingRename = workspace
-                } label: {
-                    Label("重命名工作区", systemImage: "pencil")
-                }
-
-                if !isProtectedHome {
-                    Divider()
-                    Button(role: .destructive) {
-                        workspacePendingDelete = workspace
-                    } label: {
-                        Label("删除工作区", systemImage: "trash")
-                    }
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            .accessibilityLabel("工作区 \(workspace.name) 更多操作")
-        }
-        .textCase(nil)
-    }
-
     func openSession(workspaceJid: String, sessionId: String) {
         if let onOpenCompactSession {
             onOpenCompactSession(workspaceJid, sessionId)
@@ -469,7 +433,7 @@ extension SessionsListContentView {
                         .accessibilityLabel("正在停止")
                 } else if sessionRunning {
                     Circle()
-                        .fill(palette.success)
+                        .fill(palette.status(.running))
                         .frame(width: 7, height: 7)
                         .accessibilityLabel("运行中")
                 } else if isSelected {
@@ -507,6 +471,11 @@ extension SessionsListContentView {
         }
         .accessibilityLabel("会话 \(session.name) 更多操作")
         }
-        .listRowBackground(isSelected ? palette.accentSoft.opacity(0.45) : directoryRowBackground)
+        .listRowBackground(
+            ZStack {
+                directoryRowBackground
+                if isSelected { palette.accentSoft.opacity(0.45) }
+            }
+        )
     }
 }

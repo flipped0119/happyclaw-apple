@@ -1,6 +1,9 @@
 #if DEBUG
 @testable import HappyClawFeatures
 import Testing
+import HappyClawCore
+import HappyClawKit
+import SwiftUI
 
 @Suite("Conversation list round-3 redesign: chips, preview, badge")
 struct SessionListRedesignTests {
@@ -53,6 +56,84 @@ struct SessionListRedesignTests {
         #expect(HCToolbarBadge.text(for: 0) == nil)
         #expect(HCToolbarBadge.text(for: 72) == "72")
         #expect(HCToolbarBadge.text(for: 140) == "99+")
+    }
+
+    @Test func collapsedWorkspaceFoldsIdleSessions() {
+        let ws = WorkspaceGroup(jid: "web:p", name: "项目", folder: "p", isHome: false, isMyHome: false)
+        let sessions: [SessionInfo] = (1...4).map { i in
+            SessionInfo(id: "s\(i)", name: "会话\(i)", status: i == 2 ? "running" : "idle",
+                        createdAt: "2026-12-06T00:00:00Z")
+        }
+        let rows = HCWorkspaceDirectoryLayout.rows(
+            workspaces: [ws], sessionsByWorkspace: [ws.jid: sessions], trimmedQuery: "",
+            isLoadingSessions: false, isWorkspaceExpanded: { _ in false },
+            visibleSessionLimit: { _ in 6 }, initialSessionsPerWorkspace: 6,
+            foldsIdleWhenCollapsed: true
+        )
+        #expect(rows.map(\.id) == ["ws-header#web:p", "web:p#s2", "ws-idle#web:p"])
+        if case .idleFold(_, let count, let unloaded)? = rows.last?.kind { #expect(count == 3); #expect(!unloaded) } else { Issue.record("no fold row") }
+        // Every workspace starts with its header, so `groups` never drops leading rows.
+        #expect(rows.first.map { if case .workspaceHeader = $0.kind { true } else { false } } == true)
+        let groups = HCWorkspaceDirectoryLayout.groups(rows)
+        #expect(groups.count == 1)
+        #expect(groups.first?.rows.count == 2)
+    }
+
+    @Test func collapsedWorkspaceKeepsSelectedSession() {
+        let ws = WorkspaceGroup(jid: "web:p", name: "项目", folder: "p", isHome: false, isMyHome: false)
+        let sessions: [SessionInfo] = (1...3).map { i in
+            SessionInfo(id: "s\(i)", name: "会话\(i)", status: "idle", createdAt: "2026-12-06T00:00:00Z")
+        }
+        let rows = HCWorkspaceDirectoryLayout.rows(
+            workspaces: [ws], sessionsByWorkspace: [ws.jid: sessions], trimmedQuery: "",
+            isLoadingSessions: false, isWorkspaceExpanded: { _ in false },
+            visibleSessionLimit: { _ in 6 }, initialSessionsPerWorkspace: 6,
+            unloadedSessionCount: { _ in 4 },
+            foldsIdleWhenCollapsed: true,
+            keepsVisibleWhenFolded: { _, s in s.id == "s3" }
+        )
+        #expect(rows.map(\.id) == ["ws-header#web:p", "web:p#s3", "ws-idle#web:p"])
+        if case .idleFold(_, let count, let unloaded)? = rows.last?.kind {
+            #expect(count == 6)
+            #expect(unloaded)
+        } else { Issue.record("no fold row") }
+    }
+
+    @Test func foldUsesLiveRunStateForHeaderAndRows() {
+        let ws = WorkspaceGroup(jid: "web:p", name: "项目", folder: "p", isHome: false, isMyHome: false)
+        let sessions: [SessionInfo] = (1...3).map { i in
+            SessionInfo(id: "s\(i)", name: "会话\(i)", status: "idle", createdAt: "2026-12-06T00:00:00Z")
+        }
+        let rows = HCWorkspaceDirectoryLayout.rows(
+            workspaces: [ws], sessionsByWorkspace: [ws.jid: sessions], trimmedQuery: "",
+            isLoadingSessions: false, isWorkspaceExpanded: { _ in false },
+            visibleSessionLimit: { _ in 6 }, initialSessionsPerWorkspace: 6,
+            foldsIdleWhenCollapsed: true,
+            isRunning: { _, s in s.id == "s2" }
+        )
+        #expect(rows.map(\.id) == ["ws-header#web:p", "web:p#s2", "ws-idle#web:p"])
+        if case .workspaceHeader(_, _, _, let hasRunning, _, _)? = rows.first?.kind {
+            #expect(hasRunning)
+        } else { Issue.record("no header row") }
+    }
+
+    @Test func cardWidthIsCapped() {
+        #expect(SessionCardMetrics.extraSideMargin(forListWidth: 390) == 0)
+        #expect(SessionCardMetrics.sideMargin(forListWidth: 390) == SessionCardMetrics.outerInset)
+        let wide: CGFloat = 1200
+        let margin = SessionCardMetrics.extraSideMargin(forListWidth: wide)
+        #expect(wide - 2 * (margin + SessionCardMetrics.outerInset) <= SessionCardMetrics.maxCardWidth)
+    }
+
+    @Test func filterChipDotColours() {
+        #expect(SessionStatusFilterBar.dotStatus(.all) == nil)
+        #expect(SessionStatusFilterBar.dotStatus(.running)?.rawValue == "running")
+        #expect(SessionStatusFilterBar.dotStatus(.unreadDone)?.rawValue == "done")
+    }
+
+    @Test func searchPromptNamesSearchableFields() {
+        #expect(SessionsListContentView.searchPrompt.contains("工作区"))
+        #expect(SessionsListContentView.searchPrompt.contains("最近消息"))
     }
 }
 #endif

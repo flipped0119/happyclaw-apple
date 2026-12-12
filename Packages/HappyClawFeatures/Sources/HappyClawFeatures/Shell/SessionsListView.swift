@@ -41,6 +41,8 @@ struct SessionsListContentView: View {
     @State var workspaceRenameDraft = ""
     @State var workspaceForFiles: WorkspaceGroup?
     @State var settingsWorkspace: WorkspaceGroup?
+    /// Width of the list, used to cap the card column on wide iPad windows.
+    @State var listWidth: CGFloat = 0
 
     @State var sessionPendingDelete: (workspaceJid: String, session: SessionInfo)?
     @State var sessionPendingRename: (workspaceJid: String, session: SessionInfo)?
@@ -59,6 +61,9 @@ struct SessionsListContentView: View {
         self._feedModel = State(initialValue: SessionFeedModel(store: store, sceneSession: scene, promotePinned: Self.promotesPinned))
     }
 
+    /// Search covers session names, workspace names and each session's latest message preview.
+    static let searchPrompt = "搜索会话、工作区、最近消息"
+
     var searchText: String {
         feedModel.query
     }
@@ -74,7 +79,10 @@ struct SessionsListContentView: View {
                 return true
             }
             let sessions = store.sessionsByWorkspace[ws.jid] ?? []
-            return sessions.contains { $0.name.lowercased().contains(trimmedQuery) }
+            return sessions.contains {
+                $0.name.lowercased().contains(trimmedQuery)
+                    || ($0.lastMessagePreview?.lowercased().contains(trimmedQuery) ?? false)
+            }
         }
     }
 
@@ -121,10 +129,18 @@ struct SessionsListContentView: View {
     @ToolbarContentBuilder
     private var conversationListToolbar: some ToolbarContent {
         let layout = HCConversationListToolbarLayout(pendingInboxCount: store.pendingInboxBadgeCount)
+        if usesCardFeed {
+            ToolbarItem(placement: .navigation) {
+                accountAvatarButton
+            }
+        }
         ToolbarItem(placement: .principal) {
             scopeTitleMenu(layout)
         }
         ToolbarItemGroup(placement: .primaryAction) {
+            if usesCardFeed {
+                moreActionsMenu(layout)
+            }
             ForEach(layout.barItems, id: \.self) { item in
                 switch item {
                 case let .action(action):
@@ -132,6 +148,50 @@ struct SessionsListContentView: View {
                 }
             }
         }
+    }
+
+    /// Leading account avatar (iPhone / iPad card feed): opens 设置, where the account lives.
+    private var accountAvatarButton: some View {
+        let user = store.currentUser
+        let name = user?.displayName ?? user?.username ?? ""
+        return Button {
+            HCHaptics.selection()
+            scene.selectedTab = .platform
+        } label: {
+            ZStack {
+                Circle().fill(palette.accent.opacity(0.18))
+                if let emoji = user?.avatarEmoji, !emoji.isEmpty {
+                    Text(emoji).font(.body)
+                } else {
+                    Text(String(name.prefix(1)).uppercased())
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.accent)
+                }
+            }
+            .frame(width: 32, height: 32)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(name.isEmpty ? "账号与设置" : "账号与设置，\(name)")
+        .accessibilityIdentifier("chat-list-account-avatar")
+    }
+
+    /// Round "更多" bar button holding the secondary actions (card feed only; the Mac sidebar keeps
+    /// them inside the title menu).
+    private func moreActionsMenu(_ layout: HCConversationListToolbarLayout) -> some View {
+        Menu {
+            ForEach(Array(layout.menuSections.enumerated()), id: \.offset) { index, section in
+                if index > 0 { Divider() }
+                ForEach(section, id: \.self) { action in
+                    conversationListActionButton(action, inBar: false)
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel("更多操作")
+        .accessibilityIdentifier("chat-list-more-menu")
     }
 
     /// Regular width means the iPad split-view sidebar, whose bar is only about 280pt wide.
@@ -176,7 +236,7 @@ struct SessionsListContentView: View {
                 }
             }
 
-            ForEach(Array(layout.menuSections.enumerated()), id: \.offset) { _, section in
+            ForEach(Array((usesCardFeed ? [] : layout.menuSections).enumerated()), id: \.offset) { _, section in
                 Divider()
                 ForEach(section, id: \.self) { action in
                     conversationListActionButton(action, inBar: false)
@@ -282,6 +342,8 @@ struct SessionsListContentView: View {
 
     #if os(macOS)
     var directoryRowBackground: Color? { nil }
+    var directoryChildIndent: CGFloat { 12 }
+    var feedRowBackground: Color { palette.canvas }
     /// iPhone / iPad draw the feed as grouped cards with status chips; the Mac sidebar stays dense.
     var usesCardFeed: Bool { false }
     /// The Mac sidebar keeps pinned rows in their time section.
@@ -307,7 +369,10 @@ struct SessionsListContentView: View {
         }
     }
     #else
-    var directoryRowBackground: Color? { palette.canvas }
+    var directoryRowBackground: Color? { palette.groupedCard }
+    /// Rows sit inside their workspace card, so they need no indent under the header.
+    var directoryChildIndent: CGFloat { 0 }
+    var feedRowBackground: Color { palette.groupedCard }
     var usesCardFeed: Bool { true }
     /// The card feed lifts pinned conversations into their own section.
     static var promotesPinned: Bool { true }
@@ -325,10 +390,19 @@ struct SessionsListContentView: View {
             }
         }
         .accessibilityIdentifier("sidebar-list")
-        .listStyle(.plain)
+        // Grouped canvas with inset cards: each section (置顶 / 今天 / a workspace) is one
+        // rounded card whose rows are split by inset separators.
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(SessionCardMetrics.sectionSpacing)
         .scrollContentBackground(.hidden)
+        .contentMargins(
+            .horizontal,
+            SessionCardMetrics.sideMargin(forListWidth: listWidth),
+            for: .scrollContent
+        )
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { listWidth = $0 }
         .hcSoftScrollEdge()
-        .background(palette.canvas)
+        .background(palette.groupedBackground)
         .tint(palette.accent)
     }
     #endif
@@ -338,7 +412,7 @@ struct SessionsListContentView: View {
 
         sidebarList
         .hcListDensity()
-        .searchable(text: $bindableFeed.query, prompt: "搜索对话")
+        .searchable(text: $bindableFeed.query, prompt: SessionsListContentView.searchPrompt)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -465,7 +539,7 @@ struct SessionsListContentView: View {
                         HCHaptics.light()
                         feedModel.statusFilter = filter
                     }
-                    .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 0, trailing: 0))
+                    .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     if let note = SessionStatusFilter.partialCountsNote(
@@ -563,45 +637,24 @@ struct SessionsListContentView: View {
             }
         } else {
             ForEach(sections) { section in
-                Section {
-                    // Header rendered as an ordinary row: plain-list section headers stick under
-                    // the navigation bar and stack on top of the scroll-edge blur.
-                    sectionHeader(section)
-                        .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
-                        .accessibilityAddTraits(.isHeader)
-                        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                        .listRowBackground(palette.canvas)
-                        .listRowSeparator(.hidden)
-                    ForEach(section.entries, id: \.id) { entry in
-                        switch entry {
-                        case .row(let rowState):
-                            SessionListRowView(
-                                state: rowState,
-                                palette: palette,
-                                callbacks: callbacks
-                            )
-                            .equatable()
-                            // Applied outside `.equatable()`: the trait set inside the row did not
-                            // reach the cell, leaving rows white against the canvas headers.
-                            // The selection tint only means something beside the detail column (iPad split view).
-                            .listRowBackground(
-                                rowState.isSelected && horizontalSizeClass == .regular
-                                    ? palette.accentSoft.opacity(0.45) : palette.canvas
-                            )
-                            .onAppear {
-                                if rowState.id == triggerId {
-                                    feedModel.handleRowAppear(rowState.id)
-                                }
-                            }
-                        case .automationGroup(let groupState):
-                            AutomationGroupRowView(
-                                state: groupState,
-                                palette: palette
-                            ) {
-                                feedModel.toggleGroup(groupState.id)
-                            }
-                            .equatable()
-                        }
+                if usesCardFeed {
+                    Section {
+                        sectionEntries(section, callbacks: callbacks, triggerId: triggerId)
+                    } header: {
+                        sectionHeader(section)
+                            .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                } else {
+                    Section {
+                        // Mac plain list: header as an ordinary row so it does not stick.
+                        sectionHeader(section)
+                            .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
+                            .accessibilityAddTraits(.isHeader)
+                            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                            .listRowBackground(palette.canvas)
+                            .listRowSeparator(.hidden)
+                        sectionEntries(section, callbacks: callbacks, triggerId: triggerId)
                     }
                 }
             }
@@ -620,6 +673,51 @@ struct SessionsListContentView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sectionEntries(
+        _ section: SessionFeedRenderedSection,
+        callbacks: SessionListRowCallbacks,
+        triggerId: String?
+    ) -> some View {
+        ForEach(section.entries, id: \.id) { entry in
+            switch entry {
+            case .row(let rowState):
+                SessionListRowView(
+                    state: rowState,
+                    palette: palette,
+                    callbacks: callbacks
+                )
+                .equatable()
+                // Applied outside `.equatable()`: the trait set inside the row did not
+                // reach the cell, leaving rows white against the canvas headers.
+                // The selection tint only means something beside the detail column (iPad split view).
+                .listRowBackground(
+                    // Tint on top of the card colour so a selected row stays part of its card.
+                    ZStack {
+                        feedRowBackground
+                        if rowState.isSelected && horizontalSizeClass == .regular {
+                            palette.accentSoft.opacity(0.45)
+                        }
+                    }
+                )
+                .onAppear {
+                    if rowState.id == triggerId {
+                        feedModel.handleRowAppear(rowState.id)
+                    }
+                }
+            case .automationGroup(let groupState):
+                AutomationGroupRowView(
+                    state: groupState,
+                    palette: palette
+                ) {
+                    feedModel.toggleGroup(groupState.id)
+                }
+                .equatable()
+                .listRowBackground(feedRowBackground)
             }
         }
     }
