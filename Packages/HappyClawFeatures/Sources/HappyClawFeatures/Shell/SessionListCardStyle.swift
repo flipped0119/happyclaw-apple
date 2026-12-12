@@ -6,6 +6,15 @@ import HappyClawDesignSystem
 enum SessionCardMetrics {
     /// Inset from the list edge.
     static let outerInset: CGFloat = 16
+    /// Gap between grouped cards.
+    static let sectionSpacing: CGFloat = 20
+    /// Widest a card gets on iPad / large windows.
+    static let maxCardWidth: CGFloat = 720
+
+    /// Extra horizontal content margin that keeps cards at most `maxCardWidth` wide.
+    static func extraSideMargin(forListWidth width: CGFloat) -> CGFloat {
+        max(0, (width - maxCardWidth - outerInset * 2) / 2)
+    }
 }
 
 /// Plain section title (置顶 / 今天 / …): small secondary text on the canvas, no band and no
@@ -41,9 +50,32 @@ struct SessionStatusFilterBar: View {
                     chip(filter)
                 }
             }
-            .padding(.horizontal, SessionCardMetrics.outerInset)
+            .padding(.horizontal, 6)
         }
+        .background(
+            RoundedRectangle(cornerRadius: 22, style: .continuous).fill(palette.groupedCard)
+        )
+        .padding(.horizontal, SessionCardMetrics.outerInset)
         .accessibilityIdentifier("chat-list-filter-bar")
+    }
+
+    /// Dot colour for a chip; 全部 uses the accent.
+    static func dotStatus(_ filter: SessionStatusFilter) -> HappyClawRunStatus? {
+        switch filter {
+        case .all: return nil
+        case .running: return .running
+        case .waiting: return .waiting
+        case .failed: return .failed
+        case .unreadDone: return .done
+        }
+    }
+
+    private func dotColor(_ filter: SessionStatusFilter) -> Color {
+        Self.dotStatus(filter).map { palette.status($0) } ?? palette.accent
+    }
+
+    private func selectedFill(_ filter: SessionStatusFilter) -> Color {
+        Self.dotStatus(filter).map { palette.statusSoft($0) } ?? palette.accentSoft
     }
 
     private func chip(_ filter: SessionStatusFilter) -> some View {
@@ -53,19 +85,18 @@ struct SessionStatusFilterBar: View {
             HCHaptics.selection()
             onSelect(filter)
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
+                Circle().fill(dotColor(filter)).frame(width: 7, height: 7)
                 Text(filter.title)
                     .font(.footnote.weight(isSelected ? .semibold : .medium))
-                if filter != .all, count > 0 {
-                    Text("\(count)")
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(isSelected ? palette.onAccent.opacity(0.85) : palette.textMuted)
-                }
+                    .foregroundStyle(palette.textPrimary)
+                Text("\(count)")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(palette.textMuted)
             }
-            .foregroundStyle(isSelected ? palette.onAccent : palette.textPrimary)
             .padding(.horizontal, 12)
-            .frame(minHeight: 30)
-            .background(Capsule().fill(isSelected ? palette.accent : palette.groupedCard))
+            .frame(minHeight: 32)
+            .background(Capsule().fill(isSelected ? selectedFill(filter) : Color.clear))
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }

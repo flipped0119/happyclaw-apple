@@ -41,6 +41,8 @@ struct SessionsListContentView: View {
     @State var workspaceRenameDraft = ""
     @State var workspaceForFiles: WorkspaceGroup?
     @State var settingsWorkspace: WorkspaceGroup?
+    /// Width of the list, used to cap the card column on wide iPad windows.
+    @State var listWidth: CGFloat = 0
 
     @State var sessionPendingDelete: (workspaceJid: String, session: SessionInfo)?
     @State var sessionPendingRename: (workspaceJid: String, session: SessionInfo)?
@@ -58,6 +60,9 @@ struct SessionsListContentView: View {
         self.onOpenCompactSession = onOpenCompactSession
         self._feedModel = State(initialValue: SessionFeedModel(store: store, sceneSession: scene, promotePinned: Self.promotesPinned))
     }
+
+    /// Search covers session names, workspace names and each session's latest message preview.
+    static let searchPrompt = "搜索会话、工作区、最近消息"
 
     var searchText: String {
         feedModel.query
@@ -282,6 +287,8 @@ struct SessionsListContentView: View {
 
     #if os(macOS)
     var directoryRowBackground: Color? { nil }
+    var directoryChildIndent: CGFloat { 12 }
+    var feedRowBackground: Color { palette.canvas }
     /// iPhone / iPad draw the feed as grouped cards with status chips; the Mac sidebar stays dense.
     var usesCardFeed: Bool { false }
     /// The Mac sidebar keeps pinned rows in their time section.
@@ -307,7 +314,10 @@ struct SessionsListContentView: View {
         }
     }
     #else
-    var directoryRowBackground: Color? { palette.canvas }
+    var directoryRowBackground: Color? { palette.groupedCard }
+    /// Rows sit inside their workspace card, so they need no indent under the header.
+    var directoryChildIndent: CGFloat { 0 }
+    var feedRowBackground: Color { palette.groupedCard }
     var usesCardFeed: Bool { true }
     /// The card feed lifts pinned conversations into their own section.
     static var promotesPinned: Bool { true }
@@ -325,10 +335,19 @@ struct SessionsListContentView: View {
             }
         }
         .accessibilityIdentifier("sidebar-list")
-        .listStyle(.plain)
+        // Grouped canvas with inset cards: each section (置顶 / 今天 / a workspace) is one
+        // rounded card whose rows are split by inset separators.
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(SessionCardMetrics.sectionSpacing)
         .scrollContentBackground(.hidden)
+        .contentMargins(
+            .horizontal,
+            SessionCardMetrics.extraSideMargin(forListWidth: listWidth),
+            for: .scrollContent
+        )
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { listWidth = $0 }
         .hcSoftScrollEdge()
-        .background(palette.canvas)
+        .background(palette.groupedBackground)
         .tint(palette.accent)
     }
     #endif
@@ -338,7 +357,7 @@ struct SessionsListContentView: View {
 
         sidebarList
         .hcListDensity()
-        .searchable(text: $bindableFeed.query, prompt: "搜索对话")
+        .searchable(text: $bindableFeed.query, prompt: SessionsListContentView.searchPrompt)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -465,7 +484,7 @@ struct SessionsListContentView: View {
                         HCHaptics.light()
                         feedModel.statusFilter = filter
                     }
-                    .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 0, trailing: 0))
+                    .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     if let note = SessionStatusFilter.partialCountsNote(
@@ -563,45 +582,24 @@ struct SessionsListContentView: View {
             }
         } else {
             ForEach(sections) { section in
-                Section {
-                    // Header rendered as an ordinary row: plain-list section headers stick under
-                    // the navigation bar and stack on top of the scroll-edge blur.
-                    sectionHeader(section)
-                        .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
-                        .accessibilityAddTraits(.isHeader)
-                        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                        .listRowBackground(palette.canvas)
-                        .listRowSeparator(.hidden)
-                    ForEach(section.entries, id: \.id) { entry in
-                        switch entry {
-                        case .row(let rowState):
-                            SessionListRowView(
-                                state: rowState,
-                                palette: palette,
-                                callbacks: callbacks
-                            )
-                            .equatable()
-                            // Applied outside `.equatable()`: the trait set inside the row did not
-                            // reach the cell, leaving rows white against the canvas headers.
-                            // The selection tint only means something beside the detail column (iPad split view).
-                            .listRowBackground(
-                                rowState.isSelected && horizontalSizeClass == .regular
-                                    ? palette.accentSoft.opacity(0.45) : palette.canvas
-                            )
-                            .onAppear {
-                                if rowState.id == triggerId {
-                                    feedModel.handleRowAppear(rowState.id)
-                                }
-                            }
-                        case .automationGroup(let groupState):
-                            AutomationGroupRowView(
-                                state: groupState,
-                                palette: palette
-                            ) {
-                                feedModel.toggleGroup(groupState.id)
-                            }
-                            .equatable()
-                        }
+                if usesCardFeed {
+                    Section {
+                        sectionEntries(section, callbacks: callbacks, triggerId: triggerId)
+                    } header: {
+                        sectionHeader(section)
+                            .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                } else {
+                    Section {
+                        // Mac plain list: header as an ordinary row so it does not stick.
+                        sectionHeader(section)
+                            .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
+                            .accessibilityAddTraits(.isHeader)
+                            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                            .listRowBackground(palette.canvas)
+                            .listRowSeparator(.hidden)
+                        sectionEntries(section, callbacks: callbacks, triggerId: triggerId)
                     }
                 }
             }
@@ -620,6 +618,46 @@ struct SessionsListContentView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sectionEntries(
+        _ section: SessionFeedRenderedSection,
+        callbacks: SessionListRowCallbacks,
+        triggerId: String?
+    ) -> some View {
+        ForEach(section.entries, id: \.id) { entry in
+            switch entry {
+            case .row(let rowState):
+                SessionListRowView(
+                    state: rowState,
+                    palette: palette,
+                    callbacks: callbacks
+                )
+                .equatable()
+                // Applied outside `.equatable()`: the trait set inside the row did not
+                // reach the cell, leaving rows white against the canvas headers.
+                // The selection tint only means something beside the detail column (iPad split view).
+                .listRowBackground(
+                    rowState.isSelected && horizontalSizeClass == .regular
+                        ? palette.accentSoft.opacity(0.45) : feedRowBackground
+                )
+                .onAppear {
+                    if rowState.id == triggerId {
+                        feedModel.handleRowAppear(rowState.id)
+                    }
+                }
+            case .automationGroup(let groupState):
+                AutomationGroupRowView(
+                    state: groupState,
+                    palette: palette
+                ) {
+                    feedModel.toggleGroup(groupState.id)
+                }
+                .equatable()
+                .listRowBackground(feedRowBackground)
             }
         }
     }

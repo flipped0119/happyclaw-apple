@@ -69,7 +69,7 @@ struct SessionListRowView: View, Equatable {
         .listRowInsets(
             isCompactDesktop
                 ? EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
-                : EdgeInsets(top: 9, leading: 12, bottom: 9, trailing: 16)
+                : EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 16)
         )
         .listRowSeparatorTint(palette.border.opacity(0.6))
         .listRowBackground(rowBackground)
@@ -215,9 +215,9 @@ struct SessionListRowView: View, Equatable {
     private var cardLabel: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             SessionStatusDot(kind: SessionStatusDot.Kind(state: state), palette: palette)
-                // The trailing status label already reads the same status aloud.
+                // The status pill already reads the same status aloud.
                 .accessibilityHidden(state.trailingStatus != nil)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if state.isAutomationRun {
                         Image(systemName: "arrow.2.circlepath")
@@ -226,17 +226,32 @@ struct SessionListRowView: View, Equatable {
                             .accessibilityLabel("自动化运行")
                     }
                     Text(state.title)
-                        .font(.body.weight(state.isUnread ? .semibold : .regular))
+                        .font(.body.weight(.semibold))
                         .foregroundStyle(state.isAutomationRun ? palette.textSecondary : palette.textPrimary)
                         .lineLimit(SessionRowTypography.titleLineLimit(dynamicTypeSize))
                         .truncationMode(.tail)
                         .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                     Spacer(minLength: 8)
-                    cardTrailing
-                        .layoutPriority(1)
+                    if let timeLabel = state.timeLabel {
+                        Text(timeLabel)
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(state.isUnread ? palette.accent : palette.textMuted)
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                    }
                 }
-                if state.workspaceTag != nil || state.preview?.isEmpty == false {
-                    secondLine
+                let hasSecondLine = state.workspaceTag != nil || state.preview?.isEmpty == false
+                if dynamicTypeSize.isAccessibilitySize {
+                    if hasSecondLine { secondLine }
+                    if let status = state.trailingStatus { statusPill(status) }
+                } else if hasSecondLine || state.trailingStatus != nil {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if hasSecondLine { secondLine }
+                        Spacer(minLength: 0)
+                        if let status = state.trailingStatus {
+                            statusPill(status).layoutPriority(1)
+                        }
+                    }
                 }
             }
         }
@@ -244,19 +259,14 @@ struct SessionListRowView: View, Equatable {
         .contentShape(Rectangle())
     }
 
-    @ViewBuilder
-    private var cardTrailing: some View {
-        if let status = state.trailingStatus {
-            Text(status.label)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(statusColor(status))
-                .lineLimit(1)
-        } else if let timeLabel = state.timeLabel {
-            Text(timeLabel)
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(state.isUnread ? palette.accent : palette.textMuted)
-                .lineLimit(1)
-        }
+    private func statusPill(_ status: SessionRowTrailingStatus) -> some View {
+        Text(status.label)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(statusColor(status))
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(palette.statusSoft(SessionStatusDot.Kind.runStatus(for: status))))
     }
 
     /// `工作区 · 预览` as one Text so the separator hugs the tag: the tag keeps its hashed workspace

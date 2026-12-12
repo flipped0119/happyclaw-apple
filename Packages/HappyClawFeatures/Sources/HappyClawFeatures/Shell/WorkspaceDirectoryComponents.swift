@@ -267,6 +267,9 @@ enum HCWorkspaceDirectoryRowKind: Equatable, Sendable {
     case session(workspace: WorkspaceGroup, session: SessionInfo)
     case showMore(workspaceJid: String, remaining: Int)
     case collapse(workspaceJid: String, initialLimit: Int)
+    /// Card feed: a collapsed workspace keeps its running sessions visible and folds the idle
+    /// ones into this single row (「还有 N 个空闲」); tapping it expands the workspace.
+    case idleFold(workspaceJid: String, count: Int)
 }
 
 struct HCWorkspaceDirectoryRow: Identifiable, Equatable, Sendable {
@@ -279,7 +282,7 @@ struct HCWorkspaceDirectoryRow: Identifiable, Equatable, Sendable {
             return .workspace(workspace: workspace, canDeleteAndPin: !isProtectedHome)
         case let .session(workspace, session):
             return .session(workspace: workspace, session: session)
-        case .loading, .emptyPrompt, .showMore, .collapse:
+        case .loading, .emptyPrompt, .showMore, .collapse, .idleFold:
             return .disabled
         }
     }
@@ -459,7 +462,8 @@ enum HCWorkspaceDirectoryLayout {
         isWorkspaceExpanded: (String) -> Bool,
         visibleSessionLimit: (String) -> Int,
         initialSessionsPerWorkspace: Int,
-        unloadedSessionCount: (String) -> Int = { _ in 0 }
+        unloadedSessionCount: (String) -> Int = { _ in 0 },
+        foldsIdleWhenCollapsed: Bool = false
     ) -> [HCWorkspaceDirectoryRow] {
         let isSearching = !trimmedQuery.isEmpty
         var result: [HCWorkspaceDirectoryRow] = []
@@ -492,7 +496,29 @@ enum HCWorkspaceDirectoryLayout {
                 )
             )
 
-            guard isExpanded else { continue }
+            guard isExpanded else {
+                if foldsIdleWhenCollapsed {
+                    let running = allSessions.filter(\.isRunning)
+                    for session in running {
+                        result.append(
+                            HCWorkspaceDirectoryRow(
+                                id: "\(workspace.jid)#\(session.id)",
+                                kind: .session(workspace: workspace, session: session)
+                            )
+                        )
+                    }
+                    let idle = allSessions.count - running.count + unloaded
+                    if idle > 0 {
+                        result.append(
+                            HCWorkspaceDirectoryRow(
+                                id: "ws-idle#\(workspace.jid)",
+                                kind: .idleFold(workspaceJid: workspace.jid, count: idle)
+                            )
+                        )
+                    }
+                }
+                continue
+            }
 
             if isLoadingSessions && visibleSessions.isEmpty {
                 result.append(
@@ -538,4 +564,25 @@ enum HCWorkspaceDirectoryLayout {
 
         return result
     }
+
+    /// Splits the flat rows into one group per workspace (its header plus the rows under it), so
+    /// the card feed can draw each workspace as its own inset card with the header above it.
+    static func groups(_ rows: [HCWorkspaceDirectoryRow]) -> [HCWorkspaceDirectoryGroup] {
+        var groups: [HCWorkspaceDirectoryGroup] = []
+        for row in rows {
+            if case .workspaceHeader = row.kind {
+                groups.append(HCWorkspaceDirectoryGroup(header: row, rows: []))
+            } else if !groups.isEmpty {
+                groups[groups.count - 1].rows.append(row)
+            }
+        }
+        return groups
+    }
+}
+
+/// One workspace in the card feed: its header row and the rows drawn inside its card.
+struct HCWorkspaceDirectoryGroup: Identifiable, Equatable, Sendable {
+    let header: HCWorkspaceDirectoryRow
+    var rows: [HCWorkspaceDirectoryRow]
+    var id: String { header.id }
 }

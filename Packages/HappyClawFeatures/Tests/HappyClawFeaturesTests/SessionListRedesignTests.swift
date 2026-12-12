@@ -1,6 +1,8 @@
 #if DEBUG
 @testable import HappyClawFeatures
 import Testing
+import HappyClawDesignTokens
+import SwiftUI
 
 @Suite("Conversation list round-3 redesign: chips, preview, badge")
 struct SessionListRedesignTests {
@@ -53,6 +55,43 @@ struct SessionListRedesignTests {
         #expect(HCToolbarBadge.text(for: 0) == nil)
         #expect(HCToolbarBadge.text(for: 72) == "72")
         #expect(HCToolbarBadge.text(for: 140) == "99+")
+    }
+
+    @Test func collapsedWorkspaceFoldsIdleSessions() {
+        let ws = WorkspaceGroup(jid: "web:p", name: "项目", folder: "p", isHome: false, isMyHome: false)
+        let sessions: [SessionInfo] = (1...4).map { i in
+            SessionInfo(id: "s\(i)", name: "会话\(i)", status: i == 2 ? "running" : "idle",
+                        createdAt: "2026-12-06T00:00:00Z")
+        }
+        let rows = HCWorkspaceDirectoryLayout.rows(
+            workspaces: [ws], sessionsByWorkspace: [ws.jid: sessions], trimmedQuery: "",
+            isLoadingSessions: false, isWorkspaceExpanded: { _ in false },
+            visibleSessionLimit: { _ in 6 }, initialSessionsPerWorkspace: 6,
+            foldsIdleWhenCollapsed: true
+        )
+        #expect(rows.map(\.id) == ["ws-header#web:p", "web:p#s2", "ws-idle#web:p"])
+        if case .idleFold(_, let count) = rows.last { #expect(count == 3) } else { Issue.record("no fold row") }
+        let groups = HCWorkspaceDirectoryLayout.groups(rows)
+        #expect(groups.count == 1)
+        #expect(groups.first?.rows.count == 2)
+    }
+
+    @Test func cardWidthIsCapped() {
+        #expect(SessionCardMetrics.extraSideMargin(forListWidth: 390) == 0)
+        let wide: CGFloat = 1200
+        let margin = SessionCardMetrics.extraSideMargin(forListWidth: wide)
+        #expect(wide - 2 * (margin + SessionCardMetrics.outerInset) == SessionCardMetrics.maxCardWidth)
+    }
+
+    @Test func filterChipDotColours() {
+        #expect(SessionStatusFilterBar.dotStatus(.all) == nil)
+        #expect(SessionStatusFilterBar.dotStatus(.running) == .running)
+        #expect(SessionStatusFilterBar.dotStatus(.unreadDone) == .done)
+    }
+
+    @Test func searchPromptNamesSearchableFields() {
+        #expect(SessionsListView.searchPrompt.contains("工作区"))
+        #expect(SessionsListView.searchPrompt.contains("最近消息"))
     }
 }
 #endif
