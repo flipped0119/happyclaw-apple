@@ -56,7 +56,7 @@ struct SessionStatusFilterBar: View {
         .background(
             RoundedRectangle(cornerRadius: 22, style: .continuous).fill(palette.groupedCard)
         )
-        .padding(.horizontal, SessionCardMetrics.outerInset)
+        // The inset-grouped section margin already lines this up with the cards.
         .accessibilityIdentifier("chat-list-filter-bar")
     }
 
