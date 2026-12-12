@@ -236,4 +236,41 @@ struct QueuedFollowUpSceneRoutingTests {
         #expect(f.store.followUpsBySessionKey[Self.staleKey]?.map(\.id) == ["fu-stale"])
         await f.env.closeCurrentSession(reason: .cancelled)?.value
     }
+
+    @Test("A read-only target workspace, or one missing from the list, downgrades interrupt to steer")
+    func readOnlyOrUnknownTargetWorkspaceDowngradesInterrupt() async throws {
+        let f = try await makeFixture(actionReply: #"{"ok":true,"state":"steered"}"#, remainingQueue: #"{"items":[]}"#)
+        defer { f.cleanup() }
+        f.store.workspaces = [
+            WorkspaceGroup(jid: "web:stale", name: "Stale", folder: "stale", canModify: true),
+            WorkspaceGroup(jid: Self.windowWs, name: "Window", folder: "window", readOnly: true),
+        ]
+        #expect(await f.scene.actOnFollowUp(messageId: "fu-window", action: .interruptAndRun) == true)
+
+        f.store.workspaces = [WorkspaceGroup(jid: "web:stale", name: "Stale", folder: "stale", canModify: true)]
+        f.store.followUpsBySessionKey[f.windowKey] = [Self.item("fu-window", key: f.windowKey)]
+        #expect(await f.scene.actOnFollowUp(messageId: "fu-window", action: .interruptAndRun) == true)
+
+        #expect(f.log.value.map { $0.action } == ["steer", "steer"])
+        #expect(f.log.value.allSatisfy { $0.chatJid == f.windowKey })
+        await f.env.closeCurrentSession(reason: .cancelled)?.value
+    }
+
+    @Test("Two windows on different sessions each act on their own queue")
+    func twoWindowsActOnTheirOwnQueues() async throws {
+        let f = try await makeFixture(actionReply: #"{"ok":true,"state":"cancelled"}"#, remainingQueue: #"{"items":[]}"#)
+        defer { f.cleanup() }
+        let other = f.env.makeSceneSession(isMainWindow: true)
+        await other.selectSession(workspaceJid: "web:stale", sessionId: "s-old", loadContent: false)
+        // Store-level selection now matches neither window's session.
+        f.store.selectedWorkspaceJid = nil
+        f.store.selectedSessionId = nil
+
+        #expect(await other.actOnFollowUp(messageId: "fu-stale", action: .cancel) == true)
+
+        #expect(f.log.value.map { $0.chatJid } == [Self.staleKey])
+        #expect(f.store.followUpsBySessionKey[Self.staleKey]?.isEmpty == true)
+        #expect(f.scene.activeFollowUps.map(\.id) == ["fu-window"])
+        await f.env.closeCurrentSession(reason: .cancelled)?.value
+    }
 }

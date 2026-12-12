@@ -179,7 +179,8 @@ struct QueuedFollowUpsPanel: View {
                                             content: nextText,
                                             sessionKey: rowSessionKey
                                         )
-                                        if saved { editingId = nil; editingDraft = "" }
+                                        // Only close this row's editor: another row may have started editing meanwhile.
+                                        if saved, editingId == item.id { editingId = nil; editingDraft = "" }
                                     }
                                 } label: {
                                     Text("保存")

@@ -104,15 +104,14 @@ extension AppStore {
 
     /// Acts on a queued follow-up of `sessionKey`. Window UI must pass its own scene's session key:
     /// the store-level selection is not updated when a window switches sessions, so falling back to
-    /// it would send the action to a different conversation. Without an explicit `canInterrupt`, the
-    /// permission is read from the workspace of the target key, never from the selected workspace.
+    /// it would send the action to a different conversation. Interrupt permission is read from the
+    /// workspace of the target key, never from the selected workspace.
     @discardableResult
     public func actOnFollowUp(
         messageId: String,
         action: FollowUpQueueAction,
         content: String? = nil,
-        sessionKey: String? = nil,
-        canInterrupt: Bool? = nil
+        sessionKey: String? = nil
     ) async -> Bool {
         let scope = taskScope
         guard let key = sessionKey ?? activeSessionKey, !actingFollowUpIds.contains(messageId) else { return false }
@@ -124,7 +123,7 @@ extension AppStore {
         }
         let (targetWorkspaceJid, _) = SessionAddress.split(key)
         let targetWorkspace = workspaces.first { $0.jid == targetWorkspaceJid }
-        let interruptAllowed = canInterrupt ?? targetWorkspace.map { workspace in
+        let interruptAllowed = targetWorkspace.map { workspace in
             workspace.readOnly != true && (workspace.canModify ?? true)
         } ?? false
         let downgradedFromInterrupt = (action == .interruptAndRun && !interruptAllowed)
