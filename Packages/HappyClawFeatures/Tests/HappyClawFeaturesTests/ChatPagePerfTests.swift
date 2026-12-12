@@ -60,6 +60,20 @@ struct ChatPagePerfTests {
         #expect(tall.height == 100 && tall.scrolls)
     }
 
+    @Test func verticalInsetCentresOneLine() {
+        #expect(HCComposerTextMeasurement.verticalInset(minHeight: 44, lineHeight: 20.3) == 11)
+        #expect(HCComposerTextMeasurement.verticalInset(minHeight: 24, lineHeight: 30) == 0)
+    }
+
+    @Test func resolveIncludesInsetInMaxHeight() {
+        let one = HCComposerTextMeasurement.resolve(fitting: 42, lineHeight: 20, minHeight: 44, lineLimit: 5, verticalInset: 12)
+        #expect(one.height == 44 && !one.scrolls)
+        let grown = HCComposerTextMeasurement.resolve(fitting: 104, lineHeight: 20, minHeight: 44, lineLimit: 5, verticalInset: 12)
+        #expect(grown.height == 104 && !grown.scrolls)
+        let tall = HCComposerTextMeasurement.resolve(fitting: 500, lineHeight: 20, minHeight: 44, lineLimit: 5, verticalInset: 12)
+        #expect(tall.height == 124 && tall.scrolls)
+    }
+
     @Test func conversationTapResignsComposer() {
         #expect(HCComposerFocusPolicy.resignsOnConversationTap(composerFocused: true, keyboardShown: false))
         #expect(HCComposerFocusPolicy.resignsOnConversationTap(composerFocused: false, keyboardShown: true))
