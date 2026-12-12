@@ -106,7 +106,7 @@ HappyClawApp / HappyClawMacApp
 ### 2.2 明确的逻辑缺陷与功能 Bug
 
 1. **多窗口（iPadOS / macOS）操作错发目标与状态互踩**
-   - **Queued Follow-Ups 错打主窗口会话**：`Features/Chat/FollowUps/QueuedFollowUpsPanel.swift:255-290` 渲染 `scene.activeFollowUps`，但所有操作调用 `store.actOnFollowUp(...)`，后者在 `State/AppStore+FollowUpsAndTraces.swift:112` 取共享 `store.activeSessionKey`（而非 `item.chatJid`/`scene.activeSessionKey`），并在 `:119` 检查共享 `canInterruptActiveWorkspaceRun`，导致副窗口执行 steer/编辑/取消时操作错误会话或静默失败。
+   - ~~**Queued Follow-Ups 错打主窗口会话**~~（已修复：PR #245，回归用例 #55）：`Features/Chat/FollowUps/QueuedFollowUpsPanel.swift:255-290` 渲染 `scene.activeFollowUps`，但所有操作调用 `store.actOnFollowUp(...)`，后者在 `State/AppStore+FollowUpsAndTraces.swift:112` 取共享 `store.activeSessionKey`（而非 `item.chatJid`/`scene.activeSessionKey`），并在 `:119` 检查共享 `canInterruptActiveWorkspaceRun`，导致副窗口执行 steer/编辑/取消时操作错误会话或静默失败。
    - **Turn Trace 优先级反转**：`State/AppStore+FollowUpsAndTraces.swift:14` 写为 `let chatJid = activeSessionKey ?? message.chatJid`，优先读共享 `store.activeSessionKey`，副窗口点击消息轨迹拉取失败。
    - **Inspector 文件列表与图片上下文串台**：`filesByWorkspace` / `currentFilesSubpathByWorkspace` 仅按 `workspaceJid` 存在 `AppStore`（`State/AppStore.swift:167-174`），同一工作区开两窗口时目录浏览互相覆盖；`Session/MarkdownImageStore.swift:401-412` 在 `sessionKey == nil` 时回退读旧 `store.selectedWorkspaceJid`；`Session/SceneSession+Selection.swift:38-39` 切会话时会取消全局 `backing.tracePrefetchTask`。
    - **macOS Settings 窗口未绑定账号子树**：`Apps/Shared/HappyClawSceneView.swift:121-139` 与 `Apps/macOS/Sources/HappyClawMacApp.swift:45-68` 缺少 `.id(environment.rootSubtreeID)`，切账号/登出后 Settings 窗口 `@State` 残留。

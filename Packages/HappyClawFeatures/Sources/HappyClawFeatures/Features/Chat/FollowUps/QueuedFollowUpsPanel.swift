@@ -117,109 +117,126 @@ struct QueuedFollowUpsPanel: View {
         let isPromoting = item.deliveryStatus == "promoting"
         let isEditing = editingId == item.id
         let isExpanded = expandedIds.contains(item.id)
+        // Captured when the row renders, so an action acts on the session whose queue it showed.
+        let rowSessionKey = scene.activeSessionKey
 
         VStack(alignment: .leading, spacing: 6) {
+            // The badge sits on the first text baseline of the message (or the edit field's first line),
+            // so it lines up whether the text is one line centred in the 44pt tap row, two lines, or
+            // expanded. Only the badge and text share that baseline; the trailing pill/menu keep their
+            // top alignment so rows do not grow. Top alignment alone pinned the badge above the text.
             HStack(alignment: .top, spacing: 8) {
-                // Numbered index badge
-                Text("\(index + 1)")
-                    .hcScaledFont(size: 11, weight: .bold, design: .monospaced)
-                    .foregroundStyle(palette.accent)
-                    .frame(width: 20, height: 20)
-                    .background(
-                        Circle().fill(palette.accent.opacity(palette.isDark ? 0.22 : 0.14))
-                    )
-                    .padding(.top, 1)
-
-                if isEditing {
-                    VStack(alignment: .leading, spacing: 6) {
-                        TextField("编辑排队消息…", text: $editingDraft, axis: .vertical)
-                            .disabled(isActing)
-                            .font(.subheadline)
-                            .foregroundStyle(palette.textPrimary)
-                            .lineLimit(1 ... 5)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(palette.elevated)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .strokeBorder(palette.accent.opacity(0.55), lineWidth: 1)
-                                    )
-                            )
-
-                        HStack(spacing: 8) {
-                            Spacer()
-                            Button("取消") {
-                                editingId = nil
-                                editingDraft = ""
-                            }
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(palette.textSecondary)
-                            .buttonStyle(.plain)
-
-                            Button {
-                                let nextText = editingDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                                guard !nextText.isEmpty else { return }
-                                Task {
-                                    let saved = await store.actOnFollowUp(
-                                        messageId: item.id,
-                                        action: .edit,
-                                        content: nextText
-                                    )
-                                    if saved { editingId = nil; editingDraft = "" }
-                                }
-                            } label: {
-                                Text("保存")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(palette.onAccent)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 5)
-                                    .background(Capsule().fill(palette.accent))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(editingDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isActing)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    // Numbered index badge
+                    Text("\(index + 1)")
+                        .hcScaledFont(size: 11, weight: .bold, design: .monospaced)
+                        .foregroundStyle(palette.accent)
+                        .frame(width: 20, height: 20)
+                        .background(
+                            Circle().fill(palette.accent.opacity(palette.isDark ? 0.22 : 0.14))
+                        )
+                        // A vertical TextField need not export a text baseline, so while editing the
+                        // badge is pinned by its top edge to the field's first line instead.
+                        .alignmentGuide(.firstTextBaseline) { d in
+                            isEditing ? d[VerticalAlignment.top] : d[.firstTextBaseline]
                         }
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if !item.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Button {
-                                withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                    if isExpanded { expandedIds.remove(item.id) } else { expandedIds.insert(item.id) }
-                                }
-                            } label: {
-                                Text(item.content)
+
+                    if isEditing {
+                        VStack(alignment: .leading, spacing: 6) {
+                            TextField("编辑排队消息…", text: $editingDraft, axis: .vertical)
+                                .disabled(isActing)
                                 .font(.subheadline)
                                 .foregroundStyle(palette.textPrimary)
-                                .lineLimit(isExpanded ? nil : 2)
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(item.content)
-                            .accessibilityHint(isExpanded ? "点按收起排队消息" : "点按展开排队消息")
+                                .lineLimit(1 ... 5)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(palette.elevated)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .strokeBorder(palette.accent.opacity(0.55), lineWidth: 1)
+                                        )
+                                )
 
+                            HStack(spacing: 8) {
+                                Spacer()
+                                Button("取消") {
+                                    editingId = nil
+                                    editingDraft = ""
+                                }
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(palette.textSecondary)
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    let nextText = editingDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    guard !nextText.isEmpty else { return }
+                                    Task {
+                                        let saved = await scene.actOnFollowUp(
+                                            messageId: item.id,
+                                            action: .edit,
+                                            content: nextText,
+                                            sessionKey: rowSessionKey
+                                        )
+                                        // Only close this row's editor: another row may have started editing meanwhile.
+                                        if saved, editingId == item.id { editingId = nil; editingDraft = "" }
+                                    }
+                                } label: {
+                                    Text("保存")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(palette.onAccent)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 5)
+                                        .background(Capsule().fill(palette.accent))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(editingDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isActing)
+                            }
                         }
+                        // Field top + its 7pt vertical padding = top of the first typed line.
+                        .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.top] + 7 }
+                    } else {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if !item.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Button {
+                                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                        if isExpanded { expandedIds.remove(item.id) } else { expandedIds.insert(item.id) }
+                                    }
+                                } label: {
+                                    Text(item.content)
+                                    .font(.subheadline)
+                                    .foregroundStyle(palette.textPrimary)
+                                    .lineLimit(isExpanded ? nil : 2)
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(item.content)
+                                .accessibilityHint(isExpanded ? "点按收起排队消息" : "点按展开排队消息")
 
-                        if let attachments = item.attachments, !attachments.isEmpty {
-                            HStack(spacing: 4) {
-                                Image(systemName: "photo")
-                                    .hcScaledFont(size: 10)
-                                Text("\(attachments.count) 张图片")
-                                    .font(.caption2)
                             }
-                            .foregroundStyle(palette.textMuted)
+
+                            if let attachments = item.attachments, !attachments.isEmpty {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "photo")
+                                        .hcScaledFont(size: 10)
+                                    Text("\(attachments.count) 张图片")
+                                        .font(.caption2)
+                                }
+                                .foregroundStyle(palette.textMuted)
+                            }
                         }
                     }
-
+                }
+                if !isEditing {
                     Spacer(minLength: 4)
 
                     HStack(spacing: 5) {
                         // Immediate Steer pill: "↩ 立即发送"
                         Button {
                             Task {
-                                _ = await store.actOnFollowUp(messageId: item.id, action: .steer)
+                                _ = await scene.actOnFollowUp(messageId: item.id, action: .steer, sessionKey: rowSessionKey)
                             }
                         } label: {
                             HStack(spacing: 3) {
@@ -252,25 +269,25 @@ struct QueuedFollowUpsPanel: View {
                         // Overflow actions menu ("···"): 上移 / 下移 / 编辑 / 删除
                         Menu {
                             Button("引导当前运行（steer）：把追问交给当前任务") {
-                                Task { _ = await store.actOnFollowUp(messageId: item.id, action: .steer) }
+                                Task { _ = await scene.actOnFollowUp(messageId: item.id, action: .steer, sessionKey: rowSessionKey) }
                             }
                             .disabled(isActing || isPromoting)
                             if scene.canInterruptActiveWorkspaceRun {
                                 Button("中断后执行：停止当前任务再执行追问") {
-                                    Task { _ = await store.actOnFollowUp(messageId: item.id, action: .interruptAndRun) }
+                                    Task { _ = await scene.actOnFollowUp(messageId: item.id, action: .interruptAndRun, sessionKey: rowSessionKey) }
                                 }
                                 .disabled(isActing || isPromoting)
                             }
                             Divider()
                             Button {
-                                Task { _ = await store.actOnFollowUp(messageId: item.id, action: .moveUp) }
+                                Task { _ = await scene.actOnFollowUp(messageId: item.id, action: .moveUp, sessionKey: rowSessionKey) }
                             } label: {
                                 Label("上移", systemImage: "arrow.up")
                             }
                             .disabled(index == 0 || isActing || isPromoting)
 
                             Button {
-                                Task { _ = await store.actOnFollowUp(messageId: item.id, action: .moveDown) }
+                                Task { _ = await scene.actOnFollowUp(messageId: item.id, action: .moveDown, sessionKey: rowSessionKey) }
                             } label: {
                                 Label("下移", systemImage: "arrow.down")
                             }
@@ -287,7 +304,7 @@ struct QueuedFollowUpsPanel: View {
                             Divider()
 
                             Button(role: .destructive) {
-                                Task { _ = await store.actOnFollowUp(messageId: item.id, action: .cancel) }
+                                Task { _ = await scene.actOnFollowUp(messageId: item.id, action: .cancel, sessionKey: rowSessionKey) }
                             } label: {
                                 Label("删除", systemImage: "trash")
                             }
