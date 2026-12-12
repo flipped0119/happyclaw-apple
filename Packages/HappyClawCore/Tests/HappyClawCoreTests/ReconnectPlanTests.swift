@@ -27,7 +27,7 @@ struct ReconnectPlanTests {
     }
 
     private static let allTriggers: [HCReconnectTrigger] = [
-        .foreground, .networkRestored,
+        .foreground, .networkRestored, .networkInterfaceChanged,
         .socketConnected(resuming: false), .socketConnected(resuming: true),
         .socketResumed(gap: false), .socketResumed(gap: true),
         .resumeAckTimeout, .unlock, .sequenceGap,
@@ -176,5 +176,18 @@ struct ReconnectPlanTests {
     func backwardsClock() {
         let ctx = context(socket: .unavailable, suspended: true, lastResync: t0, now: t0.addingTimeInterval(-60))
         #expect(HCReconnectPlan.actions(for: .foreground, in: ctx) == [.resync(HCSyncDomain.all)])
+    }
+
+    @Test("Interface change while connected cycles the socket; connecting waits; no socket pulls (debounced)")
+    func interfaceChanged() {
+        #expect(HCReconnectPlan.actions(for: .networkInterfaceChanged, in: context(socket: .connected)) == [.resumeSocket])
+        #expect(HCReconnectPlan.actions(for: .networkInterfaceChanged, in: context(socket: .backoff)) == [.resumeSocket])
+        #expect(HCReconnectPlan.actions(for: .networkInterfaceChanged, in: context(socket: .disconnected)) == [.resumeSocket])
+        #expect(HCReconnectPlan.actions(for: .networkInterfaceChanged, in: context(socket: .connecting)).isEmpty)
+        #expect(HCReconnectPlan.actions(for: .networkInterfaceChanged, in: context(bootstrap: true)) == [.completeBootstrap])
+        #expect(HCReconnectPlan.actions(for: .networkInterfaceChanged, in: context(socket: .unavailable)) == [.resync(HCSyncDomain.all)])
+        #expect(HCReconnectPlan.actions(for: .networkInterfaceChanged, in: context(socket: .unavailable, lastResync: t0.addingTimeInterval(-1))).isEmpty)
+        // A plain restore still leaves a connected socket alone.
+        #expect(HCReconnectPlan.actions(for: .networkRestored, in: context(socket: .connected)).isEmpty)
     }
 }

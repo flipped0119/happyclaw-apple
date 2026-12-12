@@ -45,6 +45,18 @@ extension ChatFeatureView {
         renderWindow = next
     }
 
+    /// 回到底部空闲时收回过长的渲染窗口（见 `ChatRenderWindow.collapseToTail`），再贴底。
+    /// 跳转目标已被看过，收回时不再保留它。
+    func collapseRenderWindowIfIdle() {
+        guard scroll.isNearBottom, !scroll.isUserScrolling, !liveTurn.isStreaming,
+              !scene.isLoadingOlderMessages, afterWindowChange == nil else { return }
+        var next = renderWindow
+        guard next.collapseToTail(scene.activeMessages, sessionKey: scene.activeSessionKey) else { return }
+        renderTargetId = nil
+        afterWindowChange = { scroll.perform(.followBottom) }
+        renderWindow = next
+    }
+
     /// Loads an older page and keeps the row the reader was looking at in place.
     func loadOlderMessagesKeepingPosition() {
         let anchorId = viewport.topVisibleId(in: scene.activeMessages)

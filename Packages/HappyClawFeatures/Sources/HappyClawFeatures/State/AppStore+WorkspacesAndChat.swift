@@ -194,7 +194,7 @@ extension AppStore {
         HCHaptics.medium()
         let targetPinned = !workspace.isPinned
         let previous = workspaces
-        let optimisticTimestamp = targetPinned ? ISO8601DateFormatter().string(from: Date()) : nil
+        let optimisticTimestamp = targetPinned ? HCISO8601.plain.string(from: Date()) : nil
         workspaces = Self.sortWorkspaces(
             workspaces.map { $0.jid == workspace.jid ? $0.withPinnedAt(optimisticTimestamp) : $0 }
         )
@@ -227,7 +227,7 @@ extension AppStore {
             Date().timeIntervalSince1970,
             (pinnedSessionsByKey[pinKey]?.updatedAt ?? 0) + 0.001
         )
-        let optimisticTimestamp = targetPinned ? ISO8601DateFormatter().string(from: Date()) : nil
+        let optimisticTimestamp = targetPinned ? HCISO8601.plain.string(from: Date()) : nil
         let updated = previous.map { $0.id == session.id ? $0.withPinnedAt(optimisticTimestamp) : $0 }
         sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(updated)
         pinnedSessionsByKey[pinKey] = SyncedSessionPin(
@@ -1252,7 +1252,7 @@ extension AppStore {
         let currentTime = now()
         let pending = PendingOutgoingMessage(id: UUID().uuidString.lowercased(), sessionKey: key,
             content: text, attachments: pendingAttachments, mode: effectiveFollowUpMode,
-            timestamp: ISO8601DateFormatter().string(from: currentTime), createdAt: currentTime, isSending: false,
+            timestamp: HCISO8601.plain.string(from: currentTime), createdAt: currentTime, isSending: false,
             quotedReply: quotedReply, draftText: overrideText == nil ? composerText : nil,
             draftUpdatedAt: overrideText == nil ? draftsBySessionKey[draftKey(key)]?.updatedAt : nil,
             originWindow: windowID)
@@ -1852,7 +1852,7 @@ extension AppStore {
             let currentTime = now()
             let pending = PendingOutgoingMessage(id: UUID().uuidString.lowercased(), sessionKey: key,
                 content: userMessage.content, attachments: attachments, mode: .queue,
-                timestamp: ISO8601DateFormatter().string(from: currentTime), createdAt: currentTime, isSending: false)
+                timestamp: HCISO8601.plain.string(from: currentTime), createdAt: currentTime, isSending: false)
             sendingSessionKeys.remove(key)
             _ = await enqueueOutgoing(pending)
         } catch {

@@ -595,7 +595,7 @@ public actor HappyClawAPIClient {
         urlRequest.timeoutInterval = 45
         urlRequest.httpShouldHandleCookies = false
         urlRequest.cachePolicy = .returnCacheDataElseLoad
-        urlRequest.setValue("HappyClaw-iOS/0.4", forHTTPHeaderField: "User-Agent")
+        urlRequest.setValue(HCUserAgent.value, forHTTPHeaderField: "User-Agent")
         if let sessionToken {
             Self.applyAuthHeader(token: sessionToken, to: &urlRequest)
         }
@@ -909,7 +909,7 @@ public actor HappyClawAPIClient {
         urlRequest.httpShouldHandleCookies = false
         urlRequest.networkServiceType = .responsiveData
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
-        urlRequest.setValue("HappyClaw-iOS/0.4", forHTTPHeaderField: "User-Agent")
+        urlRequest.setValue(HCUserAgent.value, forHTTPHeaderField: "User-Agent")
 
         if path.hasPrefix("/api/auth/passkey"), let origin = Self.originHeader(for: baseURL) {
             urlRequest.setValue(origin, forHTTPHeaderField: "Origin")
@@ -1266,7 +1266,7 @@ public actor HappyClawAPIClient {
         req.httpMethod = "GET"
         req.timeoutInterval = 6
         req.httpShouldHandleCookies = false
-        req.setValue("HappyClaw-iOS/0.4", forHTTPHeaderField: "User-Agent")
+        req.setValue(HCUserAgent.value, forHTTPHeaderField: "User-Agent")
 
         guard let (data, http) = try? await transport.send(req),
               http.statusCode == 200,

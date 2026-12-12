@@ -15,6 +15,8 @@ final class ActiveMessagesMemo {
         let queuedFollowUpIds: Set<String>
     }
 
+    private var cachedFollowUps: [QueuedFollowUp]?
+    private var cachedFollowUpIds: Set<String> = []
     private var cachedInputs: Inputs?
     private var cachedResult: [ChatMessage] = []
     private(set) var rebuildCount = 0
@@ -26,6 +28,32 @@ final class ActiveMessagesMemo {
         cachedResult = result
         rebuildCount += 1
         return result
+    }
+
+    /// Assembles the inputs cheaply before the memo check: the outbox is scanned only when it holds
+    /// a message for this session, and the follow-up id set is rebuilt only when the list changes.
+    func timeline(
+        sessionKey: String,
+        messages: [ChatMessage],
+        pendingOutgoing: [String: PendingOutgoingMessage],
+        followUps: [QueuedFollowUp],
+        sender: @autoclosure () -> String,
+        senderName: @autoclosure () -> String
+    ) -> [ChatMessage] {
+        var pending: [ChatMessage] = []
+        if pendingOutgoing.values.contains(where: { $0.sessionKey == sessionKey }) {
+            let id = sender(), name = senderName()
+            pending = pendingOutgoing.values
+                .filter { $0.sessionKey == sessionKey }
+                .sorted { $0.id < $1.id }
+                .map { $0.message(sender: id, senderName: name) }
+        }
+        if cachedFollowUps != followUps {
+            cachedFollowUps = followUps
+            cachedFollowUpIds = Set(followUps.map(\.id))
+        }
+        return timeline(for: Inputs(sessionKey: sessionKey, messages: messages, pending: pending,
+                                    queuedFollowUpIds: cachedFollowUpIds))
     }
 
     static func build(_ inputs: Inputs) -> [ChatMessage] {

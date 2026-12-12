@@ -309,8 +309,8 @@ struct HappyClawWebSocketTests {
         #expect(Array(backoffs.prefix(6)) == [1, 2, 4, 8, 16, 16])
     }
 
-    @Test("First received frame resets backoff after failed handshakes")
-    func firstFrameResetsBackoff() async {
+    @Test("A frame followed by an immediate drop keeps escalating backoff (reset needs 10 s of uptime)")
+    func shortLivedConnectionKeepsBackoff() async {
         let script = MockWebSocketScript(attempts: [
             .init(openError: URLError(.timedOut), messages: [], receiveError: nil),
             .init(openError: URLError(.timedOut), messages: [], receiveError: nil),
@@ -353,7 +353,7 @@ struct HappyClawWebSocketTests {
         let backoffs = await script.recordedBackoffs
         let requests = await script.recordedRequests
         #expect(kinds == ["disconnected", "disconnected", "connected", "runStarted", "disconnected", "connected"])
-        #expect(backoffs == [1, 2, 1])
+        #expect(backoffs == [1, 2, 4])
         #expect(requests.first?.url?.absoluteString == "wss://claw.example.com/ws")
         #expect(requests.first?.value(forHTTPHeaderField: "Authorization") == "Bearer tok.sig")
     }

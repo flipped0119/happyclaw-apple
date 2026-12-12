@@ -129,9 +129,13 @@ enum ChatImageCodec {
         if let cacheKey { ChatImageMemoryCache.shared.store(image, forKey: cacheKey, byteCost: image.bytesPerRow * image.height) }
         return ChatBitmap(cgImage: image)
     }
+    /// Memory-cache hit only; cheap enough to call while building a view.
+    static func cachedAttachmentBitmap(_ attachment: MessageAttachment) -> ChatBitmap? {
+        ChatImageMemoryCache.shared.image(forKey: attachment.contentDigest).map { ChatBitmap(cgImage: $0) }
+    }
     static func attachmentBitmap(_ attachment: MessageAttachment) -> ChatBitmap? {
         let key = attachment.contentDigest
-        if let hit = ChatImageMemoryCache.shared.image(forKey: key) { return ChatBitmap(cgImage: hit) }
+        if let hit = cachedAttachmentBitmap(attachment) { return hit }
         guard let data = attachment.decodedData else { return nil }
         return bitmap(from: data, cacheKey: key, maxDimension: 1600)
     }
@@ -673,10 +677,13 @@ struct AttachmentBitmapView: View {
     let attachment: MessageAttachment
     @State private var bitmap: ChatBitmap?
     var body: some View {
+        // A cache hit renders in the first frame, so rows re-entering the window don't flash the placeholder.
+        let shown = bitmap ?? ChatImageCodec.cachedAttachmentBitmap(attachment)
         Group {
-            if let bitmap { bitmap.image.resizable().scaledToFill() }
+            if let shown { shown.image.resizable().scaledToFill() }
             else { Color.secondary.opacity(0.12).overlay(Image(systemName: "photo")) }
-        }.task(id: attachment.data) {
+        }.task(id: attachment.contentDigest) {
+            if bitmap == nil, let hit = ChatImageCodec.cachedAttachmentBitmap(attachment) { bitmap = hit; return }
             let value = await OffMainWork.run(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }
             guard !Task.isCancelled else { return }
             bitmap = value

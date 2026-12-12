@@ -132,7 +132,7 @@ extension SceneSession {
             content: text,
             attachments: pendingAttachments,
             mode: effectiveFollowUpMode,
-            timestamp: ISO8601DateFormatter().string(from: currentTime),
+            timestamp: HCISO8601.plain.string(from: currentTime),
             createdAt: currentTime,
             isSending: false,
             quotedReply: quotedReply,

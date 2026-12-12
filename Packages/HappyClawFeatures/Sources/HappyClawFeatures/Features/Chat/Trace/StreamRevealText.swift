@@ -32,6 +32,7 @@ final class StreamRevealDriver {
     private(set) var shown = ""
     @ObservationIgnored private var reveal = StreamReveal()
     @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var publishedRevision: Int?
 
     func receive(_ text: String, revealing: Bool) {
         reveal.receive(text, at: CACurrentMediaTime())
@@ -52,8 +53,11 @@ final class StreamRevealDriver {
     }
 
     private func publish() {
+        // Copy only when the reveal moved: comparing the whole reply every tick and token was O(n) each.
+        guard reveal.revision != publishedRevision else { return }
+        publishedRevision = reveal.revision
         let next = String(reveal.shown)
-        if next != shown { shown = next }
+        if next.utf8.count != shown.utf8.count || next != shown { shown = next }
     }
 
     private func start() {

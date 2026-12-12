@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import HappyClawDesignSystem
 import HappyClawKit
+import HappyClawCore
 
 /// Keeps a tapped row in place while its disclosure expands or collapses (adapted from nwverse/persona
 /// `ChatPin` and Hermex `ChatScrollPolicy`, MIT). The list normally anchors size changes to the bottom so
@@ -68,9 +69,7 @@ struct ChatFreshRows: Equatable {
     }
 
     static func parse(_ value: String) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+        HCISO8601.date(from: value)
     }
 }
 

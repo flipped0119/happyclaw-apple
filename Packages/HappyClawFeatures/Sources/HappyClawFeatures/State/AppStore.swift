@@ -617,12 +617,10 @@ public final class AppStore {
         wireAPNsCallbacks()
         if persistsSessionState { AppLockSecurityBridge.installStartupSecurity(for: self) }
         if enableWebSocket {
-            HCNetworkPathMonitor.shared.start { [weak self] in
+            HCNetworkPathMonitor.shared.start(onRestored: { [weak self] in
                 guard let self else { return }
-                Task { @MainActor in
-                    await self.handleNetworkPathRestored()
-                }
-            }
+                Task { @MainActor in await self.handleNetworkPathRestored() }
+            }, onInterfaceChanged: { [weak self] in _ = self?.resume.handle(.networkInterfaceChanged) })
         }
 
         if autoRestore {
@@ -672,16 +670,10 @@ public final class AppStore {
     public var activeMessages: [ChatMessage] {
         guard let key = activeSessionKey else { return [] }
         // Every input is still read through the observed store so SwiftUI keeps tracking it.
-        let pending = pendingOutgoing.values
-            .filter { $0.sessionKey == key }
-            .sorted { $0.id < $1.id }
-            .map { $0.message(sender: currentUser?.id ?? "me", senderName: currentUser?.displayName ?? "我") }
-        return activeMessagesMemo.timeline(for: ActiveMessagesMemo.Inputs(
-            sessionKey: key,
-            messages: messagesBySessionKey[key] ?? [],
-            pending: pending,
-            queuedFollowUpIds: Set((followUpsBySessionKey[key] ?? []).map(\.id))
-        ))
+        return activeMessagesMemo.timeline(
+            sessionKey: key, messages: messagesBySessionKey[key] ?? [], pendingOutgoing: pendingOutgoing,
+            followUps: followUpsBySessionKey[key] ?? [],
+            sender: currentUser?.id ?? "me", senderName: currentUser?.displayName ?? "我")
     }
 
     public var activeFollowUps: [QueuedFollowUp] {

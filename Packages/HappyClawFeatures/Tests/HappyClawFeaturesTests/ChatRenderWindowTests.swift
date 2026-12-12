@@ -20,7 +20,7 @@ struct ChatRenderWindowTests {
     @Test func sessionSwitchStartsFromTailPage() {
         let a = rows(300)
         var w = ChatRenderWindow()
-        w.revealAll(a, sessionKey: "a")
+        w.include("m0", in: a, sessionKey: "a")
         #expect(w.visible(a, sessionKey: "a").count == 300)
         #expect(w.visible(rows(80), sessionKey: "b").count == ChatRenderWindow.pageSize)
         w = ChatRenderWindow() // `onChange(of: activeSessionKey)`
@@ -52,9 +52,32 @@ struct ChatRenderWindowTests {
     @Test func sessionChangeResetsToTail() {
         var w = ChatRenderWindow()
         let all = rows(200)
-        w.revealAll(all, sessionKey: "a")
+        w.include("m0", in: all, sessionKey: "a")
         #expect(w.hiddenCount(all, sessionKey: "a") == 0)
         #expect(w.hiddenCount(all, sessionKey: "b") == 160)
+    }
+
+    /// A network page lands above the window: only one more page is rendered, not all of it.
+    @Test func revealAllRevealsOnePage() {
+        var w = ChatRenderWindow()
+        let all = rows(300)
+        w.anchor(all, sessionKey: "s")
+        w.revealAll(all, sessionKey: "s")
+        #expect(w.visible(all, sessionKey: "s").count == 2 * ChatRenderWindow.pageSize)
+    }
+
+    @Test func collapsesOnlyPastMaxRendered() {
+        var w = ChatRenderWindow()
+        let all = rows(400)
+        w.anchor(all, sessionKey: "s")
+        w.revealOlder(all, sessionKey: "s") // 80 rows
+        let collapsed1 = w.collapseToTail(all, sessionKey: "s")
+        #expect(!collapsed1)
+        w.revealOlder(all, sessionKey: "s"); w.revealOlder(all, sessionKey: "s") // 160 rows
+        let collapsed2 = w.collapseToTail(all, sessionKey: "s")
+        #expect(collapsed2)
+        #expect(w.visible(all, sessionKey: "s").count == ChatRenderWindow.pageSize)
+        #expect(w.visible(all, sessionKey: "s").last?.id == "m399")
     }
 
     @Test func targetsAreAlwaysIncluded() {

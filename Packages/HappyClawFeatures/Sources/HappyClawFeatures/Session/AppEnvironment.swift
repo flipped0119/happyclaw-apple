@@ -734,12 +734,14 @@ public final class AppEnvironment {
         }
         installProtectedDataObserver()
         if enableWebSocket {
-            HCNetworkPathMonitor.shared.start { [weak self] in
+            HCNetworkPathMonitor.shared.start(onRestored: { [weak self] in
                 guard let self else { return }
                 Task { @MainActor in
                     await self.currentSession?.store.handleNetworkPathRestored()
                 }
-            }
+            }, onInterfaceChanged: { [weak self] in
+                _ = self?.currentSession?.store.resume.handle(.networkInterfaceChanged)
+            })
         }
     }
 

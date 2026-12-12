@@ -45,8 +45,43 @@ struct ChatMessageRowState: Equatable, Sendable {
 
     @MainActor
     init(message: ChatMessage, store: AppStore, scene: SceneSession? = nil) {
-        interruptedError = message.isFromMe ? store.interruptedReplyErrors[message.id] : nil
-        if !message.isFromMe, let outgoing = store.pendingOutgoing[message.id] {
+        self = Context(store: store, scene: scene).state(for: message)
+    }
+
+    /// Store-wide inputs read once per list body instead of once per row; rows memoize by id
+    /// within one body so a message rendered twice (search highlight + row) is built once.
+    @MainActor
+    final class Context {
+        let store: AppStore
+        let interruptedReplyErrors: [String: String]
+        let pendingOutgoing: [String: PendingOutgoingMessage]
+        let deleteInFlight: Bool
+        let isSending: Bool
+        let reviewBrowserURL: URL?
+        private var built: [String: (ChatMessage, ChatMessageRowState)] = [:]
+
+        init(store: AppStore, scene: SceneSession? = nil) {
+            self.store = store
+            interruptedReplyErrors = store.interruptedReplyErrors
+            pendingOutgoing = store.pendingOutgoing
+            deleteInFlight = store.workflowBusyKeys.contains("deleteMessage")
+            isSending = scene?.isSending ?? store.isSending
+            reviewBrowserURL = store.reviewBrowserURL
+        }
+
+        func state(for message: ChatMessage) -> ChatMessageRowState {
+            if let (cachedMessage, state) = built[message.id], cachedMessage == message { return state }
+            let state = ChatMessageRowState(message: message, context: self)
+            built[message.id] = (message, state)
+            return state
+        }
+    }
+
+    @MainActor
+    private init(message: ChatMessage, context: Context) {
+        let store = context.store
+        interruptedError = message.isFromMe ? context.interruptedReplyErrors[message.id] : nil
+        if !message.isFromMe, let outgoing = context.pendingOutgoing[message.id] {
             pendingError = outgoing.error
             if outgoing.isSending {
                 pending = .sending
@@ -60,10 +95,9 @@ struct ChatMessageRowState: Equatable, Sendable {
             }
         }
         canDelete = store.canDeleteMessage(message)
-        deleteBusy = canDelete && store.workflowBusyKeys.contains("deleteMessage")
-        let sending = scene?.isSending ?? store.isSending
-        retryDisabled = Self.showsRetry(interruptedError: interruptedError, pending: pending) && sending
-        browserURL = message.isFromMe ? store.reviewBrowserURL : nil
+        deleteBusy = canDelete && context.deleteInFlight
+        retryDisabled = Self.showsRetry(interruptedError: interruptedError, pending: pending) && context.isSending
+        browserURL = message.isFromMe ? context.reviewBrowserURL : nil
     }
 
     /// Whether the row shows a retry button that `isSending` disables.

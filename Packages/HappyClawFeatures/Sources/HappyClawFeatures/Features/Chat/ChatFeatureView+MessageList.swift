@@ -64,18 +64,20 @@ extension ChatFeatureView {
                 // remounts the surface through the adapter's `surfaceToken`; the controller keeps
                 // its rebuild budget across that `.mount` (same session key).
                 ScrollViewReader { proxy in
+                    // Read once: each `activeMessages` read re-checks the memo inputs.
+                    let timeline = scene.activeMessages
                     ScrollView {
                     LazyVStack(spacing: 16) {
                         if openingPhase == .loading, !showsLiveTurn {
                             ChatLoadingPlaceholder()
                                 .frame(minHeight: 120)
-                        } else if scene.activeMessages.isEmpty && !showsLiveTurn {
+                        } else if timeline.isEmpty && !showsLiveTurn {
                             switch ChatEmptySurface.resolve(chatError: store.chatError) {
                             case .loadFailed(let message): ChatLoadFailedState(message: message)
                             case .hero: emptyConversationHero
                             }
                         } else {
-                            let rendered = renderWindow.visible(scene.activeMessages, sessionKey: scene.activeSessionKey, including: renderTargetId)
+                            let rendered = renderWindow.visible(timeline, sessionKey: scene.activeSessionKey, including: renderTargetId)
                             if scene.activeHasMoreMessages || rendered.startIndex > 0 {
                                 Button {
                                     loadOlderMessagesKeepingPosition()
@@ -115,8 +117,9 @@ extension ChatFeatureView {
                                 in: rendered, sessionKey: scene.activeSessionKey,
                                 isPending: { store.pendingOutgoing[$0] != nil }
                             )
+                            let rowContext = ChatMessageRowState.Context(store: store, scene: scene)
                             ForEach(rendered) { message in
-                                ChatMessageRow(message: message, state: ChatMessageRowState(message: message, store: store, scene: scene)).equatable()
+                                ChatMessageRow(message: message, state: rowContext.state(for: message)).equatable()
                                     // New tail rows ease in; history, pagination and session switches do not.
                                     .transition(freshIds.contains(message.id)
                                         ? HCMotion.freshRowTransition(isUserRow: !message.isFromMe, reduceMotion: reduceMotion)
@@ -219,70 +222,13 @@ extension ChatFeatureView {
                             )
                         case .bucket(let bucket):
                             scroll.handle(.bucketChanged(bucket))
+                            collapseRenderWindowIfIdle()
                         }
                     }
                 }
                 .overlay(alignment: .bottom) {
-                    // Only float RunStatusBar when the user scrolled away from the live turn at the bottom,
-                    // preventing overlap with `StreamingTurnRow`'s own inline status indicator.
-                    let showFloatingStatus = showsLiveTurn && !scroll.isNearBottom
-                    let showsJumpButton = scroll.showsJumpToBottom
-                    if showFloatingStatus || showsJumpButton {
-                        HCGlassEffectGroup(spacing: 8) {
-                            HStack(alignment: .center, spacing: 8) {
-                                if showFloatingStatus {
-                                    Button {
-                                        scroll.perform(.followBottom)
-                                    } label: {
-                                        ChatLiveRunStatusBar()
-                                    }
-                                    .buttonStyle(HCTactileButtonStyle(.capsule))
-                                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                                }
-
-                                Spacer(minLength: 4)
-
-                                if showsJumpButton {
-                                    Button {
-                                        scroll.perform(.followBottom)
-                                    } label: {
-                                        ZStack(alignment: .topTrailing) {
-                                            Image(systemName: "arrow.down")
-                                                .hcScaledFont(size: 14, weight: .bold)
-                                                .foregroundStyle(palette.textPrimary)
-                                                .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-                                                .contentShape(Circle())
-
-                                            if scroll.unseenCount > 0 {
-                                                Text(scroll.unseenCount > 99 ? "99+" : "\(scroll.unseenCount)")
-                                                    .font(Font.hc(.micro, weight: .bold).monospacedDigit())
-                                                    .contentTransition(.numericText())
-                                                    .foregroundStyle(palette.onAccent)
-                                                    .padding(.horizontal, 5)
-                                                    .padding(.vertical, 1.5)
-                                                    .background(Capsule().fill(palette.accent))
-                                                    .offset(x: 4, y: -4)
-                                            } else if scroll.hasUnseenBottomContent {
-                                                Circle()
-                                                    .fill(palette.accent)
-                                                    .frame(width: 9, height: 9)
-                                                    .offset(x: -4, y: 4)
-                                            }
-                                        }
-                                    }
-                                    .buttonStyle(HCTactileButtonStyle(.icon))
-                                    .hcLiquidGlass(in: Circle(), interactive: true, tinted: scroll.hasUnseenBottomContent || scroll.unseenCount > 0)
-                                    .transition(.scale(scale: 0.85).combined(with: .opacity))
-                                    .accessibilityLabel(scroll.unseenCount > 0 ? "有 \(scroll.unseenCount) 条新消息，点击回到底部" : "快速回到底部最新消息")
-                                }
-                            }
-                            .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
-                            .padding(.horizontal, horizontalPadding)
-                            .padding(.bottom, 8)
-                            .frame(maxWidth: .infinity)
-                        }
-                        .animation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion), value: showFloatingStatus)
-                    }
+                    // Leaf view: scroll-state changes re-render only the overlay, not the whole list.
+                    ChatScrollOverlay(scroll: scroll, showsLiveTurn: showsLiveTurn, horizontalPadding: horizontalPadding)
                 }
                     .onAppear {
                         viewport.proxy = proxy
@@ -332,6 +278,7 @@ extension ChatFeatureView {
                     }
                     .onChange(of: liveTurn.isStreaming) { _, streaming in
                         scroll.handle(.streamingChanged(isStreaming: streaming))
+                        if !streaming { collapseRenderWindowIfIdle() }
                     }
                     .onChange(of: reduceMotion) { _, value in
                         Self.syncReduceMotion(value, viewport: viewport, scroll: scroll)
@@ -453,4 +400,77 @@ extension ChatFeatureView {
 struct FreshRowsKey: Equatable {
     let sessionKey: String?
     let ids: [String]
+}
+
+/// Floating run status and jump-to-bottom button. Reads the scroll controller's observable state so
+/// `ChatFeatureView.body` does not depend on it.
+private struct ChatScrollOverlay: View {
+    let scroll: ChatScrollController
+    let showsLiveTurn: Bool
+    let horizontalPadding: CGFloat
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        // Only float RunStatusBar when the user scrolled away from the live turn at the bottom,
+        // preventing overlap with `StreamingTurnRow`'s own inline status indicator.
+        let showFloatingStatus = showsLiveTurn && !scroll.isNearBottom
+        let showsJumpButton = scroll.showsJumpToBottom
+        if showFloatingStatus || showsJumpButton {
+            HCGlassEffectGroup(spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
+                    if showFloatingStatus {
+                        Button {
+                            scroll.perform(.followBottom)
+                        } label: {
+                            ChatLiveRunStatusBar()
+                        }
+                        .buttonStyle(HCTactileButtonStyle(.capsule))
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if showsJumpButton {
+                        Button {
+                            scroll.perform(.followBottom)
+                        } label: {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: "arrow.down")
+                                    .hcScaledFont(size: 14, weight: .bold)
+                                    .foregroundStyle(palette.textPrimary)
+                                    .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
+                                    .contentShape(Circle())
+
+                                if scroll.unseenCount > 0 {
+                                    Text(scroll.unseenCount > 99 ? "99+" : "\(scroll.unseenCount)")
+                                        .font(Font.hc(.micro, weight: .bold).monospacedDigit())
+                                        .contentTransition(.numericText())
+                                        .foregroundStyle(palette.onAccent)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .background(Capsule().fill(palette.accent))
+                                        .offset(x: 4, y: -4)
+                                } else if scroll.hasUnseenBottomContent {
+                                    Circle()
+                                        .fill(palette.accent)
+                                        .frame(width: 9, height: 9)
+                                        .offset(x: -4, y: 4)
+                                }
+                            }
+                        }
+                        .buttonStyle(HCTactileButtonStyle(.icon))
+                        .hcLiquidGlass(in: Circle(), interactive: true, tinted: scroll.hasUnseenBottomContent || scroll.unseenCount > 0)
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                        .accessibilityLabel(scroll.unseenCount > 0 ? "有 \(scroll.unseenCount) 条新消息，点击回到底部" : "快速回到底部最新消息")
+                    }
+                }
+                .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
+                .padding(.horizontal, horizontalPadding)
+                .padding(.bottom, 8)
+                .frame(maxWidth: .infinity)
+            }
+            .animation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion), value: showFloatingStatus)
+        }
+    }
 }

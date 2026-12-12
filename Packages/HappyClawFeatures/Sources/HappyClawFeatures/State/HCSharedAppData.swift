@@ -172,6 +172,7 @@ final class HCSharedAppData {
     // 迁移期让旧的事件、收件箱和缓存入口与 AccountSession 引用同一个领域 Store。
     let automationsStore = AutomationsStore()
     let workItemsStore = WorkItemsStore()
+    let inboxQuestionsStore = InboxQuestionsStore()
     var skills: [SkillItem] = []
     var loginGeneration: UUID = UUID()
     var identityNamespace: String = "signed-out"

@@ -28,7 +28,7 @@ struct ChatLiveTurnDelta: Equatable {
     var stepCount: Int
 
     init(reducer: StreamTurnReducer) {
-        textCount = reducer.partialText.count
+        textCount = reducer.partialTextCount
         stepCount = reducer.steps.count
     }
 }

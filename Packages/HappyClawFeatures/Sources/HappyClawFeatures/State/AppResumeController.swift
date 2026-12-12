@@ -162,6 +162,8 @@ private final class LegacyExecutorAdapter: SyncExecuting {
 @MainActor
 final class AppStoreSyncExecutor: SyncExecuting {
     private weak var store: AppStore?
+    /// Per-account: dies with the `AccountSession` that owns this executor.
+    private let fullPageClock = FullPageClock()
 
     init(store: AppStore) { self.store = store }
 
@@ -220,7 +222,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
         let router = store.activeEventRouter
         router.resyncDidStart()
         defer { router.resyncDidFinish() }
-        await Self.pull(domains: domains, keys: keys, store: store, client: client)
+        await Self.pull(domains: domains, keys: keys, store: store, client: client, clock: fullPageClock)
         await Self.backfillSequenceGap(keys: keys, router: store.activeEventRouter, client: client)
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--demo-live-resume-double"),
@@ -231,7 +233,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                 return
             }
             guard !Task.isCancelled, store.apiClient === client else { return }
-            await Self.pull(domains: domains, keys: keys, store: store, client: client)
+            await Self.pull(domains: domains, keys: keys, store: store, client: client, clock: fullPageClock)
         }
         #endif
         guard !Task.isCancelled, store.apiClient === client else { return }
@@ -274,7 +276,8 @@ final class AppStoreSyncExecutor: SyncExecuting {
         domains: Set<HCSyncDomain>,
         keys: Set<String>,
         store: AppStore,
-        client: HappyClawAPIClient
+        client: HappyClawAPIClient,
+        clock: FullPageClock
     ) async {
         await withTaskGroup(of: Void.self) { group in
             let refreshDirectory = domains.contains(.workspaces) || domains.contains(.sessions)
@@ -295,7 +298,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                 }
             }
             for key in keys {
-                group.addTask { await resyncSession(key: key, domains: domains, store: store, client: client) }
+                group.addTask { await resyncSession(key: key, domains: domains, store: store, client: client, clock: clock) }
             }
         }
     }
@@ -395,11 +398,47 @@ final class AppStoreSyncExecutor: SyncExecuting {
         }
     }
 
+    /// Delta resync only appends rows past the cursor, so rows edited or retracted below it are corrected
+    /// only by a latest page. Each session gets a latest page at least this often.
+    nonisolated static let fullPageRefreshInterval: TimeInterval = 600
+
+    /// When each session last had a latest page applied, so delta resync stays bounded in staleness.
+    @MainActor final class FullPageClock {
+        private var appliedAt: [String: Date] = [:]
+        func lastApplied(_ key: String) -> Date? { appliedAt[key] }
+        func markApplied(_ key: String, at date: Date = Date()) { appliedAt[key] = date }
+    }
+
+    nonisolated static func allowsDelta(lastFullPageAt: Date?, now: Date) -> Bool {
+        guard let lastFullPageAt else { return false }
+        return now.timeIntervalSince(lastFullPageAt) < fullPageRefreshInterval
+    }
+
+    /// A full delta page means the gap may be larger: page normally instead.
+    nonisolated static let deltaPageLimit = 50
+
+    /// The newest confirmed `ingest_sequence` to resync after, or nil when only a latest page is safe
+    /// (disk-cache placeholders still need replacing, or nothing confirmed is loaded).
+    nonisolated static func deltaCursor(existing: [ChatMessage], hasPlaceholders: Bool) -> Int? {
+        guard !hasPlaceholders else { return nil }
+        return existing.lazy.filter { !SessionMessageDiskCachePolicy.isEphemeralMessage($0) }.compactMap(\.ingestSequence).max()
+    }
+
+    /// Confirmed rows already loaded plus the delta, oldest first; reconciled like a latest page that overlaps them.
+    nonisolated static func mergeDelta(existing: [ChatMessage], delta: [ChatMessage]) -> [ChatMessage] {
+        let deltaIds = Set(delta.map(\.id))
+        let confirmed = existing.filter {
+            !SessionMessageDiskCachePolicy.isEphemeralMessage($0) && $0.ingestSequence != nil && !deltaIds.contains($0.id)
+        }
+        return (confirmed + delta).sorted { ($0.ingestSequence ?? 0) < ($1.ingestSequence ?? 0) }
+    }
+
     private static func resyncSession(
         key: String,
         domains: Set<HCSyncDomain>,
         store: AppStore,
-        client: HappyClawAPIClient
+        client: HappyClawAPIClient,
+        clock: FullPageClock
     ) async {
         let (workspaceJid, sid) = SessionAddress.split(key)
         guard let sid else {
@@ -409,10 +448,23 @@ final class AppStoreSyncExecutor: SyncExecuting {
         let live = { !Task.isCancelled && store.apiClient === client }
         let liveGen = store.currentLiveMessageGen(for: key)
 
-        async let pageResult: (messages: [ChatMessage], hasMore: Bool)? = {
+        let existing = store.messagesBySessionKey[key] ?? []
+        let deltaCursor = Self.allowsDelta(lastFullPageAt: clock.lastApplied(key), now: Date())
+            ? Self.deltaCursor(existing: existing, hasPlaceholders: !(store.cachePlaceholderIdsBySessionKey[key]?.isEmpty ?? true))
+            : nil
+        let storedHasMore = store.hasMoreMessagesBySessionKey[key] ?? true
+        async let pageResult: (messages: [ChatMessage], hasMore: Bool, isLatestPage: Bool)? = {
             guard domains.contains(.messages) else { return nil }
             do {
-                return try await client.fetchMessagesPage(workspaceJid: workspaceJid, sessionId: sid)
+                if let deltaCursor {
+                    let delta = try await client.fetchMessagesAfter(workspaceJid: workspaceJid, sessionId: sid,
+                        afterSequence: deltaCursor, limit: Self.deltaPageLimit)
+                    if delta.honored && delta.messages.count < Self.deltaPageLimit {
+                        return (Self.mergeDelta(existing: existing, delta: delta.messages), storedHasMore, false)
+                    }
+                }
+                let page = try await client.fetchMessagesPage(workspaceJid: workspaceJid, sessionId: sid)
+                return (page.messages, page.hasMore, true)
             } catch {
                 HCDiagnosticSink.record(
                     category: .websocket,
@@ -462,6 +514,8 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     startedAtLiveGen: liveGen
                 )
             }
+            // Only a latest page that was actually applied (not stale, not cancelled) restarts the window.
+            if page.isLatestPage { clock.markApplied(key) }
         }
         if let items = await followUpsResult, live() {
             store.followUpsBySessionKey[key] = items

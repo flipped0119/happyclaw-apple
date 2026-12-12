@@ -326,12 +326,9 @@ extension AppStore {
             for run in runs { runnerStates[run.chatJid] = "running" }
             let activeMap = Dictionary(runs.map { ($0.chatJid, $0) }, uniquingKeysWith: { _, latest in latest })
             let activeOrQueued = Set(runs.map(\.chatJid)).union(queuedChatJids)
-            let iso = ISO8601DateFormatter()
-            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            let isoFallback = ISO8601DateFormatter()
 
             for run in runs {
-                let parsedStart = run.startedAt.flatMap { iso.date(from: $0) ?? isoFallback.date(from: $0) } ?? Date()
+                let parsedStart = run.startedAt.flatMap(HCISO8601.date(from:)) ?? Date()
                 startRun(chatJid: run.chatJid, runId: run.runId)
                 var reducer = reducerBySessionKey[run.chatJid] ?? StreamTurnReducer()
                 reducer.start(startedAt: parsedStart)
@@ -1315,14 +1312,10 @@ extension AppStore {
     /// Generates an ISO-8601 UTC timestamp guaranteed to sort strictly after `latestExisting`
     /// even when the device clock lags behind the server clock.
     static func monotonicTimestamp(after latestExisting: String?) -> String {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let standard = ISO8601DateFormatter()
-        standard.formatOptions = [.withInternetDateTime]
-
+        let fractional = HCISO8601.fractional
         var target = Date()
         if let latestExisting, !latestExisting.isEmpty {
-            if let parsed = fractional.date(from: latestExisting) ?? standard.date(from: latestExisting) {
+            if let parsed = HCISO8601.date(from: latestExisting) {
                 let minNext = parsed.addingTimeInterval(0.001)
                 if minNext > target {
                     target = minNext

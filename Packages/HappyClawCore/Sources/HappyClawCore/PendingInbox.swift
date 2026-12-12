@@ -67,14 +67,62 @@ public enum PendingInbox {
     }
     /// There is no separate answer channel: the next user message answers an AskUserQuestion.
     public static func unansweredQuestion(messages: [ChatMessage], stepsByTurn: [String: [StreamingStep]]) -> String? {
+        settledQuestion(messages: messages, stepsByTurn: stepsByTurn)?.title
+    }
+
+    /// The unanswered question and the `ingest_sequence` of the message that asked it (nil for a row that
+    /// only arrived over the socket, i.e. newer than any REST read).
+    public static func settledQuestion(messages: [ChatMessage], stepsByTurn: [String: [StreamingStep]]) -> LocalSettledQuestion? {
         for message in messages.reversed() where !message.isHiddenFollowUpInTimeline {
             if !message.isFromMe { return nil }
             let steps = message.turnId.flatMap { stepsByTurn[$0] } ?? message.steps ?? []
             if let question = steps.last(where: { $0.toolName == "AskUserQuestion" && !($0.questions?.isEmpty ?? true) }) {
-                return question.questions?.first?.question
+                return LocalSettledQuestion(title: question.questions?.first?.question, ingestSequence: message.ingestSequence)
             }
         }
         return nil
+    }
+
+    public struct LocalSettledQuestion: Sendable, Equatable {
+        public let title: String?
+        public let ingestSequence: Int?
+        public init(title: String?, ingestSequence: Int?) { self.title = title; self.ingestSequence = ingestSequence }
+    }
+
+    public struct ServerOpenQuestion: Sendable, Equatable {
+        public let title: String
+        public let turnId: String?
+        public init(title: String, turnId: String?) { self.title = title; self.turnId = turnId }
+    }
+
+    /// Questions to list as settled. Without a server list (`server == nil`: an older server) the local scan
+    /// decides alone, as before. With one, the server says which questions are open: a local question counts
+    /// only for a session the server lists, or when it arrived over the socket after the last REST read; a
+    /// server question is dropped once a later user message is known locally (answered before the next poll).
+    public static func mergedSettledQuestions(
+        local: [String: LocalSettledQuestion],
+        server: [String: ServerOpenQuestion]?,
+        messagesByKey: [String: [ChatMessage]]
+    ) -> [String: String] {
+        var result: [String: String] = [:]
+        guard let server else {
+            for (key, question) in local { if let title = question.title { result[key] = title } }
+            return result
+        }
+        for (key, question) in local {
+            guard let title = question.title else { continue }
+            if server[key] != nil || question.ingestSequence == nil { result[key] = title }
+        }
+        for (key, question) in server where result[key] == nil {
+            if !isAnsweredLocally(turnId: question.turnId, messages: messagesByKey[key] ?? []) { result[key] = question.title }
+        }
+        return result
+    }
+
+    /// A user message follows the reply of `turnId`: the question was answered.
+    public static func isAnsweredLocally(turnId: String?, messages: [ChatMessage]) -> Bool {
+        guard let turnId, let index = messages.lastIndex(where: { $0.turnId == turnId && $0.isFromMe }) else { return false }
+        return messages[messages.index(after: index)...].contains { !$0.isFromMe && !$0.isHiddenFollowUpInTimeline }
     }
 
 }
