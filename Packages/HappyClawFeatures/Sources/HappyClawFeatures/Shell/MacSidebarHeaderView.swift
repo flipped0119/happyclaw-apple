@@ -2,78 +2,28 @@
 import SwiftUI
 import HappyClawCore
 
-/// macOS sidebar header (#189): the window uses the standard title bar, so the sidebar starts below
-/// the toolbar; the first row spreads the four section icons across the column, the second holds
-/// search plus one filter menu.
+/// macOS sidebar header (#189): search plus one filter menu on their own row below the toolbar. The
+/// four sections live in `MacSidebarSectionBar` at the foot of the column (as Telegram does), so
+/// the head of the sidebar is not a strip of small icons on top of a search field.
 struct MacSidebarHeaderView: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
 
     let activeTab: AppTab
-    let hasRunningSession: Bool
     @Binding var searchText: String
     @Binding var feedScope: SessionFeed.Scope
     @Binding var directoryMode: Bool
     let onNewSession: () -> Void
 
-    private struct TabIcon: Identifiable {
-        let tab: AppTab
-        let title: String
-        let systemImage: String
-        let shortcut: String
-        var id: String { tab.rawValue }
-    }
-
-    private let tabs: [TabIcon] = [
-        TabIcon(tab: .chat, title: "对话", systemImage: "bubble.left.and.text.bubble.right", shortcut: "⌘1"),
-        TabIcon(tab: .agents, title: "智能体", systemImage: "sparkles", shortcut: "⌘2"),
-        TabIcon(tab: .automations, title: "自动化", systemImage: "bolt.badge.clock", shortcut: "⌘3"),
-        TabIcon(tab: .platform, title: "设置", systemImage: "gearshape", shortcut: "⌘4"),
-    ]
-
     var body: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 2) {
-                ForEach(tabs) { item in tabButton(item) }
-            }
-            .frame(height: 26)
-
-            HStack(spacing: 6) {
-                searchField
-                filterMenu
-            }
+        HStack(spacing: 6) {
+            searchField
+            filterMenu
         }
         .padding(.horizontal, 10)
         .padding(.top, 6)
         .padding(.bottom, 8)
-    }
-
-    private func tabButton(_ item: TabIcon) -> some View {
-        let selected = activeTab == item.tab || (item.tab == .chat && activeTab == .workspaces)
-        return Button {
-            scene.selectedTab = item.tab
-        } label: {
-            Image(systemName: item.systemImage)
-                .hcFont(.section, weight: selected ? .semibold : .regular)
-                .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-height control
-                .foregroundStyle(selected ? palette.accent : palette.textSecondary)
-                .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(selected ? palette.accentSoft : Color.clear)
-                )
-                .overlay(alignment: .topTrailing) {
-                    if item.tab == .chat && hasRunningSession {
-                        Circle().fill(palette.accent).frame(width: 5, height: 5).offset(x: -4, y: 4)
-                    }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("\(item.title)（\(item.shortcut)）")
-        .accessibilityLabel(item.title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var searchField: some View {
@@ -153,6 +103,67 @@ struct MacSidebarHeaderView: View {
                 Text(title)
             }
         }
+    }
+}
+/// The four sections at the foot of the macOS sidebar: plain icons, the selected one in the accent
+/// colour, over a hairline. ⌘1–⌘4 switch sections too.
+struct MacSidebarSectionBar: View {
+    @Environment(SceneSession.self) private var scene
+    @Environment(\.hcPalette) private var palette
+
+    let activeTab: AppTab
+    let hasRunningSession: Bool
+
+    private struct TabIcon: Identifiable {
+        let tab: AppTab
+        let title: String
+        let systemImage: String
+        let shortcut: String
+        var id: String { tab.rawValue }
+    }
+
+    private let tabs: [TabIcon] = [
+        TabIcon(tab: .chat, title: "对话", systemImage: "bubble.left.and.text.bubble.right", shortcut: "⌘1"),
+        TabIcon(tab: .agents, title: "智能体", systemImage: "sparkles", shortcut: "⌘2"),
+        TabIcon(tab: .automations, title: "自动化", systemImage: "bolt.badge.clock", shortcut: "⌘3"),
+        TabIcon(tab: .platform, title: "设置", systemImage: "gearshape", shortcut: "⌘4"),
+    ]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(tabs) { item in tabButton(item) }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(.bar) // the list scrolls underneath
+        .overlay(alignment: .top) {
+            Rectangle().fill(palette.border.opacity(0.6)).frame(height: 0.5)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("分区")
+    }
+
+    private func tabButton(_ item: TabIcon) -> some View {
+        let selected = activeTab == item.tab || (item.tab == .chat && activeTab == .workspaces)
+        return Button {
+            scene.selectedTab = item.tab
+        } label: {
+            Image(systemName: item.systemImage)
+                .hcFont(.section, weight: selected ? .semibold : .regular)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-height control
+                .foregroundStyle(selected ? palette.accent : palette.textSecondary)
+                .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 30)
+                .overlay(alignment: .topTrailing) {
+                    if item.tab == .chat && hasRunningSession {
+                        Circle().fill(palette.accent).frame(width: 5, height: 5).offset(x: -4, y: 4)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("\(item.title)（\(item.shortcut)）")
+        .accessibilityLabel(item.title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 #endif

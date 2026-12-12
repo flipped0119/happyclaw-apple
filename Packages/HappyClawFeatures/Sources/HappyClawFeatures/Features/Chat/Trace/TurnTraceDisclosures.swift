@@ -72,12 +72,12 @@ struct MessageTurnTraceDisclosure: View {
                             .controlSize(.mini)
                     } else {
                         Image(systemName: summary.isCompactPill ? "wrench.and.screwdriver" : "sparkles")
-                            .font(.caption2.weight(.semibold))
+                            .font(ChatTraceStyle.caption2.weight(.semibold))
                             .foregroundStyle(palette.accent)
                             .frame(width: 14, height: 14)
                     }
                     Text(isLoading ? "正在加载思考过程…" : summary.label)
-                        .font(.caption.weight(.medium).monospacedDigit())
+                        .font(ChatTraceStyle.caption.weight(.medium).monospacedDigit())
                         .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
                     if !isCompactCollapsed {
@@ -100,23 +100,23 @@ struct MessageTurnTraceDisclosure: View {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text("正在读取历史推理与工具轨迹…")
-                            .font(.caption2)
+                            .font(ChatTraceStyle.caption2)
                             .foregroundStyle(palette.textMuted)
                     }
                     .padding(.top, 2)
                 } else if didFail && resolvedSteps.isEmpty {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle")
-                            .font(.caption2)
+                            .font(ChatTraceStyle.caption2)
                             .foregroundStyle(palette.warning)
                         Text("思考记录加载失败")
-                            .font(.caption2)
+                            .font(ChatTraceStyle.caption2)
                             .foregroundStyle(palette.textMuted)
                         Spacer()
                         Button("重试") {
                             Task { await store.loadTurnTrace(for: message, force: true) }
                         }
-                        .font(.caption2.weight(.semibold))
+                        .font(ChatTraceStyle.caption2.weight(.semibold))
                         .foregroundStyle(palette.accent)
                         .buttonStyle(.plain)
                         .frame(minWidth: 44, minHeight: 44)
@@ -125,7 +125,7 @@ struct MessageTurnTraceDisclosure: View {
                     .padding(.top, 2)
                 } else if resolvedSteps.isEmpty {
                     Text("该轮对话未记录可展示的推理步骤")
-                        .font(.caption2)
+                        .font(ChatTraceStyle.caption2)
                         .foregroundStyle(palette.textMuted)
                         .padding(.top, 2)
                 } else {
@@ -147,16 +147,7 @@ struct MessageTurnTraceDisclosure: View {
                 await store.loadTurnTrace(for: message)
             }
         }
-        .padding(.horizontal, 11)
-        .padding(.bottom, isExpanded ? 11 : 0)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(palette.surface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.7)
-                )
-        )
+        .chatTraceContainer(top: 0, bottom: isExpanded ? 11 : 0)
     }
 
     @ViewBuilder
@@ -178,16 +169,16 @@ struct MessageTurnTraceDisclosure: View {
 
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: iconName(for: step))
-                .font(.caption2)
+                .font(ChatTraceStyle.caption2)
                 .foregroundStyle(iconColor(for: step))
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
                 Text(stepTitle)
-                    .font(.caption.weight(.semibold))
+                    .font(ChatTraceStyle.caption.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
                 if let detail = stepDetail, !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text(detail)
-                        .font(.caption2)
+                        .font(ChatTraceStyle.caption2)
                         .foregroundStyle(isThinking ? palette.textSecondary : palette.textMuted)
                         .lineSpacing(isThinking ? 3.0 : 1.5)
                         .lineLimit(isThinking ? nil : 4)
@@ -295,14 +286,14 @@ struct StepsTraceDisclosure: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "sparkles")
-                            .font(.caption2.weight(.semibold))
+                            .font(ChatTraceStyle.caption2.weight(.semibold))
                             .foregroundStyle(palette.accent)
                         Text(title ?? "已执行 \(steps.count) 步推理与工具调用")
-                            .font(.caption.weight(.medium))
+                            .font(ChatTraceStyle.caption.weight(.medium))
                             .foregroundStyle(palette.textSecondary)
                         Spacer()
                         Image(systemName: "chevron.down")
-                            .font(.caption2.weight(.semibold))
+                            .font(ChatTraceStyle.caption2.weight(.semibold))
                             .foregroundStyle(palette.textMuted)
                             .rotationEffect(.degrees(isExpanded ? 180 : 0))
                     }
@@ -320,9 +311,9 @@ struct StepsTraceDisclosure: View {
                             } label: {
                                 HStack(spacing: 5) {
                                     Image(systemName: "ellipsis.circle")
-                                        .font(.caption2)
+                                        .font(ChatTraceStyle.caption2)
                                     Text("展开较早的 \(hiddenOlderCount) 步执行记录")
-                                        .font(.caption2.weight(.medium))
+                                        .font(ChatTraceStyle.caption2.weight(.medium))
                                 }
                                 .foregroundStyle(palette.accent)
                                 .padding(.vertical, 3)
@@ -336,7 +327,7 @@ struct StepsTraceDisclosure: View {
                                 }
                             } label: {
                                 Text("只显示最新 \(defaultVisibleTailCount) 步")
-                                    .font(.caption2.weight(.medium))
+                                    .font(ChatTraceStyle.caption2.weight(.medium))
                                     .foregroundStyle(palette.textMuted)
                                     .padding(.vertical, 2)
                             }
@@ -371,11 +362,11 @@ struct StepsTraceDisclosure: View {
                                     }
                                     .buttonStyle(HCTactileButtonStyle(.capsule))
                                     .accessibilityLabel("查看步骤完整详情")
-                                    .font(.caption.weight(.semibold))
+                                    .font(ChatTraceStyle.caption.weight(.semibold))
                                     .foregroundStyle(palette.textPrimary)
                                     if let detail = stepDetail, !detail.isEmpty {
                                         Text(detail)
-                                            .font(.caption2)
+                                            .font(ChatTraceStyle.caption2)
                                             .foregroundStyle(palette.textMuted)
                                             .lineLimit(2)
                                     }
@@ -388,15 +379,7 @@ struct StepsTraceDisclosure: View {
                 }
             }
             .sheet(item: $detailStep) { ToolStepDetail(step: $0) }
-            .padding(11)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(palette.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.7)
-                    )
-            )
+            .chatTraceContainer()
 
             // Persona-adapted Subagent / Task progress capsules
             if !taskSteps.isEmpty {

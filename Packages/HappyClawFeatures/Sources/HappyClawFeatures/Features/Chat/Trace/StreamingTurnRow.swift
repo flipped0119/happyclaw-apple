@@ -44,7 +44,7 @@ struct StreamingTurnRow: View {
         HStack(spacing: 8) {
             HCLiveAgentOrb(size: 22, isActive: isActivelyGenerating)
             Text("HappyClaw")
-                .font(.caption.weight(.semibold))
+                .font(ChatTraceStyle.caption.weight(.semibold))
                 .foregroundStyle(palette.textSecondary)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
@@ -54,7 +54,7 @@ struct StreamingTurnRow: View {
     @ViewBuilder
     private var streamingSparkleIcon: some View {
         Image(systemName: reducer.isInterrupted ? "stop.circle" : "sparkles")
-            .font(.caption2.weight(.semibold))
+            .font(ChatTraceStyle.caption2.weight(.semibold))
             .foregroundStyle(isStopping ? palette.warning : (reducer.isInterrupted ? palette.textMuted : palette.accent))
             .hcSymbolPulse(isActive: isActivelyGenerating)
     }
@@ -118,7 +118,7 @@ struct StreamingTurnRow: View {
             }
 
             if !reducer.partialText.isEmpty {
-                StreamRevealText(text: reducer.partialText, isStreaming: reducer.isActivelyRunning)
+                StreamRevealText(text: reducer.displayText, isStreaming: reducer.isActivelyRunning)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -128,12 +128,13 @@ struct StreamingTurnRow: View {
     @ViewBuilder
     private func streamingElapsedTimerPill(seconds: Int) -> some View {
         Text(HCStreamingElapsedFormatter.format(seconds: seconds))
-            .font(.caption2.weight(.medium).monospacedDigit())
+            .font(ChatTraceStyle.caption2.weight(.medium).monospacedDigit())
             .foregroundStyle(palette.textMuted)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
+            // Mac: plain muted digits beside the header, no capsule.
+            .padding(.horizontal, HCPlatform.isMac ? 0 : 7)
+            .padding(.vertical, HCPlatform.isMac ? 0 : 3)
             .background(
                 Capsule()
                     .fill(palette.surface.opacity(palette.isDark ? 0.85 : 0.95))
@@ -141,6 +142,7 @@ struct StreamingTurnRow: View {
                         Capsule()
                             .strokeBorder(palette.border.opacity(0.6), lineWidth: 0.5)
                     )
+                    .opacity(HCPlatform.isMac ? 0 : 1)
             )
     }
 
@@ -158,7 +160,7 @@ struct StreamingTurnRow: View {
             } label: {
                 HStack(spacing: 7) {
                     Image(systemName: "brain.head.profile")
-                        .font(.caption.weight(.semibold))
+                        .font(ChatTraceStyle.caption.weight(.semibold))
                         .foregroundStyle(palette.accent)
                     if isRunning {
                         let startDate: Date = {
@@ -170,17 +172,17 @@ struct StreamingTurnRow: View {
                         HCElapsedTimerLabel(startedAt: startDate, prefix: "思考中")
                     } else if let ms = reducer.totalThinkingDurationMs, ms > 0 {
                         Text("已思考 \(formatDuration(ms))")
-                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .font(ChatTraceStyle.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(palette.textSecondary)
                     } else {
                         Text("思考过程")
-                            .font(.caption.weight(.semibold))
+                            .font(ChatTraceStyle.caption.weight(.semibold))
                             .foregroundStyle(palette.textSecondary)
                     }
 
                     if let title = summaryTitle, !expandFullThinking {
                         Text("· \(title)")
-                            .font(.caption2)
+                            .font(ChatTraceStyle.caption2)
                             .foregroundStyle(palette.textMuted)
                             .lineLimit(1)
                     }
@@ -189,7 +191,7 @@ struct StreamingTurnRow: View {
 
                     if !thinkingText.isEmpty {
                         Text(expandFullThinking ? "收起" : "查看全部")
-                            .font(.caption2.weight(.medium))
+                            .font(ChatTraceStyle.caption2.weight(.medium))
                             .foregroundStyle(palette.accent)
                     }
                     Image(systemName: expandFullThinking ? "chevron.up" : "chevron.down")
@@ -201,25 +203,14 @@ struct StreamingTurnRow: View {
 
             if !thinkingText.isEmpty {
                 Text(thinkingText)
-                    .font(.caption)
+                    .font(ChatTraceStyle.caption)
                     .foregroundStyle(palette.textSecondary)
                     .lineSpacing(3.5)
-                    .lineLimit(expandFullThinking ? nil : 4)
+                    .lineLimit(expandFullThinking ? nil : ChatTraceStyle.collapsedThinkingLines)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(11)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(palette.surface.opacity(palette.isDark ? 0.9 : 0.96))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(
-                            isRunning ? palette.accent.opacity(0.45) : palette.border.opacity(0.75),
-                            lineWidth: isRunning ? 1.0 : 0.7
-                        )
-                )
-        )
+        .chatTraceContainer(highlighted: isRunning, translucent: true)
     }
 
     private func formatDuration(_ ms: Int) -> String {

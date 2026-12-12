@@ -97,7 +97,9 @@ public struct HappyClawPalette: Sendable, Equatable {
     ) {
         self.systemTextScale = systemTextScale
         self.scheme = scheme
-        self.tokens = HappyClawColorTokens.resolve(scheme: scheme, isDark: isDark)
+        let resolved = HappyClawColorTokens.resolve(scheme: scheme, isDark: isDark)
+        // Mac: neutral greys beside the system chrome; the theme keeps its accent.
+        self.tokens = HCPlatform.isMac ? resolved.neutralizingSurfaces() : resolved
         self.useAnthropicSerif = useAnthropicSerif
         self.fontFamily = fontFamily ?? (useAnthropicSerif ? .serif : .system)
         self.textSize = textSize

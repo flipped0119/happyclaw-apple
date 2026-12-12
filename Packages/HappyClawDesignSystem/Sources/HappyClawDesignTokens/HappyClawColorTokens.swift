@@ -43,6 +43,15 @@ public struct RGBColorToken: Sendable, Equatable {
         return 0.2126 * linearize(red) + 0.7152 * linearize(green) + 0.0722 * linearize(blue)
     }
 
+    /// Grey with the same Rec. 709 luma of the gamma-encoded components (close to, not exactly, equal relative
+    /// luminance for saturated colours; the surfaces it is used on are near-grey already). Alpha kept.
+    public var neutralGray: RGBColorToken {
+        let luma = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+        let level = Int((min(max(luma, 0), 1) * 255).rounded())
+        let pair = String(format: "%02X", level)
+        return RGBColorToken(hex: "#\(pair)\(pair)\(pair)", alpha: alpha)
+    }
+
     public func contrastRatio(with other: RGBColorToken) -> Double {
         let l1 = max(relativeLuminance, other.relativeLuminance)
         let l2 = min(relativeLuminance, other.relativeLuminance)
@@ -83,6 +92,21 @@ public struct HappyClawColorTokens: Sendable, Equatable {
 
     /// Card color of grouped (inset card) lists, one step above `groupedBackground`.
     public var groupedCard: RGBColorToken { elevated }
+
+    /// The same palette with backgrounds, borders and text turned to neutral grey of equal lightness;
+    /// accent and status colours unchanged. The Mac uses it so windows sit with the system's neutral
+    /// menus, popovers and sidebar material instead of a warm-tinted grey (themes stay distinct
+    /// through their accent).
+    public func neutralizingSurfaces() -> HappyClawColorTokens {
+        HappyClawColorTokens(
+            canvas: canvas.neutralGray, surface: surface.neutralGray, elevated: elevated.neutralGray,
+            codeBackground: codeBackground.neutralGray, userBubble: userBubble.neutralGray,
+            accent: accent, accentSoft: accentSoft,
+            textPrimary: textPrimary.neutralGray, textSecondary: textSecondary.neutralGray,
+            textMuted: textMuted.neutralGray, border: border.neutralGray,
+            success: success, warning: warning, danger: danger, isDark: isDark
+        )
+    }
 
     public static func resolve(schemeID: String, isDark: Bool) -> HappyClawColorTokens {
         resolve(palette: HappyClawTokenPalette(rawValue: schemeID) ?? .orange, isDark: isDark)

@@ -1,10 +1,17 @@
 import QuartzCore
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import SwiftUI
 import HappyClawKit
 
 /// A streaming reply revealed word by word at an even pace (`StreamReveal`) instead of in the bursts the
-/// stream delivers. A 10 Hz timer runs only while arrived text is still hidden; the end of
-/// the stream and Reduce Motion show everything at once.
+/// stream delivers. A display-link ticker runs only while arrived text is still hidden, so each word appears on
+/// the next frame instead of in 100 ms steps (visible as stutter on 120–160 Hz displays); `shown` only changes at
+/// word ends, and only the open Markdown block re-lays out. The end of the stream and Reduce Motion show
+/// everything at once.
 struct StreamRevealText: View {
     let text: String
     let isStreaming: Bool
@@ -31,7 +38,8 @@ struct StreamRevealText: View {
 final class StreamRevealDriver {
     private(set) var shown = ""
     @ObservationIgnored private var reveal = StreamReveal()
-    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var ticker: StreamFrameTicker?
+    var isTicking: Bool { ticker?.isRunning == true }
     @ObservationIgnored private var publishedRevision: Int?
 
     func receive(_ text: String, revealing: Bool) {
@@ -48,8 +56,8 @@ final class StreamRevealDriver {
     }
 
     func stop() {
-        timer?.invalidate()
-        timer = nil
+        ticker?.invalidate()
+        ticker = nil
     }
 
     private func publish() {
@@ -61,19 +69,71 @@ final class StreamRevealDriver {
     }
 
     private func start() {
-        guard timer == nil else { return }
-        // A plain timer instead of a display link: same code on iOS and macOS, and 10 Hz needs no
-        // frame alignment. The tolerance lets the system coalesce wakeups.
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick(at: CACurrentMediaTime()) }
+        guard ticker == nil else { return }
+        // The ticker holds the driver weakly and stops itself once the driver is gone.
+        ticker = StreamFrameTicker { [weak self] time in
+            guard let self else { return false }
+            self.tick(at: time)
+            return true
         }
-        timer.tolerance = 0.02
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
     }
 
     private func tick(at time: CFTimeInterval) {
         if reveal.advance(to: time) { publish() }
         if reveal.caughtUp { stop() }
+    }
+}
+
+/// Calls `onFrame` on the main thread once per display frame (at most 60 a second: a word reveal gains nothing
+/// from more, and fewer wakeups save power) until invalidated or `onFrame` returns false. A display link where the
+/// platform gives one (on the Mac, the key window's screen), otherwise a 60 Hz timer.
+@MainActor
+final class StreamFrameTicker: NSObject {
+    private let onFrame: (CFTimeInterval) -> Bool
+    private var link: CADisplayLink?
+    private var timer: Timer?
+
+    var isRunning: Bool { link != nil || timer != nil }
+
+    init(onFrame: @escaping (CFTimeInterval) -> Bool) {
+        self.onFrame = onFrame
+        super.init()
+        if let link = Self.makeDisplayLink(target: self, selector: #selector(step(_:))) {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        } else {
+            let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.frame(at: CACurrentMediaTime()) }
+            }
+            timer.tolerance = 0.004
+            RunLoop.main.add(timer, forMode: .common)
+            self.timer = timer
+        }
+    }
+
+    @objc private func step(_ link: CADisplayLink) {
+        frame(at: link.targetTimestamp)
+    }
+
+    func frame(at time: CFTimeInterval) {
+        if !onFrame(time) { invalidate() }
+    }
+
+    func invalidate() {
+        link?.invalidate()
+        link = nil
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private static func makeDisplayLink(target: Any, selector: Selector) -> CADisplayLink? {
+        #if canImport(UIKit)
+        return CADisplayLink(target: target, selector: selector)
+        #elseif canImport(AppKit)
+        return (NSApp?.keyWindow?.screen ?? NSScreen.main)?.displayLink(target: target, selector: selector)
+        #else
+        return nil
+        #endif
     }
 }

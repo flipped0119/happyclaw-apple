@@ -66,7 +66,6 @@ struct MacTelegramShellView: View {
             VStack(spacing: 0) {
                 MacSidebarHeaderView(
                     activeTab: activeTab,
-                    hasRunningSession: hasAnyRunningSession,
                     searchText: $sidebarSearchText,
                     feedScope: $activeFeedScope,
                     directoryMode: $showWorkspaceDirectoryMode,
@@ -90,7 +89,10 @@ struct MacTelegramShellView: View {
                 .transition(.opacity)
                 .animation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion), value: activeTab)
             }
-            .background(palette.surface.opacity(palette.isDark ? 0.55 : 0.72))
+            // No tint: the split view's own sidebar material shows, as in Mail and NetNewsWire.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                MacSidebarSectionBar(activeTab: activeTab, hasRunningSession: hasAnyRunningSession)
+            }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
                 if HCMacSidebarWidthPolicy.shouldPersist(measured: width, stored: storedSidebarWidth) {
                     storedSidebarWidth = HCMacSidebarWidthPolicy.clamp(width)
