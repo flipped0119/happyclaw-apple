@@ -169,6 +169,7 @@ extension ChatFeatureView {
                 }
                 .hcSoftScrollEdge()
                 .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
+                .overlay(alignment: .bottom) { HCFooterFog(color: palette.canvas) }
                 .accessibilityIdentifier("chat-message-scroll")
                 // Row expand/collapse flags and row sheets live at list scope so a recycled row
                 // comes back with its state on its first frame (no height jump on re-entry).
@@ -246,7 +247,7 @@ extension ChatFeatureView {
                                             Image(systemName: "arrow.down")
                                                 .hcScaledFont(size: 14, weight: .bold)
                                                 .foregroundStyle(palette.textPrimary)
-                                                .frame(width: 40, height: 40)
+                                                .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
                                                 .contentShape(Circle())
 
                                             if scroll.unseenCount > 0 {

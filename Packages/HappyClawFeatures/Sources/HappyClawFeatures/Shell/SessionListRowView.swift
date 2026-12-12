@@ -156,6 +156,8 @@ struct SessionListRowView: View, Equatable {
 
     /// Keeps a readable slice of the preview in narrow columns (iPad sidebar); the tag truncates instead.
     @ScaledMetric(relativeTo: .subheadline) private var previewMinWidth: CGFloat = 96
+    @ScaledMetric(relativeTo: .caption) private var workspaceDotSize: CGFloat = 7
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var rowBackground: Color {
         if state.isSelected { return palette.accentSoft.opacity(0.45) }
@@ -225,7 +227,7 @@ struct SessionListRowView: View, Equatable {
                     Text(state.title)
                         .font(.body.weight(state.isUnread ? .semibold : .medium))
                         .foregroundStyle(state.isAutomationRun ? palette.textSecondary : palette.textPrimary)
-                        .lineLimit(1)
+                        .lineLimit(SessionRowTypography.titleLineLimit(dynamicTypeSize))
                         .truncationMode(.tail)
                         .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                     Spacer(minLength: 8)
@@ -260,7 +262,7 @@ struct SessionListRowView: View, Equatable {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Circle()
                         .fill(palette.workspaceColor(for: state.workspaceJid))
-                        .frame(width: 7, height: 7)
+                        .frame(width: workspaceDotSize, height: workspaceDotSize)
                         .accessibilityHidden(true)
                     Text(workspaceTag)
                         .font(.caption)
@@ -510,5 +512,12 @@ struct SessionStatusDot: View {
     private var color: Color {
         guard let status = kind.runStatus else { return palette.textMuted.opacity(0.45) }
         return palette.status(status)
+    }
+}
+
+/// Accessibility sizes let the title wrap to two lines instead of collapsing to "主对话 · …".
+enum SessionRowTypography {
+    static func titleLineLimit(_ size: DynamicTypeSize) -> Int {
+        size.isAccessibilitySize ? 2 : 1
     }
 }
