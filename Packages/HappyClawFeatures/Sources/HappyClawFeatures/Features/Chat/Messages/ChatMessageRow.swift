@@ -91,8 +91,15 @@ struct ChatMessageRow: View {
 
     private var moreMenu: some View {
         Menu { messageActions } label: {
-            Image(systemName: "ellipsis").font(.caption).frame(width: 44, height: 44).contentShape(Rectangle())
-        }.accessibilityLabel("消息更多操作")
+            Image(systemName: "ellipsis")
+                .hcFont(.caption, weight: .medium)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
+                .foregroundStyle(palette.textMuted)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        .accessibilityLabel("消息更多操作")
     }
     @ViewBuilder private var messageActions: some View {
         if hasText {
@@ -171,8 +178,8 @@ struct ChatMessageRow: View {
                             .background(palette.elevated)
                         }
 
-                    // Subtle Claude/ChatGPT-style quiet action strip under settled assistant replies (36pt tactile hit targets)
-                    HStack(spacing: 4) {
+                    // Subtle Claude/ChatGPT-style quiet action strip under settled assistant replies (44pt hit targets)
+                    HStack(spacing: 0) {
                         Button {
                             copyMessageText(message.content)
                             withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
@@ -191,7 +198,7 @@ struct ChatMessageRow: View {
                                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
                                 .foregroundStyle(copied ? palette.success : palette.textMuted)
                                 .hcSymbolReplace()
-                                .frame(width: 36, height: 32)
+                                .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -205,7 +212,7 @@ struct ChatMessageRow: View {
                                 .hcFont(.caption, weight: .medium)
                                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
                                 .foregroundStyle(palette.textMuted)
-                                .frame(width: 36, height: 32)
+                                .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -219,7 +226,7 @@ struct ChatMessageRow: View {
                                 .hcFont(.caption, weight: .medium)
                                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
                                 .foregroundStyle(palette.textMuted)
-                                .frame(width: 36, height: 32)
+                                .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -232,7 +239,7 @@ struct ChatMessageRow: View {
                                 .hcFont(.caption, weight: .medium)
                                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
                                 .foregroundStyle(palette.textMuted)
-                                .frame(width: 36, height: 32)
+                                .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -240,7 +247,9 @@ struct ChatMessageRow: View {
 
                         Spacer(minLength: 0)
                     }
-                    .padding(.top, 2)
+                    // 44 pt hit areas without growing the row: glyphs stay where the 36x32 frames had them.
+                    .padding(.vertical, -6)
+                    .padding(.leading, -12)
                     .opacity(showsHoverActions ? 1 : 0)
                     .allowsHitTesting(showsHoverActions)
                     .accessibilityHidden(!showsHoverActions)
@@ -248,13 +257,15 @@ struct ChatMessageRow: View {
             }
             .padding(.trailing, 8)
         } else {
-            HStack {
-                Spacer(minLength: 44)
+            // The menu sits beside the bubble's last line instead of floating above it, where it
+            // read as a stray typing indicator and pushed every user message 50 pt down.
+            HStack(alignment: .bottom, spacing: 0) {
+                Spacer(minLength: 0)
+                moreMenu
+                    .opacity(showsHoverActions ? 1 : 0)
+                    .allowsHitTesting(showsHoverActions)
+                    .accessibilityHidden(!showsHoverActions)
                 VStack(alignment: .trailing, spacing: 6) {
-                    moreMenu
-                        .opacity(showsHoverActions ? 1 : 0)
-                        .allowsHitTesting(showsHoverActions)
-                        .accessibilityHidden(!showsHoverActions)
                     if let pending = state.pending {
                         HStack {
                             switch pending {

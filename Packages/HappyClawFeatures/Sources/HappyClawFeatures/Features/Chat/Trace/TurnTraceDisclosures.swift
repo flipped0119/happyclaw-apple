@@ -56,7 +56,7 @@ struct MessageTurnTraceDisclosure: View {
         let summary = traceSummary
         let isCompactCollapsed = summary.isCompactPill && !isExpanded
 
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 0) {
             Button {
                 let willExpand = !isExpanded
                 withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
@@ -88,6 +88,8 @@ struct MessageTurnTraceDisclosure: View {
                         .foregroundStyle(palette.textMuted)
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
                 }
+                // The card padding belongs to the header's hit area: the label alone was 14 pt tall.
+                .padding(.vertical, 11)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -116,6 +118,8 @@ struct MessageTurnTraceDisclosure: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(palette.accent)
                         .buttonStyle(.plain)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .padding(.top, 2)
                 } else if resolvedSteps.isEmpty {
@@ -142,7 +146,8 @@ struct MessageTurnTraceDisclosure: View {
                 await store.loadTurnTrace(for: message)
             }
         }
-        .padding(11)
+        .padding(.horizontal, 11)
+        .padding(.bottom, isExpanded ? 11 : 0)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(palette.surface)

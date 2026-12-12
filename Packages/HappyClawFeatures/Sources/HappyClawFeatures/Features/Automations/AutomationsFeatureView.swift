@@ -9,6 +9,7 @@ import HappyClawKit
 struct AutomationsFeatureView: View {
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var segment: Int = 0
     @State private var searchText = ""
     private var trimmedQuery: String {
@@ -122,15 +123,32 @@ struct AutomationsFeatureView: View {
         }
     }
 
+    /// "运行中" read as "executing right now"; an enabled schedule is waiting for its next run.
+    nonisolated static func statusLabel(isActive: Bool) -> String {
+        isActive ? "已启用" : "已暂停"
+    }
+
+    nonisolated static func metaLine(_ item: AutomationItem) -> String {
+        var parts = [item.schedule?.displaySummary ?? "计划任务"]
+        if item.silentWhenIdle { parts.append("安静模式") }
+        if let next = item.nextRunAt { parts.append("下次 \(LocalDateTimeFormatter.string(from: next))") }
+        return parts.joined(separator: " · ")
+    }
+
     private func automationRow(_ item: AutomationItem, account: AccountSession?) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 8) {
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        let headerLayout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+        return VStack(alignment: .leading, spacing: 6) {
+            // At accessibility sizes the status moves under the name, which was cut to two characters.
+            headerLayout {
                 Text(item.name)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Spacer()
+                    .hcFont(.meta, weight: .semibold)
+                    .lineLimit(stacked ? 3 : 1)
+                if !stacked { Spacer(minLength: 0) }
                 HCStatusBadge(
-                    item.isActive ? "运行中" : "已暂停",
+                    Self.statusLabel(isActive: item.isActive),
                     tone: item.isActive ? .success : .warning,
                     showDot: true
                 )
@@ -138,24 +156,32 @@ struct AutomationsFeatureView: View {
 
             if let prompt = item.prompt, !prompt.isEmpty {
                 Text(prompt)
-                    .font(.caption)
+                    .hcFont(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
 
-            HStack(spacing: 8) {
-                Label(item.schedule?.displaySummary ?? "计划任务", systemImage: "calendar.badge.clock")
-                if item.silentWhenIdle {
-                    Text("· 安静模式")
-                        .foregroundStyle(palette.accent)
-                }
-                Spacer()
-                if let next = item.nextRunAt {
-                    Text(LocalDateTimeFormatter.string(from: next))
-                        .monospacedDigit()
+            // Schedule, quiet mode and next run as one wrapping line at accessibility sizes; three
+            // side-by-side views split into narrow ragged columns there.
+            Group {
+                if stacked {
+                    Text(Self.metaLine(item))
+                } else {
+                    HStack(spacing: 8) {
+                        Label(item.schedule?.displaySummary ?? "计划任务", systemImage: "calendar.badge.clock")
+                        if item.silentWhenIdle {
+                            Text("· 安静模式")
+                                .foregroundStyle(palette.accent)
+                        }
+                        Spacer(minLength: 0)
+                        if let next = item.nextRunAt {
+                            Text(LocalDateTimeFormatter.string(from: next))
+                                .monospacedDigit()
+                        }
+                    }
                 }
             }
-            .font(.caption2)
+            .hcFont(.micro, weight: .regular)
             .foregroundStyle(.secondary)
         }
         .padding(.vertical, 3)
@@ -173,7 +199,7 @@ struct AutomationsFeatureView: View {
             } label: {
                 Label(item.isActive ? "暂停" : "恢复", systemImage: item.isActive ? "pause.fill" : "play.circle")
             }
-            .tint(item.isActive ? .orange : palette.success)
+            .tint(item.isActive ? palette.warning : palette.success)
         }
         .contextMenu {
             Button {

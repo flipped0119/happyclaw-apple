@@ -180,7 +180,8 @@ struct PlatformHubView: View {
                 HCBrandMark(size: 42)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(store.currentUser?.displayName ?? store.currentUser?.username ?? "HappyClaw")
-                        .font(.headline)
+                        .hcFont(.title, weight: .semibold)
+                        .lineLimit(stacked ? 3 : 1)
                     Text(store.serverURLString)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -191,7 +192,7 @@ struct PlatformHubView: View {
             }
             if !stacked { Spacer(minLength: 8) }
             HCStatusBadge(
-                store.wsConnected ? "实时在线" : "未实时连接",
+                store.wsConnected ? "在线" : "离线",
                 tone: store.wsConnected ? .success : .neutral,
                 showDot: true
             )
@@ -212,16 +213,17 @@ struct PlatformHubView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.title)
-                    .font(.subheadline.weight(.medium))
+                    .hcFont(.meta, weight: .medium)
                 Text(entry.subtitle)
-                    .font(.caption)
+                    .hcFont(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
             }
             Spacer(minLength: 6)
             if let badge = badgeCount(for: entry.destination) {
                 Text(badge)
-                    .font(.caption.monospacedDigit())
+                    .hcFont(.caption)
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
         }
