@@ -43,7 +43,7 @@ on:
         required: false
         default: ""
       build_number:
-        description: "Override the iOS build number (blank = next App Store Connect build + 1)"
+        description: "Override the TestFlight build number for iOS and macOS (blank = next App Store Connect build + 1)"
         required: false
         default: ""
       release_notes:
@@ -234,6 +234,19 @@ jobs:
     permissions:
       contents: read
       actions: read
+
+  pick-mac-testflight:
+    name: Pick runner (macOS TestFlight)
+    needs: resolve
+    if: ${{ needs.resolve.outputs.macos == 'true' }}
+    uses: ./.github/workflows/pick-runner.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      # Same policy as pick-ios: signing on the self-hosted Mac is opt-in.
+      allow-self-hosted: ${{ vars.TESTFLIGHT_SELF_HOSTED == 'true' }}
+      not-allowed-reason: "TestFlight on the self-hosted runner is not enabled (repository variable TESTFLIGHT_SELF_HOSTED)"
 
   testflight:
     name: Archive & Upload to TestFlight (Xcode 27)
@@ -816,16 +829,21 @@ jobs:
     # the reusable Apple Development certificate signs the archive, and the export uses
     # cloud-managed distribution certificates through the App Store Connect key. The unsigned
     # DMG/ZIP of the `macos` job is unaffected.
-    # ios-testflight only admits main and v* / ios-v* tags; macos-v* tags and other branches
-    # skip this job instead of failing on the environment's branch policy.
-    needs: [resolve, tests, pick-macos]
+    # ios-testflight only admits main and v* tags (ios-v* tags never include macOS); macos-v*
+    # tags and other branches skip this job instead of failing on the environment's policy.
+    # It waits for the iOS signing job, so two jobs never hold the same signing identity in
+    # temporary keychains on the self-hosted Mac at once; an iOS failure does not stop it.
+    # continue-on-error until the first macOS uploads have proven the path: a macOS signing or
+    # upload failure shows on this job without turning an otherwise good release red.
+    needs: [resolve, tests, pick-mac-testflight, testflight]
     if: >-
       ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.macos == 'true' &&
           (needs.tests.result == 'success' || needs.tests.result == 'skipped') &&
-          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/ios-v')) }}
-    runs-on: ${{ fromJSON(needs.pick-macos.outputs.runner || '"xcode-27"') }}
+          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    runs-on: ${{ fromJSON(needs.pick-mac-testflight.outputs.runner || '"xcode-27"') }}
     environment: ios-testflight
     timeout-minutes: 60
+    continue-on-error: true
 
     env:
       APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
@@ -912,22 +930,68 @@ jobs:
           build_number="$(MIN_BUILD_NUMBER="$commit_count" ruby ci/select_testflight_build_number.rb --github-env)"
           echo "Selected macOS ${MARKETING_VERSION} (Build ${build_number}, git commits=${commit_count})"
 
-      - name: Format TestFlight release notes
+      - name: Format TestFlight release notes (same rules as iOS)
         env:
+          GH_TOKEN: ${{ github.token }}
           INPUT_NOTES: ${{ inputs.release_notes }}
+          HAS_PREEXISTING_RELEASE: ${{ needs.resolve.outputs.has_preexisting_release }}
         run: |
           set -euo pipefail
+          # GITHUB_SHA is main's tip for workflow_dispatch; name the built commit.
           GITHUB_SHA="$(git rev-parse HEAD)"; export GITHUB_SHA
-          prev_sha=""
-          if [ -z "${INPUT_NOTES}" ] && prev_tag="$(git describe --tags --match 'testflight/*' --abbrev=0 HEAD 2>/dev/null)"; then
-            prev_sha="$(git rev-list -n 1 "$prev_tag")"
+          tag_name=""
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag_name="${GITHUB_REF_NAME}"
           fi
+
+          release_body=""
+          if [ -n "$tag_name" ]; then
+            # Only read a GitHub Release body that already existed before this workflow run started,
+            # so a concurrent `macos` job creating a v* release never overrides iOS TestFlight notes.
+            if [ "${HAS_PREEXISTING_RELEASE}" = "true" ]; then
+              release_body="$(gh release view "$tag_name" --repo "${GITHUB_REPOSITORY}" --json body --jq '.body' 2>/dev/null || true)"
+            fi
+            if [ -z "$release_body" ]; then
+              release_body="$(git tag -l --format='%(contents)' "$tag_name" 2>/dev/null | sed '/^$/d' || true)"
+            fi
+          fi
+
+          prev_sha=""
+          if [ -z "${INPUT_NOTES}" ] && [ -z "${release_body}" ]; then
+            # The last commit that actually reached TestFlight: every successful upload pushes a
+            # testflight/<build> tag (step "Tag the uploaded commit" below), so the newest such tag
+            # in this commit's history is the baseline. Builds uploaded from other branches are not
+            # in main's history and are ignored. No tag yet only falls back to generic notes; it
+            # never blocks the upload.
+            if prev_tag="$(git describe --tags --match 'testflight/*' --abbrev=0 HEAD 2>/dev/null)"; then
+              prev_sha="$(git rev-list -n 1 "$prev_tag")"
+              # The parallel iOS job may already have tagged this very commit; the baseline is
+              # the release before it.
+              if [ "$prev_sha" = "$(git rev-parse HEAD)" ]; then
+                prev_sha=""
+                if prev_tag="$(git describe --tags --match 'testflight/*' --abbrev=0 HEAD^ 2>/dev/null)"; then
+                  prev_sha="$(git rev-list -n 1 "$prev_tag")"
+                fi
+              fi
+              echo "Previous TestFlight release: ${prev_tag} (${prev_sha})"
+            else
+              echo "::warning::No testflight/* tag in this commit's history; using fallback release notes"
+            fi
+          fi
+
           notes_zh_file="${RUNNER_TEMP}/release-notes-zh-Hans.txt"
           notes_en_file="${RUNNER_TEMP}/release-notes-en-US.txt"
-          CUSTOM_RELEASE_NOTES="${INPUT_NOTES}" PREV_RELEASE_SHA="${prev_sha}" OUTPUT_FILE="${notes_zh_file}" \
+          CUSTOM_RELEASE_NOTES="${INPUT_NOTES:-$release_body}" \
+          PREV_RELEASE_SHA="${prev_sha}" \
+          OUTPUT_FILE="${notes_zh_file}" \
             ruby ci/generate_release_notes.rb --locale zh-Hans
-          CUSTOM_RELEASE_NOTES="${INPUT_NOTES}" PREV_RELEASE_SHA="${prev_sha}" OUTPUT_FILE="${notes_en_file}" \
+
+          CUSTOM_RELEASE_NOTES="${INPUT_NOTES:-$release_body}" \
+          PREV_RELEASE_SHA="${prev_sha}" \
+          OUTPUT_FILE="${notes_en_file}" \
             ruby ci/generate_release_notes.rb --locale en-US >/dev/null
+
+          echo "RELEASE_NOTES_FILE=$notes_zh_file" >> "$GITHUB_ENV"
           echo "RELEASE_NOTES_ZH_FILE=$notes_zh_file" >> "$GITHUB_ENV"
           echo "RELEASE_NOTES_EN_FILE=$notes_en_file" >> "$GITHUB_ENV"
           {
@@ -936,6 +1000,14 @@ jobs:
             echo ""
             echo "EOF_HC_NOTES"
           } >> "$GITHUB_ENV"
+
+      - name: Cache SwiftPM SourcePackages
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-spm-cache/SourcePackages
+          key: spm-xcode27-${{ runner.os }}-${{ hashFiles('Packages/**/Package.swift', 'Packages/**/Package.resolved', 'project.yml') }}
+          restore-keys: spm-xcode27-${{ runner.os }}-
 
       - name: Generate Xcode project
         run: |
@@ -1027,6 +1099,8 @@ jobs:
         with:
           app-path: ${{ env.MAC_TF_PKG_PATH }}
           app-type: macos
+          # The default appstore-api backend only uploads .ipa files.
+          backend: altool
           issuer-id: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           api-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           api-private-key: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
@@ -1065,4 +1139,5 @@ jobs:
         if: always() && runner.environment == 'self-hosted'
         run: |
           rm -rf "${RUNNER_TEMP:?}/HappyClawMac-TestFlight.xcarchive" "${RUNNER_TEMP}/export-macos" \
-            "${RUNNER_TEMP}/DerivedData-mac-testflight" "${RUNNER_TEMP}/upload-home-macos"
+            "${RUNNER_TEMP}/DerivedData-mac-testflight" "${RUNNER_TEMP}/SourcePackages-release" \
+            "${RUNNER_TEMP}/upload-home-macos"
