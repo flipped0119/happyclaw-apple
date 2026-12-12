@@ -641,8 +641,13 @@ struct SessionsListContentView: View {
                 // reach the cell, leaving rows white against the canvas headers.
                 // The selection tint only means something beside the detail column (iPad split view).
                 .listRowBackground(
-                    rowState.isSelected && horizontalSizeClass == .regular
-                        ? palette.accentSoft.opacity(0.45) : feedRowBackground
+                    // Tint on top of the card colour so a selected row stays part of its card.
+                    ZStack {
+                        feedRowBackground
+                        if rowState.isSelected && horizontalSizeClass == .regular {
+                            palette.accentSoft.opacity(0.45)
+                        }
+                    }
                 )
                 .onAppear {
                     if rowState.id == triggerId {

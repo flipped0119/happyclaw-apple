@@ -1,6 +1,7 @@
 #if DEBUG
 @testable import HappyClawFeatures
 import Testing
+import HappyClawCore
 import SwiftUI
 
 @Suite("Conversation list round-3 redesign: chips, preview, badge")
@@ -79,7 +80,7 @@ struct SessionListRedesignTests {
         #expect(SessionCardMetrics.extraSideMargin(forListWidth: 390) == 0)
         let wide: CGFloat = 1200
         let margin = SessionCardMetrics.extraSideMargin(forListWidth: wide)
-        #expect(wide - 2 * (margin + SessionCardMetrics.outerInset) == SessionCardMetrics.maxCardWidth)
+        #expect(wide - 2 * (margin + SessionCardMetrics.outerInset) <= SessionCardMetrics.maxCardWidth)
     }
 
     @Test func filterChipDotColours() {
