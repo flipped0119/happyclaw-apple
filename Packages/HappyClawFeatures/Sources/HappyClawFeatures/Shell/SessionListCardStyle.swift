@@ -1,6 +1,7 @@
 import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
+import HappyClawDesignTokens
 
 /// Shared insets of the iOS conversation feed (filter bar, section headers).
 enum SessionCardMetrics {
