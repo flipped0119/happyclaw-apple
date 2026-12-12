@@ -275,11 +275,21 @@ struct HCElapsedTimerLabel: View {
     let startedAt: Date
     var prefix: String? = nil
 
-    /// The system timer text redraws only its digits once a second; the periodic timeline this replaced re-ran
-    /// the label's body every second inside the live reply row.
+    /// Mac: the system timer text redraws only its digits (m:ss, the format of the frozen pill too); the periodic
+    /// timeline re-ran this label's body every second inside the live reply row. iOS keeps its "思考中 · 12s".
     var body: some View {
-        let timer = Text(timerInterval: Self.interval(startedAt: startedAt), countsDown: false)
-        timerContent(timer)
+        if HCPlatform.isMac {
+            timerContent(Text(timerInterval: Self.interval(startedAt: startedAt), countsDown: false))
+        } else {
+            TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
+                let sec = max(0, Int(ctx.date.timeIntervalSince(startedAt)))
+                if let prefix {
+                    timerContent(Text(sec > 0 ? "\(prefix) · \(sec)s" : prefix), prefixed: false)
+                } else {
+                    timerContent(Text(HCStreamingElapsedFormatter.format(seconds: sec)))
+                }
+            }
+        }
     }
 
     /// From the start (never later than now) to the far future, so the count keeps going up.
@@ -288,9 +298,9 @@ struct HCElapsedTimerLabel: View {
     }
 
     @ViewBuilder
-    private func timerContent(_ timer: Text) -> some View {
+    private func timerContent(_ timer: Text, prefixed: Bool = true) -> some View {
         if let prefix {
-            Text("\(prefix) · \(timer)")
+            Group { prefixed ? Text("\(prefix) · \(timer)") : timer }
                 .font(ChatTraceStyle.caption.weight(.semibold).monospacedDigit())
                 .foregroundStyle(palette.textPrimary)
                 .lineLimit(1)

@@ -26,6 +26,11 @@ struct NeutralSurfacesTests {
                 #expect(mac.isDark == base.isDark)
                 #expect(mac.canvas.red == mac.canvas.green && mac.canvas.green == mac.canvas.blue)
                 #expect(mac.textPrimary.contrastRatio(with: mac.canvas) >= 4.5, "\(palette) dark=\(isDark)")
+                // Secondary text keeps the contrast it had (±0.3) on the neutral canvas.
+                #expect(
+                    mac.textSecondary.contrastRatio(with: mac.canvas) >= base.textSecondary.contrastRatio(with: base.canvas) - 0.3,
+                    "\(palette) dark=\(isDark)"
+                )
             }
         }
     }

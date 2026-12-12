@@ -15,8 +15,10 @@ public struct StreamTurnReducer: Sendable, Equatable {
     public private(set) var partialText: String = ""
     /// `partialText.count`, kept as text arrives so per-token observers never recount the whole reply.
     public private(set) var partialTextCount = 0
-    /// A tool call ran since the last reply text: the next text starts a new paragraph instead of
-    /// running into the previous sentence ("…copy.Next I'll…").
+    /// `partialText` as drawn: a tool call between two runs of reply text becomes a paragraph break instead of
+    /// the sentences running together ("…copy.Next I'll…"). Display only: `partialText` stays exactly what the
+    /// server sent, so snapshot reconciliation (`partialTextCount`) and saved partial replies match the server.
+    public private(set) var displayText: String = ""
     private var textNeedsBlockBreak = false
     public internal(set) var steps: [StreamingStep] = []
     public private(set) var statusText: String?
@@ -93,6 +95,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
         todos = []
         partialText = ""
         partialTextCount = 0
+        displayText = ""
         textNeedsBlockBreak = false
         steps = []
         statusText = nil
@@ -271,10 +274,10 @@ public struct StreamTurnReducer: Sendable, Equatable {
             if let delta = event.text, !delta.isEmpty {
                 awaitingModel = false
                 closeOpenThinking(at: nowMs)
-                let piece = Self.joiningBlock(delta, after: partialText, breakNeeded: textNeedsBlockBreak)
+                displayText += Self.joiningBlock(delta, after: displayText, breakNeeded: textNeedsBlockBreak)
                 textNeedsBlockBreak = false
-                partialText += piece
-                partialTextCount += piece.count
+                partialText += delta
+                partialTextCount += delta.count
             }
 
         case "commentary":
@@ -510,6 +513,8 @@ public struct StreamTurnReducer: Sendable, Equatable {
         if snapshotCount >= partialTextCount && !snapshot.partialText.isEmpty {
             partialText = snapshot.partialText
             partialTextCount = snapshotCount
+            displayText = snapshot.partialText
+            textNeedsBlockBreak = false
         }
 
         let trimmedThinking = snapshot.thinkingText.trimmingCharacters(in: .whitespacesAndNewlines)

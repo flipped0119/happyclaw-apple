@@ -118,7 +118,7 @@ struct StreamingTurnRow: View {
             }
 
             if !reducer.partialText.isEmpty {
-                StreamRevealText(text: reducer.partialText, isStreaming: reducer.isActivelyRunning)
+                StreamRevealText(text: reducer.displayText, isStreaming: reducer.isActivelyRunning)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

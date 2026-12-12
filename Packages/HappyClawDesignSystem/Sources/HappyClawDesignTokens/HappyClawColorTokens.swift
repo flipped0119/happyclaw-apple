@@ -43,7 +43,8 @@ public struct RGBColorToken: Sendable, Equatable {
         return 0.2126 * linearize(red) + 0.7152 * linearize(green) + 0.0722 * linearize(blue)
     }
 
-    /// Grey with the same Rec. 709 luma, alpha kept.
+    /// Grey with the same Rec. 709 luma of the gamma-encoded components (close to, not exactly, equal relative
+    /// luminance for saturated colours; the surfaces it is used on are near-grey already). Alpha kept.
     public var neutralGray: RGBColorToken {
         let luma = 0.2126 * red + 0.7152 * green + 0.0722 * blue
         let level = Int((min(max(luma, 0), 1) * 255).rounded())

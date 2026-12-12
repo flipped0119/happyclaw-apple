@@ -135,6 +135,7 @@ struct MacSidebarSectionBar: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
+        .background(.bar) // the list scrolls underneath
         .overlay(alignment: .top) {
             Rectangle().fill(palette.border.opacity(0.6)).frame(height: 0.5)
         }

@@ -210,7 +210,9 @@ struct SessionListRowView: View, Equatable {
                 if state.isSelected {
                     // Neutral selection like the system sidebar; the accent stays for unread and status.
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(palette.textPrimary.opacity(palette.isDark ? 0.12 : 0.08))
+                        .fill(HCPlatform.isMac
+                              ? palette.textPrimary.opacity(palette.isDark ? 0.12 : 0.08)
+                              : palette.accentSoft.opacity(0.65))
                 }
             }
         )

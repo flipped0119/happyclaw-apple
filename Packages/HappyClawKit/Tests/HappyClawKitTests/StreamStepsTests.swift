@@ -442,7 +442,9 @@ struct StreamStepsTests {
         reducer.apply(StreamEventPayload(eventType: "tool_use_end", toolUseId: "call_1"), nowMs: 1200)
         reducer.apply(StreamEventPayload(eventType: "text_delta", text: "Next I'll check"), nowMs: 1300)
         reducer.apply(StreamEventPayload(eventType: "text_delta", text: " the Dock."), nowMs: 1310)
-        #expect(reducer.partialText == "Now I'll build it.\n\nNext I'll check the Dock.")
+        #expect(reducer.displayText == "Now I'll build it.\n\nNext I'll check the Dock.")
+        // The server's text is untouched, so counts still line up with snapshots.
+        #expect(reducer.partialText == "Now I'll build it.Next I'll check the Dock.")
         #expect(reducer.partialTextCount == reducer.partialText.count)
     }
 
@@ -457,6 +459,20 @@ struct StreamStepsTests {
         reducer.apply(StreamEventPayload(eventType: "tool_use_start", toolUseId: "call_1", toolName: "Read"), nowMs: 1000)
         reducer.apply(StreamEventPayload(eventType: "text_delta", text: "First words"), nowMs: 1100)
         #expect(reducer.partialText == "First words")
+        #expect(reducer.displayText == "First words")
+    }
+
+    @Test("A snapshot one character ahead is still adopted after a display-only paragraph break")
+    func snapshotAfterBlockBreakIsAdopted() {
+        var reducer = StreamTurnReducer()
+        reducer.start()
+        reducer.apply(StreamEventPayload(eventType: "text_delta", text: "ab"), nowMs: 1000)
+        reducer.apply(StreamEventPayload(eventType: "tool_use_start", toolUseId: "c", toolName: "Bash"), nowMs: 1100)
+        reducer.apply(StreamEventPayload(eventType: "text_delta", text: "cd"), nowMs: 1200)
+        #expect(reducer.partialTextCount == 4)
+        reducer.applySnapshot(StreamSnapshotPayload(partialText: "abcde", thinkingText: "", isThinking: false), nowMs: 1300)
+        #expect(reducer.partialText == "abcde")
+        #expect(reducer.displayText == "abcde")
     }
 
     @Test("Phase status texts from the server never show as the run label")

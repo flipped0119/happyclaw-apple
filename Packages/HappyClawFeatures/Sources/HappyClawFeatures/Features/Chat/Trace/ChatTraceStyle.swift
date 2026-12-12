@@ -29,9 +29,11 @@ private struct ChatTraceContainer: ViewModifier {
 
     func body(content: Content) -> some View {
         if ChatTraceStyle.usesFlatContainer(isMac: HCPlatform.isMac) {
+            // Mac: only the leading inset and the space under an expanded block apply (no card edges).
             content
                 .padding(.leading, 12)
                 .padding(.vertical, 2)
+                .padding(.bottom, bottom > 0 ? 4 : 0)
                 .overlay(alignment: .leading) {
                     Capsule()
                         .fill(highlighted ? palette.accent.opacity(0.6) : palette.border)
