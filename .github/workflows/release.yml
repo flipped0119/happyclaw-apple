@@ -958,22 +958,24 @@ jobs:
 
           prev_sha=""
           if [ -z "${INPUT_NOTES}" ] && [ -z "${release_body}" ]; then
-            # The last commit that actually reached TestFlight: every successful upload pushes a
-            # testflight/<build> tag (step "Tag the uploaded commit" below), so the newest such tag
-            # in this commit's history is the baseline. Builds uploaded from other branches are not
-            # in main's history and are ignored. No tag yet only falls back to generic notes; it
-            # never blocks the upload.
+            # The baseline is the newest testflight/<build> tag in this commit's history. Those tags
+            # are pushed by the iOS job's "Tag the uploaded commit" step (this job pushes none).
+            # No tag yet only falls back to generic notes; it never blocks the upload.
             if prev_tag="$(git describe --tags --match 'testflight/*' --abbrev=0 HEAD 2>/dev/null)"; then
               prev_sha="$(git rev-list -n 1 "$prev_tag")"
-              # The parallel iOS job may already have tagged this very commit; the baseline is
-              # the release before it.
+              # This job runs after the iOS job, which usually has just tagged this very commit;
+              # the baseline is then the release before it.
               if [ "$prev_sha" = "$(git rev-parse HEAD)" ]; then
                 prev_sha=""
                 if prev_tag="$(git describe --tags --match 'testflight/*' --abbrev=0 HEAD^ 2>/dev/null)"; then
                   prev_sha="$(git rev-list -n 1 "$prev_tag")"
                 fi
               fi
-              echo "Previous TestFlight release: ${prev_tag} (${prev_sha})"
+              if [ -n "$prev_sha" ]; then
+                echo "Previous TestFlight release: ${prev_tag} (${prev_sha})"
+              else
+                echo "::warning::No earlier testflight/* tag before this commit; using fallback release notes"
+              fi
             else
               echo "::warning::No testflight/* tag in this commit's history; using fallback release notes"
             fi
@@ -991,7 +993,6 @@ jobs:
           OUTPUT_FILE="${notes_en_file}" \
             ruby ci/generate_release_notes.rb --locale en-US >/dev/null
 
-          echo "RELEASE_NOTES_FILE=$notes_zh_file" >> "$GITHUB_ENV"
           echo "RELEASE_NOTES_ZH_FILE=$notes_zh_file" >> "$GITHUB_ENV"
           echo "RELEASE_NOTES_EN_FILE=$notes_en_file" >> "$GITHUB_ENV"
           {
@@ -1129,6 +1130,14 @@ jobs:
         continue-on-error: true
         run: |
           echo "🖥️ macOS TestFlight: ${MARKETING_VERSION} (${BUILD_NUMBER}) uploaded to ${IOS_BUNDLE_ID}. Install with the TestFlight app on a Mac signed in as a tester." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Flag a failed macOS TestFlight upload
+        # The job is continue-on-error, so the run stays green; make the failure impossible to miss.
+        if: failure()
+        run: |
+          msg="macOS TestFlight upload failed (${MARKETING_VERSION:-?} build ${BUILD_NUMBER:-?}); the run stays green because this job is continue-on-error. See this job's log."
+          echo "::warning title=macOS TestFlight::${msg}"
+          echo "### ⚠️ ${msg}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Remove App Store Connect API key file
         if: always() && env.APP_STORE_CONNECT_KEY_PATH != ''
