@@ -71,9 +71,11 @@ struct ChatRenderWindowTests {
         let all = rows(400)
         w.anchor(all, sessionKey: "s")
         w.revealOlder(all, sessionKey: "s") // 80 rows
-        #expect(!w.collapseToTail(all, sessionKey: "s"))
+        let collapsed1 = w.collapseToTail(all, sessionKey: "s")
+        #expect(!collapsed1)
         w.revealOlder(all, sessionKey: "s"); w.revealOlder(all, sessionKey: "s") // 160 rows
-        #expect(w.collapseToTail(all, sessionKey: "s"))
+        let collapsed2 = w.collapseToTail(all, sessionKey: "s")
+        #expect(collapsed2)
         #expect(w.visible(all, sessionKey: "s").count == ChatRenderWindow.pageSize)
         #expect(w.visible(all, sessionKey: "s").last?.id == "m399")
     }
