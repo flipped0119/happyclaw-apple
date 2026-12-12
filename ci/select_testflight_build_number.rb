@@ -88,6 +88,16 @@ auto_advance = ENV['AUTO_ADVANCE_CLOSED_TRAIN'] == '1'
 enforce_open = ENV['ENFORCE_OPEN_TRAIN'] == '1'
 floor_build = ENV['MIN_BUILD_NUMBER'].to_s.strip.match?(/\A[0-9]+\z/) ? ENV['MIN_BUILD_NUMBER'].to_i : 0
 
+# App Store version train to check (ASC_PLATFORM=IOS | MAC_OS). One app record carries both
+# platforms (universal purchase), each platform has its own version trains.
+ASC_PLATFORMS = %w[IOS MAC_OS].freeze
+asc_platform = ENV.fetch('ASC_PLATFORM', 'IOS').strip
+asc_platform = 'IOS' if asc_platform.empty?
+unless ASC_PLATFORMS.include?(asc_platform)
+  warn "Invalid ASC_PLATFORM: #{asc_platform} (expected one of #{ASC_PLATFORMS.join(', ')})"
+  exit 1
+end
+
 token = make_jwt(issuer_id, key_id, key_path)
 
 apps = asc_get("/v1/apps?filter[bundleId]=#{URI.encode_www_form_component(bundle_id)}", token)
@@ -102,7 +112,7 @@ closed_states = %w[READY_FOR_SALE PENDING_DEVELOPER_RELEASE PROCESSING_FOR_APP_S
 if enforce_open || auto_advance
   10.times do
     versions = asc_get(
-      "/v1/apps/#{app_id}/appStoreVersions?filter[platform]=IOS&filter[versionString]=#{URI.encode_www_form_component(marketing_version)}",
+      "/v1/apps/#{app_id}/appStoreVersions?filter[platform]=#{asc_platform}&filter[versionString]=#{URI.encode_www_form_component(marketing_version)}",
       token
     )
     closed = (versions['data'] || []).find { |v| closed_states.include?(v.dig('attributes', 'appStoreState')) }

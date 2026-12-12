@@ -36,6 +36,16 @@ bundle_id = ENV.fetch('BUNDLE_ID')
 marketing_version = ENV.fetch('MARKETING_VERSION')
 build_number = ENV.fetch('BUILD_NUMBER')
 
+# TestFlight platform of the build (ASC_PLATFORM=IOS | MAC_OS). One app record carries both
+# platforms (universal purchase), and the iOS and macOS jobs may pick the same build number.
+ASC_PLATFORMS = %w[IOS MAC_OS].freeze
+asc_platform = ENV.fetch('ASC_PLATFORM', 'IOS').strip
+asc_platform = 'IOS' if asc_platform.empty?
+unless ASC_PLATFORMS.include?(asc_platform)
+  warn "Invalid ASC_PLATFORM: #{asc_platform} (expected one of #{ASC_PLATFORMS.join(', ')})"
+  exit 1
+end
+
 locales = {}
 if (zh_file = ENV['RELEASE_NOTES_ZH_FILE']) && File.exist?(zh_file)
   text = File.read(zh_file).strip
@@ -63,7 +73,7 @@ exit 0 unless app_id
 
 builds_res = asc_request(
   :get,
-  "/v1/builds?filter[app]=#{app_id}&filter[preReleaseVersion.version]=#{URI.encode_www_form_component(marketing_version)}&filter[version]=#{URI.encode_www_form_component(build_number)}&limit=5",
+  "/v1/builds?filter[app]=#{app_id}&filter[preReleaseVersion.platform]=#{asc_platform}&filter[preReleaseVersion.version]=#{URI.encode_www_form_component(marketing_version)}&filter[version]=#{URI.encode_www_form_component(build_number)}&limit=5",
   token
 )
 unless builds_res.is_a?(Net::HTTPSuccess)
