@@ -46,6 +46,8 @@ public nonisolated struct StreamReveal: Sendable, Equatable {
     private var lastArrival: TimeInterval?
     /// Characters owed to the next frames (fractions of one carry over).
     private var budget = 0.0
+    /// Changes whenever `shown` may have changed: a view republishes on this instead of comparing whole strings.
+    public private(set) var revision = 0
 
     public init(_ text: String = "") {
         self.text = text
@@ -70,22 +72,26 @@ public nonisolated struct StreamReveal: Sendable, Equatable {
 
     /// The stream has a new text (the whole reply so far) at time `t` (seconds, the frames' clock).
     public mutating func receive(_ new: String, at t: TimeInterval) {
-        guard new != text else { return }
+        // Byte comparisons: the stream sends the whole reply each time, and a canonical-equivalence compare of
+        // a long reply per token was the dominant cost.
+        guard new.utf8.count != text.utf8.count || !new.utf8.elementsEqual(text.utf8) else { return }
         if caughtUp { lastFrame = t } // the frames were paused: the next one counts from now
         lastArrival = t
         defer { if Self.isLong(text) { finish() } }
         let shownPart = shown
-        if new.hasPrefix(text) {
+        if new.utf8.starts(with: text.utf8) {
             if firstArrival == nil {
                 firstArrival = t
             } else {
                 arrived += new[new.utf8.index(new.startIndex, offsetBy: text.utf8.count)...].count
             }
             text = new
-        } else if new.hasPrefix(shownPart) {
+        } else if new.utf8.starts(with: shownPart.utf8) {
             text = new // what is shown stays; only what was still to come changed
+            revision &+= 1
         } else {
             text = new // not a continuation: no reveal of something already read
+            revision &+= 1
             finish()
         }
     }
@@ -112,12 +118,14 @@ public nonisolated struct StreamReveal: Sendable, Equatable {
         let next = StreamWords.end(of: text, from: step, limit: limit)
         budget -= Double(n + text[step..<next].count)
         shownBytes = text.utf8.distance(from: text.startIndex, to: next)
+        revision &+= 1
         if caughtUp { budget = 0 }
         return true
     }
 
     /// The stream is over: everything at once.
     public mutating func finish() {
+        if shownBytes != text.utf8.count { revision &+= 1 }
         shownBytes = text.utf8.count
         budget = 0
     }

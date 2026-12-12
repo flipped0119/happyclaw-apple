@@ -13,6 +13,8 @@ public enum StreamEventClassification: Sendable, Equatable {
 public struct StreamTurnReducer: Sendable, Equatable {
     public private(set) var todos: [TodoItem] = []
     public private(set) var partialText: String = ""
+    /// `partialText.count`, kept as text arrives so per-token observers never recount the whole reply.
+    public private(set) var partialTextCount = 0
     public internal(set) var steps: [StreamingStep] = []
     public private(set) var statusText: String?
     public private(set) var isStreaming: Bool = false
@@ -87,6 +89,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
     public mutating func reset() {
         todos = []
         partialText = ""
+        partialTextCount = 0
         steps = []
         statusText = nil
         isStreaming = false
@@ -255,6 +258,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
                 awaitingModel = false
                 closeOpenThinking(at: nowMs)
                 partialText += delta
+                partialTextCount += delta.count
             }
 
         case "commentary":
@@ -293,9 +297,10 @@ public struct StreamTurnReducer: Sendable, Equatable {
             guard let delta = event.text, !delta.isEmpty else { return }
             awaitingModel = false
             if let idx = lastOpenThinkingIndex() {
-                let updated = (steps[idx].text ?? "") + delta
-                steps[idx].text = updated
-                steps[idx].title = Self.extractThinkingTitle(from: updated)
+                // Appended in place: rebuilding the whole thinking text per delta made a long burst O(n²).
+                if steps[idx].text == nil { steps[idx].text = "" }
+                steps[idx].text?.append(delta)
+                if let text = steps[idx].text { steps[idx].title = Self.extractThinkingTitle(from: text) }
             } else {
                 steps.append(
                     StreamingStep(
@@ -484,8 +489,10 @@ public struct StreamTurnReducer: Sendable, Equatable {
             }
         }
 
-        if snapshot.partialText.count >= partialText.count && !snapshot.partialText.isEmpty {
+        let snapshotCount = snapshot.partialText.count
+        if snapshotCount >= partialTextCount && !snapshot.partialText.isEmpty {
             partialText = snapshot.partialText
+            partialTextCount = snapshotCount
         }
 
         let trimmedThinking = snapshot.thinkingText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -622,7 +629,12 @@ public struct StreamTurnReducer: Sendable, Equatable {
     }
 
     public static func extractThinkingTitle(from text: String) -> String? {
-        for rawLine in text.split(separator: "\n") {
+        // Lazy: stops at the first non-empty line, so the cost does not grow with the thinking text.
+        var rest = text[...]
+        while !rest.isEmpty {
+            let lineEnd = rest.firstIndex(of: "\n") ?? rest.endIndex
+            let rawLine = rest[..<lineEnd]
+            rest = lineEnd < rest.endIndex ? rest[rest.index(after: lineEnd)...] : rest[rest.endIndex...]
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
             let cleaned = line

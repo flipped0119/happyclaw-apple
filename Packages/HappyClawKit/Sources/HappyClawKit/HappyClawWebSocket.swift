@@ -377,6 +377,13 @@ public actor HappyClawWebSocketClient {
         activeTransport = nil
     }
 
+    /// How long a connection must have stayed open for the next reconnect to start again from 1 s.
+    static let healthyConnectionDuration: Duration = .seconds(10)
+
+    static func shouldResetBackoff(aliveFor duration: Duration) -> Bool {
+        duration >= healthyConnectionDuration
+    }
+
     static func nextBackoffSeconds(after current: UInt64) -> UInt64 {
         min(current * 2, maxBackoffSeconds)
     }
@@ -408,7 +415,7 @@ public actor HappyClawWebSocketClient {
             request.networkServiceType = .responsiveData
             request.timeoutInterval = 20
             HappyClawAPIClient.applyAuthHeader(token: sessionToken, to: &request)
-            request.setValue("HappyClaw-iOS/0.4", forHTTPHeaderField: "User-Agent")
+            request.setValue(HCUserAgent.value, forHTTPHeaderField: "User-Agent")
 
             let transport = transportFactory(request)
             activeTransport = transport
@@ -445,8 +452,6 @@ public actor HappyClawWebSocketClient {
                 // any frame delivered concurrently with shutdown.
                 for try await message in transport.frames {
                     guard !Task.isCancelled && !isStopped && generation == connectionGeneration else { break }
-                    // A handshake alone is not evidence of a healthy connection.
-                    backoffSeconds = 1
                     let rawText: String?
                     switch message {
                     case let .text(text):
@@ -486,10 +491,10 @@ public actor HappyClawWebSocketClient {
                 immediateReconnectRequested = false
                 continue
             }
-            // A first frame proves liveness immediately. An otherwise idle transport
-            // that survives a ping interval is healthy too; rapid handshake failures
-            // retain exponential backoff (1, 2, 4, 8, 16 seconds).
-            if let openedAt, openedAt.duration(to: .now) >= .seconds(30) { backoffSeconds = 1 }
+            // Only a connection that stayed up counts as healthy: one that delivers a frame and then
+            // drops (a server or proxy that accepts and closes at once) keeps exponential backoff
+            // (1, 2, 4, 8, 16 seconds) instead of hammering the server every second.
+            if let openedAt, Self.shouldResetBackoff(aliveFor: openedAt.duration(to: .now)) { backoffSeconds = 1 }
             if backoffResetRequested {
                 backoffResetRequested = false
                 backoffSeconds = 1

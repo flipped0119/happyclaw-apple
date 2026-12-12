@@ -158,7 +158,7 @@ public extension HappyClawAPIClient {
         req.httpShouldHandleCookies = false
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("HappyClaw-iOS/0.4", forHTTPHeaderField: "User-Agent")
+        req.setValue(HCUserAgent.value, forHTTPHeaderField: "User-Agent")
         authApplier(&req)
         req.httpBody = body
 

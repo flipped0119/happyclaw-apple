@@ -8,6 +8,9 @@ public enum HCReconnectTrigger: Equatable, Sendable {
     case foreground
     /// The network path became satisfied again.
     case networkRestored
+    /// The path stayed satisfied but moved to another interface (Wi-Fi ⇄ cellular, a VPN coming up).
+    /// A socket that looks connected is bound to the old interface and may be dead without knowing it.
+    case networkInterfaceChanged
     /// The socket finished its handshake. `resuming` is true when the connect asked the
     /// server to replay from an `afterSeq` cursor; the server's `ws_resume_ack` then decides
     /// whether anything has to be pulled.
@@ -146,6 +149,18 @@ public enum HCReconnectPlan {
                 return speculativeResync(in: context)
             case .connected, .connecting:
                 return []
+            }
+
+        case .networkInterfaceChanged:
+            if context.liveBootstrapPending { return [.completeBootstrap] }
+            switch context.socket {
+            case .connected, .backoff, .disconnected:
+                // The resume handshake decides whether anything has to be pulled.
+                return [.resumeSocket]
+            case .connecting:
+                return []
+            case .unavailable:
+                return speculativeResync(in: context)
             }
 
         case let .socketConnected(resuming):

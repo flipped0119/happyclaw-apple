@@ -617,12 +617,10 @@ public final class AppStore {
         wireAPNsCallbacks()
         if persistsSessionState { AppLockSecurityBridge.installStartupSecurity(for: self) }
         if enableWebSocket {
-            HCNetworkPathMonitor.shared.start { [weak self] in
+            HCNetworkPathMonitor.shared.start(onRestored: { [weak self] in
                 guard let self else { return }
-                Task { @MainActor in
-                    await self.handleNetworkPathRestored()
-                }
-            }
+                Task { @MainActor in await self.handleNetworkPathRestored() }
+            }, onInterfaceChanged: { [weak self] in _ = self?.resume.handle(.networkInterfaceChanged) })
         }
 
         if autoRestore {
