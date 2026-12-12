@@ -1059,14 +1059,14 @@ struct AuditRegressionTests {
         #expect((kbTwo.fixedHeight ?? 0) >= 72 && (kbTwo.fixedHeight ?? 0) <= 128)
         #expect(kbTwo.showFooterHint == false)
 
-        // 5. Multi-line composer starts roomy (2...6) when unobstructed and adapts cleanly with keyboard + queue.
-        #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: false, hasQueuedItems: false) == (2 ... 6))
-        #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: false, hasQueuedItems: true) == (2 ... 5))
-        #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: true, hasQueuedItems: false) == (2 ... 6))
-        #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: true, hasQueuedItems: true) == (1 ... 4))
-        #expect(HCComposerLayoutPolicy.composerTextMinHeight(isKeyboardActive: false, hasQueuedItems: false) == 44)
-        #expect(HCComposerLayoutPolicy.composerTextMinHeight(isKeyboardActive: true, hasQueuedItems: true) == 24)
-        #expect(HCComposerLayoutPolicy.composerTextMinHeight(isKeyboardActive: true, hasQueuedItems: false) == 24)
+        // 5. Multi-line composer starts roomy (2...8) when unobstructed and adapts cleanly with keyboard + queue.
+        #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: false, hasQueuedItems: false) == (2 ... 8))
+        #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: false, hasQueuedItems: true) == (2 ... 6))
+        #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: true, hasQueuedItems: false) == (2 ... 8))
+        #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: true, hasQueuedItems: true) == (1 ... 5))
+        #expect(HCComposerLayoutPolicy.composerTextMinHeight(isKeyboardActive: false, hasQueuedItems: false) == 52)
+        #expect(HCComposerLayoutPolicy.composerTextMinHeight(isKeyboardActive: true, hasQueuedItems: true) == 48)
+        #expect(HCComposerLayoutPolicy.composerTextMinHeight(isKeyboardActive: true, hasQueuedItems: false) == 48)
 
         // 6. Adaptive horizontal padding maximizes width on compact/Duo displays while keeping generous margins on regular screens.
         #expect(HCComposerLayoutPolicy.composerHorizontalPadding(isRegularWidth: false, hasVerticalSideToolbar: false) == 8)

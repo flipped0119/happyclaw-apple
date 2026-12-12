@@ -95,22 +95,31 @@ public enum HCComposerLayoutPolicy {
         hasQueuedItems: Bool
     ) -> ClosedRange<Int> {
         if isKeyboardActive && hasQueuedItems {
-            return 1 ... 4
+            return 1 ... 5
         }
         if hasQueuedItems {
-            return 2 ... 5
+            return 2 ... 6
         }
-        return 2 ... 6
+        return 2 ... 8
     }
 
+    /// Minimum height of the text area, insets included. The field grows with its content up to
+    /// `composerLineLimit` lines, then scrolls inside.
     public static func composerTextMinHeight(
         isKeyboardActive: Bool,
         hasQueuedItems: Bool
     ) -> CGFloat {
-        // 键盘弹起时只留一行（正文行高约 22pt）：原来的 44pt 让占位文字下面空出一整行，
-        // 输入区显得又高又空，还把消息流往上顶。点按区域由下方按钮行和整块输入框提供。
-        isKeyboardActive ? 24 : 44
+        // 正文 17pt 行高约 22pt，加上下内边距后键盘弹起时约两行高，不再是一条细缝。
+        isKeyboardActive ? 48 : 52
     }
+
+    /// Insets inside the composer text view. They belong to the text view itself rather than to
+    /// SwiftUI padding around it, so a tap anywhere in the field lands on the text and places the caret.
+    public static let composerTextInsets = (top: CGFloat(12), leading: CGFloat(16), bottom: CGFloat(10), trailing: CGFloat(16))
+
+    /// Return on the on-screen keyboard always inserts a newline: the Chinese keyboard shows 发送
+    /// in that slot and people hit it mid-thought. Sending is the send button, or ⌘↩ on a hardware keyboard.
+    public static let touchReturnKeySends = false
 
     public static func composerHorizontalPadding(
         isRegularWidth: Bool,

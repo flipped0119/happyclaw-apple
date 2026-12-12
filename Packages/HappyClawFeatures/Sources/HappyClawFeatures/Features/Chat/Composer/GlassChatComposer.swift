@@ -321,13 +321,17 @@ struct GlassChatComposer: View {
                         lineLimit: textLineLimit.upperBound,
                         minHeight: isCapsule ? 44 : textMinHeight,
                         centersSingleLine: isCapsule,
+                        contentInsets: {
+                            let i = HCComposerLayoutPolicy.composerTextInsets
+                            return UIEdgeInsets(top: i.top, left: i.leading, bottom: i.bottom, right: i.trailing)
+                        }(),
                         textColor: palette.textPrimary,
                         placeholderColor: palette.textSecondary,
-                        returnKeySends: scene.environment.preferences.appearance.returnKeySendsMessage,
+                        returnKeySends: HCComposerLayoutPolicy.touchReturnKeySends,
                         completionActive: autocompleteTrigger != nil,
                         onReturn: {
                             if applyCompletion() { return true }
-                            guard scene.environment.preferences.appearance.returnKeySendsMessage else { return false }
+                            guard HCComposerLayoutPolicy.touchReturnKeySends else { return false }
                             if canSend && !scene.isSending {
                                 triggerSendDraft()
                             }
@@ -400,8 +404,10 @@ struct GlassChatComposer: View {
                     #endif
                     #endif
                     }
-                        .padding(.horizontal, isCapsule ? 0 : 14)
-                        .padding(.top, isCapsule ? 0 : (hasAttachments ? 4 : (queuedItems.isEmpty ? 12 : 9)))
+                        // The UIKit field carries its own insets (composerTextInsets); the SwiftUI
+                        // TextField (Mac) keeps the outer padding.
+                        .padding(.horizontal, isCapsule || !HCPlatform.isMac ? 0 : 14)
+                        .padding(.top, isCapsule || !HCPlatform.isMac ? 0 : (hasAttachments ? 4 : (queuedItems.isEmpty ? 12 : 9)))
                         if isCapsule {
                             trailingActions(streaming: streaming, stopping: stopping, canSend: canSend, compact: true)
                                 .padding(.bottom, 6)
