@@ -51,7 +51,7 @@ final class HappyClawScrollPerformanceUITests: XCTestCase {
     @MainActor
     func testChatHistoryScrollPerformance() throws {
         let app = launchStressApp()
-        let scroll = app.scrollViews["chat-message-scroll"]
+        let scroll = app.chatMessageList
         XCTAssertTrue(scroll.waitForExistence(timeout: 15), "Chat message scroll view must render")
         measureScroll(
             app: app,
