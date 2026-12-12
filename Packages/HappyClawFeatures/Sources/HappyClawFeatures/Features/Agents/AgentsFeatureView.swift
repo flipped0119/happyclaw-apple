@@ -17,6 +17,7 @@ struct AgentsFeatureView: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var searchText = ""
     @State private var selectedProfileId: String?
 
@@ -176,36 +177,50 @@ struct AgentsFeatureView: View {
             if profile.isBuiltIn || (profile.avatarEmoji?.isEmpty ?? true) {
                 HCBrandMark(size: 40)
             } else {
-                Text(profile.avatarEmoji!)
+                Text(profile.avatarEmoji ?? "")
                     .font(.title2)
                     .frame(width: 40, height: 40)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.accentSoft))
+                    .background(HappyClawRadius.lg.shape.fill(palette.accentSoft))
+                    .accessibilityHidden(true)
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
+                // At accessibility sizes the badge moves under the name; beside it the name broke
+                // mid-word ("HappyCl / aw").
+                let nameLayout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    : AnyLayout(HStackLayout(spacing: 6))
+                nameLayout {
                     Text(profile.name)
-                        .font(.subheadline.weight(.semibold))
+                        .hcFont(.meta, weight: .semibold)
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     if profile.isBuiltIn {
                         HCStatusBadge("内置主控", tone: .accent)
                     }
                 }
                 if let identity = profile.identityPrompt, !identity.isEmpty {
                     Text(identity)
-                        .font(.caption)
+                        .hcFont(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
-                HStack(spacing: 8) {
-                    Text(profile.modelSummary ?? "默认模型")
-                    Text("·")
-                    Text("\(profile.workspaceCount) 个工作区")
-                }
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+                // One Text so the line wraps as prose; separate views split into ragged columns.
+                Text(Self.metaLine(model: profile.modelSummary, workspaceCount: profile.workspaceCount))
+                    .hcFont(.micro, weight: .regular)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
             }
+            // Separators start at the text, not at the emoji avatar (an emoji is a Text too).
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         }
         .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+
+    nonisolated static func metaLine(model: String?, workspaceCount: Int) -> String {
+        let trimmed = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return "\(trimmed.isEmpty ? "默认模型" : trimmed) · \(workspaceCount) 个工作区"
     }
 }
 
