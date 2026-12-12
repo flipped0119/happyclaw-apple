@@ -541,11 +541,11 @@ private struct HCLightboxChrome<Actions: View>: ViewModifier {
             .environment(\.colorScheme, .dark)
             .onAppear { visibleStatus = status }
             .task(id: status) {
-                withAnimation(HCMotion.resolve(.easeInOut(duration: 0.2), reduceMotion: reduceMotion)) { visibleStatus = status }
+                withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) { visibleStatus = status }
                 guard let status, status.fadesOut else { return }
                 try? await Task.sleep(for: .seconds(HCLightboxLayout.doneStatusSeconds))
                 guard !Task.isCancelled else { return }
-                withAnimation(HCMotion.resolve(.easeInOut(duration: 0.35), reduceMotion: reduceMotion)) { visibleStatus = nil }
+                withAnimation(HCMotion.resolve(HCMotion.zoom, reduceMotion: reduceMotion)) { visibleStatus = nil }
             }
     }
 }
