@@ -4,30 +4,56 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
-/// The scroll surface of the conversation: the SwiftUI `LazyVStack` list, or on the Mac the
-/// AppKit table (`HCChatListEnginePolicy`). Both feed the same `ChatScrollController`.
+/// The scroll surface of the conversation, drawn by the engine `HCChatListEnginePolicy` picks:
+/// the SwiftUI `LazyVStack` list, the Mac's AppKit table or the iOS `UICollectionView`. All
+/// three feed the same `ChatScrollController`.
 extension ChatFeatureView {
     var listEngine: HCChatListEngine { HCChatListEnginePolicy.current }
 
     /// The engine drawing this surface. The table needs rows to show: the loading placeholder
-    /// and the empty-conversation hero stay on the SwiftUI list.
+    /// and the empty-conversation hero stay on the SwiftUI list. The collection view draws those
+    /// itself.
     var surfaceEngine: HCChatListEngine {
-        guard listEngine == .table, openingPhase == .content,
-              !scene.activeMessages.isEmpty || showsLiveTurn else { return .swiftUI }
-        return .table
+        switch listEngine {
+        case .swiftUI, .collectionView:
+            return listEngine
+        case .table:
+            guard openingPhase == .content, !scene.activeMessages.isEmpty || showsLiveTurn else { return .swiftUI }
+            return .table
+        }
     }
 
+    /// The adapter of the surface on screen.
+    var activeListViewport: any ChatListViewportAdapter {
+        switch surfaceEngine {
+        case .swiftUI: viewport
+        case .table: tableViewport
+        case .collectionView: collectionViewport
+        }
+    }
+
+    /// Only the engine on screen is built: the other surfaces' content (render window, fresh
+    /// rows, pending sends) is never evaluated.
     @ViewBuilder
     var messageScrollSurface: some View {
-        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
-        if surfaceEngine == .table {
-            forwardingScrollEvents(tableScrollSurface)
-        } else {
+        switch surfaceEngine {
+        case .swiftUI:
             forwardingScrollEvents(swiftUIScrollSurface)
+        case .table:
+            #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+            forwardingScrollEvents(tableScrollSurface)
+            #else
+            // Unreachable: the policy never picks the table where AppKit cannot host it.
+            forwardingScrollEvents(swiftUIScrollSurface)
+            #endif
+        case .collectionView:
+            #if canImport(UIKit)
+            forwardingScrollEvents(collectionScrollSurface)
+            #else
+            // Unreachable: the policy never picks the collection view without UIKit.
+            forwardingScrollEvents(swiftUIScrollSurface)
+            #endif
         }
-        #else
-        forwardingScrollEvents(swiftUIScrollSurface)
-        #endif
     }
 
     /// Scope `ScrollViewReader` to the scroll surface so a session switch hands the adapter a
@@ -40,9 +66,6 @@ extension ChatFeatureView {
             ScrollView {
                 swiftUIListContent(timeline: timeline)
             }
-            // iOS / iPadOS: the `UICollectionView` list takes the ScrollView's place; the modifiers
-            // below apply to whichever is drawn.
-            .chatListEngine(self, timeline: timeline)
             .hcSoftScrollEdge()
             .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
             .overlay(alignment: .bottom) { HCFooterFog(color: palette.canvas) }
@@ -88,7 +111,7 @@ extension ChatFeatureView {
             }
             .onAppear {
                 viewport.proxy = proxy
-                mountScrollSurface(activeListViewport)
+                mountScrollSurface(viewport)
             }
         }
     }
@@ -174,7 +197,10 @@ extension ChatFeatureView {
                 if !streaming { collapseRenderWindowIfIdle() }
             }
             .onChange(of: reduceMotion) { _, value in
-                Self.syncReduceMotion(value, viewport: viewport, scroll: scroll, tableViewport: tableViewport)
+                Self.syncReduceMotion(
+                    value, viewport: viewport, scroll: scroll,
+                    tableViewport: tableViewport, collectionViewport: collectionViewport
+                )
             }
             .onChange(of: isKeyboardActive) { _, active in
                 store.isChatKeyboardActive = active
@@ -182,39 +208,23 @@ extension ChatFeatureView {
             }
     }
 
-    /// "Load older messages": tapping loads a page; scrolling it into view loads one only after
-    /// the reader actually scrolled up, deduplicated by the oldest rendered message.
-    func loadOlderButton(renderedStartIndex: Int, oldestId: String?) -> some View {
-        Button {
+    /// "Load older messages" of the SwiftUI list and the Mac table: tapping loads a page;
+    /// scrolling it into view loads one by itself (`ChatLoadOlderAutoPagination`).
+    func loadOlderButton(isLoading: Bool, renderedStartIndex: Int, oldestId: String?) -> some View {
+        ChatLoadOlderButton(isLoading: isLoading) {
             loadOlderMessagesKeepingPosition()
-        } label: {
-            HStack(spacing: 6) {
-                if scene.isLoadingOlderMessages {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.caption)
-                }
-                Text(scene.isLoadingOlderMessages ? "正在加载更早消息…" : "加载更早消息")
-                    .font(.caption.weight(.medium))
-            }
-            .foregroundStyle(palette.textSecondary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .hcPaperCard(cornerRadius: 16)
         }
-        .buttonStyle(.plain)
-        .disabled(scene.isLoadingOlderMessages)
         .onAppear {
-            // Automatic cursor-based pagination ONLY after the user actually scrolled up away from bottom,
-            // deduplicated by oldest message ID so short conversations never enter a reload loop.
-            // 本地放出只跟手指走：初始定位期间远离底部不算，否则打开时会一页页放满。
-            guard !scene.isLoadingOlderMessages,
-                  scroll.isUserScrolling || (scroll.isFarFromBottom && (renderedStartIndex == 0 || (scroll.hasSettledInitialScroll && !scroll.isRestoringAnchor))),
-                  let oldestId,
-                  oldestId != lastAutoPaginatedOldestId else {
-                return
-            }
+            guard ChatLoadOlderAutoPagination.shouldAutoLoad(
+                isLoading: scene.isLoadingOlderMessages,
+                isUserScrolling: scroll.isUserScrolling,
+                isFarFromBottom: scroll.isFarFromBottom,
+                renderedStartIndex: renderedStartIndex,
+                hasSettledInitialScroll: scroll.hasSettledInitialScroll,
+                isRestoringAnchor: scroll.isRestoringAnchor,
+                oldestId: oldestId,
+                lastAutoLoadedOldestId: lastAutoPaginatedOldestId
+            ) else { return }
             lastAutoPaginatedOldestId = oldestId
             loadOlderMessagesKeepingPosition()
         }

@@ -149,30 +149,6 @@ struct ChatCollectionListModel {
     var column: ChatCollectionColumn
 }
 
-/// The reading column every row is laid out in.
-struct ChatCollectionColumn: Equatable {
-    var horizontalPadding: CGFloat
-    var contentMaxWidth: CGFloat
-}
-
-/// Inputs every hosted row depends on besides its own content: a change reconfigures all
-/// visible rows (column width, theme, text size).
-struct ChatCollectionAppearance: Equatable {
-    var column: ChatCollectionColumn
-    var palette: HappyClawPalette
-    var colorScheme: ColorScheme
-    var dynamicTypeSize: DynamicTypeSize
-    var reduceMotion: Bool
-
-    init(column: ChatCollectionColumn, environment: EnvironmentValues) {
-        self.column = column
-        palette = environment.hcPalette
-        colorScheme = environment.colorScheme
-        dynamicTypeSize = environment.dynamicTypeSize
-        reduceMotion = environment.accessibilityReduceMotion
-    }
-}
-
 /// What the list reports back to the chat page and asks of it.
 @MainActor
 struct ChatCollectionCallbacks {

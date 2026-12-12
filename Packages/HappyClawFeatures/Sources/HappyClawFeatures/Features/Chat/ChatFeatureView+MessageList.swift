@@ -170,14 +170,15 @@ extension ChatFeatureView {
                 ChatLoadingPlaceholder()
                     .frame(minHeight: 120)
             } else if timeline.isEmpty && !showsLiveTurn {
-                switch ChatEmptySurface.resolve(chatError: store.chatError) {
-                case .loadFailed(let message): ChatLoadFailedState(message: message)
-                case .hero: emptyConversationHero
-                }
+                emptySurfaceView(ChatEmptySurface.resolve(chatError: store.chatError))
             } else {
                 let rendered = renderWindow.visible(timeline, sessionKey: scene.activeSessionKey, including: renderTargetId)
                 if scene.activeHasMoreMessages || rendered.startIndex > 0 {
-                    loadOlderButton(renderedStartIndex: rendered.startIndex, oldestId: rendered.first?.id)
+                    loadOlderButton(
+                        isLoading: scene.isLoadingOlderMessages,
+                        renderedStartIndex: rendered.startIndex,
+                        oldestId: rendered.first?.id
+                    )
                 }
                 let freshIds = reduceMotion ? [] : freshRows.freshIds(
                     in: rendered, sessionKey: scene.activeSessionKey,
@@ -185,14 +186,11 @@ extension ChatFeatureView {
                 )
                 let rowContext = ChatMessageRowState.Context(store: store, scene: scene)
                 ForEach(rendered) { message in
-                    ChatMessageRow(message: message, state: rowContext.state(for: message)).equatable()
+                    messageRowView(message, state: rowContext.state(for: message))
                         // New tail rows ease in; history, pagination and session switches do not.
                         .transition(freshIds.contains(message.id)
                             ? HCMotion.freshRowTransition(isUserRow: !message.isFromMe, reduceMotion: reduceMotion)
                             : .identity)
-                        // One container per message so UI tests can address a row by id.
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("chat-message-\(message.id)")
                         .id(message.id)
                         .onScrollVisibilityChange(threshold: 0.01) { visible in
                             viewport.tracker.setVisible(message.id, visible)
@@ -206,8 +204,7 @@ extension ChatFeatureView {
                 }
                 if showsLiveTurn {
                     if !store.wsConnected && liveTurn.isActivelyRunning {
-                        Label("实时输出已中断，重连后将同步", systemImage: "wifi.slash")
-                            .font(.caption).foregroundStyle(palette.warning)
+                        liveConnectionNotice
                     }
                     ChatLiveStreamingTurnRow()
                         .id(ChatTableRow.liveTurnId)

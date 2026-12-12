@@ -343,10 +343,12 @@ struct ChatFeatureView: View {
         _ value: Bool,
         viewport: SwiftUIChatViewportAdapter,
         scroll: ChatScrollController,
-        tableViewport: TableChatViewportAdapter? = nil
+        tableViewport: TableChatViewportAdapter? = nil,
+        collectionViewport: CollectionChatViewportAdapter? = nil
     ) {
         viewport.reduceMotion = { value }
         tableViewport?.reduceMotion = { value }
+        collectionViewport?.reduceMotion = { value }
         scroll.environment.reduceMotion = { value }
     }
 

@@ -170,26 +170,4 @@ final class ChatTableRowMeasurer {
         return size.height.isFinite ? size.height : 0
     }
 }
-
-/// The environment values that change how rows look. When any of them changes every row is
-/// re-rendered and re-measured; other environment changes reach only rows that change anyway.
-struct ChatTableEnvironmentFingerprint: Equatable {
-    var palette: HappyClawPalette
-    var colorScheme: ColorScheme
-    var colorSchemeContrast: ColorSchemeContrast
-    var dynamicTypeSize: DynamicTypeSize
-    var reduceMotion: Bool
-    var legibilityWeight: LegibilityWeight?
-    var layoutDirection: LayoutDirection
-
-    init(_ environment: EnvironmentValues) {
-        palette = environment.hcPalette
-        colorScheme = environment.colorScheme
-        colorSchemeContrast = environment.colorSchemeContrast
-        dynamicTypeSize = environment.dynamicTypeSize
-        reduceMotion = environment.accessibilityReduceMotion
-        legibilityWeight = environment.legibilityWeight
-        layoutDirection = environment.layoutDirection
-    }
-}
 #endif

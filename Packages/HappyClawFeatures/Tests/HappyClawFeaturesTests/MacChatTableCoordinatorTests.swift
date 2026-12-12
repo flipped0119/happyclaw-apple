@@ -15,9 +15,16 @@ struct MacChatTableCoordinatorTests {
     static let rowHeight: CGFloat = 60
     static let tallHeight: CGFloat = 200
 
+    /// Holds the scroll events the coordinator scheduled for the next run-loop turn.
+    @MainActor
+    private final class ScrollEventTurns {
+        var waiting: [@MainActor () -> Void] = []
+    }
+
     @MainActor
     private final class Fixture {
         let clock = ManualTestClock()
+        private let turns = ScrollEventTurns()
         let coordinator: MacChatTableCoordinator
         let adapter = TableChatViewportAdapter()
         let scrollView: ChatTableScrollView
@@ -26,7 +33,8 @@ struct MacChatTableCoordinatorTests {
         var buckets: [HCChatScrollPolicy.BottomBucket] = []
 
         init(width: CGFloat = 420, height: CGFloat = 400) {
-            coordinator = MacChatTableCoordinator(clock: clock)
+            let turns = turns
+            coordinator = MacChatTableCoordinator(clock: clock, scheduleScrollEvents: { turns.waiting.append($0) })
             scrollView = coordinator.makeScrollView()
             resize(width: width, height: height)
         }
@@ -61,6 +69,15 @@ struct MacChatTableCoordinatorTests {
 
         var geometry: ChatTableGeometry? { coordinator.tableGeometry }
 
+        var hasScheduledScrollEvents: Bool { !turns.waiting.isEmpty }
+
+        /// Runs the next run-loop turn: the scroll events reach the page.
+        func nextTurn() {
+            let work = turns.waiting
+            turns.waiting.removeAll()
+            for item in work { item() }
+        }
+
         func minY(_ id: String) -> CGFloat? {
             guard let index = coordinator.indexById[id] else { return nil }
             return coordinator.tableView?.rect(ofRow: index).minY
@@ -94,6 +111,7 @@ struct MacChatTableCoordinatorTests {
         #expect(f.coordinator.heights.height(for: "m39") == Self.rowHeight + ChatTableRow.rowSpacing)
         #expect(f.adapter.host === f.coordinator)
         #expect(f.adapter.isOnScreen("m39"))
+        f.nextTurn()
         #expect(f.buckets.last?.isWithinReArm == true)
     }
 
@@ -175,6 +193,7 @@ struct MacChatTableCoordinatorTests {
         f.coordinator.liveScrollDidStart()
         f.coordinator.handlePhaseInput(.wheel(phase: .none, momentum: .began))
         f.coordinator.liveScrollDidEnd()
+        f.nextTurn()
         #expect(f.phases == [.interacting, .decelerating, .idle])
         f.coordinator.dismantle()
         #expect(f.adapter.host == nil)
@@ -203,6 +222,34 @@ struct MacChatTableCoordinatorTests {
         f.resize(width: 420, height: 400)
         #expect(!f.coordinator.opensAtBottomWhenSized)
         #expect(try #require(f.geometry).distanceFromBottom < 0.5)
+    }
+
+    /// Should-fix review: `update → apply → restore → viewportDidChange` used to call the page's
+    /// `onScrollSample` synchronously, writing SwiftUI state during `updateNSView`.
+    @Test("Rows applied in an update report their geometry on the next run-loop turn, not during the update")
+    func scrollSamplesWaitForTheNextTurn() {
+        let f = Fixture()
+        f.update(Self.rows(Self.ids(0..<40)))
+        #expect(f.buckets.isEmpty)
+        #expect(f.hasScheduledScrollEvents)
+        f.nextTurn()
+        #expect(f.buckets.count == 1)
+        // Several updates within one turn reach the page as one sample.
+        f.update(Self.rows(Self.ids(0..<41)))
+        f.update(Self.rows(Self.ids(0..<42)))
+        #expect(f.buckets.count == 1)
+        f.nextTurn()
+        #expect(f.buckets.count <= 2)
+        #expect(!f.hasScheduledScrollEvents)
+    }
+
+    @Test("A dismantled table delivers nothing that was still waiting")
+    func dismantleDropsWaitingEvents() {
+        let f = Fixture()
+        f.update(Self.rows(Self.ids(0..<40)))
+        f.coordinator.dismantle()
+        f.nextTurn()
+        #expect(f.buckets.isEmpty)
     }
 }
 #endif

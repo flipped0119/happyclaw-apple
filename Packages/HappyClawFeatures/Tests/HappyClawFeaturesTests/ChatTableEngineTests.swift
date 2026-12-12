@@ -33,23 +33,47 @@ private func rows(_ ids: [String], liveTurn: Bool = false, error: String? = nil,
 struct ChatListEnginePolicyTests {
     @Test("The table engine is the default where AppKit is available; everything else keeps SwiftUI")
     func defaults() {
-        #expect(HCChatListEnginePolicy.resolve(supportsTable: true, override: nil) == .table)
-        #expect(HCChatListEnginePolicy.resolve(supportsTable: false, override: nil) == .swiftUI)
-        #expect(HCChatListEnginePolicy.macDefault == .table)
         #if canImport(AppKit) && !targetEnvironment(macCatalyst)
-        #expect(HCChatListEnginePolicy.platformSupportsTable)
+        #expect(HCChatListEnginePolicy.platformDefault == .table)
+        #expect(HCChatListEnginePolicy.isSupported(.table))
+        #expect(HCChatListEnginePolicy.resolve(override: nil, platformDefault: .table) == .table)
         #else
-        #expect(!HCChatListEnginePolicy.platformSupportsTable)
+        #expect(!HCChatListEnginePolicy.isSupported(.table))
         #endif
+        #expect(HCChatListEnginePolicy.resolve(override: nil, platformDefault: .swiftUI) == .swiftUI)
     }
 
     @Test("A defaults override can roll one machine back; unknown values and unsupported platforms are ignored")
     func overrides() {
-        #expect(HCChatListEnginePolicy.resolve(supportsTable: true, override: "swiftui") == .swiftUI)
-        #expect(HCChatListEnginePolicy.resolve(supportsTable: true, override: "SwiftUI") == .swiftUI)
-        #expect(HCChatListEnginePolicy.resolve(supportsTable: true, override: "table") == .table)
-        #expect(HCChatListEnginePolicy.resolve(supportsTable: true, override: "collection") == .table)
-        #expect(HCChatListEnginePolicy.resolve(supportsTable: false, override: "table") == .swiftUI)
+        let platform = HCChatListEnginePolicy.platformDefault
+        #expect(HCChatListEnginePolicy.resolve(override: "swiftui", platformDefault: platform) == .swiftUI)
+        #expect(HCChatListEnginePolicy.resolve(override: "SwiftUI", platformDefault: platform) == .swiftUI)
+        #expect(HCChatListEnginePolicy.resolve(override: "bogus", platformDefault: platform) == platform)
+        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+        #expect(HCChatListEnginePolicy.resolve(override: "table", platformDefault: .swiftUI) == .table)
+        // The UIKit engine cannot run in the native Mac app.
+        #expect(HCChatListEnginePolicy.resolve(override: "collection", platformDefault: .table) == .table)
+        #else
+        #expect(HCChatListEnginePolicy.resolve(override: "table", platformDefault: .swiftUI) == .swiftUI)
+        #endif
+    }
+
+    @Test("An explicit launch argument wins over the defaults override, even when it names the platform default")
+    func launchArgumentBeatsDefaults() {
+        // Regression: an argument equal to the platform default used to fall through to defaults.
+        let platform = HCChatListEnginePolicy.platformDefault
+        let explicit = ["app", "--chat-list-engine=\(platform.rawValue)"]
+        #expect(HCChatListEnginePolicy.resolve(arguments: explicit, defaultsOverride: "swiftui", platformDefault: platform) == platform)
+        #expect(HCChatListEnginePolicy.resolve(
+            arguments: ["--chat-list-engine=swiftui"], defaultsOverride: platform.rawValue, platformDefault: platform
+        ) == .swiftUI)
+        // Without an argument the defaults override applies.
+        #expect(HCChatListEnginePolicy.resolve(arguments: ["app"], defaultsOverride: "swiftui", platformDefault: platform) == .swiftUI)
+        #expect(HCChatListEnginePolicy.resolve(arguments: ["app"], defaultsOverride: nil, platformDefault: platform) == platform)
+        // A present but unknown argument still decides: it does not hand over to defaults.
+        #expect(HCChatListEnginePolicy.resolve(
+            arguments: ["--chat-list-engine=bogus"], defaultsOverride: "swiftui", platformDefault: platform
+        ) == platform)
     }
 
     @Test("The surface identity changes with the engine, and stays as before for the SwiftUI list")
@@ -79,7 +103,7 @@ struct ChatTableRowDiffTests {
             ChatTableRow.topSpacerId, ChatTableRow.loadOlderId, "a", "b",
             ChatTableRow.connectionWarningId, ChatTableRow.liveTurnId, ChatTableRow.errorId, ChatTableRow.bottomSpacerId,
         ])
-        #expect(list[1].kind == .loadOlder(isLoading: true))
+        #expect(list[1].kind == .loadOlder(isLoading: true, oldestId: "a", renderedStartIndex: 0))
         #expect(list.compactMap(\.messageId) == ["a", "b"])
         #expect(ChatTableRow.bottomSpacerId == SwiftUIChatViewportAdapter.bottomAnchorId)
     }
@@ -93,7 +117,7 @@ struct ChatTableRowDiffTests {
         #expect(list[1].spacingBelow + (list.last?.fixedHeight ?? 0) == 44)
         #expect(list.first?.spacingBelow == 0)
         #expect(!list[0].isAnchorCandidate && list[1].isAnchorCandidate)
-        #expect(ChatTableRow(id: ChatTableRow.loadOlderId, kind: .loadOlder(isLoading: false)).isMeasurableOffscreen == false)
+        #expect(ChatTableRow(id: ChatTableRow.loadOlderId, kind: .loadOlder(isLoading: false, oldestId: nil, renderedStartIndex: 0)).isMeasurableOffscreen == false)
     }
 
     @Test("No connection warning without a live turn, and duplicate message ids keep the first row")

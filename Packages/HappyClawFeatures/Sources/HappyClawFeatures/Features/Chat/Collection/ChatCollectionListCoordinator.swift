@@ -125,16 +125,14 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
         collectionView.suppressesLayoutCorrections = true
         dataSource.apply(snapshot, animatingDifferences: false)
         collectionView.layoutNow()
-        let geometry = collectionView.geometry
-        if following {
-            if !geometry.isAt(geometry.maxOffsetY) { collectionView.setContentOffsetY(geometry.maxOffsetY, animated: false) }
-        } else if let anchor, let frame = collectionView.frame(of: anchor.id),
-                  let target = geometry.compensatedOffset(
-                      anchorOldMinY: anchor.minY,
-                      anchorNewMinY: frame.minY,
-                      alreadyShifted: geometry.contentOffsetY - offsetBefore
-                  ) {
-            collectionView.setContentOffsetY(geometry.clamped(target), animated: false)
+        if let target = ChatCollectionSnapshotLanding.offset(
+            isFollowing: following,
+            anchor: anchor,
+            anchorNewMinY: anchor.flatMap { collectionView.frame(of: $0.id)?.minY },
+            offsetBefore: offsetBefore,
+            geometry: collectionView.geometry
+        ) {
+            collectionView.setContentOffsetY(target, animated: false)
         }
         collectionView.suppressesLayoutCorrections = false
         collectionView.layoutNow()
@@ -157,7 +155,7 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
         let row = model.view(content)
         let environment = environment
         cell.contentConfiguration = UIHostingConfiguration {
-            ChatCollectionHostedRow(environment: environment) {
+            ChatCollectionHostedRow(rowID: id, environment: environment) {
                 row
                     .padding(.horizontal, appearance.column.horizontalPadding)
                     .frame(maxWidth: appearance.column.contentMaxWidth)
@@ -192,8 +190,11 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
         if needsAccessibilityRefresh {
             // The collection view's accessibility container keeps the rows it last read until it
             // scrolls; without this, VoiceOver and UI tests do not see rows that were just added.
+            // Nobody reads it while assistive technology (VoiceOver, an attached UI test) is off.
             needsAccessibilityRefresh = false
-            UIAccessibility.post(notification: .layoutChanged, argument: nil)
+            if accessibilityEnabled == true || UIAccessibility.isVoiceOverRunning {
+                UIAccessibility.post(notification: .layoutChanged, argument: nil)
+            }
         }
         let underTopBar = geometry.isContentUnderTopBar
         if underTopBar != reportedUnderTopBar {
@@ -259,22 +260,6 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
     func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
         self.collectionView?.isAnimatingProgrammaticScroll = false
         setPhase(.idle)
-    }
-}
-
-/// Hands a hosted row the chat page's environment (store, scene, palette, row handlers): a
-/// `UIHostingConfiguration` inside a `UIViewRepresentable` does not inherit it. The hosting
-/// cell's own accessibility state wins, so rows configured before assistive technology (or a UI
-/// test) attached still publish their accessibility content.
-struct ChatCollectionHostedRow<Content: View>: View {
-    let environment: EnvironmentValues
-    @ViewBuilder let content: Content
-    @Environment(\.accessibilityEnabled) private var accessibilityEnabled
-
-    var body: some View {
-        content
-            .environment(\.self, environment)
-            .environment(\.accessibilityEnabled, accessibilityEnabled)
     }
 }
 #endif

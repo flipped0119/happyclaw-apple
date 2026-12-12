@@ -33,17 +33,20 @@ enum HCChatListEnginePolicy {
     }
 
     /// The engine this process uses; resolved once so a list never switches engines mid-life.
-    static let current: Engine = {
-        let fromArguments = resolve(arguments: ProcessInfo.processInfo.arguments, platformDefault: platformDefault)
-        if fromArguments != platformDefault { return fromArguments }
-        return resolve(override: UserDefaults.standard.string(forKey: overrideDefaultsKey), platformDefault: platformDefault)
-    }()
+    static let current: Engine = resolve(
+        arguments: ProcessInfo.processInfo.arguments,
+        defaultsOverride: UserDefaults.standard.string(forKey: overrideDefaultsKey),
+        platformDefault: platformDefault
+    )
 
-    /// The last `--chat-list-engine=` argument wins; an unknown value, or an engine the platform cannot host,
-    /// falls back to `platformDefault`.
-    static func resolve(arguments: [String], platformDefault: Engine) -> Engine {
-        let raw = arguments.last(where: { $0.hasPrefix(launchArgumentPrefix) })?.dropFirst(launchArgumentPrefix.count)
-        return resolve(override: raw.map(String.init), platformDefault: platformDefault)
+    /// An explicit `--chat-list-engine=` argument decides (the last one wins), even when it names
+    /// the platform default; only without one does the `defaultsOverride` apply. An unknown value,
+    /// or an engine the platform cannot host, falls back to `platformDefault`.
+    static func resolve(arguments: [String], defaultsOverride: String? = nil, platformDefault: Engine) -> Engine {
+        guard let argument = arguments.last(where: { $0.hasPrefix(launchArgumentPrefix) }) else {
+            return resolve(override: defaultsOverride, platformDefault: platformDefault)
+        }
+        return resolve(override: String(argument.dropFirst(launchArgumentPrefix.count)), platformDefault: platformDefault)
     }
 
     /// `override` names an engine; unknown values, or an engine the platform cannot host, are ignored.
@@ -53,15 +56,6 @@ enum HCChatListEnginePolicy {
         }
         return engine
     }
-
-    /// Mac engine's original entry point: a platform without the table engine always gets SwiftUI.
-    static func resolve(supportsTable: Bool, override: String?) -> Engine {
-        guard supportsTable else { return .swiftUI }
-        if let override, let forced = Engine(rawValue: override.lowercased()), forced != .collectionView { return forced }
-        return .table
-    }
-
-    static var platformSupportsTable: Bool { isSupported(.table) }
 
     static func isSupported(_ engine: Engine) -> Bool {
         switch engine {

@@ -135,3 +135,29 @@ enum ChatCollectionMetrics {
     /// Starting estimate for an unmeasured row; rows self-size once they are laid out.
     static let estimatedRowHeight: CGFloat = 160
 }
+
+/// Where the collection list puts its offset after a structural snapshot apply (rows inserted
+/// or removed): a following reader lands on the bottom, everyone else keeps the row they were
+/// reading where it was (an older page prepended above it, rows inserted or removed above it).
+enum ChatCollectionSnapshotLanding {
+    /// `anchor` was captured before the apply with the offset `offsetBefore`; `anchorNewMinY` is
+    /// the anchor row's frame after it and `geometry` the list after it. `nil` leaves the offset.
+    static func offset(
+        isFollowing: Bool,
+        anchor: ChatCollectionAnchor?,
+        anchorNewMinY: CGFloat?,
+        offsetBefore: CGFloat,
+        geometry: ChatCollectionGeometry
+    ) -> CGFloat? {
+        if isFollowing {
+            return geometry.isAt(geometry.maxOffsetY) ? nil : geometry.maxOffsetY
+        }
+        guard let anchor, let anchorNewMinY,
+              let target = geometry.compensatedOffset(
+                  anchorOldMinY: anchor.minY,
+                  anchorNewMinY: anchorNewMinY,
+                  alreadyShifted: geometry.contentOffsetY - offsetBefore
+              ) else { return nil }
+        return geometry.clamped(target)
+    }
+}

@@ -1,0 +1,91 @@
+import Foundation
+import HappyClawCore
+
+/// Hands a native list's scroll phases and geometry samples to the chat page on the next
+/// run-loop turn.
+///
+/// The Mac table measures, restores its anchor and scrolls from inside `updateNSView`; reporting
+/// the resulting geometry synchronously wrote the page's SwiftUI state (`isContentUnderTopBar`,
+/// the controller's bucket, the render window) during a view update. Events wait for the next
+/// turn instead, the way the collection view's geometry reports do, and keep their order: a
+/// phase change is delivered before the samples that followed it. Consecutive samples coalesce
+/// into one, delivered against the last sample the page heard.
+@MainActor
+final class ChatScrollEventRelay {
+    typealias PhaseKind = HCChatScrollPolicy.ScrollPhaseKind
+    typealias Scheduler = (@escaping @MainActor () -> Void) -> Void
+
+    enum Event: Equatable {
+        case phase(old: PhaseKind, new: PhaseKind)
+        case sample(ScrollSample)
+    }
+
+    var onScrollPhase: (PhaseKind, PhaseKind) -> Void = { _, _ in }
+    var onScrollSample: (ScrollSample, ScrollSample) -> Void = { _, _ in }
+
+    /// Waiting for the next turn, in order.
+    private(set) var pending: [Event] = []
+    /// The last sample the page heard; the first one is compared with an empty viewport.
+    private(set) var delivered = ScrollSample(
+        isContentUnderTopBar: false,
+        band: ChatFeatureView.VisibleBand(top: 0, bottom: 0, contentHeight: 0),
+        bucket: nil
+    )
+    private var flushScheduled = false
+    private var isCancelled = false
+    private let schedule: Scheduler
+
+    init(schedule: @escaping Scheduler = ChatScrollEventRelay.nextRunLoopTurn) {
+        self.schedule = schedule
+    }
+
+    nonisolated static func nextRunLoopTurn(_ work: @escaping @MainActor () -> Void) {
+        RunLoop.main.perform(inModes: [.common]) {
+            MainActor.assumeIsolated { work() }
+        }
+    }
+
+    func phaseChanged(old: PhaseKind, new: PhaseKind) {
+        enqueue(.phase(old: old, new: new))
+    }
+
+    func sampleChanged(_ sample: ScrollSample) {
+        if case .sample = pending.last {
+            pending[pending.count - 1] = .sample(sample)
+            return
+        }
+        enqueue(.sample(sample))
+    }
+
+    /// The list was dismantled: drop what is waiting and deliver nothing more.
+    func cancel() {
+        isCancelled = true
+        pending.removeAll()
+    }
+
+    func flush() {
+        flushScheduled = false
+        guard !isCancelled else { return }
+        let events = pending
+        pending.removeAll()
+        for event in events {
+            switch event {
+            case let .phase(old, new):
+                onScrollPhase(old, new)
+            case let .sample(sample):
+                guard sample != delivered else { continue }
+                let old = delivered
+                delivered = sample
+                onScrollSample(old, sample)
+            }
+        }
+    }
+
+    private func enqueue(_ event: Event) {
+        guard !isCancelled else { return }
+        pending.append(event)
+        guard !flushScheduled else { return }
+        flushScheduled = true
+        schedule { [weak self] in self?.flush() }
+    }
+}

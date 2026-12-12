@@ -202,6 +202,30 @@ struct CollectionChatViewportAdapterTests {
         #expect(surface.geometry.isAt(surface.geometry.maxOffsetY))
     }
 
+    /// Nit review: the collection adapter was not wired to `syncReduceMotion`, so jumps kept
+    /// animating with Reduce Motion on.
+    @Test func reduceMotionLandsWithoutAnimation() {
+        let surface = FakeCollectionSurface()
+        surface.addRows(30)
+        let adapter = makeAdapter(surface)
+        ChatFeatureView.syncReduceMotion(
+            true, viewport: SwiftUIChatViewportAdapter(), scroll: ChatScrollController(clock: ManualTestClock()),
+            collectionViewport: adapter
+        )
+        adapter.scrollToBottom(animated: true)
+        adapter.scrollTo("m3", anchor: .top, animated: true)
+        #expect(!surface.offsets.isEmpty)
+        #expect(surface.offsets.allSatisfy { !$0.animated })
+
+        ChatFeatureView.syncReduceMotion(
+            false, viewport: SwiftUIChatViewportAdapter(), scroll: ChatScrollController(clock: ManualTestClock()),
+            collectionViewport: adapter
+        )
+        surface.offsets.removeAll()
+        adapter.scrollToBottom(animated: true)
+        #expect(surface.offsets.map(\.animated) == [true])
+    }
+
     private func message(_ id: String) -> ChatMessage {
         ChatMessage(id: id, chatJid: "c", sender: "s", senderName: "S", content: id, timestamp: "2026-12-01T00:00:00Z", isFromMe: true)
     }

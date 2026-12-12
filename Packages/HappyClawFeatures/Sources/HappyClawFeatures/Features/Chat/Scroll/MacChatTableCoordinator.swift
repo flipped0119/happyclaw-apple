@@ -20,17 +20,23 @@ final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NSTableVie
     /// Waits for the wheel idle timer and the prefetch ticks; injectable like the controller's.
     let clock: any Clock<Duration>
 
-    init(clock: any Clock<Duration> = ContinuousClock()) {
+    /// Scroll phases and geometry samples for the chat page, delivered on the next run-loop
+    /// turn: the table scrolls from inside `updateNSView`, where the page must not change state.
+    let scrollEvents: ChatScrollEventRelay
+
+    init(
+        clock: any Clock<Duration> = ContinuousClock(),
+        scheduleScrollEvents: @escaping ChatScrollEventRelay.Scheduler = ChatScrollEventRelay.nextRunLoopTurn
+    ) {
         self.clock = clock
+        scrollEvents = ChatScrollEventRelay(schedule: scheduleScrollEvents)
         super.init()
     }
 
     private var environment = EnvironmentValues()
-    private var fingerprint: ChatTableEnvironmentFingerprint?
+    private var fingerprint: ChatRowEnvironmentFingerprint?
     private var environmentGeneration = 0
     private var rowContent: (ChatTableRow) -> AnyView = { _ in AnyView(EmptyView()) }
-    var onScrollPhase: (HCChatScrollPolicy.ScrollPhaseKind, HCChatScrollPolicy.ScrollPhaseKind) -> Void = { _, _ in }
-    var onScrollSample: (ScrollSample, ScrollSample) -> Void = { _, _ in }
     private(set) weak var adapter: TableChatViewportAdapter?
     var followsBottom = true
     private var reduceMotion = false
@@ -117,15 +123,15 @@ final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NSTableVie
 
     func update(from view: MacChatTableView, environment newEnvironment: EnvironmentValues) {
         rowContent = view.rowContent
-        onScrollPhase = view.onScrollPhase
-        onScrollSample = view.onScrollSample
+        scrollEvents.onScrollPhase = view.onScrollPhase
+        scrollEvents.onScrollSample = view.onScrollSample
         reduceMotion = view.reduceMotion
         if followsBottom != view.followsBottom {
             followsBottom = view.followsBottom
             lastAnchor = captureAnchor()
         }
         environment = newEnvironment
-        let newFingerprint = ChatTableEnvironmentFingerprint(newEnvironment)
+        let newFingerprint = ChatRowEnvironmentFingerprint(newEnvironment)
         var refreshAll = false
         if newFingerprint != fingerprint {
             refreshAll = fingerprint != nil
@@ -144,6 +150,7 @@ final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NSTableVie
 
     func dismantle() {
         NotificationCenter.default.removeObserver(self)
+        scrollEvents.cancel()
         wheelIdleTask?.cancel()
         wheelIdleTask = nil
         prefetchTask?.cancel()

@@ -40,15 +40,18 @@ final class CollectionChatViewportAdapter: ChatListViewportAdapter {
     static let maxLandingPasses = 4
 
     weak var surface: (any ChatCollectionSurface)?
+    /// Live accessibility Reduce Motion preference supplied by the hosting `ChatFeatureView`:
+    /// while it is on, every command lands without animation.
+    var reduceMotion: () -> Bool = { false }
     /// The latest command that arrived before the surface could scroll.
     private(set) var pendingCommand: Command?
 
     init() {}
 
-    func scrollToBottom(animated: Bool) { run(.bottom(animated: animated)) }
+    func scrollToBottom(animated: Bool) { run(.bottom(animated: animated && !reduceMotion())) }
 
     func scrollTo(_ messageId: String, anchor: ChatScrollAnchor, animated: Bool) {
-        run(.row(messageId, anchor, animated: animated))
+        run(.row(messageId, anchor, animated: animated && !reduceMotion()))
     }
 
     /// Reloads in place; the controller lands again right away.

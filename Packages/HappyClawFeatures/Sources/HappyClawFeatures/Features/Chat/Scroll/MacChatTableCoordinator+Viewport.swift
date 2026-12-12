@@ -237,7 +237,7 @@ extension MacChatTableCoordinator: ChatTableViewportHost {
 
     func handlePhaseInput(_ input: ChatTableScrollPhaseTracker.Input) {
         if let change = phaseTracker.handle(input) {
-            onScrollPhase(change.old, change.new)
+            scrollEvents.phaseChanged(old: change.old, new: change.new)
             if change.new == .idle {
                 scheduleMeasurePass()
                 schedulePrefetch()
@@ -256,19 +256,15 @@ extension MacChatTableCoordinator: ChatTableViewportHost {
         }
     }
 
-    /// Records where the reader is and tells the chat view what changed (top bar, bottom bucket).
+    /// Records where the reader is and tells the chat view what changed (top bar, bottom bucket)
+    /// on the next run-loop turn (`ChatScrollEventRelay`).
     func viewportDidChange() {
         guard let geometry = tableGeometry else { return }
         lastAnchor = captureAnchor()
         let sample = ScrollSample(geometry)
-        let old = lastSample ?? ScrollSample(
-            isContentUnderTopBar: false,
-            band: ChatFeatureView.VisibleBand(top: 0, bottom: 0, contentHeight: 0),
-            bucket: nil
-        )
-        guard sample != old else { return }
+        guard sample != lastSample else { return }
         lastSample = sample
-        onScrollSample(old, sample)
+        scrollEvents.sampleChanged(sample)
     }
 }
 #endif

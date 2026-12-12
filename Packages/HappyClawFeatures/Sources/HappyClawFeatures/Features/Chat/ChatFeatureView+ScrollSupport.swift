@@ -24,7 +24,10 @@ extension ChatFeatureView {
             messagesForSession: { store.messagesBySessionKey[$0] ?? [] },
             reduceMotion: { [reduceMotion] in reduceMotion }
         )
-        Self.syncReduceMotion(reduceMotion, viewport: viewport, scroll: scroll, tableViewport: tableViewport)
+        Self.syncReduceMotion(
+            reduceMotion, viewport: viewport, scroll: scroll,
+            tableViewport: tableViewport, collectionViewport: collectionViewport
+        )
         #if os(macOS)
         scroll.environment.allowsIdleDeceleration = true
         #endif
@@ -59,7 +62,7 @@ extension ChatFeatureView {
 
     /// Loads an older page and keeps the row the reader was looking at in place.
     func loadOlderMessagesKeepingPosition() {
-        let anchorId = (scroll.adapter ?? viewport).topVisibleId(in: scene.activeMessages)
+        let anchorId = (scroll.adapter ?? activeListViewport).topVisibleId(in: scene.activeMessages)
         let ticket = scroll.beginPagination()
         let key = scene.activeSessionKey
         // 本地还有未渲染的更早消息时先放出它们，不走网络。

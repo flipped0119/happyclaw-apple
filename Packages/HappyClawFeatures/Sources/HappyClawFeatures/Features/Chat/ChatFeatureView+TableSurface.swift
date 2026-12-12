@@ -15,6 +15,7 @@ extension ChatFeatureView {
         let rowContext = ChatMessageRowState.Context(store: store, scene: scene)
         let rows = ChatTableRow.timeline(
             messages: rendered,
+            renderedStartIndex: rendered.startIndex,
             state: { rowContext.state(for: $0) },
             showsLoadOlder: scene.activeHasMoreMessages || rendered.startIndex > 0,
             isLoadingOlder: scene.isLoadingOlderMessages,
@@ -26,17 +27,13 @@ extension ChatFeatureView {
             in: rendered, sessionKey: scene.activeSessionKey,
             isPending: { store.pendingOutgoing[$0] != nil }
         )
-        let renderedStartIndex = rendered.startIndex
-        let oldestId = rendered.first?.id
         return MacChatTableView(
             rows: rows,
             adapter: tableViewport,
             followsBottom: followsBottomOnSizeChange,
             freshIds: freshIds,
             reduceMotion: reduceMotion,
-            rowContent: { row in
-                tableRowContent(row, renderedStartIndex: renderedStartIndex, oldestId: oldestId)
-            },
+            rowContent: { tableRowContent($0) },
             onScrollPhase: { old, new in
                 scroll.handle(.scrollPhaseChanged(old: old, new: new))
             },
@@ -57,30 +54,14 @@ extension ChatFeatureView {
         }
     }
 
-    /// One row of the table, laid out like the `LazyVStack` lays it out.
-    func tableRowContent(_ row: ChatTableRow, renderedStartIndex: Int, oldestId: String?) -> AnyView {
+    /// One row of the table, laid out like the `LazyVStack` lays it out. The load-older row reads
+    /// its pagination inputs from the row itself: a cell showing an equal row is not rebuilt.
+    func tableRowContent(_ row: ChatTableRow) -> AnyView {
         let content: AnyView
-        switch row.kind {
-        case .topSpacer, .bottomSpacer:
-            content = AnyView(EmptyView())
-        case .loadOlder:
-            content = AnyView(loadOlderButton(renderedStartIndex: renderedStartIndex, oldestId: oldestId))
-        case let .message(message, state):
-            content = AnyView(
-                ChatMessageRow(message: message, state: state).equatable()
-                    // One container per message so UI tests can address a row by id.
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("chat-message-\(message.id)")
-            )
-        case .connectionWarning:
-            content = AnyView(
-                Label("实时输出已中断，重连后将同步", systemImage: "wifi.slash")
-                    .font(.caption).foregroundStyle(palette.warning)
-            )
-        case .liveTurn:
-            content = AnyView(ChatLiveStreamingTurnRow())
-        case let .error(message):
-            content = AnyView(ChatErrorBanner(message: message))
+        if case let .loadOlder(isLoading, oldestId, renderedStartIndex) = row.kind {
+            content = AnyView(loadOlderButton(isLoading: isLoading, renderedStartIndex: renderedStartIndex, oldestId: oldestId))
+        } else {
+            content = row.listContent.map(listRowView) ?? AnyView(EmptyView())
         }
         return AnyView(
             content

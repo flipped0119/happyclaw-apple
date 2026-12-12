@@ -10,7 +10,10 @@ import HappyClawKit
 struct ChatTableRow: Equatable, Identifiable {
     enum Kind: Equatable {
         case topSpacer
-        case loadOlder(isLoading: Bool)
+        /// Carries what its auto-pagination checks: a cell that shows an equal row is not
+        /// rebuilt (`ChatTableCellView.show`), so the row must change when a page lands or its
+        /// `onAppear` would keep the first page's oldest id and never load the next one.
+        case loadOlder(isLoading: Bool, oldestId: String?, renderedStartIndex: Int)
         case message(ChatMessage, ChatMessageRowState)
         case connectionWarning
         case liveTurn
@@ -71,8 +74,10 @@ struct ChatTableRow: Equatable, Identifiable {
 
     /// The rows of a non-empty conversation, in the order the `LazyVStack` lays them out.
     /// Duplicate message ids keep their first occurrence: the table needs unique row ids.
+    /// `renderedStartIndex` is where `messages` starts in the session's local timeline.
     static func timeline<Messages: Sequence>(
         messages: Messages,
+        renderedStartIndex: Int = 0,
         state: (ChatMessage) -> ChatMessageRowState,
         showsLoadOlder: Bool,
         isLoadingOlder: Bool,
@@ -81,7 +86,12 @@ struct ChatTableRow: Equatable, Identifiable {
         error: String?
     ) -> [ChatTableRow] where Messages.Element == ChatMessage {
         var rows = [ChatTableRow(id: topSpacerId, kind: .topSpacer)]
-        if showsLoadOlder { rows.append(ChatTableRow(id: loadOlderId, kind: .loadOlder(isLoading: isLoadingOlder))) }
+        if showsLoadOlder {
+            let oldestId = messages.first(where: { _ in true })?.id
+            rows.append(ChatTableRow(id: loadOlderId, kind: .loadOlder(
+                isLoading: isLoadingOlder, oldestId: oldestId, renderedStartIndex: renderedStartIndex
+            )))
+        }
         var seen: Set<String> = [topSpacerId, loadOlderId, connectionWarningId, liveTurnId, errorId, bottomSpacerId]
         for message in messages where seen.insert(message.id).inserted {
             rows.append(ChatTableRow(id: message.id, kind: .message(message, state(message))))

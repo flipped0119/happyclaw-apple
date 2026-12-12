@@ -3,37 +3,29 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawKit
 
-extension ChatFeatureView {
-    /// The adapter of the engine this process draws the list with (`HCChatListEnginePolicy`).
-    var activeListViewport: any ChatListViewportAdapter {
-        switch HCChatListEnginePolicy.current {
-        case .collectionView: collectionViewport
-        // The Mac table mounts its own adapter (`tableScrollSurface`); this surface is the SwiftUI one.
-        case .swiftUI, .table: viewport
-        }
-    }
-}
-
-extension View {
-    /// Engine-selection seam of the message list: the SwiftUI `ScrollView` it is applied to, or
-    /// the platform-native list in its place. Modifiers after it (sheets, overlays, environment)
-    /// apply to whichever engine is drawn.
-    @ViewBuilder
-    func chatListEngine(_ chat: ChatFeatureView, timeline: [ChatMessage]) -> some View {
-        #if canImport(UIKit)
-        if HCChatListEnginePolicy.current == .collectionView {
-            chat.collectionMessageList(timeline: timeline)
-        } else {
-            self
-        }
-        #else
-        self
-        #endif
-    }
-}
-
 #if canImport(UIKit)
 extension ChatFeatureView {
+    /// The iOS / iPadOS engine's surface: the same overlays and controller wiring as the SwiftUI
+    /// list, drawn by `ChatCollectionList`. The collection view sets its own accessibility
+    /// identifier (`chat-message-scroll`), edge effects and keyboard dismissal.
+    var collectionScrollSurface: some View {
+        collectionMessageList(timeline: scene.activeMessages)
+            .hcSoftScrollEdge()
+            .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
+            .overlay(alignment: .bottom) { HCFooterFog(color: palette.canvas) }
+            // Row expand/collapse flags and row sheets live at list scope so a recycled row
+            // comes back with its state on its first frame.
+            .environment(\.chatRowUIState, rowUIState)
+            .modifier(ChatRowActionPresenter(action: $rowAction))
+            .environment(\.chatRowPin, rowPin)
+            .overlay(alignment: .bottom) {
+                ChatScrollOverlay(scroll: scroll, showsLiveTurn: showsLiveTurn, horizontalPadding: horizontalPadding)
+            }
+            .onAppear {
+                mountScrollSurface(collectionViewport)
+            }
+    }
+
     /// The `UICollectionView` list. It shows the whole local timeline: cells are reused, so the
     /// render window that bounds the `LazyVStack` is not needed and its row count never grows.
     func collectionMessageList(timeline: [ChatMessage]) -> some View {
@@ -85,33 +77,10 @@ extension ChatFeatureView {
     }
 
     func collectionRowView(_ content: ChatCollectionRowContent) -> AnyView {
-        switch content {
-        case .loading:
-            return AnyView(ChatLoadingPlaceholder().frame(minHeight: 120))
-        case let .emptyState(surface, _):
-            switch surface {
-            case let .loadFailed(message): return AnyView(ChatLoadFailedState(message: message))
-            case .hero: return AnyView(emptyConversationHero)
-            }
-        case let .loadOlder(isLoading):
-            return AnyView(ChatCollectionLoadOlderButton(isLoading: isLoading) { loadOlderInCollection() })
-        case let .message(message, state):
-            return AnyView(
-                ChatMessageRow(message: message, state: state).equatable()
-                    // One container per message so UI tests can address a row by id.
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("chat-message-\(message.id)")
-            )
-        case .liveNotice:
-            return AnyView(
-                Label("实时输出已中断，重连后将同步", systemImage: "wifi.slash")
-                    .font(.caption).foregroundStyle(palette.warning)
-            )
-        case .liveTurn:
-            return AnyView(ChatLiveStreamingTurnRow())
-        case let .errorBanner(message):
-            return AnyView(ChatErrorBanner(message: message))
+        if case let .loadOlder(isLoading) = content {
+            return AnyView(ChatLoadOlderButton(isLoading: isLoading) { loadOlderInCollection() })
         }
+        return content.listContent.map(listRowView) ?? AnyView(EmptyView())
     }
 
     var collectionCallbacks: ChatCollectionCallbacks {
@@ -159,46 +128,4 @@ extension ChatFeatureView {
     }
 }
 
-/// "加载更早消息" row of the collection list.
-struct ChatCollectionLoadOlderButton: View {
-    let isLoading: Bool
-    let action: () -> Void
-    @Environment(\.hcPalette) private var palette
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if isLoading {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "clock.arrow.circlepath").font(.caption)
-                }
-                Text(isLoading ? "正在加载更早消息…" : "加载更早消息")
-                    .font(.caption.weight(.medium))
-            }
-            .foregroundStyle(palette.textSecondary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .hcPaperCard(cornerRadius: 16)
-        }
-        .buttonStyle(.plain)
-        .disabled(isLoading)
-    }
-}
 #endif
-
-/// When the collection list's pagination row fetches the next older page by itself.
-enum ChatCollectionPagination {
-    static func shouldAutoLoad(
-        isLoading: Bool,
-        hasOlderMessages: Bool,
-        isUserScrolling: Bool,
-        isFarFromBottom: Bool,
-        oldestId: String?,
-        lastAutoLoadedOldestId: String?
-    ) -> Bool {
-        guard !isLoading, hasOlderMessages, isUserScrolling || isFarFromBottom,
-              let oldestId, oldestId != lastAutoLoadedOldestId else { return false }
-        return true
-    }
-}
