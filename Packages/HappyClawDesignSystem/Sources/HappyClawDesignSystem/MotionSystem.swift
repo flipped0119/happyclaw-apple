@@ -67,7 +67,11 @@ public enum HCMotion {
         guard !reduceMotion else { return .identity }
         let insertion: AnyTransition = isUserRow ? .opacity.combined(with: .offset(y: 8)) : .opacity
         return .asymmetric(insertion: insertion, removal: .identity)
+            .animation(freshRow)
     }
+
+    /// Entrance timing for a fresh chat row.
+    public static let freshRow: Animation = .smooth(duration: 0.22, extraBounce: 0)
 }
 
 public extension View {

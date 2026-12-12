@@ -108,8 +108,16 @@ extension ChatFeatureView {
                                     loadOlderMessagesKeepingPosition()
                                 }
                             }
+                            let freshIds = reduceMotion ? [] : freshRows.freshIds(
+                                in: rendered, sessionKey: scene.activeSessionKey,
+                                isPending: { store.pendingOutgoing[$0] != nil }
+                            )
                             ForEach(rendered) { message in
                                 ChatMessageRow(message: message, state: ChatMessageRowState(message: message, store: store, scene: scene)).equatable()
+                                    // New tail rows ease in; history, pagination and session switches do not.
+                                    .transition(freshIds.contains(message.id)
+                                        ? HCMotion.freshRowTransition(isUserRow: !message.isFromMe, reduceMotion: reduceMotion)
+                                        : .identity)
                                     // One container per message so UI tests can address a row by id.
                                     .accessibilityElement(children: .contain)
                                     .accessibilityIdentifier("chat-message-\(message.id)")
@@ -173,7 +181,8 @@ extension ChatFeatureView {
                 //   WITHOUT manual `proxy.scrollTo` loops fighting ScrollView's contentOffset!
                 .defaultScrollAnchor(.top, for: .alignment)
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .defaultScrollAnchor(.bottom, for: .sizeChanges)
+                .defaultScrollAnchor(scroll.followLatch.isFollowing && !rowPin.isSettling ? .bottom : nil, for: .sizeChanges)
+                .environment(\.chatRowPin, rowPin)
                 .scrollDismissesKeyboard(.interactively)
                 .onScrollPhaseChange { oldPhase, newPhase in
                     scroll.handle(.scrollPhaseChanged(old: .init(oldPhase), new: .init(newPhase)))
@@ -393,6 +402,9 @@ extension ChatFeatureView {
                 inChatSearchQuery = ""
                 cachedSearchMatchIds = []
             }
+            .onChange(of: FreshRowsKey(sessionKey: scene.activeSessionKey, ids: scene.activeMessages.suffix(4).map(\.id)), initial: true) { _, key in
+                freshRows.observe(scene.activeMessages.suffix(ChatRenderWindow.pageSize).map(\.id), sessionKey: key.sessionKey)
+            }
             .onChange(of: scene.activeMessages.isEmpty, initial: true) { _, _ in
                 renderWindow.anchor(scene.activeMessages, sessionKey: scene.activeSessionKey)
             }
@@ -415,4 +427,10 @@ extension ChatFeatureView {
                 store.isChatKeyboardActive = false
             }
     }
+}
+
+/// What `ChatFreshRows` re-observes on: the session and its newest rows.
+struct FreshRowsKey: Equatable {
+    let sessionKey: String?
+    let ids: [String]
 }

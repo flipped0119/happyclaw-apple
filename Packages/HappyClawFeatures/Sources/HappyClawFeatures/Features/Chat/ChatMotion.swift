@@ -1,0 +1,94 @@
+import Foundation
+import SwiftUI
+import HappyClawDesignSystem
+import HappyClawKit
+
+/// Keeps a tapped row in place while its disclosure expands or collapses (adapted from nwverse/persona
+/// `ChatPin` and Hermex `ChatScrollPolicy`, MIT). The list normally anchors size changes to the bottom so
+/// a following reader stays on the newest message; during a disclosure that would push the tapped row up
+/// or down under the finger. `hold()` drops the size-change anchor for the length of the animation, so
+/// content grows below the row instead.
+@MainActor
+@Observable
+final class ChatRowPin {
+    static let settleDuration: Duration = .milliseconds(350)
+
+    private(set) var isSettling = false
+    @ObservationIgnored private var generation = 0
+
+    func hold() {
+        generation += 1
+        let mine = generation
+        isSettling = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.settleDuration)
+            guard let self, self.generation == mine else { return }
+            self.isSettling = false
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var chatRowPin: ChatRowPin?
+}
+
+/// Which rows enter with `HCMotion.freshRowTransition`: rows appended at the tail of the session that was
+/// already on screen, stamped within the last `window`. History, pagination (rows added at the head),
+/// session switches and the first render of a session all appear without motion.
+struct ChatFreshRows: Equatable {
+    static let window: TimeInterval = 3
+
+    private(set) var sessionKey: String?
+    private(set) var known: Set<String> = []
+
+    /// Records what is on screen now; call after each change of the rendered ids.
+    mutating func observe(_ ids: [String], sessionKey: String?) {
+        if sessionKey != self.sessionKey {
+            self.sessionKey = sessionKey
+            known = Set(ids)
+        } else {
+            known.formUnion(ids)
+        }
+    }
+
+    /// The ids of the new tail rows of `rendered` that should animate in: the unbroken run of unseen rows at
+    /// the end, each pending or stamped within `window`.
+    func freshIds<Messages: BidirectionalCollection<ChatMessage>>(
+        in rendered: Messages, sessionKey: String?, isPending: (String) -> Bool, now: Date = Date()
+    ) -> Set<String> {
+        guard sessionKey == self.sessionKey, !known.isEmpty else { return [] }
+        var fresh: Set<String> = []
+        for message in rendered.reversed() {
+            guard !known.contains(message.id) else { break }
+            let recent = isPending(message.id)
+                || Self.parse(message.displayTimestamp).map { now.timeIntervalSince($0) <= Self.window } ?? false
+            if recent { fresh.insert(message.id) }
+        }
+        return fresh
+    }
+
+    static func parse(_ value: String) -> Date? {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fractional.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+    }
+}
+
+/// "发送中…" that only appears when a send takes noticeably long, so a fast send never flashes it.
+struct DelayedSendingIndicator: View {
+    static let delay: Duration = .milliseconds(600)
+    @State private var visible = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if visible {
+                ProgressView().controlSize(.small)
+                Text("发送中…").font(.caption)
+            }
+        }
+        .task {
+            try? await Task.sleep(for: Self.delay)
+            visible = true
+        }
+    }
+}

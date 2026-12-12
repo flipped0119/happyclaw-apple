@@ -14,6 +14,7 @@ Adapted components in `Packages/HappyClawDesignSystem/Sources/HappyClawDesignSys
 - `HCTaskRows` / `HCTaskItem` — adapted from `apple/Packages/BeautifulUI/Sources/BeautifulUI/Components/TaskRows.swift` (live subagent/workflow progress capsules with pending/running/completed/failed states and expandable detail rows).
 - `HCConfirmationQueue` — adapted from `apple/Persona/App/PhoneConfirmations.swift` (FIFO single-dialog confirmation queue backed by `CheckedContinuation`).
 - `HCToastCapsule` — adapted from `apple/Persona/DesignSystem/Toasts.swift` (semantic Liquid Glass toast capsule with action hit-targets).
+- `StreamReveal` / `StreamWords` (`Packages/HappyClawKit/Sources/HappyClawKit/`) — adapted from `apple/Packages/PersonaKit/Sources/PersonaKit/StreamReveal.swift` and `StreamWords.swift` (even, word-by-word reveal of a streaming reply).
 - `HCStateCache` / `HCCoalescedRefresh` (`Packages/HappyClawCore/Sources/HappyClawCore/StateCache.swift`) — adapted from `apple/Packages/PersonaWire/Sources/PersonaWire/StateCache.swift` and `apple/Persona/App/CoalescedRefresh.swift` (serial atomic SWR disk snapshots and coalesced refresh deduplication).
 
 ## Hermex (`uzairansaruzi/hermex`)

@@ -14,6 +14,7 @@ struct ChatMessageRow: View {
     @Environment(SceneSession.self) private var scene: SceneSession?
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.chatRowPin) private var rowPin
     #if DEBUG
     @Environment(\.renderProbeScope) private var probeScope
     #endif
@@ -254,8 +255,7 @@ struct ChatMessageRow: View {
                         HStack {
                             switch pending {
                             case .sending:
-                                ProgressView().controlSize(.small)
-                                Text("发送中…").font(.caption)
+                                DelayedSendingIndicator()
                             case .blocked(let headID):
                                 Label("被前面的失败消息阻塞", systemImage: "pause.circle").foregroundStyle(palette.warning)
                                 Button("重试队首") { Task { if let scene { await scene.retryPendingMessage(headID) } else { await store.retryPendingMessage(headID) } } }
@@ -298,6 +298,7 @@ struct ChatMessageRow: View {
                             if foldable {
                                 Button {
                                     HCHaptics.light()
+                                    rowPin?.hold()
                                     withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                                         userBubbleExpanded.wrappedValue.toggle()
                                     }
