@@ -2,6 +2,7 @@
 @testable import HappyClawFeatures
 import Testing
 import HappyClawCore
+import HappyClawKit
 import SwiftUI
 
 @Suite("Conversation list round-3 redesign: chips, preview, badge")
