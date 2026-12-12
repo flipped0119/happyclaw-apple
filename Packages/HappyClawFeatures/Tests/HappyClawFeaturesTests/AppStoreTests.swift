@@ -3411,7 +3411,8 @@ struct AppStoreTests {
         coldStore.serverURLString = "https://claw.example.com"
         coldStore.activateIdentity(serverURL: "https://claw.example.com", username: "alice")
         coldStore.scheduleHydrateCachedMessages(for: "web:home#agent:s1")
-        await waitUntil(timeoutMs: 1_500) {
+        // Shared CI runners take >10x longer than a local Mac here; returns as soon as hydration lands.
+        await waitUntil(timeoutMs: 10_000) {
             coldStore.messagesBySessionKey["web:home#agent:s1"]?.first?.id == "srv-msg-1"
         }
         #expect(coldStore.messagesBySessionKey["web:home#agent:s1"]?.first?.id == "srv-msg-1")
