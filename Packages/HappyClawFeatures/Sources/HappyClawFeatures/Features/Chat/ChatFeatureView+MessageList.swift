@@ -317,6 +317,11 @@ extension ChatFeatureView {
                             HCInteractionTiming.endAfterFirstFrame(.messageSend, scope: scene.timingScope)
                         }
                     }
+                    .onChange(of: timelineShape) { old, new in
+                        if ChatTimelineShape.isReshaped(from: old, to: new) {
+                            scroll.handle(.timelineReshaped)
+                        }
+                    }
                     .onChange(of: scene.activeFollowUps.count) { oldCount, newCount in
                         if HCInteractionTimingPolicy.shouldEndMessageSendOnFollowUpCountChange(
                             oldCount: oldCount,
@@ -430,6 +435,17 @@ extension ChatFeatureView {
                 scroll.handle(.disappeared)
                 store.isChatKeyboardActive = false
             }
+    }
+}
+
+extension ChatFeatureView {
+    /// The rendered tail the list lays out, for `ChatTimelineShape.isReshaped`.
+    var timelineShape: ChatTimelineShape {
+        ChatTimelineShape(
+            sessionKey: scene.activeSessionKey,
+            rendered: renderWindow.visible(scene.activeMessages, sessionKey: scene.activeSessionKey, including: renderTargetId),
+            showsLiveTurn: showsLiveTurn
+        )
     }
 }
 
