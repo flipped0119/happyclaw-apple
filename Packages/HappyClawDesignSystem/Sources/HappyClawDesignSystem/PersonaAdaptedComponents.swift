@@ -9,28 +9,27 @@ import HappyClawDesignTokens
 /// Uses iOS 26 `Button(role: .close)` with primary ink so dark Liquid Glass bars keep legible contrast,
 /// plus keyboard `Esc` dismissal.
 public struct HCSheetClose: ToolbarContent {
-    private let id: String
-    private let disabled: Bool
-    private let doneOnMac: Bool
+    private let id: String, disabled: Bool, doneOnMac: Bool
     private let action: () -> Void
 
     /// `doneOnMac`: read-only sheets close with 完成 on macOS; sheets that discard input keep 取消.
     public init(id: String = "hc-sheet-close", disabled: Bool = false, doneOnMac: Bool = false, action: @escaping () -> Void) {
-        self.id = id
-        self.disabled = disabled
-        self.doneOnMac = doneOnMac
-        self.action = action
+        (self.id, self.disabled, self.doneOnMac, self.action) = (id, disabled, doneOnMac, action)
     }
 
     public var body: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
+        // A Mac 完成 is the sheet's default button (trailing, accent, Return); a hidden twin keeps Esc closing it.
+        ToolbarItem(placement: isMacDone ? .confirmationAction : .cancellationAction) {
             closeButton
-                .tint(Color.primary)
+                .tint(isMacDone ? nil : Color.primary)
                 .disabled(disabled)
-                .keyboardShortcut(.cancelAction)
+                .keyboardShortcut(isMacDone ? .defaultAction : .cancelAction)
                 .accessibilityIdentifier(id)
+                .background { if isMacDone { Button("", action: action).keyboardShortcut(.cancelAction).disabled(disabled).opacity(0).frame(width: 0, height: 0).accessibilityHidden(true) } }
         }
     }
+
+    private var isMacDone: Bool { HCPlatform.isMac && doneOnMac }
 
     @ViewBuilder
     private var closeButton: some View {

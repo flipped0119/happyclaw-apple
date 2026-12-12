@@ -196,7 +196,10 @@ struct SessionsListContentView: View {
 
     /// Regular width means the iPad split-view sidebar, whose bar is only about 280pt wide.
     private var scopeTitleMaxWidth: CGFloat {
-        horizontalSizeClass == .regular ? 84 : 220
+        HCiPadOnMacChromePolicy.scopeTitleMaxWidth(
+            isActive: HCiPadOnMacChromePolicy.isActive,
+            isRegularWidth: horizontalSizeClass == .regular
+        )
     }
 
     private func scopeTitleMenu(_ layout: HCConversationListToolbarLayout) -> some View {
@@ -397,7 +400,7 @@ struct SessionsListContentView: View {
         .scrollContentBackground(.hidden)
         .contentMargins(
             .horizontal,
-            SessionCardMetrics.sideMargin(forListWidth: listWidth),
+            HCiPadOnMacChromePolicy.cardListSideMargin(isActive: HCiPadOnMacChromePolicy.isActive, listWidth: listWidth),
             for: .scrollContent
         )
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { listWidth = $0 }

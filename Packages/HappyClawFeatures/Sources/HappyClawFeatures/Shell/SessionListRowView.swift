@@ -69,7 +69,7 @@ struct SessionListRowView: View, Equatable {
         .listRowInsets(
             isCompactDesktop
                 ? EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
-                : EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 16)
+                : EdgeInsets(top: rowStyle.verticalInset, leading: 12, bottom: rowStyle.verticalInset, trailing: 16)
         )
         .listRowSeparatorTint(palette.border.opacity(0.6))
         .listRowBackground(rowBackground)
@@ -157,6 +157,15 @@ struct SessionListRowView: View, Equatable {
     /// Keeps a readable slice of the preview in narrow columns (iPad sidebar); the tag truncates instead.
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    private var rowStyle: HCiPadOnMacChromePolicy.RowStyle {
+        HCiPadOnMacChromePolicy.rowStyle(isActive: HCiPadOnMacChromePolicy.isActive)
+    }
+
+    /// The status shown as a capsule at the end of the second line (iPhone / iPad).
+    private var pillStatus: SessionRowTrailingStatus? {
+        rowStyle.statusReplacesTime ? nil : state.trailingStatus
+    }
+
     private var rowBackground: Color {
         if state.isSelected { return palette.accentSoft.opacity(0.45) }
         return palette.canvas
@@ -232,7 +241,19 @@ struct SessionListRowView: View, Equatable {
                         .truncationMode(.tail)
                         .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                     Spacer(minLength: 8)
-                    if let timeLabel = state.timeLabel {
+                    if rowStyle.statusReplacesTime, let status = state.trailingStatus {
+                        // The time slot carried the unread accent; keep the cue as a leading dot.
+                        if state.isUnread {
+                            Circle().fill(palette.accent).frame(width: 6, height: 6)
+                                // Centre the dot on the footnote x-height instead of resting on the baseline.
+                                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 3 }
+                        }
+                        Text(status.label)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(statusColor(status))
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                    } else if let timeLabel = state.timeLabel {
                         Text(timeLabel)
                             .font(.footnote.monospacedDigit())
                             .foregroundStyle(state.isUnread ? palette.accent : palette.textMuted)
@@ -243,12 +264,12 @@ struct SessionListRowView: View, Equatable {
                 let hasSecondLine = state.workspaceTag != nil || state.preview?.isEmpty == false
                 if dynamicTypeSize >= .xxLarge {
                     if hasSecondLine { secondLine }
-                    if let status = state.trailingStatus { statusPill(status) }
-                } else if hasSecondLine || state.trailingStatus != nil {
+                    if let status = pillStatus { statusPill(status) }
+                } else if hasSecondLine || pillStatus != nil {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         if hasSecondLine { secondLine }
                         Spacer(minLength: 0)
-                        if let status = state.trailingStatus {
+                        if let status = pillStatus {
                             statusPill(status).layoutPriority(1)
                         }
                     }

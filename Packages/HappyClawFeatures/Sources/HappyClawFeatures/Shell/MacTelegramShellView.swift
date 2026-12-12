@@ -625,14 +625,25 @@ struct MacTelegramShellView: View {
                     AgentProfileDetailView(profile: profile)
                 } else {
                     ContentUnavailableView("选择一个智能体", systemImage: "sparkles")
+                        .navigationTitle("智能体")
                 }
             }
         case .automations:
             NavigationStack {
                 if let item = resolvedSelectedAutomation, let account = scene.accountSession {
                     AutomationDetailView(original: item, account: account)
+                } else if !trimmedQuery.isEmpty {
+                    ContentUnavailableView.search(text: trimmedQuery)
+                        .navigationTitle("自动化")
                 } else {
-                    AutomationsFeatureView()
+                    ContentUnavailableView {
+                        Label("暂无定时自动化", systemImage: "bolt.badge.clock")
+                    } description: {
+                        Text("创建按 Cron 或固定间隔自动执行的任务。")
+                    } actions: {
+                        OpenInWebButton(title: "在 Web 中新建定时自动化", route: .automations, systemImage: "plus")
+                    }
+                    .navigationTitle("自动化")
                 }
             }
         case .platform:

@@ -41,7 +41,7 @@ extension SessionsListContentView {
             Circle()
                 .fill(store.wsConnected ? palette.success : palette.warning)
                 .frame(width: 6, height: 6)
-            Text(store.wsConnected ? "实时在线" : "重连中")
+            Text(store.wsConnected ? "已连接" : "重连中")
                 .font(.caption2)
                 .foregroundStyle(store.wsConnected ? palette.success : palette.textMuted)
         }
