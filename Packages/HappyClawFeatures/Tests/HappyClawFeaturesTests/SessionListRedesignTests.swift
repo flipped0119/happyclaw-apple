@@ -71,7 +71,7 @@ struct SessionListRedesignTests {
             foldsIdleWhenCollapsed: true
         )
         #expect(rows.map(\.id) == ["ws-header#web:p", "web:p#s2", "ws-idle#web:p"])
-        if case .idleFold(_, let count) = rows.last { #expect(count == 3) } else { Issue.record("no fold row") }
+        if case .idleFold(_, let count)? = rows.last?.kind { #expect(count == 3) } else { Issue.record("no fold row") }
         let groups = HCWorkspaceDirectoryLayout.groups(rows)
         #expect(groups.count == 1)
         #expect(groups.first?.rows.count == 2)
