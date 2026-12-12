@@ -21,8 +21,17 @@ extension SessionsListContentView {
                 store.isSessionRunning(workspaceJid: wsJid, sessionId: session.id)
                     || store.isSessionStopping(workspaceJid: wsJid, sessionId: session.id)
             },
+            // Folding hides only idle sessions: anything that wants attention stays out.
             keepsVisibleWhenFolded: { wsJid, session in
-                scene.selectedWorkspaceJid == wsJid && scene.selectedSessionId == session.id
+                if scene.selectedWorkspaceJid == wsJid && scene.selectedSessionId == session.id { return true }
+                if session.status == "error" { return true }
+                let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: session.id)
+                let shared = store.sharedData
+                return shared.waitingQuestionSessionKeys.contains(key)
+                    || shared.workItemsStore.waitingAnswerKeys.contains(key)
+                    || shared.systemRunFailures[key] == true
+                    || shared.usageLimitWaits[key] != nil
+                    || shared.systemUnreadCompletedAt[key] != nil
             }
         )
     }
