@@ -78,8 +78,21 @@ struct ChatConversationTapResigner: UIViewRepresentable {
         // The fling stops on touch down, so record it then; by the time the tap ends the list
         // is no longer decelerating.
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            // A tap inside an editable text view (the composer) places the caret or starts a
+            // selection; it must never also drop the keyboard.
+            if Self.isInsideEditableText(touch.view) { return false }
             touchStoppedFling = installedOn?.isDecelerating ?? false
             return true
+        }
+
+        static func isInsideEditableText(_ view: UIView?) -> Bool {
+            var node = view
+            while let current = node {
+                if let textView = current as? UITextView, textView.isEditable { return true }
+                if current is UITextField { return true }
+                node = current.superview
+            }
+            return false
         }
 
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }

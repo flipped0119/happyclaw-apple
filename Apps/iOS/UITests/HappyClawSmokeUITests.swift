@@ -221,7 +221,7 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(sidebarBar.waitForExistence(timeout: 6), "Conversation sidebar must appear")
 
         // 2. The layout toggle lives in the list's "⋯" menu, which closes after each tap.
-        for label in ["按工作区目录查看", "切换到对话流", "按工作区目录查看"] {
+        for label in ["按工作区分组", "平铺显示对话", "按工作区分组"] {
             app.conversationListAction(app.buttons[label], timeout: 5).tap()
         }
 

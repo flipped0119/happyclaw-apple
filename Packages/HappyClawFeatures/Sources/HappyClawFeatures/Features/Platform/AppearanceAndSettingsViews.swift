@@ -296,7 +296,9 @@ struct AppearanceSettingsView: View {
                 Text("代码块与 Diff 高亮")
             }
 
-            // 6. Composer & Keyboard Preferences
+            // 6. Composer & Keyboard Preferences. Only the Mac honours it: on iPhone / iPad the
+            // on-screen Return always inserts a newline (HCComposerLayoutPolicy.touchReturnKeySends).
+            if HCPlatform.isMac {
             Section {
                 Toggle(isOn: $preferences.appearance.returnKeySendsMessage) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -312,6 +314,7 @@ struct AppearanceSettingsView: View {
                 .listRowBackground(palette.surface)
             } header: {
                 Text("输入与快捷键")
+            }
             }
 
             // 7. Assistant Icon Style, Brand Accent & Haptics

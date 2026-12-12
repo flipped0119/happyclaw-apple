@@ -9,50 +9,49 @@ import HappyClawDesignTokens
 /// Uses iOS 26 `Button(role: .close)` with primary ink so dark Liquid Glass bars keep legible contrast,
 /// plus keyboard `Esc` dismissal.
 public struct HCSheetClose: ToolbarContent {
-    private let id: String
-    private let disabled: Bool
+    private let id: String, disabled: Bool, doneOnMac: Bool
     private let action: () -> Void
 
-    public init(id: String = "hc-sheet-close", disabled: Bool = false, action: @escaping () -> Void) {
-        self.id = id
-        self.disabled = disabled
-        self.action = action
+    /// `doneOnMac`: read-only sheets close with 完成 on macOS; sheets that discard input keep 取消.
+    public init(id: String = "hc-sheet-close", disabled: Bool = false, doneOnMac: Bool = false, action: @escaping () -> Void) {
+        (self.id, self.disabled, self.doneOnMac, self.action) = (id, disabled, doneOnMac, action)
     }
 
     public var body: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
+        // A Mac 完成 is the sheet's default button (trailing, accent, Return); a hidden twin keeps Esc closing it.
+        ToolbarItem(placement: isMacDone ? .confirmationAction : .cancellationAction) {
             closeButton
-                .tint(Color.primary)
+                .tint(isMacDone ? nil : Color.primary)
                 .disabled(disabled)
-                .keyboardShortcut(.cancelAction)
-                .accessibilityLabel(Text("关闭"))
+                .keyboardShortcut(isMacDone ? .defaultAction : .cancelAction)
                 .accessibilityIdentifier(id)
+                .background { if isMacDone { Button("", action: action).keyboardShortcut(.cancelAction).disabled(disabled).opacity(0).frame(width: 0, height: 0).accessibilityHidden(true) } }
         }
     }
 
+    private var isMacDone: Bool { HCPlatform.isMac && doneOnMac }
+
     @ViewBuilder
     private var closeButton: some View {
-        #if compiler(>=6.2)
+        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+        // Mac sheets use a worded Cancel button (System Settings, Xcode); an icon-only ✕ reads as an iPad leftover.
+        Button(doneOnMac ? "完成" : "取消", role: doneOnMac ? nil : .cancel, action: action)
+        #elseif compiler(>=6.2)
         if #available(iOS 26.0, macOS 26.0, *) {
-            Button(role: .close, action: action) {
-                Image(systemName: "xmark")
-                    .hcScaledFont(size: 14, weight: .semibold)
-                    .foregroundStyle(Color.primary)
-            }
+            Button(role: .close, action: action) { xmark }
         } else {
-            Button(action: action) {
-                Image(systemName: "xmark")
-                    .hcScaledFont(size: 14, weight: .semibold)
-                    .foregroundStyle(Color.primary)
-            }
+            Button(action: action) { xmark }
         }
         #else
-        Button(action: action) {
-            Image(systemName: "xmark")
-                .hcScaledFont(size: 14, weight: .semibold)
-                .foregroundStyle(Color.primary)
-        }
+        Button(action: action) { xmark }
         #endif
+    }
+
+    private var xmark: some View {
+        Image(systemName: "xmark")
+            .hcScaledFont(size: 14, weight: .semibold)
+            .foregroundStyle(Color.primary)
+            .accessibilityLabel(Text("关闭"))
     }
 }
 

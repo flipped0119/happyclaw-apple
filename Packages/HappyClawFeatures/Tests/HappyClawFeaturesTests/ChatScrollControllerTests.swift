@@ -410,6 +410,38 @@ struct ChatScrollControllerTests {
         #expect(h.controller.hasUnseenBottomContent)
         #expect(!h.adapter.commands.contains(.bottom(animated: true)))
     }
+
+    @Test("Steer reshapes the tail while following: the list lands on the newest row again")
+    func steerReshapeWhileFollowingSettlesAtBottom() async {
+        let h = Harness()
+        await h.mountSettled()
+        #expect(h.controller.followLatch.isFollowing)
+        // The steered follow-up shows up between existing rows; the viewport went blank.
+        h.messages.insert(Harness.message("steer"), at: h.messages.count - 1)
+        h.adapter.showBlank()
+        h.controller.handle(.timelineReshaped)
+        #expect(h.adapter.commands.first == .bottom(animated: false))
+        await h.clock.run(for: .seconds(2))
+        #expect(h.adapter.commands.contains(.row(h.tailId, .bottom, animated: false)))
+        #expect(h.controller.followLatch.isFollowing)
+    }
+
+    @Test("Steer reshapes the tail while reading history: the reader's position is left alone")
+    func steerReshapeWhileReadingKeepsPosition() async {
+        let h = Harness()
+        await h.mountSettled()
+        h.adapter.distanceFromBottom = 400
+        h.adapter.onScreen = []
+        h.controller.handle(.scrollPhaseChanged(old: .idle, new: .interacting))
+        h.controller.handle(.bucketChanged(.init(isWithinReArm: false, isFarFromBottom: true, isStranded: false)))
+        h.controller.handle(.scrollPhaseChanged(old: .interacting, new: .idle))
+        h.adapter.commands.removeAll()
+        h.messages.insert(Harness.message("steer"), at: h.messages.count - 1)
+        h.controller.handle(.timelineReshaped)
+        await h.clock.run(for: .seconds(1))
+        #expect(h.adapter.commands.isEmpty)
+        #expect(!h.controller.followLatch.isFollowing)
+    }
 }
 
 @MainActor

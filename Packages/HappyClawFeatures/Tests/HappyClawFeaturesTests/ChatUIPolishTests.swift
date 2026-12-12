@@ -14,7 +14,16 @@ struct ChatUIPolishTests {
         #expect(ChatErrorText.display("") == "出了点问题，请稍后重试。")
         // Already-explained messages pass through untouched.
         #expect(ChatErrorText.display("会话不存在或已被删除") == "会话不存在或已被删除")
-        #expect(ChatErrorText.display("model quota exceeded for this hour") == "model quota exceeded for this hour")
+        // Unknown English keeps the original wording behind a Chinese explanation.
+        #expect(ChatErrorText.display("model quota exceeded for this hour") == "请求失败：model quota exceeded for this hour")
+        #expect(ChatErrorText.display("Unauthorized") == "登录已过期，请重新登录。")
+    }
+
+    @Test("An empty conversation whose history failed to load shows a failure state, not the welcome hero")
+    func emptyConversationLoadFailure() {
+        #expect(ChatEmptySurface.resolve(chatError: nil) == .hero)
+        #expect(ChatEmptySurface.resolve(chatError: "  ") == .hero)
+        #expect(ChatEmptySurface.resolve(chatError: "not found") == .loadFailed("not found"))
     }
 
     @Test("A send that clears the binding mid-composition discards the IME composition instead of keeping the pinyin")

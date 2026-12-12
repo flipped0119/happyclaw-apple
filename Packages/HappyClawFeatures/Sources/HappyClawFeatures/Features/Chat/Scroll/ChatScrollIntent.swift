@@ -66,6 +66,9 @@ enum ChatScrollEvent: Equatable, Sendable {
     case disappeared
     /// The last message id changed.
     case messagesArrived(oldTailId: String?, newTailId: String?)
+    /// Rows near the tail were inserted, removed or reordered, or the live turn row went away
+    /// (steer / send-now of a queued message), without being a plain append.
+    case timelineReshaped
     /// Messages arrived from cache or network, or the session was selected.
     case placementRequested
     /// Streaming text or steps grew.

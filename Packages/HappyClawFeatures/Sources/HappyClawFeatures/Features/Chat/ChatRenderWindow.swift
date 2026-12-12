@@ -15,6 +15,10 @@ struct ChatRenderWindow: Equatable {
 
     private(set) var sessionKey: String?
     private(set) var startId: String?
+    /// 起点及其后几行的 id。起点被替换（乐观消息、合成回复换成服务端 id）时按仍在的下一行
+    /// 定位，不靠条数：固定之后尾部又追加过消息，条数回推会把起点往下挪、从顶部撤掉已渲染的行。
+    private(set) var startNeighborIds: [String] = []
+    static let neighborCount = 8
     /// 固定时从 `startId` 到末尾的条数；`startId` 被删除或换了 id 时按它保住已渲染的行数。
     private(set) var pinnedSuffixCount = 0
 
@@ -95,6 +99,7 @@ struct ChatRenderWindow: Equatable {
     ) where Message.ID == String {
         self.sessionKey = sessionKey
         startId = messages[index].id
+        startNeighborIds = messages[index...].prefix(Self.neighborCount).map(\.id)
         pinnedSuffixCount = messages.count - index
     }
 
@@ -104,14 +109,19 @@ struct ChatRenderWindow: Equatable {
         including targetId: String?
     ) -> Int where Message.ID == String {
         var start = max(0, messages.count - Self.pageSize)
-        if sessionKey == self.sessionKey, let startId {
-            let pinned = messages.firstIndex(where: { $0.id == startId })
-                ?? max(0, messages.count - pinnedSuffixCount)
-            start = min(start, pinned)
+        if sessionKey == self.sessionKey, startId != nil {
+            start = min(start, pinnedStart(in: messages))
         }
         if let targetId, let target = messages.firstIndex(where: { $0.id == targetId }) {
             start = min(start, max(0, target - Self.targetMargin))
         }
         return start
+    }
+
+    private func pinnedStart<Message: Identifiable>(in messages: [Message]) -> Int where Message.ID == String {
+        for (offset, id) in startNeighborIds.enumerated() {
+            if let index = messages.firstIndex(where: { $0.id == id }) { return max(0, index - offset) }
+        }
+        return max(0, messages.count - pinnedSuffixCount)
     }
 }

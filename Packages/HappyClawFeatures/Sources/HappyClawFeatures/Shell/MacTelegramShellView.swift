@@ -84,7 +84,7 @@ struct MacTelegramShellView: View {
                     case .automations:
                         macAutomationsSidebarList
                     case .platform:
-                        macTelegramSettingsSidebar
+                        MacSettingsSidebarView(searchText: sidebarSearchText)
                     }
                 }
                 .transition(.opacity)
@@ -103,7 +103,6 @@ struct MacTelegramShellView: View {
             )
         } detail: {
             detailCanvas
-                .padding(.leading, HCMacTitleBarInsetPolicy.detailLeadingInset(isSidebarCollapsed: splitVisibility == .detailOnly))
         }
         .navigationSplitViewStyle(.balanced)
         .inspector(isPresented: Binding(
@@ -613,97 +612,6 @@ struct MacTelegramShellView: View {
         }
     }
 
-    // MARK: - 4. Telegram macOS 26 Style Settings Sidebar (Profile Header + Colored Rounded-Square Icons)
-
-    private var macTelegramSettingsSidebar: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HCTelegramSelectableRow(isSelected: scene.selectedPlatformDestination == .inbox) {
-                    scene.openPlatformDestination(.inbox)
-                } content: {
-                    HStack {
-                        Label("待处理收件箱", systemImage: "tray")
-                        Spacer()
-                        Text("\(store.pendingInboxBadgeCount)").monospacedDigit()
-                    }
-                    .frame(minHeight: 44)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("待处理收件箱，\(store.pendingInboxBadgeCount) 项")
-                }
-                DomainLoadErrorRow(keys: store.domainErrors.keys.sorted())
-                // Telegram-style Account Profile Card
-                HCTelegramSelectableRow(
-                    isSelected: scene.selectedPlatformDestination == .settings,
-                    cornerRadius: 12
-                ) {
-                    scene.selectedPlatformDestination = .settings
-                } content: {
-                    HStack(spacing: 12) {
-                        HCBrandMark(size: 44)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(store.currentUser?.displayName ?? store.currentUser?.username ?? "HappyClaw")
-                                .font(.headline)
-                                .foregroundStyle(palette.textPrimary)
-                                .lineLimit(1)
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(store.wsConnected ? palette.success : palette.warning)
-                                    .frame(width: 7, height: 7)
-                                Text(store.wsConnected ? "实时在线" : "重连中")
-                                    .font(.caption)
-                                    .foregroundStyle(palette.textSecondary)
-                            }
-                        }
-                        Spacer()
-                    }
-                    .padding(.vertical, 2)
-                }
-
-                ForEach(PlatformMenu.sidebarCategories, id: \.self) { category in
-                    let items = PlatformMenu.entries(in: category, matching: sidebarSearchText)
-                    if !items.isEmpty {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(category.rawValue)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(palette.textMuted)
-                                .padding(.horizontal, 10)
-                                .padding(.bottom, 2)
-
-                            ForEach(items) { entry in
-                                let dest = entry.destination
-                                let selected = (scene.selectedPlatformDestination ?? .appearance) == dest
-                                HCTelegramSelectableRow(isSelected: selected) {
-                                    scene.selectedPlatformDestination = dest
-                                } content: {
-                                    HStack(spacing: 10) {
-                                        HCTelegramSettingsIcon(
-                                            systemName: entry.systemImage,
-                                            color: HCPlatformIconStyle.color(for: dest),
-                                            size: 26
-                                        )
-                                        Text(entry.title)
-                                            .font(.subheadline.weight(selected ? .semibold : .medium))
-                                            .foregroundStyle(palette.textPrimary)
-                                            .lineLimit(1)
-                                        Spacer(minLength: 4)
-                                        Image(systemName: "chevron.right")
-                                            .hcFont(.micro, weight: .semibold)
-                                            .foregroundStyle(palette.textMuted.opacity(0.6))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(8)
-        }
-        .task(id: scene.selectedWorkspaceJid) {
-            await store.loadPlatformOverviewIfNeeded()
-            await store.refreshInbox()
-        }
-    }
-
     // MARK: - Detail Canvas
 
     @ViewBuilder
@@ -717,14 +625,25 @@ struct MacTelegramShellView: View {
                     AgentProfileDetailView(profile: profile)
                 } else {
                     ContentUnavailableView("选择一个智能体", systemImage: "sparkles")
+                        .navigationTitle("智能体")
                 }
             }
         case .automations:
             NavigationStack {
                 if let item = resolvedSelectedAutomation, let account = scene.accountSession {
                     AutomationDetailView(original: item, account: account)
+                } else if !trimmedQuery.isEmpty {
+                    ContentUnavailableView.search(text: trimmedQuery)
+                        .navigationTitle("自动化")
                 } else {
-                    AutomationsFeatureView()
+                    ContentUnavailableView {
+                        Label("暂无定时自动化", systemImage: "bolt.badge.clock")
+                    } description: {
+                        Text("创建按 Cron 或固定间隔自动执行的任务。")
+                    } actions: {
+                        OpenInWebButton(title: "在 Web 中新建定时自动化", route: .automations, systemImage: "plus")
+                    }
+                    .navigationTitle("自动化")
                 }
             }
         case .platform:

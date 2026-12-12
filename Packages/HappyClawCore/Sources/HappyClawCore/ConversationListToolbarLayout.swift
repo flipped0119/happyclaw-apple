@@ -1,6 +1,6 @@
 import Foundation
 
-/// Which conversation-list actions sit in the navigation bar and which live in the title menu.
+/// Which conversation-list actions sit in the navigation bar and which live in a menu (the "更多" button on iPhone/iPad, the title menu on Mac).
 ///
 /// The bar keeps only the primary action (new conversation) and the inbox while it has pending
 /// items; every secondary action (command palette, workspace files, layout toggle, new workspace)
@@ -26,7 +26,7 @@ public struct HCConversationListToolbarLayout: Equatable, Sendable {
 
     /// Bar slots, left to right: the inbox while it has pending items, then new conversation.
     public let barItems: [BarItem]
-    /// Groups inside the title menu, top to bottom; the view puts a divider between groups.
+    /// Groups inside that menu, top to bottom; the view puts a divider between groups.
     public let menuSections: [[Action]]
 
     public init(pendingInboxCount: Int) {

@@ -19,8 +19,16 @@ struct SessionCreationSheet: View {
                 if let error = store.chatError { Text(error).foregroundStyle(.red) }
                 DomainLoadErrorRow(keys: ["sessionModels"])
                 VStack(alignment: .leading, spacing: 4) {
+                    #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+                    LabeledContent("会话名称") {
+                        TextField("会话名称", text: $name, prompt: Text("可选，最多 40 字"))
+                            .labelsHidden()
+                            .accessibilityHint("最多 \(SessionNameLimit.maxLength) 字")
+                    }
+                    #else
                     TextField("会话名称（可选，最多 40 字）", text: $name)
                         .accessibilityHint("最多 \(SessionNameLimit.maxLength) 字")
+                    #endif
                     if let message = SessionNameLimit.overLimitMessage(for: name) {
                         Text(message).font(.caption).foregroundStyle(palette.danger)
                     } else if !name.isEmpty {
@@ -35,7 +43,9 @@ struct SessionCreationSheet: View {
                     Toggle("创建独立 worktree", isOn: $worktree)
                     Text("适用于宿主机 Git 工作区；后端会检查仓库条件。").font(.caption).foregroundStyle(.secondary)
                 }
-            }.disabled(store.isCreatingSession)
+            }
+            .formStyle(.grouped)
+            .disabled(store.isCreatingSession)
             .navigationTitle("新建会话")
             .toolbar {
                 HCSheetClose { dismiss() }

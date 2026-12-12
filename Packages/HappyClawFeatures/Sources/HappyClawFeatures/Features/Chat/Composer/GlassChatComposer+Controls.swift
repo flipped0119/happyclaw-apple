@@ -53,6 +53,7 @@ extension GlassChatComposer {
                 .padding(.vertical, 6)
                 .contentShape(Rectangle())
             }
+            .hcQuietMenu()
             .accessibilityLabel("切换思考强度：\(ModelEffortLabels.display(for: currentEffort))")
         } else {
             Text("· \(ModelEffortLabels.display(for: currentEffort))")
@@ -133,12 +134,16 @@ extension GlassChatComposer {
                 }
             }
             .frame(width: 32, height: 32)
-            .contentShape(Circle())
             .background(
                 Circle()
                     .fill(palette.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
             )
+            // 32pt disc, 44pt hit target (HIG); the negative padding keeps the bar's layout unchanged.
+            .padding(HCComposerHitTarget.outset)
+            .contentShape(Rectangle())
+            .padding(-HCComposerHitTarget.outset)
         }
+        .hcQuietMenu()
         .hcGlassMorphID("composer-plus", in: composerActionNS)
         .accessibilityLabel("添加文件、图片或浏览工作目录")
     }
@@ -189,4 +194,11 @@ extension GlassChatComposer {
         return accepted
     }
     #endif
+}
+
+/// Expands a 32pt composer control to the 44pt minimum hit target without growing its visual footprint.
+enum HCComposerHitTarget {
+    static let visual: CGFloat = 32
+    static let minimum: CGFloat = 44
+    static var outset: CGFloat { (minimum - visual) / 2 }
 }

@@ -17,6 +17,9 @@ struct HCComposerTextView: UIViewRepresentable {
     var minHeight: CGFloat
     /// Centres a single line inside `minHeight` (the capsule composer); otherwise text sits at the top.
     var centersSingleLine: Bool = false
+    /// Text insets when not centring a single line. Kept inside the text view so the whole padded
+    /// area takes taps (caret placement, long-press selection) instead of a dead SwiftUI margin.
+    var contentInsets: UIEdgeInsets = .zero
     var textColor: Color
     var placeholderColor: Color
     var returnKeySends: Bool
@@ -73,12 +76,18 @@ struct HCComposerTextView: UIViewRepresentable {
         context.coordinator.lastSyncedText = text
         view.textColor = UIColor(textColor)
         // Centre a single line inside minHeight: the text and placeholder sat on the top edge.
-        let inset = centersSingleLine
-            ? HCComposerTextMeasurement.verticalInset(minHeight: minHeight, lineHeight: view.font?.lineHeight ?? 20)
-            : 0
-        if view.textContainerInset.top != inset {
-            view.textContainerInset = UIEdgeInsets(top: inset, left: 0, bottom: inset, right: 0)
-            view.placeholderTop?.constant = inset
+        let insets: UIEdgeInsets
+        if centersSingleLine {
+            let inset = HCComposerTextMeasurement.verticalInset(minHeight: minHeight, lineHeight: view.font?.lineHeight ?? 20)
+            insets = UIEdgeInsets(top: inset, left: 0, bottom: inset, right: 0)
+        } else {
+            insets = contentInsets
+        }
+        if view.textContainerInset != insets {
+            view.textContainerInset = insets
+            view.placeholderTop?.constant = insets.top
+            view.placeholderLeading?.constant = insets.left
+            view.placeholderTrailing?.constant = -insets.right
             view.invalidateIntrinsicContentSize()
         }
         view.placeholderLabel.text = placeholder
@@ -98,7 +107,7 @@ struct HCComposerTextView: UIViewRepresentable {
         }
         let (height, shouldScroll) = HCComposerTextMeasurement.resolve(
             fitting: fitting, lineHeight: lineHeight, minHeight: minHeight, lineLimit: lineLimit,
-            verticalInset: view.textContainerInset.top
+            verticalInset: (view.textContainerInset.top + view.textContainerInset.bottom) / 2
         )
         context.coordinator.desiredScrollEnabled = shouldScroll
         if view.isScrollEnabled != shouldScroll { context.coordinator.requestSync(view) }
@@ -186,6 +195,8 @@ final class HCComposerUITextView: UITextView {
     weak var coordinator: HCComposerTextView.Coordinator?
     let placeholderLabel = UILabel()
     var placeholderTop: NSLayoutConstraint?
+    var placeholderLeading: NSLayoutConstraint?
+    var placeholderTrailing: NSLayoutConstraint?
 
     override init(frame: CGRect, textContainer: NSTextContainer?) {
         super.init(frame: frame, textContainer: textContainer)
@@ -193,15 +204,17 @@ final class HCComposerUITextView: UITextView {
         placeholderLabel.adjustsFontForContentSizeCategory = true
         placeholderLabel.numberOfLines = 1
         placeholderLabel.isAccessibilityElement = false
+        placeholderLabel.isUserInteractionEnabled = false
         placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(placeholderLabel)
-        let top = placeholderLabel.topAnchor.constraint(equalTo: topAnchor)
+        // Pinned to the frame layout guide so the label stays put while the text scrolls.
+        let top = placeholderLabel.topAnchor.constraint(equalTo: frameLayoutGuide.topAnchor)
+        let leading = placeholderLabel.leadingAnchor.constraint(equalTo: frameLayoutGuide.leadingAnchor)
+        let trailing = placeholderLabel.trailingAnchor.constraint(lessThanOrEqualTo: frameLayoutGuide.trailingAnchor)
         placeholderTop = top
-        NSLayoutConstraint.activate([
-            placeholderLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            top,
-            placeholderLabel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor),
-        ])
+        placeholderLeading = leading
+        placeholderTrailing = trailing
+        NSLayoutConstraint.activate([leading, top, trailing])
     }
 
     @available(*, unavailable)

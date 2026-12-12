@@ -72,7 +72,10 @@ extension ChatFeatureView {
                             ChatLoadingPlaceholder()
                                 .frame(minHeight: 120)
                         } else if timeline.isEmpty && !showsLiveTurn {
-                            emptyConversationHero
+                            switch ChatEmptySurface.resolve(chatError: store.chatError) {
+                            case .loadFailed(let message): ChatLoadFailedState(message: message)
+                            case .hero: emptyConversationHero
+                            }
                         } else {
                             let rendered = renderWindow.visible(timeline, sessionKey: scene.activeSessionKey, including: renderTargetId)
                             if scene.activeHasMoreMessages || rendered.startIndex > 0 {
@@ -145,7 +148,7 @@ extension ChatFeatureView {
                             }
                         }
 
-                        if let error = store.chatError {
+                        if let error = store.chatError, !(scene.activeMessages.isEmpty && !showsLiveTurn) {
                             ChatErrorBanner(message: error)
                         }
 
@@ -172,6 +175,7 @@ extension ChatFeatureView {
                 }
                 .hcSoftScrollEdge()
                 .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
+                .overlay(alignment: .bottom) { HCFooterFog(color: palette.canvas) }
                 .accessibilityIdentifier("chat-message-scroll")
                 // Row expand/collapse flags and row sheets live at list scope so a recycled row
                 // comes back with its state on its first frame (no height jump on re-entry).
@@ -257,6 +261,11 @@ extension ChatFeatureView {
                             matchesLocalPendingDraft: scene.isLocalOutgoingTailMessage(tail)
                         ) {
                             HCInteractionTiming.endAfterFirstFrame(.messageSend, scope: scene.timingScope)
+                        }
+                    }
+                    .onChange(of: timelineShape) { old, new in
+                        if ChatTimelineShape.isReshaped(from: old, to: new) {
+                            scroll.handle(.timelineReshaped)
                         }
                     }
                     .onChange(of: scene.activeFollowUps.count) { oldCount, newCount in
@@ -376,6 +385,17 @@ extension ChatFeatureView {
     }
 }
 
+extension ChatFeatureView {
+    /// The rendered tail the list lays out, for `ChatTimelineShape.isReshaped`.
+    var timelineShape: ChatTimelineShape {
+        ChatTimelineShape(
+            sessionKey: scene.activeSessionKey,
+            rendered: renderWindow.visible(scene.activeMessages, sessionKey: scene.activeSessionKey, including: renderTargetId),
+            showsLiveTurn: showsLiveTurn
+        )
+    }
+}
+
 /// What `ChatFreshRows` re-observes on: the session and its newest rows.
 struct FreshRowsKey: Equatable {
     let sessionKey: String?
@@ -419,7 +439,7 @@ private struct ChatScrollOverlay: View {
                                 Image(systemName: "arrow.down")
                                     .hcScaledFont(size: 14, weight: .bold)
                                     .foregroundStyle(palette.textPrimary)
-                                    .frame(width: 40, height: 40)
+                                    .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
                                     .contentShape(Circle())
 
                                 if scroll.unseenCount > 0 {

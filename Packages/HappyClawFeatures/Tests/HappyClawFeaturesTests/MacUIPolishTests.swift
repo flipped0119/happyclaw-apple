@@ -26,6 +26,7 @@ import Testing
     @Test func partialCountsNote() {
         #expect(SessionStatusFilter.partialCountsNote(isPartial: false, filter: .all, showsTooltips: false) == nil)
         #expect(SessionStatusFilter.partialCountsNote(isPartial: true, filter: .all, showsTooltips: true) == nil)
-        #expect(SessionStatusFilter.partialCountsNote(isPartial: true, filter: .all, showsTooltips: false) != nil)
+        #expect(SessionStatusFilter.partialCountsNote(isPartial: true, filter: .all, showsTooltips: false) == nil)
+        #expect(SessionStatusFilter.partialCountsNote(isPartial: true, filter: .running, showsTooltips: false) != nil)
     }
 }

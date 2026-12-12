@@ -8,15 +8,6 @@ import HappyClawKit
 @Suite("InteractionPolicies, MultiTask & AssistantIcons")
 struct InteractionAndMultiTaskTests {
 
-    // MARK: - #7 macOS .hiddenTitleBar Traffic-Light Clearance
-
-    @Test("macOS hiddenTitleBar clearance reserves safe top inset and collapsed-sidebar leading inset")
-    func macTitleBarClearancePolicy() {
-        #expect(HCMacTitleBarInsetPolicy.sidebarTopClearance >= 28)
-        #expect(HCMacTitleBarInsetPolicy.detailLeadingInset(isSidebarCollapsed: false) == 0)
-        #expect(HCMacTitleBarInsetPolicy.detailLeadingInset(isSidebarCollapsed: true) >= 70)
-    }
-
     // MARK: - #8 Claude Collapsible Tool Trace Summary
 
     @Test("Settled turn with >=3 tool calls collapses to compact pill with optional duration; streaming stays expanded")
@@ -384,5 +375,15 @@ struct InteractionAndMultiTaskTests {
             "feishu:oc_ops_daily#agent:main",
             "web:ios-redesign#agent:main",
         ])
+    }
+
+    // MARK: - macOS window title
+
+    @Test("macOS window subtitle shows the workspace, falls back to HappyClaw, and reports reconnecting")
+    func macWindowSubtitle() {
+        #expect(HCMacWindowTitlePolicy.subtitle(workspaceName: "运维", connected: true) == "运维")
+        #expect(HCMacWindowTitlePolicy.subtitle(workspaceName: "  ", connected: true) == "HappyClaw")
+        #expect(HCMacWindowTitlePolicy.subtitle(workspaceName: nil, connected: true) == "HappyClaw")
+        #expect(HCMacWindowTitlePolicy.subtitle(workspaceName: "运维", connected: false) == "正在重新连接…")
     }
 }

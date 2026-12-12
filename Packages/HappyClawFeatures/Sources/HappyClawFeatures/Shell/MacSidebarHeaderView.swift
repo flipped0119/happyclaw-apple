@@ -2,8 +2,9 @@
 import SwiftUI
 import HappyClawCore
 
-/// macOS sidebar header (#189): the title-bar row carries the four section icons (the traffic lights
-/// and the system sidebar toggle sit to their left), and the row below holds search plus one filter menu.
+/// macOS sidebar header (#189): the window uses the standard title bar, so the sidebar starts below
+/// the toolbar; the first row spreads the four section icons across the column, the second holds
+/// search plus one filter menu.
 struct MacSidebarHeaderView: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
@@ -34,10 +35,9 @@ struct MacSidebarHeaderView: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack(spacing: 2) {
-                Spacer(minLength: HCMacTitleBarInsetPolicy.collapsedDetailLeadingClearance)
                 ForEach(tabs) { item in tabButton(item) }
             }
-            .frame(height: 28)
+            .frame(height: 26)
 
             HStack(spacing: 6) {
                 searchField
@@ -45,7 +45,7 @@ struct MacSidebarHeaderView: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.top, 8)
+        .padding(.top, 6)
         .padding(.bottom, 8)
     }
 
@@ -56,9 +56,9 @@ struct MacSidebarHeaderView: View {
         } label: {
             Image(systemName: item.systemImage)
                 .hcFont(.section, weight: selected ? .semibold : .regular)
-                .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-height control
                 .foregroundStyle(selected ? palette.accent : palette.textSecondary)
-                .frame(width: 30, height: 26)
+                .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(selected ? palette.accentSoft : Color.clear)
@@ -122,7 +122,7 @@ struct MacSidebarHeaderView: View {
                     }
                 }
                 Section("显示") {
-                    Toggle("按工作区目录查看", isOn: $directoryMode)
+                    Toggle("按工作区分组", isOn: $directoryMode)
                 }
                 Section {
                     Button("新建会话", systemImage: "square.and.pencil", action: onNewSession)

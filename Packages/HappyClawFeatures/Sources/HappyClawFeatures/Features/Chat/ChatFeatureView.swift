@@ -133,7 +133,6 @@ struct ChatFeatureView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             isHardwareOrSoftwareKeyboardShown = false
         }
-        #endif
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Button {
@@ -156,16 +155,27 @@ struct ChatFeatureView: View {
                 .accessibilityLabel("切换工作区与会话")
                 .accessibilityValue(store.wsConnected ? "已连接" : "重连中")
             }
-
+        }
+        #else
+        // macOS: the window draws the title itself (session name, then workspace and
+        // connection state); clicking it opens the same actions as iOS's title button.
+        .navigationSubtitle(HCMacWindowTitlePolicy.subtitle(
+            workspaceName: scene.selectedWorkspace?.name,
+            connected: store.wsConnected
+        ))
+        .toolbarTitleMenu { macTitleMenu }
+        #endif
+        .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if scene.selectedWorkspace != nil {
                     Button {
                         HCHaptics.light()
                         scene.showWorkspaceFilesSheet = true
                     } label: {
-                        Image(systemName: "folder")
+                        Label("文件", systemImage: "folder")
                             .foregroundStyle(palette.textPrimary)
                     }
+                    .help("工作区文件与 Git 变更")
                     .accessibilityLabel("工作区文件与 Git 变更").accessibilityIdentifier("chat-files-button")
                 }
 
@@ -285,6 +295,7 @@ struct ChatFeatureView: View {
                     Image(systemName: "ellipsis.circle")
                         .foregroundStyle(palette.textPrimary)
                 }
+                .help("更多会话操作")
                 .accessibilityLabel("更多会话操作")
             }
         }

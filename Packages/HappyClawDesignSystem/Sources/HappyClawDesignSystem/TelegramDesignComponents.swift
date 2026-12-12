@@ -49,6 +49,7 @@ public struct HCTelegramSelectableRow<Content: View>: View {
 
     public let isSelected: Bool
     public let cornerRadius: CGFloat
+    public let verticalPadding: CGFloat
     public let action: () -> Void
     @ViewBuilder public let content: () -> Content
 
@@ -57,11 +58,13 @@ public struct HCTelegramSelectableRow<Content: View>: View {
     public init(
         isSelected: Bool,
         cornerRadius: CGFloat = 10,
+        verticalPadding: CGFloat = 8,
         action: @escaping () -> Void,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.isSelected = isSelected
         self.cornerRadius = cornerRadius
+        self.verticalPadding = verticalPadding
         self.action = action
         self.content = content
     }
@@ -71,7 +74,7 @@ public struct HCTelegramSelectableRow<Content: View>: View {
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10)
-                .padding(.vertical, 8)
+                .padding(.vertical, verticalPadding)
                 .background(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .fill(backgroundColor)

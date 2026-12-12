@@ -247,20 +247,32 @@ private struct MainShellView: View {
     @Environment(\.hcPalette) private var palette
 
     var body: some View {
+        IPadOnMacSectionShell(content: tabContent, fallback: tabView)
+            .tint(palette.accent)
+            .onChange(of: scene.selectedTab) { _, newTab in
+                if newTab == .workspaces {
+                    scene.selectedTab = .chat
+                    return  // the redirect fires this handler again; buzz once
+                }
+                HCHaptics.light()
+            }
+    }
+
+    @ViewBuilder private func tabContent(_ tab: AppTab) -> some View {
+        switch tab {
+        case .chat, .workspaces: ChatWorkbenchView()
+        case .agents: AgentsFeatureView()
+        case .automations: AutomationsFeatureView()
+        case .platform: PlatformHubView()
+        }
+    }
+
+    private func tabView() -> some View {
         @Bindable var bindableScene = scene
 
-        TabView(selection: $bindableScene.selectedTab) {
-            Tab(AppTab.chat.title, systemImage: AppTab.chat.systemImage, value: AppTab.chat) {
-                ChatWorkbenchView()
-            }
-            Tab(AppTab.agents.title, systemImage: AppTab.agents.systemImage, value: AppTab.agents) {
-                AgentsFeatureView()
-            }
-            Tab(AppTab.automations.title, systemImage: AppTab.automations.systemImage, value: AppTab.automations) {
-                AutomationsFeatureView()
-            }
-            Tab(AppTab.platform.title, systemImage: AppTab.platform.systemImage, value: AppTab.platform) {
-                PlatformHubView()
+        return TabView(selection: $bindableScene.selectedTab) {
+            ForEach(HCiPadOnMacChromePolicy.sectionTabs) { tab in
+                Tab(tab.title, systemImage: tab.systemImage, value: tab) { tabContent(tab) }
             }
         }
         .tabViewStyle(.sidebarAdaptable)
@@ -276,7 +288,7 @@ private struct MainShellView: View {
                         Circle()
                             .fill(store.wsConnected ? palette.success : palette.warning)
                             .frame(width: 6, height: 6)
-                        Text(store.wsConnected ? "实时在线" : "重连中")
+                        Text(store.wsConnected ? "已连接" : "重连中")
                             .font(.caption2)
                             .foregroundStyle(palette.textSecondary)
                     }
@@ -299,13 +311,6 @@ private struct MainShellView: View {
             .buttonStyle(.bordered)
             .tint(palette.accent)
             .disabled(store.isCreatingSession || store.workspaces.isEmpty)
-        }
-        .tint(palette.accent)
-        .onChange(of: scene.selectedTab) { _, newTab in
-            if newTab == .workspaces {
-                scene.selectedTab = .chat
-            }
-            HCHaptics.light()
         }
     }
 }
@@ -337,6 +342,19 @@ private struct ChatWorkbenchView: View {
         #else
         return false
         #endif
+    }
+
+    /// iPad build on a Mac: `IPadOnMacSectionShell` replaces the TabView, so the chat sidebar
+    /// footer carries the section switcher.
+    private var usesSectionShell: Bool {
+        HCiPadOnMacChromePolicy.usesSectionShell(
+            isActive: HCiPadOnMacChromePolicy.isActive,
+            isRegularWidth: !isCompactPhone
+        )
+    }
+
+    private var sidebarWidth: HCiPadOnMacChromePolicy.ColumnWidth {
+        HCiPadOnMacChromePolicy.sidebarColumnWidth(isActive: HCiPadOnMacChromePolicy.isActive)
     }
 
     var body: some View {
@@ -404,7 +422,12 @@ private struct ChatWorkbenchView: View {
                         preferredCompactColumn: $preferredCompactColumn,
                         onOpenCompactSession: nil
                     )
-                    .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if usesSectionShell { IPadOnMacSectionBar() }
+                    }
+                    .navigationSplitViewColumnWidth(
+                        min: sidebarWidth.min, ideal: sidebarWidth.ideal, max: sidebarWidth.max
+                    )
                 } detail: {
                     ChatFeatureView()
                         .inspector(isPresented: $bindableScene.inspectorPresented) {
@@ -432,6 +455,9 @@ private struct ChatWorkbenchView: View {
             scene.seedSelectionSynchronouslyIfPossible()
             seedInitialCompactRouteIfNeeded()
             consumePendingOpenChatDetail()
+            // Rebuilt after a size-class change (e.g. the Mac window narrowed): the regular
+            // inspector column has no compact counterpart, so don't reopen it as a sheet.
+            if isCompactPhone, scene.inspectorPresented { scene.inspectorPresented = false }
             if isCompactPhone, scene.chatInboxPresented {
                 compactPath = HCAdaptiveNavigationPolicy.compactChatPath(compactPath, inboxPresented: true)
             }
