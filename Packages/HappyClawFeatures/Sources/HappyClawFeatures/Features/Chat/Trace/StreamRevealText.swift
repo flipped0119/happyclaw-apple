@@ -3,7 +3,7 @@ import SwiftUI
 import HappyClawKit
 
 /// A streaming reply revealed word by word at an even pace (`StreamReveal`) instead of in the bursts the
-/// stream delivers. A display link at about 10 Hz runs only while arrived text is still hidden; the end of
+/// stream delivers. A 10 Hz timer runs only while arrived text is still hidden; the end of
 /// the stream and Reduce Motion show everything at once.
 struct StreamRevealText: View {
     let text: String
@@ -31,8 +31,7 @@ struct StreamRevealText: View {
 final class StreamRevealDriver {
     private(set) var shown = ""
     @ObservationIgnored private var reveal = StreamReveal()
-    @ObservationIgnored private var link: CADisplayLink?
-    @ObservationIgnored private var target: Target?
+    @ObservationIgnored private var timer: Timer?
 
     func receive(_ text: String, revealing: Bool) {
         reveal.receive(text, at: CACurrentMediaTime())
@@ -48,9 +47,8 @@ final class StreamRevealDriver {
     }
 
     func stop() {
-        link?.invalidate()
-        link = nil
-        target = nil
+        timer?.invalidate()
+        timer = nil
     }
 
     private func publish() {
@@ -59,33 +57,19 @@ final class StreamRevealDriver {
     }
 
     private func start() {
-        guard link == nil else { return }
-        let target = Target { [weak self] time in self?.tick(at: time) }
-        #if os(macOS)
-        // macOS has no screen-independent display link here; show the text as it arrives.
-        finish()
-        return
-        #else
-        let link = CADisplayLink(target: target, selector: #selector(Target.tick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 15, preferred: 10)
-        link.add(to: .main, forMode: .common)
-        self.target = target
-        self.link = link
-        #endif
+        guard timer == nil else { return }
+        // A plain timer instead of a display link: same code on iOS and macOS, and 10 Hz needs no
+        // frame alignment. The tolerance lets the system coalesce wakeups.
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick(at: CACurrentMediaTime()) }
+        }
+        timer.tolerance = 0.02
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     private func tick(at time: CFTimeInterval) {
         if reveal.advance(to: time) { publish() }
         if reveal.caughtUp { stop() }
-    }
-
-    /// Breaks the display link's strong reference to its target.
-    @MainActor
-    private final class Target: NSObject {
-        let onTick: (CFTimeInterval) -> Void
-        init(_ onTick: @escaping (CFTimeInterval) -> Void) { self.onTick = onTick }
-        #if !os(macOS)
-        @objc func tick(_ link: CADisplayLink) { onTick(link.targetTimestamp) }
-        #endif
     }
 }

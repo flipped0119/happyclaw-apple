@@ -45,11 +45,10 @@ public extension Font {
         design: Font.Design = .default
     ) -> Font {
         let resolvedWeight = weight ?? role.defaultWeight.swiftUI
-        #if os(macOS)
-        return .system(size: CGFloat(role.textStyle.basePointSize), weight: resolvedWeight, design: design) // hc-allow-fixed-font: macOS has no Dynamic Type
-        #else
+        if HCPlatform.isMac {
+            return .system(size: CGFloat(role.textStyle.basePointSize), weight: resolvedWeight, design: design) // hc-allow-fixed-font: macOS has no Dynamic Type
+        }
         return .system(role.textStyle.swiftUI, design: design, weight: resolvedWeight)
-        #endif
     }
 }
 

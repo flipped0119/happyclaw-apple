@@ -64,12 +64,12 @@ public struct HCAdaptiveSheetFrameModifier: ViewModifier {
     }
 
     public func body(content: Content) -> some View {
-        #if os(macOS)
-        content
-            .frame(minWidth: minWidth, idealWidth: idealWidth, minHeight: minHeight, idealHeight: idealHeight)
-        #else
-        content
-        #endif
+        if HCPlatform.isMac {
+            content
+                .frame(minWidth: minWidth, idealWidth: idealWidth, minHeight: minHeight, idealHeight: idealHeight)
+        } else {
+            content
+        }
     }
 }
 
