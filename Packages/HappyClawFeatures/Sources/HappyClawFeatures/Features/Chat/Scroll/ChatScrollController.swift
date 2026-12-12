@@ -420,6 +420,10 @@ final class ChatScrollController {
             setNearBottom(followLatch.isFollowing)
             // Persist as soon as a gesture settles so a hard termination still restores.
             rememberCurrentAnchor()
+            // A gesture that comes to rest past the content (blank list) recovers here too:
+            // the bucket safety net only fires when the bucket changes, so an already stranded
+            // viewport otherwise stays black until the user taps "scroll to bottom".
+            if isStranded { perform(.recoverStranded) }
         }
     }
 
