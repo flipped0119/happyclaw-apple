@@ -634,7 +634,7 @@ struct GlassChatComposer: View {
                                     .tint(palette.accent)
                             } else {
                                 Image(systemName: voiceDictation.isRecording ? "stop.fill" : "mic")
-                                    .font(.system(size: voiceDictation.isRecording ? 13 : 19, weight: .medium))
+                                    .hcScaledFont(size: voiceDictation.isRecording ? 13 : 19, weight: .medium)
                                     .foregroundStyle(voiceDictation.isRecording ? .white : palette.textPrimary.opacity(0.78))
                                     .hcSymbolPulse(isActive: voiceDictation.isRecording)
                                     .frame(width: HCComposerMetrics.well, height: HCComposerMetrics.well)

@@ -129,7 +129,7 @@ extension GlassChatComposer {
                         .controlSize(.small)
                 } else {
                     Image(systemName: "plus")
-                        .font(.system(size: 21, weight: .regular))
+                        .hcScaledFont(size: 21, weight: .regular)
                         .foregroundStyle(palette.textPrimary.opacity(0.78))
                 }
             }
