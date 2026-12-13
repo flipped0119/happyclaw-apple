@@ -118,15 +118,19 @@ struct MarkdownBlockView: View, Equatable {
             }
             .padding(.leading, 2)
         case .blockquote(_, let text):
-            HStack(alignment: .top, spacing: 10) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(palette.accent.opacity(0.75))
-                    .frame(width: 3)
-                inlineText(text)
-                    .font(palette.proseFont(size: 15))
-                    .foregroundStyle(palette.textSecondary)
-                    .lineSpacing(4)
-            }
+            // The bar is an overlay sized by the text: as a sibling in an HStack its height was
+            // flexible and stretched to whatever height the list proposed (the 320 pt row
+            // estimate while a cell self-sizes), leaving blank space under a short quote.
+            inlineText(text)
+                .font(palette.proseFont(size: 15))
+                .foregroundStyle(palette.textSecondary)
+                .lineSpacing(4)
+                .padding(.leading, 13)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(palette.accent.opacity(0.75))
+                        .frame(width: 3)
+                }
             .padding(.vertical, 6)
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, alignment: .leading)

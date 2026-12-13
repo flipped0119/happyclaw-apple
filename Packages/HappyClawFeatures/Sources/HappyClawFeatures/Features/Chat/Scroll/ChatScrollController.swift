@@ -217,7 +217,8 @@ final class ChatScrollController {
         case .placementRequested:
             placementRequested()
         case .streamDeltaArrived:
-            if environment.isStreaming(), !followLatch.isFollowing {
+            // Assigning an unchanged value still notifies observers: once per streamed batch.
+            if !hasUnseenBottomContent, environment.isStreaming(), !followLatch.isFollowing {
                 hasUnseenBottomContent = true
             }
         case let .streamingChanged(streaming):

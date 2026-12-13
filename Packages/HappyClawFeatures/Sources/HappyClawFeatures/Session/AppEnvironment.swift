@@ -135,7 +135,15 @@ public final class AppEnvironment {
         }
         preferences.onKeychainSyncError = { [weak self] in self?.activeStore.showToast($0) }
 
+        // The hang watchdog is process-level diagnostics, not foreground sync: it lives here rather
+        // than in `SyncCoordinator` because HappyClawSession may not import HappyClawDiagnostics.
+        // Paused once every scene is in the background (the throttled main thread would answer
+        // every ping late); back on at the first active scene, including after a background launch.
+        self.sceneRegistry.onActiveSceneChange = { active in
+            if active { HCHangWatchdog.shared.setAppActive(true) }
+        }
         self.sceneRegistry.onPhaseTransition = { [weak self] transition in
+            if transition == .suspended { HCHangWatchdog.shared.setAppActive(false) }
             guard let self else { return }
             self.currentSession?.handleAppPhaseTransition(
                 transition,

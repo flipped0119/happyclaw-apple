@@ -31,6 +31,12 @@ struct DiagnosticsCloudSummaryStore {
 final class LocalDiagnosticsScreenModel {
     private(set) var diagnostics: [HCDiagnosticEvent] = []
     private(set) var crashReports: [HCCrashReportRecord] = []
+    /// Main-thread hangs (watchdog) and MetricKit hang / CPU / disk-write reports, newest first.
+    private(set) var performanceReports: [HCPerformanceReport] = []
+    /// Hangs seen since launch: count and summed duration.
+    private(set) var sessionHangTotals: (count: Int, totalMs: Int) = (0, 0)
+    private(set) var hangReportURL: URL?
+    private(set) var isPreparingHangReport = false
     private(set) var cloudSummary: String?
     private(set) var exportedBundleURL: URL?
     private(set) var isPreparingBundle = false
@@ -41,6 +47,7 @@ final class LocalDiagnosticsScreenModel {
 
     @ObservationIgnored private let log: HCDiagnosticsLog
     @ObservationIgnored private let crashCenter: HCCrashDiagnosticsCenter
+    @ObservationIgnored private let watchdog: HCHangWatchdog
     @ObservationIgnored private let buildBundleText: BundleTextBuilder
     @ObservationIgnored private var presentation = UUID()
     @ObservationIgnored private var reloadID = UUID()
@@ -48,10 +55,12 @@ final class LocalDiagnosticsScreenModel {
     init(
         log: HCDiagnosticsLog = .shared,
         crashCenter: HCCrashDiagnosticsCenter = .shared,
+        watchdog: HCHangWatchdog = .shared,
         buildBundleText: BundleTextBuilder? = nil
     ) {
         self.log = log
         self.crashCenter = crashCenter
+        self.watchdog = watchdog
         self.buildBundleText = buildBundleText ?? { host, context in
             await OffMainWork.run(priority: .utility) {
                 crashCenter.buildDiagnosticBundleText(serverHost: host, extraContext: context)
@@ -65,6 +74,9 @@ final class LocalDiagnosticsScreenModel {
         reloadID = UUID()
         diagnostics = []
         crashReports = []
+        performanceReports = []
+        hangReportURL = nil
+        isPreparingHangReport = false
         cloudSummary = nil
         exportedBundleURL = nil
         isPreparingBundle = false
@@ -84,9 +96,34 @@ final class LocalDiagnosticsScreenModel {
         diagnostics = log.snapshot(limit: 60)
         cloudSummary = cloud?.read()
         let center = crashCenter
-        let reports = await OffMainWork.run(priority: .utility) { center.loadReports() }
+        let watchdog = watchdog
+        let (reports, stalls, totals) = await OffMainWork.run(priority: .utility) {
+            (center.loadReports(), center.performanceStore.load(), watchdog.sessionTotals())
+        }
         guard !Task.isCancelled, reloadID == request else { return }
         crashReports = reports
+        performanceReports = stalls
+        sessionHangTotals = totals
+    }
+
+    func clearPerformanceReports() {
+        reloadID = UUID()
+        crashCenter.performanceStore.clear()
+        performanceReports = []
+        hangReportURL = nil
+    }
+
+    /// Writes the hang report (every kept report with its main-thread stack) for the share sheet.
+    func prepareHangReport(appVersion: String) async {
+        guard !isPreparingHangReport else { return }
+        let token = presentation
+        isPreparingHangReport = true
+        defer { if token == presentation { isPreparingHangReport = false } }
+        let store = crashCenter.performanceStore
+        let header = ["HappyClaw 卡顿报告", "App \(appVersion)", "生成于 \(Date().formatted(.iso8601))"]
+        let file = await OffMainWork.run(priority: .utility) { try? store.writeExportFile(header: header) }
+        guard token == presentation, !Task.isCancelled else { return }
+        hangReportURL = file
     }
 
     func clearCrashReports() {

@@ -16,6 +16,10 @@ Adapted components in `Packages/HappyClawDesignSystem/Sources/HappyClawDesignSys
 - `HCToastCapsule` — adapted from `apple/Persona/DesignSystem/Toasts.swift` (semantic Liquid Glass toast capsule with action hit-targets).
 - `StreamReveal` / `StreamWords` (`Packages/HappyClawKit/Sources/HappyClawKit/`) — adapted from `apple/Packages/PersonaKit/Sources/PersonaKit/StreamReveal.swift` and `StreamWords.swift` (even, word-by-word reveal of a streaming reply).
 - `HCStateCache` / `HCCoalescedRefresh` (`Packages/HappyClawCore/Sources/HappyClawCore/StateCache.swift`) — adapted from `apple/Packages/PersonaWire/Sources/PersonaWire/StateCache.swift` and `apple/Persona/App/CoalescedRefresh.swift` (serial atomic SWR disk snapshots and coalesced refresh deduplication).
+- `HCAnswerParts` (`Packages/HappyClawCore/Sources/HappyClawCore/AnswerParts.swift`) — adapted from `apple/Packages/PersonaKit/Sources/PersonaKit/AnswerParts.swift` (long finished replies cut between top-level Markdown blocks into separate chat-list rows, so only the parts near the screen are laid out).
+- `HCMainThreadStack` (`Packages/HappyClawDiagnostics/Sources/HappyClawDiagnostics/MainThreadStack.swift`) and the stack sample in `HCHangWatchdog` — adapted from `apple/Persona/App/MainThreadStack.swift` and `apple/Persona/App/MainThreadWatchdog.swift` (suspend the main Mach thread past the hang threshold, copy its frame-pointer chain without allocating, resume, then symbolicate with `dladdr` and the image UUID).
+- MetricKit past-payload pickup and content-digest deduplication in `HCCrashDiagnosticsCenter` — adapted from `apple/Persona/DevMode/DevMetrics.swift` (`pastDiagnosticPayloads`, FNV-1a digest of the payload JSON).
+- Patterns, not code: keeping per-token reads in small leaf views and measuring with an in-app scripted scroll (`ChatActiveTodosStrip`, `ChatStressAutopilot`) follow `docs/apple/performance.md` (rules P5 and P7, "Measuring") and `apple/Persona/Views/Chat/FrameStats.swift`.
 
 ## Hermex (`uzairansaruzi/hermex`)
 

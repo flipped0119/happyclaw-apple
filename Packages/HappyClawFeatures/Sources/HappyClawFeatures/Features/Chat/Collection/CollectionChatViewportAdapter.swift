@@ -9,9 +9,11 @@ protocol ChatCollectionSurface: AnyObject {
     var geometry: ChatCollectionGeometry { get }
     /// Content-space frames of the message rows that currently have a visible cell.
     var visibleMessageFrames: [(id: String, frame: CGRect)] { get }
-    /// Content-space layout frame of a message row (measured or estimated); `nil` when the row
-    /// is not in the list.
+    /// Content-space layout frame of a message row (measured or estimated), all its parts for a
+    /// split reply; `nil` when the row is not in the list.
     func frame(ofMessage id: String) -> CGRect?
+    /// Frame of part `part` of a split reply (0 is its head row), else of the whole message.
+    func frame(ofMessage id: String, part: Int) -> CGRect?
     func setContentOffsetY(_ offsetY: CGFloat, animated: Bool)
     /// Runs any pending layout now, so freshly measured rows update `geometry`.
     func layoutNow()
@@ -20,6 +22,10 @@ protocol ChatCollectionSurface: AnyObject {
     /// While set, layout passes do not pin the bottom and snapshot applies do not compensate:
     /// the adapter is landing on a target and owns the offset.
     var suppressesLayoutCorrections: Bool { get set }
+}
+
+extension ChatCollectionSurface {
+    func frame(ofMessage id: String, part: Int) -> CGRect? { frame(ofMessage: id) }
 }
 
 /// Drives the `UICollectionView` chat list for `ChatScrollController`.
@@ -34,6 +40,8 @@ final class CollectionChatViewportAdapter: ChatListViewportAdapter {
     enum Command: Equatable {
         case bottom(animated: Bool)
         case row(String, ChatScrollAnchor, animated: Bool)
+        /// Part `part` (≥ 1) of a split reply: a search hit inside it.
+        case part(String, Int, ChatScrollAnchor, animated: Bool)
     }
 
     /// Re-aim passes for a non-animated landing across estimated rows.
@@ -45,13 +53,32 @@ final class CollectionChatViewportAdapter: ChatListViewportAdapter {
     var reduceMotion: () -> Bool = { false }
     /// The latest command that arrived before the surface could scroll.
     private(set) var pendingCommand: Command?
+    /// The part of a split reply holding the current search hit: centred jumps to that message
+    /// land on the part instead of the whole reply. Cleared by the next jump anywhere else.
+    private(set) var focusedPart: (messageId: String, part: Int)?
+
+    /// The next jumps to `messageId` aim at its part `part` (0: the whole message).
+    func focusPart(_ part: Int, ofMessage messageId: String) {
+        focusedPart = part > 0 ? (messageId, part) : nil
+    }
 
     init() {}
 
-    func scrollToBottom(animated: Bool) { run(.bottom(animated: animated && !reduceMotion())) }
+    func scrollToBottom(animated: Bool) {
+        focusedPart = nil
+        run(.bottom(animated: animated && !reduceMotion()))
+    }
 
     func scrollTo(_ messageId: String, anchor: ChatScrollAnchor, animated: Bool) {
-        run(.row(messageId, anchor, animated: animated && !reduceMotion()))
+        let animated = animated && !reduceMotion()
+        // Search jumps center their target (`ChatScrollController.jump`); a reading-anchor restore
+        // (.top) or the tail nudge (.bottom) on the same message still means the whole message.
+        if let focus = focusedPart, focus.messageId == messageId, anchor == .center {
+            run(.part(messageId, focus.part, anchor, animated: animated))
+            return
+        }
+        focusedPart = nil
+        run(.row(messageId, anchor, animated: animated))
     }
 
     /// Reloads in place; the controller lands again right away.
@@ -77,7 +104,10 @@ final class CollectionChatViewportAdapter: ChatListViewportAdapter {
     func isOnScreen(_ messageId: String) -> Bool { rowTracker()?.isOnScreen(messageId) ?? false }
     func isAnchorAligned(_ messageId: String) -> Bool { rowTracker()?.isAnchorAligned(messageId) ?? false }
     func topVisibleId(in messages: [ChatMessage]) -> String? { rowTracker()?.topVisibleId(in: messages) }
-    func resetMeasurements() { pendingCommand = nil }
+    func resetMeasurements() {
+        pendingCommand = nil
+        focusedPart = nil
+    }
 
     private var measuredGeometry: ChatCollectionGeometry? {
         guard let geometry = surface?.geometry, geometry.isMeasured else { return nil }
@@ -113,23 +143,32 @@ final class CollectionChatViewportAdapter: ChatListViewportAdapter {
     static func targetOffset(
         for command: Command,
         geometry: ChatCollectionGeometry,
-        frameOfMessage: (String) -> CGRect?
+        frameOfMessage: (String) -> CGRect?,
+        frameOfPart: (String, Int) -> CGRect? = { _, _ in nil }
     ) -> CGFloat? {
         switch command {
         case .bottom:
             return geometry.maxOffsetY
         case let .row(id, anchor, _):
-            return frameOfMessage(id).map { geometry.offset(toShow: $0, at: anchor) }
+            // A split reply spans several screens: `.bottom` lands on the end of its last part,
+            // `.top` and `.center` on its head row (a search hit in part 0, a centred restore).
+            let frame = anchor == .bottom ? frameOfMessage(id) : (frameOfPart(id, 0) ?? frameOfMessage(id))
+            return frame.map { geometry.offset(toShow: $0, at: anchor) }
+        case let .part(id, part, anchor, _):
+            return (frameOfPart(id, part) ?? frameOfMessage(id)).map { geometry.offset(toShow: $0, at: anchor) }
         }
     }
 
     private func execute(_ command: Command, on surface: any ChatCollectionSurface) {
         let animated: Bool = switch command {
-        case let .bottom(animated), let .row(_, _, animated): animated
+        case let .bottom(animated), let .row(_, _, animated), let .part(_, _, _, animated): animated
         }
         let frame = { [weak surface] (id: String) in surface?.frame(ofMessage: id) }
+        let partFrame = { [weak surface] (id: String, part: Int) in surface?.frame(ofMessage: id, part: part) }
         if animated {
-            guard let target = Self.targetOffset(for: command, geometry: surface.geometry, frameOfMessage: frame),
+            guard let target = Self.targetOffset(
+                for: command, geometry: surface.geometry, frameOfMessage: frame, frameOfPart: partFrame
+            ),
                   !surface.geometry.isAt(target) else { return }
             surface.setContentOffsetY(target, animated: true)
             return
@@ -138,8 +177,9 @@ final class CollectionChatViewportAdapter: ChatListViewportAdapter {
         defer { surface.suppressesLayoutCorrections = false }
         for _ in 0..<Self.maxLandingPasses {
             let geometry = surface.geometry
-            guard let target = Self.targetOffset(for: command, geometry: geometry, frameOfMessage: frame),
-                  !geometry.isAt(target) else { return }
+            guard let target = Self.targetOffset(
+                for: command, geometry: geometry, frameOfMessage: frame, frameOfPart: partFrame
+            ), !geometry.isAt(target) else { return }
             surface.setContentOffsetY(target, animated: false)
             surface.layoutNow()
         }

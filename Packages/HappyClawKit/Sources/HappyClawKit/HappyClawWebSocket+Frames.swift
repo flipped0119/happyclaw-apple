@@ -59,6 +59,10 @@ extension HappyClawWebSocketClient {
     }
 
     public static func parseFrame(_ raw: String) -> HappyClawSocketEvent? {
+        HCPerf.measure(.wsFrame) { parseFrameUnmeasured(raw) }
+    }
+
+    private static func parseFrameUnmeasured(_ raw: String) -> HappyClawSocketEvent? {
         guard let data = raw.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = json["type"] as? String else {

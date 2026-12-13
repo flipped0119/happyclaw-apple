@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import HappyClawCore
 import HappyClawKit
 
 /// One row of the collection-view chat list. Message rows are keyed by message id; the chrome
@@ -8,12 +10,66 @@ enum ChatCollectionItemID: Hashable, Sendable {
     case emptyState
     case loadOlder
     case message(String)
+    /// Part `index` (1…) of a long answer cut into rows (`HCAnswerParts`); part 0 is `.message`.
+    case messagePart(String, Int)
     case liveNotice
     case liveTurn
     case errorBanner
 
+    /// The message a row shows, for whole messages and the head of a split one.
     var messageId: String? {
         if case let .message(id) = self { id } else { nil }
+    }
+
+    /// The message a row belongs to: a whole message, the head or any later part of a split one.
+    var owningMessageId: String? {
+        switch self {
+        case let .message(id), let .messagePart(id, _): id
+        default: nil
+        }
+    }
+
+    /// The row for part `part` of message `id` (0 is the head, `.message`).
+    static func row(ofMessage id: String, part: Int) -> ChatCollectionItemID {
+        part > 0 ? .messagePart(id, part) : .message(id)
+    }
+}
+
+/// A split reply is several rows but one message to the scroll engine: its tracked frame is the
+/// union of its rows, so a reader who sees only a later part still sees the message.
+enum ChatCollectionMessageFrames {
+    /// One frame per message, in order of first appearance: the union of its rows in `rows`.
+    static func union(_ rows: [(id: ChatCollectionItemID, frame: CGRect)]) -> [(id: String, frame: CGRect)] {
+        var order: [String] = []
+        var frames: [String: CGRect] = [:]
+        for row in rows {
+            guard let id = row.id.owningMessageId else { continue }
+            if let existing = frames[id] {
+                frames[id] = existing.union(row.frame)
+            } else {
+                order.append(id)
+                frames[id] = row.frame
+            }
+        }
+        return order.compactMap { id in frames[id].map { (id, $0) } }
+    }
+
+    /// How many rows each split message takes (≥ 2); whole messages are left out.
+    static func rowCounts(_ ids: [ChatCollectionItemID]) -> [String: Int] {
+        var counts: [String: Int] = [:]
+        for case let .messagePart(id, _) in ids { counts[id, default: 1] += 1 }
+        return counts
+    }
+
+    /// The layout frame of a message drawn as `rowCount` rows: the union of its head and parts, so
+    /// `.bottom` lands on the end of its last part and `.top` on the start of its head.
+    static func frame(ofMessage id: String, rowCount: Int, frameOfRow: (ChatCollectionItemID) -> CGRect?) -> CGRect? {
+        var result = frameOfRow(.message(id))
+        for part in 1..<max(1, rowCount) {
+            guard let frame = frameOfRow(.messagePart(id, part)) else { continue }
+            result = result.map { $0.union(frame) } ?? frame
+        }
+        return result
     }
 }
 
@@ -24,6 +80,8 @@ enum ChatCollectionRowContent: Equatable {
     case emptyState(ChatEmptySurface, workspaceKey: String?)
     case loadOlder(isLoading: Bool)
     case message(ChatMessage, ChatMessageRowState)
+    /// One part of a long answer drawn as several rows.
+    case messagePart(ChatMessage, ChatMessageRowState, ChatMessageTextPart)
     case liveNotice
     case liveTurn
     case errorBanner(String)
@@ -33,11 +91,35 @@ enum ChatCollectionRowContent: Equatable {
 struct ChatCollectionLayoutInput: Equatable {
     var isLoadingPlaceholder: Bool
     var messageIds: [String]
+    /// Messages drawn as several rows, and how many rows each takes (≥ 2).
+    var partCounts: [String: Int] = [:]
     var showsLiveTurn: Bool
     var hasOlderMessages: Bool
     /// The live turn is running but the socket dropped ("实时输出已中断").
     var showsLiveNotice: Bool
     var chatError: String?
+
+    /// Long settled replies drawn as several rows (`HCAnswerParts`): only the parts near the
+    /// screen are laid out, instead of the whole document in one self-sizing pass.
+    static func answerParts(in timeline: some Collection<ChatMessage>) -> [String: [String]] {
+        var result: [String: [String]] = [:]
+        for message in timeline where splitsIntoParts(message) {
+            let texts = HCAnswerParts.cached(id: message.id, content: message.content)
+            if texts.count > 1 { result[message.id] = texts }
+        }
+        return result
+    }
+
+    /// Whether `message` may be drawn as several rows (it still stays one when nothing can be cut).
+    static func splitsIntoParts(_ message: ChatMessage) -> Bool {
+        message.isFromMe && message.content.utf8.count >= HCAnswerParts.minimumBytes && !message.isSystemMessage
+    }
+
+    /// The row part of `message` that holds the first match of the in-chat search `query`.
+    static func searchHitPart(in message: ChatMessage, query: String) -> Int {
+        guard splitsIntoParts(message) else { return 0 }
+        return HCAnswerParts.partIndex(ofMatch: query, in: message.content)
+    }
 
     /// Ordered, de-duplicated item ids. Diffable data sources throw on a duplicate identifier,
     /// so a message id that appears twice keeps its first position.
@@ -53,6 +135,9 @@ struct ChatCollectionLayoutInput: Equatable {
             ids.reserveCapacity(messageIds.count + 4)
             for id in messageIds where seen.insert(id).inserted {
                 ids.append(.message(id))
+                if let parts = partCounts[id], parts > 1 {
+                    for index in 1..<parts { ids.append(.messagePart(id, index)) }
+                }
             }
             if showsLiveTurn {
                 if showsLiveNotice { ids.append(.liveNotice) }
@@ -103,4 +188,23 @@ enum ChatCollectionHostGeneration {
         guard let accessibilityWas, accessibilityWas != accessibilityIs else { return (generation, false) }
         return (generation &+ 1, true)
     }
+}
+
+/// The part of the timeline the collection list lays out: the render window's tail
+/// (`ChatRenderWindow`), not the whole local history. Opening a 1,500-message session built a
+/// row model, split long answers and diffed a snapshot for every message on the main thread,
+/// although only the newest screenful is drawn (TestFlight build 229 freezes); older messages
+/// are released a page at a time as the reader reaches the top.
+struct ChatCollectionTimelineWindow<Message: Identifiable> where Message.ID == String {
+    let rendered: ArraySlice<Message>
+    /// Local messages above the window, released without a network round trip.
+    let hiddenCount: Int
+
+    init(timeline: [Message], window: ChatRenderWindow, sessionKey: String?, including targetId: String?) {
+        hiddenCount = window.hiddenCount(timeline, sessionKey: sessionKey, including: targetId)
+        rendered = timeline[hiddenCount...]
+    }
+
+    /// The "load older" row shows while anything is above the window: local or on the server.
+    func hasOlderRows(serverHasMore: Bool) -> Bool { hiddenCount > 0 || serverHasMore }
 }

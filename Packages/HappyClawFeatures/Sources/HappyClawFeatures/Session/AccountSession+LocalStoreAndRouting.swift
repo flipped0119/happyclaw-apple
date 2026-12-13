@@ -538,6 +538,8 @@ extension AppStore: EventRouterProjectionSink {
     public func eventRouterDidEmitStreamBatch(_ batch: LiveTurnStreamBatch) {
         let chatJid = batch.sessionKey
         guard !batch.events.isEmpty else { return }
+        let perf = HCPerf.begin(.streamDelta)
+        defer { HCPerf.end(perf) }
         var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
         var mutated = false
         for payload in batch.events {

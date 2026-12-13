@@ -23,14 +23,17 @@ extension ChatFeatureView {
             }
             .onAppear {
                 mountScrollSurface(collectionViewport)
+                #if DEBUG
+                ChatStressAutopilot.shared.startIfRequested(scene: scene)
+                #endif
             }
     }
 
-    /// The `UICollectionView` list. It shows the whole local timeline: cells are reused, so the
-    /// render window that bounds the `LazyVStack` is not needed and its row count never grows.
+    /// The `UICollectionView` list. Like the `LazyVStack` it lays out the render window's tail
+    /// (`ChatCollectionTimelineWindow`), released a page at a time towards older messages.
     func collectionMessageList(timeline: [ChatMessage]) -> some View {
         ChatCollectionList(
-            model: collectionListModel(timeline: timeline),
+            model: collectionListModel(window: collectionTimelineWindow(timeline)),
             adapter: collectionViewport,
             callbacks: collectionCallbacks
         )
@@ -38,12 +41,23 @@ extension ChatFeatureView {
         .ignoresSafeArea(.container, edges: .top)
     }
 
-    func collectionListModel(timeline: [ChatMessage]) -> ChatCollectionListModel {
+    func collectionTimelineWindow(_ timeline: [ChatMessage]) -> ChatCollectionTimelineWindow<ChatMessage> {
+        ChatCollectionTimelineWindow(
+            timeline: timeline, window: renderWindow, sessionKey: scene.activeSessionKey, including: renderTargetId
+        )
+    }
+
+    func collectionListModel(window: ChatCollectionTimelineWindow<ChatMessage>) -> ChatCollectionListModel {
+        let perf = HCPerf.begin(.listModel)
+        defer { HCPerf.end(perf) }
+        let timeline = window.rendered
+        let parts = ChatCollectionLayoutInput.answerParts(in: timeline)
         let input = ChatCollectionLayoutInput(
             isLoadingPlaceholder: openingPhase == .loading,
             messageIds: timeline.map(\.id),
+            partCounts: parts.mapValues(\.count),
             showsLiveTurn: showsLiveTurn,
-            hasOlderMessages: scene.activeHasMoreMessages,
+            hasOlderMessages: window.hasOlderRows(serverHasMore: scene.activeHasMoreMessages),
             showsLiveNotice: !store.wsConnected && liveTurn.isActivelyRunning,
             chatError: store.chatError
         )
@@ -59,7 +73,13 @@ extension ChatFeatureView {
             case .loadOlder: return .loadOlder(isLoading: isLoadingOlder)
             case let .message(messageId):
                 guard let message = messagesById[messageId] else { return nil }
+                if let texts = parts[messageId] {
+                    return .messagePart(message, rowContext.state(for: message), ChatMessageTextPart(index: 0, texts: texts))
+                }
                 return .message(message, rowContext.state(for: message))
+            case let .messagePart(messageId, index):
+                guard let message = messagesById[messageId], let texts = parts[messageId], texts.indices.contains(index) else { return nil }
+                return .messagePart(message, rowContext.state(for: message), ChatMessageTextPart(index: index, texts: texts))
             case .liveNotice: return .liveNotice
             case .liveTurn: return .liveTurn
             case .errorBanner: return chatError.map { .errorBanner($0) }
@@ -88,7 +108,11 @@ extension ChatFeatureView {
         let rowPin = rowPin
         return ChatCollectionCallbacks(
             scrollPhaseChanged: { old, new in scroll.handle(.scrollPhaseChanged(old: old, new: new)) },
-            bucketChanged: { scroll.handle(.bucketChanged($0)) },
+            bucketChanged: { bucket in
+                scroll.handle(.bucketChanged(bucket))
+                // Back at the bottom after reading far up: drop the released rows again.
+                collapseRenderWindowIfIdle()
+            },
             contentUnderTopBarChanged: { isContentUnderTopBar = $0 },
             loadOlderBecameVisible: { collectionLoadOlderBecameVisible() },
             isFollowingBottom: { scroll.followLatch.isFollowing && !scroll.isUserScrolling && !rowPin.isSettling },
@@ -107,24 +131,36 @@ extension ChatFeatureView {
     /// The pagination row scrolled into view: fetch the next older page once per oldest message,
     /// and only after the reader moved away from the bottom (as the SwiftUI list's `onAppear`).
     func collectionLoadOlderBecameVisible() {
+        let window = collectionTimelineWindow(scene.activeMessages)
+        let oldestId = window.rendered.first?.id
         guard ChatCollectionPagination.shouldAutoLoad(
             isLoading: scene.isLoadingOlderMessages,
-            hasOlderMessages: scene.activeHasMoreMessages,
+            hasOlderMessages: window.hasOlderRows(serverHasMore: scene.activeHasMoreMessages),
             isUserScrolling: scroll.isUserScrolling,
             isFarFromBottom: scroll.isFarFromBottom,
-            oldestId: scene.activeMessages.first?.id,
+            oldestId: oldestId,
             lastAutoLoadedOldestId: lastAutoPaginatedOldestId
         ) else { return }
-        lastAutoPaginatedOldestId = scene.activeMessages.first?.id
+        lastAutoPaginatedOldestId = oldestId
         loadOlderInCollection()
     }
 
-    /// The collection view keeps the reader's row in place when the page lands (content-offset
-    /// compensation), so no anchor round trip through the controller is needed.
+    /// Releases the next local page above the window, or fetches one from the server and then
+    /// releases it. The collection view keeps the reader's row in place when rows are prepended
+    /// (content-offset compensation), so no anchor round trip through the controller is needed.
     func loadOlderInCollection() {
         guard !scene.isLoadingOlderMessages else { return }
         let scene = scene
-        Task { await scene.loadOlderMessages() }
+        let key = scene.activeSessionKey
+        if collectionTimelineWindow(scene.activeMessages).hiddenCount > 0 {
+            updateRenderWindow({ $0.revealOlder(scene.activeMessages, sessionKey: key, including: renderTargetId) }) {}
+            return
+        }
+        Task {
+            await scene.loadOlderMessages()
+            guard scene.activeSessionKey == key else { return }
+            updateRenderWindow({ $0.revealAll(scene.activeMessages, sessionKey: key) }) {}
+        }
     }
 }
 

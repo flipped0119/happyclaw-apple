@@ -113,4 +113,48 @@ final class HappyClawScrollPerformanceUITests: XCTestCase {
             XCTAssertTrue(row.waitForExistence(timeout: 8), "Feed must come back")
         }
     }
+
+    /// The build 229 freeze scenario end to end: a 1,500-message rich history (20k-character
+    /// replies, 300-line code blocks, tables, CJK, attachments, long traces), a long reply
+    /// streaming at token rate with tool calls, flings both ways while it streams, a trip to
+    /// the background and back, and a switch to another long session. Each step must finish
+    /// within its wait: a frozen main thread fails the wait instead of passing slowly.
+    @MainActor
+    func testRichStressStreamingFlingBackgroundAndSwitch() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Uses the compact iPhone push navigation")
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--demo", "--demo-stress-rich", "--demo-stress-count=1500",
+            "--demo-autostream=3", "--demo-token-ms=20",
+        ]
+        app.launch()
+        let scroll = app.chatMessageList
+        XCTAssertTrue(scroll.waitForExistence(timeout: 20), "Long rich session must open")
+
+        let started = Date()
+        for _ in 0..<6 {
+            scroll.swipeDown(velocity: .fast)
+            scroll.swipeDown(velocity: .fast)
+            scroll.swipeUp(velocity: .fast)
+        }
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(scroll.waitForExistence(timeout: 10), "Chat must come back from the background")
+        for _ in 0..<4 { scroll.swipeUp(velocity: .fast) }
+
+        let back = app.navigationBars.buttons.element(boundBy: 0)
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        back.tap()
+        let feed = app.collectionViews["sidebar-list"]
+        XCTAssertTrue(feed.waitForExistence(timeout: 10), "Conversation feed must render")
+        let sibling = feed.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "压测会话 0-1")).firstMatch
+        XCTAssertTrue(sibling.waitForExistence(timeout: 10), "Second stress session must exist")
+        sibling.tap()
+        XCTAssertTrue(scroll.waitForExistence(timeout: 10), "Second long session must open")
+        for _ in 0..<4 {
+            scroll.swipeDown(velocity: .fast)
+            scroll.swipeUp(velocity: .fast)
+        }
+        print("measured [rich stress scenario] \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+    }
 }

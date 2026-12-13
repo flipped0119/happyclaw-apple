@@ -12,7 +12,8 @@ final class HappyClawAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        HCCrashDiagnosticsCenter.shared.install()
+        // A push or background-fetch launch: no scene phase transition will pause the watchdog.
+        HCCrashDiagnosticsCenter.shared.install(launchedInBackground: application.applicationState == .background)
         MainActor.assumeIsolated {
             APNsPushCenter.shared.configureNotificationCenterDelegate()
         }

@@ -1058,7 +1058,7 @@ public actor HappyClawAPIClient {
             return empty
         }
         do {
-            return try decoder.decode(Response.self, from: data)
+            return try HCPerf.measure(.jsonDecode) { try decoder.decode(Response.self, from: data) }
         } catch {
             HCDiagnosticSink.record(
                 category: .http,

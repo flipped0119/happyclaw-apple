@@ -119,6 +119,11 @@ struct ChatFeatureView: View {
     }
 
     func requestSearchJump(to messageId: String) {
+        // A long reply is several rows on iOS: aim at the one with the hit, not the reply's head.
+        let query = inChatSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hitPart = scene.activeMessages.first { $0.id == messageId }
+            .map { ChatCollectionLayoutInput.searchHitPart(in: $0, query: query) } ?? 0
+        collectionViewport.focusPart(hitPart, ofMessage: messageId)
         updateRenderWindow({ $0.include(messageId, in: scene.activeMessages, sessionKey: scene.activeSessionKey) }) {
             scroll.perform(.searchJump(messageId: messageId))
         }

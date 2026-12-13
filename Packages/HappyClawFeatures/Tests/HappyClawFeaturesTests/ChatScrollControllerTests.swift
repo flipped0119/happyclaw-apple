@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Observation
 import Testing
 import HappyClawCore
 import HappyClawKit
@@ -391,6 +392,23 @@ struct ChatScrollControllerTests {
         #expect(h.remembered.contains { $0.1 == h.sessionKey })
         #expect(h.adapter.resetCount == 2)
         #expect(h.controller.rebuildCount == 0)
+    }
+
+    @Test("Stream deltas while reading mark unseen content once, not once per batch")
+    func streamDeltasWhileReadingNotifyOnce() async {
+        let h = Harness()
+        await h.mountSettled()
+        h.adapter.distanceFromBottom = 400
+        h.controller.handle(.scrollPhaseChanged(old: .idle, new: .interacting))
+        h.controller.handle(.bucketChanged(.init(isWithinReArm: false, isFarFromBottom: true, isStranded: false)))
+        h.controller.handle(.scrollPhaseChanged(old: .interacting, new: .idle))
+        h.streaming = true
+        h.controller.handle(.streamDeltaArrived)
+        #expect(h.controller.hasUnseenBottomContent)
+        let notified = ObservationFlag()
+        withObservationTracking { _ = h.controller.hasUnseenBottomContent } onChange: { notified.set() }
+        for _ in 0..<5 { h.controller.handle(.streamDeltaArrived) }
+        #expect(!notified.value)
     }
 
     @Test("New messages while reading count as unread instead of moving the list")

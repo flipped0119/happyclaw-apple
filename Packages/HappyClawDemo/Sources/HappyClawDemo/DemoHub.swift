@@ -32,6 +32,19 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         /// Simulated network latency for session message reads (`--demo-latency-ms=N`), used to
         /// prove that opening a conversation paints before the network answers.
         public var messageReadLatencyMs: Int
+        /// Messages in the primary stress session (`--demo-stress-count=N`, 1…5000).
+        public var stressMessageCount: Int
+        /// Rich stress content: long Markdown, big code blocks, traces, attachments (`--demo-stress-rich`).
+        public var richStress: Bool
+        /// Scripted replies stream a long rich answer at token rate (`--demo-long-reply`).
+        public var longReplies: Bool
+        /// Starts one long streamed reply in the primary session this many seconds after the first
+        /// socket connects (`--demo-autostream=N`).
+        public var autoStreamDelaySeconds: Int?
+        /// Long replies streamed back to back by the auto stream (`--demo-autostream-turns=N`).
+        public var autoStreamTurns: Int
+        /// Delay between streamed tokens of a long reply (`--demo-token-ms=N`).
+        public var streamTokenIntervalMs: Int
 
         public init(
             replyStepDelayMs: Int = 180,
@@ -41,7 +54,13 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             simulateLiveResume: Bool = false,
             simulateDoubleResume: Bool = false,
             recordsRequests: Bool = false,
-            messageReadLatencyMs: Int = 0
+            messageReadLatencyMs: Int = 0,
+            stressMessageCount: Int = 360,
+            richStress: Bool = false,
+            longReplies: Bool = false,
+            autoStreamDelaySeconds: Int? = nil,
+            autoStreamTurns: Int = 1,
+            streamTokenIntervalMs: Int = 35
         ) {
             self.replyStepDelayMs = max(0, replyStepDelayMs)
             self.longHistoryCount = longHistoryCount
@@ -51,6 +70,12 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             self.simulateDoubleResume = simulateDoubleResume
             self.recordsRequests = recordsRequests
             self.messageReadLatencyMs = max(0, messageReadLatencyMs)
+            self.stressMessageCount = min(max(1, stressMessageCount), 5_000)
+            self.richStress = richStress
+            self.longReplies = longReplies
+            self.autoStreamDelaySeconds = autoStreamDelaySeconds.map { max(0, $0) }
+            self.autoStreamTurns = min(max(1, autoStreamTurns), 20)
+            self.streamTokenIntervalMs = min(max(1, streamTokenIntervalMs), 2_000)
         }
 
         public static let standard = Configuration()
@@ -77,16 +102,24 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                       let count = Int(raw), count > 0 else { return nil }
                 return min(count, 5_000)
             }()
-            let latencyPrefix = "--demo-latency-ms="
-            let latency = arguments.last(where: { $0.hasPrefix(latencyPrefix) })
-                .flatMap { Int($0.dropFirst(latencyPrefix.count)) } ?? 0
+            func intValue(_ prefix: String) -> Int? {
+                arguments.last(where: { $0.hasPrefix(prefix) }).flatMap { Int($0.dropFirst(prefix.count)) }
+            }
+            let latency = intValue("--demo-latency-ms=") ?? 0
+            let autoStream = intValue("--demo-autostream=") ?? (arguments.contains("--demo-autostream") ? 3 : nil)
             return Configuration(
                 replyStepDelayMs: 180,
                 longHistoryCount: longHistory,
-                enableStressDataset: arguments.contains("--demo-stress"),
+                enableStressDataset: arguments.contains("--demo-stress") || arguments.contains("--demo-stress-rich"),
                 simulateLiveResume: arguments.contains("--demo-live-resume"),
                 simulateDoubleResume: arguments.contains("--demo-live-resume-double"),
-                messageReadLatencyMs: min(latency, 30_000)
+                messageReadLatencyMs: min(latency, 30_000),
+                stressMessageCount: intValue("--demo-stress-count=") ?? 360,
+                richStress: arguments.contains("--demo-stress-rich"),
+                longReplies: arguments.contains("--demo-long-reply"),
+                autoStreamDelaySeconds: autoStream,
+                autoStreamTurns: intValue("--demo-autostream-turns=") ?? 1,
+                streamTokenIntervalMs: intValue("--demo-token-ms=") ?? 35
             )
         }
         #endif
@@ -165,6 +198,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         var activeTurns: [String: ActiveTurnState] = [:]
         var dedupMessageByClientId: [String: (content: String, messageId: String, timestamp: String)] = [:]
         var liveResumeCount: Int = 0
+        /// `--demo-autostream` was scheduled on the first socket connection.
+        var autoStreamScheduled = false
         var recordedRequests: [URLRequest] = []
 
         init(config: Configuration) {
@@ -236,10 +271,10 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                 var seeded: [ChatMessage] = []
                 #if DEBUG
                 if config.enableStressDataset {
-                    seeded = HappyClawStressFixtures.messages(
-                        chatJid: primaryKey,
-                        count: HappyClawStressFixtures.defaultMessageCount
-                    )
+                    seeded = config.richStress
+                        ? HappyClawStressFixtures.richMessages(chatJid: primaryKey, count: config.stressMessageCount)
+                        : HappyClawStressFixtures.messages(chatJid: primaryKey, count: config.stressMessageCount)
+                    if config.richStress { seedRichSiblingSessions(workspaceJid: primaryWs, config: config) }
                 } else {
                     seeded = HappyClawFixtures.initialMessages.map { $0.with { $0.chatJid = primaryKey } }
                     if let count = config.longHistoryCount, count > 0 {
@@ -304,6 +339,22 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             fileContentsByPath["project.yml"] = HappyClawFixtures.reviewText(path: "project.yml")
             fileContentsByPath["App/HappyClawApp.swift"] = HappyClawFixtures.reviewText(path: "App/HappyClawApp.swift")
         }
+
+        #if DEBUG
+        /// The next two stress sessions get their own rich histories, so switching sessions
+        /// opens long conversations too.
+        private func seedRichSiblingSessions(workspaceJid: String, config: Configuration) {
+            let siblings = (sessionsByWorkspace[workspaceJid] ?? []).dropFirst().prefix(2)
+            for (offset, session) in siblings.enumerated() {
+                let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
+                var history = HappyClawStressFixtures.richMessages(
+                    chatJid: key, count: min(config.stressMessageCount, 600), salt: offset + 1
+                )
+                assignMonotonicSequences(&history)
+                messagesBySessionKey[key] = history
+            }
+        }
+        #endif
 
         func assignMonotonicSequences(_ messages: inout [ChatMessage]) {
             for idx in messages.indices {

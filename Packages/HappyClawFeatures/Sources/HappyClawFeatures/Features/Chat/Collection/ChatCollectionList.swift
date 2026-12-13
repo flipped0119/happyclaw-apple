@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import HappyClawCore
+import HappyClawKit
 import HappyClawDesignSystem
 import SwiftUI
 import UIKit
@@ -47,14 +48,24 @@ final class ChatMessageCollectionView: UICollectionView, ChatCollectionSurface {
         )
     }
 
+    /// How many rows a message takes (`HCAnswerParts`); 1 for a whole message.
+    var rowCountOfMessage: (String) -> Int = { _ in 1 }
+
+    /// A split reply counts as one message whose frame is the union of its visible parts.
     var visibleMessageFrames: [(id: String, frame: CGRect)] {
-        visibleCells.compactMap { cell in
-            guard let id = (cell as? ChatCollectionCell)?.itemID?.messageId else { return nil }
+        ChatCollectionMessageFrames.union(visibleCells.compactMap { cell in
+            guard let id = (cell as? ChatCollectionCell)?.itemID else { return nil }
             return (id, cell.frame)
-        }
+        })
     }
 
-    func frame(ofMessage id: String) -> CGRect? { frame(of: .message(id)) }
+    func frame(ofMessage id: String) -> CGRect? {
+        ChatCollectionMessageFrames.frame(ofMessage: id, rowCount: rowCountOfMessage(id)) { frame(of: $0) }
+    }
+
+    func frame(ofMessage id: String, part: Int) -> CGRect? {
+        frame(of: .row(ofMessage: id, part: part)) ?? frame(ofMessage: id)
+    }
 
     func frame(of item: ChatCollectionItemID) -> CGRect? {
         guard let indexPath = indexPathForItem(item) else { return nil }
@@ -94,11 +105,49 @@ final class ChatMessageCollectionView: UICollectionView, ChatCollectionSurface {
 
     override func layoutSubviews() {
         isInLayout = true
+        startAtFreshBottomIfPending()
+        let hold = readerHold()
         super.layoutSubviews()
+        keepReaderRow(hold)
         pinToBottomIfFollowing()
         lastGeometry = geometry
         didLayout(self)
         isInLayout = false
+    }
+
+    /// Rows of a fresh snapshot a following reader opens at the bottom, until the list has a size
+    /// to put its offset at the estimated bottom before laying anything out.
+    var pendingFreshBottomRowCount: Int?
+
+    func startAtFreshBottomIfPending() {
+        guard let rows = pendingFreshBottomRowCount else { return }
+        guard let start = ChatCollectionSnapshotLanding.freshBottomOffset(
+            isFollowing: isFollowingBottom(), isFresh: true, rowCount: rows, geometry: geometry
+        ) else {
+            // Unsized: wait for the first sized layout. No longer following: nothing to do.
+            if !isFollowingBottom() { pendingFreshBottomRowCount = nil }
+            return
+        }
+        pendingFreshBottomRowCount = nil
+        HCPerf.mark("list.fresh_bottom", "\(rows)")
+        contentOffset.y = start
+    }
+
+    /// The row a reader scrolled away from the bottom is looking at, before a layout pass that may
+    /// measure rows above it (`ChatCollectionReaderHold`). `nil` while the bottom pin, a landing or
+    /// a programmatic animation owns the offset.
+    private func readerHold() -> (anchor: ChatCollectionAnchor, offsetY: CGFloat)? {
+        guard !suppressesLayoutCorrections, !isAnimatingProgrammaticScroll, geometry.isMeasured,
+              !isFollowingBottom(), let anchor = currentAnchor() else { return nil }
+        return (anchor, contentOffset.y)
+    }
+
+    private func keepReaderRow(_ hold: (anchor: ChatCollectionAnchor, offsetY: CGFloat)?) {
+        guard let hold, let target = ChatCollectionReaderHold.correctedOffset(
+            anchor: hold.anchor, offsetBefore: hold.offsetY,
+            anchorMinYAfter: frame(of: hold.anchor.id)?.minY, geometry: geometry
+        ) else { return }
+        contentOffset.y = target
     }
 
     private func pinToBottomIfFollowing() {
@@ -136,6 +185,13 @@ final class ChatCollectionCell: UICollectionViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         itemID = nil
+    }
+
+    /// Self-sizing: the hosted SwiftUI row lays out here (`HCPerf` lane `list.row_measure`).
+    override func preferredLayoutAttributesFitting(
+        _ layoutAttributes: UICollectionViewLayoutAttributes
+    ) -> UICollectionViewLayoutAttributes {
+        HCPerf.measure(.rowMeasure) { super.preferredLayoutAttributesFitting(layoutAttributes) }
     }
 }
 

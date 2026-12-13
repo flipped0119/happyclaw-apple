@@ -1,4 +1,5 @@
 import Foundation
+import HappyClawKit
 
 public enum MarkdownBlock: Sendable, Equatable, Identifiable {
     case heading(id: Int, level: Int, text: String)
@@ -110,13 +111,26 @@ public enum MarkdownReader {
     )
 
     public static func containsInlineMath(_ text: String) -> Bool {
-        guard text.contains("$") || text.contains("\\("),
-              let regex = inlineMathRegex else {
+        guard hasInlineMathMarker(text), let regex = inlineMathRegex else {
             return false
         }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         return regex.firstMatch(in: text, options: [], range: range) != nil
     }
+    /// Whether `text` holds a `$` or a `\(` at all, by a byte scan. `String.contains("$")`
+    /// resolved to Foundation's `range(of:)`, which walks CJK text character by character with
+    /// compare options: the hang watchdog caught it as the top frame of a 320 ms row measurement,
+    /// since every paragraph's `body` asks this.
+    static func hasInlineMathMarker(_ text: String) -> Bool {
+        var previousWasBackslash = false
+        for byte in text.utf8 {
+            if byte == UInt8(ascii: "$") { return true }
+            if previousWasBackslash, byte == UInt8(ascii: "(") { return true }
+            previousWasBackslash = byte == UInt8(ascii: "\\")
+        }
+        return false
+    }
+
     static let parsed = TextMemo<[MarkdownBlock]>()
     public static var cachedEntryCount: Int { parsed.count }
     public static func parse(_ content: String, cacheResult: Bool = true) -> [MarkdownBlock] {
@@ -124,8 +138,10 @@ public enum MarkdownReader {
         return parsed.value(for: content) { parseUncached(content) }
     }
     private static func parseUncached(_ content: String) -> [MarkdownBlock] {
-        let lines = content.components(separatedBy: "\n")
-        return parseSpans(lines, from: 0, firstID: 0).map(\.block)
+        HCPerf.measure(.markdownParse) {
+            let lines = content.components(separatedBy: "\n")
+            return parseSpans(lines, from: 0, firstID: 0).map(\.block)
+        }
     }
 
     /// One parsed block and the input its parse depended on.

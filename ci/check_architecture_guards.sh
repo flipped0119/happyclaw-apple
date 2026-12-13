@@ -581,9 +581,9 @@ check_forbidden_imports() {
 }
 
 # Per-target import rules (RFC-0001 Amendment 1 §2 / #110 / #85)
-check_allowed_imports "HappyClawKit" "Packages/HappyClawKit/Sources" "Foundation|Security|CryptoKit|Network"
+check_allowed_imports "HappyClawKit" "Packages/HappyClawKit/Sources" "Foundation|Security|CryptoKit|Network|os"
 check_allowed_imports "HappyClawCore" "Packages/HappyClawCore/Sources" "Foundation|CryptoKit|CoreGraphics|HappyClawKit"
-check_allowed_imports "HappyClawDiagnostics" "Packages/HappyClawDiagnostics/Sources" "Foundation|MetricKit|HappyClawKit"
+check_allowed_imports "HappyClawDiagnostics" "Packages/HappyClawDiagnostics/Sources" "Foundation|MetricKit|MachO|HappyClawKit"
 check_allowed_imports "HappyClawDesignTokens" "Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens" "Foundation"
 check_allowed_imports "HappyClawDesignSystem" "Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem" "Foundation|SwiftUI|UIKit|AppKit|Observation|CoreGraphics|HappyClawCore|HappyClawDesignTokens"
 check_allowed_imports "HappyClawSession" "Packages/HappyClawSession/Sources" "Foundation|CryptoKit|Observation|HappyClawKit|HappyClawCore|GRDB"

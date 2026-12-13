@@ -3,6 +3,7 @@ import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawFeatures
+import HappyClawKit
 import HappyClawSession
 
 /// The single sanctioned `@Environment(\.scenePhase)` reader in the repository (RFC-0001 #109 / #140).
@@ -16,6 +17,8 @@ struct HappyClawScenePhaseObserver<Content: View>: View {
     var body: some View {
         content()
             .environment(\.hcScenePhase, HCScenePhase(phase))
+            // Hang reports name the scene transitions that preceded them.
+            .onChange(of: phase) { _, new in HCPerf.mark("scene.phase", "\(new)") }
     }
 }
 

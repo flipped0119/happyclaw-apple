@@ -39,4 +39,21 @@ struct PendingQuestionsMergeTests {
         let local = PendingInbox.settledQuestion(messages: [reply(turn: "t")], stepsByTurn: ["t": [question]])
         #expect(local == PendingInbox.LocalSettledQuestion(title: "是否发布？", ingestSequence: nil))
     }
+
+    /// Regression (build 229 freeze): the badge resolved the trace of every turn in every session
+    /// on each streamed batch. Only the replies after the last user message are looked up now.
+    @Test func settledQuestionLooksUpTrailingTurnsOnly() {
+        let question = StreamingStep(id: "q", kind: .tool, status: .done, toolName: "AskUserQuestion", questions: [StepQuestion(question: "是否发布？", options: ["是"])])
+        var history: [ChatMessage] = []
+        for index in 0..<500 { history.append(reply(turn: "old-\(index)")); history.append(answer) }
+        history.append(reply(turn: "t1"))
+        history.append(reply(turn: "t2"))
+        var lookups: [String] = []
+        let local = PendingInbox.settledQuestion(messages: history) { turn in
+            lookups.append(turn)
+            return turn == "t1" ? [question] : nil
+        }
+        #expect(local?.title == "是否发布？")
+        #expect(lookups == ["t2", "t1"])
+    }
 }

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import HappyClawKit
 
 /// A highlighted code block together with the cache key it was rendered for.
 public struct HighlightedCode: Equatable, Sendable {
@@ -47,7 +48,9 @@ public enum HighlightedCodeCache {
     /// Returns the cached block, rendering it on a miss and keeping it when it fits. Safe off the
     /// main actor. The result is returned whether or not the cache kept it.
     public static func value(for key: String, codeByteCount: Int, render: () -> AttributedString) -> AttributedString {
-        memo.value(for: key, cost: cost(ofCodeBytes: codeByteCount), build: render)
+        memo.value(for: key, cost: cost(ofCodeBytes: codeByteCount)) {
+            HCPerf.measure(.codeHighlight, render)
+        }
     }
 
     /// Renders a block the way a code block view does off the main actor, for the view to hold.

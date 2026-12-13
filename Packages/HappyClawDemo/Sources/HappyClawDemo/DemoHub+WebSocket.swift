@@ -114,6 +114,9 @@ extension DemoHub {
 
     private func handleSocketOpen(afterSeq: Int?, clientStreamId: String?) -> [EventTransportFrame] {
         lock.withLock {
+            #if DEBUG
+            scheduleAutoStreamIfNeededLocked()
+            #endif
             if state.nextWSSeq == 0 {
                 // Establish a non-zero initial cursor so reconnects carry `afterSeq` and receive `ws_resume_ack`.
                 state.nextWSSeq = 1
@@ -223,11 +226,23 @@ extension DemoHub {
         sessionId: String,
         sessionKey: String,
         runId: String,
-        prompt: String
+        prompt: String,
+        long: Bool? = nil
     ) {
         let delayMs = configuration.replyStepDelayMs
+        let streamsLong = long ?? configuration.longReplies
         let task = Task { [weak self] in
             guard let self else { return }
+            #if DEBUG
+            if streamsLong {
+                await self.runLongScriptedTurn(
+                    workspaceJid: workspaceJid, sessionId: sessionId, sessionKey: sessionKey,
+                    runId: runId, prompt: prompt
+                )
+                return
+            }
+            #endif
+            _ = streamsLong
             await self.runScriptedTurn(
                 workspaceJid: workspaceJid,
                 sessionId: sessionId,
@@ -338,7 +353,6 @@ extension DemoHub {
             ])
         }
 
-        let now = isoNow()
         let nowMs = Date().timeIntervalSince1970 * 1000
         let steps: [StreamingStep] = [
             StreamingStep(
@@ -365,7 +379,31 @@ extension DemoHub {
             ),
         ]
 
-        let completed = lock.withLock {
+        let completed = completeScriptedTurn(
+            workspaceJid: workspaceJid, sessionId: sessionId, sessionKey: sessionKey, runId: runId,
+            turnId: turnId, fullText: fullText, steps: steps,
+            thinking: "正在理解你的意图并检索工作区上下文与持久记忆…", thinkingDurationMs: 400
+        )
+        if !completed {
+            finishInterruptedTurn(workspaceJid: workspaceJid, sessionId: sessionId, sessionKey: sessionKey, runId: runId, turnId: turnId, toolId: toolId, partialText: fullText)
+        }
+    }
+
+    /// Persists the finished reply and broadcasts `run_finished`, `new_message`, `message_trace`
+    /// and `context_usage`; `false` when the turn was interrupted or replaced meanwhile.
+    func completeScriptedTurn(
+        workspaceJid: String,
+        sessionId: String,
+        sessionKey: String,
+        runId: String,
+        turnId: String,
+        fullText: String,
+        steps: [StreamingStep],
+        thinking: String?,
+        thinkingDurationMs: Int?
+    ) -> Bool {
+        let now = isoNow()
+        return lock.withLock {
             guard let turn = state.activeTurns[sessionKey], turn.runId == runId, !turn.interrupted else { return false }
             let seq = state.nextIngestSequence
             state.nextIngestSequence += 1
@@ -386,8 +424,8 @@ extension DemoHub {
             state.messagesBySessionKey[sessionKey, default: []].append(msg)
             state.turnTracesByKey["\(sessionKey)::\(turnId)"] = TurnTraceData(
                 turnId: turnId,
-                thinking: "正在理解你的意图并检索工作区上下文与持久记忆…",
-                thinkingDurationMs: 400,
+                thinking: thinking,
+                thinkingDurationMs: thinkingDurationMs,
                 steps: steps,
                 createdAt: now
             )
@@ -423,9 +461,6 @@ extension DemoHub {
                 "usage": encodeContextUsageDict(usage),
             ])
             return true
-        }
-        if !completed {
-            finishInterruptedTurn(workspaceJid: workspaceJid, sessionId: sessionId, sessionKey: sessionKey, runId: runId, turnId: turnId, toolId: toolId, partialText: fullText)
         }
     }
 
