@@ -20,7 +20,7 @@ if_os Packages/HappyClawCore/Sources/HappyClawCore 1
 if_os Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem 18
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Agents 4
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Auth 17
-if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat 30
+if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat 27
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/Composer 8
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/Messages 2
 if_os Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform 5

@@ -257,10 +257,8 @@ struct ReviewFixTests {
         #expect(store.sessionsByWorkspace == before)
     }
 
-    @Test("Background image export produces PNG and large editable content is refused")
+    @Test("Large editable content is refused")
     func exportAndSizeBound() async throws {
-        let data = try await Task.detached { try ReplyImageEncoder.png(content: "# 回复\n\n你好\n\n```swift\nlet a = 1\n```", dark: true) }.value
-        #expect(Array(data.prefix(8)) == [137, 80, 78, 71, 13, 10, 26, 10])
         let store = store(), target = try #require(store.reviewTarget(path: "a.md"))
         #expect(!(await store.saveReviewText(target, original: "", draft: String(repeating: "a", count: 512 * 1024 + 1))))
         #expect(store.domainErrors[target.id]?.contains("512 KB") == true)

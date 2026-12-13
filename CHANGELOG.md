@@ -19,6 +19,7 @@ How to write an entry:
 
 ### Improvements
 
+- Reply share images are redrawn as a desktop-style card that widens for tables and code: headings, nested and task lists, quotes, bordered tables, highlighted code, formulas and images render like the chat, long replies export whole, and a phone-width layout and dark appearance are available
 - When sharing a reply, very long code blocks are shown in full as plain text instead of taking extra time to apply syntax highlighting (#203)
 - Very long LaTeX formulas are shown as complete source text instead of being reformatted while the conversation is drawn (#205)
 

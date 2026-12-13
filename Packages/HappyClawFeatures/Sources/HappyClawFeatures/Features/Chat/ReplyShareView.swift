@@ -58,30 +58,22 @@ struct MarkdownSourceFallback: View {
     }
 }
 
-/// Export actions embedded in the shared message card sheet.
+/// The reply as a Markdown file, offered under the share card.
 struct ReplyExportActions: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.colorScheme) private var colorScheme
     let content: String
     @State private var markdownURL: URL?
-    @State private var imageURL: URL?
     @State private var error: String?
-    @State private var rendering = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let error { Text(error).foregroundStyle(.red) }
+            if let error { Text(error).font(.caption).foregroundStyle(.red) }
             if let markdownURL {
                 ShareLink(item: markdownURL) { Label("导出 Markdown", systemImage: "doc.text") }.frame(minHeight: 44)
             }
-            if let imageURL {
-                ShareLink(item: imageURL) { Label("导出完整回复图片", systemImage: "photo") }.frame(minHeight: 44)
-            } else {
-                Button(rendering ? "正在生成完整图片…" : "导出完整回复图片", systemImage: "photo") {
-                    Task { await renderImage() }
-                }.frame(minHeight: 44).disabled(markdownURL == nil || rendering)
-            }
-        }.task { await prepareMarkdown() }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task { await prepareMarkdown() }
     }
     private func prepareMarkdown() async {
         let scope = store.taskScope
@@ -96,25 +88,6 @@ struct ReplyExportActions: View {
             self.error = "生成 Markdown 失败：\(error.localizedDescription)"
         }
     }
-    private func renderImage() async {
-        guard !rendering else { return }
-        rendering = true
-        let scope = store.taskScope
-        defer { if !scope.isClosed { rendering = false } }
-        let dark = colorScheme == .dark
-        do {
-            let file = try await OffMainWork.run(priority: .userInitiated) {
-                let data = try ReplyImageEncoder.png(content: content, dark: dark)
-                return try ShareFiles.write(data, name: "HappyClaw回复.png")
-            }
-            guard scope.isActive else { return }
-            imageURL = file; error = nil
-        } catch {
-            guard scope.isActive else { return }
-            self.error = "生成图片失败：\(error.localizedDescription)"
-        }
-    }
-
 }
 
 struct NativeMarkdownTable: View {
