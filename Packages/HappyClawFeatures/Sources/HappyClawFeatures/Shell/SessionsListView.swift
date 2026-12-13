@@ -525,7 +525,9 @@ struct SessionsListContentView: View {
 
     @ViewBuilder
     private var minimalConversationSections: some View {
-        let sections = feedModel.renderedSections
+        let sections = feedModel.statusFilter == .all && !feedModel.isSearching
+            ? SessionFeedRenderedSection.liftingWaiting(feedModel.renderedSections)
+            : feedModel.renderedSections
         let callbacks = rowCallbacks
         let triggerId = feedModel.prefetchTriggerId
 
