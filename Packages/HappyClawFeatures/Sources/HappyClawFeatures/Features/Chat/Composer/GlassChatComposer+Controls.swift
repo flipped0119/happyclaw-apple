@@ -66,7 +66,7 @@ extension GlassChatComposer {
     }
 
     /// `+`: attachments and workspace files. Shared by the capsule and the card.
-    var plusMenu: some View {
+    func plusMenu(well plusHasWell: Bool = false) -> some View {
         // Claude / ChatGPT minimalist `+` attachment & workspace files menu on the leading edge
         Menu {
             if scene.selectedWorkspace != nil {
@@ -129,19 +129,19 @@ extension GlassChatComposer {
                         .controlSize(.small)
                 } else {
                     Image(systemName: "plus")
-                        .hcFont(.body, weight: .medium)
-                        .foregroundStyle(palette.textSecondary)
+                        .font(.system(size: 21, weight: .regular))
+                        .foregroundStyle(palette.textPrimary.opacity(0.78))
                 }
             }
-            .frame(width: 32, height: 32)
+            // persona: a filled well only at rest (the capsule); the open card's + is a bare icon.
+            .frame(width: HCComposerMetrics.well, height: HCComposerMetrics.well)
             .background(
                 Circle()
-                    .fill(palette.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
+                    .fill(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
+                    .opacity(plusHasWell ? 1 : 0)
             )
-            // 32pt disc, 44pt hit target (HIG); the negative padding keeps the bar's layout unchanged.
-            .padding(HCComposerHitTarget.outset)
-            .contentShape(Rectangle())
-            .padding(-HCComposerHitTarget.outset)
+            .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
+            .contentShape(Circle())
         }
         .hcQuietMenu()
         .hcGlassMorphID("composer-plus", in: composerActionNS)
@@ -194,6 +194,43 @@ extension GlassChatComposer {
         return accepted
     }
     #endif
+}
+
+/// The composer's geometry, after persona's shell composer (numbers only): a 32pt-radius card,
+/// 36pt round wells inside 44pt targets, and an 8pt inset row so the send circle sits concentric
+/// with the corner.
+enum HCComposerMetrics {
+    static let radius: CGFloat = 32
+    static let well: CGFloat = 36
+    static let rowInset: CGFloat = 8
+    static let capsuleInset: CGFloat = 4
+    static let capsuleVerticalInset: CGFloat = 2
+    static let capsuleFieldHeight: CGFloat = 48
+}
+
+/// Glass while floating; a flat fill and hairline while `flat`. The glass is switched to
+/// `.identity` rather than removed so the text view inside keeps its identity and focus.
+struct HCComposerSurface: ViewModifier {
+    var flat: Bool
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: HCComposerMetrics.radius, style: .continuous)
+        let solid = flat || reduceTransparency || palette.reduceGlassEffects
+        let glassy = content
+            .background { shape.fill(palette.elevated).opacity(solid ? 1 : 0) }
+            .overlay { shape.strokeBorder(palette.border.opacity(0.8), lineWidth: 0.5).opacity(solid ? 1 : 0) }
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            glassy.glassEffect(solid ? .identity : .regular, in: shape)
+        } else {
+            glassy.background { shape.fill(.ultraThinMaterial).opacity(solid ? 0 : 1) }
+        }
+        #else
+        glassy.background { shape.fill(.ultraThinMaterial).opacity(solid ? 0 : 1) }
+        #endif
+    }
 }
 
 /// Expands a 32pt composer control to the 44pt minimum hit target without growing its visual footprint.

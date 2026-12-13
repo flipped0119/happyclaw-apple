@@ -9,6 +9,12 @@ struct ComposerHitTargetTests {
         #expect(HCComposerHitTarget.minimum >= 44)
     }
 
+    @Test func composerWellsFitInsideHitTargetsAndCard() {
+        #expect(HCComposerMetrics.well <= HCComposerHitTarget.minimum)
+        // The capsule is fully round: its corner radius covers half its resting height.
+        #expect(HCComposerMetrics.radius * 2 >= HCComposerMetrics.capsuleFieldHeight + 2 * HCComposerMetrics.capsuleVerticalInset)
+    }
+
     @Test func footerFogIsMonotonicAndEndsOpaque() {
         let stops = HCFooterFog.stops
         #expect(stops.first == 0)
