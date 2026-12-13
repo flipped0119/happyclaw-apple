@@ -21,7 +21,7 @@ struct InteractionAndMultiTaskTests {
         #expect(settled.isCompactPill == true)
         #expect(settled.toolStepCount == 3)
         #expect(settled.totalDurationMs == 2400)
-        #expect(settled.label == "已执行 3 步 · 2.4s")
+        #expect(settled.label == "读取 1 个文件、搜索 1 次、修改 1 个文件 · 2.4s")
 
         // No duration data omits duration suffix cleanly
         let noDurationTools: [StreamingStep] = [
@@ -31,7 +31,10 @@ struct InteractionAndMultiTaskTests {
         ]
         let noDur = HCToolTraceSummaryPolicy.summarize(steps: noDurationTools, thinkingDurationMs: nil, isStreaming: false)
         #expect(noDur.isCompactPill == true)
-        #expect(noDur.label == "已执行 3 步")
+        #expect(noDur.label == "读取 1 个文件、搜索 1 次、运行 1 条命令")
+        let reads = (0..<4).map { StreamingStep(id: "r\($0)", kind: .tool, status: .done, title: "Read", toolName: "Read") }
+            + [StreamingStep(id: "x", kind: .tool, status: .done, title: "mcp__home__get", toolName: "mcp__home__get")]
+        #expect(HCToolActivityDescriber.describe(reads) == "读取 4 个文件、调用 1 个扩展工具")
 
         // Live streaming MUST NOT collapse into settled pill
         let streaming = HCToolTraceSummaryPolicy.summarize(steps: threeTools, thinkingDurationMs: nil, isStreaming: true)

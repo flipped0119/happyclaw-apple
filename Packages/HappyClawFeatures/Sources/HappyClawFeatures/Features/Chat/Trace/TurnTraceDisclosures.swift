@@ -288,7 +288,7 @@ struct StepsTraceDisclosure: View {
                         Image(systemName: "sparkles")
                             .font(ChatTraceStyle.caption2.weight(.semibold))
                             .foregroundStyle(palette.accent)
-                        Text(title ?? "已执行 \(steps.count) 步推理与工具调用")
+                        Text(title ?? HCToolActivityDescriber.describe(steps) ?? "已执行 \(steps.count) 步推理与工具调用")
                             .font(ChatTraceStyle.caption.weight(.medium))
                             .foregroundStyle(palette.textSecondary)
                         Spacer()

@@ -350,6 +350,8 @@ struct ChatMessageRow: View {
                                 .fill(palette.userBubble)
                         )
                         .contextMenu { messageActions }
+                        // VoiceOver's Headings rotor jumps prompt to prompt (Hermex).
+                        .accessibilityAddTraits(.isHeader)
                     }
                 }
             }
