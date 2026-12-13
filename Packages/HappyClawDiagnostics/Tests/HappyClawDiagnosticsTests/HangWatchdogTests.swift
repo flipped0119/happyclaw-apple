@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import HappyClawKit
+@_spi(Testing) import HappyClawKit
 @testable import HappyClawDiagnostics
 
 @Suite("Hang watchdog & performance reports")
@@ -46,6 +46,77 @@ struct HangWatchdogTests {
         #expect(detector.tick(now: 30_000 * ms) == .sendPing(id: 2))
         #expect(detector.pong(id: 1, answeredAt: 30_010 * ms) == nil)
         #expect(detector.pong(id: 2, answeredAt: 30_020 * ms) == nil)
+    }
+
+    /// In the background the system throttles the main thread, so every 100 ms ping read as a
+    /// 250 ms hang until the app came back.
+    @Test("The watchdog stops pinging while no scene is active and resumes only if it was started")
+    func pausesInBackground() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let watchdog = HCHangWatchdog(store: HCPerformanceReportStore(directory: dir), capturesMainThreadStack: false)
+        watchdog.setAppActive(true)
+        #expect(!watchdog.isTickingForTesting) // never started: becoming active starts nothing
+        watchdog.start()
+        #expect(watchdog.isTickingForTesting)
+        watchdog.setAppActive(false)
+        #expect(!watchdog.isTickingForTesting)
+        watchdog.start()
+        #expect(!watchdog.isTickingForTesting) // started again while in the background: still paused
+        watchdog.setAppActive(true)
+        #expect(watchdog.isTickingForTesting)
+        watchdog.stop()
+        #expect(!watchdog.isTickingForTesting)
+        watchdog.setAppActive(false)
+        watchdog.setAppActive(true)
+        #expect(!watchdog.isTickingForTesting) // stopped stays stopped
+    }
+
+    @Test("Pausing drops the outstanding ping: its late answer is not a hang and matches no later ping")
+    func cancelledPingIsNotAHang() {
+        var detector = HCHangDetector(thresholdMs: 250, suspendGapMs: 1_500)
+        #expect(detector.tick(now: 0) == .sendPing(id: 1))
+        detector.cancelOutstanding()
+        #expect(!detector.isAwaitingPong)
+        #expect(detector.pong(id: 1, answeredAt: 900 * ms) == nil)
+        // Resumed much later: no suspend-gap bookkeeping is left over, a fresh ping goes out.
+        #expect(detector.tick(now: 60_000 * ms) == .sendPing(id: 2))
+        #expect(detector.pong(id: 1, answeredAt: 60_010 * ms) == nil)
+        #expect(detector.isAwaitingPong)
+    }
+
+    /// The pong can be in flight while the main thread already runs other work: suspending it
+    /// then took an unrelated stack and spent one of the 20 samples.
+    @Test("A stack is sampled only for a ping the main thread has not answered yet, within budget")
+    func skipsSampleOnceAnswered() {
+        #expect(HCHangWatchdog.shouldSample(ping: 3, outstanding: 3, lastAnswered: 2, samplesTaken: 0))
+        #expect(!HCHangWatchdog.shouldSample(ping: 3, outstanding: 3, lastAnswered: 3, samplesTaken: 0))
+        #expect(!HCHangWatchdog.shouldSample(ping: 3, outstanding: nil, lastAnswered: 2, samplesTaken: 0))
+        #expect(!HCHangWatchdog.shouldSample(ping: 3, outstanding: 4, lastAnswered: 2, samplesTaken: 0))
+        #expect(!HCHangWatchdog.shouldSample(
+            ping: 3, outstanding: 3, lastAnswered: 2, samplesTaken: HCHangWatchdog.maxStackSamplesPerRun
+        ))
+        let answer = HCPingAnswer()
+        #expect(answer.load() == 0)
+        answer.store(7)
+        #expect(answer.load() == 7)
+    }
+
+    @MainActor
+    @Test("Past MetricKit payloads are read off the main thread")
+    func pastPayloadsReadInBackground() async {
+        let onMain = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            HCCrashDiagnosticsCenter.replayInBackground(read: { [Thread.isMainThread] }, record: { continuation.resume(returning: $0) })
+        }
+        #expect(onMain == false)
+    }
+
+    @MainActor
+    @Test("A private mark still leaves its on-device breadcrumb")
+    func privateMarkKeepsBreadcrumb() {
+        let id = "s-\(UUID().uuidString.prefix(8))"
+        HCPerf.mark("session.select", private: id)
+        #expect(HCPerfBreadcrumbs.shared.snapshot().recentBreadcrumbs.contains("session.select \(id)"))
     }
 
     @Test("Breadcrumbs keep open main-thread intervals in order and a bounded ring of slow finished ones")

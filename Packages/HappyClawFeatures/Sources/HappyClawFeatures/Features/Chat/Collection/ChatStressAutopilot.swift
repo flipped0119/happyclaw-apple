@@ -86,7 +86,7 @@ final class ChatStressAutopilot {
         guard let workspace = scene.selectedWorkspaceJid,
               let sessions = scene.store.sessionsByWorkspace[workspace], sessions.count > 2 else { return }
         let target = sessions[(cycle / 5 + 1) % 3]
-        HCPerf.mark("autopilot.switch", target.id)
+        HCPerf.mark("autopilot.switch", private: target.id)
         await scene.selectSession(workspaceJid: workspace, sessionId: target.id)
         try? await Task.sleep(for: .seconds(3))
     }

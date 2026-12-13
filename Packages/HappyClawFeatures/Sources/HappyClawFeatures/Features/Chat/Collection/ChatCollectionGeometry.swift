@@ -123,6 +123,33 @@ struct ChatCollectionAnchor: Equatable {
     }
 }
 
+/// Keeps the reader's row still while rows above it self-size during a layout pass.
+///
+/// Every unmeasured row starts at `ChatCollectionMetrics.estimatedRowHeight` (320 pt). Scrolling up
+/// through short history, each row that enters from the top is measured (often well under the
+/// estimate) and everything below it moves up by the difference. The compositional layout offsets
+/// some of these changes itself; whatever it leaves is corrected here, so the topmost visible row
+/// keeps its place on screen to within `landingTolerance`.
+enum ChatCollectionReaderHold {
+    /// Offset after a layout pass that puts the anchor back where it was on screen; `nil` leaves
+    /// the offset. `anchor` and `offsetBefore` were read before the pass, `anchorMinYAfter` and
+    /// `geometry` after it (`geometry.contentOffsetY` includes any shift the layout made itself).
+    static func correctedOffset(
+        anchor: ChatCollectionAnchor,
+        offsetBefore: CGFloat,
+        anchorMinYAfter: CGFloat?,
+        geometry: ChatCollectionGeometry
+    ) -> CGFloat? {
+        guard let anchorMinYAfter, let target = geometry.compensatedOffset(
+            anchorOldMinY: anchor.minY,
+            anchorNewMinY: anchorMinYAfter,
+            alreadyShifted: geometry.contentOffsetY - offsetBefore
+        ) else { return nil }
+        let clamped = geometry.clamped(target)
+        return geometry.isAt(clamped) ? nil : clamped
+    }
+}
+
 /// Spacing of the collection list, matching the SwiftUI `LazyVStack` it replaces.
 enum ChatCollectionMetrics {
     /// `LazyVStack(spacing: 16)`.
@@ -171,6 +198,17 @@ extension ChatCollectionSnapshotLanding {
     static func isFreshRowSet(old: [ChatCollectionItemID], new: [ChatCollectionItemID]) -> Bool {
         let shown = Set(old.lazy.compactMap(\.messageId))
         return !new.contains { $0.messageId.map(shown.contains) ?? false }
+    }
+
+    /// The fresh-bottom landing still owed after a structural apply (`pendingFreshBottomRowCount`).
+    /// A fresh row set a following reader opens sets it; a later, non-fresh apply (REST data
+    /// arriving while the list has no size yet) keeps it, with the new row count, so the first
+    /// sized layout still starts at the bottom instead of at the top. It is dropped only when the
+    /// reader stops following.
+    static func pendingFreshBottomRows(current: Int?, isFollowing: Bool, isFresh: Bool, rowCount: Int) -> Int? {
+        guard isFollowing else { return nil }
+        if isFresh { return rowCount }
+        return current.map { _ in rowCount }
     }
 
     /// Height of `rowCount` rows that all still have their estimated height, as the layout adds it up.

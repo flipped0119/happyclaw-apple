@@ -35,7 +35,7 @@ extension SceneSession {
     ) -> String {
         let perf = HCPerf.begin(.sessionOpen)
         defer { HCPerf.end(perf) }
-        HCPerf.mark("session.select", sessionId)
+        HCPerf.mark("session.select", private: sessionId)
         let backing = store
         voiceDictation.cancel()
         backing.tracePrefetchTask?.cancel()

@@ -136,6 +136,8 @@ public final class AppEnvironment {
         preferences.onKeychainSyncError = { [weak self] in self?.activeStore.showToast($0) }
 
         self.sceneRegistry.onPhaseTransition = { [weak self] transition in
+            // In the background the throttled main thread would answer every ping late.
+            HCHangWatchdog.shared.setAppActive(transition == .resumed)
             guard let self else { return }
             self.currentSession?.handleAppPhaseTransition(
                 transition,

@@ -20,7 +20,11 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
     private var model: ChatCollectionListModel?
     private var environment = EnvironmentValues()
     private var appearance: ChatCollectionAppearance?
-    private(set) var itemIDs: [ChatCollectionItemID] = []
+    private(set) var itemIDs: [ChatCollectionItemID] = [] {
+        didSet { rowCounts = ChatCollectionMessageFrames.rowCounts(itemIDs) }
+    }
+    /// Rows per split message in `itemIDs` (see `ChatCollectionMessageFrames`).
+    private var rowCounts: [String: Int] = [:]
     /// Content each displayed cell was configured with (see `ChatCollectionDiff.plan`).
     private(set) var configured: [ChatCollectionItemID: ChatCollectionRowContent] = [:]
     private var phase: HCChatScrollPolicy.ScrollPhaseKind = .idle
@@ -50,6 +54,7 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
             collectionView.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: id)
         }
         collectionView.indexPathForItem = { [weak self] id in self?.dataSource?.indexPath(for: id) }
+        collectionView.rowCountOfMessage = { [weak self] id in self?.rowCounts[id] ?? 1 }
         collectionView.isFollowingBottom = { [weak self] in self?.callbacks.isFollowingBottom() ?? false }
         collectionView.didLayout = { [weak self] view in self?.collectionViewDidLayout(view) }
         collectionView.didEnterWindow = { [weak self] in self?.applyPendingModel() }
@@ -133,7 +138,10 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
         // A session opened at its newest rows: lay out only those (see `freshBottomOffset`). The
         // offset moves before the apply, which already lays out the rows at the offset it finds;
         // a list without a size yet starts there on its first sized layout.
-        collectionView.pendingFreshBottomRowCount = following && fresh ? snapshot.numberOfItems : nil
+        collectionView.pendingFreshBottomRowCount = ChatCollectionSnapshotLanding.pendingFreshBottomRows(
+            current: collectionView.pendingFreshBottomRowCount,
+            isFollowing: following, isFresh: fresh, rowCount: snapshot.numberOfItems
+        )
         collectionView.startAtFreshBottomIfPending()
         dataSource.apply(snapshot, animatingDifferences: false)
         guard collectionView.geometry.isMeasured else {

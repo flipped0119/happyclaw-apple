@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import HappyClawCore
 import HappyClawKit
@@ -18,6 +19,57 @@ enum ChatCollectionItemID: Hashable, Sendable {
     /// The message a row shows, for whole messages and the head of a split one.
     var messageId: String? {
         if case let .message(id) = self { id } else { nil }
+    }
+
+    /// The message a row belongs to: a whole message, the head or any later part of a split one.
+    var owningMessageId: String? {
+        switch self {
+        case let .message(id), let .messagePart(id, _): id
+        default: nil
+        }
+    }
+
+    /// The row for part `part` of message `id` (0 is the head, `.message`).
+    static func row(ofMessage id: String, part: Int) -> ChatCollectionItemID {
+        part > 0 ? .messagePart(id, part) : .message(id)
+    }
+}
+
+/// A split reply is several rows but one message to the scroll engine: its tracked frame is the
+/// union of its rows, so a reader who sees only a later part still sees the message.
+enum ChatCollectionMessageFrames {
+    /// One frame per message, in order of first appearance: the union of its rows in `rows`.
+    static func union(_ rows: [(id: ChatCollectionItemID, frame: CGRect)]) -> [(id: String, frame: CGRect)] {
+        var order: [String] = []
+        var frames: [String: CGRect] = [:]
+        for row in rows {
+            guard let id = row.id.owningMessageId else { continue }
+            if let existing = frames[id] {
+                frames[id] = existing.union(row.frame)
+            } else {
+                order.append(id)
+                frames[id] = row.frame
+            }
+        }
+        return order.compactMap { id in frames[id].map { (id, $0) } }
+    }
+
+    /// How many rows each split message takes (≥ 2); whole messages are left out.
+    static func rowCounts(_ ids: [ChatCollectionItemID]) -> [String: Int] {
+        var counts: [String: Int] = [:]
+        for case let .messagePart(id, _) in ids { counts[id, default: 1] += 1 }
+        return counts
+    }
+
+    /// The layout frame of a message drawn as `rowCount` rows: the union of its head and parts, so
+    /// `.bottom` lands on the end of its last part and `.top` on the start of its head.
+    static func frame(ofMessage id: String, rowCount: Int, frameOfRow: (ChatCollectionItemID) -> CGRect?) -> CGRect? {
+        var result = frameOfRow(.message(id))
+        for part in 1..<max(1, rowCount) {
+            guard let frame = frameOfRow(.messagePart(id, part)) else { continue }
+            result = result.map { $0.union(frame) } ?? frame
+        }
+        return result
     }
 }
 
@@ -51,12 +103,22 @@ struct ChatCollectionLayoutInput: Equatable {
     /// screen are laid out, instead of the whole document in one self-sizing pass.
     static func answerParts(in timeline: some Collection<ChatMessage>) -> [String: [String]] {
         var result: [String: [String]] = [:]
-        for message in timeline where message.isFromMe && message.content.utf8.count >= HCAnswerParts.minimumBytes
-            && !message.isSystemMessage {
+        for message in timeline where splitsIntoParts(message) {
             let texts = HCAnswerParts.cached(id: message.id, content: message.content)
             if texts.count > 1 { result[message.id] = texts }
         }
         return result
+    }
+
+    /// Whether `message` may be drawn as several rows (it still stays one when nothing can be cut).
+    static func splitsIntoParts(_ message: ChatMessage) -> Bool {
+        message.isFromMe && message.content.utf8.count >= HCAnswerParts.minimumBytes && !message.isSystemMessage
+    }
+
+    /// The row part of `message` that holds the first match of the in-chat search `query`.
+    static func searchHitPart(in message: ChatMessage, query: String) -> Int {
+        guard splitsIntoParts(message) else { return 0 }
+        return HCAnswerParts.partIndex(ofMatch: query, in: message.content)
     }
 
     /// Ordered, de-duplicated item ids. Diffable data sources throw on a duplicate identifier,

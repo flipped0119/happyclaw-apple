@@ -42,6 +42,17 @@ public struct HCHangDetector: Sendable {
     }
 
     public var isAwaitingPong: Bool { outstandingID != nil }
+    /// The ping the main queue has not answered yet.
+    public var outstandingPing: UInt64? { outstandingID }
+
+    /// Forgets the outstanding ping (the watchdog paused): its late answer is not a hang. Ids keep
+    /// counting up, so that answer never matches a later ping either.
+    public mutating func cancelOutstanding() {
+        outstandingID = nil
+        snapshot = nil
+        captured = false
+        lastTick = nil
+    }
 
     public mutating func tick(now: UInt64) -> TickAction {
         defer { lastTick = now }
@@ -88,37 +99,47 @@ public struct HCHangDetector: Sendable {
 /// and `HCDiagnosticsLog`, naming the `HCPerf` intervals that were open (see `HCHangDetector`).
 ///
 /// One timer on a utility queue every 100 ms (with leeway, so the system can coalesce wakeups) and,
-/// at most once per tick, an empty block on the main
-/// queue. Not started in unit tests or app extensions.
+/// at most once per tick, an empty block on the main queue. It only runs while a scene is active
+/// (`setAppActive`): in the background the system throttles the main thread, and every ping would
+/// read as a hang. Not started in unit tests or app extensions.
 public final class HCHangWatchdog: @unchecked Sendable {
     public static let shared = HCHangWatchdog()
 
     /// Called on the watchdog queue for every hang (tests, live counters).
-    public var onHang: (@Sendable (HCPerformanceReport) -> Void)?
+    public let onHang: (@Sendable (HCPerformanceReport) -> Void)?
+    /// Sample the main thread's stack when a hang is detected (one suspend of a few microseconds
+    /// per hang over the threshold).
+    public let capturesMainThreadStack: Bool
 
-    private let queue = DispatchQueue(label: "io.happyclaw.diagnostics.hang-watchdog", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "io.happyclaw.diagnostics.hang-watchdog", qos: .utility)
     private let tickInterval: DispatchTimeInterval
     private let store: HCPerformanceReportStore
     private let log: HCDiagnosticsLog
     private let breadcrumbs: HCPerfBreadcrumbs
+    // Everything below is read and written on `queue` only.
     private var detector: HCHangDetector
     private var timer: DispatchSourceTimer?
+    /// `start()` was called and `stop()` was not.
+    private var isStarted = false
+    /// No scene is active (`setAppActive(false)`).
+    private var isPaused = false
     /// The main thread's Mach port, sampled once a ping is past the threshold (Persona's
     /// `MainThreadWatchdog`): the stack says where the main thread was stuck, which the
     /// `HCPerf` intervals alone cannot when the work is unmarked.
     private var mainThread: thread_act_t?
     private let stackCapacity = 64
     private let stackBuffer: UnsafeMutablePointer<UInt64>
-    /// Raw addresses of the current outstanding ping's sample (watchdog queue only).
+    /// Raw addresses of the current outstanding ping's sample.
     private var pendingStack: [UInt64] = []
-    /// Sample the main thread's stack when a hang is detected (on by default; one suspend of a
-    /// few microseconds per hang over the threshold).
-    public var capturesMainThreadStack = true
+    /// The last ping the main queue ran, written by the main thread itself: its pong may still be
+    /// queued behind a sample, and sampling a thread that already answered takes a stack of
+    /// whatever it does next.
+    private let answered = HCPingAnswer()
     /// Stacks are sampled at most this many times per process run: each sample suspends the main
     /// thread for a few microseconds, and a run that hangs over and over needs no more evidence.
     static let maxStackSamplesPerRun = 20
     private var stackSamplesTaken = 0
-    /// Hangs seen this process run (read on the watchdog queue).
+    /// Hangs seen this process run.
     private var hangCount = 0
     private var totalHangNanos: UInt64 = 0
 
@@ -127,13 +148,17 @@ public final class HCHangWatchdog: @unchecked Sendable {
         tickIntervalMs: Int = 100,
         store: HCPerformanceReportStore = .shared,
         log: HCDiagnosticsLog = .shared,
-        breadcrumbs: HCPerfBreadcrumbs = .shared
+        breadcrumbs: HCPerfBreadcrumbs = .shared,
+        capturesMainThreadStack: Bool = true,
+        onHang: (@Sendable (HCPerformanceReport) -> Void)? = nil
     ) {
         detector = HCHangDetector(thresholdMs: thresholdMs)
         tickInterval = .milliseconds(max(10, tickIntervalMs))
         self.store = store
         self.log = log
         self.breadcrumbs = breadcrumbs
+        self.capturesMainThreadStack = capturesMainThreadStack
+        self.onHang = onHang
         stackBuffer = UnsafeMutablePointer<UInt64>.allocate(capacity: stackCapacity)
     }
 
@@ -154,26 +179,54 @@ public final class HCHangWatchdog: @unchecked Sendable {
             }
         }
         queue.async { [self] in
+            guard !isStarted else { return }
+            isStarted = true
             // Resolve the sampler's code path once, while no thread is suspended (see `warmUp`).
             HCMainThreadStack.warmUp(buffer: stackBuffer, capacity: stackCapacity)
-            guard timer == nil else { return }
-            let source = DispatchSource.makeTimerSource(queue: queue)
-            source.schedule(deadline: .now() + tickInterval, repeating: tickInterval, leeway: .milliseconds(25))
-            source.setEventHandler { [weak self] in self?.tick() }
-            timer = source
-            source.resume()
+            updateTimer()
         }
     }
 
     public func stop() {
         queue.async { [self] in
+            isStarted = false
+            updateTimer()
+        }
+    }
+
+    /// Whether any scene is active (`HCAppPhaseAggregator`'s suspended / resumed transitions).
+    /// Paused, the watchdog sends no pings and forgets the outstanding one; it resumes only if it
+    /// was started.
+    public func setAppActive(_ active: Bool) {
+        queue.async { [self] in
+            guard isPaused == active else { return }
+            isPaused = !active
+            updateTimer()
+        }
+    }
+
+    /// Runs the timer exactly while started and not paused.
+    private func updateTimer() {
+        let shouldTick = isStarted && !isPaused
+        if !shouldTick {
             timer?.cancel()
             timer = nil
+            detector.cancelOutstanding()
+            pendingStack = []
+            return
         }
+        guard timer == nil else { return }
+        let source = DispatchSource.makeTimerSource(queue: queue)
+        source.schedule(deadline: .now() + tickInterval, repeating: tickInterval, leeway: .milliseconds(25))
+        source.setEventHandler { [weak self] in self?.tick() }
+        timer = source
+        source.resume()
     }
 
     /// The main thread's port once known (tests).
     var mainThreadPortForTesting: thread_act_t? { queue.sync { mainThread } }
+    /// Whether the ping timer runs (tests).
+    var isTickingForTesting: Bool { queue.sync { timer != nil } }
 
     /// Hang count and summed duration since launch.
     public func sessionTotals() -> (count: Int, totalMs: Int) {
@@ -188,17 +241,36 @@ public final class HCHangWatchdog: @unchecked Sendable {
         case let .sendPing(id):
             pendingStack = []
             let queue = queue
+            let answered = answered
             DispatchQueue.main.async { [weak self] in
                 let answeredAt = DispatchTime.now().uptimeNanoseconds
+                answered.store(id)
                 queue.async { [weak self] in self?.pong(id: id, answeredAt: answeredAt) }
             }
         case .captureSnapshot:
             detector.record(snapshot: breadcrumbs.snapshot(now: now))
-            if capturesMainThreadStack, let mainThread, stackSamplesTaken < Self.maxStackSamplesPerRun {
-                stackSamplesTaken += 1
-                pendingStack = HCMainThreadStack.sample(mainThread, buffer: stackBuffer, capacity: stackCapacity)
-            }
+            guard capturesMainThreadStack, mainThread != nil, let id = detector.outstandingPing,
+                  stackSamplesTaken < Self.maxStackSamplesPerRun else { break }
+            // The main thread stays suspended for the whole sample: take it at the highest QoS,
+            // so nothing preempts the sampler while the main thread waits.
+            queue.async(execute: DispatchWorkItem(qos: .userInteractive, flags: .enforceQoS) { [weak self] in
+                self?.sampleStack(for: id)
+            })
         }
+    }
+
+    private func sampleStack(for id: UInt64) {
+        guard let mainThread, Self.shouldSample(
+            ping: id, outstanding: detector.outstandingPing, lastAnswered: answered.load(), samplesTaken: stackSamplesTaken
+        ) else { return }
+        stackSamplesTaken += 1
+        pendingStack = HCMainThreadStack.sample(mainThread, buffer: stackBuffer, capacity: stackCapacity)
+    }
+
+    /// A sample for `ping` is worth taking only while that ping is still outstanding, the main
+    /// thread has not run it meanwhile, and the per-run budget is not spent.
+    static func shouldSample(ping: UInt64, outstanding: UInt64?, lastAnswered: UInt64, samplesTaken: Int) -> Bool {
+        outstanding == ping && lastAnswered != ping && samplesTaken < maxStackSamplesPerRun
     }
 
     private func pong(id: UInt64, answeredAt: UInt64) {
@@ -244,4 +316,14 @@ extension HCPerformanceReport {
         let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "0"
         return "\(short) (\(build))"
     }
+}
+
+/// The id of the last ping the main thread ran, shared between the main thread (writer) and the
+/// watchdog queue (reader).
+final class HCPingAnswer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: UInt64 = 0
+
+    func store(_ id: UInt64) { lock.withLock { value = id } }
+    func load() -> UInt64 { lock.withLock { value } }
 }

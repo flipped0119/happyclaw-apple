@@ -89,11 +89,9 @@ public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
         MXMetricManager.shared.add(self)
         // As Persona's `DevMetrics` does: pick up the diagnostics the system still holds from
         // before this launch (hangs, CPU and disk-write exceptions), deduplicated by content.
-        let past = MXMetricManager.shared.pastDiagnosticPayloads
-        if !past.isEmpty {
-            DispatchQueue.global(qos: .utility).async { [self] in
-                for payload in past { recordPerformanceDiagnostics(in: payload) }
-            }
+        // Reading them decodes every stored payload: off the main thread, not during launch.
+        Self.replayInBackground(read: { MXMetricManager.shared.pastDiagnosticPayloads }) { [self] payload in
+            recordPerformanceDiagnostics(in: payload)
         }
         #endif
         if startsHangWatchdog, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
@@ -111,6 +109,19 @@ public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
                 try? Data(body.utf8).write(to: file, options: .atomic)
             }
             HCCrashDiagnosticsCenter.previousExceptionHandler?(exception)
+        }
+    }
+
+    /// Reads `read()` and hands each item to `record` on a utility queue, never on the caller's
+    /// thread (the launch path's main thread); `done` runs there afterwards (tests).
+    static func replayInBackground<Item>(
+        read: @escaping @Sendable () -> [Item],
+        record: @escaping @Sendable (Item) -> Void,
+        done: (@Sendable () -> Void)? = nil
+    ) {
+        DispatchQueue.global(qos: .utility).async {
+            for item in read() { record(item) }
+            done?()
         }
     }
 
@@ -365,7 +376,7 @@ extension HCCrashDiagnosticsCenter: MXMetricManagerSubscriber {
         return "mk-" + String(hash, radix: 16)
     }
 
-        private static func jsonText(_ data: Data, fallback: String) -> String {
+    private static func jsonText(_ data: Data, fallback: String) -> String {
         String((String(data: data, encoding: .utf8) ?? fallback).prefix(20_000))
     }
 }

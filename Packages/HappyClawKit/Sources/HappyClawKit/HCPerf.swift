@@ -81,6 +81,18 @@ public enum HCPerf {
         }
     }
 
+    /// `mark` for a detail that identifies the user's data (a session id): Instruments shows it
+    /// only where private data is enabled. The on-device breadcrumb keeps it, as hang reports stay
+    /// local until the user exports them.
+    public static func mark(_ name: StaticString, private detail: String) {
+        if signposter.isEnabled {
+            signposter.emitEvent(name, "\(detail, privacy: .private)")
+        }
+        if pthread_main_np() != 0 {
+            HCPerfBreadcrumbs.shared.note("\(name) \(detail)")
+        }
+    }
+
     /// A point event from a background thread (the hang watchdog); adds no breadcrumb.
     public static func markFromAnyThread(_ name: StaticString, _ detail: String) {
         guard signposter.isEnabled else { return }
@@ -225,9 +237,9 @@ public final class HCPerfBreadcrumbs: @unchecked Sendable {
     // MARK: Testing
 
     /// Opens an interval on the calling thread as if it were the main thread (tests run off-main).
-    public func openForTesting(_ lane: HCPerf.Lane, at now: UInt64) -> UInt64 { open(lane, at: now) }
+    @_spi(Testing) public func openForTesting(_ lane: HCPerf.Lane, at now: UInt64) -> UInt64 { open(lane, at: now) }
 
-    public func closeForTesting(_ token: UInt64, lane: HCPerf.Lane, startedAt: UInt64, endedAt: UInt64) {
+    @_spi(Testing) public func closeForTesting(_ token: UInt64, lane: HCPerf.Lane, startedAt: UInt64, endedAt: UInt64) {
         close(token, lane: lane, startedAt: startedAt, endedAt: endedAt)
     }
 }

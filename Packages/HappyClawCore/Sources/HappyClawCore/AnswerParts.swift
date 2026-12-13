@@ -31,9 +31,16 @@ public enum HCAnswerParts {
     public static func split(_ text: String, lines target: Int = targetLines, bytes targetSize: Int = targetBytes) -> [String] {
         guard text.utf8.count >= minimumBytes else { return [] }
         let lines = text.components(separatedBy: "\n")
+        guard let (ranges, definitions) = Self.partRanges(lines, target: target, targetSize: targetSize) else { return [] }
+        return ranges.map { Self.text(lines, $0) + definitions }
+    }
+
+    /// The line ranges of the parts (≥ 2) and the link definitions every part repeats; nil when
+    /// the text stays whole.
+    static func partRanges(_ lines: [String], target: Int, targetSize: Int) -> ([Range<Int>], String)? {
         let chunks = Self.chunks(lines)
-        guard chunks.count > 1, let definitions = Self.definitions(lines, chunks) else { return [] }
-        var parts: [String] = []
+        guard chunks.count > 1, let definitions = Self.definitions(lines, chunks) else { return nil }
+        var ranges: [Range<Int>] = []
         var start = 0
         var size = (lines: 0, bytes: 0)
         for (n, chunk) in chunks.enumerated() {
@@ -41,12 +48,24 @@ public enum HCAnswerParts {
             size.bytes += chunk.bytes
             guard n + 1 < chunks.count, size.lines >= target || size.bytes >= targetSize,
                   chunk.kind != nil, chunks[n + 1].kind != nil, chunks[n + 1].cuttable else { continue }
-            parts.append(Self.text(lines, chunks[start].range.lowerBound..<chunk.range.upperBound) + definitions)
+            ranges.append(chunks[start].range.lowerBound..<chunk.range.upperBound)
             start = n + 1
             size = (0, 0)
         }
-        parts.append(Self.text(lines, chunks[start].range.lowerBound..<lines.count) + definitions)
-        return parts.count > 1 ? parts : []
+        ranges.append(chunks[start].range.lowerBound..<lines.count)
+        return ranges.count > 1 ? (ranges, definitions) : nil
+    }
+
+    /// Which part of `split(content)` holds the first case-insensitive match of `query` (a search
+    /// hit), found from the match's line in `content`; 0 when the answer stays whole or there is
+    /// no match. A match that runs across a cut belongs to the part it starts in.
+    public static func partIndex(ofMatch query: String, in content: String) -> Int {
+        guard !query.isEmpty, content.utf8.count >= minimumBytes,
+              let hit = content.range(of: query, options: [.caseInsensitive]) else { return 0 }
+        let lines = content.components(separatedBy: "\n")
+        guard let (ranges, _) = Self.partRanges(lines, target: targetLines, targetSize: targetBytes) else { return 0 }
+        let hitLine = content[..<hit.lowerBound].utf8.reduce(0) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
+        return ranges.lastIndex { $0.lowerBound <= hitLine } ?? 0
     }
 
     // MARK: Cache
@@ -59,20 +78,43 @@ public enum HCAnswerParts {
         return PartsMemo.shared.parts(id: id, content: content)
     }
 
-    private final class PartsMemo: @unchecked Sendable {
+    /// Bounded by entry count and by the bytes it holds: a session of 20,000-character replies
+    /// would otherwise keep 256 of them twice over (content and parts), about 10 MB.
+    final class PartsMemo: @unchecked Sendable {
         static let shared = PartsMemo()
         private let lock = NSLock()
-        private var memo: [String: (content: String, parts: [String])] = [:]
+        private var memo: [String: (content: String, parts: [String], bytes: Int)] = [:]
         private var order: [String] = []
-        private let capacity = 256
+        private var totalBytes = 0
+        let capacity: Int
+        let byteCapacity: Int
+
+        init(capacity: Int = 256, byteCapacity: Int = 4 << 20) {
+            self.capacity = max(1, capacity)
+            self.byteCapacity = max(1, byteCapacity)
+        }
+
+        /// Entries and bytes held now (tests).
+        var usage: (count: Int, bytes: Int) { lock.withLock { (memo.count, totalBytes) } }
 
         func parts(id: String, content: String) -> [String] {
             if let hit = lock.withLock({ memo[id] }), hit.content == content { return hit.parts }
             let parts = HCAnswerParts.split(content)
+            // The content and every part share no storage with each other: count both.
+            let bytes = content.utf8.count + parts.reduce(0) { $0 + $1.utf8.count }
             lock.withLock {
-                if memo[id] == nil { order.append(id) }
-                memo[id] = (content, parts)
-                if order.count > capacity { memo[order.removeFirst()] = nil }
+                if let old = memo[id] {
+                    totalBytes -= old.bytes
+                    order.removeAll { $0 == id }
+                }
+                memo[id] = (content, parts, bytes)
+                order.append(id)
+                totalBytes += bytes
+                // The newest entry always stays, even when it alone is over the byte budget.
+                while order.count > 1, order.count > capacity || totalBytes > byteCapacity {
+                    let evicted = order.removeFirst()
+                    totalBytes -= memo.removeValue(forKey: evicted)?.bytes ?? 0
+                }
             }
             return parts
         }
