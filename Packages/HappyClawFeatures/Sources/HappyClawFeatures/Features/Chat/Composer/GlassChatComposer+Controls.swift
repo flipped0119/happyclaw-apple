@@ -43,14 +43,14 @@ extension GlassChatComposer {
                 // Borderless, so model and effort read as one quiet label ("Opus 5.5 · 高"), as in persona.
                 HStack(spacing: 3) {
                     Text("· \(ModelEffortLabels.display(for: currentEffort))")
-                        .font(.caption.weight(.medium))
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: true, vertical: false)
                     Image(systemName: "chevron.down")
                         .hcScaledFont(size: 9, weight: .semibold)
                         .foregroundStyle(palette.textMuted)
                 }
-                .padding(.vertical, 6)
+                .frame(minHeight: HCComposerHitTarget.minimum)
                 .contentShape(Rectangle())
             }
             .hcQuietMenu()
@@ -132,7 +132,7 @@ extension GlassChatComposer {
                         .controlSize(.small)
                 } else {
                     Image(systemName: "plus")
-                        .hcScaledFont(size: 21, weight: .regular)
+                        .hcScaledFont(size: 23, weight: .regular)
                         .foregroundStyle(palette.textPrimary.opacity(0.78))
                 }
             }
@@ -204,7 +204,7 @@ extension GlassChatComposer {
 /// with the corner.
 enum HCComposerMetrics {
     static let radius: CGFloat = 32
-    static let well: CGFloat = 36
+    static let well: CGFloat = 38
     static let rowInset: CGFloat = 8
     static let capsuleInset: CGFloat = 4
     static let capsuleVerticalInset: CGFloat = 2

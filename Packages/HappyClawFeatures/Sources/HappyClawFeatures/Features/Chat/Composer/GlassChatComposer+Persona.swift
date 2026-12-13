@@ -88,7 +88,7 @@ extension GlassChatComposer {
             #endif
         } label: {
             Image(systemName: "keyboard.chevron.compact.down")
-                .hcScaledFont(size: 17, weight: .medium)
+                .hcScaledFont(size: 20, weight: .medium)
                 .foregroundStyle(palette.textPrimary.opacity(0.78))
                 .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
                 .contentShape(Circle())
@@ -176,7 +176,7 @@ extension GlassChatComposer {
                 .frame(width: HCComposerMetrics.well, height: HCComposerMetrics.well)
         } else {
             Image(systemName: voiceDictation.isRecording ? (micHold == .locked ? "stop.fill" : "waveform") : "mic")
-                .hcScaledFont(size: voiceDictation.isRecording ? 14 : 19, weight: .medium)
+                .hcScaledFont(size: voiceDictation.isRecording ? 15 : 21, weight: .medium)
                 .foregroundStyle(voiceDictation.isRecording ? .white : palette.textPrimary.opacity(0.78))
                 .hcSymbolPulse(isActive: voiceDictation.isRecording)
                 .frame(width: HCComposerMetrics.well, height: HCComposerMetrics.well)
@@ -241,22 +241,18 @@ struct ComposerPageEditor: View {
 
     var body: some View {
         NavigationStack {
-            TextEditor(text: $text)
-                .font(.body)
-                .foregroundStyle(palette.textPrimary)
-                .scrollContentBackground(.hidden)
-                .focused($focused)
-                .padding(.horizontal, 12)
-                .overlay(alignment: .topLeading) {
-                    if text.isEmpty {
-                        Text(placeholder)
-                            .font(.body)
-                            .foregroundStyle(palette.textSecondary)
-                            .padding(.horizontal, 17)
-                            .padding(.top, 8)
-                            .allowsHitTesting(false)
-                    }
-                }
+            // A vertical TextField draws its own placeholder exactly where the text starts
+            // (the hand-placed placeholder over a TextEditor sat a few points off).
+            ScrollView {
+                TextField(placeholder, text: $text, axis: .vertical)
+                    .font(.body)
+                    .foregroundStyle(palette.textPrimary)
+                    .focused($focused)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+            .scrollDismissesKeyboard(.interactively)
                 .background(palette.canvas)
                 .navigationTitle("编辑消息")
                 .toolbar {
@@ -298,12 +294,12 @@ extension GlassChatComposer {
                     .hcScaledFont(size: 12, weight: .semibold)
                     .hcSymbolReplace()
                 Text(steer ? "插队" : "排队")
-                    .font(.footnote.weight(.semibold))
+                    .font(.subheadline.weight(.semibold))
                     .contentTransition(.opacity)
             }
             .foregroundStyle(steer ? palette.onAccent : palette.textSecondary)
             .padding(.horizontal, 11)
-            .frame(height: 30)
+            .frame(height: 34)
             .background(
                 Capsule().fill(steer ? palette.accent : (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
             )
