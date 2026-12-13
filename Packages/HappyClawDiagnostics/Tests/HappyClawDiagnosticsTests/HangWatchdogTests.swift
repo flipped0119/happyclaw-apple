@@ -7,6 +7,21 @@ import Testing
 struct HangWatchdogTests {
     private let ms: UInt64 = 1_000_000
 
+    @Test("--hang-threshold-ms= sets the threshold in Debug, clamped; anything else keeps 250 ms")
+    func thresholdLaunchArgument() {
+        #expect(HCHangWatchdog.thresholdMs(arguments: ["app"]) == 250)
+        #expect(HCHangWatchdog.thresholdMs(arguments: ["app", "--hang-threshold-ms=abc"]) == 250)
+        #expect(HCHangWatchdog.thresholdMs(arguments: ["app", "--hang-threshold-ms=nan"]) == 250)
+        #if DEBUG
+        #expect(HCHangWatchdog.thresholdMs(arguments: ["app", "--hang-threshold-ms=100"]) == 100)
+        #expect(HCHangWatchdog.thresholdMs(arguments: ["app", "--hang-threshold-ms=1", "--hang-threshold-ms=80"]) == 80)
+        #expect(HCHangWatchdog.thresholdMs(arguments: ["app", "--hang-threshold-ms=1"]) == 16)
+        #expect(HCHangWatchdog.thresholdMs(arguments: ["app", "--hang-threshold-ms=99999"]) == 2_000)
+        #else
+        #expect(HCHangWatchdog.thresholdMs(arguments: ["app", "--hang-threshold-ms=100"]) == 250)
+        #endif
+    }
+
     @Test("A ping answered later than the threshold is a hang carrying the snapshot taken when it crossed")
     func reportsHangWithSnapshot() {
         var detector = HCHangDetector(thresholdMs: 250, suspendGapMs: 1_500)

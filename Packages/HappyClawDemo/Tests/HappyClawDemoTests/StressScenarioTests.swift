@@ -52,4 +52,37 @@ struct StressScenarioTests {
         #expect(tokens.dropLast().allSatisfy { (2...6).contains($0.count) })
         #expect(DemoHub.LongReplyScript.tokens(of: "").isEmpty)
     }
+
+    @Test("--demo-stress-code puts 300- and 1,500-line blocks near the end and streams a code-heavy reply")
+    func hugeCodeFixtures() {
+        let config = DemoHub.Configuration.fromProcessArguments(["app", "--demo", "--demo-stress-code"])
+        #expect(config.hugeCodeBlocks)
+        #expect(config.enableStressDataset)
+        #expect(!DemoHub.Configuration.fromProcessArguments(["app", "--demo"]).hugeCodeBlocks)
+
+        let base = HappyClawStressFixtures.richMessages(chatJid: "web:w#agent:s", count: 120)
+        let messages = HappyClawStressFixtures.withHugeCodeBlocks(base)
+        #expect(messages.map(\.id) == base.map(\.id))
+        func codeLines(_ content: String) -> Int {
+            let lines = content.components(separatedBy: "\n")
+            guard let open = lines.firstIndex(where: { $0.hasPrefix("```") }),
+                  let close = lines[(open + 1)...].firstIndex(where: { $0.hasPrefix("```") }) else { return 0 }
+            return close - open - 1
+        }
+        let huge = messages.suffix(20).filter(\.isFromMe).map { codeLines($0.content) }
+        #expect(huge.contains(300))
+        #expect(huge.contains(1_500))
+        #expect(zip(base, messages).allSatisfy { old, new in new.isFromMe || old.content == new.content })
+        // Only replies are rewritten; a session too short to hold them is left alone.
+        let empty: [ChatMessage] = []
+        let rewrittenEmpty = HappyClawStressFixtures.withHugeCodeBlocks(empty)
+        #expect(rewrittenEmpty.isEmpty)
+        #expect(codeLines(HappyClawStressFixtures.hugeCodeFence(1, lines: 7)) == 7)
+        #expect(HappyClawStressFixtures.hugeCodeFence(1, lines: 7).components(separatedBy: "\n").contains { $0.count > 120 })
+
+        let script = DemoHub.LongReplyScript.make(seed: 3, hugeCode: true)
+        #expect(codeLines(script.text) == 400)
+        #expect(DemoHub.LongReplyScript.tokens(of: script.text).joined() == script.text)
+        #expect(script.toolCallOffsets.count == 1)
+    }
 }

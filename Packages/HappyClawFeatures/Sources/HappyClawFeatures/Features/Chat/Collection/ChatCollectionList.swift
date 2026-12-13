@@ -48,8 +48,8 @@ final class ChatMessageCollectionView: UICollectionView, ChatCollectionSurface {
         )
     }
 
-    /// How many rows a message takes (`HCAnswerParts`); 1 for a whole message.
-    var rowCountOfMessage: (String) -> Int = { _ in 1 }
+    /// The later part rows a message shows (`HCAnswerParts`); empty for a whole message.
+    var rowPartsOfMessage: (String) -> [Int] = { _ in [] }
 
     /// A split reply counts as one message whose frame is the union of its visible parts.
     var visibleMessageFrames: [(id: String, frame: CGRect)] {
@@ -60,7 +60,7 @@ final class ChatMessageCollectionView: UICollectionView, ChatCollectionSurface {
     }
 
     func frame(ofMessage id: String) -> CGRect? {
-        ChatCollectionMessageFrames.frame(ofMessage: id, rowCount: rowCountOfMessage(id)) { frame(of: $0) }
+        ChatCollectionMessageFrames.frame(ofMessage: id, parts: rowPartsOfMessage(id)) { frame(of: $0) }
     }
 
     func frame(ofMessage id: String, part: Int) -> CGRect? {
@@ -210,6 +210,8 @@ struct ChatCollectionListModel {
     /// The row view for a content value, before the reading-column layout is applied.
     var view: (ChatCollectionRowContent) -> AnyView
     var column: ChatCollectionColumn
+    /// The reader's latest code-block fold (`ChatCollectionCodeFold`); applied once per token.
+    var foldRequest: ChatCollectionFoldRequest? = nil
 }
 
 /// What the list reports back to the chat page and asks of it.

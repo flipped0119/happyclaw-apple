@@ -53,6 +53,8 @@ final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NSTableVie
     /// The first rows arrived before the table had a size: land on the newest row once it has.
     var opensAtBottomWhenSized = false
     private var prefetchTask: Task<Void, Never>?
+    /// Code-block folds this table has landed (`ChatRowUIStateStore.FoldEvent`).
+    private var foldLanding = ChatCollectionFoldLanding()
 
     static let columnIdentifier = NSUserInterfaceItemIdentifier("chat-column")
     static let rowViewIdentifier = NSUserInterfaceItemIdentifier("chat-row")
@@ -131,6 +133,8 @@ final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NSTableVie
             lastAnchor = captureAnchor()
         }
         environment = newEnvironment
+        // A fold made before this table existed is not this table's to land.
+        foldLanding.prime(newEnvironment.chatRowUIState?.lastFold?.token)
         let newFingerprint = ChatRowEnvironmentFingerprint(newEnvironment)
         var refreshAll = false
         if newFingerprint != fingerprint {
@@ -274,10 +278,43 @@ final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NSTableVie
             changed.insert(index)
         }
         guard !changed.isEmpty else { return }
+        if let fold = environment.chatRowUIState?.lastFold,
+           let index = changed.first(where: { rows[$0].messageId == fold.scope }),
+           foldLanding.take(fold.token, isChange: true),
+           let headerInRow = fold.headerMinYInRow {
+            landFold(expanding: fold.expanding, row: index, headerInRow: headerInRow, changed: changed)
+            return
+        }
         let resized = Set(changed.map { rows[$0].id })
         preservingViewport(resizedIds: resized) {
             tableView.noteHeightOfRows(withIndexesChanged: changed)
         }
+    }
+
+    /// A code block in row `row` folded or unfolded (its row changed height): keep the block's
+    /// header where `ChatCollectionCodeFold.landingOffset` puts it, as the iOS list does. Without
+    /// this a collapse deep inside a block anchored on whatever followed the row, or on nothing.
+    func landFold(expanding: Bool, row: Int, headerInRow: CGFloat, changed: IndexSet) {
+        guard let tableView else { return }
+        guard let before = tableGeometry else {
+            tableView.noteHeightOfRows(withIndexesChanged: changed)
+            return
+        }
+        let headerBefore = tableView.rect(ofRow: row).minY + headerInRow
+        tableView.noteHeightOfRows(withIndexesChanged: changed)
+        tableView.tile()
+        if let after = tableGeometry,
+           let target = ChatCollectionCodeFold.landingOffset(
+               expanding: expanding, headerMinYBefore: headerBefore, offsetBefore: before.originY,
+               headerMinYAfter: tableView.rect(ofRow: row).minY + headerInRow,
+               geometry: ChatCollectionGeometry(
+                   contentOffsetY: after.originY, contentHeight: after.contentHeight, boundsHeight: after.boundsHeight,
+                   insetTop: after.topInset, insetBottom: after.bottomInset
+               )
+           ) {
+            setOrigin(target, animated: false)
+        }
+        viewportDidChange()
     }
 
     /// Measures the rows `indexes` that lack a height at the current width; returns the rows

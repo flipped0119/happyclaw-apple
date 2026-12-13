@@ -5,6 +5,59 @@
 // local and crash-safe, and `HCAnswerParts.cached` memoizes the split per message.
 import Foundation
 
+/// One row's worth of a long answer: Markdown, or one line chunk of a huge code block.
+public struct HCAnswerPart: Equatable, Sendable {
+    /// Markdown for a prose part; the chunk's code lines (no fences) for a code chunk.
+    public let text: String
+    public let code: HCCodeChunk?
+
+    public init(text: String, code: HCCodeChunk? = nil) {
+        self.text = text
+        self.code = code
+    }
+
+    /// The part's source as it stands in the answer (a code chunk with the fences it owns).
+    public var markdown: String {
+        guard let code else { return text }
+        var lines: [String] = []
+        if code.isFirst { lines.append(code.openingFence) }
+        lines.append(text)
+        if code.isLast, let closing = code.closingFence { lines.append(closing) }
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// Where a code-chunk part sits in its block.
+public struct HCCodeChunk: Equatable, Sendable {
+    /// The fence's info string, read as `MarkdownReader` reads it.
+    public let language: String
+    /// Which chunked block of the answer (0…): with the message id, the block's fold-state key.
+    public let block: Int
+    public let index: Int
+    public let count: Int
+    /// The chunk's first line within the block's code (0…).
+    public let firstLine: Int
+    /// Code lines in the whole block.
+    public let totalLines: Int
+    let openingFence: String
+    let closingFence: String?
+
+    public init(language: String, block: Int, index: Int, count: Int, firstLine: Int, totalLines: Int,
+                openingFence: String = "```", closingFence: String? = "```") {
+        self.language = language
+        self.block = block
+        self.index = index
+        self.count = count
+        self.firstLine = firstLine
+        self.totalLines = totalLines
+        self.openingFence = openingFence
+        self.closingFence = closingFence
+    }
+
+    public var isFirst: Bool { index == 0 }
+    public var isLast: Bool { index == count - 1 }
+}
+
 /// A long finished answer cut into parts, each drawn as its own row of the chat list.
 ///
 /// One row for a 20,000-character reply meant UIKit's self-sizing laid out the whole Markdown
@@ -13,8 +66,10 @@ import Foundation
 /// a long streamed reply. As parts, only what is near the screen is laid out.
 ///
 /// A cut is made only between two plain top-level blocks (paragraph, ATX heading, fenced code
-/// block, table), never inside a fence, a list, a quote, display math or an HTML comment, so every
-/// part renders exactly as it did inside the whole answer.
+/// block, table), never inside a list, a quote, display math or an HTML comment, so every part
+/// renders exactly as it did inside the whole answer. The one cut inside a block: a fenced code
+/// block of more than `HCCodeChunking.minimumLines` lines is cut into line chunks
+/// (`HCCodeChunk`), each its own part, drawn so that they read as one block.
 public enum HCAnswerParts {
     /// Answers smaller than this many UTF-8 bytes stay one row (an O(1) check on native strings).
     public static let minimumBytes = 3_600
@@ -29,52 +84,147 @@ public enum HCAnswerParts {
     enum Kind: Equatable { case paragraph, heading, code, table }
 
     /// The parts of `text`, or `[]` when it stays whole (short, or no place to cut).
-    public static func split(_ text: String, lines target: Int = targetLines, bytes targetSize: Int = targetBytes) -> [String] {
+    public static func split(_ text: String, lines target: Int = targetLines, bytes targetSize: Int = targetBytes) -> [HCAnswerPart] {
         guard text.utf8.count >= minimumBytes else { return [] }
-        let lines = text.components(separatedBy: "\n")
-        guard let ranges = Self.partRanges(lines, target: target, targetSize: targetSize) else { return [] }
-        return ranges.map { Self.text(lines, $0) }
+        let lines = Self.lines(text)
+        guard let layout = Self.layout(lines, target: target, targetSize: targetSize) else { return [] }
+        return layout.map { $0.part(lines) }
     }
 
-    /// The line ranges of the parts (≥ 2); nil when the text stays whole. Link reference
+    /// The lines of `text`, with Windows line ends (`\r\n`) read as `\n`. Every check here trims
+    /// spaces and tabs only, so a kept `\r` made "```\r" fail to close its fence and the rest of
+    /// the answer became code; parts never carry a stray `\r` either. Line indices are unchanged.
+    static func lines(_ text: String) -> [String] {
+        let normalized = text.utf8.contains(UInt8(ascii: "\r")) ? text.replacingOccurrences(of: "\r\n", with: "\n") : text
+        return normalized.components(separatedBy: "\n")
+    }
+
+    /// One part before its text is copied out: prose lines, or one chunk of a long code block.
+    struct PartLayout: Equatable {
+        /// Source lines the part covers (a code chunk's first and last parts include the fences).
+        var lines: Range<Int>
+        var code: HCCodeChunk?
+
+        func part(_ all: [String]) -> HCAnswerPart {
+            guard let code else { return HCAnswerPart(text: HCAnswerParts.text(all, lines), code: nil) }
+            let dropsClosing = code.isLast && code.closingFence != nil
+            let body = lines.lowerBound + (code.isFirst ? 1 : 0)..<lines.upperBound - (dropsClosing ? 1 : 0)
+            return HCAnswerPart(text: all[body].joined(separator: "\n"), code: code)
+        }
+    }
+
+    /// The parts (≥ 2) with their source lines; nil when the text stays whole. Link reference
     /// definitions stay where the answer has them: `MarkdownReader` never resolves `[x][1]`, so
     /// copying them into every part only added a stray paragraph to each.
-    static func partRanges(_ lines: [String], target: Int, targetSize: Int) -> [Range<Int>]? {
+    static func layout(_ lines: [String], target: Int, targetSize: Int) -> [PartLayout]? {
         let chunks = Self.chunks(lines)
-        guard chunks.count > 1 else { return nil }
-        var ranges: [Range<Int>] = []
+        guard !chunks.isEmpty else { return nil }
+        var parts: [PartLayout] = []
         var start = 0
         var size = (lines: 0, bytes: 0)
+        var codeBlocks = 0
         for (n, chunk) in chunks.enumerated() {
+            if let code = longCode(lines, chunks, at: n) {
+                // A huge fence is parts of its own: cut before it (its column-0 fence starts a new
+                // block whatever came before) and after it.
+                if start < n { parts.append(PartLayout(lines: chunks[start].range.lowerBound..<chunks[n - 1].range.upperBound)) }
+                parts.append(contentsOf: codeParts(lines, chunk.range, closed: code.closed, block: codeBlocks))
+                codeBlocks += 1
+                start = n + 1
+                size = (0, 0)
+                continue
+            }
             size.lines += chunk.range.count
             size.bytes += chunk.bytes
             guard n + 1 < chunks.count, size.lines >= target || size.bytes >= targetSize,
                   chunk.kind != nil, chunks[n + 1].kind != nil, chunks[n + 1].cuttable else { continue }
-            ranges.append(chunks[start].range.lowerBound..<chunk.range.upperBound)
+            parts.append(PartLayout(lines: chunks[start].range.lowerBound..<chunk.range.upperBound))
             start = n + 1
             size = (0, 0)
         }
-        ranges.append(chunks[start].range.lowerBound..<lines.count)
-        return ranges.count > 1 ? ranges : nil
+        if start < chunks.count { parts.append(PartLayout(lines: chunks[start].range.lowerBound..<lines.count)) }
+        return parts.count > 1 ? parts : nil
+    }
+
+    /// Whether chunk `n` is a fenced block long enough to be cut into line chunks, and whether its
+    /// fence is closed. Only where a cut is safe on both sides (not inside math or a comment).
+    static func longCode(_ lines: [String], _ chunks: [Chunk], at n: Int) -> (body: Int, closed: Bool)? {
+        let chunk = chunks[n]
+        guard chunk.kind == .code, chunk.cuttable, n + 1 == chunks.count || chunks[n + 1].cuttable,
+              let first = chunk.range.first, let fence = Fence.opening(lines[first]),
+              // A Mermaid fence is drawn as one diagram, not as code: it stays whole.
+              fenceLanguage(lines[first]).lowercased() != "mermaid" else { return nil }
+        let last = chunk.range.upperBound - 1
+        let closed = last > first && fence.isClosed(by: lines[last].trimmingCharacters(in: .whitespaces))
+        let body = chunk.range.count - 1 - (closed ? 1 : 0)
+        return body > HCCodeChunking.minimumLines ? (body, closed) : nil
+    }
+
+    /// The info string of an opening fence line, read as `MarkdownReader` reads it, so a chunk's
+    /// label and highlighting match the whole block's.
+    static func fenceLanguage(_ opening: String) -> String {
+        let trimmed = opening.trimmingCharacters(in: .whitespacesAndNewlines)
+        let marker = trimmed.prefix(while: { $0 == trimmed.first })
+        return String(trimmed.dropFirst(marker.count)).trimmingCharacters(in: .whitespaces)
+    }
+
+    /// The line-chunk parts of the fenced block on `range`.
+    static func codeParts(_ lines: [String], _ range: Range<Int>, closed: Bool, block: Int) -> [PartLayout] {
+        let opening = lines[range.lowerBound]
+        let language = fenceLanguage(opening)
+        let bodyStart = range.lowerBound + 1
+        let bodyCount = range.count - 1 - (closed ? 1 : 0)
+        let chunkRanges = HCCodeChunking.ranges(lineCount: bodyCount)
+        return chunkRanges.enumerated().map { index, chunk in
+            let isFirst = index == 0, isLast = index == chunkRanges.count - 1
+            let lower = bodyStart + chunk.lowerBound - (isFirst ? 1 : 0)
+            let upper = bodyStart + chunk.upperBound + (isLast && closed ? 1 : 0)
+            return PartLayout(lines: lower..<upper, code: HCCodeChunk(
+                language: language, block: block, index: index, count: chunkRanges.count,
+                firstLine: chunk.lowerBound, totalLines: bodyCount,
+                openingFence: opening, closingFence: closed ? lines[range.upperBound - 1] : nil
+            ))
+        }
     }
 
     /// Which part of `split(content)` holds the first case-insensitive match of `query` (a search
     /// hit), found from the match's line in `content`; 0 when the answer stays whole or there is
-    /// no match. A match that runs across a cut belongs to the part it starts in.
+    /// no match. A match that runs across a cut belongs to the part it starts in; a match on a
+    /// huge code block's line belongs to the line chunk that holds that line.
     public static func partIndex(ofMatch query: String, in content: String) -> Int {
         guard !query.isEmpty, content.utf8.count >= minimumBytes,
               let hit = content.range(of: query, options: [.caseInsensitive]) else { return 0 }
-        let lines = content.components(separatedBy: "\n")
-        guard let ranges = Self.partRanges(lines, target: targetLines, targetSize: targetBytes) else { return 0 }
+        let lines = Self.lines(content)
+        guard let layout = Self.layout(lines, target: targetLines, targetSize: targetBytes) else { return 0 }
         let hitLine = content[..<hit.lowerBound].utf8.reduce(0) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
-        return ranges.lastIndex { $0.lowerBound <= hitLine } ?? 0
+        return layout.lastIndex { $0.lines.lowerBound <= hitLine } ?? 0
+    }
+
+    /// The whole code of chunked block `block`, joined from its chunks (copy and share copy the
+    /// block, not the chunk a row shows); nil when `parts` holds no such block.
+    public static func code(ofBlock block: Int, in parts: [HCAnswerPart]) -> String? {
+        let chunks = parts.compactMap { part in part.code?.block == block ? part.text : nil }
+        return chunks.isEmpty ? nil : chunks.joined(separator: "\n")
+    }
+
+    /// Indices of the parts a reader sees: a collapsed huge code block shows only its first chunk
+    /// (cut to `HCCodeFold.collapsedLines` by the view). `isExpanded` is asked once per block.
+    public static func visiblePartIndices(_ parts: [HCAnswerPart], isExpanded: (Int) -> Bool) -> [Int] {
+        var expanded: [Int: Bool] = [:]
+        return parts.indices.filter { index in
+            guard let code = parts[index].code, code.index > 0 else { return true }
+            if let known = expanded[code.block] { return known }
+            let value = isExpanded(code.block)
+            expanded[code.block] = value
+            return value
+        }
     }
 
     // MARK: Cache
 
     /// `split(content)` remembered per message id. A hit compares the stored content with the
     /// given one, which is O(1) while the message keeps its string storage. Thread-safe.
-    public static func cached(id: String, content: String) -> [String] {
+    public static func cached(id: String, content: String) -> [HCAnswerPart] {
         // Short answers never split: answer without touching the memo.
         guard content.utf8.count >= minimumBytes else { return [] }
         return PartsMemo.shared.parts(id: id, content: content)
@@ -85,7 +235,7 @@ public enum HCAnswerParts {
     final class PartsMemo: @unchecked Sendable {
         static let shared = PartsMemo()
         private let lock = NSLock()
-        private var memo: [String: (content: String, parts: [String], bytes: Int)] = [:]
+        private var memo: [String: (content: String, parts: [HCAnswerPart], bytes: Int)] = [:]
         private var order: [String] = []
         private var totalBytes = 0
         let capacity: Int
@@ -99,11 +249,11 @@ public enum HCAnswerParts {
         /// Entries and bytes held now (tests).
         var usage: (count: Int, bytes: Int) { lock.withLock { (memo.count, totalBytes) } }
 
-        func parts(id: String, content: String) -> [String] {
+        func parts(id: String, content: String) -> [HCAnswerPart] {
             if let hit = lock.withLock({ memo[id] }), hit.content == content { return hit.parts }
             let parts = HCAnswerParts.split(content)
             // The content and every part share no storage with each other: count both.
-            let bytes = content.utf8.count + parts.reduce(0) { $0 + $1.utf8.count }
+            let bytes = content.utf8.count + parts.reduce(0) { $0 + $1.text.utf8.count }
             lock.withLock {
                 if let old = memo[id] {
                     totalBytes -= old.bytes

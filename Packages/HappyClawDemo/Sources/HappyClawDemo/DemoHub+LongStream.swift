@@ -12,7 +12,14 @@ extension DemoHub {
         /// Character offsets after which a tool call runs, ascending.
         var toolCallOffsets: [Int]
 
-        static func make(seed: Int) -> LongReplyScript {
+        static func make(seed: Int, hugeCode: Bool = false) -> LongReplyScript {
+            if hugeCode {
+                // One 400-line block streamed token by token, between two short paragraphs.
+                let intro = "先给出完整实现，再解释关键改动。"
+                let text = intro + "\n\n" + HappyClawStressFixtures.hugeCodeFence(seed, lines: 400)
+                    + "\n\n关键改动在第 3、10、17 行附近：测量放到后台，主线程只读结果。"
+                return LongReplyScript(text: text, toolCallOffsets: [intro.count])
+            }
             var sections: [String] = []
             for offset in 0..<6 {
                 sections.append(HappyClawStressFixtures.richAssistantContent(seed * 7 + offset * 2 + 1))
@@ -85,7 +92,7 @@ extension DemoHub {
     ) async {
         let interval = configuration.streamTokenIntervalMs
         let turnId = "demo-turn-\(runId.suffix(8))"
-        let script = LongReplyScript.make(seed: prompt.count % 97)
+        let script = LongReplyScript.make(seed: prompt.count % 97, hugeCode: configuration.hugeCodeBlocks)
         let startMs = Date().timeIntervalSince1970 * 1000
         var steps: [StreamingStep] = []
         var fullText = ""

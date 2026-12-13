@@ -131,6 +131,9 @@ struct ChatTableCellRoot: View {
 
     var body: some View {
         content
+            // Whole-message rows: a code block's fold lands on its header (`MacChatTableCoordinator`).
+            .environment(\.chatRowReportsCodeHeader, true)
+            .coordinateSpace(.named(ChatRowCoordinateSpace.name))
             .padding(.bottom, spacingBelow)
             .fixedSize(horizontal: false, vertical: true)
             .onGeometryChange(for: CGFloat.self) { proxy in

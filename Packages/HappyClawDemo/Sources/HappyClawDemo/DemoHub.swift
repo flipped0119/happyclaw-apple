@@ -45,6 +45,9 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         public var autoStreamTurns: Int
         /// Delay between streamed tokens of a long reply (`--demo-token-ms=N`).
         public var streamTokenIntervalMs: Int
+        /// Huge code blocks (300 and 1,500 lines) near the end of the stress session, and long
+        /// streamed replies that are mostly one big code block (`--demo-stress-code`).
+        public var hugeCodeBlocks: Bool
 
         public init(
             replyStepDelayMs: Int = 180,
@@ -60,7 +63,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             longReplies: Bool = false,
             autoStreamDelaySeconds: Int? = nil,
             autoStreamTurns: Int = 1,
-            streamTokenIntervalMs: Int = 35
+            streamTokenIntervalMs: Int = 35,
+            hugeCodeBlocks: Bool = false
         ) {
             self.replyStepDelayMs = max(0, replyStepDelayMs)
             self.longHistoryCount = longHistoryCount
@@ -76,6 +80,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             self.autoStreamDelaySeconds = autoStreamDelaySeconds.map { max(0, $0) }
             self.autoStreamTurns = min(max(1, autoStreamTurns), 20)
             self.streamTokenIntervalMs = min(max(1, streamTokenIntervalMs), 2_000)
+            self.hugeCodeBlocks = hugeCodeBlocks
         }
 
         public static let standard = Configuration()
@@ -110,7 +115,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             return Configuration(
                 replyStepDelayMs: 180,
                 longHistoryCount: longHistory,
-                enableStressDataset: arguments.contains("--demo-stress") || arguments.contains("--demo-stress-rich"),
+                enableStressDataset: arguments.contains("--demo-stress") || arguments.contains("--demo-stress-rich")
+                    || arguments.contains("--demo-stress-code"),
                 simulateLiveResume: arguments.contains("--demo-live-resume"),
                 simulateDoubleResume: arguments.contains("--demo-live-resume-double"),
                 messageReadLatencyMs: min(latency, 30_000),
@@ -119,7 +125,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                 longReplies: arguments.contains("--demo-long-reply"),
                 autoStreamDelaySeconds: autoStream,
                 autoStreamTurns: intValue("--demo-autostream-turns=") ?? 1,
-                streamTokenIntervalMs: intValue("--demo-token-ms=") ?? 35
+                streamTokenIntervalMs: intValue("--demo-token-ms=") ?? 35,
+                hugeCodeBlocks: arguments.contains("--demo-stress-code")
             )
         }
         #endif
@@ -275,6 +282,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                         ? HappyClawStressFixtures.richMessages(chatJid: primaryKey, count: config.stressMessageCount)
                         : HappyClawStressFixtures.messages(chatJid: primaryKey, count: config.stressMessageCount)
                     if config.richStress { seedRichSiblingSessions(workspaceJid: primaryWs, config: config) }
+                    if config.hugeCodeBlocks { seeded = HappyClawStressFixtures.withHugeCodeBlocks(seeded) }
                 } else {
                     seeded = HappyClawFixtures.initialMessages.map { $0.with { $0.chatJid = primaryKey } }
                     if let count = config.longHistoryCount, count > 0 {

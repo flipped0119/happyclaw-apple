@@ -17,7 +17,7 @@ struct AnswerPartsTests {
     func longAnswerSplitsLosslessly() {
         let blocks = (0..<60).map { $0 % 10 == 0 ? "## 小节 \($0)" : paragraph($0) }
         let text = blocks.joined(separator: "\n\n")
-        let parts = HCAnswerParts.split(text)
+        let parts = HCAnswerParts.split(text).map(\.markdown)
         #expect(parts.count > 2)
         #expect(parts.joined(separator: "\n\n") == text)
         #expect(parts.allSatisfy { $0.utf8.count < HCAnswerParts.targetBytes * 2 })
@@ -30,18 +30,20 @@ struct AnswerPartsTests {
         let text = (0..<12).map { paragraph($0) }.joined(separator: "\n\n")
         #expect(text.utf8.count > HCAnswerParts.minimumBytes)
         #expect(text.count < 6_000 / 3 * 2) // under the old 6,000-byte floor: one tall row before
-        let parts = HCAnswerParts.split(text)
+        let parts = HCAnswerParts.split(text).map(\.markdown)
         #expect(parts.count >= 3)
         #expect(parts.joined(separator: "\n\n") == text)
         #expect(parts.allSatisfy { $0.count <= 900 })
     }
 
-    @Test("Code fences, lists and blank lines inside a fence are never cut")
+    @Test("Lists, and fences up to the chunking size with blank lines inside, are never cut")
     func neverCutsInsideBlocks() {
-        let code = "```swift\n" + (0..<400).map { "let v\($0) = \($0)\n" + ($0 % 50 == 0 ? "\n" : "") }.joined() + "```"
+        let code = "```swift\n" + (0..<HCCodeChunking.minimumLines - 3).map { "let v\($0) = \($0)" + ($0 % 20 == 0 ? "\n" : "") }.joined(separator: "\n") + "\n```"
         let list = (0..<40).map { "- 列表项 \($0) " + String(repeating: "长", count: 40) }.joined(separator: "\n\n")
         let text = [paragraph(1), code, paragraph(2), list, paragraph(3)].joined(separator: "\n\n")
-        let parts = HCAnswerParts.split(text)
+        let split = HCAnswerParts.split(text)
+        #expect(split.allSatisfy { $0.code == nil })
+        let parts = split.map(\.markdown)
         #expect(parts.joined(separator: "\n\n") == text)
         for part in parts {
             let fences = part.components(separatedBy: "\n").filter { $0.hasPrefix("```") }.count
@@ -57,7 +59,7 @@ struct AnswerPartsTests {
     func definitionsAreNotRepeated() {
         let body = (0..<60).map(paragraph).joined(separator: "\n\n")
         let text = body + "\n\n[ref]: https://example.com"
-        let parts = HCAnswerParts.split(text)
+        let parts = HCAnswerParts.split(text).map(\.markdown)
         #expect(parts.count > 1)
         #expect(parts.joined(separator: "\n\n") == text)
         #expect(parts.filter { $0.contains("[ref]: https://example.com") }.count == 1)
@@ -79,7 +81,7 @@ struct AnswerPartsTests {
     func searchHitPart() {
         let blocks = (0..<60).map { $0 == 47 ? "第 47 段 UniqueNeedle 在这里。" + String(repeating: "内容", count: 60) : paragraph($0) }
         let text = blocks.joined(separator: "\n\n")
-        let parts = HCAnswerParts.split(text)
+        let parts = HCAnswerParts.split(text).map(\.markdown)
         let expected = parts.firstIndex { $0.contains("UniqueNeedle") }
         #expect(expected != nil && expected != 0)
         #expect(HCAnswerParts.partIndex(ofMatch: "uniqueneedle", in: text) == expected)
@@ -99,6 +101,7 @@ struct AnswerPartsTests {
         for n in 0..<10 { _ = memo.parts(id: "m\(n)", content: text) }
         #expect(memo.usage.count <= 3)
         #expect(memo.usage.bytes <= entryBytes * 3)
+        #expect(memo.usage.bytes > 0)
         // Re-adding the same id does not count it twice.
         _ = memo.parts(id: "m9", content: text + "\n\n尾巴")
         #expect(memo.usage.count <= 3)
