@@ -6,14 +6,22 @@ import HappyClawSession
 /// Pieces every code block draws, whole (`MarkdownCodeBlockView`) or as line chunks
 /// (`ChatCodeChunkView`), so a chunked block looks exactly like a whole one.
 
-/// Language label and the copy button. `code` is read only when the button is pressed: a
-/// chunked block copies the whole block, which it assembles from its chunks on demand.
-struct HCCodeBlockHeader: View {
+/// Language label, an optional accessory (the "收起" of an expanded long block) and the copy
+/// button. `code` is read only when the button is pressed: a chunked block copies the whole
+/// block, which it assembles from its chunks on demand.
+struct HCCodeBlockHeader<Accessory: View>: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let language: String
     let code: () -> String
+    @ViewBuilder var accessory: () -> Accessory
     @State private var copied = false
+
+    init(language: String, code: @escaping () -> String, @ViewBuilder accessory: @escaping () -> Accessory) {
+        self.language = language
+        self.code = code
+        self.accessory = accessory
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -28,6 +36,7 @@ struct HCCodeBlockHeader: View {
                 .font(.caption2.weight(.semibold).monospaced())
                 .foregroundStyle(palette.textMuted)
             Spacer()
+            accessory()
             Button {
                 HCClipboard.copy(code())
                 HCHaptics.success()
@@ -58,6 +67,12 @@ struct HCCodeBlockHeader: View {
     }
 }
 
+extension HCCodeBlockHeader where Accessory == EmptyView {
+    init(language: String, code: @escaping () -> String) {
+        self.init(language: language, code: code) { EmptyView() }
+    }
+}
+
 enum HCCodeBlockMetrics {
     static func cornerRadius(_ palette: HappyClawPalette) -> CGFloat { max(10, palette.cardCornerRadius - 2) }
     static let padding: CGFloat = 12
@@ -81,11 +96,13 @@ struct HCHighlightedCodeText: View, Equatable {
     var deferHighlighting = false
     /// Visual lines shown (a collapsed block); nil shows all.
     var lineLimit: Int?
+    /// Off for the sealed chunks of a streaming block, like the rest of a streaming reply.
+    var selectable = true
     @State private var localHighlight: HighlightedCode?
 
     nonisolated static func == (lhs: HCHighlightedCodeText, rhs: HCHighlightedCodeText) -> Bool {
         lhs.code == rhs.code && lhs.language == rhs.language && lhs.deferHighlighting == rhs.deferHighlighting
-            && lhs.lineLimit == rhs.lineLimit
+            && lhs.lineLimit == rhs.lineLimit && lhs.selectable == rhs.selectable
     }
 
     var body: some View {
@@ -102,7 +119,7 @@ struct HCHighlightedCodeText: View, Equatable {
             .font(palette.codeFont)
             .foregroundStyle(palette.textPrimary)
             .lineLimit(lineLimit)
-            .textSelection(.enabled)
+            .modifier(HCCodeTextSelection(enabled: selectable))
             .task(id: shown == nil ? display.key : nil) {
                 guard let cacheKey = display.key, shown == nil else { return }
                 let rawCode = code
@@ -167,11 +184,13 @@ struct HCDiffCodeText: View, Equatable {
     }
 }
 
-/// "展开全部 N 行" under a collapsed block's fade, "收起" under an expanded one.
+/// "展开全部 N 行" under a collapsed block's fade, "收起" under an expanded one (`compact`: the
+/// "收起" in an expanded block's header bar).
 struct HCCodeFoldButton: View {
     @Environment(\.hcPalette) private var palette
     let totalLines: Int
     let isExpanded: Bool
+    var compact = false
     let toggle: () -> Void
 
     var body: some View {
@@ -181,17 +200,38 @@ struct HCCodeFoldButton: View {
         } label: {
             HStack(spacing: 4) {
                 Text(isExpanded ? "收起" : "展开全部 \(totalLines) 行")
-                    .font(.caption.weight(.semibold))
+                    .font(compact ? .caption2.weight(.medium) : .caption.weight(.semibold))
                 Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                     .hcScaledFont(size: 10, weight: .bold)
             }
-            .foregroundStyle(palette.accent)
-            .padding(.horizontal, HCCodeBlockMetrics.padding)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .foregroundStyle(compact ? palette.textSecondary : palette.accent)
+            .padding(.horizontal, compact ? 8 : HCCodeBlockMetrics.padding)
+            .frame(maxWidth: compact ? nil : .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(isExpanded ? "收起代码块" : "展开全部 \(totalLines) 行代码")
+        .accessibilityLabel(Self.accessibilityLabel(totalLines: totalLines, isExpanded: isExpanded))
+    }
+
+    nonisolated static func accessibilityLabel(totalLines: Int, isExpanded: Bool) -> String {
+        isExpanded ? "收起代码块" : "展开全部 \(totalLines) 行代码"
+    }
+}
+
+/// VoiceOver label of one line chunk of a chunked code block.
+enum HCCodeChunkAccessibility {
+    nonisolated static func label(language: String, index: Int, count: Int) -> String {
+        let name = language.trimmingCharacters(in: .whitespaces).isEmpty ? "代码块" : "\(language) 代码块"
+        return "\(name)第 \(index + 1)/\(count) 段"
+    }
+}
+
+private struct HCCodeTextSelection: ViewModifier {
+    let enabled: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled { content.textSelection(.enabled) } else { content }
     }
 }
 

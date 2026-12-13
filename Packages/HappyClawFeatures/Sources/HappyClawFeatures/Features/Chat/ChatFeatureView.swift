@@ -123,10 +123,13 @@ struct ChatFeatureView: View {
         let query = inChatSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let message = scene.activeMessages.first { $0.id == messageId }
         let hitPart = message.map { ChatCollectionLayoutInput.searchHitPart(in: $0, query: query) } ?? 0
-        // A hit in a huge code block: open the block, so the chunk row with the hit exists.
-        if let message, !query.isEmpty, ChatCollectionLayoutInput.splitsIntoParts(message),
-           let key = ChatCollectionCodeFold.foldKeyHolding(part: hitPart, in: HCAnswerParts.cached(id: message.id, content: message.content)) {
-            rowUIState.set(ChatRowUIStateStore.key(scope: message.id, part: key), true)
+        // A hit in a long code block: open the block, so the line with the hit is shown (on iOS
+        // a collapsed chunked block leaves out the chunk row that holds it).
+        if let message, let key = ChatCollectionCodeFold.foldKey(
+            forSearch: query, messageId: message.id, content: message.content,
+            rowsSplit: surfaceEngine == .collectionView && ChatCollectionLayoutInput.splitsIntoParts(message)
+        ) {
+            rowUIState.setCode(ChatRowUIStateStore.key(scope: message.id, part: key), true)
         }
         collectionViewport.focusPart(hitPart, ofMessage: messageId)
         updateRenderWindow({ $0.include(messageId, in: scene.activeMessages, sessionKey: scene.activeSessionKey) }) {

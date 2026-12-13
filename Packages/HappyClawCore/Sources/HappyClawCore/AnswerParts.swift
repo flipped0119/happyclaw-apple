@@ -86,9 +86,17 @@ public enum HCAnswerParts {
     /// The parts of `text`, or `[]` when it stays whole (short, or no place to cut).
     public static func split(_ text: String, lines target: Int = targetLines, bytes targetSize: Int = targetBytes) -> [HCAnswerPart] {
         guard text.utf8.count >= minimumBytes else { return [] }
-        let lines = text.components(separatedBy: "\n")
+        let lines = Self.lines(text)
         guard let layout = Self.layout(lines, target: target, targetSize: targetSize) else { return [] }
         return layout.map { $0.part(lines) }
+    }
+
+    /// The lines of `text`, with Windows line ends (`\r\n`) read as `\n`. Every check here trims
+    /// spaces and tabs only, so a kept `\r` made "```\r" fail to close its fence and the rest of
+    /// the answer became code; parts never carry a stray `\r` either. Line indices are unchanged.
+    static func lines(_ text: String) -> [String] {
+        let normalized = text.utf8.contains(UInt8(ascii: "\r")) ? text.replacingOccurrences(of: "\r\n", with: "\n") : text
+        return normalized.components(separatedBy: "\n")
     }
 
     /// One part before its text is copied out: prose lines, or one chunk of a long code block.
@@ -186,7 +194,7 @@ public enum HCAnswerParts {
     public static func partIndex(ofMatch query: String, in content: String) -> Int {
         guard !query.isEmpty, content.utf8.count >= minimumBytes,
               let hit = content.range(of: query, options: [.caseInsensitive]) else { return 0 }
-        let lines = content.components(separatedBy: "\n")
+        let lines = Self.lines(content)
         guard let layout = Self.layout(lines, target: targetLines, targetSize: targetBytes) else { return 0 }
         let hitLine = content[..<hit.lowerBound].utf8.reduce(0) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
         return layout.lastIndex { $0.lines.lowerBound <= hitLine } ?? 0

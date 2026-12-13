@@ -41,8 +41,8 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
     /// and build a fresh one.
     private var hostGeneration = 0
     private let tapResigner = ChatConversationTapResigner.Coordinator(resignIfNeeded: { false })
-    /// Token of the last code-block fold this list landed (`ChatCollectionFoldRequest`).
-    private var landedFoldToken: Int?
+    /// Code-block folds this list has landed (`ChatCollectionFoldRequest`).
+    private var foldLanding = ChatCollectionFoldLanding()
 
     func attach(_ collectionView: ChatMessageCollectionView, adapter: CollectionChatViewportAdapter) {
         self.collectionView = collectionView
@@ -82,6 +82,8 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
         defer { HCPerf.end(perf) }
         self.model = model
         self.environment = environment
+        // A fold made before this list existed is not this list's to land.
+        foldLanding.prime(model.foldRequest?.token)
         let next = ChatCollectionAppearance(column: model.column, environment: environment)
         if appearance != nil, appearance != next { needsFullReconfigure = true }
         appearance = next
@@ -115,12 +117,12 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
         if !reconfigure.isEmpty { snapshot.reconfigureItems(reconfigure) }
         let fresh = plan.applySnapshot && ChatCollectionSnapshotLanding.isFreshRowSet(old: itemIDs, new: model.itemIDs)
         // A fold the reader just made, whose header row is in the list before and after.
+        let oldIDs = itemIDs
         let fold = model.foldRequest.flatMap { request -> ChatCollectionFoldRequest? in
-            guard plan.applySnapshot, request.token != landedFoldToken,
-                  itemIDs.contains(request.header), model.itemIDs.contains(request.header) else { return nil }
+            guard foldLanding.take(request.token, isChange: plan.applySnapshot),
+                  oldIDs.contains(request.header), model.itemIDs.contains(request.header) else { return nil }
             return request
         }
-        if let fold { landedFoldToken = fold.token }
         itemIDs = model.itemIDs
         if plan.applySnapshot { needsAccessibilityRefresh = true }
         if let fold {

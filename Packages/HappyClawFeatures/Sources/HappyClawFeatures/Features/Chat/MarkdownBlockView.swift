@@ -19,6 +19,9 @@ struct MarkdownProseText: View {
     var browserURL: URL? = nil
     var exportMode = false
     var isStreaming: Bool = false
+    /// The part of a split answer this text is (`HCAnswerParts`), so the fold keys of its code
+    /// blocks stay apart from other parts' (each part numbers its blocks from 0).
+    var foldPart: Int? = nil
     private var blocks: [MarkdownBlock] { MarkdownReader.parse(content, cacheResult: !isStreaming) }
 
     static func parseBlocks(_ content: String) -> [MarkdownBlock] {
@@ -41,7 +44,8 @@ struct MarkdownProseText: View {
                     isStreaming: isStreaming,
                     allowSelection: allowSelection,
                     exportMode: exportMode,
-                    browserURL: browserURL
+                    browserURL: browserURL,
+                    foldPart: foldPart
                 )
                 .equatable()
                 // Per-block, not on the whole stack: a container-level textSelection makes every
@@ -77,6 +81,7 @@ struct MarkdownBlockView: View, Equatable {
     let allowSelection: Bool
     let exportMode: Bool
     let browserURL: URL?
+    var foldPart: Int? = nil
 
     /// The last block of a streaming reply can still grow; every other block is final.
     static func isSealed(_ block: MarkdownBlock, lastID: Int?, isStreaming: Bool) -> Bool {
@@ -86,7 +91,7 @@ struct MarkdownBlockView: View, Equatable {
     nonisolated static func == (lhs: MarkdownBlockView, rhs: MarkdownBlockView) -> Bool {
         lhs.block == rhs.block && lhs.sealed == rhs.sealed && lhs.isStreaming == rhs.isStreaming
             && lhs.allowSelection == rhs.allowSelection
-            && lhs.exportMode == rhs.exportMode && lhs.browserURL == rhs.browserURL
+            && lhs.exportMode == rhs.exportMode && lhs.browserURL == rhs.browserURL && lhs.foldPart == rhs.foldPart
     }
 
     var body: some View {
@@ -155,7 +160,8 @@ struct MarkdownBlockView: View, Equatable {
             } else {
                 MarkdownCodeBlockView(
                     language: language, code: code, deferHighlighting: !allowSelection, browserURL: browserURL,
-                    isStreaming: isStreaming, foldKey: HCCodeFold.stateKey(markdownBlock: block.id)
+                    isStreaming: isStreaming, exportMode: exportMode,
+                    foldKey: HCCodeFold.stateKey(markdownBlock: block.id, part: foldPart)
                 )
             }
         case .task(_, let checked, let text):
@@ -221,15 +227,16 @@ private struct HCConditionalTextSelection: ViewModifier {
 /// Diff red/green syntax highlighting (Hermex `MarkdownDiffCodeBlock` parity), and one-tap copy.
 ///
 /// Over `HCCodeFold.minimumLines` lines a settled block shows its first lines and "展开全部 N 行"
-/// (state kept per message and block in `ChatRowUIStateStore`). While its reply streams, the code
-/// is drawn as `HCStreamingCodeChunks`: sealed 40-line chunks keep their text and layout, only
-/// the open last chunk changes with each revealed word.
-private struct MarkdownCodeBlockView: View {
+/// (state kept per message and block in `ChatRowUIStateStore`); a block the reader watched stream
+/// opens expanded. While its reply streams, the code is drawn as `HCStreamingCodeChunks`: sealed
+/// 40-line chunks keep their text and layout, only the open last chunk changes with each word.
+/// Exports never fold.
+struct MarkdownCodeBlockView: View {
     @Environment(\.hcPalette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatRowUIState) private var rowUI
     @Environment(\.chatRowStateScope) private var rowScope
     @Environment(\.chatRowPin) private var rowPin
+    @Environment(\.chatRowReportsCodeHeader) private var reportsHeader
     #if DEBUG
     @Environment(\.renderProbeScope) private var probeScope
     #endif
@@ -239,16 +246,33 @@ private struct MarkdownCodeBlockView: View {
     var browserURL: URL? = nil
     /// The reply this block is in is still streaming: never folded, drawn as streaming chunks.
     var isStreaming = false
+    /// An export (share image, export text): never folded, every line drawn.
+    var exportMode = false
     /// `ChatRowUIStateStore` part key of this block's fold state.
     var foldKey: String = ""
     @State private var localExpanded = false
     /// Created only while streaming (settled blocks allocate nothing).
     @State private var streamingChunks: HCStreamingCodeChunks?
+    /// The block's top in its row, written as it moves (no re-render), read by a fold.
+    @State private var headerY = HeaderY()
+    @AccessibilityFocusState private var toggleFocused: Bool
+
+    final class HeaderY {
+        var value: CGFloat?
+    }
 
     private var isDiffBlock: Bool { HCDiffCodeText.isDiff(language) }
 
     private var expanded: Binding<Bool> {
-        ChatRowUIStateStore.binding(rowUI, scope: rowScope, part: foldKey, fallback: $localExpanded)
+        let code = code
+        return ChatRowUIStateStore.codeBinding(
+            rowUI, scope: rowScope, part: foldKey, fingerprint: { HCCodeFold.fingerprint(code) }, fallback: $localExpanded
+        )
+    }
+
+    /// Whether a settled block of `lineCount` lines folds here.
+    nonisolated static func folds(lineCount: Int, isStreaming: Bool, exportMode: Bool) -> Bool {
+        HCCodeFold.isFoldable(lineCount: lineCount, isStreaming: isStreaming, exportMode: exportMode)
     }
 
     var body: some View {
@@ -257,10 +281,14 @@ private struct MarkdownCodeBlockView: View {
         #endif
         let radius = HCCodeBlockMetrics.cornerRadius(palette)
         let lineCount = isStreaming ? 0 : code.utf8.reduce(1) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
-        let foldable = HCCodeFold.isFoldable(lineCount: lineCount, isStreaming: isStreaming)
+        let foldable = Self.folds(lineCount: lineCount, isStreaming: isStreaming, exportMode: exportMode)
         let collapsed = foldable && !expanded.wrappedValue
         VStack(alignment: .leading, spacing: 0) {
-            HCCodeBlockHeader(language: language) { code }
+            HCCodeBlockHeader(language: language, code: { code }, accessory: {
+                if foldable, !collapsed {
+                    HCCodeFoldButton(totalLines: lineCount, isExpanded: true, compact: true) { toggle(expanding: false) }
+                }
+            })
 
             if language.lowercased() == "mermaid" {
                 MarkdownSourceFallback(source: code, title: "Mermaid 源码", browserURL: browserURL).padding(12)
@@ -279,11 +307,9 @@ private struct MarkdownCodeBlockView: View {
                 .overlay(alignment: .bottom) { if collapsed { HCCodeFade() } }
             }
             if foldable {
-                HCCodeFoldButton(totalLines: lineCount, isExpanded: !collapsed) {
-                    rowPin?.holdForDisclosure()
-                    rowUI?.noteFold(scope: rowScope, part: foldKey, expanding: collapsed)
-                    expanded.wrappedValue = collapsed
-                }
+                // Stays where it is when the block toggles, so VoiceOver keeps it in focus.
+                HCCodeFoldButton(totalLines: lineCount, isExpanded: !collapsed) { toggle(expanding: collapsed) }
+                    .accessibilityFocused($toggleFocused)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -296,6 +322,7 @@ private struct MarkdownCodeBlockView: View {
                 )
         )
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .modifier(HeaderYReporter(enabled: reportsHeader && foldable, box: headerY))
         .onChange(of: isStreaming, initial: true) { _, streaming in
             if streaming {
                 if streamingChunks == nil { streamingChunks = HCStreamingCodeChunks() }
@@ -303,6 +330,13 @@ private struct MarkdownCodeBlockView: View {
                 streamingChunks = nil
             }
         }
+    }
+
+    private func toggle(expanding: Bool) {
+        rowPin?.holdForDisclosure()
+        rowUI?.noteFold(scope: rowScope, part: foldKey, expanding: expanding, headerMinYInRow: headerY.value)
+        expanded.wrappedValue = expanding
+        toggleFocused = true
     }
 
     @ViewBuilder
@@ -313,11 +347,12 @@ private struct MarkdownCodeBlockView: View {
             // Before `onChange` has stored this view's chunker (its first frame, or a recycled
             // row), a throwaway one cuts the same chunks, so nothing is laid out whole meanwhile.
             let chunks = (streamingChunks ?? HCStreamingCodeChunks()).update(code)
+            let _ = noteIfLong()
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(chunks.sealed.indices, id: \.self) { index in
                     // Sealed text never changes: equal inputs skip the body and keep its layout.
                     // Highlighted now, so the settled reply finds its chunks in the cache.
-                    HCHighlightedCodeText(code: chunks.sealed[index], language: language).equatable()
+                    HCHighlightedCodeText(code: chunks.sealed[index], language: language, selectable: false).equatable()
                 }
                 if !chunks.tail.isEmpty || chunks.sealed.isEmpty {
                     Text(chunks.tail)
@@ -330,6 +365,35 @@ private struct MarkdownCodeBlockView: View {
                 code: code, language: language, deferHighlighting: deferHighlighting,
                 lineLimit: collapsed ? HCCodeFold.collapsedLines : nil
             )
+        }
+    }
+
+    /// A streaming block that grew past the fold threshold is one the reader is watching: it
+    /// stays open once its reply settles. Noted once per block (no observed state changes).
+    private func noteIfLong() {
+        guard let chunks = streamingChunks, let rowUI else { return }
+        Self.noteIfLong(chunks, in: rowUI)
+    }
+
+    static func noteIfLong(_ chunks: HCStreamingCodeChunks, in store: ChatRowUIStateStore) {
+        guard !chunks.notedLong, chunks.lineCount > HCCodeFold.minimumLines, let first = chunks.sealed.first else { return }
+        chunks.notedLong = true
+        store.noteStreamedLongCode(HCCodeFold.fingerprint(first))
+    }
+}
+
+/// Writes the block's top in its row (`ChatRowCoordinateSpace`) into `box`, only where rows
+/// land folds by it (the Mac table) and only for a foldable block.
+private struct HeaderYReporter: ViewModifier {
+    let enabled: Bool
+    let box: MarkdownCodeBlockView.HeaderY
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(ChatRowCoordinateSpace.name)).minY } action: { box.value = $0 }
+        } else {
+            content
         }
     }
 }

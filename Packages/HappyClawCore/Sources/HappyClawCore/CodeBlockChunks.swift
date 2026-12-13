@@ -41,22 +41,24 @@ public enum HCCodeChunking {
 }
 
 /// The collapsed state of long code blocks: over `minimumLines` lines a settled block shows its
-/// first `collapsedLines`, a fade and "展开全部 N 行". Streaming blocks always show everything.
+/// first `collapsedLines`, a fade and "展开全部 N 行". Streaming blocks and exports (share
+/// images, export text views) always show everything.
 public enum HCCodeFold {
     public static let minimumLines = 60
     public static let collapsedLines = 30
 
-    public static func isFoldable(lineCount: Int, isStreaming: Bool) -> Bool {
-        !isStreaming && lineCount > minimumLines
+    public static func isFoldable(lineCount: Int, isStreaming: Bool, exportMode: Bool = false) -> Bool {
+        !isStreaming && !exportMode && lineCount > minimumLines
     }
 
     /// Lines a block of `lineCount` lines shows.
-    public static func shownLineCount(_ lineCount: Int, isExpanded: Bool, isStreaming: Bool) -> Int {
-        isFoldable(lineCount: lineCount, isStreaming: isStreaming) && !isExpanded ? collapsedLines : max(0, lineCount)
+    public static func shownLineCount(_ lineCount: Int, isExpanded: Bool, isStreaming: Bool, exportMode: Bool = false) -> Int {
+        isFoldable(lineCount: lineCount, isStreaming: isStreaming, exportMode: exportMode) && !isExpanded
+            ? collapsedLines : max(0, lineCount)
     }
 
     /// The first `count` lines of `code`, without copying the rest.
-    public static func prefix(_ code: String, lines count: Int) -> Substring {
+    public static func prefix<S: StringProtocol>(_ code: S, lines count: Int) -> S.SubSequence {
         var seen = 0
         var index = code.startIndex
         while index < code.endIndex {
@@ -71,8 +73,40 @@ public enum HCCodeFold {
 
     /// `ChatRowUIStateStore` part key of chunked block `block` of a split answer.
     public static func stateKey(chunkedBlock block: Int) -> String { "code:c\(block)" }
-    /// `ChatRowUIStateStore` part key of Markdown block `id` of a message drawn as one row.
-    public static func stateKey(markdownBlock id: Int) -> String { "code:b\(id)" }
+    /// `ChatRowUIStateStore` part key of Markdown block `id` of a message drawn as one row, or of
+    /// part `part` of a split answer: each part is parsed on its own and numbers its blocks from
+    /// 0, so without the part two blocks of one answer would share a key.
+    public static func stateKey(markdownBlock id: Int, part: Int? = nil) -> String {
+        part.map { "code:p\($0)b\(id)" } ?? "code:b\(id)"
+    }
+
+    /// Identifies a long block by its first `HCCodeChunking.linesPerChunk` lines (`\r` ignored):
+    /// the sealed first chunk of a streaming block, the first chunk row of a split answer and the
+    /// whole block of a one-row answer all give the same value, so a block the reader watched
+    /// stream can be found again once its reply settles under its final message id.
+    public static func fingerprint(_ code: some StringProtocol) -> Int {
+        var hasher = Hasher()
+        var lines = 0
+        for byte in code.utf8 where byte != UInt8(ascii: "\r") {
+            if byte == UInt8(ascii: "\n") {
+                lines += 1
+                if lines == HCCodeChunking.linesPerChunk { break }
+            }
+            hasher.combine(byte)
+        }
+        return hasher.finalize()
+    }
+
+    /// Id of the Markdown block (`MarkdownReader.parse(content)`) the first case-insensitive match
+    /// of `query` starts in, when that block is a fenced code block; nil otherwise.
+    public static func markdownCodeBlock(holdingMatch query: String, in content: String) -> Int? {
+        guard !query.isEmpty, let hit = content.range(of: query, options: [.caseInsensitive]) else { return nil }
+        let hitLine = content[..<hit.lowerBound].utf8.reduce(0) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
+        let lines = content.components(separatedBy: "\n")
+        guard let span = MarkdownReader.parseSpans(lines, from: 0, firstID: 0).first(where: { $0.endLine > hitLine }),
+              case let .codeBlock(id, _, _) = span.block else { return nil }
+        return id
+    }
 }
 
 /// The chunks of a code block that is still streaming: whole `linesPerChunk`-line chunks are
@@ -83,17 +117,30 @@ public enum HCCodeFold {
 public final class HCStreamingCodeChunks {
     public private(set) var sealed: [String] = []
     public private(set) var tail = ""
+    /// Code lines seen so far (sealed chunks and the open tail).
+    public private(set) var lineCount = 0
     /// Bytes of the code covered by `sealed` (each chunk plus its line break).
     private var sealedBytes = 0
     private var source = ""
+    /// Set by the owner once it noted this block as long (`ChatRowUIStateStore`); not reset.
+    public var notedLong = false
+
+    /// How many bytes before the end of the last code are checked when a longer one arrives.
+    static let continuationProbe = 64
 
     public init() {}
 
     /// Chunks of `code`. A `code` that does not extend the last one starts over.
+    ///
+    /// Each revealed word costs the new bytes, not the block: equal lengths are compared whole
+    /// (an unchanged code shares its storage, so that is O(1)), a longer code is taken as the
+    /// last one plus what follows when its bytes at the end of the last code are unchanged. A
+    /// streamed reply only ever grows; anything else (shorter, or a different end) starts over.
     @discardableResult
     public func update(_ code: String) -> (sealed: [String], tail: String) {
-        if code.utf8.elementsEqual(source.utf8) { return (sealed, tail) }
-        if !(code.utf8.count >= sealedBytes && code.utf8.starts(with: source.utf8.prefix(sealedBytes))) {
+        let count = code.utf8.count, sourceCount = source.utf8.count
+        if count == sourceCount, code == source { return (sealed, tail) }
+        if !(count > sourceCount && Self.continues(source, with: code)) {
             sealed = []
             sealedBytes = 0
         }
@@ -108,6 +155,14 @@ public final class HCStreamingCodeChunks {
             lines.removeFirst(HCCodeChunking.linesPerChunk)
         }
         tail = lines.joined(separator: "\n")
+        lineCount = sealed.count * HCCodeChunking.linesPerChunk + lines.count
         return (sealed, tail)
+    }
+
+    /// Whether `code` (longer) holds `source`'s last `continuationProbe` bytes where `source` has them.
+    static func continues(_ source: String, with code: String) -> Bool {
+        let probe = min(continuationProbe, source.utf8.count)
+        let start = source.utf8.count - probe
+        return code.utf8.dropFirst(start).prefix(probe).elementsEqual(source.utf8.suffix(probe))
     }
 }

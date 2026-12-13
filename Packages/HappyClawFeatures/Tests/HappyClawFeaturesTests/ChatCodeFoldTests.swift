@@ -31,7 +31,7 @@ struct ChatCodeFoldTests {
         let content = reply(300, blocks: 2)
         let parts = HCAnswerParts.split(content)
         let store = ChatRowUIStateStore()
-        let isExpanded: (String) -> Bool = { store.isOn(ChatRowUIStateStore.key(scope: "m", part: $0)) }
+        let isExpanded: (String, () -> Int?) -> Bool = { store.isCodeExpanded(ChatRowUIStateStore.key(scope: "m", part: $0), fingerprint: $1) }
         let collapsed = ChatCollectionCodeFold.visibleParts(parts, isExpanded: isExpanded)
         #expect(collapsed.count == parts.count - 2 * 7)
         store.set(ChatRowUIStateStore.key(scope: "m", part: HCCodeFold.stateKey(chunkedBlock: 1)), true)

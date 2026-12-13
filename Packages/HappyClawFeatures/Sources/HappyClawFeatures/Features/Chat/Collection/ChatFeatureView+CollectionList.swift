@@ -56,7 +56,9 @@ extension ChatFeatureView {
         // or removed; each flag is observed on its own.
         let rowUI = rowUIState
         let visible = Dictionary(parts.map { id, messageParts in
-            (id, ChatCollectionCodeFold.visibleParts(messageParts) { rowUI.isOn(ChatRowUIStateStore.key(scope: id, part: $0)) })
+            (id, ChatCollectionCodeFold.visibleParts(messageParts) {
+                rowUI.isCodeExpanded(ChatRowUIStateStore.key(scope: id, part: $0), fingerprint: $1)
+            })
         }, uniquingKeysWith: { _, latest in latest })
         let input = ChatCollectionLayoutInput(
             isLoadingPlaceholder: openingPhase == .loading,

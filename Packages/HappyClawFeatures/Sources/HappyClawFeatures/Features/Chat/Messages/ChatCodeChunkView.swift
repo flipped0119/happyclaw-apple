@@ -12,7 +12,8 @@ import HappyClawDesignSystem
 ///
 /// The block is collapsed until the reader expands it: the first chunk then shows
 /// `HCCodeFold.collapsedLines` lines, a fade and "展开全部 N 行", and the list leaves out the
-/// other chunk rows (`ChatCollectionCodeFold`).
+/// other chunk rows (`ChatCollectionCodeFold`). Expanded, "收起" sits in the header and under the
+/// last chunk. A block the reader watched stream opens expanded (`isCodeExpanded`).
 struct ChatCodeChunkView: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.chatRowUIState) private var rowUI
@@ -24,37 +25,81 @@ struct ChatCodeChunkView: View {
     let code: String
     @State private var localExpanded = false
     @State private var localScroll = ChatRowUIStateStore.CodeScroll()
+    @AccessibilityFocusState private var toggleFocused: Bool
 
     private var foldKey: String { HCCodeFold.stateKey(chunkedBlock: chunk.block) }
+    private var stateKey: String { ChatRowUIStateStore.key(scope: messageId, part: foldKey) }
 
     private var expanded: Binding<Bool> {
-        ChatRowUIStateStore.binding(rowUI, scope: messageId, part: foldKey, fallback: $localExpanded)
+        let (messageId, content, chunk, code) = (messageId, content, chunk, code)
+        return ChatRowUIStateStore.codeBinding(rowUI, scope: messageId, part: foldKey, fingerprint: {
+            chunk.isFirst ? HCCodeFold.fingerprint(code)
+                : ChatCollectionCodeFold.fingerprint(ofBlock: chunk.block, in: HCAnswerParts.cached(id: messageId, content: content))
+        }, fallback: $localExpanded)
     }
 
     var body: some View {
-        let collapsed = !expanded.wrappedValue
-        let isBottom = chunk.isLast || collapsed
+        let layout = Self.layout(chunk, collapsed: !expanded.wrappedValue)
         VStack(alignment: .leading, spacing: 0) {
             if chunk.isFirst {
-                HCCodeBlockHeader(language: chunk.language) { [messageId, content, chunk, code] in
+                HCCodeBlockHeader(language: chunk.language, code: { [messageId, content, chunk, code] in
                     HCAnswerParts.code(ofBlock: chunk.block, in: HCAnswerParts.cached(id: messageId, content: content)) ?? code
-                }
+                }, accessory: {
+                    if layout.headerCollapse {
+                        HCCodeFoldButton(totalLines: chunk.totalLines, isExpanded: true, compact: true) { toggle(expanding: false) }
+                            .accessibilityFocused($toggleFocused)
+                    }
+                })
             }
-            codeBody(collapsed: collapsed)
+            codeBody(collapsed: layout.cutsLines)
                 .padding(.top, chunk.isFirst ? HCCodeBlockMetrics.padding : isDiff ? HCCodeBlockMetrics.diffRunSpacing : 0)
-                .padding(.bottom, isBottom ? HCCodeBlockMetrics.padding : 0)
-                .overlay(alignment: .bottom) { if collapsed { HCCodeFade() } }
-            if isBottom {
-                HCCodeFoldButton(totalLines: chunk.totalLines, isExpanded: !collapsed) {
-                    rowPin?.holdForDisclosure()
-                    rowUI?.noteFold(scope: messageId, part: foldKey, expanding: collapsed)
-                    expanded.wrappedValue = collapsed
-                }
+                .padding(.bottom, layout.isBottom ? HCCodeBlockMetrics.padding : 0)
+                .overlay(alignment: .bottom) { if layout.cutsLines { HCCodeFade() } }
+            if layout.bottomButton {
+                let collapsed = layout.cutsLines
+                HCCodeFoldButton(totalLines: chunk.totalLines, isExpanded: !collapsed) { toggle(expanding: collapsed) }
+                    .accessibilityFocused($toggleFocused)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(HCCodeBlockBackground(isTop: chunk.isFirst, isBottom: isBottom))
+        .background(HCCodeBlockBackground(isTop: chunk.isFirst, isBottom: layout.isBottom))
         .accessibilityElement(children: .contain)
+        .accessibilityLabel(HCCodeChunkAccessibility.label(language: chunk.language, index: chunk.index, count: chunk.count))
+        .onChange(of: chunk.isFirst && rowUI?.foldFocus.key == stateKey, initial: true) { _, wanted in
+            // The control the reader pressed may have gone with its row: the first chunk takes
+            // VoiceOver focus on the control it shows now.
+            guard wanted else { return }
+            rowUI?.foldFocus.key = nil
+            toggleFocused = true
+        }
+    }
+
+    /// What a chunk row draws: a collapsed block shows only its first chunk, cut short under a
+    /// fade with "展开全部 N 行"; expanded, the first chunk has "收起" in its header and the last
+    /// one "收起" under its lines. A later chunk drawn while collapsed (a row on its way out)
+    /// draws no control.
+    struct Layout: Equatable {
+        var cutsLines: Bool
+        var isBottom: Bool
+        var bottomButton: Bool
+        var headerCollapse: Bool
+    }
+
+    nonisolated static func layout(_ chunk: HCCodeChunk, collapsed: Bool) -> Layout {
+        let cuts = collapsed && chunk.isFirst
+        return Layout(
+            cutsLines: cuts,
+            isBottom: chunk.isLast || cuts,
+            bottomButton: cuts || (!collapsed && chunk.isLast),
+            headerCollapse: !collapsed && chunk.isFirst
+        )
+    }
+
+    private func toggle(expanding: Bool) {
+        rowPin?.holdForDisclosure()
+        rowUI?.noteFold(scope: messageId, part: foldKey, expanding: expanding)
+        expanded.wrappedValue = expanding
+        rowUI?.requestFoldFocus(stateKey)
     }
 
     private var isDiff: Bool { HCDiffCodeText.isDiff(chunk.language) }
@@ -77,9 +122,11 @@ struct ChatCodeChunkView: View {
                 .padding(.horizontal, HCCodeBlockMetrics.padding)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            ChatCodeSyncedScroll(sync: rowUI?.codeScroll(ChatRowUIStateStore.key(scope: messageId, part: foldKey)) ?? localScroll) {
+            ChatCodeSyncedScroll(sync: rowUI?.codeScroll(stateKey) ?? localScroll, chunk: chunk.index) {
                 text
             }
+            // A reused row showing another block starts with its own scroll position.
+            .id(stateKey)
         }
     }
 }
@@ -87,6 +134,7 @@ struct ChatCodeChunkView: View {
 /// A horizontal scroll view that follows, and leads, the other chunks of its block.
 private struct ChatCodeSyncedScroll<Content: View>: View {
     let sync: ChatRowUIStateStore.CodeScroll
+    let chunk: Int
     @ViewBuilder let content: () -> Content
     @State private var position = ScrollPosition(edge: .leading)
     /// The offset this view last reported or was moved to, so its own scroll is never echoed back.
@@ -98,7 +146,7 @@ private struct ChatCodeSyncedScroll<Content: View>: View {
                 .padding(.horizontal, HCCodeBlockMetrics.padding)
                 .fixedSize(horizontal: true, vertical: false)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-                    if width > sync.contentWidth + 0.5 { sync.contentWidth = width }
+                    sync.report(width: width, chunk: chunk)
                 }
                 // Every chunk as wide as the widest: all scroll equally far, lines stay aligned.
                 .frame(minWidth: sync.contentWidth, alignment: .leading)

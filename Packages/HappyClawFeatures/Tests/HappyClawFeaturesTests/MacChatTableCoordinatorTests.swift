@@ -29,6 +29,7 @@ struct MacChatTableCoordinatorTests {
         let adapter = TableChatViewportAdapter()
         let scrollView: ChatTableScrollView
         var followsBottom = true
+        var environment = EnvironmentValues()
         var phases: [HCChatScrollPolicy.ScrollPhaseKind] = []
         var buckets: [HCChatScrollPolicy.BottomBucket] = []
 
@@ -64,7 +65,7 @@ struct MacChatTableCoordinatorTests {
         }
 
         func update(_ rows: [ChatTableRow], fresh: Set<String> = []) {
-            coordinator.update(from: view(rows, fresh: fresh), environment: EnvironmentValues())
+            coordinator.update(from: view(rows, fresh: fresh), environment: environment)
         }
 
         var geometry: ChatTableGeometry? { coordinator.tableGeometry }
@@ -250,6 +251,59 @@ struct MacChatTableCoordinatorTests {
         f.coordinator.dismantle()
         f.nextTurn()
         #expect(f.buckets.isEmpty)
+    }
+    /// A fixture whose row `m20` is a 2,000 pt reply with a long code block whose header sits
+    /// 100 pt into the row, scrolled so the band's top is `headerScreenY` below that header.
+    private func foldFixture(headerScreenY: CGFloat, store: ChatRowUIStateStore) throws -> Fixture {
+        let f = Fixture()
+        f.followsBottom = false
+        f.environment.chatRowUIState = store
+        f.update(Self.rows(Self.ids(0..<40)))
+        f.coordinator.cellReportedHeight("m20", 2_000)
+        f.coordinator.flushReportedHeights()
+        let header = try #require(f.minY("m20")) + 100
+        let geometry = try #require(f.geometry)
+        f.coordinator.setOrigin(header - geometry.topInset - headerScreenY, animated: false)
+        return f
+    }
+
+    private func headerScreenY(_ f: Fixture) throws -> CGFloat {
+        try #require(f.minY("m20")) + 100 - (try #require(f.geometry)).visibleTop
+    }
+
+    @Test("Collapsing a code block read deep inside brings its header to the top; a visible header stays still")
+    func foldLandsOnHeader() throws {
+        let store = ChatRowUIStateStore()
+        let deep = try foldFixture(headerScreenY: -1_200, store: store)
+        store.noteFold(scope: "m20", part: HCCodeFold.stateKey(markdownBlock: 1), expanding: false, headerMinYInRow: 100)
+        deep.coordinator.cellReportedHeight("m20", 700)
+        deep.coordinator.flushReportedHeights()
+        #expect(abs(try headerScreenY(deep)) < 0.5)
+
+        let visible = try foldFixture(headerScreenY: 80, store: store)
+        store.noteFold(scope: "m20", part: HCCodeFold.stateKey(markdownBlock: 1), expanding: false, headerMinYInRow: 100)
+        visible.coordinator.cellReportedHeight("m20", 700)
+        visible.coordinator.flushReportedHeights()
+        #expect(abs(try headerScreenY(visible) - 80) < 0.5)
+
+        // Expanding keeps the header (and the lines under it) where they were.
+        store.noteFold(scope: "m20", part: HCCodeFold.stateKey(markdownBlock: 1), expanding: true, headerMinYInRow: 100)
+        visible.coordinator.cellReportedHeight("m20", 2_400)
+        visible.coordinator.flushReportedHeights()
+        #expect(abs(try headerScreenY(visible) - 80) < 0.5)
+    }
+
+    @Test("A fold made before the table existed is not landed by it")
+    func staleFoldIsIgnored() throws {
+        let store = ChatRowUIStateStore()
+        store.noteFold(scope: "m20", part: HCCodeFold.stateKey(markdownBlock: 1), expanding: false, headerMinYInRow: 100)
+        let f = try foldFixture(headerScreenY: -1_200, store: store)
+        let originBefore = try #require(f.geometry).originY
+        // The row shrinks for another reason (it streamed, an image loaded): no landing on the header.
+        f.coordinator.cellReportedHeight("m20", 700)
+        f.coordinator.flushReportedHeights()
+        #expect(abs(try headerScreenY(f)) > 100)
+        #expect(try #require(f.geometry).originY <= originBefore + 0.5)
     }
 }
 #endif

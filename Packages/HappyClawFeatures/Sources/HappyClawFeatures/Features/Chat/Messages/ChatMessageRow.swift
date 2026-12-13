@@ -162,7 +162,7 @@ struct ChatMessageRow: View {
                     ChatCodeChunkView(messageId: message.id, content: message.content, chunk: codeChunk, code: part.text)
                 }
                 if hasText, part?.part.code == nil {
-                    MarkdownProseText(content: part?.text ?? message.content, browserURL: state.browserURL)
+                    MarkdownProseText(content: part?.text ?? message.content, browserURL: state.browserURL, foldPart: part?.index)
                         .environment(\.markdownImageSessionKey, message.chatJid)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contextMenu { messageActions } preview: {
