@@ -77,6 +77,12 @@ public enum HCSwipeToQuotePolicy {
     public static let triggerThreshold: CGFloat = -48
     public static let maxDragOffset: CGFloat = -68
 
+    /// `shouldEngage(translation:)`, unless the drag started in a sideways-scrolling area of the
+    /// row (`excluded`, in the row's coordinate space): that drag scrolls it instead.
+    public static func shouldEngage(translation: CGSize, startLocation: CGPoint, excluded: [CGRect]) -> Bool {
+        !excluded.contains { $0.contains(startLocation) } && shouldEngage(translation: translation)
+    }
+
     public static func shouldEngage(translation: CGSize) -> Bool {
         translation.width < -activationDistance
             && abs(translation.width) > abs(translation.height) * horizontalDominanceRatio

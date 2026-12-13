@@ -430,6 +430,8 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
     @State private var isEngaged = false
     /// One haptic per gesture: re-crossing the trigger while still dragging stays silent (I7).
     @State private var didFireTriggerHaptic = false
+    /// Tables, code and formulas that scroll sideways (`hcExcludedFromSwipeToQuote`).
+    @State private var excluded: [CGRect] = []
 
     func body(content: Content) -> some View {
         let progress = HCSwipeToQuotePolicy.progress(for: offset)
@@ -449,14 +451,18 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
                 .accessibilityHidden(true)
 
             content
+                .coordinateSpace(name: HCSwipeToQuoteSpace.name)
+                .onPreferenceChange(HCSwipeToQuoteExclusionKey.self) { excluded = $0 }
                 .offset(x: offset)
                 .simultaneousGesture(
-                    DragGesture(minimumDistance: 16, coordinateSpace: .local)
+                    DragGesture(minimumDistance: 16, coordinateSpace: .named(HCSwipeToQuoteSpace.name))
                         .updating($gestureAlive) { _, state, _ in state = true }
                         .onChanged { value in
                             guard enabled else { return }
                             if !isEngaged {
-                                guard HCSwipeToQuotePolicy.shouldEngage(translation: value.translation) else { return }
+                                guard HCSwipeToQuotePolicy.shouldEngage(
+                                    translation: value.translation, startLocation: value.startLocation, excluded: excluded
+                                ) else { return }
                                 isEngaged = true
                                 didFireTriggerHaptic = false
                             }

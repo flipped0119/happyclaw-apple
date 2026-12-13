@@ -238,6 +238,7 @@ struct HCLaTeXBlockView: View {
                         .foregroundStyle(palette.textPrimary)
                         .padding(.vertical, 4)
                 }
+                .hcExcludedFromSwipeToQuote()
             }
         }
         .padding(12)
@@ -435,6 +436,7 @@ struct HCMermaidDiagramCard: View {
                         .foregroundStyle(palette.textSecondary)
                         .padding(12)
                 }
+                .hcExcludedFromSwipeToQuote()
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(cachedEdges) { edge in
