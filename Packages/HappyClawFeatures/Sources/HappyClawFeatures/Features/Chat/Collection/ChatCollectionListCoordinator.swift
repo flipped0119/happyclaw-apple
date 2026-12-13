@@ -21,10 +21,10 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
     private var environment = EnvironmentValues()
     private var appearance: ChatCollectionAppearance?
     private(set) var itemIDs: [ChatCollectionItemID] = [] {
-        didSet { rowCounts = ChatCollectionMessageFrames.rowCounts(itemIDs) }
+        didSet { rowParts = ChatCollectionMessageFrames.rowParts(itemIDs) }
     }
-    /// Rows per split message in `itemIDs` (see `ChatCollectionMessageFrames`).
-    private var rowCounts: [String: Int] = [:]
+    /// Later part rows per split message in `itemIDs` (see `ChatCollectionMessageFrames`).
+    private var rowParts: [String: [Int]] = [:]
     /// Content each displayed cell was configured with (see `ChatCollectionDiff.plan`).
     private(set) var configured: [ChatCollectionItemID: ChatCollectionRowContent] = [:]
     private var phase: HCChatScrollPolicy.ScrollPhaseKind = .idle
@@ -41,6 +41,8 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
     /// and build a fresh one.
     private var hostGeneration = 0
     private let tapResigner = ChatConversationTapResigner.Coordinator(resignIfNeeded: { false })
+    /// Token of the last code-block fold this list landed (`ChatCollectionFoldRequest`).
+    private var landedFoldToken: Int?
 
     func attach(_ collectionView: ChatMessageCollectionView, adapter: CollectionChatViewportAdapter) {
         self.collectionView = collectionView
@@ -54,7 +56,7 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
             collectionView.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: id)
         }
         collectionView.indexPathForItem = { [weak self] id in self?.dataSource?.indexPath(for: id) }
-        collectionView.rowCountOfMessage = { [weak self] id in self?.rowCounts[id] ?? 1 }
+        collectionView.rowPartsOfMessage = { [weak self] id in self?.rowParts[id] ?? [] }
         collectionView.isFollowingBottom = { [weak self] in self?.callbacks.isFollowingBottom() ?? false }
         collectionView.didLayout = { [weak self] view in self?.collectionViewDidLayout(view) }
         collectionView.didEnterWindow = { [weak self] in self?.applyPendingModel() }
@@ -112,9 +114,44 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
         }
         if !reconfigure.isEmpty { snapshot.reconfigureItems(reconfigure) }
         let fresh = plan.applySnapshot && ChatCollectionSnapshotLanding.isFreshRowSet(old: itemIDs, new: model.itemIDs)
+        // A fold the reader just made, whose header row is in the list before and after.
+        let fold = model.foldRequest.flatMap { request -> ChatCollectionFoldRequest? in
+            guard plan.applySnapshot, request.token != landedFoldToken,
+                  itemIDs.contains(request.header), model.itemIDs.contains(request.header) else { return nil }
+            return request
+        }
+        if let fold { landedFoldToken = fold.token }
         itemIDs = model.itemIDs
         if plan.applySnapshot { needsAccessibilityRefresh = true }
-        apply(snapshot, structural: plan.applySnapshot, fresh: fresh)
+        if let fold {
+            applyFold(snapshot, fold: fold)
+        } else {
+            apply(snapshot, structural: plan.applySnapshot, fresh: fresh)
+        }
+    }
+
+    /// Applies a snapshot that adds or removes a code block's chunk rows, keeping the block's
+    /// header where `ChatCollectionCodeFold.landingOffset` puts it (never at the bottom pin).
+    private func applyFold(_ snapshot: NSDiffableDataSourceSnapshot<Int, ChatCollectionItemID>, fold: ChatCollectionFoldRequest) {
+        guard let dataSource, let collectionView, collectionView.geometry.isMeasured,
+              let headerBefore = collectionView.frame(of: fold.header)?.minY else {
+            apply(snapshot, structural: true)
+            return
+        }
+        let offsetBefore = collectionView.contentOffset.y
+        collectionView.suppressesLayoutCorrections = true
+        dataSource.apply(snapshot, animatingDifferences: false)
+        collectionView.layoutNow()
+        if let headerAfter = collectionView.frame(of: fold.header)?.minY,
+           let target = ChatCollectionCodeFold.landingOffset(
+               expanding: fold.expanding, headerMinYBefore: headerBefore, offsetBefore: offsetBefore,
+               headerMinYAfter: headerAfter, geometry: collectionView.geometry
+           ) {
+            collectionView.setContentOffsetY(target, animated: false)
+        }
+        collectionView.suppressesLayoutCorrections = false
+        collectionView.layoutNow()
+        collectionView.resetCorrectionBaseline()
     }
 
     /// The list entered a window: show the model it was handed meanwhile.

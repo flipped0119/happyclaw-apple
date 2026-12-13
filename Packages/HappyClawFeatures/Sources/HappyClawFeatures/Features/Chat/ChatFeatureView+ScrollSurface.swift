@@ -125,6 +125,8 @@ extension ChatFeatureView {
     /// A surface appeared: point the controller at its adapter and land.
     func mountScrollSurface(_ adapter: any ChatListViewportAdapter) {
         bindScrollEnvironment(adapter: adapter)
+        let scroll = scroll
+        rowPin.stopFollowingBottom = { scroll.perform(.reading) }
         renderTargetId = rememberedAnchorId()
         liveTurn = ChatLiveTurnState(reducer: scene.activeReducer)
         scroll.handle(.mount(sessionKey: scene.activeSessionKey))

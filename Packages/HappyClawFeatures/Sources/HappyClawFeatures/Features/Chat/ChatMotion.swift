@@ -16,6 +16,16 @@ final class ChatRowPin {
 
     private(set) var isSettling = false
     @ObservationIgnored private var generation = 0
+    /// Stops the list following the bottom (set by the chat page: `scroll.perform(.reading)`).
+    @ObservationIgnored var stopFollowingBottom: @MainActor () -> Void = {}
+
+    /// `hold()` for a disclosure the reader opens to read (a long code block): the list also stops
+    /// following the bottom, or once the hold ended it would scroll the reader to the end of what
+    /// just expanded.
+    func holdForDisclosure() {
+        stopFollowingBottom()
+        hold()
+    }
 
     func hold() {
         generation += 1

@@ -85,8 +85,11 @@ struct ChatCollectionItemsTests {
     /// whole on the main thread (300 ms per measurement). Its parts are rows of their own now.
     @Test func longReplyPartsFollowTheirMessage() {
         var layout = input(ids: ["a", "b", "c"], live: true)
-        layout.partCounts = ["b": 3, "c": 1]
+        layout.partIndices = ["b": [0, 1, 2], "c": [0]]
         #expect(layout.itemIDs() == [.message("a"), .message("b"), .messagePart("b", 1), .messagePart("b", 2), .message("c"), .liveTurn])
+        // A collapsed code block leaves its later chunks out; the rows after keep their indices.
+        layout.partIndices = ["b": [0, 1, 4, 5]]
+        #expect(layout.itemIDs() == [.message("a"), .message("b"), .messagePart("b", 1), .messagePart("b", 4), .messagePart("b", 5), .message("c"), .liveTurn])
     }
 
     @Test func onlyLongAssistantRepliesAreSplit() {
@@ -102,11 +105,17 @@ struct ChatCollectionItemsTests {
         ])
         #expect(Set(parts.keys) == ["reply"])
         #expect((parts["reply"]?.count ?? 0) > 2)
-        #expect(parts["reply"]?.joined(separator: "\n\n") == long)
-        let part = ChatMessageTextPart(index: 2, texts: parts["reply"] ?? [])
+        #expect(parts["reply"]?.map(\.markdown).joined(separator: "\n\n") == long)
+        let part = ChatMessageTextPart(index: 2, parts: parts["reply"] ?? [])
         #expect(!part.isFirst)
-        #expect(ChatMessageTextPart(index: 0, texts: ["x", "y"]).isFirst)
-        #expect(ChatMessageTextPart(index: 1, texts: ["x", "y"]).isLast)
+        let xy = [HCAnswerPart(text: "x"), HCAnswerPart(text: "y"), HCAnswerPart(text: "z")]
+        #expect(ChatMessageTextPart(index: 0, parts: xy).isFirst)
+        #expect(ChatMessageTextPart(index: 2, parts: xy).isLast)
+        #expect(ChatMessageTextPart(index: 2, parts: xy).text == "z")
+        // With the reply's tail folded away, the last part shown carries the footer.
+        #expect(ChatMessageTextPart(index: 1, parts: xy, lastVisible: 1).isLast)
+        #expect(!ChatMessageTextPart(index: 2, parts: xy, lastVisible: 1).isLast)
+        #expect(ChatMessageTextPart(index: 9, parts: xy).text == "")
     }
 
     @Test func unchangedListNeedsNothing() {

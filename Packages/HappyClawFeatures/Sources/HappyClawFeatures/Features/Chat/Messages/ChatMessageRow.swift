@@ -158,7 +158,10 @@ struct ChatMessageRow: View {
                     }
                 }
 
-                if hasText {
+                if hasText, let codeChunk = part?.part.code, let part {
+                    ChatCodeChunkView(messageId: message.id, content: message.content, chunk: codeChunk, code: part.text)
+                }
+                if hasText, part?.part.code == nil {
                     MarkdownProseText(content: part?.text ?? message.content, browserURL: state.browserURL)
                         .environment(\.markdownImageSessionKey, message.chatJid)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -186,9 +189,9 @@ struct ChatMessageRow: View {
                             .frame(minWidth: 260, idealWidth: 320, maxWidth: 360, alignment: .leading)
                             .background(palette.elevated)
                         }
-
-                    // Subtle Claude/ChatGPT-style quiet action strip under settled assistant replies (44pt hit targets)
-                    if showsFooter {
+                }
+                // Subtle Claude/ChatGPT-style quiet action strip under settled assistant replies (44pt hit targets)
+                if hasText, showsFooter {
                         HStack(spacing: 0) {
                             Button {
                                 copyMessageText(message.content)
@@ -263,13 +266,12 @@ struct ChatMessageRow: View {
                         .opacity(showsHoverActions ? 1 : 0)
                         .allowsHitTesting(showsHoverActions)
                         .accessibilityHidden(!showsHoverActions)
-                    }
                 }
             }
             .padding(.trailing, 8)
             // Part rows sit one block gap below the previous part (the list spaces rows by 16 pt,
-            // a reply's blocks by 10 pt).
-            .padding(.top, showsHeader ? 0 : -6)
+            // a reply's blocks by 10 pt); a code chunk continuing a block closes the gap entirely.
+            .padding(.top, ChatMessageRow.partTopInset(part))
         } else {
             // The menu sits beside the bubble's last line instead of floating above it, where it
             // read as a stray typing indicator and pushed every user message 50 pt down.
@@ -506,6 +508,16 @@ private extension View {
     }
 }
 #endif
+
+extension ChatMessageRow {
+    /// How far a part row reaches up over the list's row gap: none for a reply's first row, to one
+    /// block gap (10 pt) for a later part, all of it for a code chunk continuing its block.
+    nonisolated static func partTopInset(_ part: ChatMessageTextPart?) -> CGFloat {
+        guard let part, !part.isFirst else { return 0 }
+        if let code = part.part.code, !code.isFirst { return -ChatCollectionMetrics.rowSpacing }
+        return -(ChatCollectionMetrics.rowSpacing - 10)
+    }
+}
 
 enum HCMessageActionVisibility {
     static let hoverOnlyPlatform = HCPlatformTraits.revealsActionsOnHover

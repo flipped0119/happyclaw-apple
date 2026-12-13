@@ -39,8 +39,8 @@ private final class SplitRowsSurface: ChatCollectionSurface {
     }
 
     func frame(ofMessage id: String) -> CGRect? {
-        let counts = ChatCollectionMessageFrames.rowCounts(rows.map(\.id))
-        return ChatCollectionMessageFrames.frame(ofMessage: id, rowCount: counts[id] ?? 1) { rowFrame($0) }
+        let parts = ChatCollectionMessageFrames.rowParts(rows.map(\.id))
+        return ChatCollectionMessageFrames.frame(ofMessage: id, parts: parts[id] ?? []) { rowFrame($0) }
     }
 
     func frame(ofMessage id: String, part: Int) -> CGRect? {
@@ -180,7 +180,16 @@ struct ChatCollectionSplitRowsTests {
         #expect(folded.map(\.id) == ["b", "c"])
         #expect(folded.last?.frame == CGRect(x: 0, y: 40, width: 10, height: 70))
         let ids: [ChatCollectionItemID] = [.message("b"), .message("c"), .messagePart("c", 1), .messagePart("c", 2), .liveTurn]
-        #expect(ChatCollectionMessageFrames.rowCounts(ids) == ["c": 3])
+        #expect(ChatCollectionMessageFrames.rowParts(ids) == ["c": [1, 2]])
+        // Folded code chunks leave gaps in the part indices; the frame still spans the rows shown.
+        let sparse: [ChatCollectionItemID] = [.message("c"), .messagePart("c", 1), .messagePart("c", 5)]
+        #expect(ChatCollectionMessageFrames.rowParts(sparse) == ["c": [1, 5]])
+        let frames: [ChatCollectionItemID: CGRect] = [
+            .message("c"): CGRect(x: 0, y: 0, width: 10, height: 10),
+            .messagePart("c", 1): CGRect(x: 0, y: 10, width: 10, height: 10),
+            .messagePart("c", 5): CGRect(x: 0, y: 20, width: 10, height: 30),
+        ]
+        #expect(ChatCollectionMessageFrames.frame(ofMessage: "c", parts: [1, 5]) { frames[$0] } == CGRect(x: 0, y: 0, width: 10, height: 50))
     }
 }
 

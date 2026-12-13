@@ -38,6 +38,7 @@ struct MarkdownProseText: View {
                 MarkdownBlockView(
                     block: block,
                     sealed: MarkdownBlockView.isSealed(block, lastID: lastID, isStreaming: isStreaming),
+                    isStreaming: isStreaming,
                     allowSelection: allowSelection,
                     exportMode: exportMode,
                     browserURL: browserURL
@@ -71,6 +72,8 @@ struct MarkdownBlockView: View, Equatable {
     #endif
     let block: MarkdownBlock
     let sealed: Bool
+    /// The reply is still streaming (code blocks stay unfolded and draw in streaming chunks).
+    var isStreaming = false
     let allowSelection: Bool
     let exportMode: Bool
     let browserURL: URL?
@@ -81,7 +84,8 @@ struct MarkdownBlockView: View, Equatable {
     }
 
     nonisolated static func == (lhs: MarkdownBlockView, rhs: MarkdownBlockView) -> Bool {
-        lhs.block == rhs.block && lhs.sealed == rhs.sealed && lhs.allowSelection == rhs.allowSelection
+        lhs.block == rhs.block && lhs.sealed == rhs.sealed && lhs.isStreaming == rhs.isStreaming
+            && lhs.allowSelection == rhs.allowSelection
             && lhs.exportMode == rhs.exportMode && lhs.browserURL == rhs.browserURL
     }
 
@@ -149,7 +153,10 @@ struct MarkdownBlockView: View, Equatable {
             } else if language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "mermaid" {
                 HCMermaidDiagramCard(source: code)
             } else {
-                MarkdownCodeBlockView(language: language, code: code, deferHighlighting: !allowSelection, browserURL: browserURL)
+                MarkdownCodeBlockView(
+                    language: language, code: code, deferHighlighting: !allowSelection, browserURL: browserURL,
+                    isStreaming: isStreaming, foldKey: HCCodeFold.stateKey(markdownBlock: block.id)
+                )
             }
         case .task(_, let checked, let text):
             HStack(alignment: .firstTextBaseline) {
@@ -212,9 +219,17 @@ private struct HCConditionalTextSelection: ViewModifier {
 
 /// Code block with language header bar, theme code font size, line-wrap toggle support,
 /// Diff red/green syntax highlighting (Hermex `MarkdownDiffCodeBlock` parity), and one-tap copy.
+///
+/// Over `HCCodeFold.minimumLines` lines a settled block shows its first lines and "展开全部 N 行"
+/// (state kept per message and block in `ChatRowUIStateStore`). While its reply streams, the code
+/// is drawn as `HCStreamingCodeChunks`: sealed 40-line chunks keep their text and layout, only
+/// the open last chunk changes with each revealed word.
 private struct MarkdownCodeBlockView: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.chatRowUIState) private var rowUI
+    @Environment(\.chatRowStateScope) private var rowScope
+    @Environment(\.chatRowPin) private var rowPin
     #if DEBUG
     @Environment(\.renderProbeScope) private var probeScope
     #endif
@@ -222,75 +237,53 @@ private struct MarkdownCodeBlockView: View {
     let code: String
     var deferHighlighting: Bool = false
     var browserURL: URL? = nil
-    @State private var copied = false
-    /// This view's own highlighting result. The shared cache only speeds things up: a block it does
-    /// not keep (too large) is still shown highlighted from here.
-    @State private var localHighlight: HighlightedCode?
+    /// The reply this block is in is still streaming: never folded, drawn as streaming chunks.
+    var isStreaming = false
+    /// `ChatRowUIStateStore` part key of this block's fold state.
+    var foldKey: String = ""
+    @State private var localExpanded = false
+    /// Created only while streaming (settled blocks allocate nothing).
+    @State private var streamingChunks: HCStreamingCodeChunks?
 
-    private var isDiffBlock: Bool {
-        let lower = language.lowercased()
-        return lower == "diff" || lower == "patch"
+    private var isDiffBlock: Bool { HCDiffCodeText.isDiff(language) }
+
+    private var expanded: Binding<Bool> {
+        ChatRowUIStateStore.binding(rowUI, scope: rowScope, part: foldKey, fallback: $localExpanded)
     }
 
     var body: some View {
         #if DEBUG
         let _ = RenderProbe.hit(RenderProbe.markdownCodeBlockView, scope: probeScope)
         #endif
-        let radius = max(10, palette.cardCornerRadius - 2)
+        let radius = HCCodeBlockMetrics.cornerRadius(palette)
+        let lineCount = isStreaming ? 0 : code.utf8.reduce(1) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
+        let foldable = HCCodeFold.isFoldable(lineCount: lineCount, isStreaming: isStreaming)
+        let collapsed = foldable && !expanded.wrappedValue
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Text(language.isEmpty ? "code" : language)
-                    .font(.caption2.weight(.semibold).monospaced())
-                    .foregroundStyle(palette.textMuted)
-                Spacer()
-                Button {
-                    HCClipboard.copy(code)
-                    HCHaptics.success()
-                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                        copied = true
-                    }
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.5))
-                        withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                            copied = false
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .hcScaledFont(size: 10, weight: .semibold)
-                            .hcSymbolReplace()
-                        Text(copied ? "已复制" : "复制")
-                            .font(.caption2.weight(.medium))
-                    }
-                    .foregroundStyle(copied ? palette.success : palette.textSecondary)
-                    .padding(.horizontal, 8)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(HCTactileButtonStyle(.capsule))
-                .accessibilityLabel(copied ? "代码已复制" : "复制代码块")
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(palette.surface.opacity(0.65))
-
-            Divider()
-                .overlay(palette.border.opacity(0.6))
+            HCCodeBlockHeader(language: language) { code }
 
             if language.lowercased() == "mermaid" {
                 MarkdownSourceFallback(source: code, title: "Mermaid 源码", browserURL: browserURL).padding(12)
             } else if palette.wrapsCodeLines {
-                codeBodyView
+                codeBodyView(collapsed: collapsed)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(alignment: .bottom) { if collapsed { HCCodeFade() } }
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    codeBodyView
+                    codeBodyView(collapsed: collapsed)
                         .padding(12)
                         .fixedSize(horizontal: true, vertical: false)
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .overlay(alignment: .bottom) { if collapsed { HCCodeFade() } }
+            }
+            if foldable {
+                HCCodeFoldButton(totalLines: lineCount, isExpanded: !collapsed) {
+                    rowPin?.holdForDisclosure()
+                    rowUI?.noteFold(scope: rowScope, part: foldKey, expanding: collapsed)
+                    expanded.wrappedValue = collapsed
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -303,75 +296,42 @@ private struct MarkdownCodeBlockView: View {
                 )
         )
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .onChange(of: isStreaming, initial: true) { _, streaming in
+            if streaming {
+                if streamingChunks == nil { streamingChunks = HCStreamingCodeChunks() }
+            } else if streamingChunks != nil {
+                streamingChunks = nil
+            }
+        }
     }
 
     @ViewBuilder
-    private var codeBodyView: some View {
+    private func codeBodyView(collapsed: Bool) -> some View {
         if isDiffBlock {
-            // One Text per run of same-kind lines instead of one Text + shape per line
-            // (RFC-0003 P0-5): a 400-line patch is a handful of views, not 800.
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(HCDiffRun.runs(in: code)) { run in
-                    diffRunRow(run)
+            HCDiffCodeText(code: collapsed ? String(HCCodeFold.prefix(code, lines: HCCodeFold.collapsedLines)) : code)
+        } else if isStreaming {
+            // Before `onChange` has stored this view's chunker (its first frame, or a recycled
+            // row), a throwaway one cuts the same chunks, so nothing is laid out whole meanwhile.
+            let chunks = (streamingChunks ?? HCStreamingCodeChunks()).update(code)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(chunks.sealed.indices, id: \.self) { index in
+                    // Sealed text never changes: equal inputs skip the body and keep its layout.
+                    // Highlighted now, so the settled reply finds its chunks in the cache.
+                    HCHighlightedCodeText(code: chunks.sealed[index], language: language).equatable()
+                }
+                if !chunks.tail.isEmpty || chunks.sealed.isEmpty {
+                    Text(chunks.tail)
+                        .font(palette.codeFont)
+                        .foregroundStyle(palette.textPrimary)
                 }
             }
-            .textSelection(.enabled)
         } else {
-            // A block seen before (this view or a recycled one) is highlighted on its first frame.
-            let display = HighlightedCodeCache.prepareDisplay(
-                code: code, language: language, isDark: palette.isDark,
-                deferHighlighting: deferHighlighting, local: localHighlight
+            HCHighlightedCodeText(
+                code: code, language: language, deferHighlighting: deferHighlighting,
+                lineLimit: collapsed ? HCCodeFold.collapsedLines : nil
             )
-            let shown = display.shown
-            #if DEBUG
-            let _ = shown.map { _ in RenderProbe.hit(RenderProbe.highlightedCodeShown, scope: probeScope) }
-            #endif
-            Text(shown ?? AttributedString(code))
-                .font(palette.codeFont)
-                .foregroundStyle(palette.textPrimary)
-                .textSelection(.enabled)
-                .task(id: shown == nil ? display.key : nil) {
-                    guard let cacheKey = display.key, shown == nil else { return }
-                    let rawCode = code
-                    let rawLang = language
-                    let dark = palette.isDark
-                    // Tokenizing and attributing both run off the main actor; the result is shared
-                    // when it fits the cache and held by this view either way.
-                    let result = await OffMainWork.run(priority: .utility) {
-                        HighlightedCodeCache.highlight(code: rawCode, key: cacheKey) {
-                            HCSyntaxHighlighter.highlight(rawCode, language: rawLang, isDark: dark)
-                        }
-                    }
-                    guard !Task.isCancelled else { return }
-                    localHighlight = result
-                }
         }
     }
-
-    @ViewBuilder
-    private func diffRunRow(_ run: HCDiffRun) -> some View {
-        let fg: Color = switch run.kind {
-        case .added: palette.success
-        case .removed: palette.danger
-        case .hunk: palette.accent
-        case .context: palette.textPrimary
-        }
-        let bg: Color = switch run.kind {
-        case .added: palette.success.opacity(palette.isDark ? 0.16 : 0.12)
-        case .removed: palette.danger.opacity(palette.isDark ? 0.16 : 0.12)
-        case .hunk: palette.accentSoft
-        case .context: .clear
-        }
-        Text(run.text)
-            .font(palette.codeFont)
-            .foregroundStyle(fg)
-            .lineSpacing(2)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(bg))
-    }
-
 }
 
 /// Consecutive diff lines of the same kind, rendered as one text run.

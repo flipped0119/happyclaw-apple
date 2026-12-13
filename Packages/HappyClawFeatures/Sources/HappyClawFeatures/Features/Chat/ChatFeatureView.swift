@@ -121,8 +121,13 @@ struct ChatFeatureView: View {
     func requestSearchJump(to messageId: String) {
         // A long reply is several rows on iOS: aim at the one with the hit, not the reply's head.
         let query = inChatSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hitPart = scene.activeMessages.first { $0.id == messageId }
-            .map { ChatCollectionLayoutInput.searchHitPart(in: $0, query: query) } ?? 0
+        let message = scene.activeMessages.first { $0.id == messageId }
+        let hitPart = message.map { ChatCollectionLayoutInput.searchHitPart(in: $0, query: query) } ?? 0
+        // A hit in a huge code block: open the block, so the chunk row with the hit exists.
+        if let message, !query.isEmpty, ChatCollectionLayoutInput.splitsIntoParts(message),
+           let key = ChatCollectionCodeFold.foldKeyHolding(part: hitPart, in: HCAnswerParts.cached(id: message.id, content: message.content)) {
+            rowUIState.set(ChatRowUIStateStore.key(scope: message.id, part: key), true)
+        }
         collectionViewport.focusPart(hitPart, ofMessage: messageId)
         updateRenderWindow({ $0.include(messageId, in: scene.activeMessages, sessionKey: scene.activeSessionKey) }) {
             scroll.perform(.searchJump(messageId: messageId))

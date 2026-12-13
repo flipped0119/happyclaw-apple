@@ -54,18 +54,19 @@ enum ChatCollectionMessageFrames {
         return order.compactMap { id in frames[id].map { (id, $0) } }
     }
 
-    /// How many rows each split message takes (≥ 2); whole messages are left out.
-    static func rowCounts(_ ids: [ChatCollectionItemID]) -> [String: Int] {
-        var counts: [String: Int] = [:]
-        for case let .messagePart(id, _) in ids { counts[id, default: 1] += 1 }
-        return counts
+    /// The later parts (index ≥ 1) each split message shows, in order; whole messages are left
+    /// out. Indices skip the chunks of a collapsed code block.
+    static func rowParts(_ ids: [ChatCollectionItemID]) -> [String: [Int]] {
+        var parts: [String: [Int]] = [:]
+        for case let .messagePart(id, index) in ids { parts[id, default: []].append(index) }
+        return parts
     }
 
-    /// The layout frame of a message drawn as `rowCount` rows: the union of its head and parts, so
-    /// `.bottom` lands on the end of its last part and `.top` on the start of its head.
-    static func frame(ofMessage id: String, rowCount: Int, frameOfRow: (ChatCollectionItemID) -> CGRect?) -> CGRect? {
+    /// The layout frame of a message drawn as its head and the part rows `parts`: the union of
+    /// them, so `.bottom` lands on the end of its last part and `.top` on the start of its head.
+    static func frame(ofMessage id: String, parts: [Int], frameOfRow: (ChatCollectionItemID) -> CGRect?) -> CGRect? {
         var result = frameOfRow(.message(id))
-        for part in 1..<max(1, rowCount) {
+        for part in parts where part > 0 {
             guard let frame = frameOfRow(.messagePart(id, part)) else { continue }
             result = result.map { $0.union(frame) } ?? frame
         }
@@ -91,8 +92,8 @@ enum ChatCollectionRowContent: Equatable {
 struct ChatCollectionLayoutInput: Equatable {
     var isLoadingPlaceholder: Bool
     var messageIds: [String]
-    /// Messages drawn as several rows, and how many rows each takes (≥ 2).
-    var partCounts: [String: Int] = [:]
+    /// Messages drawn as several rows, and the parts each shows (the head, 0, included).
+    var partIndices: [String: [Int]] = [:]
     var showsLiveTurn: Bool
     var hasOlderMessages: Bool
     /// The live turn is running but the socket dropped ("实时输出已中断").
@@ -101,8 +102,8 @@ struct ChatCollectionLayoutInput: Equatable {
 
     /// Long settled replies drawn as several rows (`HCAnswerParts`): only the parts near the
     /// screen are laid out, instead of the whole document in one self-sizing pass.
-    static func answerParts(in timeline: some Collection<ChatMessage>) -> [String: [String]] {
-        var result: [String: [String]] = [:]
+    static func answerParts(in timeline: some Collection<ChatMessage>) -> [String: [HCAnswerPart]] {
+        var result: [String: [HCAnswerPart]] = [:]
         for message in timeline where splitsIntoParts(message) {
             let texts = HCAnswerParts.cached(id: message.id, content: message.content)
             if texts.count > 1 { result[message.id] = texts }
@@ -135,9 +136,7 @@ struct ChatCollectionLayoutInput: Equatable {
             ids.reserveCapacity(messageIds.count + 4)
             for id in messageIds where seen.insert(id).inserted {
                 ids.append(.message(id))
-                if let parts = partCounts[id], parts > 1 {
-                    for index in 1..<parts { ids.append(.messagePart(id, index)) }
-                }
+                for index in partIndices[id] ?? [] where index > 0 { ids.append(.messagePart(id, index)) }
             }
             if showsLiveTurn {
                 if showsLiveNotice { ids.append(.liveNotice) }
