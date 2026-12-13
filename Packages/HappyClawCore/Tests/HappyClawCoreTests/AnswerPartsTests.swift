@@ -51,13 +51,17 @@ struct AnswerPartsTests {
         #expect(!parts.dropFirst().contains { $0.hasPrefix("- 列表项") && !$0.hasPrefix("- 列表项 0 ") })
     }
 
-    @Test("Link definitions go with every part")
-    func definitionsAreRepeated() {
+    /// `MarkdownReader` never resolves `[x][1]`: definitions copied into every part only added a
+    /// stray paragraph to each part.
+    @Test("Link definitions are not copied into every part")
+    func definitionsAreNotRepeated() {
         let body = (0..<60).map(paragraph).joined(separator: "\n\n")
         let text = body + "\n\n[ref]: https://example.com"
         let parts = HCAnswerParts.split(text)
         #expect(parts.count > 1)
-        #expect(parts.allSatisfy { $0.hasSuffix("[ref]: https://example.com") })
+        #expect(parts.joined(separator: "\n\n") == text)
+        #expect(parts.filter { $0.contains("[ref]: https://example.com") }.count == 1)
+        #expect(parts.last?.hasSuffix("[ref]: https://example.com") == true)
     }
 
     @Test("The cache answers by message id and notices changed content")

@@ -164,7 +164,10 @@ public final class HCHangWatchdog: @unchecked Sendable {
 
     deinit { stackBuffer.deallocate() }
 
-    public func start() {
+    /// `paused`: the process was launched straight into the background (a push, a background
+    /// fetch), where no scene phase transition will arrive to pause it; the first active scene
+    /// switches it on (`setAppActive(true)`). A repeated `start` keeps the current pause state.
+    public func start(paused: Bool = false) {
         // The main thread's port (no extra send right is taken). Read right away when started on
         // the main thread: a launch that blocks the main queue is the first hang worth a stack,
         // and a port read from a block queued behind it would arrive only after that hang.
@@ -181,6 +184,7 @@ public final class HCHangWatchdog: @unchecked Sendable {
         queue.async { [self] in
             guard !isStarted else { return }
             isStarted = true
+            if paused { isPaused = true }
             // Resolve the sampler's code path once, while no thread is suspended (see `warmUp`).
             HCMainThreadStack.warmUp(buffer: stackBuffer, capacity: stackCapacity)
             updateTimer()

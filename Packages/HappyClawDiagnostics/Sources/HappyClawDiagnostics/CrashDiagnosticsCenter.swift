@@ -73,7 +73,9 @@ public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
     /// Registers MetricKit subscriber + uncaught NSException handler once at app launch,
     /// promotes any crash captured during the previous session into structured records, and
     /// starts the main-thread hang watchdog (`HCHangWatchdog`).
-    public func install(startsHangWatchdog: Bool = true) {
+    /// `launchedInBackground`: the app was launched into the background (`applicationState ==
+    /// .background`); the watchdog then waits for the first active scene.
+    public func install(startsHangWatchdog: Bool = true, launchedInBackground: Bool = false) {
         let shouldInstall = lock.withLock { () -> Bool in
             guard !isInstalled else { return false }
             isInstalled = true
@@ -95,7 +97,7 @@ public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
         }
         #endif
         if startsHangWatchdog, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
-            HCHangWatchdog.shared.start()
+            HCHangWatchdog.shared.start(paused: launchedInBackground)
         }
 
         Self.activeExceptionFileURL = uncaughtExceptionFileURL

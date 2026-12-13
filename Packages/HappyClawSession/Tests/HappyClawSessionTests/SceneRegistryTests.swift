@@ -61,6 +61,32 @@ struct SceneRegistryTests {
         #expect(transitions == [.suspended, .resumed])
     }
 
+    /// A push or background-fetch launch: the first scene starts in the background, so no
+    /// `.suspended`/`.resumed` transition ever marks the first time the app comes to the front.
+    @Test("Active-scene changes are reported, including the first active scene after a background launch")
+    func activeSceneChangeAfterBackgroundLaunch() {
+        let registry = SceneRegistry()
+        var changes: [Bool] = []
+        var transitions: [HCAppPhaseTransition] = []
+        registry.onActiveSceneChange = { changes.append($0) }
+        registry.onPhaseTransition = { transitions.append($0) }
+        let scene = SceneID()
+        registry.updatePhase(scene: scene, phase: .background)
+        #expect(changes.isEmpty)
+        #expect(!registry.hasActiveScene)
+        registry.updatePhase(scene: scene, phase: .inactive)
+        registry.updatePhase(scene: scene, phase: .active)
+        #expect(changes == [true])
+        registry.updatePhase(scene: scene, phase: .active)
+        registry.updatePhase(scene: scene, phase: .inactive)
+        #expect(changes == [true, false])
+        let other = SceneID()
+        registry.updatePhase(scene: other, phase: .active)
+        registry.remove(scene: other)
+        #expect(changes == [true, false, true, false])
+        #expect(registry.hasActiveScene == false)
+    }
+
     @Test("visibleSessionKeys computes the union across non-background scenes")
     func visibleSessionKeysUnion() {
         let registry = SceneRegistry()

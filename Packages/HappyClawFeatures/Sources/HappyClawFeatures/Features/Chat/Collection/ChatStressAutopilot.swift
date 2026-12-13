@@ -38,6 +38,7 @@ final class ChatStressAutopilot {
                 guard let self, !Task.isCancelled else { return }
                 HCPerf.mark("autopilot.cycle", "\(cycle)")
                 await self.flings(up: true)
+                if cycle % 3 == 0 { await self.checkReaderRowDrift() }
                 if cycle % 3 == 2 { await self.jumpToTop() }
                 await self.flings(up: false)
                 if cycle % 2 == 1 { await self.jumpToBottom() }
@@ -61,6 +62,29 @@ final class ChatStressAutopilot {
             drag(view) { $0.setContentOffsetY(target, animated: true) }
             try? await Task.sleep(for: .milliseconds(380))
         }
+    }
+
+    /// Scrolls up in small steps through rows that still have their estimated height and checks
+    /// that the reader's row moves exactly by each step (`ChatCollectionReaderHold`): rows above it
+    /// that self-size must not shift it. Logs the worst drift (`log show --predicate
+    /// 'eventMessage CONTAINS "autopilot.drift"'`); more than 1 pt is a regression.
+    private func checkReaderRowDrift() async {
+        guard let view = collectionView, view.window != nil else { return }
+        var worst: CGFloat = 0
+        var steps = 0
+        for _ in 0..<12 {
+            guard let anchor = view.currentAnchor(), view.contentOffset.y > view.geometry.minOffsetY + 100 else { break }
+            let screenY = anchor.minY - view.contentOffset.y
+            let step: CGFloat = 90
+            drag(view) { $0.setContentOffsetY($0.contentOffset.y - step, animated: false) }
+            view.layoutNow()
+            guard let minY = view.frame(of: anchor.id)?.minY else { continue }
+            worst = max(worst, abs((minY - view.contentOffset.y) - (screenY + step)))
+            steps += 1
+            try? await Task.sleep(for: .milliseconds(60))
+        }
+        HCPerf.mark("autopilot.drift", "max=\(Int(worst.rounded()))pt steps=\(steps)")
+        NSLog("autopilot.drift max=%.1fpt steps=%ld", Double(worst), steps)
     }
 
     private func jumpToTop() async {

@@ -12,7 +12,7 @@ protocol ChatCollectionSurface: AnyObject {
     /// Content-space layout frame of a message row (measured or estimated), all its parts for a
     /// split reply; `nil` when the row is not in the list.
     func frame(ofMessage id: String) -> CGRect?
-    /// Frame of part `part` of a split reply (0 is its head), else of the whole message.
+    /// Frame of part `part` of a split reply (0 is its head row), else of the whole message.
     func frame(ofMessage id: String, part: Int) -> CGRect?
     func setContentOffsetY(_ offsetY: CGFloat, animated: Bool)
     /// Runs any pending layout now, so freshly measured rows update `geometry`.
@@ -150,7 +150,10 @@ final class CollectionChatViewportAdapter: ChatListViewportAdapter {
         case .bottom:
             return geometry.maxOffsetY
         case let .row(id, anchor, _):
-            return frameOfMessage(id).map { geometry.offset(toShow: $0, at: anchor) }
+            // A split reply spans several screens: `.bottom` lands on the end of its last part,
+            // `.top` and `.center` on its head row (a search hit in part 0, a centred restore).
+            let frame = anchor == .bottom ? frameOfMessage(id) : (frameOfPart(id, 0) ?? frameOfMessage(id))
+            return frame.map { geometry.offset(toShow: $0, at: anchor) }
         case let .part(id, part, anchor, _):
             return (frameOfPart(id, part) ?? frameOfMessage(id)).map { geometry.offset(toShow: $0, at: anchor) }
         }

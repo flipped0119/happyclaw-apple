@@ -136,13 +136,32 @@ struct ChatCollectionSplitRowsTests {
         adapter.scrollTo("m2", anchor: .center, animated: false)
         #expect(adapter.focusedPart == nil)
         adapter.scrollTo("tail", anchor: .center, animated: false)
-        #expect(surface.geometry.contentOffsetY == surface.geometry.offset(toShow: surface.frame(ofMessage: "tail")!, at: .center))
+        #expect(surface.geometry.contentOffsetY == surface.geometry.offset(toShow: surface.rowFrame(.message("tail"))!, at: .center))
 
         adapter.focusPart(0, ofMessage: "tail")
         #expect(adapter.focusedPart == nil)
         adapter.focusPart(1, ofMessage: "tail")
         adapter.scrollToBottom(animated: false)
         #expect(adapter.focusedPart == nil)
+    }
+
+    /// Re-review: centred jumps resolved through the union of all parts, so a hit in the head
+    /// (part 0) and a centred restore landed in the middle of a reply several screens long.
+    @Test("A part-0 search hit and a plain centred jump centre the head row, not the whole reply")
+    func centredJumpUsesTheHead() {
+        let surface = SplitRowsSurface()
+        surface.lay(layout)
+        let adapter = makeAdapter(surface)
+        let head = surface.rowFrame(.message("tail"))!
+        adapter.focusPart(0, ofMessage: "tail")
+        adapter.scrollTo("tail", anchor: .center, animated: false)
+        #expect(surface.geometry.contentOffsetY == surface.geometry.offset(toShow: head, at: .center))
+        #expect(surface.geometry.contentOffsetY != surface.geometry.offset(toShow: surface.frame(ofMessage: "tail")!, at: .center))
+        adapter.scrollTo("tail", anchor: .center, animated: true)
+        #expect(surface.geometry.isAt(surface.geometry.offset(toShow: head, at: .center)))
+        // Whole messages are unaffected.
+        adapter.scrollTo("m3", anchor: .center, animated: false)
+        #expect(surface.geometry.contentOffsetY == surface.geometry.offset(toShow: surface.rowFrame(.message("m3"))!, at: .center))
     }
 
     @Test("Row ids fold into their message; frames union in order of appearance")

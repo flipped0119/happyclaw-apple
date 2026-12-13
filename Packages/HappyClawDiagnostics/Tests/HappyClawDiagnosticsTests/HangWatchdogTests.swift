@@ -72,6 +72,22 @@ struct HangWatchdogTests {
         #expect(!watchdog.isTickingForTesting) // stopped stays stopped
     }
 
+    /// A push or background-fetch launch brings no scene transition that would pause it.
+    @Test("Started paused (launched in the background), the watchdog waits for the first active scene")
+    func startsPausedAfterBackgroundLaunch() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let watchdog = HCHangWatchdog(store: HCPerformanceReportStore(directory: dir), capturesMainThreadStack: false)
+        watchdog.start(paused: true)
+        #expect(!watchdog.isTickingForTesting)
+        watchdog.start()
+        #expect(!watchdog.isTickingForTesting) // a repeated start keeps the pause
+        watchdog.setAppActive(true)
+        #expect(watchdog.isTickingForTesting)
+        watchdog.stop()
+        #expect(!watchdog.isTickingForTesting)
+    }
+
     @Test("Pausing drops the outstanding ping: its late answer is not a hang and matches no later ping")
     func cancelledPingIsNotAHang() {
         var detector = HCHangDetector(thresholdMs: 250, suspendGapMs: 1_500)

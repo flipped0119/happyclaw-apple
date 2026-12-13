@@ -1,7 +1,8 @@
 // Adapted from nwverse/persona (apple/Packages/PersonaKit/Sources/PersonaKit/AnswerParts.swift), MIT License.
 // See THIRD_PARTY_NOTICES.md. Changes: parts are plain Markdown strings (HappyClaw's prose view
-// spaces blocks evenly, so no per-part gap is carried), the fence and pattern helpers are local and
-// crash-safe, and `HCAnswerParts.cached` memoizes the split per message.
+// spaces blocks evenly, so no per-part gap is carried), link reference definitions are not copied
+// into every part (`MarkdownReader` does not resolve references), the fence and pattern helpers are
+// local and crash-safe, and `HCAnswerParts.cached` memoizes the split per message.
 import Foundation
 
 /// A long finished answer cut into parts, each drawn as its own row of the chat list.
@@ -31,15 +32,16 @@ public enum HCAnswerParts {
     public static func split(_ text: String, lines target: Int = targetLines, bytes targetSize: Int = targetBytes) -> [String] {
         guard text.utf8.count >= minimumBytes else { return [] }
         let lines = text.components(separatedBy: "\n")
-        guard let (ranges, definitions) = Self.partRanges(lines, target: target, targetSize: targetSize) else { return [] }
-        return ranges.map { Self.text(lines, $0) + definitions }
+        guard let ranges = Self.partRanges(lines, target: target, targetSize: targetSize) else { return [] }
+        return ranges.map { Self.text(lines, $0) }
     }
 
-    /// The line ranges of the parts (≥ 2) and the link definitions every part repeats; nil when
-    /// the text stays whole.
-    static func partRanges(_ lines: [String], target: Int, targetSize: Int) -> ([Range<Int>], String)? {
+    /// The line ranges of the parts (≥ 2); nil when the text stays whole. Link reference
+    /// definitions stay where the answer has them: `MarkdownReader` never resolves `[x][1]`, so
+    /// copying them into every part only added a stray paragraph to each.
+    static func partRanges(_ lines: [String], target: Int, targetSize: Int) -> [Range<Int>]? {
         let chunks = Self.chunks(lines)
-        guard chunks.count > 1, let definitions = Self.definitions(lines, chunks) else { return nil }
+        guard chunks.count > 1 else { return nil }
         var ranges: [Range<Int>] = []
         var start = 0
         var size = (lines: 0, bytes: 0)
@@ -53,7 +55,7 @@ public enum HCAnswerParts {
             size = (0, 0)
         }
         ranges.append(chunks[start].range.lowerBound..<lines.count)
-        return ranges.count > 1 ? (ranges, definitions) : nil
+        return ranges.count > 1 ? ranges : nil
     }
 
     /// Which part of `split(content)` holds the first case-insensitive match of `query` (a search
@@ -63,7 +65,7 @@ public enum HCAnswerParts {
         guard !query.isEmpty, content.utf8.count >= minimumBytes,
               let hit = content.range(of: query, options: [.caseInsensitive]) else { return 0 }
         let lines = content.components(separatedBy: "\n")
-        guard let (ranges, _) = Self.partRanges(lines, target: targetLines, targetSize: targetBytes) else { return 0 }
+        guard let ranges = Self.partRanges(lines, target: targetLines, targetSize: targetBytes) else { return 0 }
         let hitLine = content[..<hit.lowerBound].utf8.reduce(0) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
         return ranges.lastIndex { $0.lowerBound <= hitLine } ?? 0
     }
@@ -228,7 +230,6 @@ public enum HCAnswerParts {
         static let listItem = Pattern(#"^([-*+]|\d{1,9}[.)])(\s|$)"#)
         static let thematicBreak = Pattern(#"^([-*_])(\s*\1){2,}$"#)
         static let definitionStart = Pattern(#"^\[[^\]]+\]:"#)
-        static let definition = Pattern(#"^\[[^\]]+\]:\s*\S+(\s+("[^"]*"|'[^']*'|\([^)]*\)))?$"#)
         static let setextUnderline = Pattern(#"^(=+|-+)$"#)
         static let delimiterRow = Pattern(#"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$"#)
     }
@@ -243,21 +244,6 @@ public enum HCAnswerParts {
         if t.hasPrefix("|") { t.removeFirst() }
         if t.hasSuffix("|") { t.removeLast() }
         return t.split(separator: "|", omittingEmptySubsequences: false).count
-    }
-
-    /// The answer's link definitions, appended to every part so references still resolve; "" when
-    /// it has none, nil when one is not on a line of its own (the answer then stays whole).
-    static func definitions(_ lines: [String], _ chunks: [Chunk]) -> String? {
-        var found: [String] = []
-        for chunk in chunks {
-            for line in lines[chunk.range] {
-                let t = line.trimmingCharacters(in: .whitespaces)
-                guard !line.hasPrefix("    "), Pattern.definitionStart.matches(t) else { break }
-                guard Pattern.definition.matches(t) else { return nil }
-                found.append(t)
-            }
-        }
-        return found.isEmpty ? "" : "\n\n" + found.joined(separator: "\n")
     }
 
     static func text(_ lines: [String], _ range: Range<Int>) -> String {

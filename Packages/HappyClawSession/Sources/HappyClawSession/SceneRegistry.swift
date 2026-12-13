@@ -94,6 +94,21 @@ public final class SceneRegistry {
     @ObservationIgnored private var aggregator = HCAppPhaseAggregator()
     @ObservationIgnored public var now: @Sendable () -> Date
     @ObservationIgnored public var onPhaseTransition: (@MainActor (HCAppPhaseTransition) -> Void)?
+    /// Called when "at least one scene is active" flips. Unlike `onPhaseTransition`, it also fires
+    /// for the first active scene of a process that was launched in the background (no scene was
+    /// ever suspended, so no `.resumed` arrives).
+    @ObservationIgnored public var onActiveSceneChange: (@MainActor (Bool) -> Void)?
+    @ObservationIgnored private var reportedActiveScene = false
+
+    /// Whether any registered scene is `.active`.
+    public var hasActiveScene: Bool { scenes.values.contains { $0.phase == .active } }
+
+    private func reportActiveSceneIfChanged() {
+        let active = hasActiveScene
+        guard active != reportedActiveScene else { return }
+        reportedActiveScene = active
+        onActiveSceneChange?(active)
+    }
 
     public init(now: @escaping @Sendable () -> Date = Date.init) {
         self.now = now
@@ -137,6 +152,7 @@ public final class SceneRegistry {
         if let transition {
             onPhaseTransition?(transition)
         }
+        reportActiveSceneIfChanged()
         return transition
     }
 
@@ -161,6 +177,7 @@ public final class SceneRegistry {
         if let transition {
             onPhaseTransition?(transition)
         }
+        reportActiveSceneIfChanged()
         return transition
     }
 
