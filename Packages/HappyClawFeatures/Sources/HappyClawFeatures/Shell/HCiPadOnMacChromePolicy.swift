@@ -51,7 +51,9 @@ enum HCiPadOnMacChromePolicy {
 
     /// Widest the scope title menu may get in the sidebar bar.
     static func scopeTitleMaxWidth(isActive: Bool, isRegularWidth: Bool) -> CGFloat {
-        guard isRegularWidth else { return 220 }
+        // Phone bar: avatar on the left, three 44pt buttons on the right; the centred title keeps
+        // clear of both (a long workspace name ran under the trailing group).
+        guard isRegularWidth else { return 130 }
         return isActive ? 150 : 84
     }
 
