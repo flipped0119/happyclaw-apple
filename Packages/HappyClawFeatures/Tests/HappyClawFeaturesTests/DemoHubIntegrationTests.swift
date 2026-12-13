@@ -101,7 +101,9 @@ struct DemoHubIntegrationTests {
         #expect(hub.recordedRequests.contains { $0.httpMethod == "GET" && $0.url?.path == "/api/groups" })
 
         // Wait for the simulated WebSocket connection to register before sending so streamed frames arrive.
-        #expect(await waitYielding { hub.activeWebSocketConnectionCount >= 1 })
+        // Same in-process socket as the live-resume test: one budget for both waits, inside the time limit.
+        let deadline = ContinuousClock.now + .seconds(45)
+        #expect(await waitYielding(until: deadline) { hub.activeWebSocketConnectionCount >= 1 })
 
         let prompt = "验证 DemoHub 端到端链路"
         store.composerText = prompt
@@ -110,7 +112,7 @@ struct DemoHubIntegrationTests {
         #expect(hub.recordedRequests.contains { $0.httpMethod == "POST" && $0.url?.path == "/api/messages" })
 
         // Scripted reply streams through EventTransport -> HappyClawWebSocketClient -> AppStore.
-        let gotReply = await waitYielding {
+        let gotReply = await waitYielding(until: deadline) {
             store.activeMessages.contains { $0.isFromMe && $0.content.contains(prompt) }
         }
         #expect(gotReply == true)
