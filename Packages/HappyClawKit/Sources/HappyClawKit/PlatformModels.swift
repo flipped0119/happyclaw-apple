@@ -143,11 +143,11 @@ public struct AutomationSchedule: Codable, Sendable, Equatable {
     public var displaySummary: String {
         switch kind {
         case "cron":
-            return cronExpr ?? "Cron 计划"
+            return cronExpr.map { HCCronHumanizer.describe($0) ?? $0 } ?? "Cron 计划"
         case "interval":
             if let ms = intervalMs {
                 let mins = max(1, ms / 60_000)
-                return "每 \(mins) 分钟"
+                return HCCronHumanizer.interval(minutes: mins)
             }
             return "定时间隔"
         case "once":
