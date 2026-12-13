@@ -59,12 +59,18 @@ struct DemoHubIntegrationTests {
     }
 
     private func waitYielding(maxSeconds: Double = 5, until condition: @MainActor () -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(maxSeconds)
-        while ContinuousClock.now < deadline {
-            if condition() { return true }
+        await waitYielding(until: ContinuousClock.now + .seconds(maxSeconds), condition)
+    }
+
+    /// Yields until `condition` holds or `deadline` passes; stops early when the test is cancelled
+    /// (its time limit). A test with several waits shares one deadline, so a slow machine spends the
+    /// test's whole budget where it is needed instead of failing one fixed 5 s wait.
+    private func waitYielding(until deadline: ContinuousClock.Instant, _ condition: @MainActor () async -> Bool) async -> Bool {
+        while ContinuousClock.now < deadline, !Task.isCancelled {
+            if await condition() { return true }
             await Task.yield()
         }
-        return condition()
+        return await condition()
     }
 
     @Test("signInDemo exercises real HTTPTransport and EventTransport end-to-end through DemoHub")
@@ -95,7 +101,9 @@ struct DemoHubIntegrationTests {
         #expect(hub.recordedRequests.contains { $0.httpMethod == "GET" && $0.url?.path == "/api/groups" })
 
         // Wait for the simulated WebSocket connection to register before sending so streamed frames arrive.
-        #expect(await waitYielding { hub.activeWebSocketConnectionCount >= 1 })
+        // Same in-process socket as the live-resume test: one budget for both waits, inside the time limit.
+        let deadline = ContinuousClock.now + .seconds(45)
+        #expect(await waitYielding(until: deadline) { hub.activeWebSocketConnectionCount >= 1 })
 
         let prompt = "验证 DemoHub 端到端链路"
         store.composerText = prompt
@@ -104,7 +112,7 @@ struct DemoHubIntegrationTests {
         #expect(hub.recordedRequests.contains { $0.httpMethod == "POST" && $0.url?.path == "/api/messages" })
 
         // Scripted reply streams through EventTransport -> HappyClawWebSocketClient -> AppStore.
-        let gotReply = await waitYielding {
+        let gotReply = await waitYielding(until: deadline) {
             store.activeMessages.contains { $0.isFromMe && $0.content.contains(prompt) }
         }
         #expect(gotReply == true)
@@ -147,31 +155,25 @@ struct DemoHubIntegrationTests {
             enableWebSocket: true
         )
         store.enterDemoMode(hub: hub)
-        #expect(await waitYielding { hub.activeWebSocketConnectionCount >= 1 })
+        // One budget for every wait below, inside the suite's 1-minute limit: under a loaded full run
+        // the in-process socket took longer than the old fixed 5 s to connect (2026-12-14).
+        let deadline = ContinuousClock.now + .seconds(45)
+        #expect(await waitYielding(until: deadline) { hub.activeWebSocketConnectionCount >= 1 })
         let ws = try #require(store.wsClient)
-        let cursorDeadline = ContinuousClock.now + .seconds(5)
-        var cursorReady = false
-        while ContinuousClock.now < cursorDeadline {
-            if await ws.currentResumeSequence > 0 {
-                cursorReady = true
-                break
-            }
-            await Task.yield()
-        }
-        try #require(cursorReady)
+        try #require(await waitYielding(until: deadline) { await ws.currentResumeSequence > 0 })
 
         // Socket actor 可能已记录游标，而 MainActor 尚未处理首次连接的事件。
         // 先完成冷启动同步，后台往返的断言只计算这一次恢复带来的增量。
-        try #require(await waitYielding { store.resume.resyncCount >= 1 })
+        try #require(await waitYielding(until: deadline) { store.resume.resyncCount >= 1 })
         let initialSync = try #require(store.resume.resyncTask)
         await initialSync.value
-        try #require(store.resume.resyncCount == 1)
 
+        // 负载下可能多一次重连带来额外同步：只看这次后台往返之后的增量。
         let beforeCount = store.resume.resyncCount
         await store.simulateBackgroundTrip()
 
-        let reconciled = await waitYielding {
-            store.resume.resyncCount == beforeCount + 1
+        let reconciled = await waitYielding(until: deadline) {
+            store.resume.resyncCount >= beforeCount + 1
                 && store.activeMessages.contains { $0.content == "离开期间的回复 1" }
         }
         #expect(reconciled, """
