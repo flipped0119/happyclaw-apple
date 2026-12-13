@@ -83,7 +83,7 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
         self.model = model
         self.environment = environment
         // A fold made before this list existed is not this list's to land.
-        foldLanding.prime(model.foldRequest?.token)
+        foldLanding.prime(environment.chatRowUIState?.lastFold?.token)
         let next = ChatCollectionAppearance(column: model.column, environment: environment)
         if appearance != nil, appearance != next { needsFullReconfigure = true }
         appearance = next

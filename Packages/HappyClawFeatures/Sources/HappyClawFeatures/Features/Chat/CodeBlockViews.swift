@@ -94,15 +94,13 @@ struct HCHighlightedCodeText: View, Equatable {
     let code: String
     let language: String
     var deferHighlighting = false
-    /// Visual lines shown (a collapsed block); nil shows all.
-    var lineLimit: Int?
     /// Off for the sealed chunks of a streaming block, like the rest of a streaming reply.
     var selectable = true
     @State private var localHighlight: HighlightedCode?
 
     nonisolated static func == (lhs: HCHighlightedCodeText, rhs: HCHighlightedCodeText) -> Bool {
         lhs.code == rhs.code && lhs.language == rhs.language && lhs.deferHighlighting == rhs.deferHighlighting
-            && lhs.lineLimit == rhs.lineLimit && lhs.selectable == rhs.selectable
+            && lhs.selectable == rhs.selectable
     }
 
     var body: some View {
@@ -118,7 +116,6 @@ struct HCHighlightedCodeText: View, Equatable {
         Text(shown ?? AttributedString(code))
             .font(palette.codeFont)
             .foregroundStyle(palette.textPrimary)
-            .lineLimit(lineLimit)
             .modifier(HCCodeTextSelection(enabled: selectable))
             .task(id: shown == nil ? display.key : nil) {
                 guard let cacheKey = display.key, shown == nil else { return }

@@ -24,6 +24,8 @@ extension ChatFeatureView {
             .onAppear {
                 mountScrollSurface(collectionViewport)
                 #if DEBUG
+                ChatStressAutopilot.shared.rowUI = rowUIState
+                ChatStressAutopilot.shared.rowPin = rowPin
                 ChatStressAutopilot.shared.startIfRequested(scene: scene)
                 #endif
             }

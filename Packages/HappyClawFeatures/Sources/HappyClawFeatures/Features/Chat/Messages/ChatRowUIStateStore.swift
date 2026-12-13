@@ -30,7 +30,7 @@ final class ChatRowUIStateStore {
 
     func flag(_ key: String) -> Flag {
         if let existing = flags[key] { return existing }
-        if flags.count >= Self.flagLimit { flags = flags.filter { $0.value.isOn } }
+        if flags.count >= Self.flagLimit { prune() }
         let created = Flag()
         flags[key] = created
         generation.value &+= 1
@@ -51,6 +51,16 @@ final class ChatRowUIStateStore {
     #if DEBUG
     nonisolated static let expandsCodeByDefault = ProcessInfo.processInfo.arguments.contains("--demo-expand-code")
     #endif
+
+    /// Drops switched-off flags, except a code block's: a block that opens expanded by default
+    /// (it streamed) and that the reader collapsed is kept collapsed by its explicit `false`. Only
+    /// when those alone fill most of the store are they dropped too.
+    private func prune() {
+        flags = flags.filter { $0.value.isOn || Self.isCodeKey($0.key) }
+        if flags.count >= Self.flagLimit * 3 / 4 { flags = flags.filter { $0.value.isOn } }
+    }
+
+    nonisolated static func isCodeKey(_ key: String) -> Bool { key.contains("|code:") }
 
     func set(_ key: String, _ value: Bool) {
         if !value, flags[key] == nil { return }
@@ -104,6 +114,9 @@ final class ChatRowUIStateStore {
     /// when there is no flag and some block was watched.
     func isCodeExpanded(_ key: String, fingerprint: () -> Int?) -> Bool {
         if let existing = flags[key] { return existing.isOn }
+        // Observed before any answer: the reader's first toggle creates the flag, and the list
+        // and the block must re-render then, also when the answer came from the fingerprint.
+        _ = generation.value
         if !streamedLongCodeSet.isEmpty, let print = fingerprint(), streamedLongCodeSet.contains(print) { return true }
         return isOn(key)
     }

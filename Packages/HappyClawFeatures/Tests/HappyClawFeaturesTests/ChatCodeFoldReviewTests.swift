@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Observation
 import SwiftUI
 import Testing
 import HappyClawCore
@@ -203,5 +204,41 @@ struct ChatCodeFoldReviewTests {
         #expect(store.codeScroll("kept") === kept)
         #expect(store.codeScrollCount <= ChatRowUIStateStore.flagLimit)
         #expect(store.codeScrollCount > ChatRowUIStateStore.flagLimit / 2)
+    }
+
+    private final class Fired: @unchecked Sendable {
+        var value = false
+    }
+
+    @Test("Collapsing a block that opened expanded because it streamed re-renders what read it")
+    func autoExpandedBlockIsObserved() {
+        let store = ChatRowUIStateStore()
+        store.noteStreamedLongCode(42)
+        let key = ChatRowUIStateStore.key(scope: "m", part: HCCodeFold.stateKey(chunkedBlock: 0))
+        let fired = Fired()
+        let expanded = withObservationTracking {
+            store.isCodeExpanded(key) { 42 }
+        } onChange: {
+            fired.value = true
+        }
+        #expect(expanded)
+        store.setCode(key, false)
+        #expect(fired.value)
+        #expect(!store.isCodeExpanded(key) { 42 })
+    }
+
+    @Test("Pruning switched-off flags keeps a reader's collapse of a streamed block")
+    func pruneKeepsCollapsedCode() {
+        let store = ChatRowUIStateStore()
+        store.noteStreamedLongCode(42)
+        let key = ChatRowUIStateStore.key(scope: "m", part: HCCodeFold.stateKey(chunkedBlock: 0))
+        store.setCode(key, false)
+        // Other rows' disclosures fill the store and get pruned.
+        for n in 0..<(ChatRowUIStateStore.flagLimit + 5) { _ = store.flag("row\(n)|trace") }
+        #expect(store.count < ChatRowUIStateStore.flagLimit)
+        #expect(!store.isCodeExpanded(key) { 42 })
+        // Collapsed code blocks alone never grow the store without bound.
+        for n in 0..<(ChatRowUIStateStore.flagLimit * 2) { store.setCode("m\(n)|code:c0", false) }
+        #expect(store.count <= ChatRowUIStateStore.flagLimit)
     }
 }

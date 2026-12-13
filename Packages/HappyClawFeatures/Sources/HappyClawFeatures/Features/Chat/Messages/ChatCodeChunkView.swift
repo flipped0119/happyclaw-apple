@@ -96,10 +96,21 @@ struct ChatCodeChunkView: View {
     }
 
     private func toggle(expanding: Bool) {
+        guard let rowUI else {
+            localExpanded = expanding
+            return
+        }
+        Self.toggleFold(rowUI: rowUI, rowPin: rowPin, messageId: messageId, block: chunk.block, expanding: expanding)
+    }
+
+    /// What pressing a chunked block's fold control does (the button, and the Debug autopilot).
+    static func toggleFold(rowUI: ChatRowUIStateStore, rowPin: ChatRowPin?, messageId: String, block: Int, expanding: Bool) {
+        let part = HCCodeFold.stateKey(chunkedBlock: block)
+        let key = ChatRowUIStateStore.key(scope: messageId, part: part)
         rowPin?.holdForDisclosure()
-        rowUI?.noteFold(scope: messageId, part: foldKey, expanding: expanding)
-        expanded.wrappedValue = expanding
-        rowUI?.requestFoldFocus(stateKey)
+        rowUI.noteFold(scope: messageId, part: part, expanding: expanding)
+        rowUI.setCode(key, expanding)
+        rowUI.requestFoldFocus(key)
     }
 
     private var isDiff: Bool { HCDiffCodeText.isDiff(chunk.language) }
@@ -110,7 +121,9 @@ struct ChatCodeChunkView: View {
             // Diff lines keep their red/green runs; a run cut by a chunk edge continues below.
             lines(HCDiffCodeText(code: collapsed ? String(HCCodeFold.prefix(code, lines: HCCodeFold.collapsedLines)) : code).equatable())
         } else {
-            lines(HCHighlightedCodeText(code: code, language: chunk.language, lineLimit: collapsed ? HCCodeFold.collapsedLines : nil).equatable())
+            // Collapsed: the first source lines (wrapped or not), not the first visual lines.
+            let shown = collapsed ? String(HCCodeFold.prefix(code, lines: HCCodeFold.collapsedLines)) : code
+            lines(HCHighlightedCodeText(code: shown, language: chunk.language).equatable())
         }
     }
 

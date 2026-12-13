@@ -161,7 +161,7 @@ struct ChatCodeFoldTests {
     func viewEquality() {
         let text = HCHighlightedCodeText(code: "a", language: "swift")
         #expect(text == HCHighlightedCodeText(code: "a", language: "swift"))
-        #expect(text != HCHighlightedCodeText(code: "a", language: "swift", lineLimit: 30))
+        #expect(text != HCHighlightedCodeText(code: "a", language: "swift", selectable: false))
         #expect(text != HCHighlightedCodeText(code: "b", language: "swift"))
         let block = MarkdownBlock.codeBlock(id: 0, language: "swift", code: "a")
         let view = MarkdownBlockView(block: block, sealed: false, allowSelection: false, exportMode: false, browserURL: nil)

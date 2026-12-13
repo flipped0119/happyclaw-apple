@@ -361,9 +361,10 @@ struct MarkdownCodeBlockView: View {
                 }
             }
         } else {
+            // Collapsed: the first source lines (wrapped or not), not the first visual lines.
             HCHighlightedCodeText(
-                code: code, language: language, deferHighlighting: deferHighlighting,
-                lineLimit: collapsed ? HCCodeFold.collapsedLines : nil
+                code: collapsed ? String(HCCodeFold.prefix(code, lines: HCCodeFold.collapsedLines)) : code,
+                language: language, deferHighlighting: deferHighlighting
             )
         }
     }
