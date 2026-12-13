@@ -27,7 +27,7 @@ struct PlatformModelsTests {
     @Test("AutomationSchedule formats human-readable summaries")
     func automationScheduleDisplaySummary() {
         let cron = AutomationSchedule(kind: "cron", cronExpr: "0 9 * * 1-5")
-        #expect(cron.displaySummary == "0 9 * * 1-5")
+        #expect(cron.displaySummary == "工作日 09:00")
 
         let interval = AutomationSchedule(kind: "interval", intervalMs: 900_000)
         #expect(interval.displaySummary == "每 15 分钟")
