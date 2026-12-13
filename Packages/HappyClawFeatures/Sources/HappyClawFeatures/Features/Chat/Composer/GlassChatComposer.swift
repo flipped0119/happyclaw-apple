@@ -555,7 +555,7 @@ struct GlassChatComposer: View {
         } label: {
             HStack(spacing: 4) {
                 Text(activeModelLabel)
-                    .font(.caption.weight(.medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -564,7 +564,7 @@ struct GlassChatComposer: View {
                     .foregroundStyle(palette.textMuted)
             }
             .padding(.horizontal, 6)
-            .padding(.vertical, 6)
+            .frame(minHeight: HCComposerHitTarget.minimum)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -632,7 +632,7 @@ struct GlassChatComposer: View {
                                     .tint(palette.onAccent)
                             } else {
                                 Image(systemName: "arrow.up")
-                                    .hcScaledFont(size: 16, weight: .bold)
+                                    .hcScaledFont(size: 17, weight: .bold)
                                     .foregroundStyle(canSend ? palette.onAccent : palette.textMuted)
                                     .hcSymbolReplace()
                             }
