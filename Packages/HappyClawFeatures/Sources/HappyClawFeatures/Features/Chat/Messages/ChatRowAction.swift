@@ -65,7 +65,7 @@ struct ChatRowActionPresenter: ViewModifier {
             }
             .sheet(item: item { $0.shareCard != nil }) { item in
                 if let context = item.shareCard {
-                    HCMessageShareCardSheet(message: item.message, workspaceName: context.workspaceName, modelName: context.modelName)
+                    HCMessageShareCardSheet(message: item.message, workspaceName: context.workspaceName, modelName: context.modelName, sessionName: context.sessionName)
                 }
             }
             .confirmationDialog(

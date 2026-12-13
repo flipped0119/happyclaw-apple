@@ -1,0 +1,406 @@
+import SwiftUI
+import HappyClawCore
+import HappyClawDesignSystem
+import HappyClawDesignTokens
+
+/// Colours and type of the share card. An exported image has its own fixed type scale (it does
+/// not follow Dynamic Type) and its own colours (the Mac's neutral grey surfaces are not used), so
+/// the same reply exports the same on iPhone, iPad and Mac.
+struct HCShareCardTheme {
+    let tokens: HappyClawColorTokens
+    /// The app palette for this light/dark variant; brand marks read it from the environment.
+    let palette: HappyClawPalette
+    let fontFamily: HCFontFamily
+    let codeSize: CGFloat
+
+    init(appPalette: HappyClawPalette, dark: Bool) {
+        tokens = HappyClawColorTokens.resolve(scheme: appPalette.scheme, isDark: dark)
+        palette = HappyClawPalette(
+            scheme: appPalette.scheme, isDark: dark, useAnthropicSerif: appPalette.useAnthropicSerif,
+            fontFamily: appPalette.fontFamily, textSize: .standard, wrapsCodeLines: true,
+            codeFontSize: appPalette.codeFontSize, brandAccentPreset: appPalette.brandAccentPreset,
+            assistantIconStyle: appPalette.assistantIconStyle, reduceGlassEffects: true
+        )
+        fontFamily = appPalette.fontFamily
+        codeSize = min(max(CGFloat(appPalette.codeFontSize), 12), 15)
+    }
+
+    var isDark: Bool { tokens.isDark }
+    var backdrop: Color { Color(token: tokens.groupedBackground) }
+    var card: Color { Color(token: tokens.groupedCard) }
+    var bar: Color { Color(token: isDark ? tokens.surface : tokens.canvas) }
+    var text: Color { Color(token: tokens.textPrimary) }
+    var secondary: Color { Color(token: tokens.textSecondary) }
+    var muted: Color { Color(token: tokens.textMuted) }
+    var accent: Color { Color(token: tokens.accent) }
+    var accentSoft: Color { Color(token: tokens.accentSoft) }
+    var border: Color { Color(token: tokens.border) }
+    var codeBackground: Color { Color(token: tokens.codeBackground) }
+    var success: Color { Color(token: tokens.success) }
+    var danger: Color { Color(token: tokens.danger) }
+    var tableHeader: Color { Color(token: isDark ? tokens.surface : tokens.canvas) }
+    /// A tint of the text colour on dark (the code-block fill is near black there and reads as a hole).
+    var inlineCodeBackground: Color { isDark ? text.opacity(0.1) : codeBackground.opacity(0.9) }
+
+    static let bodySize: CGFloat = 16
+
+    var proseDesign: Font.Design {
+        switch fontFamily {
+        case .system: palette.useAnthropicSerif ? .serif : .default
+        case .rounded: .rounded
+        case .serif: .serif
+        case .mono: .monospaced
+        }
+    }
+
+    func font(_ size: CGFloat, weight: Font.Weight = .regular, design: Font.Design? = nil) -> Font {
+        .system(size: size, weight: weight, design: design ?? proseDesign) // hc-allow-fixed-font: an exported image is laid out at a fixed width
+    }
+
+    var codeFont: Font { font(codeSize, design: .monospaced) }
+
+    /// Inline Markdown for a still image: links drawn as underlined accent text (nothing to tap),
+    /// inline code in the code font on a tinted background.
+    func inline(_ raw: String, size: CGFloat = bodySize) -> AttributedString {
+        var text = InlineMarkdown.attributed(raw) ?? AttributedString(raw)
+        let codeRuns = text.runs.filter { $0.inlinePresentationIntent?.contains(.code) == true }.map(\.range)
+        let linkRuns = text.runs.filter { $0.link != nil }.map(\.range)
+        for range in codeRuns {
+            text[range].font = font((size * 0.9).rounded(), design: .monospaced)
+            text[range].backgroundColor = inlineCodeBackground
+        }
+        for range in linkRuns {
+            text[range].link = nil
+            text[range].foregroundColor = accent
+            text[range].underlineStyle = .single
+        }
+        return text
+    }
+}
+
+/// A reply's Markdown as a still image: every block drawn in full, nothing interactive or
+/// loaded later (`ImageRenderer` draws one frame, so `.task` content and scroll views would be
+/// missing or cut).
+struct HCShareCardMarkdown: View {
+    let document: HCShareCardDocument
+    /// The blocks drawn, by index; nil draws them all. Used to measure part of the reply.
+    var range: Range<Int>? = nil
+
+    var body: some View {
+        let blocks = document.blocks
+        let range = (range ?? blocks.indices).clamped(to: blocks.indices)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(range, id: \.self) { index in
+                HCShareCardBlock(block: blocks[index], document: document)
+                    .padding(.top, index == range.lowerBound ? 0 : Self.spacing(before: blocks[index], after: blocks[index - 1]))
+            }
+        }
+    }
+
+    /// Space above `block`: list items sit close together, headings get room above them.
+    static func spacing(before block: MarkdownBlock, after previous: MarkdownBlock) -> CGFloat {
+        if case .heading(_, let level, _) = block { return level <= 2 ? 26 : 20 }
+        if block.isListItem, previous.isListItem { return 7 }
+        if case .heading = previous { return 12 }
+        return 16
+    }
+
+    enum BulletShape: Equatable { case disc, ring, square }
+
+    /// Bullet marker of a list item `depth` levels deep, cycling like the Web card.
+    static func bulletShape(depth: Int) -> BulletShape {
+        switch max(0, depth) % 3 {
+        case 0: .disc
+        case 1: .ring
+        default: .square
+        }
+    }
+}
+
+extension MarkdownBlock {
+    var isListItem: Bool {
+        switch self {
+        case .bullet, .numbered, .task: true
+        default: false
+        }
+    }
+}
+
+private struct HCShareCardBlock: View {
+    let block: MarkdownBlock
+    let document: HCShareCardDocument
+    private var theme: HCShareCardTheme { document.theme }
+    private static let lineSpacing: CGFloat = 6
+    private static let indentPerLevel: CGFloat = 24
+
+    var body: some View {
+        switch block {
+        case .heading(_, let level, let text):
+            heading(level: level, text: text)
+        case .paragraph(_, let text):
+            prose(text)
+        case .bullet(let id, let text):
+            listItem(id: id, text: text) {
+                bulletMarker(depth: document.listDepths[id] ?? 0)
+            }
+        case .numbered(let id, let index, let text):
+            listItem(id: id, text: text) {
+                Text(index + ".")
+                    .font(theme.font(HCShareCardTheme.bodySize, weight: .medium, design: .default).monospacedDigit())
+                    .foregroundStyle(theme.secondary)
+            }
+        case .task(let id, let checked, let text):
+            listItem(id: id, text: text) {
+                Image(systemName: checked ? "checkmark.square.fill" : "square")
+                    .font(theme.font(HCShareCardTheme.bodySize, design: .default))
+                    .foregroundStyle(checked ? theme.accent : theme.muted)
+            }
+        case .blockquote(_, let text):
+            Text(theme.inline(text))
+                .font(theme.font(HCShareCardTheme.bodySize - 0.5))
+                .foregroundStyle(theme.secondary)
+                .lineSpacing(Self.lineSpacing - 1)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 16)
+                .padding(.trailing, 14)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // The bar is sized by the quote: as a flexible sibling it would take any height offered.
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(theme.accent.opacity(0.8)).frame(width: 3)
+                }
+                .background(theme.accentSoft.opacity(theme.isDark ? 0.6 : 0.45))
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        case .table(let id, let headers, let rows):
+            HCShareCardTable(headers: headers, rows: rows, widths: document.tableColumns[id] ?? [], theme: theme)
+        case .codeBlock(let id, let language, let code):
+            HCShareCardCodeBlock(language: language, text: document.codeText[id] ?? AttributedString(code), theme: theme)
+        case .math(_, let source):
+            mathBlock(source)
+        case .divider:
+            Rectangle().fill(theme.border.opacity(0.9)).frame(height: 1).padding(.vertical, 4)
+        case .image(let id, let alt, _):
+            image(document.images[id] ?? .unavailable("图片未加载"), alt: alt)
+        }
+    }
+
+    private func heading(level: Int, text: String) -> some View {
+        let size: CGFloat = switch level {
+        case 1: 26
+        case 2: 22
+        case 3: 19
+        default: 17
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(theme.inline(text, size: size))
+                .font(theme.font(size, weight: level <= 2 ? .bold : .semibold))
+                .foregroundStyle(theme.text)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+            if level <= 2 {
+                Rectangle().fill(theme.border.opacity(0.7)).frame(height: 1)
+            }
+        }
+    }
+
+    private func prose(_ text: String) -> some View {
+        Text(theme.inline(text))
+            .font(theme.font(HCShareCardTheme.bodySize))
+            .foregroundStyle(theme.text)
+            .lineSpacing(Self.lineSpacing)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func listItem<Marker: View>(id: Int, text: String, @ViewBuilder marker: () -> Marker) -> some View {
+        let depth = CGFloat(document.listDepths[id] ?? 0)
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            marker().frame(minWidth: 18, alignment: .trailing)
+            prose(text)
+        }
+        .padding(.leading, depth * Self.indentPerLevel)
+    }
+
+    /// Disc, ring, square by nesting depth. Drawn as shapes: glyphs like "▪" fall back to an emoji
+    /// font that ignores the text colour (a black box on the dark card).
+    private func bulletMarker(depth: Int) -> some View {
+        Text("•")
+            .font(theme.font(HCShareCardTheme.bodySize))
+            .hidden() // keeps the marker on the item's first text baseline
+            .overlay {
+                Group {
+                    switch HCShareCardMarkdown.bulletShape(depth: depth) {
+                    case .disc: Circle().fill(theme.secondary)
+                    case .ring: Circle().strokeBorder(theme.secondary, lineWidth: 1.2)
+                    case .square: Rectangle().fill(theme.secondary)
+                    }
+                }
+                .frame(width: 5.5, height: 5.5)
+            }
+    }
+
+    private func mathBlock(_ source: String) -> some View {
+        let formatted = HCLaTeXMathFormatter.canFormat(source)
+        return VStack(spacing: 6) {
+            Text(formatted ? HCLaTeXMathFormatter.format(source) : source)
+                .font(formatted ? theme.font(19, design: .serif) : theme.codeFont)
+                .foregroundStyle(theme.text)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 14)
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(theme.codeBackground.opacity(0.55)))
+    }
+
+    @ViewBuilder
+    private func image(_ image: HCShareCardImage, alt: String) -> some View {
+        switch image {
+        case .bitmap(let cgImage):
+            VStack(alignment: .leading, spacing: 6) {
+                Image(decorative: cgImage, scale: 1)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    // Never upscaled past the bitmap's own pixels at 2x, never taller than a screen and a half.
+                    .frame(maxWidth: min(document.contentWidth, CGFloat(cgImage.width) / 2),
+                           maxHeight: 900, alignment: .leading)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(theme.border, lineWidth: 1))
+                if !alt.isEmpty {
+                    Text(alt).font(theme.font(13)).foregroundStyle(theme.muted)
+                }
+            }
+        case .unavailable(let reason):
+            Label(alt.isEmpty ? reason : alt + " · " + reason, systemImage: "photo")
+                .font(theme.font(14))
+                .foregroundStyle(theme.muted)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(theme.codeBackground.opacity(0.5)))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(theme.border, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+        }
+    }
+}
+
+/// A Markdown table with borders and a shaded header row; columns use the widths the card planned
+/// and their cells wrap instead of being cut.
+struct HCShareCardTable: View {
+    let headers: [String]
+    let rows: [[String]]
+    let widths: [CGFloat]
+    let theme: HCShareCardTheme
+    static let cellPadding = EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)
+    static let fontSize: CGFloat = 14.5
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            row(headers, header: true)
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, cells in
+                Rectangle().fill(theme.border).frame(height: 1)
+                row(cells, header: false)
+                    .background(index.isMultiple(of: 2) ? Color.clear : theme.tableHeader.opacity(0.55))
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(theme.border, lineWidth: 1))
+    }
+
+    /// Width of the rule between two columns; `HCShareCardLayout.tableRuleWidth` adds them up.
+    static let ruleWidth: CGFloat = 1
+
+    private func row(_ cells: [String], header: Bool) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(Array(headers.indices), id: \.self) { column in
+                if column > 0 { Rectangle().fill(theme.border).frame(width: Self.ruleWidth) }
+                Self.cell(column < cells.count ? cells[column] : "", header: header, theme: theme)
+                    .frame(width: column < widths.count ? widths[column] : nil, alignment: .topLeading)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background(header ? theme.tableHeader : Color.clear)
+    }
+
+    /// One cell's text with its padding; also used to measure a column's unwrapped width.
+    static func cell(_ value: String, header: Bool, theme: HCShareCardTheme) -> some View {
+        Text(theme.inline(value, size: fontSize))
+            .font(theme.font(fontSize, weight: header ? .semibold : .regular))
+            .foregroundStyle(theme.text)
+            .lineSpacing(3)
+            .padding(cellPadding)
+    }
+}
+
+/// A code block: language bar, syntax colours, lines wrapped at the card width.
+struct HCShareCardCodeBlock: View {
+    let language: String
+    /// The code, highlighted once by `HCShareCardDocument.make`.
+    let text: AttributedString
+    let theme: HCShareCardTheme
+    static let padding: CGFloat = 12
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                    .font(theme.font(11, weight: .semibold, design: .default))
+                Text(label)
+                    .font(theme.font(12, weight: .semibold, design: .monospaced))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(theme.muted)
+            .padding(.horizontal, Self.padding)
+            .padding(.vertical, 8)
+            .background(theme.border.opacity(theme.isDark ? 0.35 : 0.25))
+            Self.codeText(text, theme: theme)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(Self.padding)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(theme.codeBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(theme.border.opacity(0.9), lineWidth: 1))
+    }
+
+    private var label: String {
+        let trimmed = language.trimmingCharacters(in: .whitespaces)
+        if trimmed.lowercased() == "mermaid" { return "mermaid · 源码" }
+        return trimmed.isEmpty ? "code" : trimmed
+    }
+
+    /// The highlighted code as one text; also used to measure its unwrapped width.
+    static func codeText(_ text: AttributedString, theme: HCShareCardTheme) -> Text {
+        Text(text)
+            .font(theme.codeFont)
+            .foregroundColor(theme.text)
+    }
+
+    /// Code longer than this is drawn in the plain code colour: highlighting runs on the main
+    /// actor while the card is laid out (the same budget as `LightweightSyntax`).
+    static let maxHighlightedBytes = 16_384
+
+    static func highlighted(_ code: String, language: String, theme: HCShareCardTheme) -> AttributedString {
+        guard code.utf8.count <= maxHighlightedBytes else { return AttributedString(code) }
+        let lower = language.lowercased()
+        guard lower == "diff" || lower == "patch" else {
+            return HCSyntaxHighlighter.highlight(code, language: language, isDark: theme.isDark)
+        }
+        var result = AttributedString()
+        for (index, run) in HCDiffRun.runs(in: code).enumerated() {
+            var piece = AttributedString((index == 0 ? "" : "\n") + run.text)
+            switch run.kind {
+            case .added: piece.foregroundColor = theme.success
+            case .removed: piece.foregroundColor = theme.danger
+            case .hunk: piece.foregroundColor = theme.accent
+            case .context: break
+            }
+            result.append(piece)
+        }
+        return result
+    }
+}
