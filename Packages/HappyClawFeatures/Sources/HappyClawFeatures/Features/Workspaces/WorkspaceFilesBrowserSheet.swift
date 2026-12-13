@@ -371,10 +371,12 @@ struct WorkspaceFilesBrowserSheet: View {
 
     private func fileRow(_ entry: WorkspaceFileEntry) -> some View {
         HStack(spacing: 11) {
+            // Per-type tile (after Hermex's file icons): the kind reads at a glance.
             Image(systemName: iconName(for: entry))
-                .hcFont(.body, weight: .medium)
-                .foregroundStyle(entry.isDirectory ? palette.accent : palette.textSecondary)
-                .frame(width: 24)
+                .hcScaledFont(size: 14, weight: .semibold)
+                .foregroundStyle(iconTint(for: entry))
+                .frame(width: 30, height: 30)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(iconTint(for: entry).opacity(palette.isDark ? 0.2 : 0.12)))
 
             Button {
                 HCHaptics.light()
@@ -511,6 +513,25 @@ struct WorkspaceFilesBrowserSheet: View {
         }
     }
 
+    private func iconTint(for entry: WorkspaceFileEntry) -> Color {
+        if entry.isDirectory { return palette.accent }
+        switch (entry.name as NSString).pathExtension.lowercased() {
+        case "swift": return .orange
+        case "ts", "tsx": return .blue
+        case "js", "jsx", "mjs", "cjs": return .yellow
+        case "py": return .indigo
+        case "rs", "go", "c", "cpp", "h", "java", "kt", "rb": return .teal
+        case "sh", "zsh", "bash": return palette.success
+        case "md", "txt", "log": return palette.textSecondary
+        case "json", "yaml", "yml", "toml", "xml", "plist": return .purple
+        case "png", "jpg", "jpeg", "gif", "webp", "heic", "svg": return .pink
+        case "pdf": return .red
+        case "zip", "gz", "tar", "7z": return .brown
+        case "csv", "xlsx", "xls": return .green
+        default: return palette.textMuted
+        }
+    }
+
     private func iconName(for entry: WorkspaceFileEntry) -> String {
         if entry.isDirectory { return "folder.fill" }
         let ext = (entry.name as NSString).pathExtension.lowercased()
@@ -525,6 +546,10 @@ struct WorkspaceFilesBrowserSheet: View {
             return "photo"
         case "pdf":
             return "doc.richtext"
+        case "zip", "gz", "tar", "7z":
+            return "doc.zipper"
+        case "csv", "xlsx", "xls":
+            return "tablecells"
         default:
             return "doc"
         }
