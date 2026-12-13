@@ -407,12 +407,10 @@ struct GlassChatComposer: View {
                     if !isCapsule {
                         HStack(spacing: 4) {
                             plusMenu()
-                            #if os(iOS)
                             if isKeyboardActive {
                                 dismissKeyboardButton
                                     .transition(.opacity)
                             }
-                            #endif
                             modelControl
                             Spacer(minLength: 4)
                             trailingActions(streaming: streaming, stopping: stopping, canSend: canSend, compact: false)
@@ -438,7 +436,6 @@ struct GlassChatComposer: View {
             .animation(HCMotion.resolve(HCComposerMotion.keyboard, reduceMotion: reduceMotion), value: presentation)
         }
         .task { await trackPasteboardImages() }
-        #if os(iOS)
         .sheet(isPresented: $showPageEditor, onDismiss: { isComposerFocused.wrappedValue = true }) {
             ComposerPageEditor(
                 text: Binding(get: { scene.composerText }, set: { scene.composerText = $0 }),
@@ -450,7 +447,6 @@ struct GlassChatComposer: View {
                 }
             )
         }
-        #endif
         .background { ComposerRunStateObserver(runState: $runState) }
         .sheet(isPresented: $showModelPicker) {
             ModelPickerSheet()

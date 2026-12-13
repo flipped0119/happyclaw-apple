@@ -79,12 +79,13 @@ extension GlassChatComposer {
 
     // MARK: Hide keyboard
 
-    #if os(iOS)
     var dismissKeyboardButton: some View {
         Button {
             HCHaptics.light()
             isComposerFocused.wrappedValue = false
+            #if canImport(UIKit)
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            #endif
         } label: {
             Image(systemName: "keyboard.chevron.compact.down")
                 .hcScaledFont(size: 17, weight: .medium)
@@ -113,7 +114,6 @@ extension GlassChatComposer {
         .padding(.top, -2)
         .accessibilityLabel("全屏编辑")
     }
-    #endif
 
     // MARK: Mic
 
@@ -229,7 +229,6 @@ extension GlassChatComposer {
     }
 }
 
-#if os(iOS)
 /// The long draft on a full page: the same text as the composer, Collapse and Send in the bar.
 struct ComposerPageEditor: View {
     @Binding var text: String
@@ -260,7 +259,6 @@ struct ComposerPageEditor: View {
                 }
                 .background(palette.canvas)
                 .navigationTitle("编辑消息")
-                .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button { dismiss() } label: {
@@ -283,4 +281,3 @@ struct ComposerPageEditor: View {
         .onAppear { focused = true }
     }
 }
-#endif
