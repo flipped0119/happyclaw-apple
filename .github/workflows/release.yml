@@ -559,8 +559,15 @@ jobs:
         uses: apple-actions/upload-testflight-build@665328adbecbc3ad929d3da710696d928b8a7ba9 # v5
         env:
           HOME: ${{ env.UPLOAD_HOME }}
+          # As for the macOS package: altool resolves `~` to the account's real home, so point it at
+          # the key the action writes to $HOME/private_keys.
+          API_PRIVATE_KEYS_DIR: ${{ env.UPLOAD_HOME }}/private_keys
         with:
           app-path: ${{ env.EXPORT_PATH }}/HappyClaw.ipa
+          # altool, like the macOS upload: the default appstore-api backend failed twice in a row on
+          # the self-hosted runner with a bare "fetch failed" (build 246, 2026-12-14) while altool
+          # uploaded the macOS package from the same machine.
+          backend: altool
           issuer-id: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           api-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           api-private-key: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
