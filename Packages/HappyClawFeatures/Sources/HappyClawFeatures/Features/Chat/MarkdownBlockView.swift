@@ -101,7 +101,7 @@ struct MarkdownBlockView: View, Equatable {
                     .font(.body.weight(.semibold))
                     .foregroundStyle(palette.textSecondary)
                 inlineText(text)
-                    .font(palette.proseFont(size: 16))
+                    .font(palette.proseFont(size: 17))
                     .foregroundStyle(palette.textPrimary)
                     .lineSpacing(4.5)
             }
@@ -112,7 +112,7 @@ struct MarkdownBlockView: View, Equatable {
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .foregroundStyle(palette.textSecondary)
                 inlineText(text)
-                    .font(palette.proseFont(size: 16))
+                    .font(palette.proseFont(size: 17))
                     .foregroundStyle(palette.textPrimary)
                     .lineSpacing(4.5)
             }
@@ -172,7 +172,7 @@ struct MarkdownBlockView: View, Equatable {
         case .paragraph(_, let text):
             VStack(alignment: .leading, spacing: 10) {
                 inlineText(text)
-                    .font(palette.proseFont(size: 16))
+                    .font(palette.proseFont(size: 17))
                     .foregroundStyle(palette.textPrimary)
                     .lineSpacing(4.5)
                 if !exportMode, MarkdownReader.containsInlineMath(text) {

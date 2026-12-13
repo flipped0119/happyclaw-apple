@@ -36,13 +36,17 @@ struct GlassChatComposer: View {
     // RFC-0003 P0-1: run state derives from the reducer and changes every streaming flush;
     // a leaf observer republishes it so the composer body re-renders only on transitions.
     @State private var runState = ComposerRunState()
-    private var voiceDictation: ComposerVoiceDictation { scene.voiceDictation }
+    var voiceDictation: ComposerVoiceDictation { scene.voiceDictation }
     #if os(iOS)
     @State var showCameraPicker = false
     #endif
     /// Cached `HCClipboard.hasImages`; reading the pasteboard in `body` is a cross-process IPC on
     /// every render (RFC-0003 P0-2). Refreshed on appear, pasteboard changes and app activation.
     @State var pasteboardHasImages = false
+    /// Hold-to-talk on the mic (persona's held mic): held, locked by sliding up, or neither.
+    @State var micHold: HCMicHoldPhase = .idle
+    /// The long-draft page editor (persona's full-page composer).
+    @State var showPageEditor = false
     #if canImport(UIKit)
     @State private var compositionCommitter = HCComposerCompositionCommitter()
     #endif
@@ -133,7 +137,7 @@ struct GlassChatComposer: View {
             isDesktop: isDesktop,
             focused: isKeyboardActive || isComposerFocused.wrappedValue,
             hasDraft: hasText,
-            hasAttachments: hasAttachments,
+            hasAttachments: hasAttachments || scene.replyingToMessage != nil,
             hasQueuedItems: !queuedItems.isEmpty
         )
         let isCapsule = presentation == .capsule
@@ -171,45 +175,6 @@ struct GlassChatComposer: View {
                 .accessibilityLabel("听写错误：\(error)，轻点关闭")
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            if let replying = scene.replyingToMessage {
-                HStack(spacing: 10) {
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(palette.accent)
-                        .frame(width: 3, height: 30)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(replying.isFromMe ? "引用助手回复" : "引用我的消息")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(palette.accent)
-                        Text(replying.content.replacingOccurrences(of: "\n", with: " "))
-                            .font(.caption)
-                            .foregroundStyle(palette.textSecondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    Button {
-                        HCHaptics.light()
-                        scene.replyingToMessage = nil
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(palette.textMuted)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("取消引用")
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(palette.surface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(palette.border.opacity(0.65), lineWidth: 0.7)
-                        )
-                )
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
             if voiceDictation.state != .idle {
                 HStack(spacing: 10) {
                     if voiceDictation.isRecording {
@@ -217,6 +182,11 @@ struct GlassChatComposer: View {
                         Text("正在录音 · \(voiceDictation.elapsedSeconds)s")
                             .font(.caption.monospacedDigit().weight(.semibold))
                             .foregroundStyle(palette.danger)
+                        if let hint = micHoldHint {
+                            Text(hint)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(palette.textSecondary)
+                        }
                     } else {
                         ProgressView()
                             .controlSize(.small)
@@ -287,6 +257,14 @@ struct GlassChatComposer: View {
                     hasQueuedItems: !queuedItems.isEmpty
                 )
 
+                if let replying = scene.replyingToMessage {
+                    replyQuoteBar(replying)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 10)
+                        // Slides in from under the card's top edge (persona / Telegram's reply bar).
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
                 VStack(alignment: .leading, spacing: isCapsule ? 0 : 8) {
                     ComposerAttachmentPreviewStrip(
                         attachments: scene.composerAttachments,
@@ -322,7 +300,8 @@ struct GlassChatComposer: View {
                         centersSingleLine: isCapsule,
                         contentInsets: {
                             let i = HCComposerLayoutPolicy.composerTextInsets
-                            return UIEdgeInsets(top: i.top, left: i.leading, bottom: i.bottom, right: i.trailing)
+                            let reserve = !isCapsule && HCComposerPagePolicy.offersPage(scene.composerText) ? HCComposerPagePolicy.reservedTrailing : 0
+                            return UIEdgeInsets(top: i.top, left: i.leading, bottom: i.bottom, right: i.trailing + reserve)
                         }(),
                         textColor: palette.textPrimary,
                         placeholderColor: palette.textSecondary,
@@ -344,6 +323,12 @@ struct GlassChatComposer: View {
                         compositionCommitter: compositionCommitter
                     )
                     .onChange(of: scene.composerText) { _, _ in autocompleteSelection = 0 }
+                    .overlay(alignment: .topTrailing) {
+                        if !isCapsule, HCComposerPagePolicy.offersPage(scene.composerText) {
+                            expandToPageButton
+                                .transition(.opacity)
+                        }
+                    }
                     #else
                     TextField(
                         HCComposerPlaceholder.text(streaming: streaming, steer: scene.composerFollowUpMode == .steer),
@@ -422,6 +407,10 @@ struct GlassChatComposer: View {
                     if !isCapsule {
                         HStack(spacing: 4) {
                             plusMenu()
+                            if isKeyboardActive {
+                                dismissKeyboardButton
+                                    .transition(.opacity)
+                            }
                             modelControl
                             Spacer(minLength: 4)
                             trailingActions(streaming: streaming, stopping: stopping, canSend: canSend, compact: false)
@@ -443,9 +432,21 @@ struct GlassChatComposer: View {
             }
             #endif
             .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: scene.composerAttachments.count)
+            .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: scene.replyingToMessage?.id)
             .animation(HCMotion.resolve(HCComposerMotion.keyboard, reduceMotion: reduceMotion), value: presentation)
         }
         .task { await trackPasteboardImages() }
+        .sheet(isPresented: $showPageEditor, onDismiss: { isComposerFocused.wrappedValue = true }) {
+            ComposerPageEditor(
+                text: Binding(get: { scene.composerText }, set: { scene.composerText = $0 }),
+                placeholder: HCComposerPlaceholder.text(streaming: runState.running, steer: scene.composerFollowUpMode == .steer),
+                canSend: !scene.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !scene.isSending,
+                send: {
+                    showPageEditor = false
+                    triggerSendDraft()
+                }
+            )
+        }
         .background { ComposerRunStateObserver(runState: $runState) }
         .sheet(isPresented: $showModelPicker) {
             ModelPickerSheet()
@@ -621,63 +622,8 @@ struct GlassChatComposer: View {
                 }
 
                 if !canSend && !streaming || voiceDictation.state != .idle {
-                    Button {
-                        HCHaptics.medium()
-                        voiceDictation.toggle(environment: scene.environment, scene: scene, currentText: scene.composerText) { nextText in
-                            scene.composerText = nextText
-                        }
-                    } label: {
-                        Group {
-                            if voiceDictation.isTranscribing {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(palette.accent)
-                            } else {
-                                Image(systemName: voiceDictation.isRecording ? "stop.fill" : "mic")
-                                    .font(.system(size: voiceDictation.isRecording ? 13 : 19, weight: .medium))
-                                    .foregroundStyle(voiceDictation.isRecording ? .white : palette.textPrimary.opacity(0.78))
-                                    .hcSymbolPulse(isActive: voiceDictation.isRecording)
-                                    .frame(width: HCComposerMetrics.well, height: HCComposerMetrics.well)
-                                    .background(Circle().fill(voiceDictation.isRecording ? palette.danger : Color.clear))
-                            }
-                        }
-                        .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-                        .contentShape(Circle())
-                    }
-                    .buttonStyle(HCTactileButtonStyle(.icon))
-                    .contextMenu {
-                        if let degraded = HCVoiceEngineAvailability.evaluate(
-                            engine: scene.environment.voicePreferences.engine,
-                            serverConfigured: scene.accountSession?.voiceTranscriptionStatus.configured == true
-                        ).detail {
-                            Section {
-                                Label(degraded, systemImage: "exclamationmark.triangle")
-                            }
-                        }
-                        Section("切换语音识别引擎") {
-                            ForEach(HCVoiceEngine.allCases) { engine in
-                                Button {
-                                    HCHaptics.selection()
-                                    scene.environment.voicePreferences.engine = engine
-                                    store.showToast("已切换语音引擎：\(engine.displayName)")
-                                } label: {
-                                    if scene.environment.voicePreferences.engine == engine {
-                                        Label(engine.displayName, systemImage: "checkmark")
-                                    } else {
-                                        Label(engine.displayName, systemImage: engine.systemImage)
-                                    }
-                                }
-                            }
-                        }
-                        Divider()
-                        Button {
-                            scene.openPlatformDestination(.voiceInput)
-                        } label: {
-                            Label("语音设置…", systemImage: "slider.horizontal.3")
-                        }
-                    }
-                    .hcGlassMorphID("composer-mic", in: composerActionNS)
-                    .accessibilityLabel(voiceDictation.isRecording ? "停止并转写语音" : (voiceDictation.state != .idle ? "取消语音输入" : "语音输入（长按切换引擎）"))
+                    micControl
+                        .hcGlassMorphID("composer-mic", in: composerActionNS)
                 }
 
                 // Primary Action Buttons:

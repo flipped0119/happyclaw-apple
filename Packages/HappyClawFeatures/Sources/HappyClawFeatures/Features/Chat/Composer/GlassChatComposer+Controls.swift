@@ -114,6 +114,9 @@ extension GlassChatComposer {
             }
             #endif
 
+            Divider()
+            voiceEngineMenu
+
             #if os(macOS)
             Button {
                 if !pasteComposerImages() { store.showToast("剪贴板中没有可用图片") }
@@ -129,7 +132,7 @@ extension GlassChatComposer {
                         .controlSize(.small)
                 } else {
                     Image(systemName: "plus")
-                        .font(.system(size: 21, weight: .regular))
+                        .hcScaledFont(size: 21, weight: .regular)
                         .foregroundStyle(palette.textPrimary.opacity(0.78))
                 }
             }

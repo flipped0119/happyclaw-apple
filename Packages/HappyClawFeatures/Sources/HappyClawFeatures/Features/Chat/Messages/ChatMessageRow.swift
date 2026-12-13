@@ -329,8 +329,8 @@ struct ChatMessageRow: View {
                                 .buttonStyle(.plain)
                             }
                         }
-                        .padding(.horizontal, 15)
-                        .padding(.vertical, 10)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
                         .background(
                             RoundedRectangle(cornerRadius: 20, style: .continuous)
                                 .fill(palette.userBubble)

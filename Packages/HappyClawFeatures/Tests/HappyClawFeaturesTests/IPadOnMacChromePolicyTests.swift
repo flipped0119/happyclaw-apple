@@ -33,7 +33,7 @@ struct IPadOnMacChromePolicyTests {
             == SessionCardMetrics.sideMargin(forListWidth: 340))
         #expect(HCiPadOnMacChromePolicy.scopeTitleMaxWidth(isActive: false, isRegularWidth: true) == 84)
         #expect(HCiPadOnMacChromePolicy.scopeTitleMaxWidth(isActive: true, isRegularWidth: true) > 84)
-        #expect(HCiPadOnMacChromePolicy.scopeTitleMaxWidth(isActive: true, isRegularWidth: false) == 220)
+        #expect(HCiPadOnMacChromePolicy.scopeTitleMaxWidth(isActive: true, isRegularWidth: false) == 130)
     }
 
     @Test func macRowsShowStatusOnceInTheTimeSlot() {
