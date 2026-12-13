@@ -9,6 +9,8 @@ enum ChatListRowContent: Equatable {
     case loading
     case emptyState(ChatEmptySurface)
     case message(ChatMessage, ChatMessageRowState)
+    /// One row of a long answer cut into parts (iOS collection list).
+    case messagePart(ChatMessage, ChatMessageRowState, ChatMessageTextPart)
     /// The live turn is running but the socket dropped ("实时输出已中断").
     case liveNotice
     case liveTurn
@@ -27,6 +29,8 @@ extension ChatFeatureView {
             AnyView(emptySurfaceView(surface))
         case let .message(message, state):
             AnyView(messageRowView(message, state: state))
+        case let .messagePart(message, state, part):
+            AnyView(messageRowView(message, state: state, part: part))
         case .liveNotice:
             AnyView(liveConnectionNotice)
         case .liveTurn:
@@ -37,10 +41,11 @@ extension ChatFeatureView {
     }
 
     /// A message row, one accessibility container per message so UI tests can address it by id.
-    func messageRowView(_ message: ChatMessage, state: ChatMessageRowState) -> some View {
-        ChatMessageRow(message: message, state: state).equatable()
+    func messageRowView(_ message: ChatMessage, state: ChatMessageRowState, part: ChatMessageTextPart? = nil) -> some View {
+        ChatMessageRow(message: message, state: state, part: part).equatable()
             .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("chat-message-\(message.id)")
+            .accessibilityIdentifier(part.map { $0.index == 0 ? "chat-message-\(message.id)" : "chat-message-\(message.id)-part-\($0.index)" }
+                ?? "chat-message-\(message.id)")
     }
 
     var liveConnectionNotice: some View {
@@ -78,6 +83,7 @@ extension ChatCollectionRowContent {
         case .loading: .loading
         case let .emptyState(surface, _): .emptyState(surface)
         case let .message(message, state): .message(message, state)
+        case let .messagePart(message, state, part): .messagePart(message, state, part)
         case .liveNotice: .liveNotice
         case .liveTurn: .liveTurn
         case let .errorBanner(message): .error(message)

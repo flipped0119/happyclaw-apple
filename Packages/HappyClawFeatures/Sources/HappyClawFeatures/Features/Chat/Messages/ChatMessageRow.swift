@@ -21,6 +21,8 @@ struct ChatMessageRow: View {
     let message: ChatMessage
     /// Store-derived values this row shows; the store itself is read only by actions.
     let state: ChatMessageRowState
+    /// Set when a long reply is drawn as several rows; this row draws only its part.
+    var part: ChatMessageTextPart? = nil
     @Environment(\.chatRowActionHandler) private var actionHandler
     @Environment(\.chatRowUIState) private var rowUI
     @State private var copied = false
@@ -46,7 +48,12 @@ struct ChatMessageRow: View {
     }
 
     private var isAssistant: Bool { message.isFromMe }
-    private var hasText: Bool { !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    /// The reply's header (badges, trace, attachments) goes on its first row only.
+    private var showsHeader: Bool { part?.isFirst ?? true }
+    /// The action strip and file links go on its last row only.
+    private var showsFooter: Bool { part?.isLast ?? true }
+    /// Stops at the first visible character instead of copying a 20k-character reply to trim it.
+    private var hasText: Bool { message.content.contains { !$0.isWhitespace } }
     private var hasTraceAvailable: Bool {
         if let steps = message.steps, !steps.isEmpty { return true }
         return (message.hasTrace == true) && !(message.turnId?.isEmpty ?? true)
@@ -58,7 +65,7 @@ struct ChatMessageRow: View {
         #endif
         VStack(alignment: .leading, spacing: 8) {
             messageContent
-            if !message.isSystemMessage {
+            if showsFooter, !message.isSystemMessage {
                 ForEach(WorkspacePath.references(in: message.content), id: \.self) { path in
                     Button { preview(scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path)) } label: {
                         Label(path, systemImage: "doc.text.magnifyingglass").font(.caption).lineLimit(2)
@@ -121,36 +128,38 @@ struct ChatMessageRow: View {
             // Claude / ChatGPT minimalist prose layout: zero repetitive avatar header bar,
             // generous readable typography, and a quiet subtle micro-action row underneath.
             VStack(alignment: .leading, spacing: 8) {
-                if message.isInterruptedPartial && state.interruptedError == nil {
-                    HCStatusBadge("已中断", tone: .warning)
-                }
-                if let error = state.interruptedError {
-                    VStack(alignment: .leading) {
-                        Label("已中断 / 出错：\(error)", systemImage: "exclamationmark.circle")
-                            .font(.caption).foregroundStyle(palette.danger)
-                        Button("重试上一条消息") { Task { if let scene { await scene.retryInterruptedReply(message) } else { await store.retryInterruptedReply(message) } } }
-                            .frame(minHeight: 44).disabled(state.retryDisabled)
+                if showsHeader {
+                    if message.isInterruptedPartial && state.interruptedError == nil {
+                        HCStatusBadge("已中断", tone: .warning)
                     }
-                }
-                if hasTraceAvailable {
-                    MessageTurnTraceDisclosure(message: message)
-                }
+                    if let error = state.interruptedError {
+                        VStack(alignment: .leading) {
+                            Label("已中断 / 出错：\(error)", systemImage: "exclamationmark.circle")
+                                .font(.caption).foregroundStyle(palette.danger)
+                            Button("重试上一条消息") { Task { if let scene { await scene.retryInterruptedReply(message) } else { await store.retryInterruptedReply(message) } } }
+                                .frame(minHeight: 44).disabled(state.retryDisabled)
+                        }
+                    }
+                    if hasTraceAvailable {
+                        MessageTurnTraceDisclosure(message: message)
+                    }
 
-                if let workflows = message.workflowRuns, !workflows.isEmpty {
-                    WorkflowSubagentRunsView(runs: workflows)
-                }
+                    if let workflows = message.workflowRuns, !workflows.isEmpty {
+                        WorkflowSubagentRunsView(runs: workflows)
+                    }
 
-                if let attachments = message.attachments, !attachments.isEmpty {
-                    MessageAttachmentsView(
-                        chatJid: message.chatJid,
-                        messageId: message.id,
-                        attachments: attachments,
-                        alignTrailing: false
-                    )
+                    if let attachments = message.attachments, !attachments.isEmpty {
+                        MessageAttachmentsView(
+                            chatJid: message.chatJid,
+                            messageId: message.id,
+                            attachments: attachments,
+                            alignTrailing: false
+                        )
+                    }
                 }
 
                 if hasText {
-                    MarkdownProseText(content: message.content, browserURL: state.browserURL)
+                    MarkdownProseText(content: part?.text ?? message.content, browserURL: state.browserURL)
                         .environment(\.markdownImageSessionKey, message.chatJid)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contextMenu { messageActions } preview: {
@@ -179,83 +188,88 @@ struct ChatMessageRow: View {
                         }
 
                     // Subtle Claude/ChatGPT-style quiet action strip under settled assistant replies (44pt hit targets)
-                    HStack(spacing: 0) {
-                        Button {
-                            copyMessageText(message.content)
-                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                copied = true
-                            }
-                            store.taskScope.spawn {
-                                try? await Task.sleep(for: .seconds(1.5))
-                                guard !Task.isCancelled else { return }
+                    if showsFooter {
+                        HStack(spacing: 0) {
+                            Button {
+                                copyMessageText(message.content)
                                 withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                    copied = false
+                                    copied = true
                                 }
+                                store.taskScope.spawn {
+                                    try? await Task.sleep(for: .seconds(1.5))
+                                    guard !Task.isCancelled else { return }
+                                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                        copied = false
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                    .hcFont(.caption, weight: .medium)
+                                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
+                                    .foregroundStyle(copied ? palette.success : palette.textMuted)
+                                    .hcSymbolReplace()
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
-                        } label: {
-                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                                .hcFont(.caption, weight: .medium)
-                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
-                                .foregroundStyle(copied ? palette.success : palette.textMuted)
-                                .hcSymbolReplace()
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(copied ? "已复制" : "复制回复")
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(copied ? "已复制" : "复制回复")
 
-                        Button {
-                            HCHaptics.light()
-                            request(.selectText)
-                        } label: {
-                            Image(systemName: "text.cursor")
-                                .hcFont(.caption, weight: .medium)
-                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
-                                .foregroundStyle(palette.textMuted)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("自由选择文本")
+                            Button {
+                                HCHaptics.light()
+                                request(.selectText)
+                            } label: {
+                                Image(systemName: "text.cursor")
+                                    .hcFont(.caption, weight: .medium)
+                                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
+                                    .foregroundStyle(palette.textMuted)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("自由选择文本")
 
-                        Button {
-                            HCHaptics.light()
-                            request(.shareCard(MessageShareCardContext(store: store, scene: scene)))
-                        } label: {
-                            Image(systemName: "square.and.arrow.up")
-                                .hcFont(.caption, weight: .medium)
-                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
-                                .foregroundStyle(palette.textMuted)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("分享为图片卡片")
+                            Button {
+                                HCHaptics.light()
+                                request(.shareCard(MessageShareCardContext(store: store, scene: scene)))
+                            } label: {
+                                Image(systemName: "square.and.arrow.up")
+                                    .hcFont(.caption, weight: .medium)
+                                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
+                                    .foregroundStyle(palette.textMuted)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("分享为图片卡片")
 
-                        Button {
-                            quoteMessageIntoComposer(message.content)
-                        } label: {
-                            Image(systemName: "arrowshape.turn.up.left")
-                                .hcFont(.caption, weight: .medium)
-                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
-                                .foregroundStyle(palette.textMuted)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("引用并追问")
+                            Button {
+                                quoteMessageIntoComposer(message.content)
+                            } label: {
+                                Image(systemName: "arrowshape.turn.up.left")
+                                    .hcFont(.caption, weight: .medium)
+                                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
+                                    .foregroundStyle(palette.textMuted)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("引用并追问")
 
-                        Spacer(minLength: 0)
+                            Spacer(minLength: 0)
+                        }
+                        // 44 pt hit areas without growing the row: glyphs stay where the 36x32 frames had them.
+                        .padding(.vertical, -6)
+                        .padding(.leading, -12)
+                        .opacity(showsHoverActions ? 1 : 0)
+                        .allowsHitTesting(showsHoverActions)
+                        .accessibilityHidden(!showsHoverActions)
                     }
-                    // 44 pt hit areas without growing the row: glyphs stay where the 36x32 frames had them.
-                    .padding(.vertical, -6)
-                    .padding(.leading, -12)
-                    .opacity(showsHoverActions ? 1 : 0)
-                    .allowsHitTesting(showsHoverActions)
-                    .accessibilityHidden(!showsHoverActions)
                 }
             }
             .padding(.trailing, 8)
+            // Part rows sit one block gap below the previous part (the list spaces rows by 16 pt,
+            // a reply's blocks by 10 pt).
+            .padding(.top, showsHeader ? 0 : -6)
         } else {
             // The menu sits beside the bubble's last line instead of floating above it, where it
             // read as a stray typing indicator and pushed every user message 50 pt down.

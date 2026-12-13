@@ -132,8 +132,11 @@ enum ChatCollectionMetrics {
     /// Clearance below the last row: the stack spacing plus the 28 pt bottom anchor, so landing on
     /// the bottom leaves the same 44 pt as the SwiftUI list.
     static let bottomClearance: CGFloat = rowSpacing + 28
-    /// Starting estimate for an unmeasured row; rows self-size once they are laid out.
-    static let estimatedRowHeight: CGFloat = 160
+    /// Starting estimate for an unmeasured row; rows self-size once they are laid out. The list
+    /// measures every row whose estimated frame reaches into the viewport, so an estimate far
+    /// under a long reply's real height measured several screens of Markdown to fill one; an
+    /// estimate above a short row only takes one more cheap pass to fill the gap it leaves.
+    static let estimatedRowHeight: CGFloat = 320
 }
 
 /// Where the collection list puts its offset after a structural snapshot apply (rows inserted
@@ -159,5 +162,40 @@ enum ChatCollectionSnapshotLanding {
                   alreadyShifted: geometry.contentOffsetY - offsetBefore
               ) else { return nil }
         return geometry.clamped(target)
+    }
+}
+
+extension ChatCollectionSnapshotLanding {
+    /// No message row of the old list is in the new one: a session was opened or switched to
+    /// (the list then holds only estimates). Chrome rows (loading, "load older") do not count.
+    static func isFreshRowSet(old: [ChatCollectionItemID], new: [ChatCollectionItemID]) -> Bool {
+        let shown = Set(old.lazy.compactMap(\.messageId))
+        return !new.contains { $0.messageId.map(shown.contains) ?? false }
+    }
+
+    /// Height of `rowCount` rows that all still have their estimated height, as the layout adds it up.
+    static func estimatedContentHeight(rowCount: Int) -> CGFloat {
+        guard rowCount > 0 else { return ChatCollectionMetrics.topPadding + ChatCollectionMetrics.bottomClearance }
+        return ChatCollectionMetrics.topPadding
+            + CGFloat(rowCount) * ChatCollectionMetrics.estimatedRowHeight
+            + CGFloat(rowCount - 1) * ChatCollectionMetrics.rowSpacing
+            + ChatCollectionMetrics.bottomClearance
+    }
+
+    /// Where to put the offset before the first layout of a fresh row set that a following reader
+    /// opens at the bottom: the bottom of the estimated content. Laid out at the offset it had
+    /// (the top, for a list that just entered the window), the list measured and hosted the rows
+    /// there first and only then the newest ones it lands on; every hosted Markdown row costs tens
+    /// of milliseconds (`list.row_measure`). `nil` keeps the offset.
+    static func freshBottomOffset(
+        isFollowing: Bool,
+        isFresh: Bool,
+        rowCount: Int,
+        geometry: ChatCollectionGeometry
+    ) -> CGFloat? {
+        guard isFollowing, isFresh, geometry.isMeasured else { return nil }
+        var estimated = geometry
+        estimated.contentHeight = estimatedContentHeight(rowCount: rowCount)
+        return estimated.maxOffsetY
     }
 }

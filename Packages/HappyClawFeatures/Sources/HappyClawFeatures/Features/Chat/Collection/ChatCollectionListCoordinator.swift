@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import HappyClawCore
+import HappyClawKit
 import SwiftUI
 import UIKit
 
@@ -54,6 +55,9 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
         collectionView.didEnterWindow = { [weak self] in self?.applyPendingModel() }
         tapResigner.resignIfNeeded = callbacks.resignComposerOnTap
         tapResigner.install(on: collectionView)
+        #if DEBUG
+        ChatStressAutopilot.shared.collectionView = collectionView
+        #endif
     }
 
     func detach() {
@@ -67,6 +71,8 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
     // MARK: Updates
 
     func update(model: ChatCollectionListModel, environment: EnvironmentValues) {
+        let perf = HCPerf.begin(.snapshotApply)
+        defer { HCPerf.end(perf) }
         self.model = model
         self.environment = environment
         let next = ChatCollectionAppearance(column: model.column, environment: environment)
@@ -100,9 +106,10 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
             snapshot = dataSource.snapshot()
         }
         if !reconfigure.isEmpty { snapshot.reconfigureItems(reconfigure) }
+        let fresh = plan.applySnapshot && ChatCollectionSnapshotLanding.isFreshRowSet(old: itemIDs, new: model.itemIDs)
         itemIDs = model.itemIDs
         if plan.applySnapshot { needsAccessibilityRefresh = true }
-        apply(snapshot, structural: plan.applySnapshot)
+        apply(snapshot, structural: plan.applySnapshot, fresh: fresh)
     }
 
     /// The list entered a window: show the model it was handed meanwhile.
@@ -113,7 +120,7 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
 
     /// Applies without animation and, unless following the bottom, puts the reader's row back
     /// where it was (older pages prepended above it, rows inserted or removed above it).
-    private func apply(_ snapshot: NSDiffableDataSourceSnapshot<Int, ChatCollectionItemID>, structural: Bool) {
+    private func apply(_ snapshot: NSDiffableDataSourceSnapshot<Int, ChatCollectionItemID>, structural: Bool, fresh: Bool = false) {
         guard let dataSource else { return }
         guard let collectionView, structural else {
             dataSource.apply(snapshot, animatingDifferences: false)
@@ -123,7 +130,18 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
         let anchor = following ? nil : collectionView.currentAnchor()
         let offsetBefore = collectionView.contentOffset.y
         collectionView.suppressesLayoutCorrections = true
+        // A session opened at its newest rows: lay out only those (see `freshBottomOffset`). The
+        // offset moves before the apply, which already lays out the rows at the offset it finds;
+        // a list without a size yet starts there on its first sized layout.
+        collectionView.pendingFreshBottomRowCount = following && fresh ? snapshot.numberOfItems : nil
+        collectionView.startAtFreshBottomIfPending()
         dataSource.apply(snapshot, animatingDifferences: false)
+        guard collectionView.geometry.isMeasured else {
+            // No size yet (it just entered the window): a layout now would measure the rows at
+            // the top edge for nothing. The first sized layout starts at the bottom and pins.
+            collectionView.suppressesLayoutCorrections = false
+            return
+        }
         collectionView.layoutNow()
         if let target = ChatCollectionSnapshotLanding.offset(
             isFollowing: following,
@@ -140,6 +158,8 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
     }
 
     private func configure(_ cell: ChatCollectionCell, id: ChatCollectionItemID) {
+        let perf = HCPerf.begin(.rowConfigure)
+        defer { HCPerf.end(perf) }
         cell.itemID = id
         cell.backgroundConfiguration = .clear()
         guard let model, let appearance, let content = model.content(id) else {

@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import HappyClawCore
+import HappyClawKit
 import HappyClawDesignSystem
 import SwiftUI
 import UIKit
@@ -94,11 +95,30 @@ final class ChatMessageCollectionView: UICollectionView, ChatCollectionSurface {
 
     override func layoutSubviews() {
         isInLayout = true
+        startAtFreshBottomIfPending()
         super.layoutSubviews()
         pinToBottomIfFollowing()
         lastGeometry = geometry
         didLayout(self)
         isInLayout = false
+    }
+
+    /// Rows of a fresh snapshot a following reader opens at the bottom, until the list has a size
+    /// to put its offset at the estimated bottom before laying anything out.
+    var pendingFreshBottomRowCount: Int?
+
+    func startAtFreshBottomIfPending() {
+        guard let rows = pendingFreshBottomRowCount else { return }
+        guard let start = ChatCollectionSnapshotLanding.freshBottomOffset(
+            isFollowing: isFollowingBottom(), isFresh: true, rowCount: rows, geometry: geometry
+        ) else {
+            // Unsized: wait for the first sized layout. No longer following: nothing to do.
+            if !isFollowingBottom() { pendingFreshBottomRowCount = nil }
+            return
+        }
+        pendingFreshBottomRowCount = nil
+        HCPerf.mark("list.fresh_bottom", "\(rows)")
+        contentOffset.y = start
     }
 
     private func pinToBottomIfFollowing() {
@@ -136,6 +156,13 @@ final class ChatCollectionCell: UICollectionViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         itemID = nil
+    }
+
+    /// Self-sizing: the hosted SwiftUI row lays out here (`HCPerf` lane `list.row_measure`).
+    override func preferredLayoutAttributesFitting(
+        _ layoutAttributes: UICollectionViewLayoutAttributes
+    ) -> UICollectionViewLayoutAttributes {
+        HCPerf.measure(.rowMeasure) { super.preferredLayoutAttributesFitting(layoutAttributes) }
     }
 }
 

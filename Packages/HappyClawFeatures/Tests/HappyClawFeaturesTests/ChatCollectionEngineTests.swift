@@ -81,6 +81,34 @@ struct ChatCollectionItemsTests {
         #expect(Set(ids).count == ids.count)
     }
 
+    /// Regression (build 229 freezes): a 20k-character reply was one self-sizing row, laid out
+    /// whole on the main thread (300 ms per measurement). Its parts are rows of their own now.
+    @Test func longReplyPartsFollowTheirMessage() {
+        var layout = input(ids: ["a", "b", "c"], live: true)
+        layout.partCounts = ["b": 3, "c": 1]
+        #expect(layout.itemIDs() == [.message("a"), .message("b"), .messagePart("b", 1), .messagePart("b", 2), .message("c"), .liveTurn])
+    }
+
+    @Test func onlyLongAssistantRepliesAreSplit() {
+        let paragraph = String(repeating: "长回复段落内容，用来超过拆分阈值。", count: 20)
+        let long = (0..<40).map { "## 小节 \($0)\n\n\(paragraph)" }.joined(separator: "\n\n")
+        func message(_ id: String, _ content: String, assistant: Bool) -> ChatMessage {
+            ChatMessage(id: id, chatJid: "c", sender: "s", senderName: "S", content: content, timestamp: "t", isFromMe: assistant)
+        }
+        let parts = ChatCollectionLayoutInput.answerParts(in: [
+            message("reply", long, assistant: true),
+            message("prompt", long, assistant: false),
+            message("short", "短回复", assistant: true),
+        ])
+        #expect(Set(parts.keys) == ["reply"])
+        #expect((parts["reply"]?.count ?? 0) > 2)
+        #expect(parts["reply"]?.joined(separator: "\n\n") == long)
+        let part = ChatMessageTextPart(index: 2, texts: parts["reply"] ?? [])
+        #expect(!part.isFirst)
+        #expect(ChatMessageTextPart(index: 0, texts: ["x", "y"]).isFirst)
+        #expect(ChatMessageTextPart(index: 1, texts: ["x", "y"]).isLast)
+    }
+
     @Test func unchangedListNeedsNothing() {
         let ids: [ChatCollectionItemID] = [.message("a"), .liveTurn]
         let plan = ChatCollectionDiff.plan(old: ids, new: ids, configured: [.liveTurn: .liveTurn], current: { _ in .liveTurn })
