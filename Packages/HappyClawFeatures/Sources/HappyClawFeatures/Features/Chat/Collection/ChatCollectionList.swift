@@ -107,7 +107,14 @@ final class ChatMessageCollectionView: UICollectionView, ChatCollectionSurface {
         isInLayout = true
         startAtFreshBottomIfPending()
         let hold = readerHold()
-        super.layoutSubviews()
+        // A streamed word grows the live row (self-sizing invalidation). UIKit animates that size
+        // change while the bottom pin below moves the offset at once, so the text slid down and
+        // snapped back on every word. Lay out the new height in the same frame as the pin.
+        if isFollowingBottom(), !isTracking, !isDecelerating, !isAnimatingProgrammaticScroll {
+            UIView.performWithoutAnimation { super.layoutSubviews() }
+        } else {
+            super.layoutSubviews()
+        }
         keepReaderRow(hold)
         pinToBottomIfFollowing()
         lastGeometry = geometry
