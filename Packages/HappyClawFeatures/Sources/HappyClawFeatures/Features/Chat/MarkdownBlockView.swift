@@ -303,6 +303,7 @@ struct MarkdownCodeBlockView: View {
                         .padding(12)
                         .fixedSize(horizontal: true, vertical: false)
                 }
+                .hcExcludedFromSwipeToQuote()
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .overlay(alignment: .bottom) { if collapsed { HCCodeFade() } }
             }

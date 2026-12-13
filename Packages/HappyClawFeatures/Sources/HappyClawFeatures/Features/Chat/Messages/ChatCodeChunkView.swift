@@ -164,6 +164,7 @@ private struct ChatCodeSyncedScroll<Content: View>: View {
                 // Every chunk as wide as the widest: all scroll equally far, lines stay aligned.
                 .frame(minWidth: sync.contentWidth, alignment: .leading)
         }
+        .hcExcludedFromSwipeToQuote()
         .scrollPosition($position)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.x } action: { _, x in

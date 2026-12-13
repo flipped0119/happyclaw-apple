@@ -51,7 +51,7 @@ struct MarkdownSourceFallback: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.caption.bold())
-            ScrollView(.horizontal) { Text(source).font(.system(.callout, design: .monospaced)).textSelection(.enabled) }
+            ScrollView(.horizontal) { Text(source).font(.system(.callout, design: .monospaced)).textSelection(.enabled) }.hcExcludedFromSwipeToQuote()
             Button("复制源码", systemImage: "doc.on.doc") { HCClipboard.copy(source) }.frame(minHeight: 44)
             MarkdownBrowserLink(url: browserURL)
         }
@@ -97,7 +97,7 @@ struct NativeMarkdownTable: View {
     let exportMode: Bool
     var body: some View {
         if exportMode { exportRows }
-        else { ScrollView(.horizontal) { grid } }
+        else { ScrollView(.horizontal) { grid }.hcExcludedFromSwipeToQuote() }
     }
     private var grid: some View {
         Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
