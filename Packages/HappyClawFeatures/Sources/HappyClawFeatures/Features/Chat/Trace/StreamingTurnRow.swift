@@ -75,20 +75,20 @@ struct StreamingTurnRow: View {
         }
     }
 
+    @State private var headerTwoLines = false
+    @State private var headerIdealWidth: CGFloat = 0
+    @State private var headerAvailableWidth: CGFloat = 0
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             // Adaptively stay on one row for short phase labels ("思考中" / "回复中" / "已停止") and
             // flow the status pill onto a clean second line when a long status message
             // (e.g. background-task progress) would otherwise crush the "HappyClaw" label.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    streamingIdentityHeader
-                    streamingSparkleIcon
-                    HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted)
-                    Spacer(minLength: 6)
-                    streamingElapsedTimer
-                }
-
+            // One line while it fits; once the status needs two lines it stays two for the rest
+            // of the turn. ViewThatFits flipped back and forth as the timer and status text
+            // changed width, and each flip moved the whole reply by a line (the jitter).
+            Group {
+                if headerTwoLines {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         streamingIdentityHeader
@@ -101,6 +101,35 @@ struct StreamingTurnRow: View {
                         HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted, maxLines: 2)
                     }
                 }
+                } else {
+                HStack(spacing: 8) {
+                    streamingIdentityHeader
+                    streamingSparkleIcon
+                    HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted)
+                    Spacer(minLength: 6)
+                    streamingElapsedTimer
+                }
+
+                }
+            }
+            .background(alignment: .topLeading) {
+                if !headerTwoLines {
+                    // The one-line header at its ideal width, measured against the row's width.
+                HStack(spacing: 8) {
+                    streamingIdentityHeader
+                    streamingSparkleIcon
+                    HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted)
+                    Spacer(minLength: 6)
+                    streamingElapsedTimer
+                }
+                    .fixedSize()
+                    .hidden()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { headerIdealWidth = $0 }
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { headerAvailableWidth = $0 }
+            .onChange(of: headerIdealWidth > headerAvailableWidth + 0.5 && headerAvailableWidth > 0) { _, overflows in
+                if overflows { headerTwoLines = true }
             }
 
             // Live Thinking Card (stable across deltas and tool calls; never flickers away)
