@@ -41,19 +41,9 @@ extension ChatFeatureView {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                 }
-                if !scene.activeTodos.isEmpty {
-                    DisclosureGroup(isExpanded: $todosExpanded) {
-                        ForEach(scene.activeTodos) { todo in
-                            Label(todo.content, systemImage: todo.status == "completed" ? "checkmark.circle.fill" : (todo.status == "in_progress" ? "clock" : "circle"))
-                                .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    } label: {
-                        HStack {
-                            Text("任务进度 \(scene.activeTodos.filter { $0.status == "completed" }.count)/\(scene.activeTodos.count)")
-                            ProgressView(value: Double(scene.activeTodos.filter { $0.status == "completed" }.count), total: Double(scene.activeTodos.count)).frame(width: 80)
-                        }.font(.caption)
-                    }.padding(12)
-                }
+                // Reads the live reducer (todos); a leaf of its own keeps that per-token dependency
+                // out of this page's body.
+                ChatActiveTodosStrip(isExpanded: $todosExpanded)
                 if isSearchBarVisible {
                     inChatSearchBar()
                         .transition(.move(edge: .top).combined(with: .opacity))

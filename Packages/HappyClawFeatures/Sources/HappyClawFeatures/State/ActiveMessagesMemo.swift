@@ -13,6 +13,22 @@ final class ActiveMessagesMemo {
         let messages: [ChatMessage]
         let pending: [ChatMessage]
         let queuedFollowUpIds: Set<String>
+
+        /// Same session, follow-ups and the very same message arrays (not just equal ones).
+        func sharesStorage(with other: Inputs) -> Bool {
+            sessionKey == other.sessionKey
+                && Self.sameStorage(messages, other.messages)
+                && Self.sameStorage(pending, other.pending)
+                && queuedFollowUpIds == other.queuedFollowUpIds
+        }
+
+        private static func sameStorage(_ lhs: [ChatMessage], _ rhs: [ChatMessage]) -> Bool {
+            guard lhs.count == rhs.count else { return false }
+            if lhs.isEmpty { return true }
+            return lhs.withUnsafeBufferPointer { l in
+                rhs.withUnsafeBufferPointer { r in l.baseAddress == r.baseAddress }
+            }
+        }
     }
 
     private var cachedFollowUps: [QueuedFollowUp]?
@@ -20,9 +36,23 @@ final class ActiveMessagesMemo {
     private var cachedInputs: Inputs?
     private var cachedResult: [ChatMessage] = []
     private(set) var rebuildCount = 0
+    /// Element-by-element comparisons that found equal content in a new array (see `timeline(for:)`).
+    private(set) var contentComparisonCount = 0
 
+    /// An unchanged array is recognized by its storage, in O(1). A new array with the same content
+    /// (a REST reconcile or a store read that rebuilt the list) is compared element by element once
+    /// and then adopted as the cached input: keeping the old array made every later read compare
+    /// all messages again, a dozen times per chat body, and a long CJK session spent hundreds of
+    /// milliseconds per body in `String ==` (TestFlight build 229 freezes).
     func timeline(for inputs: Inputs) -> [ChatMessage] {
-        if let cachedInputs, cachedInputs == inputs { return cachedResult }
+        if let cachedInputs {
+            if cachedInputs.sharesStorage(with: inputs) { return cachedResult }
+            if cachedInputs == inputs {
+                contentComparisonCount += 1
+                self.cachedInputs = inputs
+                return cachedResult
+            }
+        }
         let result = Self.build(inputs)
         cachedInputs = inputs
         cachedResult = result
@@ -57,6 +87,8 @@ final class ActiveMessagesMemo {
     }
 
     static func build(_ inputs: Inputs) -> [ChatMessage] {
+        let perf = HCPerf.begin(.timelineBuild)
+        defer { HCPerf.end(perf) }
         let visible = (inputs.messages + inputs.pending).filter { message in
             if message.isHiddenFollowUpInTimeline { return false }
             if !message.isFromMe && inputs.queuedFollowUpIds.contains(message.id) { return false }

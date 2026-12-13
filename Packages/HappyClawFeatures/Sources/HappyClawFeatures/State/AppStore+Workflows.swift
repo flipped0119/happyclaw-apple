@@ -52,17 +52,17 @@ extension AppStore {
 
     public var inboxItems: [PendingInboxItem] {
         var localQuestions: [String: PendingInbox.LocalSettledQuestion] = [:]
+        let traces = turnTracesByKey
         for (key, messages) in messagesBySessionKey {
-            var stepsByTurn: [String: [StreamingStep]] = [:]
-            for message in messages {
-                if let turn = message.turnId { stepsByTurn[turn] = turnTracesByKey[turnTraceCacheKey(chatJid: key, turnId: turn)]?.resolvedSteps }
-            }
-            localQuestions[key] = PendingInbox.settledQuestion(messages: messages, stepsByTurn: stepsByTurn)
+            localQuestions[key] = PendingInbox.settledQuestion(messages: messages) { traces[turnTraceCacheKey(chatJid: key, turnId: $0)]?.resolvedSteps }
         }
         let settledQuestions = PendingInbox.mergedSettledQuestions(local: localQuestions,
             server: sharedData.inboxQuestionsStore.serverQuestions, messagesByKey: messagesBySessionKey)
         let ledger = sharedData.automationsStore
-        return PendingInbox.build(workspaces: workspaces, sessions: sessionsByWorkspace, reducers: reducerBySessionKey,
+        // Only sessions waiting on a question contribute a reducer item; reading just those keeps the
+        // badge observer from re-running on every streamed batch of every other session.
+        let reducers = sharedData.waitingQuestionSessionKeys.reduce(into: [String: StreamTurnReducer]()) { $0[$1] = reducerBySessionKey[$1] }
+        return PendingInbox.build(workspaces: workspaces, sessions: sessionsByWorkspace, reducers: reducers,
             runnerStates: runnerStates, workItems: sharedData.workItemsStore.items, automations: ledger.items,
             runs: ledger.runsByID, settledQuestions: settledQuestions)
     }

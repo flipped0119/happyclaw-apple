@@ -73,9 +73,18 @@ public enum PendingInbox {
     /// The unanswered question and the `ingest_sequence` of the message that asked it (nil for a row that
     /// only arrived over the socket, i.e. newer than any REST read).
     public static func settledQuestion(messages: [ChatMessage], stepsByTurn: [String: [StreamingStep]]) -> LocalSettledQuestion? {
+        settledQuestion(messages: messages) { stepsByTurn[$0] }
+    }
+
+    /// Looks steps up only for the trailing replies it reads (it stops at the last user message), so
+    /// a caller need not resolve every turn of a long history first: the inbox badge did that for
+    /// every message of every session on each streamed batch.
+    public static func settledQuestion(
+        messages: [ChatMessage], steps stepsForTurn: (String) -> [StreamingStep]?
+    ) -> LocalSettledQuestion? {
         for message in messages.reversed() where !message.isHiddenFollowUpInTimeline {
             if !message.isFromMe { return nil }
-            let steps = message.turnId.flatMap { stepsByTurn[$0] } ?? message.steps ?? []
+            let steps = message.turnId.flatMap(stepsForTurn) ?? message.steps ?? []
             if let question = steps.last(where: { $0.toolName == "AskUserQuestion" && !($0.questions?.isEmpty ?? true) }) {
                 return LocalSettledQuestion(title: question.questions?.first?.question, ingestSequence: message.ingestSequence)
             }

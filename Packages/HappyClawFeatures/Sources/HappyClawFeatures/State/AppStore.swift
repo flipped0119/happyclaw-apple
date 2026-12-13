@@ -734,10 +734,10 @@ public final class AppStore {
 
     public func isSessionRunning(workspaceJid: String, sessionId: String) -> Bool {
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
-        if let reducer = reducerBySessionKey[key] {
-            if reducer.isInterrupted { return false }
-            if reducer.isStreaming { return true }
-        }
+        // The derived key sets change on run transitions only; the reducers change per token, and
+        // every view and menu reading this re-ran per streamed batch (main menu rebuilt included).
+        if sharedData.interruptedSessionKeys.contains(key) { return false }
+        if sharedData.streamingSessionKeys.contains(key) { return true }
         if runnerStates[key] == "running" { return true }
         if runnerStates[key] == "idle" { return false }
         if let session = sessionsByWorkspace[workspaceJid]?.first(where: { $0.id == sessionId }) {
