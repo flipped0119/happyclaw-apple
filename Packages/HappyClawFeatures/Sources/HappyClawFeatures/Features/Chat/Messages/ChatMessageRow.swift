@@ -451,11 +451,11 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
                 .accessibilityHidden(true)
 
             content
-                .coordinateSpace(name: HCSwipeToQuoteSpace.name)
+                .coordinateSpace(HCSwipeToQuoteSpace.space)
                 .onPreferenceChange(HCSwipeToQuoteExclusionKey.self) { excluded = $0 }
                 .offset(x: offset)
                 .simultaneousGesture(
-                    DragGesture(minimumDistance: 16, coordinateSpace: .named(HCSwipeToQuoteSpace.name))
+                    DragGesture(minimumDistance: 16, coordinateSpace: HCSwipeToQuoteSpace.space)
                         .updating($gestureAlive) { _, state, _ in state = true }
                         .onChanged { value in
                             guard enabled else { return }

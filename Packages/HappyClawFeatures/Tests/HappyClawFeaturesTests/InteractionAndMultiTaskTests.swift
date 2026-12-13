@@ -79,6 +79,16 @@ struct InteractionAndMultiTaskTests {
         #expect(HCSwipeToQuotePolicy.shouldEngage(translation: leftDrag, startLocation: CGPoint(x: 200, y: 200), excluded: []) == true)
         // Outside an excluded area the usual rules still apply.
         #expect(HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: -15, height: 40), startLocation: .zero, excluded: [table]) == false)
+        // Edges: the top-left corner is inside, the far edges are outside (CGRect.contains).
+        #expect(HCSwipeToQuotePolicy.shouldEngage(translation: leftDrag, startLocation: CGPoint(x: 16, y: 120), excluded: [table]) == false)
+        #expect(HCSwipeToQuotePolicy.shouldEngage(translation: leftDrag, startLocation: CGPoint(x: 336, y: 320), excluded: [table]) == true)
+    }
+
+    @Test func onlyScrollersWithMoreContentThanTheirViewportAreExcluded() {
+        #expect(HCSwipeToQuoteSpace.scrolls(contentWidth: 600, viewportWidth: 320))
+        #expect(!HCSwipeToQuoteSpace.scrolls(contentWidth: 320, viewportWidth: 320))
+        #expect(!HCSwipeToQuoteSpace.scrolls(contentWidth: 320.4, viewportWidth: 320))
+        #expect(!HCSwipeToQuoteSpace.scrolls(contentWidth: 200, viewportWidth: 320))
     }
 
     @Test("swipe-to-quote release: flick past half threshold quotes, slow short drag does not, spring inherits velocity")
