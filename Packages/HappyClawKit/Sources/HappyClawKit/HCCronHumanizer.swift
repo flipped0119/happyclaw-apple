@@ -37,6 +37,12 @@ public enum HCCronHumanizer {
         return "\(day) \(time)"
     }
 
+    public static func interval(minutes mins: Int) -> String {
+        if mins % 1440 == 0 { return mins == 1440 ? "每天" : "每 \(mins / 1440) 天" }
+        if mins % 60 == 0 { return mins == 60 ? "每小时" : "每 \(mins / 60) 小时" }
+        return "每 \(mins) 分钟"
+    }
+
     private static func step(_ field: String) -> Int? {
         guard field.hasPrefix("*/"), let n = Int(field.dropFirst(2)), n > 0 else { return nil }
         return n

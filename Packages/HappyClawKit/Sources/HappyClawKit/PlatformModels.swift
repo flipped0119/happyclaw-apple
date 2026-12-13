@@ -147,9 +147,7 @@ public struct AutomationSchedule: Codable, Sendable, Equatable {
         case "interval":
             if let ms = intervalMs {
                 let mins = max(1, ms / 60_000)
-                if mins % 1440 == 0 { return mins == 1440 ? "每天" : "每 \(mins / 1440) 天" }
-                if mins % 60 == 0 { return mins == 60 ? "每小时" : "每 \(mins / 60) 小时" }
-                return "每 \(mins) 分钟"
+                return HCCronHumanizer.interval(minutes: mins)
             }
             return "定时间隔"
         case "once":
@@ -1170,4 +1168,3 @@ public struct SessionModelSelectionState: Sendable, Equatable {
         self.options = options
     }
 }
-
