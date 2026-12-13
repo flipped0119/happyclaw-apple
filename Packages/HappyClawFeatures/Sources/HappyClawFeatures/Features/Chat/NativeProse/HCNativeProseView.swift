@@ -1,0 +1,388 @@
+#if canImport(UIKit)
+import HappyClawCore
+import HappyClawDesignSystem
+import SwiftUI
+import UIKit
+
+/// Fonts and colours of native prose, resolved once from the palette.
+struct HCNativeProseStyle: Equatable {
+    let body: UIFont
+    let quote: UIFont
+    let headings: [UIFont] // level 1, 2, 3+
+    let bullet: UIFont
+    let number: UIFont
+    let primary: UIColor
+    let secondary: UIColor
+    let accent: UIColor
+    let codeBackground: UIColor
+    /// Everything that changes the layout (not the colours): part of the height cache key.
+    let layoutKey: String
+
+    init(palette: HappyClawPalette) {
+        body = palette.proseUIFont(size: 17)
+        quote = palette.proseUIFont(size: 15)
+        headings = [
+            palette.proseUIFont(style: .title3, weight: .bold),
+            palette.proseUIFont(style: .headline, weight: .bold),
+            palette.proseUIFont(style: .subheadline, weight: .semibold),
+        ]
+        bullet = UIFont.preferredFont(forTextStyle: .body).withWeight(.semibold)
+        number = UIFont.monospacedDigitSystemFont(
+            ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .semibold
+        ) // hc-allow-fixed-font: Dynamic Type subheadline size
+        primary = UIColor(palette.textPrimary)
+        secondary = UIColor(palette.textSecondary)
+        accent = UIColor(palette.accent)
+        codeBackground = UIColor(palette.codeBackground)
+        layoutKey = ([body, quote] + headings + [bullet, number]).map { "\($0.fontName)@\($0.pointSize)" }.joined(separator: ",")
+    }
+}
+
+@MainActor
+extension HCNativeProseStyle {
+    private static var last: (palette: HappyClawPalette, category: UIContentSizeCategory, style: HCNativeProseStyle)?
+
+    /// The style for `palette` under the current Dynamic Type size, built once per change.
+    static func shared(_ palette: HappyClawPalette) -> HCNativeProseStyle {
+        let category = UIApplication.shared.preferredContentSizeCategory
+        if let last, last.palette == palette, last.category == category { return last.style }
+        let style = HCNativeProseStyle(palette: palette)
+        last = (palette, category, style)
+        return style
+    }
+}
+
+extension NSAttributedString.Key {
+    /// Link target of native prose (drawn in the accent colour, opened by `HCNativeProseUIView`).
+    static let hcLink = NSAttributedString.Key("io.happyclaw.nativeProse.link")
+}
+
+private extension UIFont {
+    func withWeight(_ weight: UIFont.Weight) -> UIFont {
+        UIFont(descriptor: fontDescriptor.addingAttributes([.traits: [UIFontDescriptor.TraitKey.weight: weight]]), size: pointSize)
+    }
+
+    func adding(_ traits: UIFontDescriptor.SymbolicTraits) -> UIFont {
+        guard let descriptor = fontDescriptor.withSymbolicTraits(fontDescriptor.symbolicTraits.union(traits)) else { return self }
+        return UIFont(descriptor: descriptor, size: pointSize)
+    }
+}
+
+/// Builds the attributed text of a run of Markdown text blocks, matching `MarkdownBlockView`'s
+/// layout: 10 pt between blocks, 4.5 pt line spacing in body text, bullets and numbers hanging.
+enum HCNativeProseText {
+    static let blockSpacing: CGFloat = 10
+    static let bodyLineSpacing: CGFloat = 4.5
+
+    static func build(_ blocks: [MarkdownBlock], style: HCNativeProseStyle) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        for (index, block) in blocks.enumerated() {
+            let isLast = index == blocks.count - 1
+            let piece: NSAttributedString
+            switch block {
+            case let .heading(_, level, text):
+                let font = style.headings[min(max(level, 1), 3) - 1]
+                let paragraph = paragraphStyle(lineSpacing: 0, before: level == 1 ? 6 : 4, isLast: isLast)
+                piece = inline(text, font: font, color: style.primary, paragraph: paragraph, style: style)
+            case let .bullet(_, text):
+                piece = hanging(marker: "•", markerFont: style.bullet, gap: 9, text: text, isLast: isLast, style: style)
+            case let .numbered(_, number, text):
+                piece = hanging(marker: "\(number).", markerFont: style.number, gap: 8, text: text, isLast: isLast, style: style)
+            case let .paragraph(_, text):
+                let paragraph = paragraphStyle(lineSpacing: bodyLineSpacing, before: 0, isLast: isLast)
+                piece = inline(text, font: style.body, color: style.primary, paragraph: paragraph, style: style)
+            case let .blockquote(_, text):
+                let paragraph = paragraphStyle(lineSpacing: 4, before: 0, isLast: isLast)
+                piece = inline(text, font: style.quote, color: style.secondary, paragraph: paragraph, style: style)
+            default:
+                continue
+            }
+            if out.length > 0 { out.append(NSAttributedString(string: "\n")) }
+            out.append(piece)
+        }
+        return out
+    }
+
+    private static func paragraphStyle(lineSpacing: CGFloat, before: CGFloat, isLast: Bool) -> NSMutableParagraphStyle {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = lineSpacing
+        paragraph.paragraphSpacingBefore = before
+        // Text layout adds `lineSpacing` after a paragraph's last line too (SwiftUI `Text` only
+        // between lines): it is part of the gap to the next block.
+        paragraph.paragraphSpacing = isLast ? 0 : max(0, blockSpacing - lineSpacing)
+        // No optimal (CJK-aware) line breaking or hyphenation: building their tokenizers and
+        // dictionaries on the main thread while measuring was a large part of the scroll cost.
+        paragraph.lineBreakStrategy = []
+        paragraph.hyphenationFactor = 0
+        return paragraph
+    }
+
+    private static func hanging(marker: String, markerFont: UIFont, gap: CGFloat, text: String, isLast: Bool, style: HCNativeProseStyle) -> NSAttributedString {
+        let leading: CGFloat = 2
+        let markerWidth = ceil((marker as NSString).size(withAttributes: [.font: markerFont]).width)
+        let indent = leading + markerWidth + gap
+        let paragraph = paragraphStyle(lineSpacing: bodyLineSpacing, before: 0, isLast: isLast)
+        paragraph.firstLineHeadIndent = leading
+        paragraph.headIndent = indent
+        paragraph.tabStops = [NSTextTab(textAlignment: .left, location: indent)]
+        paragraph.defaultTabInterval = indent
+        let out = NSMutableAttributedString(string: marker + "\t", attributes: [
+            .font: markerFont, .foregroundColor: style.secondary, .paragraphStyle: paragraph,
+        ])
+        out.append(inline(text, font: style.body, color: style.primary, paragraph: paragraph, style: style))
+        return out
+    }
+
+    /// Inline Markdown (bold, italic, `code`, strikethrough, links) of one block. Line breaks
+    /// inside a block become line separators, so they keep the block's paragraph spacing.
+    static func inline(_ raw: String, font: UIFont, color: UIColor, paragraph: NSParagraphStyle, style: HCNativeProseStyle) -> NSAttributedString {
+        let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
+        guard let parsed = InlineMarkdown.attributed(raw) else {
+            return NSAttributedString(string: lineSeparated(raw), attributes: base)
+        }
+        let out = NSMutableAttributedString()
+        for run in parsed.runs {
+            var attributes = base
+            let intent = run.inlinePresentationIntent ?? []
+            var runFont = font
+            if intent.contains(.code) {
+                runFont = HappyClawPalette.inlineCodeUIFont(matching: font)
+            } else {
+                var traits: UIFontDescriptor.SymbolicTraits = []
+                if intent.contains(.stronglyEmphasized) { traits.insert(.traitBold) }
+                if intent.contains(.emphasized) { traits.insert(.traitItalic) }
+                if !traits.isEmpty { runFont = font.adding(traits) }
+            }
+            if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            if let link = run.link {
+                // Not `.link`: string drawing paints that the system blue, SwiftUI `Text` the tint.
+                attributes[.hcLink] = link
+                attributes[.foregroundColor] = style.accent
+            }
+            attributes[.font] = runFont
+            out.append(NSAttributedString(string: lineSeparated(String(parsed[run.range].characters)), attributes: attributes))
+        }
+        return out
+    }
+
+    static func lineSeparated(_ text: String) -> String {
+        text.contains("\n") ? text.replacingOccurrences(of: "\n", with: "\u{2028}") : text
+    }
+}
+
+/// Heights of native prose per text and width, so a row measured once never lays its text out
+/// again (scrolling back, reconfigures, reuse).
+@MainActor
+enum HCNativeProseLayout {
+    private static let heights: NSCache<NSString, NSNumber> = {
+        let cache = NSCache<NSString, NSNumber>()
+        cache.countLimit = 8_000
+        return cache
+    }()
+
+    static func key(_ blocks: [MarkdownBlock], style: HCNativeProseStyle) -> String {
+        var hasher = Hasher()
+        for block in blocks { hasher.combine(block.nativeTextFingerprint) }
+        return "\(blocks.count)|\(hasher.finalize())|\(style.layoutKey)"
+    }
+
+    static func height(of text: NSAttributedString, key: String, width: CGFloat) -> CGFloat {
+        guard width > 0, width.isFinite else { return 0 }
+        let cacheKey = "\(key)|\(Int((width * 2).rounded()))" as NSString
+        if let cached = heights.object(forKey: cacheKey) { return CGFloat(cached.doubleValue) }
+        let height = measure(text, width: width)
+        heights.setObject(NSNumber(value: Double(height)), forKey: cacheKey)
+        return height
+    }
+
+    /// Size of `text` laid out without wrapping (code that scrolls sideways, table cells).
+    static func naturalSize(of text: NSAttributedString, key: String) -> CGSize {
+        let cacheKey = "\(key)|natural" as NSString
+        if let cached = naturalSizes.object(forKey: cacheKey) { return cached.cgSizeValue }
+        let rect = text.boundingRect(
+            with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
+        )
+        let size = CGSize(width: ceil(rect.width), height: ceil(rect.height))
+        naturalSizes.setObject(NSValue(cgSize: size), forKey: cacheKey)
+        return size
+    }
+
+    private static let naturalSizes: NSCache<NSString, NSValue> = {
+        let cache = NSCache<NSString, NSValue>()
+        cache.countLimit = 4_000
+        return cache
+    }()
+
+    /// The same string-drawing layout `HCNativeProseUIView.draw` uses.
+    static func measure(_ text: NSAttributedString, width: CGFloat) -> CGFloat {
+        let rect = text.boundingRect(
+            with: CGSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
+        )
+        return ceil(rect.height)
+    }
+}
+
+private extension MarkdownBlock {
+    var nativeTextFingerprint: String {
+        switch self {
+        case let .heading(_, level, text): "h\(level):\(text)"
+        case let .bullet(_, text): "b:\(text)"
+        case let .numbered(_, index, text): "n\(index):\(text)"
+        case let .paragraph(_, text): "p:\(text)"
+        case let .blockquote(_, text): "q:\(text)"
+        default: ""
+        }
+    }
+}
+
+/// Draws attributed prose with string drawing; taps on links go to `openLink`.
+final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate {
+    var text = NSAttributedString() {
+        didSet {
+            guard text != oldValue else { return }
+            hitTester = nil
+            accessibilityLabel = text.string.replacingOccurrences(of: "\u{2028}", with: "\n")
+            hasLinks = Self.containsLinks(text)
+            accessibilityTraits = hasLinks ? [.staticText, .link] : .staticText
+            setNeedsDisplay()
+        }
+    }
+    var openLink: (URL) -> Void = { _ in }
+    private var hasLinks = false
+    private var hitTester: HCNativeProseHitTester?
+    private lazy var tap: UITapGestureRecognizer = {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.delegate = self
+        return tap
+    }()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        contentMode = .redraw
+        isAccessibilityElement = true
+        addGestureRecognizer(tap)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ rect: CGRect) {
+        text.draw(with: bounds, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        setNeedsDisplay()
+    }
+
+    /// Only a tap on a link is this view's; every other touch (long-press menu, swipe to quote,
+    /// scrolling) goes to the row as before.
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === tap else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
+        return hasLinks && link(at: gestureRecognizer.location(in: self)) != nil
+    }
+
+    @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
+        if let url = link(at: recognizer.location(in: self)) { openLink(url) }
+    }
+
+    private func link(at point: CGPoint) -> URL? {
+        let tester = hitTester ?? HCNativeProseHitTester(text: text)
+        hitTester = tester
+        return tester.link(at: point, width: bounds.width)
+    }
+
+    private static func containsLinks(_ text: NSAttributedString) -> Bool {
+        var found = false
+        text.enumerateAttribute(.hcLink, in: NSRange(location: 0, length: text.length)) { value, _, stop in
+            if value != nil { found = true; stop.pointee = true }
+        }
+        return found
+    }
+}
+
+/// TextKit layout of the drawn text, built on the first tap: which link a point is on.
+final class HCNativeProseHitTester {
+    private let storage: NSTextStorage
+    private let manager = NSLayoutManager()
+    private let container = NSTextContainer()
+
+    init(text: NSAttributedString) {
+        storage = NSTextStorage(attributedString: text)
+        container.lineFragmentPadding = 0
+        manager.usesFontLeading = true
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+    }
+
+    func link(at point: CGPoint, width: CGFloat) -> URL? {
+        container.size = CGSize(width: width, height: .greatestFiniteMagnitude)
+        manager.ensureLayout(for: container)
+        guard manager.usedRect(for: container).contains(point) else { return nil }
+        var fraction: CGFloat = 0
+        let index = manager.characterIndex(for: point, in: container, fractionOfDistanceBetweenInsertionPoints: &fraction)
+        guard index < storage.length else { return nil }
+        let glyph = manager.glyphIndexForCharacter(at: index)
+        let lineRect = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+        guard lineRect.insetBy(dx: -4, dy: -4).contains(point) else { return nil }
+        switch storage.attribute(.hcLink, at: index, effectiveRange: nil) {
+        case let url as URL: return url
+        case let string as String: return URL(string: string)
+        default: return nil
+        }
+    }
+}
+
+/// A run of Markdown text blocks drawn natively, sized from `HCNativeProseLayout`'s cache.
+struct HCNativeProseBlocks: UIViewRepresentable {
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.openURL) private var openURL
+    let blocks: [MarkdownBlock]
+
+    func makeUIView(context: Context) -> HCNativeProseUIView {
+        let view = HCNativeProseUIView()
+        view.setContentCompressionResistancePriority(.required, for: .vertical)
+        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        return view
+    }
+
+    func updateUIView(_ view: HCNativeProseUIView, context: Context) {
+        view.text = resolved(context.coordinator).text
+        let openURL = openURL
+        view.openLink = { url in openURL(url) }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: HCNativeProseUIView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        let content = resolved(context.coordinator)
+        return CGSize(width: width, height: HCNativeProseLayout.height(of: content.text, key: content.key, width: width))
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    /// The attributed text, rebuilt only when the blocks or the palette change.
+    private func resolved(_ coordinator: Coordinator) -> (text: NSAttributedString, key: String) {
+        if let cached = coordinator.cached, cached.blocks == blocks, cached.palette == palette {
+            return (cached.text, cached.key)
+        }
+        let style = HCNativeProseStyle.shared(palette)
+        let text = HCNativeProseText.build(blocks, style: style)
+        let key = HCNativeProseLayout.key(blocks, style: style)
+        coordinator.cached = .init(blocks: blocks, palette: palette, text: text, key: key)
+        return (text, key)
+    }
+
+    final class Coordinator {
+        struct Cached {
+            let blocks: [MarkdownBlock]
+            let palette: HappyClawPalette
+            let text: NSAttributedString
+            let key: String
+        }
+        var cached: Cached?
+    }
+}
+#endif

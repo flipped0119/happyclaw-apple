@@ -36,6 +36,45 @@ struct MarkdownProseText: View {
             ? (streamingParser?.blocks(for: content) ?? MarkdownReader.parse(content, cacheResult: false))
             : blocks
         let lastID = current.last?.id
+        streamingParserLifecycle(Group {
+            #if canImport(UIKit)
+            if HCNativeProse.isEnabled(isStreaming: isStreaming, exportMode: exportMode) {
+                nativeBody(current)
+            } else {
+                swiftUIBody(current, lastID: lastID)
+            }
+            #else
+            swiftUIBody(current, lastID: lastID)
+            #endif
+        })
+    }
+
+    #if canImport(UIKit)
+    /// Settled text: runs of paragraphs, headings and list items drawn natively (`HCNativeProse`).
+    private func nativeBody(_ blocks: [MarkdownBlock]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(HCNativeProse.segments(blocks), id: \.id) { segment in
+                switch segment {
+                case let .text(run):
+                    HCNativeProseBlocks(blocks: run)
+                case let .block(.blockquote(id, text)):
+                    HCNativeQuote(block: .blockquote(id: id, text: text))
+                case let .block(.table(_, headers, rows)):
+                    ScrollView(.horizontal) { HCNativeTable(headers: headers, rows: rows) }
+                case let .block(block):
+                    MarkdownBlockView(
+                        block: block, sealed: true, isStreaming: false, allowSelection: allowSelection,
+                        exportMode: exportMode, browserURL: browserURL, foldPart: foldPart
+                    )
+                    .equatable()
+                    .modifier(HCConditionalTextSelection(enabled: allowSelection))
+                }
+            }
+        }
+    }
+    #endif
+
+    private func swiftUIBody(_ current: [MarkdownBlock], lastID: Int?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(current) { block in
                 MarkdownBlockView(
@@ -53,7 +92,10 @@ struct MarkdownProseText: View {
                 .modifier(HCConditionalTextSelection(enabled: allowSelection))
             }
         }
-        .onChange(of: isStreaming, initial: true) { _, streaming in
+    }
+
+    private func streamingParserLifecycle<V: View>(_ content: V) -> some View {
+        content.onChange(of: isStreaming, initial: true) { _, streaming in
             if streaming {
                 if streamingParser == nil { streamingParser = MarkdownStreamingParser() }
             } else if streamingParser != nil {
