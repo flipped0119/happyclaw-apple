@@ -43,6 +43,7 @@ else
   echo "Skipping ci/import_signing_cert.sh --self-test on local dev machine (pass --include-keychain-selftest or set CI=true to run keychain round-trip)."
 fi
 python3 -I ci/opus_review_gate.py --self-test
+python3 -I ci/local_ci_gate.py --self-test
 ruby -ryaml -e 'Dir[".github/workflows/*.yml"].each { |f| YAML.load_file(f) }'
 echo "All CI scripts & workflow YAML checks passed."
 
@@ -63,3 +64,11 @@ done
 
 echo ""
 echo "All guards, CI self-tests, and SwiftPM test suites passed."
+
+# Evidence for the PR (CONTRIBUTING.md): paste this into the PR description and the remote
+# "SwiftPM Unit Tests" job is skipped for this exact diff instead of running the same suites again.
+if git rev-parse --verify -q origin/main >/dev/null 2>&1; then
+  echo ""
+  echo "Local CI record for the PR description:"
+  python3 -I ci/local_ci_gate.py stamp || echo "(no record: see the message above)"
+fi
