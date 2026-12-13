@@ -465,6 +465,10 @@ struct GlassChatComposer: View {
         .animation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion), value: voiceDictation.errorMessage)
         .onChange(of: scene.composerText) { oldValue, newValue in
             voiceDictation.handleComposerTextChanged(from: oldValue, to: newValue)
+            // A composer error clears once you type (Hermex #1695).
+            if voiceDictation.errorMessage != nil, newValue.count > oldValue.count, voiceDictation.state == .idle {
+                voiceDictation.dismissError()
+            }
         }
         .onDisappear {
             voiceDictation.cancel()
@@ -575,50 +579,11 @@ struct GlassChatComposer: View {
     private func trailingActions(streaming: Bool, stopping: Bool, canSend: Bool, compact: Bool) -> some View {
         HCGlassEffectGroup(spacing: 0) {
             HStack(spacing: 0) {
-                // Show follow-up mode toggle only while streaming or when steer mode is active
+                // Follow-up mode while a reply runs: one labelled capsule that toggles 排队 ⇄ 插队
+                // (was an unlabeled 30pt glyph behind a menu).
                 if streaming || scene.composerFollowUpMode == .steer {
-                    Menu {
-                        Button {
-                            if scene.composerFollowUpMode != .queue {
-                                HCHaptics.selection()
-                            }
-                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                scene.composerFollowUpMode = .queue
-                            }
-                        } label: {
-                            Label(
-                                scene.composerFollowUpMode == .queue ? "排队发送（当前）" : "排队发送",
-                                systemImage: scene.composerFollowUpMode == .queue ? "checkmark" : "text.line.last.and.arrowtriangle.forward"
-                            )
-                        }
-
-                        Button {
-                            if scene.composerFollowUpMode != .steer {
-                                HCHaptics.selection()
-                            }
-                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                scene.composerFollowUpMode = .steer
-                            }
-                        } label: {
-                            Label(
-                                scene.composerFollowUpMode == .steer ? "插队引导（当前）" : "插队引导",
-                                systemImage: scene.composerFollowUpMode == .steer ? "checkmark" : "bolt.fill"
-                            )
-                        }
-                    } label: {
-                        let isSteer = scene.composerFollowUpMode == .steer
-                        Image(systemName: isSteer ? "bolt.fill" : "text.line.last.and.arrowtriangle.forward")
-                            .hcFont(.caption, weight: .semibold)
-                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
-                            .hcSymbolReplace()
-                            .foregroundStyle(isSteer ? palette.accent : palette.textSecondary)
-                            .frame(width: 30, height: 30)
-                            .contentShape(Circle())
-                            .background(
-                                Circle().fill(isSteer ? palette.accentSoft : Color.clear)
-                            )
-                    }
-                    .accessibilityLabel(scene.composerFollowUpMode == .steer ? "发送模式：插队引导" : "发送模式：排队发送")
+                    followUpModeToggle
+                        .transition(.hcComposerSwap(reduceMotion: reduceMotion))
                 }
 
                 if !canSend && !streaming || voiceDictation.state != .idle {
@@ -687,6 +652,12 @@ struct GlassChatComposer: View {
                     .help("发送消息（⌘↩）")
                     #endif
                     .hcGlassMorphID("composer-send", in: composerActionNS)
+                    .contextMenu {
+                        if streaming, canSend {
+                            Button { triggerSendDraft(mode: .steer) } label: { Label("插队发送（打断当前回复）", systemImage: "bolt.fill") }
+                            Button { triggerSendDraft(mode: .queue) } label: { Label("排队发送", systemImage: "text.line.last.and.arrowtriangle.forward") }
+                        }
+                    }
                     .transition(.hcComposerSwap(reduceMotion: reduceMotion))
                     .accessibilityLabel(streaming ? "发送追问消息" : "发送消息").accessibilityIdentifier("chat-send-button")
                 }

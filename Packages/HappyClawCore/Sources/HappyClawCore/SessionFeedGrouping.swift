@@ -10,6 +10,9 @@ public enum SessionFeedGrouping {
         case yesterday
         case lastSevenDays
         case earlier
+        /// Conversations waiting on your answer, lifted above everything (Hermex). Only the list
+        /// view adds it; grouping never produces it. Sorts first despite its raw value.
+        case needsYou
 
         public var title: String {
             switch self {
@@ -18,10 +21,14 @@ public enum SessionFeedGrouping {
             case .yesterday: return "昨天"
             case .lastSevenDays: return "7 天内"
             case .earlier: return "更早"
+            case .needsYou: return "等你回复"
             }
         }
 
-        public static func < (lhs: Bucket, rhs: Bucket) -> Bool { lhs.rawValue < rhs.rawValue }
+        public static func < (lhs: Bucket, rhs: Bucket) -> Bool {
+            func order(_ b: Bucket) -> Int { b == .needsYou ? -1 : b.rawValue }
+            return order(lhs) < order(rhs)
+        }
     }
 
     /// The automation runs of one time section, folded into one line ("自动化运行 9 次 · 2 次失败").

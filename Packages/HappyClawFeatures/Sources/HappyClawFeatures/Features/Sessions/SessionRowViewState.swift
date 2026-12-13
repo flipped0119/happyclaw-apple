@@ -221,3 +221,22 @@ struct SessionRowLiveInput: Equatable, Sendable {
         )
     }
 }
+
+extension SessionFeedRenderedSection {
+    /// Rows waiting on your answer move into a leading 等你回复 section (Hermex: "sessions waiting
+    /// for you rise to the top"). A view-level reshuffle over already-rendered sections, so the
+    /// feed's incremental paths are untouched; rows keep their ids and appear exactly once.
+    public static func liftingWaiting(_ sections: [SessionFeedRenderedSection]) -> [SessionFeedRenderedSection] {
+        func waits(_ e: SessionFeedRenderedEntry) -> Bool {
+            if case let .row(state) = e { return state.trailingStatus == .waitingAnswer }
+            return false
+        }
+        let lifted = sections.flatMap { $0.entries.filter(waits) }
+        guard !lifted.isEmpty else { return sections }
+        let rest = sections.compactMap { section -> SessionFeedRenderedSection? in
+            let kept = section.entries.filter { !waits($0) }
+            return kept.isEmpty ? nil : SessionFeedRenderedSection(bucket: section.bucket, entries: kept)
+        }
+        return [SessionFeedRenderedSection(bucket: .needsYou, entries: lifted)] + rest
+    }
+}

@@ -29,12 +29,8 @@ public enum HCToolTraceSummaryPolicy {
         let totalMs = max(0, resolvedThinkingMs) + max(0, toolMs)
 
         if !isStreaming && toolCount >= compactCollapseToolThreshold {
-            let label: String
-            if totalMs > 0 {
-                label = "已执行 \(toolCount) 步 · \(formatDuration(totalMs))"
-            } else {
-                label = "已执行 \(toolCount) 步"
-            }
+            let did = HCToolActivityDescriber.describe(toolSteps) ?? "已执行 \(toolCount) 步"
+            let label = totalMs > 0 ? "\(did) · \(formatDuration(totalMs))" : did
             return Summary(isCompactPill: true, toolStepCount: toolCount, totalDurationMs: totalMs, label: label)
         }
 
@@ -48,7 +44,7 @@ public enum HCToolTraceSummaryPolicy {
                 }
             }
             if toolCount > 0 {
-                parts.append("\(toolCount) 步工具执行")
+                parts.append(HCToolActivityDescriber.describe(toolSteps) ?? "\(toolCount) 步工具执行")
             }
             return Summary(
                 isCompactPill: false,
@@ -190,5 +186,55 @@ public enum HCMultiTaskDelegationPolicy {
     /// Hides background `work_item` worker sessions from home conversation feeds unless actively searching.
     public static func shouldShowSessionInFeed(_ session: SessionInfo, isSearching: Bool) -> Bool {
         SessionFeedVisibility.isListed(session, isSearching: isSearching)
+    }
+}
+
+
+// MARK: - What a tool group did (Hermex: "Tool groups say what they did")
+
+/// Turns a run of tool steps into a short phrase such as `读取 3 个文件、运行 2 条命令`.
+/// Up to three kinds, most frequent first; nil when no step is a recognisable tool.
+public enum HCToolActivityDescriber {
+    enum Kind: Int, CaseIterable {
+        case read, search, edit, command, web, agent, mcp, other
+
+        func phrase(_ n: Int) -> String {
+            switch self {
+            case .read: return "读取 \(n) 个文件"
+            case .search: return "搜索 \(n) 次"
+            case .edit: return "修改 \(n) 个文件"
+            case .command: return "运行 \(n) 条命令"
+            case .web: return "访问网页 \(n) 次"
+            case .agent: return "派出 \(n) 个子任务"
+            case .mcp: return "调用 \(n) 个扩展工具"
+            case .other: return "其他 \(n) 步"
+            }
+        }
+    }
+
+    static func kind(of step: StreamingStep) -> Kind? {
+        guard step.kind == .tool || step.kind == .task else { return nil }
+        if step.kind == .task { return .agent }
+        let raw = (step.toolName ?? step.skillName ?? step.title ?? "").lowercased()
+        if raw.hasPrefix("mcp__") || raw.contains("mcp") { return .mcp }
+        if raw.contains("bash") || raw.contains("shell") || raw.contains("terminal") || raw.contains("exec") { return .command }
+        if raw.contains("edit") || raw.contains("write") || raw.contains("patch") || raw.contains("notebook") { return .edit }
+        if raw.contains("grep") || raw.contains("glob") || raw.contains("search") { return raw.contains("web") ? .web : .search }
+        if raw.contains("read") { return .read }
+        if raw.contains("web") || raw.contains("fetch") || raw.contains("browser") { return .web }
+        if raw.contains("agent") || raw.contains("workflow") || raw.contains("task") { return .agent }
+        return .other
+    }
+
+    public static func describe(_ steps: [StreamingStep]) -> String? {
+        var counts: [Kind: Int] = [:]
+        for step in steps { if let k = kind(of: step) { counts[k, default: 0] += 1 } }
+        guard !counts.isEmpty else { return nil }
+        let ranked = counts.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key.rawValue < $1.key.rawValue }
+        let named = ranked.filter { $0.key != .other }
+        var parts = named.prefix(3).map { $0.key.phrase($0.value) }
+        let rest = ranked.reduce(0) { $0 + $1.value } - named.prefix(3).reduce(0) { $0 + $1.value }
+        if rest > 0 { parts.append(Kind.other.phrase(rest)) }
+        return parts.joined(separator: "、")
     }
 }
