@@ -59,14 +59,18 @@ struct QueuedFollowUpsPanel: View {
                             .hcScaledFont(size: 9, weight: .semibold)
                     }
                     .foregroundStyle(palette.textMuted)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: HCComposerHitTarget.minimum)
+                    .contentShape(Rectangle())
                 }
+                .padding(.vertical, -12)
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 9)
-            .padding(.bottom, isCollapsed ? 8 : 6)
+            // Aligned with the card's text inset (persona's top accessory, fused into the card).
+            .padding(.leading, 16)
+            .padding(.trailing, 8)
+            .padding(.top, 12)
+            .padding(.bottom, isCollapsed ? 12 : 8)
 
             if !isCollapsed {
                 if sizing.usesScrollView, let fixedHeight = sizing.fixedHeight {
@@ -75,21 +79,21 @@ struct QueuedFollowUpsPanel: View {
                             .padding(.vertical, 2)
                     }
                     .frame(height: fixedHeight)
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, sizing.showFooterHint ? 6 : 8)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, sizing.showFooterHint ? 6 : 10)
                 } else {
                     queuedRowsStack
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 8)
-                        .padding(.bottom, sizing.showFooterHint ? 6 : 8)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, sizing.showFooterHint ? 6 : 10)
                 }
 
                 if sizing.showFooterHint, !HCPlatform.isMac {  // the header already says it on the Mac
                     Text("所有排队消息将在当前回复结束后合并发送")
                         .hcScaledFont(size: 11)
                         .foregroundStyle(palette.textMuted)
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 8)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 10)
                 }
             }
         }
