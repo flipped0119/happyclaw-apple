@@ -35,6 +35,9 @@ name: iOS CI
 
 on:
   pull_request:
+    # `edited`: the local CI record (ci/local_ci_gate.py) is pasted after the push, so a description
+    # edit must start a run that can see it (the concurrency group cancels the one in flight).
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
   workflow_dispatch:
@@ -99,7 +102,8 @@ permissions:
 jobs:
   # Pull requests only: does this PR change anything besides documentation? The macOS jobs read
   # `code`; anything other than an explicit 'false' (including a failed or skipped detection) means
-  # they run. Lists files through the API, so no checkout is needed.
+  # they run. Lists files through the API; the base commit is checked out only for code PRs, to
+  # verify a local CI record (`local_ci`, see below).
   changes:
     name: Detect code changes
     if: ${{ github.event_name == 'pull_request' }}
@@ -111,6 +115,7 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
       mutation: ${{ steps.filter.outputs.mutation }}
+      local_ci: ${{ steps.local.outputs.verified }}
     steps:
       - name: Classify changed files
         id: filter
@@ -132,6 +137,34 @@ jobs:
               - '!.github/dependabot.yml'
             mutation:
               - 'Packages/*/Sources/**/*.swift'
+      # A PR description carrying a passing local `ci/run_all_tests.sh` record for this exact diff
+      # (ci/local_ci_gate.py) skips "SwiftPM Unit Tests": the same suites on the same Mac. The
+      # script runs from the base commit, never the PR; any failure here just means the job runs.
+      - uses: actions/checkout@v4
+        if: steps.filter.outputs.code == 'true'
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+      - name: Check local CI record
+        id: local
+        if: steps.filter.outputs.code == 'true'
+        continue-on-error: true
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          echo "verified=false" >> "$GITHUB_OUTPUT"
+          [ -f ci/local_ci_gate.py ] || { echo "::notice::Base commit predates local CI records."; exit 0; }
+          git fetch --no-tags origin "+refs/pull/${PR}/head:refs/remotes/pr/head"
+          test "$(git rev-parse refs/remotes/pr/head)" = "$HEAD"
+          body="$(mktemp)"; printf '%s' "$BODY" > "$body"
+          if python3 -I -B ci/local_ci_gate.py verify --body-file "$body" --base "$BASE" --head "$HEAD"; then
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Local ci/run_all_tests.sh record matches this diff; SwiftPM Unit Tests are skipped."
+          fi
 
   pick-runner:
     name: Pick runner
@@ -236,9 +269,10 @@ jobs:
   kit-tests:
     name: SwiftPM Unit Tests
     needs: [changes, pick-runner, repo-checks]
-    # Runs on every pull request that changes code (docs-only PRs skip it), releases (`inputs.full`)
+    # Runs on every pull request that changes code (docs-only PRs and PRs with a matching local
+    # `ci/run_all_tests.sh` record skip it), releases (`inputs.full`)
     # and manual stage checks (`workflow_dispatch` with `run_macos: true`).
-    if: ${{ !cancelled() && (inputs.full || (github.event_name == 'workflow_dispatch' && inputs.run_macos && needs.repo-checks.result == 'success') || (github.event_name == 'pull_request' && (needs.repo-checks.result != 'success' || needs.changes.outputs.code != 'false'))) }}
+    if: ${{ !cancelled() && (inputs.full || (github.event_name == 'workflow_dispatch' && inputs.run_macos && needs.repo-checks.result == 'success') || (github.event_name == 'pull_request' && (needs.repo-checks.result != 'success' || (needs.changes.outputs.code != 'false' && needs.changes.outputs.local_ci != 'true')))) }}
     runs-on: ${{ needs.repo-checks.result == 'success' && fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.full && 35 || 20 }}
 
@@ -495,7 +529,7 @@ jobs:
   mutation:
     name: Mutation Tests (changed files)
     needs: [changes, pick-runner, repo-checks, kit-tests, build]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.repo-checks.result == 'success' && needs.kit-tests.result == 'success' && needs.build.result == 'success' && needs.changes.outputs.mutation == 'true' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.repo-checks.result == 'success' && (needs.kit-tests.result == 'success' || (needs.kit-tests.result == 'skipped' && needs.changes.outputs.local_ci == 'true')) && needs.build.result == 'success' && needs.changes.outputs.mutation == 'true' }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
     # Each mutant is one `swift test` run of its package. A PR that touches many or very large files
     # hits this limit; the job then ends without a summary, and the author can run the script locally

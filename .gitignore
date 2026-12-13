@@ -20,3 +20,6 @@ Apps/Widgets/HappyClawWidgets.generated.entitlements
 Packages/*_mutated*/
 Packages/*_muter_logs/
 Packages/*/muter.conf.yml
+
+# Python bytecode (ci/*.py import each other)
+__pycache__/
