@@ -44,62 +44,119 @@ struct HCShareCardDocument {
 
     var contentWidth: CGFloat { HCShareCardLayout.contentWidth(style: style, cardWidth: cardWidth) }
 
-    /// Lays out `content`: measures the unwrapped width of every table and code block, picks the
-    /// card width, plans table columns and keeps only the blocks that fit in `maxBodyHeight`.
-    /// Callers check `HCShareCardLayout.fitsCard` first.
+    /// Lays out `content`: caps each block's text, measures the unwrapped width of every table
+    /// and code block, picks the card width, plans table columns and keeps only the blocks that
+    /// fit in `maxBodyHeight`. Callers check `HCShareCardLayout.fitsCard` first.
     @MainActor
     static func make(content: String, header: HCShareCardHeader, theme: HCShareCardTheme,
                      style: HCShareCardLayout.Style, images: [Int: HCShareCardImage],
                      maxBodyHeight: CGFloat = HCShareCardLayout.maxBodyHeight) -> HCShareCardDocument {
-        let blocks = MarkdownReader.parse(content)
-        var naturalColumns: [Int: [CGFloat]] = [:]
+        let capped = HCShareCardTrim.capped(MarkdownReader.parse(content))
+        let listDepths = MarkdownReader.listDepths(content)
+        var natural = NaturalWidths(theme: theme)
+
+        // Lays `blocks` out at the width they need and cuts them at `maxBodyHeight`. Code is
+        // measured unhighlighted: highlighting only adds colour.
+        func pass(_ blocks: [MarkdownBlock]) -> (draft: HCShareCardDocument, cut: HCShareCardLayout.Truncation) {
+            let cardWidth = HCShareCardLayout.cardWidth(style: style, naturalContentWidth: natural.widest(blocks))
+            let available = HCShareCardLayout.contentWidth(style: style, cardWidth: cardWidth)
+            let draft = HCShareCardDocument(blocks: blocks, listDepths: listDepths, images: images,
+                                            tableColumns: natural.columns(blocks, available: available), codeText: [:],
+                                            theme: theme, header: header, style: style, cardWidth: cardWidth,
+                                            bodyClipped: false, maxBodyHeight: maxBodyHeight)
+            let cut = HCShareCardLayout.truncation(
+                count: blocks.count, maxHeight: maxBodyHeight,
+                spacing: { HCShareCardMarkdown.spacing(before: blocks[$0], after: blocks[$0 - 1]) },
+                measure: { HCShareCardMeasure.size(of: HCShareCardMarkdown(document: draft, range: $0), width: available).height }
+            )
+            return (draft, cut)
+        }
+
+        var (draft, cut) = pass(capped.blocks)
+        var blocks = Array(capped.blocks.prefix(cut.kept))
+        let clipped = capped.cut || cut.clipped
+        if cut.clipped, natural.widest(blocks) < natural.widest(capped.blocks) {
+            // A dropped table or code block widened the card: lay the kept blocks out at the
+            // narrower width, once (they only get taller, so the cut moves up, never down).
+            let narrower = HCShareCardLayout.cardWidth(style: style, naturalContentWidth: natural.widest(blocks))
+            if narrower < draft.cardWidth {
+                (draft, cut) = pass(blocks)
+                blocks = Array(blocks.prefix(cut.kept))
+            }
+        }
+        if let top = cut.crossingTop, let last = blocks.indices.last {
+            // Of the block crossing the cut only about what shows above it is kept.
+            let budget = HCShareCardTrim.bytesFilling(height: maxBodyHeight - top, width: draft.contentWidth)
+            blocks[last] = HCShareCardTrim.trim(blocks[last], maxBytes: budget).block
+        }
+        // Only the kept blocks are highlighted and stay in the view tree: every later layout
+        // (preview, export, each band) is bounded by `maxBodyHeight` however long the reply is.
         var codeText: [Int: AttributedString] = [:]
+        for case .codeBlock(let id, let language, let code) in blocks {
+            codeText[id] = HCShareCardCodeBlock.highlighted(code, language: language, theme: theme)
+        }
+        let ids = Set(blocks.map(\.id))
+        return HCShareCardDocument(blocks: blocks, listDepths: listDepths.filter { ids.contains($0.key) },
+                                   images: images.filter { ids.contains($0.key) },
+                                   tableColumns: draft.tableColumns.filter { ids.contains($0.key) },
+                                   codeText: codeText, theme: theme, header: header, style: style,
+                                   cardWidth: draft.cardWidth, bodyClipped: clipped, maxBodyHeight: maxBodyHeight)
+    }
+}
+
+/// Unwrapped widths of a reply's tables and code blocks, each measured once.
+@MainActor
+private struct NaturalWidths {
+    let theme: HCShareCardTheme
+    /// Cell widths of each table, by block id.
+    private var tables: [Int: [CGFloat]] = [:]
+    /// Width of each code block with its padding and border, by block id.
+    private var code: [Int: CGFloat] = [:]
+
+    init(theme: HCShareCardTheme) { self.theme = theme }
+
+    /// The widest table or code block of `blocks`, measuring those not seen yet.
+    mutating func widest(_ blocks: [MarkdownBlock]) -> CGFloat {
         var widest: CGFloat = 0
         for block in blocks {
             switch block {
             case .table(let id, let headers, let rows):
-                let columns = headers.indices.map { column in
-                    HCShareCardMeasure.idealSize(of: VStack(alignment: .leading, spacing: 0) {
-                        HCShareCardTable.cell(headers[column], header: true, theme: theme)
-                        ForEach(Array(rows.enumerated()), id: \.offset) { _, cells in
-                            HCShareCardTable.cell(column < cells.count ? cells[column] : "", header: false, theme: theme)
-                        }
-                    }).width
+                widest = max(widest, HCShareCardLayout.naturalTableWidth(cells(id: id, headers: headers, rows: rows)))
+            case .codeBlock(let id, _, let source):
+                if code[id] == nil {
+                    let text = HCShareCardCodeBlock.codeText(AttributedString(source), theme: theme)
+                    code[id] = HCShareCardMeasure.idealSize(of: text).width + 2 * HCShareCardCodeBlock.padding + 2
                 }
-                naturalColumns[id] = columns
-                widest = max(widest, HCShareCardLayout.naturalTableWidth(columns))
-            case .codeBlock(let id, let language, let code):
-                let text = HCShareCardCodeBlock.highlighted(code, language: language, theme: theme)
-                codeText[id] = text
-                let width = HCShareCardMeasure.idealSize(of: HCShareCardCodeBlock.codeText(text, theme: theme)).width
-                widest = max(widest, width + 2 * HCShareCardCodeBlock.padding + 2)
+                widest = max(widest, code[id] ?? 0)
             default:
                 break
             }
         }
-        let cardWidth = HCShareCardLayout.cardWidth(style: style, naturalContentWidth: widest)
-        let available = HCShareCardLayout.contentWidth(style: style, cardWidth: cardWidth)
-        let columns = naturalColumns.mapValues { HCShareCardLayout.tableColumnWidths(natural: $0, available: available) }
-        let draft = HCShareCardDocument(blocks: blocks, listDepths: MarkdownReader.listDepths(content), images: images,
-                                        tableColumns: columns, codeText: codeText, theme: theme, header: header,
-                                        style: style, cardWidth: cardWidth, bodyClipped: false,
-                                        maxBodyHeight: maxBodyHeight)
-        let cut = HCShareCardLayout.truncation(
-            count: blocks.count, maxHeight: maxBodyHeight,
-            spacing: { HCShareCardMarkdown.spacing(before: blocks[$0], after: blocks[$0 - 1]) },
-            measure: { HCShareCardMeasure.size(of: HCShareCardMarkdown(document: draft, range: $0), width: available).height }
-        )
-        guard cut.clipped else { return draft }
-        // Only the kept blocks stay in the view tree: every later layout (preview, export, each
-        // band) is bounded by `maxBodyHeight` however long the reply is.
-        let kept = Array(blocks.prefix(cut.kept))
-        let ids = Set(kept.map(\.id))
-        return HCShareCardDocument(blocks: kept, listDepths: draft.listDepths.filter { ids.contains($0.key) },
-                                   images: images.filter { ids.contains($0.key) },
-                                   tableColumns: columns.filter { ids.contains($0.key) },
-                                   codeText: codeText.filter { ids.contains($0.key) }, theme: theme, header: header,
-                                   style: style, cardWidth: cardWidth, bodyClipped: true,
-                                   maxBodyHeight: maxBodyHeight)
+        return widest
+    }
+
+    /// Planned cell widths of the tables of `blocks` in `available` width.
+    mutating func columns(_ blocks: [MarkdownBlock], available: CGFloat) -> [Int: [CGFloat]] {
+        var result: [Int: [CGFloat]] = [:]
+        for case .table(let id, let headers, let rows) in blocks {
+            result[id] = HCShareCardLayout.tableColumnWidths(natural: cells(id: id, headers: headers, rows: rows), available: available)
+        }
+        return result
+    }
+
+    private mutating func cells(id: Int, headers: [String], rows: [[String]]) -> [CGFloat] {
+        if let known = tables[id] { return known }
+        let theme = theme
+        let measured = headers.indices.map { column in
+            HCShareCardMeasure.idealSize(of: VStack(alignment: .leading, spacing: 0) {
+                HCShareCardTable.cell(headers[column], header: true, theme: theme)
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, cells in
+                    HCShareCardTable.cell(column < cells.count ? cells[column] : "", header: false, theme: theme)
+                }
+            }).width
+        }
+        tables[id] = measured
+        return measured
     }
 }
 

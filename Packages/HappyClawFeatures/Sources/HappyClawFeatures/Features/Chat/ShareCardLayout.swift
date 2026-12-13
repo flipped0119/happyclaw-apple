@@ -121,6 +121,16 @@ enum HCShareCardLayout {
     /// Blocks laid out together per measurement before falling back to one at a time.
     static let truncationGroup = 16
 
+    /// Where the body is cut.
+    struct Truncation: Equatable {
+        /// Leading blocks drawn.
+        let kept: Int
+        /// Blocks were dropped or the last one crosses the limit.
+        let clipped: Bool
+        /// Top of the last kept block when it crosses the limit (it is drawn clipped).
+        let crossingTop: CGFloat?
+    }
+
     /// How many leading blocks the card draws so its body is at most `maxHeight` tall.
     ///
     /// Blocks are kept through the first one that crosses `maxHeight` (it is drawn clipped, so
@@ -129,7 +139,7 @@ enum HCShareCardLayout {
     /// above a block after the first. Blocks are measured `group` at a time and one at a time only
     /// inside the group that crosses, so a short reply is one measurement.
     static func truncation(count: Int, maxHeight: CGFloat, group: Int = truncationGroup,
-                           spacing: (Int) -> CGFloat, measure: (Range<Int>) -> CGFloat) -> (kept: Int, clipped: Bool) {
+                           spacing: (Int) -> CGFloat, measure: (Range<Int>) -> CGFloat) -> Truncation {
         let group = max(1, group)
         var bottom: CGFloat = 0
         var start = 0
@@ -145,13 +155,14 @@ enum HCShareCardLayout {
             for index in start..<end {
                 let gap = index == 0 ? 0 : spacing(index)
                 // Starts at or below the cut: nothing of it would show.
-                if index > 0, bottom + gap >= maxHeight { return (index, true) }
-                bottom += gap + measure(index..<index + 1)
-                if bottom > maxHeight { return (index + 1, true) }
+                if index > 0, bottom + gap >= maxHeight { return Truncation(kept: index, clipped: true, crossingTop: nil) }
+                let top = bottom + gap
+                bottom = top + measure(index..<index + 1)
+                if bottom > maxHeight { return Truncation(kept: index + 1, clipped: true, crossingTop: top) }
             }
             start = end
         }
-        return (count, false)
+        return Truncation(kept: count, clipped: false, crossingTop: nil)
     }
 
     // MARK: Export

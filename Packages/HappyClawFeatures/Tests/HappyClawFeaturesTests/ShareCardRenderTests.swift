@@ -202,6 +202,59 @@ struct ShareCardRenderTests {
         #expect(card.height > HCShareCardLayout.maxBodyHeight)
     }
 
+    /// UTF-8 bytes of text the document keeps in its view tree.
+    private func keptBytes(_ document: HCShareCardDocument) -> Int {
+        document.blocks.reduce(0) { $0 + HCShareCardTrim.textBytes($1) }
+    }
+
+    @Test func oneHugeBlockKeepsOnlyACappedPart() async throws {
+        let paragraph = String(repeating: "一整段很长的回复，没有任何空行。", count: 4_300)
+        let code = "```swift\n" + String(repeating: "let value = \"text\" // comment\n", count: 6_500) + "```"
+        for content in [paragraph, code, "开头一段。\n\n" + paragraph + "\n\n结尾一段。"] {
+            #expect(content.utf8.count > 190_000 && HCShareCardLayout.fitsCard(content))
+            let document = HCShareCardDocument.make(content: content, header: header, theme: theme(), style: .wide, images: [:])
+            // At most one capped block (plus the short opening paragraph) stays in the view tree.
+            #expect(keptBytes(document) <= HCShareCardTrim.maxBlockBytes + 64)
+            // The fade and the export-Markdown note are drawn, and nothing after the cut block.
+            #expect(document.bodyClipped)
+            #expect(!document.blocks.contains { $0 == .paragraph(id: $0.id, text: "结尾一段。") })
+        }
+        let document = HCShareCardDocument.make(content: paragraph, header: header, theme: theme(), style: .wide, images: [:])
+        let result = try await HCShareCardExporter.export(document, maxPixels: 4_000_000)
+        let image = try decode(result.png)
+        try expectFramed(image, document: document, scale: result.plan.scale)
+        dump(result.png, "card-huge-block-wide-light")
+    }
+
+    @Test func blockCrossingTheCutKeepsAboutWhatShows() {
+        let crossing = String(repeating: "越过截断线的段落。", count: 1_100) // about 30 KB, under the block cap
+        let content = (0..<3).map { "第 \($0) 段：短内容。" }.joined(separator: "\n\n") + "\n\n" + crossing
+        let document = HCShareCardDocument.make(content: content, header: header, theme: theme(), style: .wide,
+                                                images: [:], maxBodyHeight: 600)
+        #expect(document.bodyClipped)
+        #expect(document.blocks.count == 4)
+        let last = HCShareCardTrim.textBytes(document.blocks[3])
+        #expect(last < crossing.utf8.count / 2)
+        // Still reaches the cut: the body fills its full height under the fade.
+        let body = HCShareCardMeasure.size(of: HCShareCardMarkdown(document: document), width: document.contentWidth).height
+        #expect(body > 600)
+    }
+
+    @Test func droppedWideTableDoesNotWidenTheCard() {
+        let wideRow = (0..<8).map { _ in "很宽的单元格内容" }
+        let table = "| " + wideRow.joined(separator: " | ") + " |\n|" + String(repeating: " --- |", count: 8) + "\n| "
+            + wideRow.joined(separator: " | ") + " |"
+        let prose = (0..<40).map { "第 \($0) 段：" + String(repeating: "很长的内容。", count: 20) }.joined(separator: "\n\n")
+        let code = "```swift\nlet dropped = \"" + String(repeating: "x", count: 300) + "\"\n```"
+        let alone = HCShareCardDocument.make(content: table, header: header, theme: theme(), style: .wide, images: [:])
+        #expect(alone.cardWidth > HCShareCardLayout.defaultWidth)
+        let document = HCShareCardDocument.make(content: prose + "\n\n" + table + "\n\n" + code, header: header,
+                                                theme: theme(), style: .wide, images: [:], maxBodyHeight: 600)
+        #expect(document.bodyClipped)
+        #expect(document.tableColumns.isEmpty && document.codeText.isEmpty)
+        #expect(document.cardWidth == HCShareCardLayout.defaultWidth)
+    }
+
     @Test func tablesStayInsideTheTextColumn() throws {
         let wide = String(repeating: "很长的单元格内容 ", count: 6)
         let content = """
