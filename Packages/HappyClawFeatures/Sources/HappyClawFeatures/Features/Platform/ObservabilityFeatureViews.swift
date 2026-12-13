@@ -219,6 +219,8 @@ struct MonitorFeatureView: View {
                 Text("自动通过 MetricKit 与异常捕获收集崩溃堆栈并持久化脱敏运行日志（已自动剔除 Token、Cookie 与 API Key），支持一键分享或上传排查。")
             }
 
+            HangReportsSection(model: model)
+
             Section {
                 if model.diagnostics.isEmpty {
                     Text("暂无最近网络或连接事件")

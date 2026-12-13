@@ -51,6 +51,41 @@ struct LocalDiagnosticsScreenModelTests {
         #expect(model.crashReports.isEmpty)
     }
 
+    @Test("卡顿报告：读取、导出为可分享文件、清空；离页时清除")
+    func hangReportsLoadExportAndClear() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("hc-hangs-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = HCPerformanceReportStore(directory: directory)
+        let center = HCCrashDiagnosticsCenter(baseDirectory: directory.appendingPathComponent("crashes"), performanceStore: store)
+        let watchdog = HCHangWatchdog(store: store)
+        store.append(HCPerformanceReport(source: .watchdog, durationMs: 640, appVersion: "1 (229)", osVersion: "27",
+                                         summary: "主线程无响应 640ms · list.snapshot_apply", mainThreadStack: ["HappyClaw +0x10 apply"]))
+        let model = LocalDiagnosticsScreenModel(log: HCDiagnosticsLog(logDirectory: directory.appendingPathComponent("logs")),
+                                                crashCenter: center, watchdog: watchdog)
+        #expect(model.performanceReports.isEmpty)
+
+        await model.reload()
+        #expect(model.performanceReports.map(\.durationMs) == [640])
+        #expect(model.sessionHangTotals.count == 0)
+
+        await model.prepareHangReport(appVersion: "1 (229)")
+        let url = try #require(model.hangReportURL)
+        let text = try String(contentsOf: url, encoding: .utf8)
+        #expect(text.contains("App 1 (229)"))
+        #expect(text.contains("640ms"))
+        #expect(text.contains("HappyClaw +0x10 apply"))
+
+        model.resetScreen()
+        #expect(model.performanceReports.isEmpty)
+        #expect(model.hangReportURL == nil)
+
+        await model.reload()
+        model.clearPerformanceReports()
+        #expect(model.performanceReports.isEmpty)
+        store.flush()
+        #expect(HCPerformanceReportStore(directory: directory).load().isEmpty)
+    }
+
     @Test("用户发起的诊断写入离页后继续，账号或目标失效时取消",
           arguments: [false, true], [false, true])
     func diagnosticsWriteSurvivesScreenExit(upload: Bool, invalidateTarget: Bool) async throws {

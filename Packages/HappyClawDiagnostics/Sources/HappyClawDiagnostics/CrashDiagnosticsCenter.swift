@@ -42,13 +42,16 @@ public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
 
     private let lock = NSLock()
     private let baseDirectory: URL
+    /// Where MetricKit hang / CPU / disk-write diagnostics go (shared with `HCHangWatchdog`).
+    public let performanceStore: HCPerformanceReportStore
     private let maxStoredReports = 10
     private var isInstalled = false
 
     private nonisolated(unsafe) static var activeExceptionFileURL: URL?
     private nonisolated(unsafe) static var previousExceptionHandler: (@convention(c) (NSException) -> Void)?
 
-    public init(baseDirectory: URL? = nil) {
+    public init(baseDirectory: URL? = nil, performanceStore: HCPerformanceReportStore = .shared) {
+        self.performanceStore = performanceStore
         if let baseDirectory {
             self.baseDirectory = baseDirectory
         } else if let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
@@ -68,8 +71,9 @@ public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
     }
 
     /// Registers MetricKit subscriber + uncaught NSException handler once at app launch,
-    /// and promotes any crash captured during the previous session into structured records.
-    public func install() {
+    /// promotes any crash captured during the previous session into structured records, and
+    /// starts the main-thread hang watchdog (`HCHangWatchdog`).
+    public func install(startsHangWatchdog: Bool = true) {
         let shouldInstall = lock.withLock { () -> Bool in
             guard !isInstalled else { return false }
             isInstalled = true
@@ -83,7 +87,18 @@ public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
 
         #if canImport(MetricKit)
         MXMetricManager.shared.add(self)
+        // As Persona's `DevMetrics` does: pick up the diagnostics the system still holds from
+        // before this launch (hangs, CPU and disk-write exceptions), deduplicated by content.
+        let past = MXMetricManager.shared.pastDiagnosticPayloads
+        if !past.isEmpty {
+            DispatchQueue.global(qos: .utility).async { [self] in
+                for payload in past { recordPerformanceDiagnostics(in: payload) }
+            }
+        }
         #endif
+        if startsHangWatchdog, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            HCHangWatchdog.shared.start()
+        }
 
         Self.activeExceptionFileURL = uncaughtExceptionFileURL
         Self.previousExceptionHandler = NSGetUncaughtExceptionHandler()
@@ -201,6 +216,15 @@ public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
             }
         }
 
+        let stalls = performanceStore.load()
+        lines.append("")
+        lines.append("=== Main-Thread Hangs & Performance Reports (\(stalls.count)) ===")
+        if stalls.isEmpty {
+            lines.append("(No hangs recorded on device)")
+        } else {
+            for report in stalls.prefix(20) { lines.append(report.formatted) }
+        }
+
         lines.append("")
         lines.append("=== Recent Redacted Client Logs ===")
         let liveLogs = HCDiagnosticsLog.shared.formattedReport(limit: 150)
@@ -275,6 +299,7 @@ public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
 extension HCCrashDiagnosticsCenter: MXMetricManagerSubscriber {
     public func didReceive(_ payloads: [MXDiagnosticPayload]) {
         for payload in payloads {
+            recordPerformanceDiagnostics(in: payload)
             guard let crashes = payload.crashDiagnostics, !crashes.isEmpty else { continue }
             for crash in crashes {
                 let jsonData = crash.jsonRepresentation()
@@ -298,6 +323,50 @@ extension HCCrashDiagnosticsCenter: MXMetricManagerSubscriber {
                 )
             }
         }
+    }
+
+    /// Hang, CPU-exception and disk-write-exception diagnostics carry call-stack trees; keep them
+    /// next to the watchdog's own hang reports so one export holds every stall.
+    private func recordPerformanceDiagnostics(in payload: MXDiagnosticPayload) {
+        for hang in payload.hangDiagnostics ?? [] {
+            let ms = Int(hang.hangDuration.converted(to: .milliseconds).value)
+            let json = hang.jsonRepresentation()
+            performanceStore.appendIfNew(HCPerformanceReport(
+                id: Self.digestID(json), capturedAt: payload.timeStampEnd, source: .metricKitHang, durationMs: ms, appVersion: hang.applicationVersion,
+                osVersion: hang.metaData.osVersion, summary: "MetricKit 卡顿 \(ms)ms",
+                detail: Self.jsonText(json, fallback: hang.description)
+            ))
+        }
+        for cpu in payload.cpuExceptionDiagnostics ?? [] {
+            let seconds = Int(cpu.totalCPUTime.converted(to: .seconds).value)
+            let json = cpu.jsonRepresentation()
+            performanceStore.appendIfNew(HCPerformanceReport(
+                id: Self.digestID(json), capturedAt: payload.timeStampEnd, source: .metricKitCPU, durationMs: nil, appVersion: cpu.applicationVersion,
+                osVersion: cpu.metaData.osVersion, summary: "MetricKit CPU 超限（累计 \(seconds)s）",
+                detail: Self.jsonText(json, fallback: cpu.description)
+            ))
+        }
+        for write in payload.diskWriteExceptionDiagnostics ?? [] {
+            let mb = Int(write.totalWritesCaused.converted(to: .megabytes).value)
+            let json = write.jsonRepresentation()
+            performanceStore.appendIfNew(HCPerformanceReport(
+                id: Self.digestID(json), capturedAt: payload.timeStampEnd, source: .metricKitDiskWrite, durationMs: nil, appVersion: write.applicationVersion,
+                osVersion: write.metaData.osVersion, summary: "MetricKit 磁盘写入超限（\(mb)MB）",
+                detail: Self.jsonText(json, fallback: write.description)
+            ))
+        }
+    }
+
+    /// A stable id for one diagnostic (FNV-1a over its JSON, as Persona's `DevMetrics.digest`),
+    /// so a payload delivered again is recognized.
+    static func digestID(_ data: Data) -> String {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in data { hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3 }
+        return "mk-" + String(hash, radix: 16)
+    }
+
+        private static func jsonText(_ data: Data, fallback: String) -> String {
+        String((String(data: data, encoding: .utf8) ?? fallback).prefix(20_000))
     }
 }
 #endif

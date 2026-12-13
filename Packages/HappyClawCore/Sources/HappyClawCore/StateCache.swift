@@ -1,4 +1,5 @@
 import Foundation
+import HappyClawKit
 
 /// Serial background disk cache modeled after Persona's `StateCache` (MIT):
 /// - Every screen paints immediately from the last known on-disk snapshot on cold start / tab switch (SWR).
@@ -91,7 +92,7 @@ public enum HCStateCache {
             guard currentGeneration(for: dir) == expectedGeneration else {
                 return
             }
-            guard let data = try? encoder.encode(value) else {
+            guard let data = HCPerf.measure(.messageCacheWrite, { try? encoder.encode(value) }) else {
                 return
             }
             guard currentGeneration(for: dir) == expectedGeneration else {

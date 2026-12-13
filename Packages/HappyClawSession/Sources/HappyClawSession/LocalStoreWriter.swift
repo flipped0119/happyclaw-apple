@@ -144,7 +144,7 @@ public final class LocalStoreWriter: Sendable {
             guard !self.isClosed() else {
                 throw LocalStoreError.storeClosed
             }
-            return try updates(db)
+            return try HCPerf.measure(.localStoreWrite) { try updates(db) }
         }
     }
 

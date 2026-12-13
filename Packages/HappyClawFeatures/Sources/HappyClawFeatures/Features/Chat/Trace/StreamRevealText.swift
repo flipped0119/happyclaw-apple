@@ -79,6 +79,8 @@ final class StreamRevealDriver {
     }
 
     private func tick(at time: CFTimeInterval) {
+        let perf = HCPerf.begin(.streamReveal)
+        defer { HCPerf.end(perf) }
         if reveal.advance(to: time) { publish() }
         if reveal.caughtUp { stop() }
     }

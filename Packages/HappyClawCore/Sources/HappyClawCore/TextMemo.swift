@@ -1,4 +1,5 @@
 import Foundation
+import HappyClawKit
 
 /// Bounded, thread-safe LRU memoization for immutable text parsing results.
 ///
@@ -124,6 +125,10 @@ public enum InlineMarkdown {
     }
 
     private static func parse(_ raw: String) -> AttributedString? {
+        HCPerf.measure(.inlineMarkdownParse) { parseUnmeasured(raw) }
+    }
+
+    private static func parseUnmeasured(_ raw: String) -> AttributedString? {
         let (source, inserted) = cjkFlankingFixed(raw)
         guard var result = try? AttributedString(
             markdown: source,
