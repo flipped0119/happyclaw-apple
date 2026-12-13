@@ -21,10 +21,13 @@ from __future__ import annotations
 
 import argparse, json, os, re, subprocess, sys
 
+# Importing the sibling must not leave ci/__pycache__ behind: that would make the tree dirty.
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from opus_review_gate import fingerprint  # noqa: E402
 
 RECORD_RE = re.compile(r"<!--\s*local-ci\s+(\{.*?\})\s*-->", re.S)
+SHA_RE = re.compile(r"[0-9a-f]{40}")
 
 
 def check(body: str, expected_fp: str) -> list[str]:
@@ -37,6 +40,8 @@ def check(body: str, expected_fp: str) -> list[str]:
         return [f"local-ci 记录不是合法 JSON：{e}"]
     if not isinstance(rec, dict):
         return ["local-ci 记录必须是 JSON 对象"]
+    if not (isinstance(rec.get("head"), str) and SHA_RE.fullmatch(rec["head"])):
+        return ["local-ci 记录的 head 必须是 40 位提交 SHA"]
     if rec.get("fingerprint") != expected_fp:
         return ["指纹与当前 diff 不符：本机全量测试后代码又改过，重跑 ci/run_all_tests.sh 并更新记录"]
     return []
@@ -50,7 +55,8 @@ def dirty(cwd: str | None = None) -> bool:
 
 def self_test() -> None:
     fp = "a" * 64
-    ok = f'x <!-- local-ci {{"fingerprint":"{fp}","head":"abc"}} -->'
+    sha = "1" * 40
+    ok = f'x <!-- local-ci {{"fingerprint":"{fp}","head":"{sha}"}} -->'
     assert check(ok, fp) == []
     assert check("", fp)
     assert check(ok, "b" * 64)
@@ -58,7 +64,28 @@ def self_test() -> None:
     assert check("<!-- local-ci [1] -->", fp)
     stale = ok.replace(fp, "c" * 64)
     assert check(stale + "\n" + ok, fp) == [] and check(ok + "\n" + stale, fp)
+    assert check(ok.replace(sha, "abc"), fp)
+    assert check(ok.replace(f',"head":"{sha}"', ""), fp)
+    _self_test_dirty()
     print("local_ci_gate self-test passed")
+
+
+def _self_test_dirty() -> None:
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                           cwd=d, check=True, capture_output=True, env=env)
+        git("init", "-q")
+        with open(os.path.join(d, "a.txt"), "w") as f:
+            f.write("a\n")
+        assert dirty(d), "an untracked file is dirty"
+        git("add", "-A"); git("commit", "-qm", "a")
+        assert not dirty(d), "a committed tree is clean"
+        with open(os.path.join(d, "a.txt"), "w") as f:
+            f.write("b\n")
+        assert dirty(d), "an edited file is dirty"
 
 
 def main() -> int:

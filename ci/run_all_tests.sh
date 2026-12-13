@@ -4,6 +4,14 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+# The local CI record (end of this script) may only certify what was tested: the commit checked
+# out at the start, with nothing uncommitted. Read both now, before any test runs.
+START_HEAD="$(git rev-parse HEAD 2>/dev/null || true)"
+START_CLEAN=false
+if [ -n "$START_HEAD" ] && [ -z "$(git status --porcelain --untracked-files=normal 2>/dev/null)" ]; then
+  START_CLEAN=true
+fi
+
 INCLUDE_KEYCHAIN_SELFTEST=false
 if [ "${CI:-false}" = "true" ] || [ "${1:-}" = "--include-keychain-selftest" ]; then
   INCLUDE_KEYCHAIN_SELFTEST=true
@@ -43,7 +51,7 @@ else
   echo "Skipping ci/import_signing_cert.sh --self-test on local dev machine (pass --include-keychain-selftest or set CI=true to run keychain round-trip)."
 fi
 python3 -I ci/opus_review_gate.py --self-test
-python3 -I ci/local_ci_gate.py --self-test
+python3 -I -B ci/local_ci_gate.py --self-test
 ruby -ryaml -e 'Dir[".github/workflows/*.yml"].each { |f| YAML.load_file(f) }'
 echo "All CI scripts & workflow YAML checks passed."
 
@@ -67,8 +75,18 @@ echo "All guards, CI self-tests, and SwiftPM test suites passed."
 
 # Evidence for the PR (CONTRIBUTING.md): paste this into the PR description and the remote
 # "SwiftPM Unit Tests" job is skipped for this exact diff instead of running the same suites again.
-if git rev-parse --verify -q origin/main >/dev/null 2>&1; then
+if [ "$START_CLEAN" != true ]; then
   echo ""
-  echo "Local CI record for the PR description:"
-  python3 -I ci/local_ci_gate.py stamp || echo "(no record: see the message above)"
+  echo "No local CI record: the tree had uncommitted changes when the tests started (commit, then re-run)."
+elif [ "$(git rev-parse HEAD)" != "$START_HEAD" ]; then
+  echo ""
+  echo "No local CI record: HEAD moved while the tests ran (re-run on the commit you want to certify)."
+else
+  # Fingerprint against main as GitHub sees it (a stale origin/main can change the merge base).
+  git fetch -q origin main 2>/dev/null || echo "(could not fetch origin/main; using the local copy)"
+  if git rev-parse --verify -q origin/main >/dev/null 2>&1; then
+    echo ""
+    echo "Local CI record for the PR description:"
+    python3 -I -B ci/local_ci_gate.py stamp --head "$START_HEAD" || echo "(no record: see the message above)"
+  fi
 fi
