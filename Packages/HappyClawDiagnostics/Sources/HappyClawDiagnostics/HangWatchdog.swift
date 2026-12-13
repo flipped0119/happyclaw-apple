@@ -103,7 +103,22 @@ public struct HCHangDetector: Sendable {
 /// (`setAppActive`): in the background the system throttles the main thread, and every ping would
 /// read as a hang. Not started in unit tests or app extensions.
 public final class HCHangWatchdog: @unchecked Sendable {
-    public static let shared = HCHangWatchdog()
+    public static let shared = HCHangWatchdog(thresholdMs: thresholdMs(arguments: ProcessInfo.processInfo.arguments))
+
+    public static let defaultThresholdMs: Double = 250
+
+    /// The hang threshold for this process: `--hang-threshold-ms=N` (Debug builds, 16…2,000) lets
+    /// perf runs catch shorter stalls; anything else is the default 250 ms.
+    static func thresholdMs(arguments: [String]) -> Double {
+        #if DEBUG
+        let prefix = "--hang-threshold-ms="
+        if let raw = arguments.last(where: { $0.hasPrefix(prefix) }), let value = Double(raw.dropFirst(prefix.count)),
+           value.isFinite {
+            return min(max(value, 16), 2_000)
+        }
+        #endif
+        return defaultThresholdMs
+    }
 
     /// Called on the watchdog queue for every hang (tests, live counters).
     public let onHang: (@Sendable (HCPerformanceReport) -> Void)?

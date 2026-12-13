@@ -29,7 +29,34 @@ final class ChatStressAutopilot {
 
     static var switchesSessions: Bool { ProcessInfo.processInfo.arguments.contains("--demo-autoswitch") }
 
+    /// `--demo-autosweep[=passes]`: instead of animated flings, step the offset by most of a
+    /// screen every frame-ish, top to bottom and back, so every row is laid out on the way (an
+    /// animated fling hands the offset to UIKit, which a following list can win back).
+    static var requestedSweeps: Int? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard arguments.contains("--demo") else { return nil }
+        if let raw = arguments.last(where: { $0.hasPrefix("--demo-autosweep=") }) {
+            return Int(raw.dropFirst("--demo-autosweep=".count)).map { min(max(1, $0), 100) }
+        }
+        return arguments.contains("--demo-autosweep") ? 3 : nil
+    }
+
     func startIfRequested(scene: SceneSession) {
+        if task == nil, let sweeps = Self.requestedSweeps {
+            task = Task { [weak self] in
+                // Long enough for a profiler to attach after launch.
+                try? await Task.sleep(for: .seconds(10))
+                for pass in 0..<sweeps {
+                    guard let self, !Task.isCancelled else { return }
+                    HCPerf.mark("autopilot.sweep", "\(pass)")
+                    await self.sweep(up: true)
+                    await self.sweep(up: false)
+                }
+                HCPerf.mark("autopilot.done", "sweep")
+                NSLog("autopilot.done sweep")
+            }
+            return
+        }
         guard task == nil, let cycles = Self.requestedCycles else { return }
         let switches = Self.switchesSessions
         task = Task { [weak self, weak scene] in
@@ -62,6 +89,30 @@ final class ChatStressAutopilot {
             drag(view) { $0.setContentOffsetY(target, animated: true) }
             try? await Task.sleep(for: .milliseconds(380))
         }
+    }
+
+    /// Steps the offset 0.7 screens every 40 ms until the list's end, laying out what it passes.
+    /// The whole sweep is one drag: ending a drag after each step re-latched the bottom follow
+    /// (the bucket it read was still the one from before the step) and the list snapped back.
+    private func sweep(up: Bool) async {
+        guard let first = collectionView, first.window != nil else { return }
+        first.delegate?.scrollViewWillBeginDragging?(first)
+        var steps = 0
+        while steps < 400, let view = collectionView, view.window != nil {
+            let geometry = view.geometry
+            let step = max(200, view.bounds.height) * 0.7
+            let target = up
+                ? max(geometry.minOffsetY, view.contentOffset.y - step)
+                : min(geometry.maxOffsetY, view.contentOffset.y + step)
+            if geometry.isAt(target) { break }
+            view.setContentOffsetY(target, animated: false)
+            view.layoutNow()
+            steps += 1
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        if let view = collectionView { view.delegate?.scrollViewDidEndDragging?(view, willDecelerate: false) }
+        NSLog("autopilot.sweep %@ steps=%ld", up ? "up" : "down", steps)
+        try? await Task.sleep(for: .milliseconds(500))
     }
 
     /// Scrolls up in small steps through rows that still have their estimated height and checks
