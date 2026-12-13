@@ -114,6 +114,9 @@ extension GlassChatComposer {
             }
             #endif
 
+            Divider()
+            voiceEngineMenu
+
             #if os(macOS)
             Button {
                 if !pasteComposerImages() { store.showToast("剪贴板中没有可用图片") }
