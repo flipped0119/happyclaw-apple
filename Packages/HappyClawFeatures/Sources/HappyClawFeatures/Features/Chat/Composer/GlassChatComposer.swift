@@ -308,8 +308,7 @@ struct GlassChatComposer: View {
 
                     HStack(alignment: .bottom, spacing: 6) {
                         if isCapsule {
-                            plusMenu
-                                .padding(.bottom, 6)
+                            plusMenu(well: true)
                                 .transition(.opacity)
                         }
                     Group {
@@ -319,7 +318,7 @@ struct GlassChatComposer: View {
                         isFocused: isComposerFocused,
                         placeholder: HCComposerPlaceholder.text(streaming: streaming, steer: scene.composerFollowUpMode == .steer),
                         lineLimit: textLineLimit.upperBound,
-                        minHeight: isCapsule ? 44 : textMinHeight,
+                        minHeight: isCapsule ? HCComposerMetrics.capsuleFieldHeight : textMinHeight,
                         centersSingleLine: isCapsule,
                         contentInsets: {
                             let i = HCComposerLayoutPolicy.composerTextInsets
@@ -414,28 +413,30 @@ struct GlassChatComposer: View {
                         .padding(.top, isCapsule || !HCPlatform.isMac ? 0 : (hasAttachments ? 4 : (queuedItems.isEmpty ? 12 : 9)))
                         if isCapsule {
                             trailingActions(streaming: streaming, stopping: stopping, canSend: canSend, compact: true)
-                                .padding(.bottom, 6)
                                 .transition(.opacity)
                         }
                     }
-                    .padding(.horizontal, isCapsule ? 6 : 0)
+                    .padding(.horizontal, isCapsule ? HCComposerMetrics.capsuleInset : 0)
+                    .padding(.vertical, isCapsule ? HCComposerMetrics.capsuleVerticalInset : 0)
 
                     if !isCapsule {
-                        HStack(spacing: 8) {
-                            plusMenu
+                        HStack(spacing: 4) {
+                            plusMenu()
                             modelControl
                             Spacer(minLength: 4)
                             trailingActions(streaming: streaming, stopping: stopping, canSend: canSend, compact: false)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 11)
+                        .padding(.horizontal, HCComposerMetrics.rowInset)
+                        .padding(.top, 4)
+                        .padding(.bottom, HCComposerMetrics.rowInset)
                         .transition(.opacity.combined(with: .offset(y: 6)))
                     }
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: isCapsule ? 28 : 24, style: .continuous))
-            // Keep container non-interactive so typing inside TextField never triggers Liquid Glass press-bounce distortion.
-            .hcConcentricLiquidGlass(radius: .composer, interactive: false)
+            .clipShape(RoundedRectangle(cornerRadius: HCComposerMetrics.radius, style: .continuous))
+            // Glass while it floats over the messages; a flat card with a hairline once the docked
+            // keyboard is up, when nothing scrolls behind it (persona #28160).
+            .modifier(HCComposerSurface(flat: isKeyboardActive))
             #if os(macOS)
             .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in
                 handleMacImageDrop(providers)
@@ -571,8 +572,8 @@ struct GlassChatComposer: View {
     }
 
     private func trailingActions(streaming: Bool, stopping: Bool, canSend: Bool, compact: Bool) -> some View {
-        HCGlassEffectGroup(spacing: 6) {
-            HStack(spacing: 6) {
+        HCGlassEffectGroup(spacing: 0) {
+            HStack(spacing: 0) {
                 // Show follow-up mode toggle only while streaming or when steer mode is active
                 if streaming || scene.composerFollowUpMode == .steer {
                     Menu {
@@ -633,17 +634,15 @@ struct GlassChatComposer: View {
                                     .tint(palette.accent)
                             } else {
                                 Image(systemName: voiceDictation.isRecording ? "stop.fill" : "mic")
-                                    .hcFont(voiceDictation.isRecording ? .micro : .meta, weight: .medium)
-                                    .foregroundStyle(voiceDictation.isRecording ? .white : palette.textSecondary)
+                                    .font(.system(size: voiceDictation.isRecording ? 13 : 19, weight: .medium))
+                                    .foregroundStyle(voiceDictation.isRecording ? .white : palette.textPrimary.opacity(0.78))
                                     .hcSymbolPulse(isActive: voiceDictation.isRecording)
+                                    .frame(width: HCComposerMetrics.well, height: HCComposerMetrics.well)
+                                    .background(Circle().fill(voiceDictation.isRecording ? palette.danger : Color.clear))
                             }
                         }
-                        .frame(width: 32, height: 32)
+                        .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
                         .contentShape(Circle())
-                        .background(
-                            Circle()
-                                .fill(voiceDictation.isRecording ? palette.danger : Color.clear)
-                        )
                     }
                     .buttonStyle(HCTactileButtonStyle(.icon))
                     .contextMenu {
@@ -695,13 +694,14 @@ struct GlassChatComposer: View {
                                     .tint(.white)
                             } else {
                                 Image(systemName: "stop.fill")
-                                    .hcScaledFont(size: 11, weight: .bold)
+                                    .hcScaledFont(size: 12, weight: .bold)
                                     .foregroundStyle(palette.isDark ? Color.black : Color.white)
                             }
                         }
-                        .frame(width: 32, height: 32)
-                        .contentShape(Circle())
+                        .frame(width: HCComposerMetrics.well, height: HCComposerMetrics.well)
                         .background(Circle().fill(stopping ? palette.warning : palette.textPrimary))
+                        .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
+                        .contentShape(Circle())
                     }
                     .buttonStyle(HCComposerPressStyle())
                     .disabled(stopping)
@@ -710,7 +710,7 @@ struct GlassChatComposer: View {
                     .accessibilityLabel(stopping ? "正在停止生成" : "停止生成")
                 }
 
-                if (!(streaming || stopping) && !(compact && !canSend)) || canSend {
+                if canSend || (HCPlatform.isMac && !(streaming || stopping)) {
                     Button {
                         triggerSendDraft()
                     } label: {
@@ -721,17 +721,18 @@ struct GlassChatComposer: View {
                                     .tint(palette.onAccent)
                             } else {
                                 Image(systemName: "arrow.up")
-                                    .hcScaledFont(size: 14, weight: .bold)
+                                    .hcScaledFont(size: 16, weight: .bold)
                                     .foregroundStyle(canSend ? palette.onAccent : palette.textMuted)
                                     .hcSymbolReplace()
                             }
                         }
-                        .frame(width: 32, height: 32)
-                        .contentShape(Circle())
+                        .frame(width: HCComposerMetrics.well, height: HCComposerMetrics.well)
                         .background(
                             Circle()
                                 .fill(canSend ? palette.accent : (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
                         )
+                        .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
+                        .contentShape(Circle())
                     }
                     .buttonStyle(HCComposerPressStyle())
                     .disabled(!canSend || scene.isSending)
