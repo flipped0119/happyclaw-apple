@@ -37,7 +37,10 @@ struct HCMessageShareCardSheet: View {
 
     private var style: HCShareCardLayout.Style { HCShareCardLayout.Style(rawValue: styleRaw) ?? .wide }
     private var dark: Bool { followsAppearance && appPalette.isDark }
-    private var renderKey: String { "\(styleRaw)|\(dark)|\(showMetadata)|\(appPalette.scheme.rawValue)" }
+    private var renderKey: String {
+        Self.renderKey(style: styleRaw, dark: dark, showMetadata: showMetadata, palette: appPalette)
+    }
+    private var fitsCard: Bool { HCShareCardLayout.fitsCard(message.content) }
 
     private var header: HCShareCardHeader {
         let title = message.isFromMe
@@ -77,7 +80,10 @@ struct HCMessageShareCardSheet: View {
     private var preview: some View {
         GeometryReader { proxy in
             ScrollView(fitsWidth ? .vertical : [.vertical, .horizontal]) {
-                if let document, cardSize.width > 0 {
+                if !fitsCard {
+                    tooLongNotice
+                        .frame(width: proxy.size.width, height: max(200, proxy.size.height))
+                } else if let document, cardSize.width > 0 {
                     let scale = fitsWidth ? min(1, max(0.1, (proxy.size.width - 24) / cardSize.width)) : 1
                     // The same view the image is drawn from, scaled to fit: the preview is the export.
                     HCShareCardView(document: document)
@@ -88,7 +94,7 @@ struct HCMessageShareCardSheet: View {
                         .padding(12)
                         .frame(minWidth: proxy.size.width)
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("分享图片预览")
+                        .accessibilityLabel(Self.previewLabel(content: message.content, pixelSize: export?.pixelSize))
                 } else {
                     ProgressView("正在排版…")
                         .frame(width: proxy.size.width, height: max(200, proxy.size.height))
@@ -96,6 +102,20 @@ struct HCMessageShareCardSheet: View {
             }
             .background(appPalette.canvas)
         }
+    }
+
+    private var tooLongNotice: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "doc.text")
+                .font(.largeTitle)
+                .foregroundStyle(appPalette.textMuted)
+            Text(Self.tooLongNotice(bytes: message.content.utf8.count))
+                .font(.subheadline)
+                .foregroundStyle(appPalette.textSecondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(24)
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: Controls
@@ -138,6 +158,8 @@ struct HCMessageShareCardSheet: View {
     private var status: some View {
         if let failure {
             Label(failure, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(appPalette.danger)
+        } else if !fitsCard {
+            EmptyView()
         } else if let export {
             Text("\(Int(export.pixelSize.width)) × \(Int(export.pixelSize.height)) 像素 · \(ByteCountFormatter.string(fromByteCount: Int64(export.png.count), countStyle: .file))")
                 .font(.caption.monospacedDigit())
@@ -202,10 +224,17 @@ struct HCMessageShareCardSheet: View {
     private func render() async {
         export = nil
         failure = nil
+        // Too long to draw: the preview says so and only the Markdown export is offered.
+        guard fitsCard else { return }
         let theme = HCShareCardTheme(appPalette: appPalette, dark: dark)
         if images == nil {
-            images = await HCShareCardImageLoader.load(blocks: MarkdownReader.parse(message.content),
-                                                       sessionKey: message.chatJid, store: store)
+            let content = message.content, sessionKey = message.chatJid
+            // A load cut short by a layout or appearance switch reports every image as timed
+            // out; keep nothing, so the next render loads them again.
+            guard let loaded = await HCShareCardImageLoader.loadUnlessCancelled({
+                await HCShareCardImageLoader.load(blocks: MarkdownReader.parse(content), sessionKey: sessionKey, store: store)
+            }) else { return }
+            images = loaded
         }
         guard !Task.isCancelled else { return }
         let laidOut = HCShareCardDocument.make(content: message.content, header: header, theme: theme,
@@ -217,16 +246,80 @@ struct HCMessageShareCardSheet: View {
         do {
             let result = try await HCShareCardExporter.export(laidOut)
             guard !Task.isCancelled else { return }
-            let name = HCChatImageShareHelper.contentScopedFileName(
+            let name = (HCChatImageShareHelper.contentScopedFileName(
                 identity: "card:\(message.chatJid):\(message.id):\(renderKey)", ext: "png"
-            ).replacingOccurrences(of: ".png", with: "")
+            ) as NSString).deletingPathExtension
+            let pixelSize = CGSize(width: result.plan.pixelWidth, height: result.plan.pixelHeight)
             export = Export(png: result.png,
                             transfer: HCShareableImageTransfer(data: result.png, format: .png, suggestedName: name),
-                            pixelSize: CGSize(width: result.plan.pixelWidth, height: result.plan.pixelHeight))
+                            pixelSize: pixelSize)
+            AccessibilityNotification.Announcement(Self.exportAnnouncement(pixelSize: pixelSize, clipped: laidOut.bodyClipped)).post()
         } catch is CancellationError {
             return
         } catch {
             failure = "生成图片失败，请重试或导出 Markdown"
         }
+    }
+}
+
+// MARK: - Text and keys (pure, unit-tested)
+
+extension HCMessageShareCardSheet {
+    /// Everything the drawn card depends on besides the message: a change re-renders it.
+    nonisolated static func renderKey(style: String, dark: Bool, showMetadata: Bool, palette: HappyClawPalette) -> String {
+        [style, String(dark), String(showMetadata), palette.scheme.rawValue, palette.fontFamily.rawValue,
+         String(palette.codeFontSize), String(palette.useAnthropicSerif), palette.brandAccentPreset.rawValue,
+         palette.assistantIconStyle.rawValue].joined(separator: "|")
+    }
+
+    /// Characters of the reply read out with the preview.
+    nonisolated static let previewExcerptLength = 40
+
+    /// The preview's VoiceOver label: the start of the reply as plain text and, once exported,
+    /// the image's size.
+    nonisolated static func previewLabel(content: String, pixelSize: CGSize?) -> String {
+        let excerpt = plainExcerpt(content, length: previewExcerptLength)
+        var label = "分享图片预览"
+        if !excerpt.isEmpty { label += "：" + excerpt }
+        if let pixelSize { label += "，" + pixelDescription(pixelSize) }
+        return label
+    }
+
+    nonisolated static func exportAnnouncement(pixelSize: CGSize, clipped: Bool) -> String {
+        "分享图片已生成，" + pixelDescription(pixelSize) + (clipped ? "，只包含回复的前面部分" : "")
+    }
+
+    nonisolated static func tooLongNotice(bytes: Int) -> String {
+        let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        return "回复过长（\(size)），无法生成图片。\n请用下方「导出 Markdown」分享完整内容。"
+    }
+
+    nonisolated static func pixelDescription(_ size: CGSize) -> String {
+        "\(Int(size.width)) × \(Int(size.height)) 像素"
+    }
+
+    /// The first `length` characters of the reply's text, Markdown markers removed.
+    nonisolated static func plainExcerpt(_ content: String, length: Int) -> String {
+        // Only the start is parsed: the excerpt never needs more.
+        let head = String(content.prefix(length * 8))
+        var words: [String] = []
+        for block in MarkdownReader.parse(head) {
+            let raw: String
+            switch block {
+            case .heading(_, _, let text), .paragraph(_, let text), .bullet(_, let text),
+                 .numbered(_, _, let text), .task(_, _, let text), .blockquote(_, let text): raw = text
+            case .table(_, let headers, _): raw = headers.joined(separator: " ")
+            case .codeBlock(_, _, let code): raw = code
+            case .math(_, let source): raw = source
+            case .image(_, let alt, _): raw = alt
+            case .divider: raw = ""
+            }
+            let plain = InlineMarkdown.attributed(raw, cacheResult: false).map { String($0.characters) } ?? raw
+            let collapsed = plain.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            if !collapsed.isEmpty { words.append(collapsed) }
+            if words.joined(separator: " ").count >= length { break }
+        }
+        let text = words.joined(separator: " ")
+        return text.count > length ? String(text.prefix(length)) + "…" : text
     }
 }

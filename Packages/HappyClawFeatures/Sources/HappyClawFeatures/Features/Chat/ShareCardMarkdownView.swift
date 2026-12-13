@@ -83,12 +83,16 @@ struct HCShareCardTheme {
 /// missing or cut).
 struct HCShareCardMarkdown: View {
     let document: HCShareCardDocument
+    /// The blocks drawn, by index; nil draws them all. Used to measure part of the reply.
+    var range: Range<Int>? = nil
 
     var body: some View {
+        let blocks = document.blocks
+        let range = (range ?? blocks.indices).clamped(to: blocks.indices)
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(document.blocks.enumerated()), id: \.element.id) { index, block in
-                HCShareCardBlock(block: block, document: document)
-                    .padding(.top, index == 0 ? 0 : Self.spacing(before: block, after: document.blocks[index - 1]))
+            ForEach(range, id: \.self) { index in
+                HCShareCardBlock(block: blocks[index], document: document)
+                    .padding(.top, index == range.lowerBound ? 0 : Self.spacing(before: blocks[index], after: blocks[index - 1]))
             }
         }
     }
@@ -169,8 +173,8 @@ private struct HCShareCardBlock: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         case .table(let id, let headers, let rows):
             HCShareCardTable(headers: headers, rows: rows, widths: document.tableColumns[id] ?? [], theme: theme)
-        case .codeBlock(_, let language, let code):
-            HCShareCardCodeBlock(language: language, code: code, theme: theme)
+        case .codeBlock(let id, let language, let code):
+            HCShareCardCodeBlock(language: language, text: document.codeText[id] ?? AttributedString(code), theme: theme)
         case .math(_, let source):
             mathBlock(source)
         case .divider:
@@ -306,10 +310,13 @@ struct HCShareCardTable: View {
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(theme.border, lineWidth: 1))
     }
 
+    /// Width of the rule between two columns; `HCShareCardLayout.tableRuleWidth` adds them up.
+    static let ruleWidth: CGFloat = 1
+
     private func row(_ cells: [String], header: Bool) -> some View {
         HStack(alignment: .top, spacing: 0) {
             ForEach(Array(headers.indices), id: \.self) { column in
-                if column > 0 { Rectangle().fill(theme.border).frame(width: 1) }
+                if column > 0 { Rectangle().fill(theme.border).frame(width: Self.ruleWidth) }
                 Self.cell(column < cells.count ? cells[column] : "", header: header, theme: theme)
                     .frame(width: column < widths.count ? widths[column] : nil, alignment: .topLeading)
                     .frame(maxHeight: .infinity, alignment: .topLeading)
@@ -332,7 +339,8 @@ struct HCShareCardTable: View {
 /// A code block: language bar, syntax colours, lines wrapped at the card width.
 struct HCShareCardCodeBlock: View {
     let language: String
-    let code: String
+    /// The code, highlighted once by `HCShareCardDocument.make`.
+    let text: AttributedString
     let theme: HCShareCardTheme
     static let padding: CGFloat = 12
 
@@ -349,7 +357,7 @@ struct HCShareCardCodeBlock: View {
             .padding(.horizontal, Self.padding)
             .padding(.vertical, 8)
             .background(theme.border.opacity(theme.isDark ? 0.35 : 0.25))
-            Self.codeText(code, language: language, theme: theme)
+            Self.codeText(text, theme: theme)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(Self.padding)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -366,13 +374,18 @@ struct HCShareCardCodeBlock: View {
     }
 
     /// The highlighted code as one text; also used to measure its unwrapped width.
-    static func codeText(_ code: String, language: String, theme: HCShareCardTheme) -> Text {
-        Text(highlighted(code, language: language, theme: theme))
+    static func codeText(_ text: AttributedString, theme: HCShareCardTheme) -> Text {
+        Text(text)
             .font(theme.codeFont)
             .foregroundColor(theme.text)
     }
 
+    /// Code longer than this is drawn in the plain code colour: highlighting runs on the main
+    /// actor while the card is laid out (the same budget as `LightweightSyntax`).
+    static let maxHighlightedBytes = 16_384
+
     static func highlighted(_ code: String, language: String, theme: HCShareCardTheme) -> AttributedString {
+        guard code.utf8.count <= maxHighlightedBytes else { return AttributedString(code) }
         let lower = language.lowercased()
         guard lower == "diff" || lower == "patch" else {
             return HCSyntaxHighlighter.highlight(code, language: language, isDark: theme.isDark)

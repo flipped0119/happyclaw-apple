@@ -24,28 +24,36 @@ struct HCShareCardHeader: Equatable {
 
 /// One share card laid out: the reply's blocks with everything measured, ready to draw.
 struct HCShareCardDocument {
+    /// The blocks drawn: the reply's, without those past `maxBodyHeight`.
     let blocks: [MarkdownBlock]
     let listDepths: [Int: Int]
     let images: [Int: HCShareCardImage]
-    /// Planned column widths of each table, by block id.
+    /// Planned cell widths of each table, by block id (the rules between cells come on top).
     let tableColumns: [Int: [CGFloat]]
+    /// Each code block's highlighted text, by block id, built once instead of on every layout.
+    let codeText: [Int: AttributedString]
     let theme: HCShareCardTheme
     let header: HCShareCardHeader
     let style: HCShareCardLayout.Style
     let cardWidth: CGFloat
-    /// The reply is taller than `HCShareCardLayout.maxBodyHeight` and is cut with a fade.
+    /// The reply is taller than `HCShareCardLayout.maxBodyHeight`: the blocks past it were dropped
+    /// and the body is cut with a fade.
     let bodyClipped: Bool
+    /// Height the body is cut at when `bodyClipped`.
+    let maxBodyHeight: CGFloat
 
     var contentWidth: CGFloat { HCShareCardLayout.contentWidth(style: style, cardWidth: cardWidth) }
 
     /// Lays out `content`: measures the unwrapped width of every table and code block, picks the
-    /// card width, plans table columns and checks whether the body must be cut.
+    /// card width, plans table columns and keeps only the blocks that fit in `maxBodyHeight`.
+    /// Callers check `HCShareCardLayout.fitsCard` first.
     @MainActor
     static func make(content: String, header: HCShareCardHeader, theme: HCShareCardTheme,
                      style: HCShareCardLayout.Style, images: [Int: HCShareCardImage],
                      maxBodyHeight: CGFloat = HCShareCardLayout.maxBodyHeight) -> HCShareCardDocument {
         let blocks = MarkdownReader.parse(content)
         var naturalColumns: [Int: [CGFloat]] = [:]
+        var codeText: [Int: AttributedString] = [:]
         var widest: CGFloat = 0
         for block in blocks {
             switch block {
@@ -56,28 +64,42 @@ struct HCShareCardDocument {
                         ForEach(Array(rows.enumerated()), id: \.offset) { _, cells in
                             HCShareCardTable.cell(column < cells.count ? cells[column] : "", header: false, theme: theme)
                         }
-                    }).width + 1 // column rule
+                    }).width
                 }
                 naturalColumns[id] = columns
-                widest = max(widest, columns.reduce(0, +) + 2) // outer border
-            case .codeBlock(_, let language, let code):
-                let text = HCShareCardCodeBlock.codeText(code, language: language, theme: theme)
-                widest = max(widest, HCShareCardMeasure.idealSize(of: text).width + 2 * HCShareCardCodeBlock.padding + 2)
+                widest = max(widest, HCShareCardLayout.naturalTableWidth(columns))
+            case .codeBlock(let id, let language, let code):
+                let text = HCShareCardCodeBlock.highlighted(code, language: language, theme: theme)
+                codeText[id] = text
+                let width = HCShareCardMeasure.idealSize(of: HCShareCardCodeBlock.codeText(text, theme: theme)).width
+                widest = max(widest, width + 2 * HCShareCardCodeBlock.padding + 2)
             default:
                 break
             }
         }
         let cardWidth = HCShareCardLayout.cardWidth(style: style, naturalContentWidth: widest)
         let available = HCShareCardLayout.contentWidth(style: style, cardWidth: cardWidth)
-        let columns = naturalColumns.mapValues { HCShareCardLayout.columnWidths(natural: $0, available: available - 2) }
+        let columns = naturalColumns.mapValues { HCShareCardLayout.tableColumnWidths(natural: $0, available: available) }
         let draft = HCShareCardDocument(blocks: blocks, listDepths: MarkdownReader.listDepths(content), images: images,
-                                        tableColumns: columns, theme: theme, header: header, style: style,
-                                        cardWidth: cardWidth, bodyClipped: false)
-        let bodyHeight = HCShareCardMeasure.size(of: HCShareCardMarkdown(document: draft), width: available).height
-        guard bodyHeight > maxBodyHeight else { return draft }
-        return HCShareCardDocument(blocks: blocks, listDepths: draft.listDepths, images: images,
-                                   tableColumns: columns, theme: theme, header: header, style: style,
-                                   cardWidth: cardWidth, bodyClipped: true)
+                                        tableColumns: columns, codeText: codeText, theme: theme, header: header,
+                                        style: style, cardWidth: cardWidth, bodyClipped: false,
+                                        maxBodyHeight: maxBodyHeight)
+        let cut = HCShareCardLayout.truncation(
+            count: blocks.count, maxHeight: maxBodyHeight,
+            spacing: { HCShareCardMarkdown.spacing(before: blocks[$0], after: blocks[$0 - 1]) },
+            measure: { HCShareCardMeasure.size(of: HCShareCardMarkdown(document: draft, range: $0), width: available).height }
+        )
+        guard cut.clipped else { return draft }
+        // Only the kept blocks stay in the view tree: every later layout (preview, export, each
+        // band) is bounded by `maxBodyHeight` however long the reply is.
+        let kept = Array(blocks.prefix(cut.kept))
+        let ids = Set(kept.map(\.id))
+        return HCShareCardDocument(blocks: kept, listDepths: draft.listDepths.filter { ids.contains($0.key) },
+                                   images: images.filter { ids.contains($0.key) },
+                                   tableColumns: columns.filter { ids.contains($0.key) },
+                                   codeText: codeText.filter { ids.contains($0.key) }, theme: theme, header: header,
+                                   style: style, cardWidth: cardWidth, bodyClipped: true,
+                                   maxBodyHeight: maxBodyHeight)
     }
 }
 
@@ -104,8 +126,8 @@ enum HCShareCardMeasure {
 /// The whole exported image: backdrop, card, header, the reply and the signature footer.
 struct HCShareCardView: View {
     let document: HCShareCardDocument
-    var maxBodyHeight: CGFloat = HCShareCardLayout.maxBodyHeight
     private var theme: HCShareCardTheme { document.theme }
+    static let truncationNote = "回复过长，图片只包含前面部分；完整内容请导出 Markdown"
     private var padding: CGFloat { HCShareCardLayout.contentPadding(document.style) }
 
     var body: some View {
@@ -167,16 +189,17 @@ struct HCShareCardView: View {
         HCShareCardMarkdown(document: document)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .topLeading)
-            .frame(maxHeight: document.bodyClipped ? maxBodyHeight : nil, alignment: .top)
+            .frame(maxHeight: document.bodyClipped ? document.maxBodyHeight : nil, alignment: .top)
             .clipped()
             .overlay(alignment: .bottom) {
                 if document.bodyClipped {
                     VStack(spacing: 0) {
                         LinearGradient(colors: [theme.card.opacity(0), theme.card], startPoint: .top, endPoint: .bottom)
                             .frame(height: 120)
-                        Text("回复过长，图片只包含前面部分；完整内容请导出 Markdown")
+                        Text(Self.truncationNote)
                             .font(theme.font(13))
                             .foregroundStyle(theme.muted)
+                            .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
                             .background(theme.card)

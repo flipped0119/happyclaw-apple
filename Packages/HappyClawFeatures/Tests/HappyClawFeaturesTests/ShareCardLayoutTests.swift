@@ -70,6 +70,81 @@ struct ShareCardLayoutTests {
         #expect(Layout.columnWidths(natural: [500, 500], available: .infinity) == [500, 500])
     }
 
+    @Test func tableCellsPlusRulesFitTheAvailableWidth() {
+        // A table is its cells plus one 1 pt rule between each two columns; the outer border is
+        // stroked inside. Each case: cells that fit, squeezed, and far too many columns.
+        let cases: [([CGFloat], CGFloat)] = [
+            ([100, 200, 150], 600), ([300, 400, 500, 260], 600), ([80, 900, 300], 354),
+            (Array(repeating: 200, count: 9), 354), (Array(repeating: 50, count: 7), 900),
+        ]
+        for (natural, available) in cases {
+            let widths = Layout.tableColumnWidths(natural: natural, available: available)
+            #expect(widths.count == natural.count)
+            #expect(widths.reduce(0, +) + Layout.tableRuleWidth(columns: widths.count) <= available,
+                    "\(natural) in \(available)")
+        }
+        // A table that fits keeps its natural cells; its width counts each rule once.
+        #expect(Layout.tableColumnWidths(natural: [100, 200, 150], available: 600) == [100, 200, 150])
+        #expect(Layout.naturalTableWidth([100, 200, 150]) == 452)
+        #expect(Layout.naturalTableWidth([]) == 0)
+        #expect(Layout.tableRuleWidth(columns: 1) == 0)
+        // Exactly as wide as the room: nothing is squeezed.
+        #expect(Layout.tableColumnWidths(natural: [100, 100], available: 201) == [100, 100])
+        #expect(Layout.tableColumnWidths(natural: [100, 100], available: 200).reduce(0, +) <= 199)
+    }
+
+    // MARK: Truncation
+
+    /// Blocks of the given heights, 10 pt apart; records every range measured.
+    private func truncate(_ heights: [CGFloat], max: CGFloat, group: Int = 16) -> (kept: Int, clipped: Bool, calls: [Range<Int>]) {
+        var calls: [Range<Int>] = []
+        let result = Layout.truncation(count: heights.count, maxHeight: max, group: group, spacing: { _ in 10 }) { range in
+            calls.append(range)
+            return heights[range].reduce(0, +) + CGFloat(range.count - 1) * 10
+        }
+        return (result.kept, result.clipped, calls)
+    }
+
+    @Test func shortReplyIsKeptWholeInOneMeasurement() {
+        let result = truncate([100, 200, 50], max: 1_000)
+        #expect(result.kept == 3 && !result.clipped)
+        #expect(result.calls == [0..<3])
+        #expect(truncate([], max: 1_000).kept == 0)
+        // Exactly at the limit still fits.
+        #expect(truncate([495, 495], max: 1_000).clipped == false)
+    }
+
+    @Test func blocksPastTheCutAreDroppedAndTheCrossingOneKept() {
+        // 0...100, 110...310, 320...620 crosses 500: kept and drawn clipped; the rest dropped.
+        let result = truncate([100, 200, 300, 400, 500], max: 500)
+        #expect(result.kept == 3 && result.clipped)
+        // A block that would start at or past the cut is not kept at all.
+        let atCut = truncate([495, 100], max: 500)
+        #expect(atCut.kept == 1 && atCut.clipped)
+        // One block taller than the whole body is kept, clipped.
+        let single = truncate([5_000, 10], max: 500)
+        #expect(single.kept == 1 && single.clipped)
+    }
+
+    @Test func longReplyIsMeasuredInGroupsAndStopsAtTheCut() {
+        let heights = Array(repeating: CGFloat(90), count: 10_000)
+        let result = truncate(heights, max: 4_050, group: 16)
+        // 100 pt per block (90 + 10 gap): block 40 (4000...4090) is the one crossing 4050.
+        #expect(result.kept == 41 && result.clipped)
+        // Two whole groups, the crossing group, then one block at a time up to the cut; nothing
+        // after it is ever measured.
+        #expect(result.calls.count < 40)
+        #expect(result.calls.allSatisfy { $0.upperBound <= 48 })
+    }
+
+    @Test func contentLimitCountsUTF8Bytes() {
+        let ascii = String(repeating: "a", count: Layout.maxContentBytes)
+        #expect(Layout.fitsCard(ascii))
+        #expect(!Layout.fitsCard(ascii + "a"))
+        // A CJK character is three bytes: a third as many characters already exceed the limit.
+        #expect(!Layout.fitsCard(String(repeating: "长", count: Layout.maxContentBytes / 3 + 1)))
+    }
+
     // MARK: Scale
 
     @Test func smallCardKeepsThePreferredScale() {
@@ -120,6 +195,10 @@ struct ShareCardLayoutTests {
         #expect(plan.pixelWidth == 1_440)
         #expect(plan.pixelHeight == 2_001)
         #expect(plan.bands.reduce(0) { $0 + $1.rows } == 2_001)
+        // A fractional last row is drawn, not cut; an exact size gains no row from float noise.
+        #expect(Layout.plan(size: CGSize(width: 720, height: 1_000.2), style: .wide).pixelHeight == 2_001)
+        #expect(Layout.plan(size: CGSize(width: 720, height: 1_000), style: .wide).pixelHeight == 2_000)
+        #expect(Layout.plan(size: CGSize(width: 1_000, height: 3_333.3), scale: 1.5).pixelHeight == 5_000)
         let phone = Layout.plan(size: CGSize(width: 390, height: 600), style: .phone)
         #expect(phone.scale == 3 && phone.pixelWidth == 1_170)
     }

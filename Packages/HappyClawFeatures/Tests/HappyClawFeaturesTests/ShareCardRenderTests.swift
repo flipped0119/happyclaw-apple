@@ -8,6 +8,10 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 @testable import HappyClawFeatures
 
+/// Indices of the bands an export reports as drawn.
+@MainActor
+private final class BandLog { var indices: [Int] = [] }
+
 /// The share card drawn for real through `ImageRenderer` and the band encoder.
 ///
 /// Set `HC_SHARE_CARD_DUMP_DIR` (on the simulator: `TEST_RUNNER_HC_SHARE_CARD_DUMP_DIR`) to
@@ -165,11 +169,80 @@ struct ShareCardRenderTests {
         #expect(document.tableColumns.isEmpty)
     }
 
-    @Test func overlongBodyIsMarkedClipped() {
+    @Test func overlongBodyKeepsOnlyTheBlocksThatFit() async throws {
         let long = (0..<60).map { "第 \($0) 段：" + String(repeating: "很长的内容。", count: 20) }.joined(separator: "\n\n")
+            + "\n\n```swift\nlet tail = 1\n```"
         let document = HCShareCardDocument.make(content: long, header: header, theme: theme(), style: .wide,
                                                 images: [:], maxBodyHeight: 600)
         #expect(document.bodyClipped)
+        // Only the blocks up to the cut stay in the view tree; the code block at the end is gone.
+        #expect(document.blocks.count < 10)
+        #expect(document.codeText.isEmpty)
+        let kept = HCShareCardMeasure.size(of: HCShareCardMarkdown(document: document), width: document.contentWidth).height
+        let lastBlock = HCShareCardMeasure.size(of: HCShareCardMarkdown(document: document, range: document.blocks.count - 1..<document.blocks.count),
+                                                width: document.contentWidth).height
+        #expect(kept > 600)
+        #expect(kept - lastBlock < 600)
+        // The exported card is cut at the body limit with the note under the fade.
+        let result = try await HCShareCardExporter.export(document)
+        #expect(result.size.height < 600 + 400)
+    }
+
+    @Test func replyAtTheContentLimitIsCutBeforeAnythingElseLaysItOut() {
+        let paragraph = "第 N 段：" + String(repeating: "很长的回复内容，用来测试截断。", count: 8) + "\n\n"
+        let count = HCShareCardLayout.maxContentBytes / paragraph.utf8.count
+        let content = String(repeating: paragraph, count: count)
+        #expect(HCShareCardLayout.fitsCard(content))
+        let document = HCShareCardDocument.make(content: content, header: header, theme: theme(), style: .wide, images: [:])
+        #expect(document.bodyClipped)
+        #expect(document.blocks.count < count)
+        // The whole card, as the preview and the exporter lay it out, stays near the body limit.
+        let card = HCShareCardMeasure.size(of: HCShareCardView(document: document), width: document.cardWidth)
+        #expect(card.height <= HCShareCardLayout.maxBodyHeight + 600)
+        #expect(card.height > HCShareCardLayout.maxBodyHeight)
+    }
+
+    @Test func tablesStayInsideTheTextColumn() throws {
+        let wide = String(repeating: "很长的单元格内容 ", count: 6)
+        let content = """
+        | 列一 | 列二 | 列三 | 列四 | 列五 |
+        | --- | --- | --- | --- | --- |
+        | \(wide) | \(wide) | 短 | \(wide) | 短 |
+        """
+        for style in HCShareCardLayout.Style.allCases {
+            for markdown in [content, Self.sample] {
+                let document = HCShareCardDocument.make(content: markdown, header: header, theme: theme(), style: style, images: [:])
+                for case .table(let id, let headers, let rows) in document.blocks {
+                    let columns = try #require(document.tableColumns[id])
+                    let planned = columns.reduce(0, +) + HCShareCardLayout.tableRuleWidth(columns: columns.count)
+                    #expect(planned <= document.contentWidth, "\(style)")
+                    // As drawn: cells plus rules, no wider than the plan and the text column.
+                    let drawn = HCShareCardMeasure.size(of: HCShareCardTable(headers: headers, rows: rows, widths: columns,
+                                                                             theme: document.theme),
+                                                        width: document.contentWidth).width
+                    #expect(abs(drawn - planned) < 0.5, "\(style): drawn \(drawn), planned \(planned)")
+                    #expect(drawn <= document.contentWidth + 0.01, "\(style)")
+                }
+            }
+        }
+    }
+
+    @Test func codeIsHighlightedOnceWhenLaidOut() {
+        let document = HCShareCardDocument.make(content: Self.sample, header: header, theme: theme(), style: .wide, images: [:])
+        let codeIDs = document.blocks.compactMap { block -> Int? in
+            if case .codeBlock(let id, _, _) = block { return id }
+            return nil
+        }
+        #expect(codeIDs.count == 2)
+        #expect(Set(document.codeText.keys) == Set(codeIDs))
+        // Highlighted: more than one run (keywords, strings, diff lines).
+        #expect(codeIDs.allSatisfy { (document.codeText[$0]?.runs.count ?? 0) > 1 })
+        // Past the budget the code is kept whole, in the plain code colour.
+        let big = String(repeating: "let value = \"text\" // comment\n", count: 700)
+        #expect(big.utf8.count > HCShareCardCodeBlock.maxHighlightedBytes)
+        let plain = HCShareCardCodeBlock.highlighted(big, language: "swift", theme: theme())
+        #expect(plain.runs.count == 1)
+        #expect(String(plain.characters) == big)
     }
 
     @Test func spacingKeepsListItemsTogether() {
@@ -214,9 +287,10 @@ struct ShareCardRenderTests {
         dump(result.png, "card-wide-light")
     }
 
-    /// Every style in both appearances. `HC_SHARE_CARD_SAMPLE` names a Markdown file to draw
-    /// instead of the built-in sample.
-    @Test func dumpSampleVariants() async throws {
+    /// Every style in both appearances, for a visual check; runs only with `HC_SHARE_CARD_DUMP_DIR`.
+    /// `HC_SHARE_CARD_SAMPLE` names a Markdown file to draw instead of the built-in sample.
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["HC_SHARE_CARD_DUMP_DIR"] ?? "").isEmpty))
+    func dumpSampleVariants() async throws {
         let environment = ProcessInfo.processInfo.environment
         let content = environment["HC_SHARE_CARD_SAMPLE"].flatMap { try? String(contentsOfFile: $0, encoding: .utf8) } ?? Self.sample
         for (name, style, dark) in [("card-wide-dark", HCShareCardLayout.Style.wide, true),
@@ -254,5 +328,29 @@ struct ShareCardRenderTests {
         let task = Task { @MainActor in try await HCShareCardExporter.export(document, bandBudget: 100_000) }
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
+    }
+
+    @Test func exportCancelledMidwayStopsDrawing() async throws {
+        let document = HCShareCardDocument.make(content: Self.sample, header: header, theme: theme(), style: .wide, images: [:])
+        let drawn = BandLog()
+        let task = Task { @MainActor in
+            try await HCShareCardExporter.export(document, bandBudget: 100_000) { index in
+                drawn.indices.append(index)
+                // Cancelled while band 2 is encoded and band 3 is about to be drawn.
+                if index == 2 { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(drawn.indices == [0, 1, 2])
+    }
+
+    @Test func everyBandIsDrawnInOrder() async throws {
+        let document = HCShareCardDocument.make(content: "短回复", header: header, theme: theme(), style: .phone, images: [:])
+        let drawn = BandLog()
+        let result = try await HCShareCardExporter.export(document, bandBudget: 200_000) { drawn.indices.append($0) }
+        #expect(drawn.indices == Array(result.plan.bands.indices))
+        #expect(drawn.indices.count > 1)
+        let image = try decode(result.png)
+        try expectFramed(image, document: document, scale: result.plan.scale)
     }
 }

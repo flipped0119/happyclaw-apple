@@ -1,3 +1,4 @@
+import Accelerate
 import Compression
 import Foundation
 
@@ -6,6 +7,7 @@ import Foundation
 ///
 /// Rows arrive as 4-byte pixels (RGBX or RGBA with opaque alpha; the fourth byte is dropped),
 /// top row first. Each row is stored with PNG's "Up" filter, which suits text on flat colour.
+/// The fourth byte is dropped with vImage; the filter is a byte-wise loop the compiler vectorizes.
 final class HCStreamingPNGEncoder {
     enum Failure: Error, Equatable {
         case invalidSize
@@ -14,6 +16,7 @@ final class HCStreamingPNGEncoder {
         case incomplete(rowsWritten: Int)
         case finished
         case deflate
+        case convert
     }
 
     let width: Int
@@ -24,7 +27,11 @@ final class HCStreamingPNGEncoder {
     private let sink = Sink()
     private let filter: OutputFilter
     private var adler = Adler32()
+    /// The previous row's RGB bytes (zero before the first row, as the filter defines).
     private var previousRow: [UInt8]
+    /// The row being written, as RGB.
+    private var rgbRow: [UInt8]
+    /// The filter-type byte followed by the filtered row.
     private var currentRow: [UInt8]
     private var isFinished = false
     /// Compressed bytes are flushed into IDAT chunks of about this size.
@@ -40,6 +47,7 @@ final class HCStreamingPNGEncoder {
         self.width = width
         self.height = height
         previousRow = Array(repeating: 0, count: width * 3)
+        rgbRow = Array(repeating: 0, count: width * 3)
         currentRow = Array(repeating: 0, count: 1 + width * 3)
         let sink = self.sink
         do {
@@ -69,25 +77,17 @@ final class HCStreamingPNGEncoder {
             throw Failure.shortRow
         }
         guard rows > 0, let source = pixels.baseAddress else { return }
-        let width = width
         for row in 0..<rows {
-            let line = source + row * bytesPerRow
+            try convert(UnsafeMutableRawPointer(mutating: source + row * bytesPerRow))
             currentRow.withUnsafeMutableBufferPointer { current in
-                previousRow.withUnsafeMutableBufferPointer { previous in
-                    current[0] = 2 // Up
-                    var out = 1, index = 0
-                    for x in 0..<width {
-                        let pixel = x * 4
-                        for channel in 0..<3 {
-                            let value = line.load(fromByteOffset: pixel + channel, as: UInt8.self)
-                            current[out] = value &- previous[index]
-                            previous[index] = value
-                            out += 1
-                            index += 1
-                        }
+                rgbRow.withUnsafeBufferPointer { rgb in
+                    previousRow.withUnsafeBufferPointer { previous in
+                        current[0] = 2 // Up
+                        for i in 0..<rgb.count { current[i + 1] = rgb[i] &- previous[i] }
                     }
                 }
             }
+            swap(&previousRow, &rgbRow)
             adler.update(currentRow)
             do { try filter.write(currentRow) } catch { throw Failure.deflate }
             rowsWritten += 1
@@ -107,6 +107,17 @@ final class HCStreamingPNGEncoder {
         let png = output
         output = Data()
         return png
+    }
+
+    /// Drops the fourth byte of the `width` pixels at `line` into `rgbRow`.
+    private func convert(_ line: UnsafeMutableRawPointer) throws {
+        let width = vImagePixelCount(width)
+        let error: vImage_Error = rgbRow.withUnsafeMutableBytes { rgb in
+            var source = vImage_Buffer(data: line, height: 1, width: width, rowBytes: Int(width) * 4)
+            var destination = vImage_Buffer(data: rgb.baseAddress, height: 1, width: width, rowBytes: rgb.count)
+            return vImageConvert_RGBA8888toRGB888(&source, &destination, vImage_Flags(kvImageNoFlags))
+        }
+        guard error == kvImageNoError else { throw Failure.convert }
     }
 
     private func flushCompressed(final: Bool) {

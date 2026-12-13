@@ -94,9 +94,70 @@ enum HCShareCardLayout {
         return result.map { ($0 * 2).rounded(.down) / 2 }
     }
 
+    /// Width of the 1 pt rules drawn between `columns` columns. The outer border is stroked inside
+    /// the cells and takes no width.
+    static func tableRuleWidth(columns: Int) -> CGFloat { CGFloat(max(0, columns - 1)) }
+
+    /// Unwrapped width of a table whose cells are `natural` wide, rules included.
+    static func naturalTableWidth(_ natural: [CGFloat]) -> CGFloat {
+        natural.reduce(0) { $0 + ($1.isFinite ? max(0, $1) : 0) } + tableRuleWidth(columns: natural.count)
+    }
+
+    /// Cell widths of a table drawn in `available` width: the cells plus the rules between them
+    /// fit (see `columnWidths` for how they are shared).
+    static func tableColumnWidths(natural: [CGFloat], available: CGFloat) -> [CGFloat] {
+        columnWidths(natural: natural, available: available - tableRuleWidth(columns: natural.count))
+    }
+
+    // MARK: Truncation
+
+    /// Replies past this many UTF-8 bytes are not drawn at all: the sheet offers the Markdown
+    /// export instead. Far more than `maxBodyHeight` holds, so it only bounds the parse and the
+    /// one block that crosses the cut.
+    static let maxContentBytes = 256 * 1024
+
+    static func fitsCard(_ content: String) -> Bool { content.utf8.count <= maxContentBytes }
+
+    /// Blocks laid out together per measurement before falling back to one at a time.
+    static let truncationGroup = 16
+
+    /// How many leading blocks the card draws so its body is at most `maxHeight` tall.
+    ///
+    /// Blocks are kept through the first one that crosses `maxHeight` (it is drawn clipped, so
+    /// the text reaches the fade); everything after it is dropped and never laid out.
+    /// `measure(range)` is the height of those blocks laid out together, `spacing(index)` the gap
+    /// above a block after the first. Blocks are measured `group` at a time and one at a time only
+    /// inside the group that crosses, so a short reply is one measurement.
+    static func truncation(count: Int, maxHeight: CGFloat, group: Int = truncationGroup,
+                           spacing: (Int) -> CGFloat, measure: (Range<Int>) -> CGFloat) -> (kept: Int, clipped: Bool) {
+        let group = max(1, group)
+        var bottom: CGFloat = 0
+        var start = 0
+        while start < count {
+            let end = min(count, start + group)
+            let gap = start == 0 ? 0 : spacing(start)
+            let height = measure(start..<end)
+            if bottom + gap + height <= maxHeight {
+                bottom += gap + height
+                start = end
+                continue
+            }
+            for index in start..<end {
+                let gap = index == 0 ? 0 : spacing(index)
+                // Starts at or below the cut: nothing of it would show.
+                if index > 0, bottom + gap >= maxHeight { return (index, true) }
+                bottom += gap + measure(index..<index + 1)
+                if bottom > maxHeight { return (index + 1, true) }
+            }
+            start = end
+        }
+        return (count, false)
+    }
+
     // MARK: Export
 
-    /// Tallest reply body drawn; a longer one is cut with a fade (about 40 screens of text).
+    /// Tallest reply body drawn; a longer one is cut with a fade (about 40 screens of text) and
+    /// the blocks past the cut are dropped before anything else lays the card out.
     static let maxBodyHeight: CGFloat = 40_000
     /// Most pixels one exported image holds; a card past it exports at a lower scale.
     static let maxImagePixels: CGFloat = 100_000_000
@@ -144,7 +205,9 @@ enum HCShareCardLayout {
     /// The plan for a card already measured at `scale`.
     static func plan(size: CGSize, scale: CGFloat, bandBudget: Int = bandPixelBudget) -> Plan {
         let width = max(1, Int((size.width * scale).rounded()))
-        let height = max(1, Int((size.height * scale).rounded()))
+        // Up, so a fractional last row is drawn instead of cut; the tolerance keeps float noise
+        // on an exact size from adding a row.
+        let height = max(1, Int((size.height * scale - 0.01).rounded(.up)))
         return Plan(scale: scale, pixelWidth: width, pixelHeight: height,
                     bands: bands(pixelWidth: width, pixelHeight: height, budget: bandBudget))
     }

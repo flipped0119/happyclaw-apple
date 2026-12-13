@@ -35,10 +35,14 @@ enum HCShareCardExporter {
         let size: CGSize
     }
 
-    /// Exports `document`; bands are checked for cancellation between them.
+    /// Exports `document`; cancellation is checked before each band is drawn.
+    ///
+    /// One band is encoded while the next is drawn, so at most two bands of pixels are alive.
+    /// `onBandDrawn` is told each band's index once its pixels are drawn.
     static func export(_ document: HCShareCardDocument,
                        maxPixels: CGFloat = HCShareCardLayout.maxImagePixels,
-                       bandBudget: Int = HCShareCardLayout.bandPixelBudget) async throws -> Result {
+                       bandBudget: Int = HCShareCardLayout.bandPixelBudget,
+                       onBandDrawn: ((Int) -> Void)? = nil) async throws -> Result {
         let renderer = ImageRenderer(content: HCShareCardView(document: document))
         renderer.proposedSize = ProposedViewSize(width: document.cardWidth, height: nil)
         // Text lines snap to the pixel grid, so the height depends on the scale: measure at the
@@ -54,10 +58,21 @@ enum HCShareCardExporter {
         let writer = try HCShareCardPNGWriter(width: plan.pixelWidth, height: plan.pixelHeight)
         let token = document.theme.tokens.groupedBackground
         let backdrop = CGColor(srgbRed: token.red, green: token.green, blue: token.blue, alpha: 1)
-        for band in plan.bands {
-            try Task.checkCancellation()
-            let pixels = try drawBand(band, of: renderer, plan: plan, backdrop: backdrop)
-            try await writer.append(pixels, bytesPerRow: plan.pixelWidth * 4, rows: band.rows)
+        let bytesPerRow = plan.pixelWidth * 4
+        // The band being encoded; awaited before the next one is handed over.
+        var encoding: Task<Void, Error>?
+        do {
+            for (index, band) in plan.bands.enumerated() {
+                try Task.checkCancellation()
+                let pixels = try drawBand(band, of: renderer, plan: plan, backdrop: backdrop)
+                onBandDrawn?(index)
+                try await encoding?.value
+                encoding = Task { try await writer.append(pixels, bytesPerRow: bytesPerRow, rows: band.rows) }
+            }
+            try await encoding?.value
+        } catch {
+            encoding?.cancel()
+            throw error
         }
         return Result(png: try await writer.finish(), plan: plan, size: size)
     }
@@ -70,13 +85,17 @@ enum HCShareCardExporter {
     }
 
     /// Draws rows `band.top ..< band.top + band.rows` of the card into RGBX bytes, top row first.
+    /// The returned data owns the bitmap the context drew into; nothing is copied.
     private static func drawBand(_ band: HCShareCardLayout.Band, of renderer: ImageRenderer<HCShareCardView>,
                                  plan: HCShareCardLayout.Plan, backdrop: CGColor) throws -> Data {
         let bytesPerRow = plan.pixelWidth * 4
+        let byteCount = bytesPerRow * band.rows
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: 16)
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: plan.pixelWidth, height: band.rows, bitsPerComponent: 8,
+              let context = CGContext(data: buffer, width: plan.pixelWidth, height: band.rows, bitsPerComponent: 8,
                                       bytesPerRow: bytesPerRow, space: space,
                                       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            buffer.deallocate()
             throw Failure.bitmap
         }
         context.setFillColor(backdrop)
@@ -90,8 +109,8 @@ enum HCShareCardExporter {
             context.scaleBy(x: plan.scale, y: plan.scale)
             draw(context)
         }
-        guard let data = context.data else { throw Failure.bitmap }
-        return Data(bytes: data, count: bytesPerRow * band.rows)
+        context.flush()
+        return Data(bytesNoCopy: buffer, count: byteCount, deallocator: .custom { pointer, _ in pointer.deallocate() })
     }
 }
 
@@ -100,28 +119,45 @@ enum HCShareCardExporter {
 enum HCShareCardImageLoader {
     /// Longest wait for all images; a slower one is drawn as a placeholder.
     static let timeout: Duration = .seconds(8)
+    static let timedOutReason = "图片加载超时"
+    static let failedReason = "图片无法加载"
 
     /// Every image block of `blocks`, loaded or with the reason it is not.
     static func load(blocks: [MarkdownBlock], sessionKey: String?, store: AppStore) async -> [Int: HCShareCardImage] {
-        let requests = blocks.compactMap { block -> (Int, MarkdownImageSource)? in
+        let requests = blocks.compactMap { block -> (id: Int, source: MarkdownImageSource)? in
             if case .image(let id, _, let source) = block { return (id, source) }
             return nil
         }
         guard !requests.isEmpty else { return [:] }
         guard let images = store.accountSession?.markdownImageStore else {
-            return Dictionary(requests.map { ($0.0, HCShareCardImage.unavailable("图片无法加载")) }, uniquingKeysWith: { _, latest in latest })
+            return Dictionary(requests.map { ($0.id, HCShareCardImage.unavailable(failedReason)) }, uniquingKeysWith: { _, latest in latest })
         }
-        // One task per image, all cancelled at the deadline or when the sheet goes away.
-        let tasks = requests.map { id, source in
-            (id, Task { await load(source, sessionKey: sessionKey, images: images, store: store) })
+        return await load(requests, timeout: timeout) { source in
+            await load(source, sessionKey: sessionKey, images: images, store: store)
         }
+    }
+
+    /// Runs `loadOne` for every request at once and waits at most `timeout` for all of them. An
+    /// image whose load was cancelled (by the deadline or because the caller went away) and did
+    /// not produce a bitmap is reported as timed out.
+    static func load(_ requests: [(id: Int, source: MarkdownImageSource)], timeout: Duration,
+                     loadOne: @escaping @MainActor (MarkdownImageSource) async -> HCShareCardImage) async -> [Int: HCShareCardImage] {
+        // One task per image, all cancelled at the deadline or when the caller is cancelled.
+        let tasks = requests.map { request in (request.id, Task { await loadOne(request.source) }) }
         let watchdog = Task {
             try? await Task.sleep(for: timeout)
             for (_, task) in tasks { task.cancel() }
         }
         var result: [Int: HCShareCardImage] = [:]
         await withTaskCancellationHandler {
-            for (id, task) in tasks { result[id] = await task.value }
+            for (id, task) in tasks {
+                let image = await task.value
+                if task.isCancelled, case .unavailable = image {
+                    result[id] = .unavailable(timedOutReason)
+                } else {
+                    result[id] = image
+                }
+            }
         } onCancel: {
             for (_, task) in tasks { task.cancel() }
         }
@@ -129,7 +165,15 @@ enum HCShareCardImageLoader {
         return result
     }
 
-    private static func load(_ source: MarkdownImageSource, sessionKey: String?,
+    /// `load()`'s images, or nil when the calling task was cancelled meanwhile: a cancelled load
+    /// reports every image as timed out, and those placeholders must not be kept for the next
+    /// layout.
+    static func loadUnlessCancelled(_ load: () async -> [Int: HCShareCardImage]) async -> [Int: HCShareCardImage]? {
+        let images = await load()
+        return Task.isCancelled ? nil : images
+    }
+
+    static func load(_ source: MarkdownImageSource, sessionKey: String?,
                              images: MarkdownImageStore, store: AppStore) async -> HCShareCardImage {
         let slot = slotKey(source, sessionKey: sessionKey)
         if let hit = images.decoded(forKey: slot) { return .bitmap(hit.bitmap.cgImage) }
@@ -141,12 +185,12 @@ enum HCShareCardImageLoader {
             return .unavailable(reason)
         }
         guard let data = await images.load(source, sessionKey: sessionKey, for: store) else {
-            return .unavailable(Task.isCancelled ? "图片加载超时" : "图片无法加载")
+            return .unavailable(Task.isCancelled ? timedOutReason : failedReason)
         }
         let bitmap = await OffMainWork.run(priority: .userInitiated) {
             ChatImageCodec.bitmap(from: data, cacheKey: nil, maxDimension: 2048)
         }
-        guard !Task.isCancelled else { return .unavailable("图片加载超时") }
+        guard !Task.isCancelled else { return .unavailable(timedOutReason) }
         guard let bitmap else { return .unavailable("图片格式不受支持") }
         images.storeDecoded(.init(data: data, bitmap: bitmap), forKey: slot)
         return .bitmap(bitmap.cgImage)
