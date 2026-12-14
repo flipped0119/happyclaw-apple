@@ -37,17 +37,16 @@ struct MacChatTableCoordinatorTests {
             let turns = turns
             coordinator = MacChatTableCoordinator(clock: clock, scheduleScrollEvents: { turns.waiting.append($0) })
             scrollView = coordinator.makeScrollView()
+            // Overlay scrollers take no width. The default follows the system setting, which turns to
+            // legacy (always-visible) scrollers when a mouse is attached: the clip view then loses the
+            // scroller's width once rows overflow, and widths and measured rows differ from run to run.
+            scrollView.scrollerStyle = .overlay
             resize(width: width, height: height)
         }
 
         func resize(width: CGFloat, height: CGFloat) {
             scrollView.frame = NSRect(x: 0, y: 0, width: width, height: height)
             scrollView.tile()
-            // The coordinator hears about the new clip size through NSView's frame-changed
-            // notification. Offscreen, under a busy full parallel run, that notification did not
-            // always arrive before the next assertion (2026-12-13/14, CI and release runs), leaving
-            // the old width. Deliver it directly; a second call at the same width changes nothing.
-            coordinator.clipFrameDidChange()
         }
 
         func view(_ rows: [ChatTableRow], fresh: Set<String> = []) -> MacChatTableView {
@@ -187,7 +186,7 @@ struct MacChatTableCoordinatorTests {
         f.update(Self.rows(Self.ids(0..<40)))
         #expect(f.coordinator.heights.isExact("m39"))
         f.resize(width: 300, height: 400)
-        #expect(f.coordinator.heights.width == 300)
+        #expect(f.coordinator.heights.width == 300, "clip width \(f.scrollView.contentView.bounds.width), scrollers \(f.scrollView.scrollerStyle.rawValue)")
         #expect(f.coordinator.heights.isExact("m39"))
         #expect(try #require(f.geometry).distanceFromBottom < 0.5)
     }
@@ -211,7 +210,7 @@ struct MacChatTableCoordinatorTests {
         let f = Fixture()
         f.followsBottom = false
         f.update(Self.rows(Self.ids(0..<60)))
-        #expect(!f.coordinator.heights.isExact("m0"))
+        #expect(!f.coordinator.heights.isExact("m0"), "width \(f.coordinator.heights.width), visible top \(f.geometry?.visibleTop ?? -1), from bottom \(f.geometry?.distanceFromBottom ?? -1)")
         f.adapter.scrollTo("m50", anchor: .top, animated: false)
         let offsetBefore = try #require(f.minY("m50")) - (try #require(f.geometry)).visibleTop
         await f.clock.run(for: .seconds(3))

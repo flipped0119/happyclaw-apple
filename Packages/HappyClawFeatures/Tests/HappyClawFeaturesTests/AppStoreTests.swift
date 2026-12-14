@@ -4420,8 +4420,9 @@ extension AppStoreTests {
         let prefetchTask = Task { @MainActor in
             await store.loadTurnTrace(for: msg, force: false, isPrefetch: true)
         }
-        // Generous: under a busy full parallel run the prefetch's request took longer than 5 s to start.
-        await waitUntil(timeoutMs: 30_000) { requestState.value.count > 0 }
+        // Generous but inside the suite's 1-minute limit: under a busy full parallel run the
+        // prefetch's request took longer than 5 s to start (it failed with count 0).
+        await waitUntil(timeoutMs: 15_000) { requestState.value.count > 0 }
         try #require(requestState.value.count == 1)
         #expect(store.isLoadingTurnTrace(for: msg) == true)
 
@@ -4430,7 +4431,7 @@ extension AppStoreTests {
             explicitStarted = true
             await store.loadTurnTrace(for: msg)
         }
-        await waitUntil { explicitStarted }
+        await waitUntil(timeoutMs: 10_000) { explicitStarted }
         try #require(explicitStarted)
         successRelease.continuation.finish()
 
