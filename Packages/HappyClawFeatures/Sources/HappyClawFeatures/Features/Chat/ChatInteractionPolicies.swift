@@ -83,6 +83,16 @@ public enum HCSwipeToQuotePolicy {
         !excluded.contains { $0.contains(startLocation) } && shouldEngage(translation: translation)
     }
 
+    /// The decision for one drag, made once: `nil` while it has not moved past
+    /// `activationDistance` yet, then `true` (this drag swipes the row) or `false` (it belongs to
+    /// the list or to a sideways-scrolling area, for the rest of the drag). Deciding only once
+    /// keeps a vertical scroll whose finger drifts left from turning into a quote halfway.
+    public static func engagement(translation: CGSize, startLocation: CGPoint, excluded: [CGRect]) -> Bool? {
+        if excluded.contains(where: { $0.contains(startLocation) }) { return false }
+        guard max(abs(translation.width), abs(translation.height)) > activationDistance else { return nil }
+        return shouldEngage(translation: translation)
+    }
+
     public static func shouldEngage(translation: CGSize) -> Bool {
         translation.width < -activationDistance
             && abs(translation.width) > abs(translation.height) * horizontalDominanceRatio

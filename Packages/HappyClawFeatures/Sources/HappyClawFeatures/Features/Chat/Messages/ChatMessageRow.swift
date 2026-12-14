@@ -454,25 +454,41 @@ struct ChatMessageRow: View {
 /// Telegram-style horizontal-only swipe-left-to-quote gesture on iOS.
 /// Only engages when horizontal leftward motion dominates (`abs(dx) > abs(dy) * 1.5 && dx < 0`)
 /// so vertical 120Hz ScrollView panning and iOS edge-back swipes stay completely unaffected.
+///
+/// The row's sideways offset lives only in `@GestureState`, which SwiftUI resets whenever the drag
+/// ends or is cancelled (the list took over the touch, the row was reconfigured mid-stream). A
+/// plain `@State` offset settled from `onEnded` / `onChange` stayed set when neither ran, leaving a
+/// whole reply stuck shifted left with its edges cut off (TestFlight 0.4.1 (250)).
 private struct HCSwipeLeftToQuoteModifier: ViewModifier {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let enabled: Bool
     let onQuote: () -> Void
 
-    /// True only while the system considers the drag alive; flips back on
-    /// cancellation (e.g. the scroll view steals the touch) as well as on end.
-    @GestureState private var gestureAlive = false
-    @State private var offset: CGFloat = 0
-    @State private var isEngaged = false
+    /// Live drag: whether this drag took the row (decided once, when it first moves far enough)
+    /// and the row's offset. Back to `.idle` on end and on cancel, animated by `resetTransaction`.
+    struct DragState: Equatable {
+        var engaged: Bool?
+        var offset: CGFloat = 0
+        static let idle = DragState()
+    }
+
+    @GestureState(resetTransaction: Transaction(animation: HCMotion.gestureSettle(initialVelocity: 0)))
+    private var drag = DragState.idle
+    /// The decision for one drag, keyed by where it started, for `onEnded` (the gesture state may
+    /// already be reset there). A decision left over from a cancelled drag has another start and
+    /// is ignored, so nothing depends on the order of `onEnded` and state resets. Logic only: the
+    /// row's offset never reads it, so a stale value cannot shift the row.
+    @State private var decision: (start: CGPoint, engaged: Bool)?
     /// One haptic per gesture: re-crossing the trigger while still dragging stays silent (I7).
     @State private var didFireTriggerHaptic = false
     /// Tables, code and formulas that scroll sideways (`hcExcludedFromSwipeToQuote`).
     @State private var excluded: [CGRect] = []
 
     func body(content: Content) -> some View {
-        let progress = HCSwipeToQuotePolicy.progress(for: offset)
-        let reached = HCSwipeToQuotePolicy.didReachTrigger(offset: offset)
+        let offset = drag.offset + HCSwipeToQuoteDebug.stuckOffset
+        let progress = HCSwipeToQuotePolicy.progress(for: drag.offset)
+        let reached = HCSwipeToQuotePolicy.didReachTrigger(offset: drag.offset)
 
         ZStack(alignment: .trailing) {
             // Always mounted; only opacity changes, so no mid-drag structural insert.
@@ -488,59 +504,101 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
                 .accessibilityHidden(true)
 
             content
-                .coordinateSpace(HCSwipeToQuoteSpace.space)
                 .onPreferenceChange(HCSwipeToQuoteExclusionKey.self) { excluded = $0 }
+                .modifier(HCSwipeToQuoteDebug.OffsetProbe(offset: offset))
                 .offset(x: offset)
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 16, coordinateSpace: HCSwipeToQuoteSpace.space)
-                        .updating($gestureAlive) { _, state, _ in state = true }
-                        .onChanged { value in
+                        .updating($drag) { value, state, transaction in
                             guard enabled else { return }
-                            if !isEngaged {
-                                guard HCSwipeToQuotePolicy.shouldEngage(
+                            if state.engaged == nil {
+                                // Decided once, on the drag's first change; then fixed for the rest
+                                // of the drag, so a vertical scroll never turns into a quote.
+                                guard let decision = HCSwipeToQuotePolicy.engagement(
                                     translation: value.translation, startLocation: value.startLocation, excluded: excluded
                                 ) else { return }
-                                isEngaged = true
-                                didFireTriggerHaptic = false
+                                state.engaged = decision
                             }
-                            offset = HCSwipeToQuotePolicy.dampedOffset(for: value.translation.width)
+                            guard state.engaged == true else { return }
+                            transaction.disablesAnimations = true
+                            state.offset = HCSwipeToQuotePolicy.dampedOffset(for: value.translation.width)
+                        }
+                        .onChanged { value in
+                            guard enabled, decision?.start != value.startLocation else { return }
+                            guard let engaged = HCSwipeToQuotePolicy.engagement(
+                                translation: value.translation, startLocation: value.startLocation, excluded: excluded
+                            ) else { return }
+                            decision = (value.startLocation, engaged)
+                            didFireTriggerHaptic = false
                         }
                         .onEnded { value in
-                            guard isEngaged else { return }
-                            let shouldQuote = enabled && HCSwipeToQuotePolicy.shouldQuoteOnRelease(
-                                offset: offset,
+                            let engaged = decision?.start == value.startLocation && decision?.engaged == true
+                            decision = nil
+                            guard enabled, engaged else { return }
+                            let shouldQuote = HCSwipeToQuotePolicy.shouldQuoteOnRelease(
+                                offset: HCSwipeToQuotePolicy.dampedOffset(for: value.translation.width),
                                 predictedEndTranslationX: value.predictedEndTranslation.width
                             )
-                            let velocity = HCSwipeToQuotePolicy.releaseVelocity(
-                                offset: offset,
-                                translationX: value.translation.width,
-                                velocityX: value.velocity.width
-                            )
-                            settle(initialVelocity: velocity)
                             if shouldQuote { onQuote() }
                         }
                 )
         }
+        // Declared above the gesture: a named space is resolved from the gesture's ancestors. On
+        // the content (below the gesture) the drag fell back to screen coordinates while the
+        // excluded rects stayed in row coordinates, so a table deep in a long reply was not
+        // excluded and quoted, and prose could land in a table's rect and not quote.
+        .coordinateSpace(HCSwipeToQuoteSpace.space)
+        // Reduce Motion: the row and its icon snap back instead of springing; tied to the swipe's
+        // offset, so other animations in the row are left alone.
+        .transaction(value: drag.offset) { transaction in
+            if reduceMotion { transaction.animation = nil }
+        }
         .onChange(of: reached) { wasReached, isReached in
-            guard isEngaged, isReached, !wasReached, !didFireTriggerHaptic else { return }
+            guard drag.engaged == true, isReached, !wasReached, !didFireTriggerHaptic else { return }
             didFireTriggerHaptic = true
             HCHaptics.medium()
         }
-        .onChange(of: gestureAlive) { _, alive in
-            // Cancelled without onEnded: return to rest.
-            if !alive && (isEngaged || offset != 0) { settle(initialVelocity: 0) }
-        }
     }
+}
 
-    private func settle(initialVelocity: Double) {
-        isEngaged = false
-        guard offset != 0 else { return }
-        if reduceMotion {
-            offset = 0
-            return
-        }
-        withAnimation(HCMotion.resolve(HCMotion.gestureSettle(initialVelocity: initialVelocity), reduceMotion: reduceMotion)) {
-            offset = 0
+/// UI tests only (DEBUG builds launched with `--demo-wide-content`).
+private enum HCSwipeToQuoteDebug {
+    /// `--ui-test-stuck-swipe-offset` shifts every row as a stuck swipe did, so the UI tests can
+    /// prove their stuck-row check sees such a row.
+    static let stuckOffset: CGFloat = {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("--ui-test-stuck-swipe-offset") ? -40 : 0
+        #else
+        0
+        #endif
+    }()
+
+    static let reportsOffset: Bool = {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("--demo-wide-content")
+        #else
+        false
+        #endif
+    }()
+
+    /// Publishes the sideways offset the row is drawn at as an accessibility element
+    /// (`chat-row-swipe-offset`, value in points). Accessibility frames do not follow `.offset`,
+    /// so the UI tests read the applied offset itself.
+    struct OffsetProbe: ViewModifier {
+        let offset: CGFloat
+
+        func body(content: Content) -> some View {
+            if HCSwipeToQuoteDebug.reportsOffset {
+                content.overlay(alignment: .topLeading) {
+                    Color.clear.frame(width: 1, height: 1)
+                        .accessibilityElement()
+                        .accessibilityIdentifier("chat-row-swipe-offset")
+                        .accessibilityValue(String(format: "%.1f", Double(offset)))
+                        .allowsHitTesting(false)
+                }
+            } else {
+                content
+            }
         }
     }
 }

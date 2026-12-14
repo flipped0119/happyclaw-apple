@@ -84,6 +84,25 @@ struct InteractionAndMultiTaskTests {
         #expect(HCSwipeToQuotePolicy.shouldEngage(translation: leftDrag, startLocation: CGPoint(x: 336, y: 320), excluded: [table]) == true)
     }
 
+    @Test func swipeToQuoteEngagementIsDecidedOnce() {
+        let table = CGRect(x: 0, y: 900, width: 360, height: 200)
+        let prose = CGPoint(x: 200, y: 40)
+        // Not moved past the activation distance yet: undecided.
+        #expect(HCSwipeToQuotePolicy.engagement(translation: CGSize(width: -6, height: 2), startLocation: prose, excluded: []) == nil)
+        // Clearly left: engages.
+        #expect(HCSwipeToQuotePolicy.engagement(translation: CGSize(width: -30, height: 4), startLocation: prose, excluded: []) == true)
+        // Clearly vertical: belongs to the list for the whole drag.
+        #expect(HCSwipeToQuotePolicy.engagement(translation: CGSize(width: -8, height: 40), startLocation: prose, excluded: []) == false)
+        // Rightward: never a quote.
+        #expect(HCSwipeToQuotePolicy.engagement(translation: CGSize(width: 30, height: 0), startLocation: prose, excluded: []) == false)
+        // Started in a sideways-scrolling table deep in a long reply (row coordinates): never engages,
+        // even before it has moved.
+        #expect(HCSwipeToQuotePolicy.engagement(translation: CGSize(width: -2, height: 0), startLocation: CGPoint(x: 200, y: 950), excluded: [table]) == false)
+        #expect(HCSwipeToQuotePolicy.engagement(translation: CGSize(width: -60, height: 0), startLocation: CGPoint(x: 200, y: 950), excluded: [table]) == false)
+        // Prose just above that table still engages.
+        #expect(HCSwipeToQuotePolicy.engagement(translation: CGSize(width: -60, height: 0), startLocation: CGPoint(x: 200, y: 880), excluded: [table]) == true)
+    }
+
     @Test func onlyScrollersWithMoreContentThanTheirViewportAreExcluded() {
         #expect(HCSwipeToQuoteSpace.scrolls(contentWidth: 600, viewportWidth: 320))
         #expect(!HCSwipeToQuoteSpace.scrolls(contentWidth: 320, viewportWidth: 320))

@@ -48,6 +48,10 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         /// Huge code blocks (300 and 1,500 lines) near the end of the stress session, and long
         /// streamed replies that are mostly one big code block (`--demo-stress-code`).
         public var hugeCodeBlocks: Bool
+        /// Appends replies with tables and code wider than the screen to the primary session
+        /// (`--demo-wide-content`, see `WideContent`), for horizontal-scroll versus swipe-to-quote
+        /// and page scrolling UI tests.
+        public var wideContent: Bool
 
         public init(
             replyStepDelayMs: Int = 180,
@@ -64,7 +68,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             autoStreamDelaySeconds: Int? = nil,
             autoStreamTurns: Int = 1,
             streamTokenIntervalMs: Int = 35,
-            hugeCodeBlocks: Bool = false
+            hugeCodeBlocks: Bool = false,
+            wideContent: Bool = false
         ) {
             self.replyStepDelayMs = max(0, replyStepDelayMs)
             self.longHistoryCount = longHistoryCount
@@ -81,6 +86,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             self.autoStreamTurns = min(max(1, autoStreamTurns), 20)
             self.streamTokenIntervalMs = min(max(1, streamTokenIntervalMs), 2_000)
             self.hugeCodeBlocks = hugeCodeBlocks
+            self.wideContent = wideContent
         }
 
         public static let standard = Configuration()
@@ -126,7 +132,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                 autoStreamDelaySeconds: autoStream,
                 autoStreamTurns: intValue("--demo-autostream-turns=") ?? 1,
                 streamTokenIntervalMs: intValue("--demo-token-ms=") ?? 35,
-                hugeCodeBlocks: arguments.contains("--demo-stress-code")
+                hugeCodeBlocks: arguments.contains("--demo-stress-code"),
+                wideContent: arguments.contains("--demo-wide-content")
             )
         }
         #endif
@@ -288,6 +295,9 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                     if let count = config.longHistoryCount, count > 0 {
                         seeded.append(contentsOf: Self.makeLongHistory(count: count, chatJid: primaryKey))
                     }
+                    if config.wideContent {
+                        seeded.append(contentsOf: Self.makeWideContentTurn(chatJid: primaryKey))
+                    }
                 }
                 #else
                 seeded = HappyClawFixtures.initialMessages.map { $0.with { $0.chatJid = primaryKey } }
@@ -371,6 +381,56 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                 messages[idx] = messages[idx].with { $0.ingestSequence = seq }
             }
         }
+
+        #if DEBUG
+        /// Rows the swipe and scroll UI tests address by accessibility identifier
+        /// (`chat-message-<id>`), oldest first (`--demo-wide-content`).
+        public enum WideContent {
+            /// A reply with prose above a table wider than any screen: the table sits low in the
+            /// row, where the row's coordinates differ from the screen's.
+            public static let tableReplyID = "demo-wide-table"
+            /// A reply that is one code block with a line wider than any screen.
+            public static let codeReplyID = "demo-wide-code"
+            /// A long reply (over `HCAnswerParts.minimumBytes`) that ends with the wide table: the list
+            /// draws it as several part rows, the table in the last one, as in a real long answer.
+            public static let longReplyID = "demo-wide-long"
+            /// A plain prose reply, the newest message.
+            public static let proseReplyID = "demo-wide-prose"
+        }
+
+        static func makeWideContentTurn(chatJid: String) -> [ChatMessage] {
+            var table = [
+                "| 对比项 | 修复前的表现说明 | 修复后的表现说明 | 影响到的范围 | 验证方式与结果 | 涉及的平台与机型 | 发现问题的场景 | 备注与后续计划 | 表尾列标记 |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            ]
+            for (index, name) in ["第一行", "第二行", "第三行", "第四行", "第五行", "第六行"].enumerated() {
+                table.append("| \(name) | 左滑表格会唤起引用助手回复 | 左滑只滚动表格本身 | 对话页全部消息 | 端到端测试第 \(index + 1) 项通过 | iPhone 与 iPad 全部机型 | 长回复中间的宽表格 | 后续补充更多横向内容 | 尾列 \(index + 1) |")
+            }
+            let filler = (1...4).map { "第 \($0) 段说明：这是一段较长的正文，用来把表格推到回复的下半部分，和真实的长回复一样。" }
+            let tableReply = (filler + ["下面这张表格比屏幕宽，可以左右滑动查看全部列。", table.joined(separator: "\n")])
+                .joined(separator: "\n\n")
+            let longLine = "let marker = \"代码块横向滚动标记\" + " + String(repeating: "\"很长的一行代码\" + ", count: 12) + "\"结尾\""
+            let codeReply = (0..<8).map { "\($0 == 0 ? longLine : "let v\($0) = transform(input.items[\($0)], factor: \($0 + 1), label: \"第 \($0) 步的说明文字比较长\")")" }
+            let codeText = "```swift\n" + codeReply.joined(separator: "\n") + "\n```"
+            let longReply = ((1...30).map { "长回复第 \($0) 段：这是一段较长的正文，用来让这条回复超过分段阈值，被列表拆成几行分别显示，表格落在最后一段里。" }
+                + ["长回复末尾的宽表格：", table.joined(separator: "\n")])
+                .joined(separator: "\n\n")
+            let prose = (1...5).map { "正文第 \($0) 段：在这段文字上左滑应当引用这条回复，上下拖动应当滚动整个对话。" }
+                .joined(separator: "\n\n")
+            func reply(_ id: String, _ content: String, _ second: Int) -> ChatMessage {
+                ChatMessage(id: id, chatJid: chatJid, sender: "happyclaw", senderName: "HappyClaw", content: content,
+                            timestamp: String(format: "2026-12-07T09:00:%02dZ", second), isFromMe: true, sourceKind: "sdk_final")
+            }
+            return [
+                ChatMessage(id: "demo-wide-user", chatJid: chatJid, sender: "demo-user-01", senderName: "我",
+                            content: "给我一张对比表、一段代码和一段说明。", timestamp: "2026-12-07T09:00:00Z", isFromMe: false),
+                reply(WideContent.tableReplyID, tableReply, 5),
+                reply(WideContent.codeReplyID, codeText, 10),
+                reply(WideContent.longReplyID, longReply, 12),
+                reply(WideContent.proseReplyID, prose, 15),
+            ]
+        }
+        #endif
 
         static func makeLongHistory(count: Int, chatJid: String) -> [ChatMessage] {
             (0..<count).map { index in
