@@ -282,7 +282,8 @@ private struct HCPlatformSelectableTextView: UIViewRepresentable {
         tv.alwaysBounceVertical = true
         tv.backgroundColor = .clear
         tv.textContainerInset = UIEdgeInsets(top: 16, left: 14, bottom: 24, right: 14)
-        tv.dataDetectorTypes = [.link]
+        // Explicit ChatPlainLinkDetector links avoid false-positive linking of filenames like `main.rs` or `README.md`.
+        tv.dataDetectorTypes = []
         tv.adjustsFontForContentSizeCategory = true
         tv.delegate = context.coordinator
         return tv
@@ -290,9 +291,6 @@ private struct HCPlatformSelectableTextView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.onOpenLink = onOpenLink
-        if uiView.text != text {
-            uiView.text = text
-        }
         let baseSize = CGFloat(16 * palette.textSize.multiplier)
         let font: UIFont = {
             switch palette.fontFamily {
@@ -311,9 +309,23 @@ private struct HCPlatformSelectableTextView: UIViewRepresentable {
             }
             return UIFont.systemFont(ofSize: baseSize)
         }()
-        uiView.font = font
-        uiView.textColor = UIColor(palette.textPrimary)
-        uiView.tintColor = UIColor(palette.accent)
+        let textColor = UIColor(palette.textPrimary)
+        let accentColor = UIColor(palette.accent)
+        let attr = NSMutableAttributedString(
+            string: text,
+            attributes: [.font: font, .foregroundColor: textColor]
+        )
+        for match in ChatPlainLinkDetector.matches(in: text) {
+            attr.addAttributes([.link: match.url, .foregroundColor: accentColor], range: match.range)
+        }
+        if uiView.attributedText != attr {
+            uiView.attributedText = attr
+        }
+        uiView.tintColor = accentColor
+        uiView.linkTextAttributes = [
+            .foregroundColor: accentColor,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+        ]
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {

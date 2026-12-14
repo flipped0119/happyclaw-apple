@@ -322,7 +322,20 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIContextM
     private(set) var links: [(title: String, url: URL)] = []
     private var hitTester: HCNativeProseHitTester?
     private var activeContextMenuURL: URL?
+    /// Coordinates share-sheet presentation across UIKit's variable callback ordering between
+    /// `willEndFor` and `UIAction` handler execution (on iOS 14+, `willEndFor` typically fires
+    /// BEFORE the action handler).
+    private enum ContextMenuLifecycle {
+        case idle
+        case open
+        case dismissing
+    }
+    private var contextMenuState: ContextMenuLifecycle = .idle
     private var pendingShareAfterMenuDismiss: (url: URL, point: CGPoint)?
+    /// Injectable share presenter so unit tests can verify both callback orders without a window.
+    var presentShare: @MainActor (URL, UIView, CGPoint) -> Void = { url, view, point in
+        HCLinkPressMenu.presentShareSheet(url: url, from: view, at: point)
+    }
     private lazy var tap: UITapGestureRecognizer = {
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
         tap.delegate = self
@@ -385,19 +398,32 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIContextM
         guard !links.isEmpty, let hit = linkHit(at: location) else {
             activeContextMenuURL = nil
             pendingShareAfterMenuDismiss = nil
+            contextMenuState = .idle
             return nil
         }
         activeContextMenuURL = hit.url
         pendingShareAfterMenuDismiss = nil
+        contextMenuState = .open
         let url = hit.url
         return HCLinkPressMenu.contextMenuConfiguration(
             url: url,
             words: hit.words,
             open: openLink,
             onShare: { [weak self] in
-                self?.pendingShareAfterMenuDismiss = (url, location)
+                self?.requestShareFromContextMenu(url: url, at: location)
             }
         )
+    }
+
+    func requestShareFromContextMenu(url: URL, at point: CGPoint) {
+        switch contextMenuState {
+        case .open, .dismissing:
+            // Wait for `willEndFor` / its dismiss animator completion so presentation never collides.
+            pendingShareAfterMenuDismiss = (url, point)
+        case .idle:
+            // Menu has already finished dismissing before UIAction ran: present right away.
+            presentShare(url, self, point)
+        }
     }
 
     func contextMenuInteraction(
@@ -417,16 +443,19 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIContextM
         animator: (any UIContextMenuInteractionAnimating)?
     ) {
         activeContextMenuURL = nil
-        guard let pending = pendingShareAfterMenuDismiss else { return }
-        pendingShareAfterMenuDismiss = nil
-        let present: @MainActor () -> Void = { [weak self] in
+        contextMenuState = .dismissing
+        let finish: @MainActor () -> Void = { [weak self] in
             guard let self else { return }
-            HCLinkPressMenu.presentShareSheet(url: pending.url, from: self, at: pending.point)
+            self.contextMenuState = .idle
+            if let pending = self.pendingShareAfterMenuDismiss {
+                self.pendingShareAfterMenuDismiss = nil
+                self.presentShare(pending.url, self, pending.point)
+            }
         }
         if let animator {
-            animator.addCompletion { present() }
+            animator.addCompletion { finish() }
         } else {
-            present()
+            finish()
         }
     }
 

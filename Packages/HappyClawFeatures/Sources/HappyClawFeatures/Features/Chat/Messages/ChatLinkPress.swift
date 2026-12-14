@@ -18,7 +18,7 @@ struct HCTextLinks: Equatable {
     init?(_ text: AttributedString) {
         var out: [Link] = []
         for (link, range) in text.runs[\.link] {
-            guard let url = link, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { continue }
+            guard let url = link else { continue }
             let ns = NSRange(range, in: text)
             out.append(Link(range: ns, url: url, words: String(text[range].characters)))
         }
@@ -246,7 +246,8 @@ enum HCLinkPressMenu {
     ) -> UITextItem.MenuConfiguration {
         let menu = buildMenu(url: url, words: words, open: open) { [weak view] in
             // Defer presentation until the text-item context menu finishes dismissing to avoid transition collisions.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            Task { @MainActor [weak view] in
+                try? await Task.sleep(for: .milliseconds(250))
                 guard let view else { return }
                 let anchor = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
                 presentShareSheet(url: url, from: view, at: anchor)
@@ -265,7 +266,11 @@ enum HCLinkPressMenu {
         } else if let mismatch = HCLinkLookalike.mismatch(words: words, url: url) {
             message = "⚠️ 文字写的是 \(mismatch.said)，实际打开的是 \(mismatch.opens)\n\n" + message
         }
-        let sheet = UIAlertController(title: url.host, message: message, preferredStyle: .actionSheet)
+        let sheet = UIAlertController(
+            title: url.host ?? HCLinkPolicy.shortTitle(url),
+            message: message,
+            preferredStyle: .actionSheet
+        )
         if actionKind != .refuse {
             sheet.addAction(UIAlertAction(title: "打开", style: .default) { _ in open?(url) })
         }

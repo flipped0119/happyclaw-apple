@@ -42,6 +42,34 @@ struct PlainLinkAndImagePreviewTests {
         #expect(links[1].text == "https://b.example/path")
         #expect(links[1].url.absoluteString == "https://b.example/path")
 
+        // Legitimate Unicode path/query URLs must stay intact, while trailing CJK punctuation is trimmed
+        let wikiPure = ChatPlainLinkDetector.linkedInlineMarkdown("见 https://zh.wikipedia.org/wiki/苹果 词条", cacheResult: false)
+        let wikiPureLinks = wikiPure.runs.compactMap { run -> (String, String)? in
+            guard let url = run.link else { return nil }
+            return (String(wikiPure[run.range].characters), url.absoluteString.removingPercentEncoding ?? url.absoluteString)
+        }
+        #expect(wikiPureLinks.count == 1)
+        #expect(wikiPureLinks.first?.0 == "https://zh.wikipedia.org/wiki/苹果")
+        #expect(wikiPureLinks.first?.1 == "https://zh.wikipedia.org/wiki/苹果")
+
+        let queryPure = ChatPlainLinkDetector.linkedInlineMarkdown("搜 https://example.com/search?q=苹果 即可", cacheResult: false)
+        let queryLinks = queryPure.runs.compactMap { run -> (String, String)? in
+            guard let url = run.link else { return nil }
+            return (String(queryPure[run.range].characters), url.absoluteString.removingPercentEncoding ?? url.absoluteString)
+        }
+        #expect(queryLinks.count == 1)
+        #expect(queryLinks.first?.0 == "https://example.com/search?q=苹果")
+        #expect(queryLinks.first?.1 == "https://example.com/search?q=苹果")
+
+        let wikiComma = ChatPlainLinkDetector.linkedInlineMarkdown("见 https://zh.wikipedia.org/wiki/苹果，这里有说明", cacheResult: true)
+        let wikiCommaLinks = wikiComma.runs.compactMap { run -> (String, String)? in
+            guard let url = run.link else { return nil }
+            return (String(wikiComma[run.range].characters), url.absoluteString.removingPercentEncoding ?? url.absoluteString)
+        }
+        #expect(wikiCommaLinks.count == 1)
+        #expect(wikiCommaLinks.first?.0 == "https://zh.wikipedia.org/wiki/苹果")
+        #expect(wikiCommaLinks.first?.1 == "https://zh.wikipedia.org/wiki/苹果")
+
         // Bare domain followed by CJK punctuation (which Foundation punycode-encodes as xn--...)
         for (input, expectedText, expectedHost) in [
             ("看 https://example.com，谢谢", "https://example.com", "example.com"),

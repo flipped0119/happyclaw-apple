@@ -290,5 +290,30 @@ struct HCNativeProseTextTests {
         #expect(spoofTitle.contains("github.com"))
         #expect(spoofTitle.contains("evil.example"))
     }
+
+    @Test func contextMenuShareFiresRegardlessOfWillEndOrder() throws {
+        let view = HCNativeProseUIView(frame: CGRect(x: 0, y: 0, width: 320, height: 60))
+        view.text = HCNativeProseText.build([.paragraph(id: 0, text: "[示例](https://example.com/share)")], style: style)
+        let interaction = try #require(view.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
+        let url = try #require(URL(string: "https://example.com/share"))
+
+        var presented: [URL] = []
+        view.presentShare = { target, _, _ in presented.append(target) }
+
+        // Order A: UIAction runs BEFORE willEndFor
+        let configA = try #require(view.contextMenuInteraction(interaction, configurationForMenuAtLocation: CGPoint(x: 12, y: 10)))
+        view.requestShareFromContextMenu(url: url, at: CGPoint(x: 12, y: 10))
+        #expect(presented.isEmpty)
+        view.contextMenuInteraction(interaction, willEndFor: configA, animator: nil)
+        #expect(presented == [url])
+
+        // Order B: UIKit fires willEndFor BEFORE UIAction handler runs (standard iOS 14+ order)
+        presented.removeAll()
+        let configB = try #require(view.contextMenuInteraction(interaction, configurationForMenuAtLocation: CGPoint(x: 12, y: 10)))
+        view.contextMenuInteraction(interaction, willEndFor: configB, animator: nil)
+        #expect(presented.isEmpty)
+        view.requestShareFromContextMenu(url: url, at: CGPoint(x: 12, y: 10))
+        #expect(presented == [url])
+    }
 }
 #endif
