@@ -88,6 +88,8 @@ enum HCCodeBlockMetrics {
 /// computed off the main actor and kept by this view when the shared cache does not keep it.
 struct HCHighlightedCodeText: View, Equatable {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.hcNativeProseRow) private var nativeProseRow
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if DEBUG
     @Environment(\.renderProbeScope) private var probeScope
     #endif
@@ -113,10 +115,7 @@ struct HCHighlightedCodeText: View, Equatable {
         #if DEBUG
         let _ = shown.map { _ in RenderProbe.hit(RenderProbe.highlightedCodeShown, scope: probeScope) }
         #endif
-        Text(shown ?? AttributedString(code))
-            .font(palette.codeFont)
-            .foregroundStyle(palette.textPrimary)
-            .modifier(HCCodeTextSelection(enabled: selectable))
+        codeText(shown)
             .task(id: shown == nil ? display.key : nil) {
                 guard let cacheKey = display.key, shown == nil else { return }
                 let rawCode = code
@@ -132,6 +131,34 @@ struct HCHighlightedCodeText: View, Equatable {
                 guard !Task.isCancelled else { return }
                 localHighlight = result
             }
+    }
+}
+
+extension HCHighlightedCodeText {
+    @ViewBuilder
+    fileprivate func codeText(_ shown: AttributedString?) -> some View {
+        #if canImport(UIKit)
+        if nativeProseRow, !HCNativeProseKillSwitch.isDisabled {
+            // Drawn natively like the prose around it; copy and "自由选择文本" replace in-place selection.
+            let font = palette.codeUIFont(dynamicTypeSize: dynamicTypeSize)
+            HCNativeAttributedText(
+                text: HCNativeCode.text(shown, code: code, font: font, color: UIColor(palette.textPrimary)),
+                key: HCNativeCode.key(code: code, highlighted: shown != nil, font: font),
+                wraps: palette.wrapsCodeLines
+            )
+        } else {
+            swiftUICodeText(shown)
+        }
+        #else
+        swiftUICodeText(shown)
+        #endif
+    }
+
+    private func swiftUICodeText(_ shown: AttributedString?) -> some View {
+        Text(shown ?? AttributedString(code))
+            .font(palette.codeFont)
+            .foregroundStyle(palette.textPrimary)
+            .modifier(HCCodeTextSelection(enabled: selectable))
     }
 }
 

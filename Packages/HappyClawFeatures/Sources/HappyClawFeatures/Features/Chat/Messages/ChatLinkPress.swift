@@ -1,5 +1,5 @@
-import SwiftUI
 import HappyClawDesignSystem
+import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -138,29 +138,37 @@ private struct HCLinkPressAnchor: UIViewRepresentable {
         }
 
         @objc private func pressed(_ gesture: UILongPressGestureRecognizer) {
-            guard gesture.state == .began, let link = link(at: gesture.location(in: self)),
-                  let presenter = window?.rootViewController?.topmostPresented else { return }
-            HCHaptics.medium()
-            var message = link.url.absoluteString
-            if let mismatch = HCLinkLookalike.mismatch(words: link.words, url: link.url) {
-                message = "⚠️ 文字写的是 \(mismatch.said)，实际打开的是 \(mismatch.opens)\n\n" + message
-            }
-            let sheet = UIAlertController(title: link.url.host, message: message, preferredStyle: .actionSheet)
-            sheet.addAction(UIAlertAction(title: "打开", style: .default) { [open] _ in open?(link.url) })
-            sheet.addAction(UIAlertAction(title: "在 Safari 中打开", style: .default) { _ in UIApplication.shared.open(link.url) })
-            sheet.addAction(UIAlertAction(title: "复制链接", style: .default) { _ in UIPasteboard.general.url = link.url })
-            sheet.addAction(UIAlertAction(title: "分享", style: .default) { [weak self] _ in
-                guard let self, let presenter = self.window?.rootViewController?.topmostPresented else { return }
-                let share = UIActivityViewController(activityItems: [link.url], applicationActivities: nil)
-                share.popoverPresentationController?.sourceView = self
-                share.popoverPresentationController?.sourceRect = CGRect(origin: gesture.location(in: self), size: .zero)
-                presenter.present(share, animated: true)
-            })
-            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-            sheet.popoverPresentationController?.sourceView = self
-            sheet.popoverPresentationController?.sourceRect = CGRect(origin: gesture.location(in: self), size: .zero)
-            presenter.present(sheet, animated: true)
+            guard gesture.state == .began, let link = link(at: gesture.location(in: self)) else { return }
+            HCLinkPressMenu.present(url: link.url, words: link.words, from: self, at: gesture.location(in: self), open: open)
         }
+    }
+}
+
+/// The long-press menu of a link in a reply (SwiftUI `Text` rows and natively drawn prose alike).
+@MainActor
+enum HCLinkPressMenu {
+    static func present(url: URL, words: String, from view: UIView, at point: CGPoint, open: ((URL) -> Void)?) {
+        guard let presenter = view.window?.rootViewController?.topmostPresented else { return }
+        HCHaptics.medium()
+        var message = url.absoluteString
+        if let mismatch = HCLinkLookalike.mismatch(words: words, url: url) {
+            message = "⚠️ 文字写的是 \(mismatch.said)，实际打开的是 \(mismatch.opens)\n\n" + message
+        }
+        let sheet = UIAlertController(title: url.host, message: message, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "打开", style: .default) { _ in open?(url) })
+        sheet.addAction(UIAlertAction(title: "在 Safari 中打开", style: .default) { _ in UIApplication.shared.open(url) })
+        sheet.addAction(UIAlertAction(title: "复制链接", style: .default) { _ in UIPasteboard.general.url = url })
+        sheet.addAction(UIAlertAction(title: "分享", style: .default) { [weak view] _ in
+            guard let view, let presenter = view.window?.rootViewController?.topmostPresented else { return }
+            let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            share.popoverPresentationController?.sourceView = view
+            share.popoverPresentationController?.sourceRect = CGRect(origin: point, size: .zero)
+            presenter.present(share, animated: true)
+        })
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = view
+        sheet.popoverPresentationController?.sourceRect = CGRect(origin: point, size: .zero)
+        presenter.present(sheet, animated: true)
     }
 }
 
