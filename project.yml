@@ -55,6 +55,10 @@ targets:
       - path: Apps/Shared
       - path: Apps/iOS/Sources
       - path: Apps/iOS/Assets.xcassets
+      # iOS 26+ layered icon (Icon Composer format): light, dark and tinted from one file.
+      - path: Apps/iOS/AppIcon.icon
+        type: file
+        buildPhase: resources
     dependencies:
       - package: HappyClawKit
       - package: HappyClawCore
