@@ -27,6 +27,7 @@ bash -n ci/check_architecture_guards.sh
 bash ci/check_architecture_guards.sh --self-test
 bash ci/check_architecture_guards.sh
 bash -n ci/run_all_tests.sh
+bash -n ci/clean_test_defaults.sh
 bash -n ci/import_signing_cert.sh
 ruby -c ci/asc_jwt.rb
 ruby -c ci/select_testflight_build_number.rb

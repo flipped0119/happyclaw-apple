@@ -33,7 +33,7 @@ struct ColdStartCredentialTests {
     }
 
     private func makeEnvironment(_ keychain: CountingCredentials, suite: String) throws -> AppEnvironment {
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
         let transport = StubHTTPTransport { _ in throw URLError(.notConnectedToInternet) }

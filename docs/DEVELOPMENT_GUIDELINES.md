@@ -111,7 +111,7 @@ App 升级（如 TestFlight Build N → Build N+1）必须能无崩溃读取旧�
    - 至少覆盖：成功路径、服务端 4xx/5xx 失败恢复路径、取消/登出竞态路径。
 3. **测试隔离与零外部依赖**
    - 严禁依赖真实公网/内网服务器、真实系统 Keychain 或共享 `UserDefaults.standard`。
-   - 统一使用独立 UUID `UserDefaults(suiteName:)` + `defer { removePersistentDomain }`、`InMemoryCredentialStore`、`InMemoryKeyValueCloudStore`、`URLProtocol` Mock 与临时目录 `FileManager.default.temporaryDirectory`。
+   - 统一使用独立 UUID 名的 `TestDefaults.suite(named:)`（测试进程退出后删掉域和 `~/Library/Preferences` 里的 plist；测试里直接写 `UserDefaults(suiteName:)` 会被 `ci/check_engineering_guards.sh` 拦下）、`InMemoryCredentialStore`、`InMemoryKeyValueCloudStore`、`URLProtocol` Mock 与临时目录 `FileManager.default.temporaryDirectory`。
    - 仅当环境变量 `HAPPYCLAW_E2E_URL` 显式设置时才执行真机/真服务 E2E 测试。
 4. **本地一键验证（提 PR 前必跑）**
    ```bash

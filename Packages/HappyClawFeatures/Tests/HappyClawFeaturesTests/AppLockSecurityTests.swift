@@ -171,7 +171,7 @@ private final class DummyAuthObject {}
 struct AppLockSecurityTests {
     private func makeIsolatedDefaults() throws -> (UserDefaults, String) {
         let suite = "hc-applock-sec-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.removePersistentDomain(forName: suite)
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         return (defaults, suite)

@@ -25,7 +25,7 @@ struct ChatRenderBudgetTests {
 
     private func makeStore() throws -> (AppStore, UserDefaults, String) {
         let suite = "io.happyclaw.tests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         let store = AppStore(
             keychain: RenderBudgetCredentialStore(), userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false, enableWebSocket: false

@@ -86,7 +86,7 @@ struct AutomationsStoreTests {
     @Test("同账号两个窗口合用一次自动化读取，不预拉工作项")
     func automationOverviewCoalescesAcrossWindows() async throws {
         let suite = "hc-auto-overview-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         let cache = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         let started = AsyncStream.makeStream(of: Void.self)
         let joined = AsyncStream.makeStream(of: Void.self)
@@ -135,7 +135,7 @@ struct AutomationsStoreTests {
     @Test("启停失败仅回滚本条；启停成功后读取失败不撤销已确认状态", arguments: [false, true])
     func automationToggleDoesNotOverwriteUnrelatedUpdates(accepted: Bool) async throws {
         let suite = "hc-auto-toggle-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         let cache = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         let started = AsyncStream.makeStream(of: Void.self)
         let release = AsyncStream.makeStream(of: Void.self)
@@ -183,7 +183,7 @@ struct AutomationsStoreTests {
     @Test("旧启停的失败不能回滚新动作、改写错误或释放新的租约", arguments: [false, true])
     func retiredAutomationActionDoesNotClearCurrentLease(reuseStore: Bool) async throws {
         let suite = "hc-auto-action-lease-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         let cache = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         let oldGate = AutomationResponseGate()
         let newGate = AutomationResponseGate()

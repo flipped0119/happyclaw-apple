@@ -237,7 +237,7 @@ struct InteractionAndMultiTaskTests {
 
         let transport = StubHTTPTransport()
         let suite = "happyclaw.wi.test.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer {
             defaults.removePersistentDomain(forName: suite)
         }

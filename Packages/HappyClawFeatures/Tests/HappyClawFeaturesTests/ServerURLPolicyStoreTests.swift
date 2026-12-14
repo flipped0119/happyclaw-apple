@@ -82,7 +82,7 @@ struct ServerURLPolicyStoreTests {
 
     private func makeIsolatedDefaults() throws -> (UserDefaults, String) {
         let suiteName = "io.happyclaw.policy-tests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(named: suiteName))
         defaults.removePersistentDomain(forName: suiteName)
         return (defaults, suiteName)
     }

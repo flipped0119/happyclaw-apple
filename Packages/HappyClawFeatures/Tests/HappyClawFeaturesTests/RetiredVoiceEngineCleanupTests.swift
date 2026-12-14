@@ -9,7 +9,7 @@ import Testing
 struct RetiredVoiceEngineCleanupTests {
     private func makeDefaults() throws -> (UserDefaults, () -> Void) {
         let suite = "io.happyclaw.tests.voice-cleanup.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         return (defaults, { defaults.removePersistentDomain(forName: suite) })
     }
 

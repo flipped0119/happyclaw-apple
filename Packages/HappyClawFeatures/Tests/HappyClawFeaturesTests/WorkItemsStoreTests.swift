@@ -26,7 +26,7 @@ struct WorkItemsStoreTests {
     @Test("同账号的两个窗口共用工作区快照和在途请求")
     func workspaceWorkItemReadsCoalesceAcrossScenes() async throws {
         let suite = "hc-work-items-coalesce-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         let started = AsyncStream.makeStream(of: Void.self)
         let joined = AsyncStream.makeStream(of: Void.self)
@@ -76,7 +76,7 @@ struct WorkItemsStoreTests {
     @Test("切换账号时丢弃旧审批结果，即使两个账号有同名工作项")
     func lateWorkItemApprovalStaysWithIssuingAccount() async throws {
         let suite = "hc-work-items-approval-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         let started = AsyncStream.makeStream(of: Void.self)
         let release = AsyncStream.makeStream(of: Void.self)

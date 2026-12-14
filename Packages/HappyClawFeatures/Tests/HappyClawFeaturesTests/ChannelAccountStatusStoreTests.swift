@@ -15,7 +15,7 @@ struct ChannelAccountStatusStoreTests {
     @Test("渠道推送仍可接收，但不会刷新只在 Web 提供的管理数据")
     func channelStatusDoesNotRequestWebOnlyDomains() async throws {
         let suite = "hc-channel-status-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let requests = LockedBox<[String]>([])
         let transport = StubHTTPTransport { request in

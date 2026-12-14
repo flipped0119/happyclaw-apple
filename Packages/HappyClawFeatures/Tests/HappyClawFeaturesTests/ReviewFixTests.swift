@@ -37,7 +37,7 @@ struct ReviewFixTests {
     private let transport = StubHTTPTransport()
 
     func store() -> AppStore {
-        let defaults = UserDefaults(suiteName: "fix-\(UUID())")!
+        let defaults = TestDefaults.suite(named: "fix-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let store = AppStore(keychain: FixCredentials(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
                              httpTransport: transport, stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("fix-\(UUID())"), autoRestore: false, enableWebSocket: false)
@@ -169,7 +169,7 @@ struct ReviewFixTests {
     @Test("Closing an AccountSession retires composer, attachments, selection, and inspector in every SceneSession synchronously")
     func secondaryIdentityChange() {
         let suite = "secondary-id-\(UUID())"
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = TestDefaults.suite(named: suite)!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         defer { defaults.removePersistentDomain(forName: suite) }
         let env = AppEnvironment(
@@ -312,7 +312,7 @@ extension ReviewFixTests {
     @Test("Slow file responses cannot replace the newer directory in another scene")
     func staleFilesAcrossWindows() async throws {
         let suite = "stale-files-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -361,7 +361,7 @@ extension ReviewFixTests {
     @Test("Cancel authentication retires the restore client and cached data in every scene")
     func cancelRestoreClient() throws {
         let suite = "cancel-restore-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -416,7 +416,7 @@ extension ReviewFixTests {
     // position the user had scrolled to.
     @Test("Read anchors round-trip per session, drop on bottom-follow, and survive a cold start")
     func readAnchorsPersistPerSession() throws {
-        let defaults = UserDefaults(suiteName: "anchor-\(UUID())")!
+        let defaults = TestDefaults.suite(named: "anchor-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let make = {
             AppStore(
@@ -456,7 +456,7 @@ extension ReviewFixTests {
     // Regression: every scene shares the AccountSession's persisted read anchors across cold starts.
     @Test("SceneSessions share the AccountSession's persisted read anchors across cold starts")
     func readAnchorsAreSharedWithWindowStores() throws {
-        let defaults = UserDefaults(suiteName: "anchor-window-\(UUID())")!
+        let defaults = TestDefaults.suite(named: "anchor-window-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let makeEnv = {
             AppEnvironment(
@@ -490,7 +490,7 @@ extension ReviewFixTests {
 
     @Test("Opening a session asks for a placement, not a scroll to the bottom, and keeps its anchor")
     func selectingSessionRequestsPlacementNotBottom() async throws {
-        let defaults = UserDefaults(suiteName: "anchor-placement-\(UUID())")!
+        let defaults = TestDefaults.suite(named: "anchor-placement-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let store = AppStore(
             keychain: FixCredentials(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
@@ -522,7 +522,7 @@ extension ReviewFixTests {
 
     @Test("Remembered anchors are capped so the store cannot grow without bound")
     func readAnchorsAreTrimmed() {
-        let defaults = UserDefaults(suiteName: "anchor-trim-\(UUID())")!
+        let defaults = TestDefaults.suite(named: "anchor-trim-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let store = AppStore(
             keychain: FixCredentials(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
@@ -543,7 +543,7 @@ extension ReviewFixTests {
 
     @Test("Re-remembering the same anchor refreshes its eviction time, at most hourly")
     func sameAnchorRefreshesEvictionTime() {
-        let defaults = UserDefaults(suiteName: "anchor-refresh-\(UUID())")!
+        let defaults = TestDefaults.suite(named: "anchor-refresh-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let store = AppStore(
             keychain: FixCredentials(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),

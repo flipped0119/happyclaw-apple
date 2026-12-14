@@ -15,7 +15,7 @@ struct StreamingObservationBudgetTests {
 
     private func makeStore() throws -> (AppStore, UserDefaults, String) {
         let suite = "streaming-observation-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         return (AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false), defaults, suite)
     }
 

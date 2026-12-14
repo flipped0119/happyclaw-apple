@@ -16,7 +16,7 @@ struct WorkflowTests {
     private let transport = StubHTTPTransport()
 
     func makeStore() -> AppStore {
-        let defaults = UserDefaults(suiteName: "b2-\(UUID())")!
+        let defaults = TestDefaults.suite(named: "b2-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let store = AppStore(keychain: WorkflowCredentials(), userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport,

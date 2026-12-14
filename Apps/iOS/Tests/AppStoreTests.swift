@@ -32,7 +32,7 @@ struct HappyClawAppTests {
     @Test("App Target 的演示会话加载工作区、智能体和自动化")
     func appStoreDemoBootstrap() throws {
         let suiteName = "io.happyclaw.app.tests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(named: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         defaults.set(true, forKey: "happyclaw.apple.retired_voice_engines_cleaned.v1")
@@ -52,7 +52,7 @@ struct HappyClawAppTests {
     @Test("Model switch and reset work cleanly on active session")
     func demoModelSwitchAndReset() async throws {
         let suiteName = "io.happyclaw.app.tests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(named: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let store = AppStore(keychain: AppTargetCredentialStore(), userDefaults: defaults, autoRestore: false)

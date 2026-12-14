@@ -28,7 +28,7 @@ struct AuditRegressionTests {
     private let transport = StubHTTPTransport(handler: { StubHTTPTransport.response(for: $0, status: 200, body: "{}") })
 
     private func makeStore(cloudStore: InMemoryKeyValueCloudStore = InMemoryKeyValueCloudStore(), defaults: UserDefaults? = nil, cloudEnabled: Bool = true) -> AppStore {
-        let defaults = defaults ?? UserDefaults(suiteName: "hc-audit-\(UUID())")!
+        let defaults = defaults ?? TestDefaults.suite(named: "hc-audit-\(UUID())")!
         defaults.set(cloudEnabled, forKey: AppStore.iCloudSyncEnabledKey)
         let store = AppStore(keychain: AuditCredentials(), userDefaults: defaults,
                              cloudStore: cloudStore, httpTransport: transport,
@@ -314,7 +314,7 @@ struct AuditRegressionTests {
 
     @Test("Legacy drafts migrate once at identity activation, preserving newer namespaced data")
     func migrateLegacyDrafts() throws {
-        let defaults = UserDefaults(suiteName: "hc-migration-\(UUID())")!
+        let defaults = TestDefaults.suite(named: "hc-migration-\(UUID())")!
         let namespace = AppStore.namespace(serverURL: "https://a.example.com", username: "alice")
         let legacyKey = SessionAddress.runtimeJid(workspaceJid: "web:same", sessionId: "same")
         let otherKey = AppStore.namespace(serverURL: "https://b.example.com", username: "bob") + "::other"
@@ -390,7 +390,7 @@ struct AuditRegressionTests {
     @Test("Late ASR status cannot overwrite the next identity")
     func lateASRStatus() async throws {
         let suite = "hc-audit-voice-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
         let environment = AppEnvironment(keychain: AuditCredentials(), userDefaults: defaults,
                                          cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false,
@@ -430,7 +430,7 @@ struct AuditRegressionTests {
     @Test("语音上传透传成功和失败，切账号后拒绝迟到的转写结果")
     func voiceUploadStaysBoundToRequestingAccount() async throws {
         let suite = "hc-audit-voice-upload-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
         let started = AsyncStream.makeStream(of: Void.self)
         let released = AsyncStream.makeStream(of: Void.self)
@@ -896,7 +896,7 @@ struct AuditRegressionTests {
     @Test("Every session switch and failed-message retry ends the current dictation lifecycle and clears errors")
     func dictationLifecycle() async throws {
         let suite = "hc-audit-dictation-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
         defer { defaults.removePersistentDomain(forName: suite) }
         let environment = AppEnvironment(keychain: AuditCredentials(), userDefaults: defaults,

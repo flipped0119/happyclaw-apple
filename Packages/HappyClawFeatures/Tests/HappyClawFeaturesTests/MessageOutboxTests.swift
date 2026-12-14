@@ -64,7 +64,7 @@ struct MessageOutboxTests {
 
     private func makeIsolatedDefaults() throws -> (UserDefaults, String) {
         let suiteName = "io.happyclaw.outbox.tests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(named: suiteName))
         return (defaults, suiteName)
     }
 
@@ -875,7 +875,7 @@ struct MessageOutboxTests {
     @Test("Recovered ACK in one SceneSession preserves newer drafts in another SceneSession")
     func multiWindowAck() async throws {
         let suite = "io.happyclaw.tests.outbox.multi.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         defer { defaults.removePersistentDomain(forName: suite) }
         let dir = try makeTempDir()
@@ -922,7 +922,7 @@ struct MessageOutboxTests {
     @Test("RFC-0003 P0-2: typing coalesces the local draft write; background flushes it")
     func draftWriteCoalesced() async throws {
         let suite = "io.happyclaw.tests.outbox.drafts.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         defer { defaults.removePersistentDomain(forName: suite) }
         let dir = try makeTempDir()
@@ -1019,7 +1019,7 @@ struct MessageOutboxTests {
     @Test("SceneSessions independently reflect sending state for their respective active sessions")
     func sceneSendingState() async throws {
         let suite = "io.happyclaw.tests.outbox.sending.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         defer { defaults.removePersistentDomain(forName: suite) }
 

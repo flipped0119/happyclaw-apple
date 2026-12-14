@@ -14,7 +14,7 @@ Before editing code in this repository, read `ARCHITECTURE.md` (target architect
 
 2. **Unit Tests (mandatory on every change)**:
    - Every bug/crash fix MUST add a regression unit test in the corresponding SwiftPM test target (`HappyClawKitTests`, `HappyClawCoreTests`, `HappyClawDesignSystemTests`, or `HappyClawFeaturesTests`).
-   - Every new feature MUST cover both happy-path and failure/cancellation paths using isolated `UserDefaults(suiteName:)`, in-memory stores, and `URLProtocol` mocks.
+   - Every new feature MUST cover both happy-path and failure/cancellation paths using isolated `TestDefaults.suite(named:)` suites (never `UserDefaults(suiteName:)` directly; `ci/check_engineering_guards.sh` enforces it), in-memory stores, and `URLProtocol` mocks.
    - Run `bash ci/run_all_tests.sh` before finishing any change and verify 100% pass.
    - On success it prints a `<!-- local-ci {...} -->` record bound to the committed diff. Paste it into the PR description: the remote "SwiftPM Unit Tests" job then skips that diff instead of re-running the same suites on the same Mac (`ci/local_ci_gate.py`). Local evidence or remote CI, one of the two — never wait for both. Commit first; a dirty tree prints no record. Releases always run the full suites.
 

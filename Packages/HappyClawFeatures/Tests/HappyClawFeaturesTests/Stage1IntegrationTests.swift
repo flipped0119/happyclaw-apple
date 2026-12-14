@@ -176,7 +176,7 @@ struct Stage1IntegrationTests {
         }
 
         let suite = "io.happyclaw.stage1.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let env = AppEnvironment(
@@ -278,7 +278,7 @@ struct Stage1IntegrationTests {
         }
 
         let suite = "io.happyclaw.stage1.import.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let serverURL = "https://import.example"
@@ -468,7 +468,7 @@ struct Stage1IntegrationTests {
         }
 
         let suite = "io.happyclaw.stage1.outbox401.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let env = AppEnvironment(
@@ -550,7 +550,7 @@ struct Stage1IntegrationTests {
         }
 
         let suite = "io.happyclaw.stage1.aba.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let env = AppEnvironment(
@@ -677,7 +677,7 @@ struct Stage1IntegrationTests {
         }
         let creds = ServerCredentials(serverURL: serverURL, username: username, sessionToken: "saved-tok")
         let suite = "io.happyclaw.stage1.coldstart.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let env = AppEnvironment(

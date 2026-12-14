@@ -27,7 +27,7 @@ struct WorkspaceMemoryScreenModelTests {
     @Test("打开才加载记忆，同一工作区刷新失败保留快照")
     func workspaceMemoryLoadsOnDemandAndKeepsSnapshotOnFailure() async throws {
         let suite = "hc-workspace-memory-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let requests = LockedBox(0)
         let transport = StubHTTPTransport()
@@ -54,7 +54,7 @@ struct WorkspaceMemoryScreenModelTests {
     @Test("切换工作区或同一工作区的账号后不接收旧快照", arguments: [false, true])
     func workspaceMemoryDoesNotCrossScope(switchAccount: Bool) async throws {
         let suite = "hc-workspace-memory-switch-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         let started = AsyncStream.makeStream(of: Void.self)
         let release = AsyncStream.makeStream(of: Void.self)
         defer {
@@ -102,7 +102,7 @@ struct WorkspaceMemoryScreenModelTests {
     @Test("旧端点安静降级，失败可重试，手动刷新可以重新探测", arguments: [404, 405, 500])
     func workspaceMemoryMissingRouteAndRetry(status: Int) async throws {
         let suite = "hc-workspace-memory-retry-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let requests = LockedBox(0)
         let transport = StubHTTPTransport()
@@ -127,7 +127,7 @@ struct WorkspaceMemoryScreenModelTests {
     @Test("服务端搜索不阻止离开再回到同一工作区时读取完整列表")
     func workspaceMemorySearchDoesNotReplaceFutureUnfilteredReads() async throws {
         let suite = "hc-workspace-memory-search-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let transport = StubHTTPTransport()
         transport.statusBodyHandler = { request in
@@ -155,7 +155,7 @@ struct WorkspaceMemoryScreenModelTests {
     @Test("记忆详情历史支持分页，失败保留已显示版本并允许重试")
     func memoryDetailHistoryRetainsSnapshotOnFailure() async throws {
         let suite = "hc-memory-history-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let transport = StubHTTPTransport()
         transport.statusBodyHandler = { request in
@@ -195,7 +195,7 @@ struct WorkspaceMemoryScreenModelTests {
     @Test("旧账号关闭后迟到的历史版本不能回写详情")
     func memoryHistoryDiscardsResultsAfterAccountCloses() async throws {
         let suite = "hc-memory-history-close-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         let started = AsyncStream.makeStream(of: Void.self)
         let release = AsyncStream.makeStream(of: Void.self)
         defer {

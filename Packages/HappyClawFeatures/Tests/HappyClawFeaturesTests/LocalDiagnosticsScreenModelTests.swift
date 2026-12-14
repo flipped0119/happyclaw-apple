@@ -90,7 +90,7 @@ struct LocalDiagnosticsScreenModelTests {
           arguments: [false, true], [false, true])
     func diagnosticsWriteSurvivesScreenExit(upload: Bool, invalidateTarget: Bool) async throws {
         let suite = "hc-diagnostics-write-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(true, forKey: AppStore.iCloudSyncEnabledKey)
         defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)

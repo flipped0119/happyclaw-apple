@@ -99,7 +99,7 @@ struct AccountAndSceneSessionTests {
         tempRoot: URL? = nil
     ) throws -> (env: AppEnvironment, defaults: UserDefaults, suite: String) {
         let suite = "io.happyclaw.tests.account-session.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let cacheDir = tempRoot?.appendingPathComponent("cache", isDirectory: true)
         let outboxDir = tempRoot?.appendingPathComponent("outbox", isDirectory: true)
@@ -122,7 +122,7 @@ struct AccountAndSceneSessionTests {
     @Test("解锁后的冷启动恢复绑定账号与窗口，只回填该账号的智能体缓存")
     func deferredRestoreHydratesOnlySavedAccountAgentDirectory() async throws {
         let suite = "hc-deferred-restore-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
         let cacheRoot = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
@@ -1496,7 +1496,7 @@ struct AccountAndSceneSessionTests {
     @Test("Foreground workspace refresh preserves SceneSession UserDefaults selection and cold relaunch reconciles live hydrate over disk-cache placeholders")
     func foregroundWorkspaceRefreshPreservesSceneSelectionDefaultsAcrossColdRelaunch() async throws {
         let suite = "io.happyclaw.tests.cold-relaunch-selection.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
         let cacheRoot = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
@@ -2142,7 +2142,7 @@ struct AccountAndSceneSessionTests {
     @Test("Server user.id recreation wipes previous user's SQLite data and atomically migrates in-flight new-user writes onto the reopened disk LocalStore")
     func userIdRecreationResetMigratesInFlightOutboxWritesToReopenedDiskLocalStore() async throws {
         let suite = "io.happyclaw.tests.userid-cutover.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         let localRoot = tempRoot.appendingPathComponent("localstore", isDirectory: true)
@@ -2307,7 +2307,7 @@ struct AccountAndSceneSessionTests {
     @Test("Back-to-back user.id recreation resets serialize disk teardown, fence superseded epochs, and settle on the latest user's on-disk LocalStore")
     func consecutiveUserIdRecreationResetsSettleOnLatestEpochWithoutClobber() async throws {
         let suite = "io.happyclaw.tests.userid-chained.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         let localRoot = tempRoot.appendingPathComponent("localstore", isDirectory: true)
@@ -2576,7 +2576,7 @@ struct AccountAndSceneSessionTests {
     @Test("Mid-openAsync server user.id recreation fences out the stale disk LocalStore, wipes u1 SQLite rows, and migrates in-flight u2 writes onto the reopened disk store")
     func midOpenAsyncUserIdRecreationFencesStaleDiskStoreAndMigratesInFlightWrites() async throws {
         let suite = "io.happyclaw.tests.mid-open-race.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         let localRoot = tempRoot.appendingPathComponent("localstore", isDirectory: true)
@@ -2706,7 +2706,7 @@ struct AccountAndSceneSessionTests {
     @Test("Disk wipe failure during user.id recreation fails closed onto an isolated in-memory LocalStore and retries the disk wipe on subsequent cold mounts until clean")
     func diskWipeFailureFailsClosedToInMemoryAndRecoversOnNextColdMount() async throws {
         let suite = "io.happyclaw.tests.fail-closed-wipe.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         let localRoot = tempRoot.appendingPathComponent("localstore", isDirectory: true)
@@ -2843,7 +2843,7 @@ struct AccountAndSceneSessionTests {
     @Test("Mid-mount teardown, stopped EventRouter, and throwing cutover abort without busy-looping and close candidate LocalStore descriptors")
     func midMountTeardownStoppedRouterAndCutoverThrowExitWithoutBusyLoopOrSQLiteDescriptorLeak() async throws {
         let suite = "io.happyclaw.tests.mount-abort-leak.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         let localRoot = tempRoot.appendingPathComponent("localstore", isDirectory: true)
@@ -2982,7 +2982,7 @@ struct AccountAndSceneSessionTests {
         }
 
         let suite = "io.happyclaw.tests.inmem-open-fail.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         let localRoot = tempRoot.appendingPathComponent("localstore", isDirectory: true)

@@ -28,7 +28,7 @@ struct AuthEntryGateTests {
     }
 
     private func makeLock(clock: Clock) async -> AppLockCoordinator {
-        let defaults = UserDefaults(suiteName: "auth-entry-gate-\(UUID().uuidString)")!
+        let defaults = TestDefaults.suite(named: "auth-entry-gate-\(UUID().uuidString)")!
         let lock = AppLockCoordinator(
             userDefaults: defaults,
             lockStateStore: MemoryLockStore(),
@@ -80,7 +80,7 @@ struct AuthEntryGateTests {
 
         let store = AppStore(
             keychain: EmptyCredentials(),
-            userDefaults: UserDefaults(suiteName: "auth-entry-gate-store-\(UUID().uuidString)")!,
+            userDefaults: TestDefaults.suite(named: "auth-entry-gate-store-\(UUID().uuidString)")!,
             cloudStore: InMemoryKeyValueCloudStore(),
             stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("hc-auth-gate-\(UUID().uuidString)"),
             autoRestore: false,
@@ -137,7 +137,7 @@ struct AuthEntryGateTests {
     private func makeStore(_ handler: @escaping StubHTTPTransport.Handler) -> AppStore {
         AppStore(
             keychain: EmptyCredentials(),
-            userDefaults: UserDefaults(suiteName: "auth-entry-pair-\(UUID().uuidString)")!,
+            userDefaults: TestDefaults.suite(named: "auth-entry-pair-\(UUID().uuidString)")!,
             cloudStore: InMemoryKeyValueCloudStore(),
             httpTransport: StubHTTPTransport(handler: handler),
             stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("hc-auth-pair-\(UUID().uuidString)"),

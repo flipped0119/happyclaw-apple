@@ -26,7 +26,7 @@ struct P2AnchorsAndRunAtTests {
     // server or account restored a position the user never read.
     @Test("Read anchors are kept per server and account")
     func readAnchorsAreNamespacedPerIdentity() async {
-        let defaults = UserDefaults(suiteName: "p2-anchor-\(UUID())")!
+        let defaults = TestDefaults.suite(named: "p2-anchor-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let key = "web:w#agent:a"
         let store = makeStore(defaults)
@@ -65,7 +65,7 @@ struct P2AnchorsAndRunAtTests {
 
     @Test("The pre-namespacing global anchor store is discarded, not handed to the next identity")
     func legacyGlobalAnchorsAreDiscarded() throws {
-        let defaults = UserDefaults(suiteName: "p2-anchor-legacy-\(UUID())")!
+        let defaults = TestDefaults.suite(named: "p2-anchor-legacy-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let legacy = ["web:w#agent:a": StoredReadAnchor(messageId: "m-old", updatedAt: Date(timeIntervalSince1970: 1))]
         defaults.set(try JSONEncoder().encode(legacy), forKey: AppStore.lastReadAnchorsDefaultsKey)

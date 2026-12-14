@@ -68,7 +68,7 @@ struct QueuedFollowUpSceneRoutingTests {
             return Self.json(request, "{}")
         }
         let suite = "io.happyclaw.tests.followup-scene.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         let env = AppEnvironment(

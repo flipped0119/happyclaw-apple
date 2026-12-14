@@ -54,7 +54,7 @@ struct WorkspaceFilesCommandTests {
 
     private static func makeEnvironment() throws -> (AppEnvironment, UserDefaults, String) {
         let suite = "io.happyclaw.tests.files-command.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let env = AppEnvironment(
             keychain: FilesCommandCredentials(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
