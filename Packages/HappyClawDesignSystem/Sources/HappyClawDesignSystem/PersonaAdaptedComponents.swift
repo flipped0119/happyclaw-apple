@@ -531,7 +531,6 @@ public struct HCTaskRows: View {
     }
 
     public var body: some View {
-        // One grouped surface with hairline separators (was a stack of separate cards).
         VStack(spacing: 0) {
             ForEach(Array(tasks.enumerated()), id: \.element.id) { index, task in
                 let isOpen = expandedIds.contains(task.id)
@@ -566,9 +565,8 @@ public struct HCTaskRows: View {
                                 Text(task.title)
                                     .font(.footnote.weight(.semibold))
                                     .foregroundStyle(palette.textPrimary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                if let subtitle = task.subtitle, !subtitle.isEmpty, !Self.repeats(title: task.title, subtitle: subtitle) {
+                                    .lineLimit(1).truncationMode(.middle)
+                                if let subtitle = task.subtitle, !subtitle.isEmpty, !HCTaskRowText.repeats(title: task.title, subtitle: subtitle) {
                                     Text(subtitle)
                                         .font(.caption)
                                         .foregroundStyle(palette.textSecondary)
@@ -639,20 +637,10 @@ public struct HCTaskRows: View {
                         .padding(.vertical, 9)
                     }
                 }
-                if index < tasks.count - 1 {
-                    Divider().overlay(palette.border.opacity(0.5)).padding(.leading, 42)
-                }
+                if index < tasks.count - 1 { Divider().overlay(palette.border.opacity(0.5)).padding(.leading, 42) }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .hcPaperCard(cornerRadius: 16)
-    }
-
-    /// A subtitle that only restates the (truncated) title, e.g. the command repeated.
-    static func repeats(title: String, subtitle: String) -> Bool {
-        let t = title.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "…", with: "")
-        let head = String(t.prefix(24))
-        return !head.isEmpty && subtitle.hasPrefix(head)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous)).hcPaperCard(cornerRadius: 16)
     }
 
     private func progressColor(for status: HCTaskItem.Status) -> Color {
