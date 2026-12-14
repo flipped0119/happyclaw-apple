@@ -42,14 +42,14 @@ struct HCNativeProseSegmentTests {
     }
 
     @Test func streamingAndExportsKeepSwiftUIText() {
-        #expect(!HCNativeProse.isEnabled(isStreaming: true, exportMode: false))
-        #expect(!HCNativeProse.isEnabled(isStreaming: false, exportMode: true))
+        #expect(!HCNativeProse.isEnabled(isStreaming: true, exportMode: false, chatRow: true))
+        #expect(!HCNativeProse.isEnabled(isStreaming: false, exportMode: true, chatRow: true))
         #if canImport(UIKit)
-        #expect(HCNativeProse.isEnabled(isStreaming: false, exportMode: false) == !HCNativeProseKillSwitch.isDisabled)
+        #expect(HCNativeProse.isEnabled(isStreaming: false, exportMode: false, chatRow: true) == !HCNativeProseKillSwitch.isDisabled)
         // Outside chat message rows (workspace preview, automations) text stays selectable SwiftUI text.
         #expect(!HCNativeProse.isEnabled(isStreaming: false, exportMode: false, chatRow: false))
         #else
-        #expect(!HCNativeProse.isEnabled(isStreaming: false, exportMode: false))
+        #expect(!HCNativeProse.isEnabled(isStreaming: false, exportMode: false, chatRow: true))
         #endif
     }
 
@@ -199,6 +199,29 @@ struct HCNativeProseTextTests {
         #expect(huge.body.pointSize > large.body.pointSize)
         #expect(huge.layoutKey != large.layoutKey)
         #expect(huge != large)
+    }
+
+    @Test func tapsMatchDrawnLinesAfterHeadingsListsAndLineBreaks() {
+        // Hit testing (TextKit) and drawing (string drawing) must agree on where a link is,
+        // including after a heading's spacing, a list's hanging indent and an in-block line break.
+        let blocks: [MarkdownBlock] = [
+            .heading(id: 0, level: 1, text: "标题"),
+            .bullet(id: 1, text: "第一行\n[第二行链接](https://example.com/b)"),
+        ]
+        let text = HCNativeProseText.build(blocks, style: style)
+        let width: CGFloat = 320
+        let range = (text.string as NSString).range(of: "第二行链接")
+        let before = text.attributedSubstring(from: NSRange(location: 0, length: range.location + 1))
+        let drawnBottom = before.boundingRect(
+            with: CGSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
+        ).height
+        let lineHeight = style.body.lineHeight
+        let tester = HCNativeProseHitTester(text: text)
+        // Middle of the drawn line that holds the link, past the bullet's hanging indent.
+        let point = CGPoint(x: 40, y: drawnBottom - lineHeight / 2)
+        #expect(tester.link(at: point, width: width) == URL(string: "https://example.com/b"))
+        #expect(tester.link(at: CGPoint(x: 40, y: drawnBottom - lineHeight * 1.8), width: width) == nil)
     }
 
     @Test func longPressHitCarriesTheLinkWords() {

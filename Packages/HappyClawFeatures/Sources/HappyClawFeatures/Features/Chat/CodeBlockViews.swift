@@ -89,6 +89,7 @@ enum HCCodeBlockMetrics {
 struct HCHighlightedCodeText: View, Equatable {
     @Environment(\.hcPalette) private var palette
     @Environment(\.hcNativeProseRow) private var nativeProseRow
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if DEBUG
     @Environment(\.renderProbeScope) private var probeScope
     #endif
@@ -139,7 +140,7 @@ extension HCHighlightedCodeText {
         #if canImport(UIKit)
         if nativeProseRow, !HCNativeProseKillSwitch.isDisabled {
             // Drawn natively like the prose around it; copy and "自由选择文本" replace in-place selection.
-            let font = palette.codeUIFont
+            let font = palette.codeUIFont(dynamicTypeSize: dynamicTypeSize)
             HCNativeAttributedText(
                 text: HCNativeCode.text(shown, code: code, font: font, color: UIColor(palette.textPrimary)),
                 key: HCNativeCode.key(code: code, highlighted: shown != nil, font: font),

@@ -51,7 +51,7 @@ enum HCNativeProse {
     /// (`hcNativeProseRow`), where the long-press menu's "自由选择文本" replaces in-place
     /// selection. Streaming replies keep their incremental SwiftUI path, exports (share images)
     /// keep SwiftUI rendering, and every other screen keeps `textSelection`.
-    static func isEnabled(isStreaming: Bool, exportMode: Bool, chatRow: Bool = true) -> Bool {
+    static func isEnabled(isStreaming: Bool, exportMode: Bool, chatRow: Bool) -> Bool {
         #if canImport(UIKit)
         return chatRow && !isStreaming && !exportMode && !HCNativeProseKillSwitch.isDisabled
         #else

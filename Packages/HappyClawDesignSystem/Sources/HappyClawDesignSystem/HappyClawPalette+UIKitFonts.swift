@@ -23,9 +23,16 @@ public extension HappyClawPalette {
         Self.styled(UIFont.preferredFont(forTextStyle: style, compatibleWith: traits), weight: weight, design: proseUIDesign)
     }
 
-    /// The UIKit counterpart of `codeFont`.
-    var codeUIFont: UIFont {
-        UIFont.monospacedSystemFont(ofSize: CGFloat(codeFontSize) * textSize.multiplier * systemTextScale, weight: .regular) // hc-allow-fixed-font: scaled by systemTextScale and the in-app size
+    /// The UIKit counterpart of `codeFont`. `systemTextScale` is the app-wide Dynamic Type scale; a
+    /// view whose Dynamic Type size differs (an override) scales by its own size instead.
+    func codeUIFont(dynamicTypeSize: DynamicTypeSize? = nil) -> UIFont {
+        var scale = systemTextScale
+        if let dynamicTypeSize {
+            let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize)))
+            let standard = UIFont.preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: .large))
+            scale = body.pointSize / standard.pointSize
+        }
+        return UIFont.monospacedSystemFont(ofSize: CGFloat(codeFontSize) * textSize.multiplier * scale, weight: .regular) // hc-allow-fixed-font: scaled by the Dynamic Type size and the in-app size
     }
 
     /// Monospaced font for inline `code` next to prose of `font`.
