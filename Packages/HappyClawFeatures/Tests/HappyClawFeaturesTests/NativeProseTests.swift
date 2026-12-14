@@ -263,5 +263,32 @@ struct HCNativeProseTextTests {
             #expect(plainConfig == nil)
         }
     }
+
+    @Test func hitTesterHandlesEmptyAndTrailingLineSeparatorSafely() {
+        let emptyTester = HCNativeProseHitTester(text: NSAttributedString(string: ""))
+        #expect(emptyTester.hit(at: CGPoint(x: 0, y: 0), width: 320) == nil)
+
+        let trailingSep = NSAttributedString(string: "文本\u{2028}", attributes: [.font: style.body])
+        let sepTester = HCNativeProseHitTester(text: trailingSep)
+        // Clamped edge point just below the line must not trap on NSLayoutManager glyph range lookup
+        #expect(sepTester.hit(at: CGPoint(x: 318, y: 24), width: 320) == nil)
+    }
+
+    @Test func linkPressMenuRespectsSecurityPolicy() throws {
+        let refusedURL = try #require(URL(string: "file:///etc/passwd"))
+        let refusedMenu = HCLinkPressMenu.buildMenu(url: refusedURL, words: "下载", open: nil, onShare: {})
+        let refusedTitles = refusedMenu.children.compactMap { ($0 as? UIAction)?.title }
+        #expect(refusedTitles == ["复制链接"])
+
+        let mailURL = try #require(URL(string: "mailto:hi@example.com"))
+        let mailMenu = HCLinkPressMenu.buildMenu(url: mailURL, words: "发邮件", open: nil, onShare: {})
+        let mailTitles = mailMenu.children.compactMap { ($0 as? UIAction)?.title }
+        #expect(mailTitles == ["打开", "复制链接", "分享"])
+
+        let spoofURL = try #require(URL(string: "https://evil.example"))
+        let spoofTitle = HCLinkPressMenu.menuTitle(url: spoofURL, words: "github.com")
+        #expect(spoofTitle.contains("github.com"))
+        #expect(spoofTitle.contains("evil.example"))
+    }
 }
 #endif

@@ -418,10 +418,19 @@ struct ImageAttachmentLightboxView: View {
             }
             .accessibilityLabel("分享图片")
         }
+        .onChange(of: store.loginGeneration) { _, _ in dismiss() }
         .task(id: "\(chatJid)#\(messageId)#\(attachmentIndex)") {
+            originalImage = nil
+            originalRawData = nil
+            thumbnailImage = ChatImageCodec.cachedAttachmentBitmap(attachment)?.image
+            isLoadingOriginal = false
+            hasAttemptedLoad = false
             let scope = store.taskScope
             let thumbnail = await OffMainWork.run(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }
-            guard scope.isActive else { return }
+            guard scope.isActive else {
+                hasAttemptedLoad = true
+                return
+            }
             if let thumbnail { thumbnailImage = thumbnail.image }
             guard attachment.hasOriginal == true else {
                 hasAttemptedLoad = true
@@ -433,10 +442,8 @@ struct ImageAttachmentLightboxView: View {
             }
             isLoadingOriginal = true
             defer {
-                if !scope.isClosed {
-                    isLoadingOriginal = false
-                    hasAttemptedLoad = true
-                }
+                isLoadingOriginal = false
+                hasAttemptedLoad = true
             }
             if let data = await store.loadOriginalAttachment(
                 chatJid: chatJid,

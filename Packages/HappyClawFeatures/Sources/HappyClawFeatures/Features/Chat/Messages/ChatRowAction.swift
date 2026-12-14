@@ -84,24 +84,28 @@ struct ChatRowActionPresenter: ViewModifier {
             .environment(\.chatRowActionHandler, ChatRowActionHandler { action = $0 })
             .environment(\.chatImagePreviewHandler, ChatImagePreviewHandler { presentedImage = $0 })
             .hcImageViewerCover(item: $presentedImage) { request in
-                switch request {
-                case let .attachment(chatJid, messageId, index, attachment):
-                    ImageAttachmentLightboxView(
-                        chatJid: chatJid,
-                        messageId: messageId,
-                        attachmentIndex: index,
-                        attachment: attachment
-                    )
-                case let .markdown(data, bitmap, identity, saveKey, alt):
-                    MarkdownImageLightboxView(
-                        data: data,
-                        bitmap: bitmap,
-                        identity: identity,
-                        saveKey: saveKey,
-                        alt: alt
-                    )
+                Group {
+                    switch request {
+                    case let .attachment(chatJid, messageId, index, attachment):
+                        ImageAttachmentLightboxView(
+                            chatJid: chatJid,
+                            messageId: messageId,
+                            attachmentIndex: index,
+                            attachment: attachment
+                        )
+                    case let .markdown(data, bitmap, identity, saveKey, alt):
+                        MarkdownImageLightboxView(
+                            data: data,
+                            bitmap: bitmap,
+                            identity: identity,
+                            saveKey: saveKey,
+                            alt: alt
+                        )
+                    }
                 }
+                .id(request.id)
             }
+            .onChange(of: store.loginGeneration) { _, _ in presentedImage = nil }
             .sheet(item: item { $0.previewTarget != nil }) { item in
                 if let target = item.previewTarget { WorkspaceFilePreview(target: target) }
             }

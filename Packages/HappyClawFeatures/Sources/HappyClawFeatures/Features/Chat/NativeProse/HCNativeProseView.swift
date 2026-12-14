@@ -322,6 +322,7 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIContextM
     private(set) var links: [(title: String, url: URL)] = []
     private var hitTester: HCNativeProseHitTester?
     private var activeContextMenuURL: URL?
+    private var pendingShareAfterMenuDismiss: (url: URL, point: CGPoint)?
     private lazy var tap: UITapGestureRecognizer = {
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
         tap.delegate = self
@@ -383,15 +384,19 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIContextM
     ) -> UIContextMenuConfiguration? {
         guard !links.isEmpty, let hit = linkHit(at: location) else {
             activeContextMenuURL = nil
+            pendingShareAfterMenuDismiss = nil
             return nil
         }
         activeContextMenuURL = hit.url
+        pendingShareAfterMenuDismiss = nil
+        let url = hit.url
         return HCLinkPressMenu.contextMenuConfiguration(
-            url: hit.url,
+            url: url,
             words: hit.words,
-            from: self,
-            at: location,
-            open: openLink
+            open: openLink,
+            onShare: { [weak self] in
+                self?.pendingShareAfterMenuDismiss = (url, location)
+            }
         )
     }
 
@@ -400,7 +405,7 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIContextM
         willPerformPreviewActionForMenuWith configuration: UIContextMenuConfiguration,
         animator: any UIContextMenuInteractionCommitAnimating
     ) {
-        guard let url = activeContextMenuURL else { return }
+        guard let url = activeContextMenuURL, HCLinkPolicy.action(for: url) != .refuse else { return }
         animator.addCompletion { [weak self] in
             self?.openLink(url)
         }
@@ -412,6 +417,17 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIContextM
         animator: (any UIContextMenuInteractionAnimating)?
     ) {
         activeContextMenuURL = nil
+        guard let pending = pendingShareAfterMenuDismiss else { return }
+        pendingShareAfterMenuDismiss = nil
+        let present: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            HCLinkPressMenu.presentShareSheet(url: pending.url, from: self, at: pending.point)
+        }
+        if let animator {
+            animator.addCompletion { present() }
+        } else {
+            present()
+        }
     }
 
     func link(at point: CGPoint) -> URL? { linkHit(at: point)?.url }
@@ -446,11 +462,12 @@ final class HCNativeProseHitTester {
     func link(at point: CGPoint, width: CGFloat) -> URL? { hit(at: point, width: width)?.url }
 
     func hit(at point: CGPoint, width: CGFloat) -> Hit? {
-        guard width > 0, width.isFinite else { return nil }
+        guard width > 0, width.isFinite, storage.length > 0 else { return nil }
         container.size = CGSize(width: width, height: .greatestFiniteMagnitude)
         manager.ensureLayout(for: container)
+        guard manager.numberOfGlyphs > 0 else { return nil }
         let usedRect = manager.usedRect(for: container)
-        guard usedRect.insetBy(dx: -6, dy: -8).contains(point) else { return nil }
+        guard !usedRect.isEmpty, usedRect.insetBy(dx: -6, dy: -8).contains(point) else { return nil }
         let clamped = CGPoint(
             x: min(max(point.x, usedRect.minX), max(usedRect.minX, usedRect.maxX - 0.5)),
             y: min(max(point.y, usedRect.minY), max(usedRect.minY, usedRect.maxY - 0.5))
@@ -458,8 +475,11 @@ final class HCNativeProseHitTester {
         var fraction: CGFloat = 0
         let index = manager.characterIndex(for: clamped, in: container, fractionOfDistanceBetweenInsertionPoints: &fraction)
         guard index < storage.length else { return nil }
-        let glyph = manager.glyphIndexForCharacter(at: index)
-        let glyphRect = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+        let glyphRange = manager.glyphRange(forCharacterRange: NSRange(location: index, length: 1), actualCharacterRange: nil)
+        guard glyphRange.location != NSNotFound,
+              glyphRange.length > 0,
+              glyphRange.location + glyphRange.length <= manager.numberOfGlyphs else { return nil }
+        let glyphRect = manager.boundingRect(forGlyphRange: glyphRange, in: container)
         guard glyphRect.insetBy(dx: -6, dy: -8).contains(point) else { return nil }
         var range = NSRange()
         let url: URL? = switch storage.attribute(.hcLink, at: index, effectiveRange: &range) {

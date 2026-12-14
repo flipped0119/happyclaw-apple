@@ -253,6 +253,7 @@ struct MarkdownImageLightboxView: View {
             }
             .accessibilityLabel("分享图片")
         }
+        .onChange(of: store.loginGeneration) { _, _ in dismiss() }
     }
 }
 

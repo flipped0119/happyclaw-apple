@@ -330,6 +330,30 @@ private struct HCPlatformSelectableTextView: UIViewRepresentable {
                 self?.onOpenLink(url)
             }
         }
+
+        func textView(
+            _ textView: UITextView,
+            menuConfigurationFor textItem: UITextItem,
+            defaultMenu: UIMenu
+        ) -> UITextItem.MenuConfiguration? {
+            guard case let .link(url) = textItem.content else {
+                return UITextItem.MenuConfiguration(menu: defaultMenu)
+            }
+            let nsText = (textView.text ?? "") as NSString
+            let words: String
+            if textItem.range.location != NSNotFound,
+               textItem.range.location + textItem.range.length <= nsText.length {
+                words = nsText.substring(with: textItem.range)
+            } else {
+                words = url.absoluteString
+            }
+            return HCLinkPressMenu.textItemMenuConfiguration(
+                url: url,
+                words: words,
+                from: textView,
+                open: { [weak self] target in self?.onOpenLink(target) }
+            )
+        }
     }
 }
 #elseif canImport(AppKit)
@@ -348,7 +372,6 @@ private struct HCPlatformSelectableTextView: NSViewRepresentable {
             tv.isSelectable = true
             tv.drawsBackground = false
             tv.textContainerInset = NSSize(width: 16, height: 16)
-            tv.isAutomaticLinkDetectionEnabled = true
             tv.delegate = context.coordinator
         }
         return scroll
@@ -357,11 +380,24 @@ private struct HCPlatformSelectableTextView: NSViewRepresentable {
     func updateNSView(_ nsView: NSScrollView, context: Context) {
         context.coordinator.onOpenLink = onOpenLink
         guard let tv = nsView.documentView as? NSTextView else { return }
-        if tv.string != text {
-            tv.string = text
+        let font = NSFont.systemFont(ofSize: CGFloat(15 * palette.textSize.multiplier))
+        let textColor = NSColor(palette.textPrimary)
+        let accentColor = NSColor(palette.accent)
+        let attr = NSMutableAttributedString(
+            string: text,
+            attributes: [.font: font, .foregroundColor: textColor]
+        )
+        for match in ChatPlainLinkDetector.matches(in: text) {
+            attr.addAttributes([.link: match.url, .foregroundColor: accentColor], range: match.range)
         }
-        tv.font = NSFont.systemFont(ofSize: CGFloat(15 * palette.textSize.multiplier))
-        tv.textColor = NSColor(palette.textPrimary)
+        if tv.attributedString() != attr {
+            tv.textStorage?.setAttributedString(attr)
+        }
+        tv.linkTextAttributes = [
+            .foregroundColor: accentColor,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .cursor: NSCursor.pointingHand,
+        ]
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {

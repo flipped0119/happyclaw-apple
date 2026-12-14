@@ -144,69 +144,115 @@ private struct HCLinkPressAnchor: UIViewRepresentable {
     }
 }
 
-/// The long-press menu of a link in a reply (SwiftUI `Text` rows and natively drawn prose alike).
+/// The long-press menu of a link in a reply (SwiftUI `Text` rows, natively drawn prose, and
+/// `UITextView` selectable text sheets alike).
 @MainActor
 enum HCLinkPressMenu {
+    static func menuTitle(url: URL, words: String) -> String {
+        if HCLinkPolicy.action(for: url) == .refuse {
+            return "出于安全考虑，不打开这种链接"
+        }
+        if let mismatch = HCLinkLookalike.mismatch(words: words, url: url) {
+            return "⚠️ 文字写的是 \(mismatch.said)，实际打开 \(mismatch.opens)"
+        }
+        return url.host ?? HCLinkPolicy.shortTitle(url)
+    }
+
+    private static func openIconName(for url: URL) -> String {
+        switch url.scheme?.lowercased() {
+        case "mailto": "envelope"
+        case "tel": "phone"
+        case "sms": "message"
+        default: "safari"
+        }
+    }
+
+    static func buildMenu(
+        url: URL,
+        words: String,
+        open: ((URL) -> Void)?,
+        onShare: @escaping @MainActor () -> Void
+    ) -> UIMenu {
+        let actionKind = HCLinkPolicy.action(for: url)
+        var actions: [UIAction] = []
+        if actionKind != .refuse {
+            actions.append(UIAction(
+                title: "打开",
+                image: UIImage(systemName: openIconName(for: url))
+            ) { _ in
+                open?(url)
+            })
+        }
+        if case .inApp(let webURL) = actionKind {
+            actions.append(UIAction(
+                title: "在 Safari 中打开",
+                image: UIImage(systemName: "arrow.up.forward.app")
+            ) { _ in
+                UIApplication.shared.open(webURL)
+            })
+        }
+        actions.append(UIAction(
+            title: "复制链接",
+            image: UIImage(systemName: "link")
+        ) { _ in
+            UIPasteboard.general.string = url.absoluteString
+            HCHaptics.success()
+        })
+        if actionKind != .refuse {
+            actions.append(UIAction(
+                title: "分享",
+                image: UIImage(systemName: "square.and.arrow.up")
+            ) { _ in
+                onShare()
+            })
+        }
+        return UIMenu(title: menuTitle(url: url, words: words), children: actions)
+    }
+
+    static func presentShareSheet(url: URL, from view: UIView, at point: CGPoint) {
+        guard HCLinkPolicy.action(for: url) != .refuse,
+              let presenter = view.window?.rootViewController?.topmostPresented else { return }
+        let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        share.popoverPresentationController?.sourceView = view
+        share.popoverPresentationController?.sourceRect = CGRect(origin: point, size: .zero)
+        presenter.present(share, animated: true)
+    }
+
     static func contextMenuConfiguration(
         url: URL,
         words: String,
-        from view: UIView,
-        at point: CGPoint,
-        open: ((URL) -> Void)?
+        open: ((URL) -> Void)?,
+        onShare: @escaping @MainActor () -> Void
     ) -> UIContextMenuConfiguration {
         let mismatch = HCLinkLookalike.mismatch(words: words, url: url)
-        let actionKind = HCLinkPolicy.action(for: url)
+        let isRefused = HCLinkPolicy.action(for: url) == .refuse
 
         return UIContextMenuConfiguration(
             identifier: url.absoluteString as NSString,
             previewProvider: {
-                HCLinkPreviewViewController(url: url, mismatch: mismatch)
+                HCLinkPreviewViewController(url: url, mismatch: mismatch, isRefused: isRefused)
             },
-            actionProvider: { [weak view] _ in
-                var actions: [UIAction] = []
-                if actionKind != .refuse {
-                    actions.append(UIAction(
-                        title: "打开",
-                        image: UIImage(systemName: "safari")
-                    ) { _ in
-                        open?(url)
-                    })
-                }
-                if case .inApp(let webURL) = actionKind {
-                    actions.append(UIAction(
-                        title: "在 Safari 中打开",
-                        image: UIImage(systemName: "arrow.up.forward.app")
-                    ) { _ in
-                        UIApplication.shared.open(webURL)
-                    })
-                }
-                actions.append(UIAction(
-                    title: "复制链接",
-                    image: UIImage(systemName: "link")
-                ) { _ in
-                    UIPasteboard.general.string = url.absoluteString
-                    HCHaptics.success()
-                })
-                actions.append(UIAction(
-                    title: "分享",
-                    image: UIImage(systemName: "square.and.arrow.up")
-                ) { [weak view] _ in
-                    guard let view, let presenter = view.window?.rootViewController?.topmostPresented else { return }
-                    let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-                    share.popoverPresentationController?.sourceView = view
-                    share.popoverPresentationController?.sourceRect = CGRect(origin: point, size: .zero)
-                    presenter.present(share, animated: true)
-                })
-
-                let title: String
-                if let mismatch {
-                    title = "⚠️ 文字写的是 \(mismatch.said)，实际打开 \(mismatch.opens)"
-                } else {
-                    title = url.host ?? HCLinkPolicy.shortTitle(url)
-                }
-                return UIMenu(title: title, children: actions)
+            actionProvider: { _ in
+                buildMenu(url: url, words: words, open: open, onShare: onShare)
             }
         )
+    }
+
+    static func textItemMenuConfiguration(
+        url: URL,
+        words: String,
+        from view: UIView,
+        open: ((URL) -> Void)?
+    ) -> UITextItem.MenuConfiguration {
+        let menu = buildMenu(url: url, words: words, open: open) { [weak view] in
+            // Defer presentation until the text-item context menu finishes dismissing to avoid transition collisions.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                guard let view else { return }
+                let anchor = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+                presentShareSheet(url: url, from: view, at: anchor)
+            }
+        }
+        return UITextItem.MenuConfiguration(menu: menu)
     }
 
     static func present(url: URL, words: String, from view: UIView, at point: CGPoint, open: ((URL) -> Void)?) {
@@ -214,7 +260,9 @@ enum HCLinkPressMenu {
         HCHaptics.medium()
         let actionKind = HCLinkPolicy.action(for: url)
         var message = url.absoluteString
-        if let mismatch = HCLinkLookalike.mismatch(words: words, url: url) {
+        if actionKind == .refuse {
+            message = "出于安全考虑，不打开这种链接\n\n" + message
+        } else if let mismatch = HCLinkLookalike.mismatch(words: words, url: url) {
             message = "⚠️ 文字写的是 \(mismatch.said)，实际打开的是 \(mismatch.opens)\n\n" + message
         }
         let sheet = UIAlertController(title: url.host, message: message, preferredStyle: .actionSheet)
@@ -228,13 +276,12 @@ enum HCLinkPressMenu {
             UIPasteboard.general.string = url.absoluteString
             HCHaptics.success()
         })
-        sheet.addAction(UIAlertAction(title: "分享", style: .default) { [weak view] _ in
-            guard let view, let presenter = view.window?.rootViewController?.topmostPresented else { return }
-            let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-            share.popoverPresentationController?.sourceView = view
-            share.popoverPresentationController?.sourceRect = CGRect(origin: point, size: .zero)
-            presenter.present(share, animated: true)
-        })
+        if actionKind != .refuse {
+            sheet.addAction(UIAlertAction(title: "分享", style: .default) { [weak view] _ in
+                guard let view else { return }
+                presentShareSheet(url: url, from: view, at: point)
+            })
+        }
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
         sheet.popoverPresentationController?.sourceView = view
         sheet.popoverPresentationController?.sourceRect = CGRect(origin: point, size: .zero)
@@ -246,10 +293,12 @@ enum HCLinkPressMenu {
 private final class HCLinkPreviewViewController: UIViewController {
     private let url: URL
     private let mismatch: (said: String, opens: String)?
+    private let isRefused: Bool
 
-    init(url: URL, mismatch: (said: String, opens: String)?) {
+    init(url: URL, mismatch: (said: String, opens: String)?, isRefused: Bool) {
         self.url = url
         self.mismatch = mismatch
+        self.isRefused = isRefused
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -266,14 +315,22 @@ private final class HCLinkPreviewViewController: UIViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let hostLabel = UILabel()
-        hostLabel.text = url.host ?? HCLinkPolicy.shortTitle(url)
+        hostLabel.text = isRefused ? "不安全的链接" : (url.host ?? HCLinkPolicy.shortTitle(url))
         hostLabel.font = UIFont.preferredFont(forTextStyle: .headline)
         hostLabel.adjustsFontForContentSizeCategory = true
-        hostLabel.textColor = .label
+        hostLabel.textColor = isRefused ? .systemOrange : .label
         hostLabel.numberOfLines = 1
         stack.addArrangedSubview(hostLabel)
 
-        if let mismatch {
+        if isRefused {
+            let warn = UILabel()
+            warn.text = "出于安全考虑，App 不会打开此协议链接"
+            warn.font = UIFont.preferredFont(forTextStyle: .footnote)
+            warn.adjustsFontForContentSizeCategory = true
+            warn.textColor = .systemOrange
+            warn.numberOfLines = 2
+            stack.addArrangedSubview(warn)
+        } else if let mismatch {
             let warn = UILabel()
             warn.text = "⚠️ 文字写的是 \(mismatch.said)，实际将打开 \(mismatch.opens)"
             warn.font = UIFont.preferredFont(forTextStyle: .footnote)

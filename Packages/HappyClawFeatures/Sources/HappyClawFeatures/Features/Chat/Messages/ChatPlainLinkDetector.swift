@@ -39,19 +39,29 @@ enum ChatPlainLinkDetector {
         return out
     }
 
-    /// When Foundation's Markdown autolinker turns `"https://a.com/x，中文"` into a single broken
-    /// link whose URL percent-encodes the trailing Chinese text, returns the clean link matches
-    /// to replace it with; returns `nil` for intentional Markdown links `[label](url)` or already
-    /// clean autolinks.
+    /// When Foundation's Markdown autolinker turns `"https://a.com/x，中文"` or `"https://a.com，谢谢"`
+    /// into a single broken link (percent-encoding or IDNA punycode-encoding the trailing text),
+    /// returns the clean link matches to replace it with.
+    ///
+    /// Returns `nil` for every explicit Markdown link `[label](url)` — even when `label` starts
+    /// with a URL sharing the same prefix — because we require no whitespace AND an exact match
+    /// against Foundation's own `URL(string:)` encoding of the swallowed segment.
     static func repairedAutolinkMatches(segment: String, existingLink: URL) -> [Match]? {
-        guard hasExplicitLinkPrefix(segment) else { return nil }
+        guard !segment.contains(where: \.isWhitespace),
+              hasExplicitLinkPrefix(segment) else { return nil }
         let found = matches(in: segment)
         guard let first = found.first,
               first.range.location == 0,
               first.range.length < (segment as NSString).length else { return nil }
+
         let existingLower = existingLink.absoluteString.lowercased()
-        let cleanLower = first.url.absoluteString.lowercased()
-        guard existingLower.hasPrefix(cleanLower) else { return nil }
+        let candidates: [String] = segment.lowercased().hasPrefix("www.")
+            ? ["http://" + segment, "https://" + segment]
+            : [segment]
+        let matchesSynthesizedAutolink = candidates.contains { raw in
+            URL(string: raw)?.absoluteString.lowercased() == existingLower
+        }
+        guard matchesSynthesizedAutolink else { return nil }
         return found
     }
 
@@ -82,13 +92,16 @@ enum ChatPlainLinkDetector {
                 guard !found.isEmpty else { continue }
             }
 
-            let runStart = run.range.lowerBound
+            // Use UnicodeScalar offsets so combining marks or emoji never drift against UTF-16 ranges.
+            let runScalarStart = run.range.lowerBound
+            let scalars = segment.unicodeScalars
             for match in found {
                 guard let swiftRange = Range(match.range, in: segment) else { continue }
-                let lowerOffset = segment.distance(from: segment.startIndex, to: swiftRange.lowerBound)
-                let upperOffset = segment.distance(from: segment.startIndex, to: swiftRange.upperBound)
-                let attrLower = result.characters.index(runStart, offsetBy: lowerOffset)
-                let attrUpper = result.characters.index(runStart, offsetBy: upperOffset)
+                let lowerOffset = scalars.distance(from: scalars.startIndex, to: swiftRange.lowerBound)
+                let upperOffset = scalars.distance(from: scalars.startIndex, to: swiftRange.upperBound)
+                let attrLower = result.unicodeScalars.index(runScalarStart, offsetBy: lowerOffset)
+                let attrUpper = result.unicodeScalars.index(runScalarStart, offsetBy: upperOffset)
+                guard attrLower < attrUpper, attrUpper <= run.range.upperBound else { continue }
                 applyLinks.append((attrLower..<attrUpper, match.url))
             }
         }
