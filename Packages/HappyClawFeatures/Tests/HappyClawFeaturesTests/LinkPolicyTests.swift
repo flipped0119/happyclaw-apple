@@ -18,3 +18,20 @@ struct LinkPolicyTests {
         #expect(HCLinkPolicy.webLinks(in: "没有链接").isEmpty)
     }
 }
+
+@Suite("Link press")
+struct LinkPressTests {
+    @Test func flagsWordsThatNameAnotherSite() {
+        let url = URL(string: "https://evil.example/login")!
+        #expect(HCLinkLookalike.mismatch(words: "github.com", url: url)?.opens == "evil.example")
+        #expect(HCLinkLookalike.mismatch(words: "github.com", url: URL(string: "https://www.github.com/x")!) == nil)
+        #expect(HCLinkLookalike.mismatch(words: "点这里", url: url) == nil)
+    }
+
+    @Test func findsLinkRanges() throws {
+        let text = try AttributedString(markdown: "看 [文档](https://a.com/doc) 吧")
+        let links = try #require(HCTextLinks(text))
+        #expect(links.link(at: 2)?.url.host == "a.com")
+        #expect(links.link(at: 0) == nil)
+    }
+}

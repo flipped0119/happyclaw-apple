@@ -112,7 +112,7 @@ struct ChatFeatureView: View {
         #if os(iOS)
         if horizontalSizeClass == .regular { return 24 }
         // On iPhone Duo's 5.4" outer display with a vertical side toolbar, tighten side margins slightly.
-        return toolbarVerticalEdge != nil ? 10 : 14
+        return toolbarVerticalEdge != nil ? 14 : 20
         #else
         return 24
         #endif
