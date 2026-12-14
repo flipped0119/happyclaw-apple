@@ -1,0 +1,203 @@
+import Foundation
+import HappyClawCore
+
+/// Detects plain (unbracketed) web/contact URLs inside prose text without mistaking source-code
+/// filenames (`main.swift`, `AppIcon.icon`) or inline code spans for clickable links, and trims
+/// trailing CJK punctuation/text swallowed by Foundation's GFM autolink parser while preserving
+/// valid Unicode URL paths and query values (e.g. `https://zh.wikipedia.org/wiki/苹果`).
+enum ChatPlainLinkDetector {
+    struct Match: Equatable, Sendable {
+        let range: NSRange
+        let url: URL
+    }
+
+    private final class CachedAttributedString: NSObject, Sendable {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    private final class LinkedCacheBox: @unchecked Sendable {
+        private let cache: NSCache<NSString, CachedAttributedString> = {
+            let cache = NSCache<NSString, CachedAttributedString>()
+            cache.countLimit = 1_024
+            cache.totalCostLimit = 2_000_000
+            return cache
+        }()
+        func get(_ key: String) -> AttributedString? { cache.object(forKey: key as NSString)?.value }
+        func set(_ value: AttributedString, forKey key: String, cost: Int) {
+            cache.setObject(CachedAttributedString(value), forKey: key as NSString, cost: max(1, cost))
+        }
+    }
+
+    private static let lock = NSLock()
+    private static let detector: NSDataDetector? = try? NSDataDetector(
+        types: NSTextCheckingResult.CheckingType.link.rawValue
+    )
+    private static let linkedCache = LinkedCacheBox()
+
+    /// Full-width / CJK sentence punctuation that never belongs inside a bare autolink.
+    private static let trailingDelimiters: Set<Character> = [
+        "，", "。", "；", "：", "！", "？", "、",
+        "（", "）", "【", "】", "「", "」", "『", "』",
+        "《", "》", "〈", "〉", "“", "”", "‘", "’", "…",
+    ]
+
+    /// Returns safe, explicit links (`http://`, `https://`, `www.`, `mailto:`, `tel:`, `sms:`)
+    /// found in `text`, in reading order.
+    static func matches(in text: String) -> [Match] {
+        guard !text.isEmpty, mayContainPlainLink(text) else { return [] }
+        let ns = text as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+
+        lock.lock()
+        let rawMatches = detector?.matches(in: text, options: [], range: fullRange) ?? []
+        lock.unlock()
+
+        var out: [Match] = []
+        out.reserveCapacity(rawMatches.count)
+        for result in rawMatches {
+            guard let url = result.url,
+                  result.range.location != NSNotFound,
+                  result.range.length > 0,
+                  HCLinkPolicy.action(for: url) != .refuse else { continue }
+            let matchedText = ns.substring(with: result.range)
+            guard hasExplicitLinkPrefix(matchedText) else { continue }
+            out.append(Match(range: result.range, url: url))
+        }
+        return out
+    }
+
+    /// When Foundation's Markdown autolinker swallows trailing CJK punctuation/prose into a bare
+    /// URL (producing either a percent-encoded tail or an IDNA `xn--` punycode host), returns the
+    /// clean link match(es) to replace it with.
+    ///
+    /// Preserves:
+    /// - Every explicit Markdown link `[label](url)` (including labels sharing the same URL prefix).
+    /// - Legitimate Unicode paths/queries such as `https://zh.wikipedia.org/wiki/苹果`.
+    static func repairedAutolinkMatches(segment: String, existingLink: URL) -> [Match]? {
+        guard !segment.contains(where: \.isWhitespace),
+              hasExplicitLinkPrefix(segment) else { return nil }
+
+        let existingLower = existingLink.absoluteString.lowercased()
+        let candidates: [String] = segment.lowercased().hasPrefix("www.")
+            ? ["http://" + segment, "https://" + segment]
+            : [segment]
+        let isSynthesizedAutolink = candidates.contains { raw in
+            URL(string: raw)?.absoluteString.lowercased() == existingLower
+        }
+        guard isSynthesizedAutolink else { return nil }
+
+        // 1. Cut before the first CJK/full-width sentence delimiter if present (handles both
+        //    `https://zh.wikipedia.org/wiki/苹果，说明` and `https://example.com，谢谢`).
+        if let delimIdx = segment.firstIndex(where: { trailingDelimiters.contains($0) }) {
+            let prefix = String(segment[..<delimIdx])
+            let prefixCandidate = prefix.lowercased().hasPrefix("www.") ? "http://" + prefix : prefix
+            if !prefix.isEmpty,
+               let url = URL(string: prefixCandidate),
+               HCLinkPolicy.action(for: url) != .refuse {
+                let nsLen = (prefix as NSString).length
+                if nsLen > 0, nsLen < (segment as NSString).length {
+                    return [Match(range: NSRange(location: 0, length: nsLen), url: url)]
+                }
+            }
+        }
+
+        // 2. Bare domain immediately followed by CJK text without punctuation (e.g. `https://example.com中文`),
+        //    which Foundation punycode-encodes into an `xn--` host while NSDataDetector finds the clean ASCII host.
+        let found = matches(in: segment)
+        if let first = found.first,
+           first.range.location == 0,
+           first.range.length < (segment as NSString).length,
+           existingLink.host?.lowercased().contains("xn--") == true,
+           first.url.host?.lowercased().contains("xn--") != true {
+            return found
+        }
+
+        return nil
+    }
+
+    /// Cached entry point for Markdown inline text: parses `raw` via `InlineMarkdown` and attaches
+    /// safe plain URLs + CJK autolink repairs. Sealed blocks reuse a bounded NSCache.
+    static func linkedInlineMarkdown(_ raw: String, cacheResult: Bool) -> AttributedString {
+        guard cacheResult, raw.utf8.count <= 32_000 else {
+            let base = InlineMarkdown.attributed(raw, cacheResult: cacheResult) ?? AttributedString(raw)
+            return applyingPlainLinks(to: base)
+        }
+        if let hit = linkedCache.get(raw) {
+            return hit
+        }
+        let base = InlineMarkdown.attributed(raw, cacheResult: true) ?? AttributedString(raw)
+        let linked = applyingPlainLinks(to: base)
+        linkedCache.set(linked, forKey: raw, cost: raw.utf8.count)
+        return linked
+    }
+
+    /// Attaches `.link` to plain URLs inside non-code runs of a parsed `AttributedString`, and
+    /// trims trailing CJK punctuation/text swallowed into GFM autolinks.
+    static func applyingPlainLinks(to source: AttributedString) -> AttributedString {
+        let plain = String(String.UnicodeScalarView(source.unicodeScalars))
+        guard mayContainPlainLink(plain) else { return source }
+
+        var result = source
+        var clearRanges: [Range<AttributedString.Index>] = []
+        var applyLinks: [(Range<AttributedString.Index>, URL)] = []
+
+        for run in result.runs {
+            let intent = run.inlinePresentationIntent ?? []
+            guard !intent.contains(.code) else { continue }
+
+            let segment = String(String.UnicodeScalarView(result[run.range].unicodeScalars))
+            let found: [Match]
+            if let existing = run.link {
+                guard let repaired = repairedAutolinkMatches(segment: segment, existingLink: existing) else {
+                    continue
+                }
+                clearRanges.append(run.range)
+                found = repaired
+            } else {
+                found = matches(in: segment)
+                guard !found.isEmpty else { continue }
+            }
+
+            // Use UnicodeScalar offsets so combining marks or emoji never drift against UTF-16 ranges.
+            let runScalarStart = run.range.lowerBound
+            let scalars = segment.unicodeScalars
+            for match in found {
+                guard let swiftRange = Range(match.range, in: segment) else { continue }
+                let lowerOffset = scalars.distance(from: scalars.startIndex, to: swiftRange.lowerBound)
+                let upperOffset = scalars.distance(from: scalars.startIndex, to: swiftRange.upperBound)
+                let attrLower = result.unicodeScalars.index(runScalarStart, offsetBy: lowerOffset)
+                let attrUpper = result.unicodeScalars.index(runScalarStart, offsetBy: upperOffset)
+                guard attrLower < attrUpper, attrUpper <= run.range.upperBound else { continue }
+                applyLinks.append((attrLower..<attrUpper, match.url))
+            }
+        }
+
+        for range in clearRanges {
+            result[range].link = nil
+        }
+        for (range, url) in applyLinks {
+            result[range].link = url
+        }
+        return result
+    }
+
+    private static func mayContainPlainLink(_ text: String) -> Bool {
+        text.range(of: "http://", options: .caseInsensitive) != nil
+            || text.range(of: "https://", options: .caseInsensitive) != nil
+            || text.range(of: "www.", options: .caseInsensitive) != nil
+            || text.range(of: "mailto:", options: .caseInsensitive) != nil
+            || text.range(of: "tel:", options: .caseInsensitive) != nil
+            || text.range(of: "sms:", options: .caseInsensitive) != nil
+    }
+
+    private static func hasExplicitLinkPrefix(_ raw: String) -> Bool {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.hasPrefix("http://")
+            || lower.hasPrefix("https://")
+            || lower.hasPrefix("www.")
+            || lower.hasPrefix("mailto:")
+            || lower.hasPrefix("tel:")
+            || lower.hasPrefix("sms:")
+    }
+}

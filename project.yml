@@ -133,6 +133,10 @@ targets:
       - path: Apps/Shared
       - path: Apps/macOS/Sources
       - path: Apps/iOS/Assets.xcassets
+      # macOS 26+ layered icon (Icon Composer format): light, dark and tinted from one file.
+      - path: Apps/iOS/AppIcon.icon
+        type: file
+        buildPhase: resources
     entitlements:
       path: Apps/macOS/HappyClawMac.entitlements
       properties:

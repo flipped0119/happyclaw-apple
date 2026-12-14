@@ -9,6 +9,7 @@ struct MarkdownImageView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     @Environment(\.markdownImageSessionKey) private var sessionKey
+    @Environment(\.chatImagePreviewHandler) private var imagePreviewHandler
     let alt: String
     let source: MarkdownImageSource
 
@@ -70,7 +71,18 @@ struct MarkdownImageView: View {
         case .loaded(let data, let bitmap, let slot):
             Button {
                 HCHaptics.light()
-                presented = LoadedImage(data: data, bitmap: bitmap, identity: identity, saveKey: "md:" + slot)
+                let saveKey = "md:" + slot
+                if let imagePreviewHandler {
+                    imagePreviewHandler.present(.markdown(
+                        data: data,
+                        bitmap: bitmap,
+                        identity: identity,
+                        saveKey: saveKey,
+                        alt: alt
+                    ))
+                } else {
+                    presented = LoadedImage(data: data, bitmap: bitmap, identity: identity, saveKey: saveKey)
+                }
             } label: {
                 bitmap.image
                     .resizable()
@@ -241,6 +253,7 @@ struct MarkdownImageLightboxView: View {
             }
             .accessibilityLabel("分享图片")
         }
+        .onChange(of: store.loginGeneration) { _, _ in dismiss() }
     }
 }
 

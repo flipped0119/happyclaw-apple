@@ -239,5 +239,81 @@ struct HCNativeProseTextTests {
         #expect(cell.attribute(.hcLink, at: 0, effectiveRange: nil) == nil)
         #expect(cell.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor == style.primary)
     }
+
+    @Test func plainURLsAreLinkedOutsideInlineCode() {
+        let text = HCNativeProseText.build(
+            [.paragraph(id: 0, text: "见 https://example.com/plain 与 `https://code.example` 以及 main.swift")],
+            style: style
+        )
+        let links = HCNativeLinks.all(in: text)
+        #expect(links.count == 1)
+        #expect(links.first?.url == URL(string: "https://example.com/plain"))
+        #expect(links.first?.title == "https://example.com/plain")
+    }
+
+    @Test func contextMenuInteractionOnlyClaimsLinkHits() {
+        let view = HCNativeProseUIView(frame: CGRect(x: 0, y: 0, width: 320, height: 60))
+        view.text = HCNativeProseText.build([.paragraph(id: 0, text: "[苹果官网](https://evil.example) 后面是很长的普通正文内容")], style: style)
+        let interaction = view.interactions.compactMap { $0 as? UIContextMenuInteraction }.first
+        #expect(interaction != nil)
+        if let interaction {
+            let linkConfig = view.contextMenuInteraction(interaction, configurationForMenuAtLocation: CGPoint(x: 12, y: 10))
+            #expect(linkConfig != nil)
+            let plainConfig = view.contextMenuInteraction(interaction, configurationForMenuAtLocation: CGPoint(x: 220, y: 10))
+            #expect(plainConfig == nil)
+        }
+    }
+
+    @Test func hitTesterHandlesEmptyAndTrailingLineSeparatorSafely() {
+        let emptyTester = HCNativeProseHitTester(text: NSAttributedString(string: ""))
+        #expect(emptyTester.hit(at: CGPoint(x: 0, y: 0), width: 320) == nil)
+
+        let trailingSep = NSAttributedString(string: "文本\u{2028}", attributes: [.font: style.body])
+        let sepTester = HCNativeProseHitTester(text: trailingSep)
+        // Clamped edge point just below the line must not trap on NSLayoutManager glyph range lookup
+        #expect(sepTester.hit(at: CGPoint(x: 318, y: 24), width: 320) == nil)
+    }
+
+    @Test func linkPressMenuRespectsSecurityPolicy() throws {
+        let refusedURL = try #require(URL(string: "file:///etc/passwd"))
+        let refusedMenu = HCLinkPressMenu.buildMenu(url: refusedURL, words: "下载", open: nil, onShare: {})
+        let refusedTitles = refusedMenu.children.compactMap { ($0 as? UIAction)?.title }
+        #expect(refusedTitles == ["复制链接"])
+
+        let mailURL = try #require(URL(string: "mailto:hi@example.com"))
+        let mailMenu = HCLinkPressMenu.buildMenu(url: mailURL, words: "发邮件", open: nil, onShare: {})
+        let mailTitles = mailMenu.children.compactMap { ($0 as? UIAction)?.title }
+        #expect(mailTitles == ["打开", "复制链接", "分享"])
+
+        let spoofURL = try #require(URL(string: "https://evil.example"))
+        let spoofTitle = HCLinkPressMenu.menuTitle(url: spoofURL, words: "github.com")
+        #expect(spoofTitle.contains("github.com"))
+        #expect(spoofTitle.contains("evil.example"))
+    }
+
+    @Test func contextMenuShareFiresRegardlessOfWillEndOrder() throws {
+        let view = HCNativeProseUIView(frame: CGRect(x: 0, y: 0, width: 320, height: 60))
+        view.text = HCNativeProseText.build([.paragraph(id: 0, text: "[示例](https://example.com/share)")], style: style)
+        let interaction = try #require(view.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
+        let url = try #require(URL(string: "https://example.com/share"))
+
+        var presented: [URL] = []
+        view.presentShare = { target, _, _ in presented.append(target) }
+
+        // Order A: UIAction runs BEFORE willEndFor
+        let configA = try #require(view.contextMenuInteraction(interaction, configurationForMenuAtLocation: CGPoint(x: 12, y: 10)))
+        view.requestShareFromContextMenu(url: url, at: CGPoint(x: 12, y: 10))
+        #expect(presented.isEmpty)
+        view.contextMenuInteraction(interaction, willEndFor: configA, animator: nil)
+        #expect(presented == [url])
+
+        // Order B: UIKit fires willEndFor BEFORE UIAction handler runs (standard iOS 14+ order)
+        presented.removeAll()
+        let configB = try #require(view.contextMenuInteraction(interaction, configurationForMenuAtLocation: CGPoint(x: 12, y: 10)))
+        view.contextMenuInteraction(interaction, willEndFor: configB, animator: nil)
+        #expect(presented.isEmpty)
+        view.requestShareFromContextMenu(url: url, at: CGPoint(x: 12, y: 10))
+        #expect(presented == [url])
+    }
 }
 #endif

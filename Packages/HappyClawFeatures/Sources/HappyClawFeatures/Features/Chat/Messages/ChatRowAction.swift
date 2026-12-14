@@ -1,5 +1,27 @@
 import SwiftUI
+import HappyClawDesignSystem
 import HappyClawKit
+
+/// Image lightbox request lifted out of chat list cells (`UICollectionView` `UIHostingConfiguration`
+/// / `NSTableView` cells) to list scope so full-screen presentation never depends on a hosted cell.
+enum ChatImagePreviewRequest: Identifiable {
+    case attachment(chatJid: String, messageId: String, attachmentIndex: Int, attachment: MessageAttachment)
+    case markdown(data: Data, bitmap: ChatBitmap, identity: String, saveKey: String, alt: String)
+
+    var id: String {
+        switch self {
+        case let .attachment(chatJid, messageId, index, attachment):
+            "att|\(chatJid)|\(messageId)|\(index)|\(attachment.id)"
+        case let .markdown(_, _, identity, saveKey, _):
+            "md|\(saveKey)|\(identity)"
+        }
+    }
+}
+
+/// Sends a row's image-preview intent to the list that presents it.
+struct ChatImagePreviewHandler {
+    let present: @MainActor (ChatImagePreviewRequest) -> Void
+}
 
 /// A sheet or dialog a chat row asks for. Rows only emit these intents; the message list owns
 /// the single `.sheet` / `.confirmationDialog` set, so a row carries no presentation state that
@@ -38,12 +60,15 @@ struct ChatRowActionHandler {
 extension EnvironmentValues {
     /// Set by the chat message list; nil elsewhere, where rows' sheet actions do nothing.
     @Entry var chatRowActionHandler: ChatRowActionHandler? = nil
+    /// Set by the chat message list; nil outside the list (where image views fall back to local covers).
+    @Entry var chatImagePreviewHandler: ChatImagePreviewHandler? = nil
 }
 
-/// Presents every row's sheet and dialog once, at list scope, from one optional action.
+/// Presents every row's sheet, image lightbox and dialog once, at list scope.
 struct ChatRowActionPresenter: ViewModifier {
     @Environment(AppStore.self) private var store
     @Binding var action: ChatRowAction?
+    @State private var presentedImage: ChatImagePreviewRequest?
 
     /// The current action while it is of the given kind. The sheet closure receives the action
     /// itself, so its content keeps the message through the dismiss animation.
@@ -57,6 +82,30 @@ struct ChatRowActionPresenter: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.chatRowActionHandler, ChatRowActionHandler { action = $0 })
+            .environment(\.chatImagePreviewHandler, ChatImagePreviewHandler { presentedImage = $0 })
+            .hcImageViewerCover(item: $presentedImage) { request in
+                Group {
+                    switch request {
+                    case let .attachment(chatJid, messageId, index, attachment):
+                        ImageAttachmentLightboxView(
+                            chatJid: chatJid,
+                            messageId: messageId,
+                            attachmentIndex: index,
+                            attachment: attachment
+                        )
+                    case let .markdown(data, bitmap, identity, saveKey, alt):
+                        MarkdownImageLightboxView(
+                            data: data,
+                            bitmap: bitmap,
+                            identity: identity,
+                            saveKey: saveKey,
+                            alt: alt
+                        )
+                    }
+                }
+                .id(request.id)
+            }
+            .onChange(of: store.loginGeneration) { _, _ in presentedImage = nil }
             .sheet(item: item { $0.previewTarget != nil }) { item in
                 if let target = item.previewTarget { WorkspaceFilePreview(target: target) }
             }

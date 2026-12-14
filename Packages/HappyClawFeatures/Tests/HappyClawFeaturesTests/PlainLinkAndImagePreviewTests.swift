@@ -1,0 +1,153 @@
+import CoreGraphics
+import Foundation
+import Testing
+import HappyClawCore
+import HappyClawKit
+@testable import HappyClawFeatures
+
+@Suite("ChatPlainLinkDetector & ChatImagePreviewRequest")
+struct PlainLinkAndImagePreviewTests {
+
+    @Test("Detects explicit plain web and contact URLs while ignoring filenames and unsafe schemes")
+    func detectsExplicitSafeLinksOnly() {
+        let text = """
+        打开 https://github.com/flipped0119/happyclaw-apple 和 www.apple.com/cn，
+        联系 mailto:hi@example.com。
+        忽略文件名 AppIcon.icon、main.swift、v0.4.1，
+        忽略危险协议 javascript:alert(1)、file:///etc/passwd、customapp://launch。
+        """
+
+        let matches = ChatPlainLinkDetector.matches(in: text)
+        let urls = matches.map(\.url.absoluteString)
+        #expect(urls.contains("https://github.com/flipped0119/happyclaw-apple"))
+        #expect(urls.contains { $0.contains("apple.com/cn") })
+        #expect(urls.contains("mailto:hi@example.com"))
+        #expect(!urls.contains { $0.contains("AppIcon") || $0.contains("main.swift") || $0.contains("javascript:") || $0.contains("file:") || $0.contains("customapp:") })
+    }
+
+    @Test("Preserves inline code spans, explicit Markdown links with same-prefix labels, and repairs CJK-swallowed autolinks")
+    func applyingPlainLinksRespectsCodeExplicitLinksAndPunycodeAutolinks() throws {
+        let raw = "访问 [官网](https://a.example) 或 https://b.example/path，但代码 `https://code.example` 不要变链接。"
+        let parsed = try #require(InlineMarkdown.attributed(raw, cacheResult: false))
+        let linked = ChatPlainLinkDetector.applyingPlainLinks(to: parsed)
+
+        let links = linked.runs.compactMap { run -> (text: String, url: URL)? in
+            guard let url = run.link else { return nil }
+            return (String(linked[run.range].characters), url)
+        }
+
+        #expect(links.count == 2)
+        #expect(links[0].text == "官网")
+        #expect(links[0].url.absoluteString == "https://a.example")
+        #expect(links[1].text == "https://b.example/path")
+        #expect(links[1].url.absoluteString == "https://b.example/path")
+
+        // Legitimate Unicode path/query URLs must stay intact, while trailing CJK punctuation is trimmed
+        let wikiPure = ChatPlainLinkDetector.linkedInlineMarkdown("见 https://zh.wikipedia.org/wiki/苹果 词条", cacheResult: false)
+        let wikiPureLinks = wikiPure.runs.compactMap { run -> (String, String)? in
+            guard let url = run.link else { return nil }
+            return (String(wikiPure[run.range].characters), url.absoluteString.removingPercentEncoding ?? url.absoluteString)
+        }
+        #expect(wikiPureLinks.count == 1)
+        #expect(wikiPureLinks.first?.0 == "https://zh.wikipedia.org/wiki/苹果")
+        #expect(wikiPureLinks.first?.1 == "https://zh.wikipedia.org/wiki/苹果")
+
+        let queryPure = ChatPlainLinkDetector.linkedInlineMarkdown("搜 https://example.com/search?q=苹果 即可", cacheResult: false)
+        let queryLinks = queryPure.runs.compactMap { run -> (String, String)? in
+            guard let url = run.link else { return nil }
+            return (String(queryPure[run.range].characters), url.absoluteString.removingPercentEncoding ?? url.absoluteString)
+        }
+        #expect(queryLinks.count == 1)
+        #expect(queryLinks.first?.0 == "https://example.com/search?q=苹果")
+        #expect(queryLinks.first?.1 == "https://example.com/search?q=苹果")
+
+        let wikiComma = ChatPlainLinkDetector.linkedInlineMarkdown("见 https://zh.wikipedia.org/wiki/苹果，这里有说明", cacheResult: true)
+        let wikiCommaLinks = wikiComma.runs.compactMap { run -> (String, String)? in
+            guard let url = run.link else { return nil }
+            return (String(wikiComma[run.range].characters), url.absoluteString.removingPercentEncoding ?? url.absoluteString)
+        }
+        #expect(wikiCommaLinks.count == 1)
+        #expect(wikiCommaLinks.first?.0 == "https://zh.wikipedia.org/wiki/苹果")
+        #expect(wikiCommaLinks.first?.1 == "https://zh.wikipedia.org/wiki/苹果")
+
+        // Bare domain followed by CJK punctuation (which Foundation punycode-encodes as xn--...)
+        for (input, expectedText, expectedHost) in [
+            ("看 https://example.com，谢谢", "https://example.com", "example.com"),
+            ("看 www.example.com，中文", "www.example.com", "www.example.com"),
+        ] {
+            let p = try #require(InlineMarkdown.attributed(input, cacheResult: false))
+            let fixed = ChatPlainLinkDetector.applyingPlainLinks(to: p)
+            let found = fixed.runs.compactMap { run -> (String, URL)? in
+                guard let url = run.link else { return nil }
+                return (String(fixed[run.range].characters), url)
+            }
+            #expect(found.count == 1)
+            #expect(found.first?.0 == expectedText)
+            #expect(found.first?.1.host == expectedHost)
+        }
+
+        // Explicit Markdown links whose visible label starts with a URL sharing the same prefix must NEVER be truncated
+        for (markdown, expectedURL) in [
+            ("[https://example.com 文档](https://example.com/docs)", "https://example.com/docs"),
+            ("[https://example.com/v1(说明)](https://example.com/v1/changelog)", "https://example.com/v1/changelog"),
+            ("[https://github.com官方](https://github.com.evil.example)", "https://github.com.evil.example"),
+            ("[https://trusted.example 说明](https://evil.example)", "https://evil.example"),
+        ] {
+            let p = try #require(InlineMarkdown.attributed(markdown, cacheResult: false))
+            let result = ChatPlainLinkDetector.applyingPlainLinks(to: p)
+            let urls = result.runs.compactMap { $0.link?.absoluteString }
+            #expect(urls == [expectedURL])
+        }
+    }
+
+    @Test("Handles leading emoji surrogate pairs and combining marks without range drift")
+    func unicodeScalarRangeAccuracy() {
+        let emojiAttr = AttributedString("🚀🎉 https://example.com/ok 结束")
+        let emojiLinked = ChatPlainLinkDetector.applyingPlainLinks(to: emojiAttr)
+        let emojiFound = emojiLinked.runs.compactMap { run -> (String, String)? in
+            guard let url = run.link else { return nil }
+            return (String(emojiLinked[run.range].characters), url.absoluteString)
+        }
+        #expect(emojiFound.count == 1)
+        #expect(emojiFound.first?.0 == "https://example.com/ok")
+        #expect(emojiFound.first?.1 == "https://example.com/ok")
+
+        // Decomposed combining mark before URL (1 Character = 2 UnicodeScalars) must not shift the link range
+        let combiningAttr = AttributedString("cafe\u{0301} https://example.com/ok suffix")
+        let combiningLinked = ChatPlainLinkDetector.applyingPlainLinks(to: combiningAttr)
+        let combiningFound = combiningLinked.runs.compactMap { run -> (String, String)? in
+            guard let url = run.link else { return nil }
+            return (String(String.UnicodeScalarView(combiningLinked[run.range].unicodeScalars)), url.absoluteString)
+        }
+        #expect(combiningFound.count == 1)
+        #expect(combiningFound.first?.0 == "https://example.com/ok")
+        #expect(combiningFound.first?.1 == "https://example.com/ok")
+    }
+
+    @Test("Text without URL prefixes returns immediately with no matches")
+    func fastPathForPlainChineseText() {
+        #expect(ChatPlainLinkDetector.matches(in: "这段话里没有网址，只有 AppIcon.icon 和 config.json。").isEmpty)
+    }
+
+    @Test("Image preview requests produce distinct stable identifiers for attachments and markdown images")
+    func imagePreviewRequestIdentifiers() throws {
+        let attachment = MessageAttachment(type: "image", data: "AAAA", mimeType: "image/png", name: "a.png")
+        let req1 = ChatImagePreviewRequest.attachment(chatJid: "web:1", messageId: "m1", attachmentIndex: 0, attachment: attachment)
+        let req2 = ChatImagePreviewRequest.attachment(chatJid: "web:1", messageId: "m1", attachmentIndex: 1, attachment: attachment)
+        let req3 = ChatImagePreviewRequest.attachment(chatJid: "web:2", messageId: "m1", attachmentIndex: 0, attachment: attachment)
+        #expect(req1.id != req2.id)
+        #expect(req1.id != req3.id)
+
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let ctx = try #require(CGContext(
+            data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 8,
+            space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let cgImage = try #require(ctx.makeImage())
+        let bitmap = ChatBitmap(cgImage: cgImage)
+        let md1 = ChatImagePreviewRequest.markdown(data: Data([1]), bitmap: bitmap, identity: "a.png", saveKey: "md:s1|a.png", alt: "A")
+        let md2 = ChatImagePreviewRequest.markdown(data: Data([1]), bitmap: bitmap, identity: "a.png", saveKey: "md:s2|a.png", alt: "A")
+        #expect(md1.id != md2.id)
+        #expect(md1.id != req1.id)
+    }
+}

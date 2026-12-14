@@ -189,9 +189,26 @@ struct HCSelectableTextSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var presentedWebPage: HCWebPage?
 
     let title: String
     let text: String
+
+    private func handleLinkTap(_ url: URL) {
+        switch HCLinkPolicy.action(for: url) {
+        case .inApp(let webURL):
+            #if canImport(UIKit) && canImport(SafariServices)
+            presentedWebPage = HCWebPage(url: webURL)
+            #else
+            openURL(webURL)
+            #endif
+        case .system(let sysURL):
+            openURL(sysURL)
+        case .refuse:
+            store.showToast("出于安全考虑，不打开这种链接")
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -212,7 +229,7 @@ struct HCSelectableTextSheet: View {
                     Divider().overlay(palette.border.opacity(0.5))
                 }
 
-                HCPlatformSelectableTextView(text: text, palette: palette)
+                HCPlatformSelectableTextView(text: text, palette: palette, onOpenLink: handleLinkTap)
                     .background(palette.canvas)
             }
             .background(palette.canvas.ignoresSafeArea())
@@ -238,6 +255,11 @@ struct HCSelectableTextSheet: View {
                 }
             }
         }
+        #if canImport(UIKit) && canImport(SafariServices)
+        .sheet(item: $presentedWebPage) { page in
+            HCSafariView(url: page.url).ignoresSafeArea()
+        }
+        #endif
         .onChange(of: store.loginGeneration) { _, _ in dismiss() }
         .presentationDetents([.medium, .large])
         .hcAdaptiveSheetFrame(minWidth: 480, idealWidth: 560, minHeight: 400, idealHeight: 540)
@@ -248,6 +270,9 @@ struct HCSelectableTextSheet: View {
 private struct HCPlatformSelectableTextView: UIViewRepresentable {
     let text: String
     let palette: HappyClawPalette
+    let onOpenLink: (URL) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onOpenLink: onOpenLink) }
 
     func makeUIView(context: Context) -> UITextView {
         let tv = UITextView()
@@ -257,15 +282,15 @@ private struct HCPlatformSelectableTextView: UIViewRepresentable {
         tv.alwaysBounceVertical = true
         tv.backgroundColor = .clear
         tv.textContainerInset = UIEdgeInsets(top: 16, left: 14, bottom: 24, right: 14)
-        tv.dataDetectorTypes = [.link]
+        // Explicit ChatPlainLinkDetector links avoid false-positive linking of filenames like `main.rs` or `README.md`.
+        tv.dataDetectorTypes = []
         tv.adjustsFontForContentSizeCategory = true
+        tv.delegate = context.coordinator
         return tv
     }
 
     func updateUIView(_ uiView: UITextView, context: Context) {
-        if uiView.text != text {
-            uiView.text = text
-        }
+        context.coordinator.onOpenLink = onOpenLink
         let baseSize = CGFloat(16 * palette.textSize.multiplier)
         let font: UIFont = {
             switch palette.fontFamily {
@@ -284,15 +309,72 @@ private struct HCPlatformSelectableTextView: UIViewRepresentable {
             }
             return UIFont.systemFont(ofSize: baseSize)
         }()
-        uiView.font = font
-        uiView.textColor = UIColor(palette.textPrimary)
-        uiView.tintColor = UIColor(palette.accent)
+        let textColor = UIColor(palette.textPrimary)
+        let accentColor = UIColor(palette.accent)
+        let attr = NSMutableAttributedString(
+            string: text,
+            attributes: [.font: font, .foregroundColor: textColor]
+        )
+        for match in ChatPlainLinkDetector.matches(in: text) {
+            attr.addAttributes([.link: match.url, .foregroundColor: accentColor], range: match.range)
+        }
+        if uiView.attributedText != attr {
+            uiView.attributedText = attr
+        }
+        uiView.tintColor = accentColor
+        uiView.linkTextAttributes = [
+            .foregroundColor: accentColor,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+        ]
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var onOpenLink: (URL) -> Void
+        init(onOpenLink: @escaping (URL) -> Void) { self.onOpenLink = onOpenLink }
+
+        func textView(
+            _ textView: UITextView,
+            primaryActionFor textItem: UITextItem,
+            defaultAction: UIAction
+        ) -> UIAction? {
+            guard case let .link(url) = textItem.content else { return defaultAction }
+            return UIAction { [weak self] _ in
+                self?.onOpenLink(url)
+            }
+        }
+
+        func textView(
+            _ textView: UITextView,
+            menuConfigurationFor textItem: UITextItem,
+            defaultMenu: UIMenu
+        ) -> UITextItem.MenuConfiguration? {
+            guard case let .link(url) = textItem.content else {
+                return UITextItem.MenuConfiguration(menu: defaultMenu)
+            }
+            let nsText = (textView.text ?? "") as NSString
+            let words: String
+            if textItem.range.location != NSNotFound,
+               textItem.range.location + textItem.range.length <= nsText.length {
+                words = nsText.substring(with: textItem.range)
+            } else {
+                words = url.absoluteString
+            }
+            return HCLinkPressMenu.textItemMenuConfiguration(
+                url: url,
+                words: words,
+                from: textView,
+                open: { [weak self] target in self?.onOpenLink(target) }
+            )
+        }
     }
 }
 #elseif canImport(AppKit)
 private struct HCPlatformSelectableTextView: NSViewRepresentable {
     let text: String
     let palette: HappyClawPalette
+    let onOpenLink: (URL) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onOpenLink: onOpenLink) }
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSTextView.scrollableTextView()
@@ -302,18 +384,48 @@ private struct HCPlatformSelectableTextView: NSViewRepresentable {
             tv.isSelectable = true
             tv.drawsBackground = false
             tv.textContainerInset = NSSize(width: 16, height: 16)
-            tv.isAutomaticLinkDetectionEnabled = true
+            tv.delegate = context.coordinator
         }
         return scroll
     }
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {
+        context.coordinator.onOpenLink = onOpenLink
         guard let tv = nsView.documentView as? NSTextView else { return }
-        if tv.string != text {
-            tv.string = text
+        let font = NSFont.systemFont(ofSize: CGFloat(15 * palette.textSize.multiplier))
+        let textColor = NSColor(palette.textPrimary)
+        let accentColor = NSColor(palette.accent)
+        let attr = NSMutableAttributedString(
+            string: text,
+            attributes: [.font: font, .foregroundColor: textColor]
+        )
+        for match in ChatPlainLinkDetector.matches(in: text) {
+            attr.addAttributes([.link: match.url, .foregroundColor: accentColor], range: match.range)
         }
-        tv.font = NSFont.systemFont(ofSize: CGFloat(15 * palette.textSize.multiplier))
-        tv.textColor = NSColor(palette.textPrimary)
+        if tv.attributedString() != attr {
+            tv.textStorage?.setAttributedString(attr)
+        }
+        tv.linkTextAttributes = [
+            .foregroundColor: accentColor,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .cursor: NSCursor.pointingHand,
+        ]
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var onOpenLink: (URL) -> Void
+        init(onOpenLink: @escaping (URL) -> Void) { self.onOpenLink = onOpenLink }
+
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            let url: URL? = switch link {
+            case let u as URL: u
+            case let s as String: URL(string: s)
+            default: nil
+            }
+            guard let url else { return false }
+            onOpenLink(url)
+            return true
+        }
     }
 }
 #endif
