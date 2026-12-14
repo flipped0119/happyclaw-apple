@@ -45,6 +45,8 @@ struct MacChatTableCoordinatorTests {
         }
 
         func resize(width: CGFloat, height: CGFloat) {
+            // Again on every resize: AppKit resets it when the system preference changes mid-run.
+            scrollView.scrollerStyle = .overlay
             scrollView.frame = NSRect(x: 0, y: 0, width: width, height: height)
             scrollView.tile()
         }
@@ -186,7 +188,7 @@ struct MacChatTableCoordinatorTests {
         f.update(Self.rows(Self.ids(0..<40)))
         #expect(f.coordinator.heights.isExact("m39"))
         f.resize(width: 300, height: 400)
-        #expect(f.coordinator.heights.width == 300, "clip width \(f.scrollView.contentView.bounds.width), scrollers \(f.scrollView.scrollerStyle.rawValue)")
+        #expect(f.coordinator.heights.width == 300, "clip width \(f.scrollView.contentView.bounds.width), scrollers \(f.scrollView.scrollerStyle == .overlay ? "overlay" : "legacy")")
         #expect(f.coordinator.heights.isExact("m39"))
         #expect(try #require(f.geometry).distanceFromBottom < 0.5)
     }
