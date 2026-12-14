@@ -4380,11 +4380,15 @@ extension AppStoreTests {
         }
 
         let requestState = LockedBox((count: 0, shouldFail: false, release: successRelease.stream))
+        // Signals each request reaching the transport, so the test waits on the event, not a clock.
+        let requestStarted = AsyncStream.makeStream(of: Void.self)
+        defer { requestStarted.continuation.finish() }
         transport.responseHandler = { req in
             let (fail, release) = requestState.withLock { state in
                 state.count += 1
                 return (state.shouldFail, state.release)
             }
+            requestStarted.continuation.yield()
             for await _ in release { break }
             if fail {
                 return makeJSONResponse(url: req.url!, status: 500, body: #"{"error":"boom"}"#)
@@ -4420,7 +4424,10 @@ extension AppStoreTests {
         let prefetchTask = Task { @MainActor in
             await store.loadTurnTrace(for: msg, force: false, isPrefetch: true)
         }
-        await waitUntil(timeoutMs: 5_000) { requestState.value.count > 0 }
+        // Wait for the prefetch's request itself: a fixed 5 s poll ran out under a busy full parallel
+        // run (count 0). The suite's time limit still bounds this.
+        var started = requestStarted.stream.makeAsyncIterator()
+        while requestState.value.count == 0, await started.next() != nil {}
         try #require(requestState.value.count == 1)
         #expect(store.isLoadingTurnTrace(for: msg) == true)
 
@@ -4429,7 +4436,7 @@ extension AppStoreTests {
             explicitStarted = true
             await store.loadTurnTrace(for: msg)
         }
-        await waitUntil { explicitStarted }
+        await waitUntil(timeoutMs: 10_000) { explicitStarted }
         try #require(explicitStarted)
         successRelease.continuation.finish()
 
@@ -4455,7 +4462,7 @@ extension AppStoreTests {
         )
         store.messagesBySessionKey["web:home#agent:s1"] = [cancelMsg]
         store.scheduleTurnTracePrefetch(for: "web:home#agent:s1", generation: store.loginGeneration)
-        await waitUntil(timeoutMs: 5_000) { requestState.value.count > 0 }
+        while requestState.value.count == 0, await started.next() != nil {}
         try #require(requestState.value.count == 1)
         store.tracePrefetchTask?.cancel()
         var afterCancelStarted = false
@@ -4487,7 +4494,7 @@ extension AppStoreTests {
         let failPrefetch = Task { @MainActor in
             await store.loadTurnTrace(for: failMsg, force: false, isPrefetch: true)
         }
-        await waitUntil(timeoutMs: 5_000) { requestState.value.count > 0 }
+        while requestState.value.count == 0, await started.next() != nil {}
         try #require(requestState.value.count == 1)
         var failureExplicitStarted = false
         let failExplicit = Task { @MainActor in
