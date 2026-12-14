@@ -31,7 +31,7 @@ extension ChatFeatureView {
                             .font(.caption)
                             .foregroundStyle(palette.textSecondary)
                         Text(ws.customCwd.map { ($0 as NSString).lastPathComponent } ?? ws.folder)
-                            .font(.caption.monospaced())
+                            .font(.footnote.weight(.medium))
                             .foregroundStyle(palette.textSecondary)
                             .lineLimit(1)
                         Image(systemName: "chevron.right")
@@ -56,64 +56,51 @@ extension ChatFeatureView {
                     Button("刷新") { Task { await store.refreshWorkspaces() } }.buttonStyle(.bordered)
                 }.frame(minHeight: 44)
             }
-            if isWideCanvas {
-                LazyVGrid(
-                    columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
-                    spacing: 10
-                ) {
-                    ForEach(quickPrompts, id: \.self) { prompt in
-                        quickPromptCard(prompt)
-                    }
-                }
-                .frame(maxWidth: 640)
-                .padding(.top, 10)
-            } else {
-                VStack(spacing: 8) {
-                    ForEach(quickPrompts, id: \.self) { prompt in
-                        quickPromptCard(prompt)
-                    }
-                }
-                .padding(.top, 8)
-            }
+            quickPromptList
+                .frame(maxWidth: 560)
+                .padding(.top, 12)
         }
     }
 
-    private func quickPromptCard(_ prompt: String) -> some View {
-        Button {
-            HCHaptics.light()
-            Task { await scene.sendCurrentDraft(overrideText: prompt) }
-        } label: {
-            HStack(alignment: .center, spacing: 8) {
-                Text(prompt)
-                    .font(.subheadline)
-                    .foregroundStyle(palette.textPrimary)
-                    .multilineTextAlignment(.leading)
-                Spacer(minLength: 4)
-                Image(systemName: "arrow.up.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(palette.textMuted)
+    /// Suggestions as one inset-grouped list (Persona / ChatGPT): one surface, hairline
+    /// separators aligned with the text, a tinted glyph per row instead of four bordered cards.
+    private var quickPromptList: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(quickPrompts.enumerated()), id: \.offset) { index, item in
+                Button {
+                    HCHaptics.light()
+                    Task { await scene.sendCurrentDraft(overrideText: item.prompt) }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: item.icon)
+                            .hcScaledFont(size: 15, weight: .semibold)
+                            .foregroundStyle(palette.accent)
+                            .frame(width: 22)
+                        Text(item.prompt)
+                            .font(.body)
+                            .foregroundStyle(palette.textPrimary)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 52)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(HCTactileButtonStyle(.card))
+                if index < quickPrompts.count - 1 {
+                    Divider().overlay(palette.border.opacity(0.5)).padding(.leading, 50)
+                }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, minHeight: isWideCanvas ? 56 : nil, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(palette.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(palette.border.opacity(0.55), lineWidth: 0.6)
-                    )
-            )
         }
-        .buttonStyle(HCTactileButtonStyle(.card))
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(palette.surface))
     }
 
-    private var quickPrompts: [String] {
+    private var quickPrompts: [(icon: String, prompt: String)] {
         [
-            "总结这个工作区的当前进展和待办事项",
-            "检查所有定时自动化任务和 IM 渠道健康状态",
-            "帮我检索工作区记忆里的关键架构决策",
-            "审查最近的变更并给出架构与测试改进建议",
+            ("list.bullet.clipboard", "总结这个工作区的进展和待办"),
+            ("clock.badge.checkmark", "检查自动化任务和 IM 渠道状态"),
+            ("brain", "检索工作区记忆里的关键决策"),
+            ("checklist", "审查最近的变更并给出改进建议"),
         ]
     }
 }
