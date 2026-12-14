@@ -27,9 +27,10 @@ struct HCNativeProseStyle: Equatable {
         body = palette.proseUIFont(size: 17, traits: traits)
         quote = palette.proseUIFont(size: 15, traits: traits)
         headings = [
-            palette.proseUIFont(style: .title3, weight: .bold, traits: traits),
-            palette.proseUIFont(style: .headline, weight: .bold, traits: traits),
-            palette.proseUIFont(style: .subheadline, weight: .semibold, traits: traits),
+            palette.proseUIFont(size: 21, traits: traits).withWeight(.bold),
+            palette.proseUIFont(size: 19, traits: traits).withWeight(.bold),
+            palette.proseUIFont(size: 18, traits: traits).withWeight(.semibold),
+            palette.proseUIFont(size: 17, traits: traits).withWeight(.semibold),
         ]
         bullet = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).withWeight(.semibold)
         number = UIFont.monospacedDigitSystemFont(
@@ -79,20 +80,30 @@ enum HCNativeProseText {
     static let blockSpacing: CGFloat = 10
     static let bodyLineSpacing: CGFloat = 4.5
 
-    static func build(_ blocks: [MarkdownBlock], style: HCNativeProseStyle) -> NSAttributedString {
+    static func bulletMarker(depth: Int) -> String {
+        switch depth % 3 {
+        case 1: "◦"
+        case 2: "▪"
+        default: "•"
+        }
+    }
+
+    static func build(_ blocks: [MarkdownBlock], listDepths: [Int: Int] = [:], style: HCNativeProseStyle) -> NSAttributedString {
         let out = NSMutableAttributedString()
         for (index, block) in blocks.enumerated() {
             let isLast = index == blocks.count - 1
             let piece: NSAttributedString
             switch block {
             case let .heading(_, level, text):
-                let font = style.headings[min(max(level, 1), 3) - 1]
+                let font = style.headings[min(max(level, 1), style.headings.count) - 1]
                 let paragraph = paragraphStyle(lineSpacing: 0, before: level == 1 ? 6 : 4, isLast: isLast)
                 piece = inline(text, font: font, color: style.primary, paragraph: paragraph, style: style)
-            case let .bullet(_, text):
-                piece = hanging(marker: "•", markerFont: style.bullet, gap: 9, text: text, isLast: isLast, style: style)
-            case let .numbered(_, number, text):
-                piece = hanging(marker: "\(number).", markerFont: style.number, gap: 8, text: text, isLast: isLast, style: style)
+            case let .bullet(id, text):
+                let depth = listDepths[id] ?? 0
+                piece = hanging(marker: bulletMarker(depth: depth), markerFont: style.bullet, gap: 9, depth: depth, text: text, isLast: isLast, style: style)
+            case let .numbered(id, number, text):
+                let depth = listDepths[id] ?? 0
+                piece = hanging(marker: "\(number).", markerFont: style.number, gap: 8, depth: depth, text: text, isLast: isLast, style: style)
             case let .paragraph(_, text):
                 let paragraph = paragraphStyle(lineSpacing: bodyLineSpacing, before: 0, isLast: isLast)
                 piece = inline(text, font: style.body, color: style.primary, paragraph: paragraph, style: style)
@@ -122,8 +133,8 @@ enum HCNativeProseText {
         return paragraph
     }
 
-    private static func hanging(marker: String, markerFont: UIFont, gap: CGFloat, text: String, isLast: Bool, style: HCNativeProseStyle) -> NSAttributedString {
-        let leading: CGFloat = 2
+    private static func hanging(marker: String, markerFont: UIFont, gap: CGFloat, depth: Int, text: String, isLast: Bool, style: HCNativeProseStyle) -> NSAttributedString {
+        let leading: CGFloat = 2 + CGFloat(max(0, depth)) * 16
         let markerWidth = ceil((marker as NSString).size(withAttributes: [.font: markerFont]).width)
         let indent = leading + markerWidth + gap
         let paragraph = paragraphStyle(lineSpacing: bodyLineSpacing, before: 0, isLast: isLast)
@@ -212,9 +223,19 @@ enum HCNativeProseLayout {
         return cache
     }()
 
-    static func key(_ blocks: [MarkdownBlock], style: HCNativeProseStyle) -> String {
+    static func removeAll() {
+        heights.removeAllObjects()
+        naturalSizes.removeAllObjects()
+    }
+
+    static func key(_ blocks: [MarkdownBlock], listDepths: [Int: Int] = [:], style: HCNativeProseStyle) -> String {
         var hasher = Hasher()
-        for block in blocks { hasher.combine(block.nativeTextFingerprint) }
+        for block in blocks {
+            hasher.combine(block.nativeTextFingerprint)
+            if let depth = listDepths[block.id], depth > 0 {
+                hasher.combine(depth)
+            }
+        }
         return "\(blocks.count)|\(hasher.finalize())|\(style.layoutKey)"
     }
 
@@ -331,7 +352,11 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIContextM
         case dismissing
     }
     private var contextMenuState: ContextMenuLifecycle = .idle
+    private var contextMenuSessionID: UInt64 = 0
     private var pendingShareAfterMenuDismiss: (url: URL, point: CGPoint)?
+    /// Optional workspace host root so long-pressing a workspace file link offers "预览文件"
+    /// instead of a false "不安全的链接" warning.
+    var workspaceRoot: String? = nil
     /// Injectable share presenter so unit tests can verify both callback orders without a window.
     var presentShare: @MainActor (URL, UIView, CGPoint) -> Void = { url, view, point in
         HCLinkPressMenu.presentShareSheet(url: url, from: view, at: point)
@@ -401,6 +426,7 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIContextM
             contextMenuState = .idle
             return nil
         }
+        contextMenuSessionID &+= 1
         activeContextMenuURL = hit.url
         pendingShareAfterMenuDismiss = nil
         contextMenuState = .open
@@ -408,6 +434,7 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIContextM
         return HCLinkPressMenu.contextMenuConfiguration(
             url: url,
             words: hit.words,
+            workspaceRoot: workspaceRoot,
             open: openLink,
             onShare: { [weak self] in
                 self?.requestShareFromContextMenu(url: url, at: location)
@@ -431,7 +458,8 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIContextM
         willPerformPreviewActionForMenuWith configuration: UIContextMenuConfiguration,
         animator: any UIContextMenuInteractionCommitAnimating
     ) {
-        guard let url = activeContextMenuURL, HCLinkPolicy.action(for: url) != .refuse else { return }
+        guard let url = activeContextMenuURL,
+              HCLinkPressMenu.allowsOpen(url: url, workspaceRoot: workspaceRoot) else { return }
         animator.addCompletion { [weak self] in
             self?.openLink(url)
         }
@@ -442,10 +470,11 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIContextM
         willEndFor configuration: UIContextMenuConfiguration,
         animator: (any UIContextMenuInteractionAnimating)?
     ) {
+        let endedSession = contextMenuSessionID
         activeContextMenuURL = nil
         contextMenuState = .dismissing
         let finish: @MainActor () -> Void = { [weak self] in
-            guard let self else { return }
+            guard let self, self.contextMenuSessionID == endedSession else { return }
             self.contextMenuState = .idle
             if let pending = self.pendingShareAfterMenuDismiss {
                 self.pendingShareAfterMenuDismiss = nil
@@ -527,7 +556,9 @@ struct HCNativeProseBlocks: UIViewRepresentable {
     @Environment(\.hcPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var openURL
+    @Environment(\.hcWorkspaceLinkRoot) private var workspaceRoot
     let blocks: [MarkdownBlock]
+    var listDepths: [Int: Int] = [:]
 
     func makeUIView(context: Context) -> HCNativeProseUIView {
         let view = HCNativeProseUIView()
@@ -539,6 +570,7 @@ struct HCNativeProseBlocks: UIViewRepresentable {
     func updateUIView(_ view: HCNativeProseUIView, context: Context) {
         view.text = resolved(context.coordinator).text
         if case .heading = blocks.first { view.startsWithHeading = true } else { view.startsWithHeading = false }
+        view.workspaceRoot = workspaceRoot
         let openURL = openURL
         view.openLink = { url in openURL(url) }
     }
@@ -551,21 +583,22 @@ struct HCNativeProseBlocks: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    /// The attributed text, rebuilt only when the blocks, the palette or the text size change.
+    /// The attributed text, rebuilt only when the blocks, list depths, palette or text size change.
     private func resolved(_ coordinator: Coordinator) -> (text: NSAttributedString, key: String) {
         let style = HCNativeProseStyle.shared(palette, dynamicTypeSize: dynamicTypeSize)
-        if let cached = coordinator.cached, cached.blocks == blocks, cached.style == style {
+        if let cached = coordinator.cached, cached.blocks == blocks, cached.listDepths == listDepths, cached.style == style {
             return (cached.text, cached.key)
         }
-        let text = HCNativeProseText.build(blocks, style: style)
-        let key = HCNativeProseLayout.key(blocks, style: style)
-        coordinator.cached = .init(blocks: blocks, style: style, text: text, key: key)
+        let text = HCNativeProseText.build(blocks, listDepths: listDepths, style: style)
+        let key = HCNativeProseLayout.key(blocks, listDepths: listDepths, style: style)
+        coordinator.cached = .init(blocks: blocks, listDepths: listDepths, style: style, text: text, key: key)
         return (text, key)
     }
 
     final class Coordinator {
         struct Cached {
             let blocks: [MarkdownBlock]
+            let listDepths: [Int: Int]
             let style: HCNativeProseStyle
             let text: NSAttributedString
             let key: String

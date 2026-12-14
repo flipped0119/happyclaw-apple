@@ -169,6 +169,7 @@ struct StreamingTurnRow: View {
 
             if !reducer.partialText.isEmpty {
                 StreamRevealText(text: reducer.displayText, isStreaming: reducer.isActivelyRunning)
+                    .environment(\.markdownImageSessionKey, sessionKey)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

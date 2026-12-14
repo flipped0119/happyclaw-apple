@@ -45,8 +45,14 @@ struct WorkspaceFilePreview: View {
                         .font(.caption).foregroundStyle(.secondary).padding(.horizontal)
                 } else if let text {
                     ScrollView {
-                        if kind == .markdown { MarkdownProseText(content: text, browserURL: store.reviewBrowserURL).padding() }
-                        else { NumberedCodeView(code: text, language: (target.path as NSString).pathExtension).padding() }
+                        if kind == .markdown {
+                            let sessionKey = target.sessionId.map { SessionAddress.runtimeJid(workspaceJid: target.workspaceJid, sessionId: $0) } ?? target.workspaceJid
+                            let baseDir = (target.path as NSString).deletingLastPathComponent
+                            MarkdownProseText(content: text, browserURL: store.reviewBrowserURL)
+                                .environment(\.markdownImageSessionKey, sessionKey)
+                                .environment(\.markdownImageBaseDirectory, baseDir.isEmpty || baseDir == "." ? nil : baseDir)
+                                .padding()
+                        } else { NumberedCodeView(code: text, language: (target.path as NSString).pathExtension).padding() }
                     }
                 } else if let localURL {
                     if kind == .pdf { PDFFileView(url: localURL) }
@@ -108,8 +114,14 @@ struct WorkspaceFilePreview: View {
     }
     @ViewBuilder private func imagePreview(_ url: URL) -> some View {
         if let previewBitmap {
-            ScrollView([.horizontal, .vertical]) { previewBitmap.image.resizable().scaledToFit().frame(maxWidth: 1200) }
-        } else { Text("图片无法解码，请下载后分享").padding() }
+            HCZoomableLightboxImage(image: previewBitmap.image)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if loading {
+            ProgressView("正在解码图片…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            Text("图片无法解码，请下载后分享").padding()
+        }
     }
     private func load() async {
         loading = true; localError = nil
@@ -125,7 +137,6 @@ struct WorkspaceFilePreview: View {
         defer { loading = false }
         let url = await store.downloadReviewFile(target)
         guard store.reviewIsCurrent(target), let url else { return }
-        localURL = url
         if kind == .image {
             let value = await OffMainWork.run(priority: .userInitiated) {
                 guard let data = try? Data(contentsOf: url) else { return nil as ChatBitmap? }
@@ -134,6 +145,7 @@ struct WorkspaceFilePreview: View {
             guard store.reviewIsCurrent(target) else { return }
             previewBitmap = value
         }
+        localURL = url
     }
     private func save() async {
         guard let text else { return }

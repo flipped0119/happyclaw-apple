@@ -253,7 +253,8 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
     }
 
     private func reportGeometry() {
-        guard let geometry = collectionView?.geometry, geometry.isMeasured else { return }
+        guard let collectionView, collectionView.geometry.isMeasured else { return }
+        let geometry = collectionView.geometry
         if needsAccessibilityRefresh {
             // The collection view's accessibility container keeps the rows it last read until it
             // scrolls; without this, VoiceOver and UI tests do not see rows that were just added.
@@ -268,9 +269,21 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
             reportedUnderTopBar = underTopBar
             callbacks.contentUnderTopBarChanged(underTopBar)
         }
+        // Skip an off-bottom bucket only when the collection view ALREADY has a pending layout pass
+        // that will synchronously pin the bottom; never swallow an off-bottom state once layout settled
+        // (e.g. after a programmatic animation ended while a cell grew), or recovery would stall.
         if let bucket = geometry.bottomBucket, bucket != reportedBucket {
-            reportedBucket = bucket
-            callbacks.bucketChanged(bucket)
+            let skipTransientRepin = !bucket.isWithinReArm
+                && !bucket.isStranded
+                && callbacks.isFollowingBottom()
+                && !collectionView.isTracking
+                && !collectionView.isDecelerating
+                && !collectionView.isAnimatingProgrammaticScroll
+                && collectionView.layer.needsLayout()
+            if !skipTransientRepin {
+                reportedBucket = bucket
+                callbacks.bucketChanged(bucket)
+            }
         }
     }
 

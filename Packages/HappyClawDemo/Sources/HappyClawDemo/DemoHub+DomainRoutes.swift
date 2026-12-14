@@ -48,6 +48,19 @@ extension DemoHub {
         if tail.count >= 2, tail[0] == "download", method == "GET" {
             let decodedPath = decodeBase64URLPath(tail[1])
             let kind = WorkspaceFileKind.classify(decodedPath)
+            #if DEBUG
+            if kind == .image {
+                let png = Self.demoWorkspaceImageBytes(for: decodedPath)
+                if let http = HTTPURLResponse(
+                    url: url,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "image/png", "Content-Length": "\(png.count)"]
+                ) {
+                    return (png, http)
+                }
+            }
+            #endif
             if kind != .text && kind != .markdown {
                 return jsonError(url, status: 403, message: "演示模式仅提供文本文件预览与分享")
             }

@@ -106,7 +106,7 @@ struct HCShareableImageTransfer: Transferable, Sendable {
         case let .rawData(data):
             return data
         case let .base64(encoded):
-            return Data(base64Encoded: encoded) ?? Data()
+            return Data(base64Encoded: encoded, options: .ignoreUnknownCharacters) ?? Data()
         }
     }
 
@@ -291,6 +291,15 @@ private struct HCPlatformSelectableTextView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.onOpenLink = onOpenLink
+        let accentColor = UIColor(palette.accent)
+        uiView.tintColor = accentColor
+        uiView.linkTextAttributes = [
+            .foregroundColor: accentColor,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+        ]
+        guard context.coordinator.lastText != text || context.coordinator.lastPalette != palette else { return }
+        context.coordinator.lastText = text
+        context.coordinator.lastPalette = palette
         let baseSize = CGFloat(16 * palette.textSize.multiplier)
         let font: UIFont = {
             switch palette.fontFamily {
@@ -310,7 +319,6 @@ private struct HCPlatformSelectableTextView: UIViewRepresentable {
             return UIFont.systemFont(ofSize: baseSize)
         }()
         let textColor = UIColor(palette.textPrimary)
-        let accentColor = UIColor(palette.accent)
         let attr = NSMutableAttributedString(
             string: text,
             attributes: [.font: font, .foregroundColor: textColor]
@@ -318,18 +326,13 @@ private struct HCPlatformSelectableTextView: UIViewRepresentable {
         for match in ChatPlainLinkDetector.matches(in: text) {
             attr.addAttributes([.link: match.url, .foregroundColor: accentColor], range: match.range)
         }
-        if uiView.attributedText != attr {
-            uiView.attributedText = attr
-        }
-        uiView.tintColor = accentColor
-        uiView.linkTextAttributes = [
-            .foregroundColor: accentColor,
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
-        ]
+        uiView.attributedText = attr
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var onOpenLink: (URL) -> Void
+        var lastText: String?
+        var lastPalette: HappyClawPalette?
         init(onOpenLink: @escaping (URL) -> Void) { self.onOpenLink = onOpenLink }
 
         func textView(
@@ -392,9 +395,17 @@ private struct HCPlatformSelectableTextView: NSViewRepresentable {
     func updateNSView(_ nsView: NSScrollView, context: Context) {
         context.coordinator.onOpenLink = onOpenLink
         guard let tv = nsView.documentView as? NSTextView else { return }
+        let accentColor = NSColor(palette.accent)
+        tv.linkTextAttributes = [
+            .foregroundColor: accentColor,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .cursor: NSCursor.pointingHand,
+        ]
+        guard context.coordinator.lastText != text || context.coordinator.lastPalette != palette else { return }
+        context.coordinator.lastText = text
+        context.coordinator.lastPalette = palette
         let font = NSFont.systemFont(ofSize: CGFloat(15 * palette.textSize.multiplier))
         let textColor = NSColor(palette.textPrimary)
-        let accentColor = NSColor(palette.accent)
         let attr = NSMutableAttributedString(
             string: text,
             attributes: [.font: font, .foregroundColor: textColor]
@@ -402,18 +413,13 @@ private struct HCPlatformSelectableTextView: NSViewRepresentable {
         for match in ChatPlainLinkDetector.matches(in: text) {
             attr.addAttributes([.link: match.url, .foregroundColor: accentColor], range: match.range)
         }
-        if tv.attributedString() != attr {
-            tv.textStorage?.setAttributedString(attr)
-        }
-        tv.linkTextAttributes = [
-            .foregroundColor: accentColor,
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
-            .cursor: NSCursor.pointingHand,
-        ]
+        tv.textStorage?.setAttributedString(attr)
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var onOpenLink: (URL) -> Void
+        var lastText: String?
+        var lastPalette: HappyClawPalette?
         init(onOpenLink: @escaping (URL) -> Void) { self.onOpenLink = onOpenLink }
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {

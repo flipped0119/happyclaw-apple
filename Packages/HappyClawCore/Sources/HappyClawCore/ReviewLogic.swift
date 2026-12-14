@@ -5,7 +5,7 @@ public enum WorkspaceFileKind: Sendable, Equatable {
     public static func classify(_ path: String) -> Self {
         let ext = (path as NSString).pathExtension.lowercased()
         if ext == "md" || ext == "markdown" { return .markdown }
-        if ["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic"].contains(ext) { return .image }
+        if ["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "tif", "tiff", "avif"].contains(ext) { return .image }
         if ext == "pdf" { return .pdf }
         if ["txt", "json", "js", "ts", "jsx", "tsx", "css", "html", "xml", "py", "go", "rs", "java", "c", "cpp", "h", "sh", "yaml", "yml", "toml", "ini", "conf", "log", "csv", "svg", "swift", "sql", "bash"].contains(ext) { return .text }
         return .other

@@ -339,7 +339,7 @@ final class ChatScrollController {
             let tailId = messages.last?.id
             if tailId != lastSeenTailId {
                 lastSeenTailId = tailId
-                adapter?.scrollToBottom(animated: !environment.reduceMotion())
+                adapter?.scrollToBottom(animated: !environment.reduceMotion() && !environment.isStreaming())
             }
         }
     }
@@ -380,7 +380,8 @@ final class ChatScrollController {
             }
         case .animateToBottom:
             if followLatch.isFollowing {
-                adapter?.scrollToBottom(animated: !environment.reduceMotion())
+                // Land without animation during streaming so bottom-pin stays active without 300ms bounce.
+                adapter?.scrollToBottom(animated: !environment.reduceMotion() && !environment.isStreaming())
             } else if appended > 0 {
                 hasUnseenBottomContent = true
                 unseenCount += appended

@@ -284,9 +284,11 @@ public enum ParsedTextCaches {
         InlineMarkdown.cache.removeAll()
         InlineMarkdown.previewCache.removeAll()
         MarkdownReader.parsed.removeAll()
+        MarkdownReader.listDepthsCache.removeAll()
         WorkspacePath.referenceCache.removeAll()
         LightweightSyntax.tokenCache.removeAll()
         HighlightedCodeCache.memo.removeAll()
         HCLaTeXMathFormatter.cache.removeAll()
+        HCAnswerParts.clearCache()
     }
 }

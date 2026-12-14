@@ -231,13 +231,40 @@ struct HCNativeProseTextTests {
         #expect(hit?.words == "苹果官网")
     }
 
-    @Test func tableCellsAreNotStyledAsLinks() {
+    @Test func tableCellsKeepTappableLinks() {
         let palette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false)
         let style = HCNativeProseStyle.shared(palette, dynamicTypeSize: .large)
         let layout = HCNativeTableLayout(headers: ["a"], rows: [["[x](https://example.com)"]], palette: palette, style: style)
         let cell = layout.cells[1][0]
-        #expect(cell.attribute(.hcLink, at: 0, effectiveRange: nil) == nil)
-        #expect(cell.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor == style.primary)
+        #expect(cell.attribute(.hcLink, at: 0, effectiveRange: nil) as? URL == URL(string: "https://example.com"))
+        #expect(cell.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor == style.accent)
+    }
+
+    @Test func nestedListsIndentByDepth() {
+        let md = "- 一层\n  - 二层\n    - 三层"
+        let blocks = MarkdownReader.parse(md, cacheResult: false)
+        let depths = MarkdownReader.listDepths(md)
+        #expect(depths[0] == 0)
+        #expect(depths[1] == 1)
+        #expect(depths[2] == 2)
+        let text = HCNativeProseText.build(blocks, listDepths: depths, style: style)
+        let ns = text.string as NSString
+        let r0 = ns.range(of: "一层")
+        let r1 = ns.range(of: "二层")
+        let r2 = ns.range(of: "三层")
+        let p0 = text.attribute(.paragraphStyle, at: r0.location, effectiveRange: nil) as? NSParagraphStyle
+        let p1 = text.attribute(.paragraphStyle, at: r1.location, effectiveRange: nil) as? NSParagraphStyle
+        let p2 = text.attribute(.paragraphStyle, at: r2.location, effectiveRange: nil) as? NSParagraphStyle
+        #expect((p1?.firstLineHeadIndent ?? 0) > (p0?.firstLineHeadIndent ?? 0))
+        #expect((p2?.firstLineHeadIndent ?? 0) > (p1?.firstLineHeadIndent ?? 0))
+    }
+
+    @Test func workspaceFileLinkLongPressOffersPreviewNotUnsafeWarning() throws {
+        let wsURL = try #require(URL(string: "README.md"))
+        let menu = HCLinkPressMenu.buildMenu(url: wsURL, words: "README", workspaceRoot: nil, open: nil, onShare: {})
+        let titles = menu.children.compactMap { ($0 as? UIAction)?.title }
+        #expect(titles == ["预览文件", "复制路径"])
+        #expect(HCLinkPressMenu.allowsOpen(url: wsURL, workspaceRoot: nil) == true)
     }
 
     @Test func plainURLsAreLinkedOutsideInlineCode() {

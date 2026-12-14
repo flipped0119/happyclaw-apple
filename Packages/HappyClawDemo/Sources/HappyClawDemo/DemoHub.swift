@@ -52,6 +52,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         /// (`--demo-wide-content`, see `WideContent`), for horizontal-scroll versus swipe-to-quote
         /// and page scrolling UI tests.
         public var wideContent: Bool
+        /// Appends a rich Markdown + image verification turn (`--demo-rich-verify`).
+        public var richVerify: Bool
 
         public init(
             replyStepDelayMs: Int = 180,
@@ -69,7 +71,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             autoStreamTurns: Int = 1,
             streamTokenIntervalMs: Int = 35,
             hugeCodeBlocks: Bool = false,
-            wideContent: Bool = false
+            wideContent: Bool = false,
+            richVerify: Bool = false
         ) {
             self.replyStepDelayMs = max(0, replyStepDelayMs)
             self.longHistoryCount = longHistoryCount
@@ -87,6 +90,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             self.streamTokenIntervalMs = min(max(1, streamTokenIntervalMs), 2_000)
             self.hugeCodeBlocks = hugeCodeBlocks
             self.wideContent = wideContent
+            self.richVerify = richVerify
         }
 
         public static let standard = Configuration()
@@ -133,7 +137,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                 autoStreamTurns: intValue("--demo-autostream-turns=") ?? 1,
                 streamTokenIntervalMs: intValue("--demo-token-ms=") ?? 35,
                 hugeCodeBlocks: arguments.contains("--demo-stress-code"),
-                wideContent: arguments.contains("--demo-wide-content")
+                wideContent: arguments.contains("--demo-wide-content"),
+                richVerify: arguments.contains("--demo-rich-verify")
             )
         }
         #endif
@@ -297,6 +302,9 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                     }
                     if config.wideContent {
                         seeded.append(contentsOf: Self.makeWideContentTurn(chatJid: primaryKey))
+                    }
+                    if config.richVerify {
+                        seeded.append(contentsOf: DemoHub.makeRichVerifyTurn(chatJid: primaryKey))
                     }
                 }
                 #else

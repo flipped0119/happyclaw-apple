@@ -64,6 +64,8 @@ public enum HCLaTeXMathFormatter {
         var s = latex.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.hasPrefix("$$") && s.hasSuffix("$$") && s.count >= 4 {
             s = String(s.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if s.hasPrefix("\\[") && s.hasSuffix("\\]") && s.count >= 4 {
+            s = String(s.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         // 1. Structural macros first (\frac{a}{b}, \sqrt{x}, \text{...})
         if let fracRegex {

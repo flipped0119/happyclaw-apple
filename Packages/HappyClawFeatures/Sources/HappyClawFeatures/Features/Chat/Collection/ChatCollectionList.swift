@@ -107,16 +107,35 @@ final class ChatMessageCollectionView: UICollectionView, ChatCollectionSurface {
         isInLayout = true
         startAtFreshBottomIfPending()
         let hold = readerHold()
-        // A streamed word grows the live row (self-sizing invalidation). UIKit animates that size
-        // change while the bottom pin below moves the offset at once, so the text slid down and
-        // snapped back on every word. Lay out the new height in the same frame as the pin.
-        if isFollowingBottom(), !isTracking, !isDecelerating, !isAnimatingProgrammaticScroll {
-            UIView.performWithoutAnimation { super.layoutSubviews() }
+        let following = isFollowingBottom() && !isTracking && !isDecelerating && !isAnimatingProgrammaticScroll
+        // A streamed word or step grows the live row (self-sizing invalidation). Lay out the new
+        // height and move the bottom pin in the exact same non-animated transaction & pass so cells
+        // never slide down for one frame and snap back up on the next.
+        if following {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            UIView.performWithoutAnimation {
+                super.layoutSubviews()
+                // Bounded settle loop: if pinning to the new bottom brings in or resizes a cell
+                // that grows contentSize again, re-pin in the same frame instead of stranding above bottom.
+                for _ in 0..<3 {
+                    guard pinToBottomIfFollowing() else { break }
+                    lastGeometry = geometry
+                    super.layoutSubviews()
+                }
+            }
+            CATransaction.commit()
         } else {
             super.layoutSubviews()
+            if keepReaderRow(hold) {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                UIView.performWithoutAnimation {
+                    super.layoutSubviews()
+                }
+                CATransaction.commit()
+            }
         }
-        keepReaderRow(hold)
-        pinToBottomIfFollowing()
         lastGeometry = geometry
         didLayout(self)
         isInLayout = false
@@ -149,24 +168,28 @@ final class ChatMessageCollectionView: UICollectionView, ChatCollectionSurface {
         return (anchor, contentOffset.y)
     }
 
-    private func keepReaderRow(_ hold: (anchor: ChatCollectionAnchor, offsetY: CGFloat)?) {
+    @discardableResult
+    private func keepReaderRow(_ hold: (anchor: ChatCollectionAnchor, offsetY: CGFloat)?) -> Bool {
         guard let hold, let target = ChatCollectionReaderHold.correctedOffset(
             anchor: hold.anchor, offsetBefore: hold.offsetY,
             anchorMinYAfter: frame(of: hold.anchor.id)?.minY, geometry: geometry
-        ) else { return }
+        ) else { return false }
         contentOffset.y = target
+        return true
     }
 
-    private func pinToBottomIfFollowing() {
-        guard !suppressesLayoutCorrections else { return }
+    @discardableResult
+    private func pinToBottomIfFollowing() -> Bool {
+        guard !suppressesLayoutCorrections else { return false }
         let current = geometry
         guard ChatCollectionBottomPin.shouldPin(
             isFollowing: isFollowingBottom(),
             isUserDriving: isTracking || isDecelerating || isAnimatingProgrammaticScroll,
             previous: lastGeometry,
             current: current
-        ) else { return }
+        ) else { return false }
         contentOffset.y = current.maxOffsetY
+        return true
     }
 
     /// Re-reads the baseline after the offset was set outside a layout pass (snapshot applies).

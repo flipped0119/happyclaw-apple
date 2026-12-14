@@ -408,7 +408,29 @@ extension MarkdownImageStore {
     /// without one (review pane, streaming turn) the active session is used — the streaming row
     /// always renders the active session's reducer, so the two cannot diverge.
     func load(_ source: MarkdownImageSource, sessionKey: String?, for store: AppStore) async -> Data? {
-        await load(source, workspace: Self.workspaceContext(of: store, sessionKey: sessionKey), scope: store.taskScope)
+        let context = Self.workspaceContext(of: store, sessionKey: sessionKey)
+        let effective = Self.strippingCustomCwdPrefix(source, workspaceJid: context?.workspaceJid, in: store)
+        return await load(effective, workspace: context, scope: store.taskScope)
+    }
+
+    /// Maps host-mode absolute paths under the workspace's `customCwd` (whose leading `/` was
+    /// normalized away by `MarkdownImageSource.resolve`) back to workspace-relative paths.
+    static func strippingCustomCwdPrefix(
+        _ source: MarkdownImageSource,
+        workspaceJid: String?,
+        in store: AppStore
+    ) -> MarkdownImageSource {
+        guard case .workspace(let path) = source,
+              let wsJid = workspaceJid,
+              let rawCwd = store.workspaces.first(where: { $0.jid == wsJid })?.customCwd,
+              !rawCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return source }
+        let normalizedCwd = URL(fileURLWithPath: rawCwd).standardizedFileURL.path
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !normalizedCwd.isEmpty else { return source }
+        let prefix = normalizedCwd + "/"
+        guard path.hasPrefix(prefix) else { return source }
+        let stripped = String(path.dropFirst(prefix.count))
+        return stripped.isEmpty ? source : .workspace(stripped)
     }
 
     /// What the view does before loading: ask for consent (remote image not yet approved in this

@@ -30,25 +30,52 @@ struct HCNativeAttributedText: UIViewRepresentable {
 }
 
 /// A Markdown block quote: native text with the accent bar and tinted card of `MarkdownBlockView`.
+/// When the quote body holds nested block structure (nested `>`, lists, headings, code fences,
+/// tables or images), renders recursively via `MarkdownProseText` (bounded depth).
 struct HCNativeQuote: View {
     @Environment(\.hcPalette) private var palette
     let block: MarkdownBlock
+    var allowSelection: Bool = true
+    var browserURL: URL? = nil
+    var foldPart: Int? = nil
+    var quoteDepth: Int = 0
+
+    static func hasNestedBlockStructure(_ text: String) -> Bool {
+        let blocks = MarkdownReader.parse(text, cacheResult: false)
+        guard !blocks.isEmpty else { return false }
+        return blocks.contains {
+            if case .paragraph = $0 { return false }
+            return true
+        }
+    }
 
     var body: some View {
-        HCNativeProseBlocks(blocks: [block])
-            .padding(.leading, 13)
-            .overlay(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(palette.accent.opacity(0.75))
-                    .frame(width: 3)
+        Group {
+            if case let .blockquote(_, text) = block, quoteDepth < 3, Self.hasNestedBlockStructure(text) {
+                MarkdownProseText(
+                    content: text,
+                    allowSelection: allowSelection,
+                    browserURL: browserURL,
+                    foldPart: foldPart,
+                    quoteDepth: quoteDepth + 1
+                )
+            } else {
+                HCNativeProseBlocks(blocks: [block])
             }
-            .padding(.vertical, 6)
-            .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 4), style: .continuous)
-                    .fill(palette.surface.opacity(0.6))
-            )
+        }
+        .padding(.leading, 13)
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(palette.accent.opacity(0.75))
+                .frame(width: 3)
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 4), style: .continuous)
+                .fill(palette.surface.opacity(0.6))
+        )
     }
 }
 
@@ -82,6 +109,8 @@ enum HCNativeCode {
 struct HCNativeTable: UIViewRepresentable {
     @Environment(\.hcPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.openURL) private var openURL
+    @Environment(\.hcWorkspaceLinkRoot) private var workspaceRoot
     let headers: [String]
     let rows: [[String]]
 
@@ -89,6 +118,9 @@ struct HCNativeTable: UIViewRepresentable {
 
     func updateUIView(_ view: HCNativeTableUIView, context: Context) {
         view.layout = resolved(context.coordinator)
+        view.workspaceRoot = workspaceRoot
+        let openURL = openURL
+        view.openLink = { url in openURL(url) }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: HCNativeTableUIView, context: Context) -> CGSize? {
@@ -122,6 +154,7 @@ struct HCNativeTable: UIViewRepresentable {
 struct HCNativeTableLayout {
     static let padding: CGFloat = 10
     static let minimumColumnWidth: CGFloat = 88
+    static let maximumColumnWidth: CGFloat = 260
 
     let cells: [[NSAttributedString]] // row 0 is the header
     let columnWidths: [CGFloat]
@@ -137,30 +170,33 @@ struct HCNativeTableLayout {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakStrategy = []
         let columns = max(headers.count, rows.map(\.count).max() ?? 0)
-        // Cells are not tappable: links keep the text colour instead of looking like links.
         func cell(_ raw: String, _ cellFont: UIFont) -> NSAttributedString {
-            let text = NSMutableAttributedString(
-                attributedString: HCNativeProseText.inline(raw, font: cellFont, color: style.primary, paragraph: paragraph, style: style)
-            )
-            let all = NSRange(location: 0, length: text.length)
-            text.removeAttribute(.hcLink, range: all)
-            text.addAttribute(.foregroundColor, value: style.primary, range: all)
-            return text
+            HCNativeProseText.inline(raw, font: cellFont, color: style.primary, paragraph: paragraph, style: style)
         }
         var cells = [headers.map { cell($0, bold) }]
         // A row shorter than the header leaves its last cells empty, as a `GridRow` does.
         cells += rows.map { row in row.map { cell($0, font) } }
         var widths = Array(repeating: Self.minimumColumnWidth, count: columns)
+        for row in cells {
+            for (column, text) in row.enumerated() where column < columns {
+                let natural = text.boundingRect(
+                    with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
+                ).size
+                let ideal = ceil(natural.width) + Self.padding * 2
+                widths[column] = min(Self.maximumColumnWidth, max(widths[column], ideal))
+            }
+        }
         var heights: [CGFloat] = []
         for row in cells {
             var height: CGFloat = ceil(font.lineHeight)
             for (column, text) in row.enumerated() where column < columns {
-                let size = text.boundingRect(
-                    with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
+                let textWidth = max(20, widths[column] - Self.padding * 2)
+                let wrapped = text.boundingRect(
+                    with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
                     options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
                 ).size
-                widths[column] = max(widths[column], ceil(size.width) + Self.padding * 2)
-                height = max(height, ceil(size.height))
+                height = max(height, ceil(wrapped.height))
             }
             heights.append(height + Self.padding * 2)
         }
@@ -170,15 +206,48 @@ struct HCNativeTableLayout {
         headerFill = UIColor(palette.surface)
         stripeFill = UIColor(palette.surface.opacity(0.4))
     }
+
+    func cellAt(point: CGPoint) -> (text: NSAttributedString, localPoint: CGPoint, textWidth: CGFloat)? {
+        var y: CGFloat = 0
+        for (rowIdx, row) in cells.enumerated() {
+            let h = rowHeights[rowIdx]
+            if point.y >= y, point.y < y + h {
+                var x: CGFloat = 0
+                for (colIdx, w) in columnWidths.enumerated() {
+                    if point.x >= x, point.x < x + w {
+                        guard colIdx < row.count else { return nil }
+                        let local = CGPoint(x: point.x - (x + Self.padding), y: point.y - (y + Self.padding))
+                        return (row[colIdx], local, max(20, w - Self.padding * 2))
+                    }
+                    x += w
+                }
+                return nil
+            }
+            y += h
+        }
+        return nil
+    }
 }
 
-final class HCNativeTableUIView: UIView {
+final class HCNativeTableUIView: UIView, UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate {
     var layout: HCNativeTableLayout? {
         didSet {
             setNeedsDisplay()
             accessibilityLabel = layout?.cells.map { $0.map(\.string).joined(separator: "，") }.joined(separator: "\n")
         }
     }
+    var openLink: @MainActor (URL) -> Void = { _ in }
+    var workspaceRoot: String? = nil
+    private var activeMenuURL: URL?
+    private var menuSessionID: UInt64 = 0
+    private var menuState = 0 // 0=idle, 1=open, 2=dismissing
+    private var pendingShare: (url: URL, point: CGPoint)?
+
+    private lazy var tap: UITapGestureRecognizer = {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.delegate = self
+        return tap
+    }()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -187,12 +256,82 @@ final class HCNativeTableUIView: UIView {
         contentMode = .redraw
         isAccessibilityElement = true
         accessibilityTraits = .staticText
+        addGestureRecognizer(tap)
+        addInteraction(UIContextMenuInteraction(delegate: self))
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (view: HCNativeTableUIView, _) in
             view.setNeedsDisplay()
         }
     }
 
     required init?(coder: NSCoder) { nil }
+
+    private func linkHit(at point: CGPoint) -> HCNativeProseHitTester.Hit? {
+        guard let hitCell = layout?.cellAt(point: point) else { return nil }
+        return HCNativeProseHitTester(text: hitCell.text).hit(at: hitCell.localPoint, width: hitCell.textWidth)
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === tap else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
+        return linkHit(at: gestureRecognizer.location(in: self)) != nil
+    }
+
+    @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
+        if let hit = linkHit(at: recognizer.location(in: self)) { openLink(hit.url) }
+    }
+
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        guard let hit = linkHit(at: location) else {
+            activeMenuURL = nil; pendingShare = nil; menuState = 0
+            return nil
+        }
+        menuSessionID &+= 1
+        activeMenuURL = hit.url
+        pendingShare = nil
+        menuState = 1
+        let url = hit.url
+        return HCLinkPressMenu.contextMenuConfiguration(
+            url: url, words: hit.words, workspaceRoot: workspaceRoot, open: openLink,
+            onShare: { [weak self] in
+                guard let self else { return }
+                if self.menuState == 0 {
+                    HCLinkPressMenu.presentShareSheet(url: url, from: self, at: location)
+                } else {
+                    self.pendingShare = (url, location)
+                }
+            }
+        )
+    }
+
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willPerformPreviewActionForMenuWith configuration: UIContextMenuConfiguration,
+        animator: any UIContextMenuInteractionCommitAnimating
+    ) {
+        guard let url = activeMenuURL, HCLinkPressMenu.allowsOpen(url: url, workspaceRoot: workspaceRoot) else { return }
+        animator.addCompletion { [weak self] in self?.openLink(url) }
+    }
+
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willEndFor configuration: UIContextMenuConfiguration,
+        animator: (any UIContextMenuInteractionAnimating)?
+    ) {
+        let session = menuSessionID
+        activeMenuURL = nil
+        menuState = 2
+        let finish: @MainActor () -> Void = { [weak self] in
+            guard let self, self.menuSessionID == session else { return }
+            self.menuState = 0
+            if let pending = self.pendingShare {
+                self.pendingShare = nil
+                HCLinkPressMenu.presentShareSheet(url: pending.url, from: self, at: pending.point)
+            }
+        }
+        if let animator { animator.addCompletion { finish() } } else { finish() }
+    }
 
     override func draw(_ rect: CGRect) {
         guard let layout else { return }

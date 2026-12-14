@@ -67,7 +67,14 @@ struct ChatMessageRow: View {
         VStack(alignment: .leading, spacing: 8) {
             messageContent
             if showsFooter, !message.isSystemMessage {
-                ForEach(WorkspacePath.references(in: message.content), id: \.self) { path in
+                let inlineImagePaths: Set<String> = Set(
+                    MarkdownImageExtractor.extract(from: message.content).images.compactMap {
+                        if case let .workspace(p) = $0.source, MarkdownImageStore.isImagePath(p) { return p }
+                        return nil
+                    }
+                )
+                let fileRefs = WorkspacePath.references(in: message.content).filter { !inlineImagePaths.contains($0) }
+                ForEach(fileRefs, id: \.self) { path in
                     Button { preview(scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path)) } label: {
                         Label(path, systemImage: "doc.text.magnifyingglass").font(.caption).lineLimit(2)
                     }.frame(minHeight: 44).accessibilityLabel("预览文件 \(path)")
@@ -94,6 +101,7 @@ struct ChatMessageRow: View {
                     return openWebLink(url)
                 }
             })
+            .environment(\.hcWorkspaceLinkRoot, (scene?.selectedWorkspace ?? store.selectedWorkspace)?.customCwd)
             .environment(\.chatRowStateScope, message.id)
     }
 
@@ -162,19 +170,27 @@ struct ChatMessageRow: View {
                         WorkflowSubagentRunsView(runs: workflows)
                     }
 
-                    if let attachments = message.attachments, !attachments.isEmpty {
+                    if let attachments = message.attachments, attachments.contains(where: \.isImage) {
                         MessageAttachmentsView(
                             chatJid: message.chatJid,
                             messageId: message.id,
                             attachments: attachments,
                             alignTrailing: false
                         )
+                        if !hasText, state.canDelete {
+                            HStack {
+                                moreMenu
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.leading, -12)
+                        }
                     }
                 }
 
                 if hasText, let codeChunk = part?.part.code, let part {
                     ChatCodeChunkView(messageId: message.id, content: message.content, chunk: codeChunk, code: part.text)
                         .environment(\.hcNativeProseRow, true)
+                        .contextMenu { messageActions }
                 }
                 if hasText, part?.part.code == nil {
                     MarkdownProseText(content: part?.text ?? message.content, browserURL: state.browserURL, foldPart: part?.index)

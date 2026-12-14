@@ -1,8 +1,15 @@
+import HappyClawCore
 import HappyClawDesignSystem
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
+
+extension EnvironmentValues {
+    /// Current workspace host root (`customCwd`), used by link long-press menus to recognize
+    /// workspace file links as previewable rather than unsafe URLs.
+    @Entry var hcWorkspaceLinkRoot: String? = nil
+}
 
 // A long press on a web link in a reply lifts that link's own menu (after nwverse/persona,
 // MIT; behaviour only, no code copied): its real address as the title, a caution line when
@@ -72,6 +79,7 @@ final class HCLinkGlyphs {
 struct HCLinkPressModifier: ViewModifier {
     let links: HCTextLinks
     @Environment(\.openURL) private var openURL
+    @Environment(\.hcWorkspaceLinkRoot) private var workspaceRoot
     @State private var glyphs = HCLinkGlyphs()
 
     func body(content: Content) -> some View {
@@ -84,7 +92,7 @@ struct HCLinkPressModifier: ViewModifier {
                 }
             }
             .overlay {
-                HCLinkPressAnchor(links: links, glyphs: glyphs) { url in openURL(url) }
+                HCLinkPressAnchor(links: links, glyphs: glyphs, workspaceRoot: workspaceRoot) { url in openURL(url) }
                     .allowsHitTesting(false)
             }
     }
@@ -95,6 +103,7 @@ struct HCLinkPressModifier: ViewModifier {
 private struct HCLinkPressAnchor: UIViewRepresentable {
     let links: HCTextLinks
     let glyphs: HCLinkGlyphs
+    let workspaceRoot: String?
     let open: (URL) -> Void
 
     func makeUIView(context: Context) -> AnchorView {
@@ -107,12 +116,14 @@ private struct HCLinkPressAnchor: UIViewRepresentable {
     func updateUIView(_ view: AnchorView, context: Context) {
         view.links = links
         view.glyphs = glyphs
+        view.workspaceRoot = workspaceRoot
         view.open = open
     }
 
     final class AnchorView: UIView, UIGestureRecognizerDelegate {
         var links: HCTextLinks?
         var glyphs: HCLinkGlyphs?
+        var workspaceRoot: String?
         var open: ((URL) -> Void)?
         private var recognizer: UILongPressGestureRecognizer?
 
@@ -139,7 +150,14 @@ private struct HCLinkPressAnchor: UIViewRepresentable {
 
         @objc private func pressed(_ gesture: UILongPressGestureRecognizer) {
             guard gesture.state == .began, let link = link(at: gesture.location(in: self)) else { return }
-            HCLinkPressMenu.present(url: link.url, words: link.words, from: self, at: gesture.location(in: self), open: open)
+            HCLinkPressMenu.present(
+                url: link.url,
+                words: link.words,
+                workspaceRoot: workspaceRoot,
+                from: self,
+                at: gesture.location(in: self),
+                open: open
+            )
         }
     }
 }
@@ -148,7 +166,21 @@ private struct HCLinkPressAnchor: UIViewRepresentable {
 /// `UITextView` selectable text sheets alike).
 @MainActor
 enum HCLinkPressMenu {
-    static func menuTitle(url: URL, words: String) -> String {
+    static func workspacePath(for url: URL, workspaceRoot: String? = nil) -> String? {
+        if case let .workspace(path) = WorkspacePath.linkTarget(url, root: workspaceRoot) {
+            return path
+        }
+        return nil
+    }
+
+    static func allowsOpen(url: URL, workspaceRoot: String? = nil) -> Bool {
+        workspacePath(for: url, workspaceRoot: workspaceRoot) != nil || HCLinkPolicy.action(for: url) != .refuse
+    }
+
+    static func menuTitle(url: URL, words: String, workspaceRoot: String? = nil) -> String {
+        if let path = workspacePath(for: url, workspaceRoot: workspaceRoot) {
+            return path
+        }
         if HCLinkPolicy.action(for: url) == .refuse {
             return "出于安全考虑，不打开这种链接"
         }
@@ -170,9 +202,22 @@ enum HCLinkPressMenu {
     static func buildMenu(
         url: URL,
         words: String,
+        workspaceRoot: String? = nil,
         open: ((URL) -> Void)?,
         onShare: @escaping @MainActor () -> Void
     ) -> UIMenu {
+        if let path = workspacePath(for: url, workspaceRoot: workspaceRoot) {
+            let actions: [UIAction] = [
+                UIAction(title: "预览文件", image: UIImage(systemName: "doc.text.magnifyingglass")) { _ in
+                    open?(url)
+                },
+                UIAction(title: "复制路径", image: UIImage(systemName: "doc.on.doc")) { _ in
+                    UIPasteboard.general.string = path
+                    HCHaptics.success()
+                },
+            ]
+            return UIMenu(title: path, children: actions)
+        }
         let actionKind = HCLinkPolicy.action(for: url)
         var actions: [UIAction] = []
         if actionKind != .refuse {
@@ -206,7 +251,7 @@ enum HCLinkPressMenu {
                 onShare()
             })
         }
-        return UIMenu(title: menuTitle(url: url, words: words), children: actions)
+        return UIMenu(title: menuTitle(url: url, words: words, workspaceRoot: workspaceRoot), children: actions)
     }
 
     static func presentShareSheet(url: URL, from view: UIView, at point: CGPoint) {
@@ -221,19 +266,21 @@ enum HCLinkPressMenu {
     static func contextMenuConfiguration(
         url: URL,
         words: String,
+        workspaceRoot: String? = nil,
         open: ((URL) -> Void)?,
         onShare: @escaping @MainActor () -> Void
     ) -> UIContextMenuConfiguration {
-        let mismatch = HCLinkLookalike.mismatch(words: words, url: url)
-        let isRefused = HCLinkPolicy.action(for: url) == .refuse
+        let wsPath = workspacePath(for: url, workspaceRoot: workspaceRoot)
+        let mismatch = wsPath == nil ? HCLinkLookalike.mismatch(words: words, url: url) : nil
+        let isRefused = wsPath == nil && HCLinkPolicy.action(for: url) == .refuse
 
         return UIContextMenuConfiguration(
             identifier: url.absoluteString as NSString,
             previewProvider: {
-                HCLinkPreviewViewController(url: url, mismatch: mismatch, isRefused: isRefused)
+                HCLinkPreviewViewController(url: url, workspacePath: wsPath, mismatch: mismatch, isRefused: isRefused)
             },
             actionProvider: { _ in
-                buildMenu(url: url, words: words, open: open, onShare: onShare)
+                buildMenu(url: url, words: words, workspaceRoot: workspaceRoot, open: open, onShare: onShare)
             }
         )
     }
@@ -256,9 +303,22 @@ enum HCLinkPressMenu {
         return UITextItem.MenuConfiguration(menu: menu)
     }
 
-    static func present(url: URL, words: String, from view: UIView, at point: CGPoint, open: ((URL) -> Void)?) {
+    static func present(url: URL, words: String, workspaceRoot: String? = nil, from view: UIView, at point: CGPoint, open: ((URL) -> Void)?) {
         guard let presenter = view.window?.rootViewController?.topmostPresented else { return }
         HCHaptics.medium()
+        if let path = workspacePath(for: url, workspaceRoot: workspaceRoot) {
+            let sheet = UIAlertController(title: (path as NSString).lastPathComponent, message: path, preferredStyle: .actionSheet)
+            sheet.addAction(UIAlertAction(title: "预览文件", style: .default) { _ in open?(url) })
+            sheet.addAction(UIAlertAction(title: "复制路径", style: .default) { _ in
+                UIPasteboard.general.string = path
+                HCHaptics.success()
+            })
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+            sheet.popoverPresentationController?.sourceView = view
+            sheet.popoverPresentationController?.sourceRect = CGRect(origin: point, size: .zero)
+            presenter.present(sheet, animated: true)
+            return
+        }
         let actionKind = HCLinkPolicy.action(for: url)
         var message = url.absoluteString
         if actionKind == .refuse {
@@ -297,11 +357,13 @@ enum HCLinkPressMenu {
 /// Compact native preview card lifted when long-pressing a link in `HCNativeProseUIView`.
 private final class HCLinkPreviewViewController: UIViewController {
     private let url: URL
+    private let workspacePath: String?
     private let mismatch: (said: String, opens: String)?
     private let isRefused: Bool
 
-    init(url: URL, mismatch: (said: String, opens: String)?, isRefused: Bool) {
+    init(url: URL, workspacePath: String?, mismatch: (said: String, opens: String)?, isRefused: Bool) {
         self.url = url
+        self.workspacePath = workspacePath
         self.mismatch = mismatch
         self.isRefused = isRefused
         super.init(nibName: nil, bundle: nil)
@@ -320,10 +382,18 @@ private final class HCLinkPreviewViewController: UIViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let hostLabel = UILabel()
-        hostLabel.text = isRefused ? "不安全的链接" : (url.host ?? HCLinkPolicy.shortTitle(url))
+        if let workspacePath {
+            hostLabel.text = (workspacePath as NSString).lastPathComponent
+            hostLabel.textColor = .label
+        } else if isRefused {
+            hostLabel.text = "不安全的链接"
+            hostLabel.textColor = .systemOrange
+        } else {
+            hostLabel.text = url.host ?? HCLinkPolicy.shortTitle(url)
+            hostLabel.textColor = .label
+        }
         hostLabel.font = UIFont.preferredFont(forTextStyle: .headline)
         hostLabel.adjustsFontForContentSizeCategory = true
-        hostLabel.textColor = isRefused ? .systemOrange : .label
         hostLabel.numberOfLines = 1
         stack.addArrangedSubview(hostLabel)
 
@@ -346,7 +416,7 @@ private final class HCLinkPreviewViewController: UIViewController {
         }
 
         let urlLabel = UILabel()
-        urlLabel.text = url.absoluteString
+        urlLabel.text = workspacePath ?? url.absoluteString
         urlLabel.font = UIFont.preferredFont(forTextStyle: .caption1)
         urlLabel.adjustsFontForContentSizeCategory = true
         urlLabel.textColor = .secondaryLabel

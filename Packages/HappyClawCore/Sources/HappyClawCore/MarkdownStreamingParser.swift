@@ -20,6 +20,8 @@ public final class MarkdownStreamingParser {
     public private(set) var lastResumeLine = 0
     /// Blocks the last update kept without re-parsing. Exposed for tests.
     public private(set) var lastReusedBlockCount = 0
+    /// List nesting depths derived from the incremental `(lines, spans)` without re-parsing.
+    public private(set) var latestListDepths: [Int: Int] = [:]
 
     public init() {}
 
@@ -45,6 +47,7 @@ public final class MarkdownStreamingParser {
         lines = newLines
         source = content
         latest = spans.map(\.block)
+        latestListDepths = MarkdownReader.listDepths(lines: newLines, spans: spans)
         lastResumeLine = resumeLine
         lastReusedBlockCount = reusable
         return latest

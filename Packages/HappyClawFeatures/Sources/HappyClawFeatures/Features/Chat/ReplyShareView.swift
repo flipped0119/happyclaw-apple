@@ -103,13 +103,13 @@ struct NativeMarkdownTable: View {
         Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
             GridRow {
                 ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
-                    cell(header).bold().padding(10).frame(minWidth: 88, alignment: .leading)
+                    cellView(header, isHeader: true).padding(10).frame(minWidth: 88, maxWidth: 260, alignment: .leading)
                 }
             }.background(palette.surface)
             ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, cells in
                 GridRow {
                     ForEach(Array(cells.enumerated()), id: \.offset) { _, value in
-                        cell(value).padding(10).frame(minWidth: 88, alignment: .leading)
+                        cellView(value, isHeader: false).padding(10).frame(minWidth: 88, maxWidth: 260, alignment: .leading)
                     }
                 }.background(rowIndex.isMultiple(of: 2) ? Color.clear : palette.surface.opacity(0.4))
             }
@@ -121,16 +121,34 @@ struct NativeMarkdownTable: View {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(headers.enumerated()), id: \.offset) { column, header in
                         HStack(alignment: .top) {
-                            cell(header).bold().frame(width: 140, alignment: .leading)
-                            cell(column < row.count ? row[column] : "").frame(maxWidth: .infinity, alignment: .leading)
+                            cellText(header).bold().frame(width: 140, alignment: .leading)
+                            cellView(column < row.count ? row[column] : "", isHeader: false).frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 }.padding(10).background(palette.surface)
             }
-            if rows.isEmpty { cell(headers.joined(separator: " | ")) }
+            if rows.isEmpty { cellText(headers.joined(separator: " | ")) }
         }
     }
-    private func cell(_ value: String) -> Text {
-        Text(InlineMarkdown.attributed(value) ?? AttributedString(value))
+    @ViewBuilder
+    private func cellView(_ value: String, isHeader: Bool) -> some View {
+        let extracted = MarkdownImageExtractor.extract(from: value)
+        if extracted.images.isEmpty || exportMode {
+            let text = isHeader ? cellText(value).bold() : cellText(value)
+            text
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                if !extracted.cleanedText.isEmpty {
+                    let text = isHeader ? cellText(extracted.cleanedText).bold() : cellText(extracted.cleanedText)
+                    text
+                }
+                ForEach(Array(extracted.images.enumerated()), id: \.offset) { _, img in
+                    MarkdownImageView(alt: img.alt, source: img.source)
+                }
+            }
+        }
+    }
+    private func cellText(_ value: String) -> Text {
+        Text(ChatPlainLinkDetector.linkedInlineMarkdown(value, cacheResult: true))
     }
 }
