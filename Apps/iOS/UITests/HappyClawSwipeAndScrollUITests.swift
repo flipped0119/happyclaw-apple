@@ -197,6 +197,80 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
         XCTAssertTrue(jump.exists, "While streaming, the page must stay where the reader scrolled, not snap back to the bottom")
     }
 
+    // MARK: - Problem 3: a reply must never stay shifted left after a swipe
+
+    /// A left swipe that is held while the list keeps redrawing, released short of the trigger.
+    @MainActor
+    func testHeldShortSwipeOnProseSpringsBack() throws {
+        try assertProseReturnsAfterSwipe(dx: -40, hold: 1.5, name: "held-short")
+    }
+
+    /// A left swipe that turns into a vertical scroll before the finger lifts.
+    @MainActor
+    func testSwipeTurningIntoVerticalScrollSpringsBack() throws {
+        let app = launch()
+        let closing = element(app, Marker.closing)
+        XCTAssertTrue(closing.waitForExistence(timeout: 15), "The closing paragraph must render")
+        bringIntoView(app, closing)
+        let baseline = closing.frame.minX
+        let screen = screenWidth(app)
+        // Left first (engages), then mostly down: the list may take the touch over.
+        drag(app, from: CGPoint(x: screen * 0.7, y: closing.frame.midY), by: CGVector(dx: -45, dy: 160), velocity: XCUIGestureVelocity(300))
+        if quoteBanner(app).waitForExistence(timeout: 1) { app.buttons["取消引用"].firstMatch.tap() }
+        let row = element(app, Marker.closing)
+        bringIntoView(app, row)
+        attach(app, "after-left-then-down")
+        XCTAssertTrue(
+            UITestWaits.until(timeout: 3) { row.exists && abs(row.frame.minX - baseline) < 2 },
+            "The reply must not stay shifted after a swipe that turned into a scroll (minX \(row.frame.minX), was \(baseline))"
+        )
+    }
+
+    /// Swipes on the newest reply while a reply streams: the row is redrawn on every token.
+    @MainActor
+    func testSwipeOnReplyWhileStreamingSpringsBack() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--demo-long-history=40", "--reset-read-anchors",
+                               "--demo-long-reply", "--demo-autostream=2", "--demo-token-ms=40"]
+        app.launch()
+        XCTAssertTrue(app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 30), "Demo chat must render")
+        XCTAssertTrue(app.chatMessageList.waitForExistence(timeout: 20), "Message list must exist")
+        Thread.sleep(forTimeInterval: 5)
+        let screen = screenWidth(app)
+        let band = visibleBand(app)
+        let y = band.bottom - 140
+        // A text element near the bottom of the list (the streaming reply) to measure its x.
+        let probe = app.chatMessageList.descendants(matching: .staticText).allElementsBoundByIndex
+            .last { $0.frame.minY < y && $0.frame.maxY > y - 200 && $0.frame.width > 120 }
+        let probeLabel = probe?.label ?? ""
+        for (dx, hold) in [(-40.0, 1.2), (-70.0, 0.0), (-30.0, 0.6)] {
+            drag(app, from: CGPoint(x: screen * 0.7, y: y), by: CGVector(dx: dx, dy: 0), velocity: XCUIGestureVelocity(300), hold: hold)
+            if quoteBanner(app).waitForExistence(timeout: 1) { app.buttons["取消引用"].firstMatch.tap() }
+        }
+        attach(app, "streaming-after-swipes")
+        // Every text row in the list must sit at its normal leading inset, not shifted left.
+        let texts = app.chatMessageList.descendants(matching: .staticText).allElementsBoundByIndex.filter { $0.frame.width > 120 }
+        let shifted = texts.filter { $0.frame.minX < 4 }.map { "\($0.label.prefix(20)) @\(Int($0.frame.minX))" }
+        XCTAssertTrue(shifted.isEmpty, "Rows stayed shifted left after swipes during streaming (probe \(probeLabel.prefix(20))): \(shifted)")
+    }
+
+    @MainActor
+    private func assertProseReturnsAfterSwipe(dx: CGFloat, hold: TimeInterval, name: String) throws {
+        let app = launch()
+        let closing = element(app, Marker.closing)
+        XCTAssertTrue(closing.waitForExistence(timeout: 15), "The closing paragraph must render")
+        bringIntoView(app, closing)
+        let baseline = closing.frame.minX
+        let screen = screenWidth(app)
+        drag(app, from: CGPoint(x: screen * 0.7, y: closing.frame.midY), by: CGVector(dx: dx, dy: 0), velocity: XCUIGestureVelocity(250), hold: hold)
+        attach(app, "after-\(name)")
+        XCTAssertFalse(quoteBanner(app).exists, "A swipe short of the trigger must not quote")
+        XCTAssertTrue(
+            UITestWaits.until(timeout: 3) { abs(closing.frame.minX - baseline) < 2 },
+            "The reply must spring back after a \(name) swipe (minX \(closing.frame.minX), was \(baseline))"
+        )
+    }
+
     // MARK: - Helpers
 
     @MainActor
@@ -290,11 +364,11 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
     }
 
     @MainActor
-    private func drag(_ app: XCUIApplication, from point: CGPoint, by delta: CGVector, velocity: XCUIGestureVelocity, settle: TimeInterval = 0.8) {
+    private func drag(_ app: XCUIApplication, from point: CGPoint, by delta: CGVector, velocity: XCUIGestureVelocity, settle: TimeInterval = 0.8, hold: TimeInterval = 0.05) {
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let start = origin.withOffset(CGVector(dx: point.x, dy: point.y))
         let end = origin.withOffset(CGVector(dx: point.x + delta.dx, dy: point.y + delta.dy))
-        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: velocity, thenHoldForDuration: 0.05)
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: velocity, thenHoldForDuration: hold)
         if settle > 0 { Thread.sleep(forTimeInterval: settle) }
     }
 
