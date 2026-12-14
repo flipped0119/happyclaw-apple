@@ -9,7 +9,7 @@ import UIKit
 ///    the composer instead of only scrolling the table.
 /// 3. A reply stayed shifted left, both edges cut off, after a swipe.
 ///
-/// `--demo-wide-content` appends three replies (`DemoHub.WideContent`): prose above a table wider
+/// `--demo-wide-content` appends four replies (`DemoHub.WideContent`): prose above a table wider
 /// than the screen, a code block wider than the screen, and plain prose. Rows are found by their
 /// accessibility identifier (`chat-message-<id>`; text inside rows of the collection list is not
 /// always in the accessibility tree); page movement is read from the list's own vertical scroll
@@ -95,7 +95,8 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
     @MainActor
     func testPageScrollsWhileAReplyIsStreaming() throws {
         let app = launch(extra: ["--demo-long-reply", "--demo-autostream=2", "--demo-token-ms=60"])
-        Thread.sleep(forTimeInterval: 6)
+        XCTAssertTrue(app.buttons["停止生成"].waitForExistence(timeout: 20), "A reply must be streaming")
+        Thread.sleep(forTimeInterval: 3)
         let jump = jumpButton(app)
         let band = visibleBand(app)
         for _ in 0..<3 where !jump.exists {
@@ -108,6 +109,17 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
     }
 
     // MARK: - Problem 3: a reply never stays shifted left
+
+    /// The stuck-row check must see a stuck row: `--ui-test-stuck-swipe-offset` shifts every row
+    /// by 40 pt the way a stuck swipe did.
+    @MainActor
+    func testStuckRowCheckSeesAShiftedRow() throws {
+        let app = launch(extra: ["--ui-test-stuck-swipe-offset"])
+        _ = try visibleRow(app, Row.prose)
+        let shift = try XCTUnwrap(swipeShift(app, Row.prose), "The moving part of the row must be in the accessibility tree")
+        XCTAssertEqual(shift, 40, accuracy: 2, "The check must measure the part of the row that moves with the swipe")
+        attach(app, "deliberately-shifted")
+    }
 
     @MainActor
     func testHeldShortSwipeSpringsBack() throws {
@@ -124,7 +136,7 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
         let app = launch()
         let row = try visibleRow(app, Row.prose)
         let baseline = restingX(app, Row.prose)
-        // Left first, then mostly down: the list takes the touch over mid-drag.
+        // A steep drag that leans left: the list scrolls and swipe-to-quote must stay out of it.
         let start = Zone.middle.point(in: row.frame, screenWidth: screenWidth(app))
         drag(app, from: start, by: CGVector(dx: -45, dy: 220), velocity: XCUIGestureVelocity(400))
         if quoteBanner(app).waitForExistence(timeout: 1) { app.buttons["取消引用"].firstMatch.tap() }
@@ -138,8 +150,8 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
         let app = launch(extra: ["--demo-long-reply", "--demo-autostream=8", "--demo-token-ms=40"])
         _ = try visibleRow(app, Row.prose)
         let baseline = restingX(app, Row.prose)
-        // Let the stream start, then swipe the prose row repeatedly while it streams.
-        Thread.sleep(forTimeInterval: 8)
+        // Swipe the prose row repeatedly while a reply streams below it.
+        XCTAssertTrue(app.buttons["停止生成"].waitForExistence(timeout: 20), "A reply must be streaming")
         for (dx, hold) in [(-40.0, 1.2), (-70.0, 0.1), (-30.0, 0.6), (-55.0, 0.0)] {
             guard let current = try? visibleRow(app, Row.prose) else { break }
             swipeLeft(app, on: current, at: .middle, dx: dx, velocity: XCUIGestureVelocity(300), hold: hold)
@@ -249,21 +261,31 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
         return row
     }
 
-    /// The row's resting x, read before a drag; rows have their own leading inset.
+    /// How far the part of a row that moves with a swipe sits left of the row itself (0 at rest).
+    /// `nil` when the row is not in the accessibility tree.
     @MainActor
-    private func restingX(_ app: XCUIApplication, _ id: String) -> CGFloat {
-        rowElement(app, id).frame.minX
+    private func swipeShift(_ app: XCUIApplication, _ id: String) -> CGFloat? {
+        let row = rowElement(app, id)
+        let moving = row.descendants(matching: .any).matching(identifier: "chat-row-swipe-content").firstMatch
+        guard row.exists, moving.exists else { return nil }
+        return row.frame.minX - moving.frame.minX
     }
 
     @MainActor
-    private func assertRowAtRest(_ app: XCUIApplication, _ id: String, baseline: CGFloat, _ context: String) {
-        let row = rowElement(app, id)
+    private func restingX(_ app: XCUIApplication, _ id: String) -> CGFloat { 0 }
+
+    @MainActor
+    private func assertRowAtRest(_ app: XCUIApplication, _ id: String, baseline _: CGFloat, _ context: String) {
+        // Bring the row back on screen if the drag scrolled it away: a row out of view is not
+        // evidence that it sprang back.
+        _ = try? visibleRow(app, id)
+        var shift = swipeShift(app, id)
         let atRest = UITestWaits.until(timeout: 3) {
-            // A row that scrolled out of the tree cannot be shifted on screen.
-            !row.exists || abs(row.frame.minX - baseline) < 1.5
+            shift = swipeShift(app, id)
+            return shift.map { abs($0) < 1.5 } ?? false
         }
         if !atRest { attach(app, "row-shifted-\(id.suffix(5))") }
-        XCTAssertTrue(atRest, "Row \(id) must spring back \(context) (minX \(row.frame.minX), resting \(baseline))")
+        XCTAssertTrue(atRest, "Row \(id) must spring back \(context) (shifted \(shift.map { "\($0)" } ?? "unknown") pt)")
     }
 
     /// The list's vertical scroll position in percent (0 = top, 100 = bottom), from its scroll indicator.
@@ -308,14 +330,8 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
     private func position(_ app: XCUIApplication, by dy: CGFloat) {
         let band = visibleBand(app)
         let mid = (band.top + band.bottom) / 2
-        drag(app, from: CGPoint(x: 6, y: mid - dy / 2), by: CGVector(dx: 0, dy: dy), velocity: XCUIGestureVelocity(250), hold: 0.4, settle: 0.6)
-    }
-
-    @MainActor
-    private func returnToBottom(_ app: XCUIApplication) {
-        let jump = jumpButton(app)
-        if jump.exists && jump.isHittable { jump.tap() }
-        Thread.sleep(forTimeInterval: 1.0)
+        let x = app.chatMessageList.frame.minX + 6
+        drag(app, from: CGPoint(x: x, y: mid - dy / 2), by: CGVector(dx: 0, dy: dy), velocity: XCUIGestureVelocity(250), hold: 0.4, settle: 0.6)
     }
 
     @MainActor

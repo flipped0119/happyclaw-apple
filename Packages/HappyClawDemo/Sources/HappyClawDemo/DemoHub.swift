@@ -48,9 +48,9 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         /// Huge code blocks (300 and 1,500 lines) near the end of the stress session, and long
         /// streamed replies that are mostly one big code block (`--demo-stress-code`).
         public var hugeCodeBlocks: Bool
-        /// Appends a reply with a table and a code block wider than the screen to the primary
-        /// session (`--demo-wide-content`), for horizontal-scroll versus swipe-to-quote and page
-        /// scrolling UI tests.
+        /// Appends replies with tables and code wider than the screen to the primary session
+        /// (`--demo-wide-content`, see `WideContent`), for horizontal-scroll versus swipe-to-quote
+        /// and page scrolling UI tests.
         public var wideContent: Bool
 
         public init(

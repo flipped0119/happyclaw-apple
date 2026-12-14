@@ -466,7 +466,7 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
     let onQuote: () -> Void
 
     /// Live drag: whether this drag took the row (decided once, when it first moves far enough)
-    /// and the row's offset. Back to `.idle` on end and on cancel, animated by `settleTransaction`.
+    /// and the row's offset. Back to `.idle` on end and on cancel, animated by `resetTransaction`.
     struct DragState: Equatable {
         var engaged: Bool?
         var offset: CGFloat = 0
@@ -475,18 +475,20 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
 
     @GestureState(resetTransaction: Transaction(animation: HCMotion.gestureSettle(initialVelocity: 0)))
     private var drag = DragState.idle
-    /// The current drag's decision, for `onEnded` (the gesture state may already be reset there).
-    /// Logic only: the row's offset never reads it, so a stale value cannot shift the row.
-    @State private var decision: Bool?
+    /// The decision for one drag, keyed by where it started, for `onEnded` (the gesture state may
+    /// already be reset there). A decision left over from a cancelled drag has another start and
+    /// is ignored, so nothing depends on the order of `onEnded` and state resets. Logic only: the
+    /// row's offset never reads it, so a stale value cannot shift the row.
+    @State private var decision: (start: CGPoint, engaged: Bool)?
     /// One haptic per gesture: re-crossing the trigger while still dragging stays silent (I7).
     @State private var didFireTriggerHaptic = false
     /// Tables, code and formulas that scroll sideways (`hcExcludedFromSwipeToQuote`).
     @State private var excluded: [CGRect] = []
 
     func body(content: Content) -> some View {
-        let offset = drag.offset
-        let progress = HCSwipeToQuotePolicy.progress(for: offset)
-        let reached = HCSwipeToQuotePolicy.didReachTrigger(offset: offset)
+        let offset = drag.offset + HCSwipeToQuoteDebug.stuckOffset
+        let progress = HCSwipeToQuotePolicy.progress(for: drag.offset)
+        let reached = HCSwipeToQuotePolicy.didReachTrigger(offset: drag.offset)
 
         ZStack(alignment: .trailing) {
             // Always mounted; only opacity changes, so no mid-drag structural insert.
@@ -503,14 +505,23 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
 
             content
                 .onPreferenceChange(HCSwipeToQuoteExclusionKey.self) { excluded = $0 }
+                // The part that moves with the swipe, for the UI tests' stuck-row check (the row's
+                // own `chat-message-<id>` container does not move with `.offset`).
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("chat-row-swipe-content")
                 .offset(x: offset)
+                // Reduce Motion: the row snaps back instead of springing; other animations in the
+                // row are left alone.
+                .transaction(value: drag.offset) { transaction in
+                    if reduceMotion { transaction.animation = nil }
+                }
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 16, coordinateSpace: HCSwipeToQuoteSpace.space)
                         .updating($drag) { value, state, transaction in
                             guard enabled else { return }
                             if state.engaged == nil {
-                                // Undecided until the drag shows a clear direction; then fixed for
-                                // the rest of the drag, so a vertical scroll never turns into a quote.
+                                // Decided once, on the drag's first change; then fixed for the rest
+                                // of the drag, so a vertical scroll never turns into a quote.
                                 guard let decision = HCSwipeToQuotePolicy.engagement(
                                     translation: value.translation, startLocation: value.startLocation, excluded: excluded
                                 ) else { return }
@@ -521,15 +532,16 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
                             state.offset = HCSwipeToQuotePolicy.dampedOffset(for: value.translation.width)
                         }
                         .onChanged { value in
-                            guard decision == nil else { return }
-                            decision = HCSwipeToQuotePolicy.engagement(
+                            guard enabled, decision?.start != value.startLocation else { return }
+                            guard let engaged = HCSwipeToQuotePolicy.engagement(
                                 translation: value.translation, startLocation: value.startLocation, excluded: excluded
-                            )
+                            ) else { return }
+                            decision = (value.startLocation, engaged)
+                            didFireTriggerHaptic = false
                         }
                         .onEnded { value in
-                            let engaged = decision == true
+                            let engaged = decision?.start == value.startLocation && decision?.engaged == true
                             decision = nil
-                            didFireTriggerHaptic = false
                             guard enabled, engaged else { return }
                             let shouldQuote = HCSwipeToQuotePolicy.shouldQuoteOnRelease(
                                 offset: HCSwipeToQuotePolicy.dampedOffset(for: value.translation.width),
@@ -549,16 +561,19 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
             didFireTriggerHaptic = true
             HCHaptics.medium()
         }
-        .onChange(of: drag == .idle) { _, isIdle in
-            // Ended or cancelled without onEnded: forget this drag's decision.
-            guard isIdle else { return }
-            decision = nil
-            didFireTriggerHaptic = false
-        }
-        .transaction { transaction in
-            if reduceMotion, drag == .idle { transaction.animation = nil }
-        }
     }
+}
+
+/// UI tests only: `--ui-test-stuck-swipe-offset` shifts every row as a stuck swipe did, so the
+/// UI tests can prove their stuck-row detection sees such a row.
+private enum HCSwipeToQuoteDebug {
+    static let stuckOffset: CGFloat = {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("--ui-test-stuck-swipe-offset") ? -40 : 0
+        #else
+        0
+        #endif
+    }()
 }
 
 private extension View {
