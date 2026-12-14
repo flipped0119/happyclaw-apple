@@ -531,8 +531,9 @@ public struct HCTaskRows: View {
     }
 
     public var body: some View {
-        VStack(spacing: 8) {
-            ForEach(tasks) { task in
+        // One grouped surface with hairline separators (was a stack of separate cards).
+        VStack(spacing: 0) {
+            ForEach(Array(tasks.enumerated()), id: \.element.id) { index, task in
                 let isOpen = expandedIds.contains(task.id)
                 let hasExpandableContent = !task.details.isEmpty || !task.phases.isEmpty
                 VStack(alignment: .leading, spacing: 0) {
@@ -563,10 +564,11 @@ public struct HCTaskRows: View {
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(task.title)
-                                    .font(.subheadline.weight(.semibold))
+                                    .font(.footnote.weight(.semibold))
                                     .foregroundStyle(palette.textPrimary)
                                     .lineLimit(1)
-                                if let subtitle = task.subtitle, !subtitle.isEmpty {
+                                    .truncationMode(.middle)
+                                if let subtitle = task.subtitle, !subtitle.isEmpty, !Self.repeats(title: task.title, subtitle: subtitle) {
                                     Text(subtitle)
                                         .font(.caption)
                                         .foregroundStyle(palette.textSecondary)
@@ -588,7 +590,7 @@ public struct HCTaskRows: View {
                                     .foregroundStyle(palette.textSecondary)
                             }
 
-                            statusPill(for: task)
+                            if case .failed = task.status { statusPill(for: task) }
 
                             if hasExpandableContent {
                                 Image(systemName: "chevron.down")
@@ -637,10 +639,20 @@ public struct HCTaskRows: View {
                         .padding(.vertical, 9)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: isOpen ? 16 : 20, style: .continuous))
-                .hcPaperCard(cornerRadius: isOpen ? 16 : 20)
+                if index < tasks.count - 1 {
+                    Divider().overlay(palette.border.opacity(0.5)).padding(.leading, 42)
+                }
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .hcPaperCard(cornerRadius: 16)
+    }
+
+    /// A subtitle that only restates the (truncated) title, e.g. the command repeated.
+    static func repeats(title: String, subtitle: String) -> Bool {
+        let t = title.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "…", with: "")
+        let head = String(t.prefix(24))
+        return !head.isEmpty && subtitle.hasPrefix(head)
     }
 
     private func progressColor(for status: HCTaskItem.Status) -> Color {
