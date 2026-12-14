@@ -46,6 +46,8 @@ struct HCNativeProseSegmentTests {
         #expect(!HCNativeProse.isEnabled(isStreaming: false, exportMode: true))
         #if canImport(UIKit)
         #expect(HCNativeProse.isEnabled(isStreaming: false, exportMode: false) == !HCNativeProseKillSwitch.isDisabled)
+        // Outside chat message rows (workspace preview, automations) text stays selectable SwiftUI text.
+        #expect(!HCNativeProse.isEnabled(isStreaming: false, exportMode: false, chatRow: false))
         #else
         #expect(!HCNativeProse.isEnabled(isStreaming: false, exportMode: false))
         #endif
@@ -158,7 +160,7 @@ struct HCNativeProseTextTests {
 
     @Test func tableColumnsHaveAMinimumWidthAndShortRowsStayShort() {
         let palette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false)
-        let layout = HCNativeTableLayout(headers: ["指标", "一个非常非常长的表头文字"], rows: [["a"], ["b", "c"]], palette: palette)
+        let layout = HCNativeTableLayout(headers: ["指标", "一个非常非常长的表头文字"], rows: [["a"], ["b", "c"]], palette: palette, style: HCNativeProseStyle.shared(palette, dynamicTypeSize: .large))
         #expect(layout.cells.count == 3)
         #expect(layout.cells[1].count == 1)
         #expect(layout.columnWidths[0] == HCNativeTableLayout.minimumColumnWidth)
@@ -169,7 +171,7 @@ struct HCNativeProseTextTests {
 
     @Test func emptyTableHasHeaderOnly() {
         let palette = HappyClawPalette(scheme: .orange, isDark: true, useAnthropicSerif: true)
-        let layout = HCNativeTableLayout(headers: [], rows: [], palette: palette)
+        let layout = HCNativeTableLayout(headers: [], rows: [], palette: palette, style: HCNativeProseStyle.shared(palette, dynamicTypeSize: .large))
         #expect(layout.cells.count == 1)
         #expect(layout.size.width == 0)
     }
@@ -185,9 +187,34 @@ struct HCNativeProseTextTests {
 
     @Test func sharedStyleIsReusedForTheSamePalette() {
         let palette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false)
-        #expect(HCNativeProseStyle.shared(palette) == HCNativeProseStyle.shared(palette))
+        #expect(HCNativeProseStyle.shared(palette, dynamicTypeSize: .large) == HCNativeProseStyle.shared(palette, dynamicTypeSize: .large))
         let dark = HappyClawPalette(scheme: .orange, isDark: true, useAnthropicSerif: false)
-        #expect(HCNativeProseStyle.shared(dark).primary != HCNativeProseStyle.shared(palette).primary)
+        #expect(HCNativeProseStyle.shared(dark, dynamicTypeSize: .large).primary != HCNativeProseStyle.shared(palette, dynamicTypeSize: .large).primary)
+    }
+
+    @Test func dynamicTypeSizeChangesFontsAndTheLayoutKey() {
+        let palette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false)
+        let large = HCNativeProseStyle.shared(palette, dynamicTypeSize: .large)
+        let huge = HCNativeProseStyle.shared(palette, dynamicTypeSize: .xxxLarge)
+        #expect(huge.body.pointSize > large.body.pointSize)
+        #expect(huge.layoutKey != large.layoutKey)
+        #expect(huge != large)
+    }
+
+    @Test func longPressHitCarriesTheLinkWords() {
+        let text = HCNativeProseText.build([.paragraph(id: 0, text: "[苹果官网](https://evil.example) 之后")], style: style)
+        let hit = HCNativeProseHitTester(text: text).hit(at: CGPoint(x: 8, y: 8), width: 320)
+        #expect(hit?.url == URL(string: "https://evil.example"))
+        #expect(hit?.words == "苹果官网")
+    }
+
+    @Test func tableCellsAreNotStyledAsLinks() {
+        let palette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false)
+        let style = HCNativeProseStyle.shared(palette, dynamicTypeSize: .large)
+        let layout = HCNativeTableLayout(headers: ["a"], rows: [["[x](https://example.com)"]], palette: palette, style: style)
+        let cell = layout.cells[1][0]
+        #expect(cell.attribute(.hcLink, at: 0, effectiveRange: nil) == nil)
+        #expect(cell.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor == style.primary)
     }
 }
 #endif

@@ -88,6 +88,7 @@ enum HCCodeBlockMetrics {
 /// computed off the main actor and kept by this view when the shared cache does not keep it.
 struct HCHighlightedCodeText: View, Equatable {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.hcNativeProseRow) private var nativeProseRow
     #if DEBUG
     @Environment(\.renderProbeScope) private var probeScope
     #endif
@@ -136,7 +137,7 @@ extension HCHighlightedCodeText {
     @ViewBuilder
     fileprivate func codeText(_ shown: AttributedString?) -> some View {
         #if canImport(UIKit)
-        if !HCNativeProseKillSwitch.isDisabled {
+        if nativeProseRow, !HCNativeProseKillSwitch.isDisabled {
             // Drawn natively like the prose around it; copy and "自由选择文本" replace in-place selection.
             let font = palette.codeUIFont
             HCNativeAttributedText(

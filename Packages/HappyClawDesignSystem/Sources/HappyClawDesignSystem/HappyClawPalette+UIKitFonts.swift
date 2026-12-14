@@ -7,11 +7,11 @@ import UIKit
 /// Type through its text style; other sizes scale proportionally.
 public extension HappyClawPalette {
     /// The UIKit counterpart of `proseFont(size:)`, optionally with a heavier weight.
-    func proseUIFont(size: CGFloat = 16, weight: UIFont.Weight = .regular) -> UIFont {
+    func proseUIFont(size: CGFloat = 16, weight: UIFont.Weight = .regular, traits: UITraitCollection? = nil) -> UIFont {
         let design = proseUIDesign
         if !HCPlatform.isMac, textSize.multiplier == 1, fontFamily != .mono,
            let style = Self.proseTextStyle(forSize: size).flatMap(Self.uiTextStyle) {
-            return Self.styled(UIFont.preferredFont(forTextStyle: style), weight: weight, design: design)
+            return Self.styled(UIFont.preferredFont(forTextStyle: style, compatibleWith: traits), weight: weight, design: design)
         }
         var scaled = size * textSize.multiplier * systemTextScale
         if fontFamily == .mono { scaled = max(12.5, scaled - 1) }
@@ -19,8 +19,8 @@ public extension HappyClawPalette {
     }
 
     /// A Dynamic Type text style font (headings), in the prose design, with `weight`.
-    func proseUIFont(style: UIFont.TextStyle, weight: UIFont.Weight) -> UIFont {
-        Self.styled(UIFont.preferredFont(forTextStyle: style), weight: weight, design: proseUIDesign)
+    func proseUIFont(style: UIFont.TextStyle, weight: UIFont.Weight, traits: UITraitCollection? = nil) -> UIFont {
+        Self.styled(UIFont.preferredFont(forTextStyle: style, compatibleWith: traits), weight: weight, design: proseUIDesign)
     }
 
     /// The UIKit counterpart of `codeFont`.

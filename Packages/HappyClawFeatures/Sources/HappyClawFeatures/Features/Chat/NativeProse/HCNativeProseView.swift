@@ -18,17 +18,22 @@ struct HCNativeProseStyle: Equatable {
     /// Everything that changes the layout (not the colours): part of the height cache key.
     let layoutKey: String
 
-    init(palette: HappyClawPalette) {
-        body = palette.proseUIFont(size: 17)
-        quote = palette.proseUIFont(size: 15)
+    /// Dynamic Type size the fonts were resolved for (the view's, not only the app's).
+    let category: UIContentSizeCategory
+
+    init(palette: HappyClawPalette, category: UIContentSizeCategory = .large) {
+        self.category = category
+        let traits = UITraitCollection(preferredContentSizeCategory: category)
+        body = palette.proseUIFont(size: 17, traits: traits)
+        quote = palette.proseUIFont(size: 15, traits: traits)
         headings = [
-            palette.proseUIFont(style: .title3, weight: .bold),
-            palette.proseUIFont(style: .headline, weight: .bold),
-            palette.proseUIFont(style: .subheadline, weight: .semibold),
+            palette.proseUIFont(style: .title3, weight: .bold, traits: traits),
+            palette.proseUIFont(style: .headline, weight: .bold, traits: traits),
+            palette.proseUIFont(style: .subheadline, weight: .semibold, traits: traits),
         ]
-        bullet = UIFont.preferredFont(forTextStyle: .body).withWeight(.semibold)
+        bullet = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).withWeight(.semibold)
         number = UIFont.monospacedDigitSystemFont(
-            ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .semibold
+            ofSize: UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits).pointSize, weight: .semibold
         ) // hc-allow-fixed-font: Dynamic Type subheadline size
         primary = UIColor(palette.textPrimary)
         secondary = UIColor(palette.textSecondary)
@@ -42,11 +47,11 @@ struct HCNativeProseStyle: Equatable {
 extension HCNativeProseStyle {
     private static var last: (palette: HappyClawPalette, category: UIContentSizeCategory, style: HCNativeProseStyle)?
 
-    /// The style for `palette` under the current Dynamic Type size, built once per change.
-    static func shared(_ palette: HappyClawPalette) -> HCNativeProseStyle {
-        let category = UIApplication.shared.preferredContentSizeCategory
+    /// The style for `palette` at the view's Dynamic Type size, built once per change.
+    static func shared(_ palette: HappyClawPalette, dynamicTypeSize: DynamicTypeSize) -> HCNativeProseStyle {
+        let category = UIContentSizeCategory(dynamicTypeSize)
         if let last, last.palette == palette, last.category == category { return last.style }
-        let style = HCNativeProseStyle(palette: palette)
+        let style = HCNativeProseStyle(palette: palette, category: category)
         last = (palette, category, style)
         return style
     }
@@ -237,6 +242,35 @@ private extension MarkdownBlock {
     }
 }
 
+/// Links of an attributed text, in reading order (for VoiceOver and the tap target).
+@MainActor
+enum HCNativeLinks {
+    static func all(in text: NSAttributedString) -> [(title: String, url: URL)] {
+        var links: [(String, URL)] = []
+        text.enumerateAttribute(.hcLink, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            let url: URL? = switch value {
+            case let url as URL: url
+            case let string as String: URL(string: string)
+            default: nil
+            }
+            guard let url else { return }
+            links.append(((text.string as NSString).substring(with: range), url))
+        }
+        return links
+    }
+
+    /// One VoiceOver action per link ("打开链接：标题").
+    static func actions(for links: [(title: String, url: URL)], open: @escaping @MainActor (URL) -> Void) -> [UIAccessibilityCustomAction] {
+        links.map { link in
+            let url = link.url
+            return UIAccessibilityCustomAction(name: "打开链接：" + link.title) { @MainActor _ in
+                open(url)
+                return true
+            }
+        }
+    }
+}
+
 /// Draws attributed prose with string drawing; taps on links go to `openLink`.
 final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate {
     var text = NSAttributedString() {
@@ -244,18 +278,32 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate {
             guard text != oldValue else { return }
             hitTester = nil
             accessibilityLabel = text.string.replacingOccurrences(of: "\u{2028}", with: "\n")
-            hasLinks = Self.containsLinks(text)
-            accessibilityTraits = hasLinks ? [.staticText, .link] : .staticText
+            links = HCNativeLinks.all(in: text)
+            refreshAccessibilityActions()
             setNeedsDisplay()
         }
     }
-    var openLink: (URL) -> Void = { _ in }
-    private var hasLinks = false
+    var openLink: @MainActor (URL) -> Void = { _ in } {
+        didSet { refreshAccessibilityActions() }
+    }
+    /// The run starts with a heading: VoiceOver's heading rotor stops on it.
+    var startsWithHeading = false {
+        didSet { refreshAccessibilityActions() }
+    }
+    private(set) var links: [(title: String, url: URL)] = []
     private var hitTester: HCNativeProseHitTester?
     private lazy var tap: UITapGestureRecognizer = {
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
         tap.delegate = self
         return tap
+    }()
+    /// Long-pressing a link opens its menu (`HCLinkPressMenu`), as on SwiftUI text rows; anywhere
+    /// else the row's own long-press menu wins.
+    private lazy var press: UILongPressGestureRecognizer = {
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(handlePress(_:)))
+        press.minimumPressDuration = 0.35
+        press.delegate = self
+        return press
     }()
 
     override init(frame: CGRect) {
@@ -264,7 +312,12 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate {
         backgroundColor = .clear
         contentMode = .redraw
         isAccessibilityElement = true
+        accessibilityTraits = .staticText
         addGestureRecognizer(tap)
+        addGestureRecognizer(press)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (view: HCNativeProseUIView, _) in
+            view.setNeedsDisplay()
+        }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -273,34 +326,47 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate {
         text.draw(with: bounds, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        setNeedsDisplay()
+    /// VoiceOver double-tap: a run with one link opens it; with several, the custom actions do.
+    override func accessibilityActivate() -> Bool {
+        guard links.count == 1, let url = links.first?.url else { return false }
+        openLink(url)
+        return true
+    }
+
+    private func refreshAccessibilityActions() {
+        var traits: UIAccessibilityTraits = .staticText
+        if !links.isEmpty { traits.insert(.link) }
+        if startsWithHeading { traits.insert(.header) }
+        accessibilityTraits = traits
+        let open = openLink
+        accessibilityCustomActions = links.count > 1 ? HCNativeLinks.actions(for: links, open: open) : nil
     }
 
     /// Only a tap on a link is this view's; every other touch (long-press menu, swipe to quote,
     /// scrolling) goes to the row as before.
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer === tap else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
-        return hasLinks && link(at: gestureRecognizer.location(in: self)) != nil
+        guard gestureRecognizer === tap || gestureRecognizer === press else {
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
+        return !links.isEmpty && link(at: gestureRecognizer.location(in: self)) != nil
     }
 
     @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
         if let url = link(at: recognizer.location(in: self)) { openLink(url) }
     }
 
-    private func link(at point: CGPoint) -> URL? {
-        let tester = hitTester ?? HCNativeProseHitTester(text: text)
-        hitTester = tester
-        return tester.link(at: point, width: bounds.width)
+    @objc private func handlePress(_ recognizer: UILongPressGestureRecognizer) {
+        let point = recognizer.location(in: self)
+        guard recognizer.state == .began, let hit = linkHit(at: point) else { return }
+        HCLinkPressMenu.present(url: hit.url, words: hit.words, from: self, at: point, open: openLink)
     }
 
-    private static func containsLinks(_ text: NSAttributedString) -> Bool {
-        var found = false
-        text.enumerateAttribute(.hcLink, in: NSRange(location: 0, length: text.length)) { value, _, stop in
-            if value != nil { found = true; stop.pointee = true }
-        }
-        return found
+    func link(at point: CGPoint) -> URL? { linkHit(at: point)?.url }
+
+    private func linkHit(at point: CGPoint) -> HCNativeProseHitTester.Hit? {
+        let tester = hitTester ?? HCNativeProseHitTester(text: text)
+        hitTester = tester
+        return tester.hit(at: point, width: bounds.width)
     }
 }
 
@@ -318,7 +384,16 @@ final class HCNativeProseHitTester {
         storage.addLayoutManager(manager)
     }
 
-    func link(at point: CGPoint, width: CGFloat) -> URL? {
+    struct Hit: Equatable {
+        let url: URL
+        /// The link's visible words (for the look-alike warning).
+        let words: String
+    }
+
+    func link(at point: CGPoint, width: CGFloat) -> URL? { hit(at: point, width: width)?.url }
+
+    func hit(at point: CGPoint, width: CGFloat) -> Hit? {
+        guard width > 0, width.isFinite else { return nil }
         container.size = CGSize(width: width, height: .greatestFiniteMagnitude)
         manager.ensureLayout(for: container)
         guard manager.usedRect(for: container).contains(point) else { return nil }
@@ -326,19 +401,24 @@ final class HCNativeProseHitTester {
         let index = manager.characterIndex(for: point, in: container, fractionOfDistanceBetweenInsertionPoints: &fraction)
         guard index < storage.length else { return nil }
         let glyph = manager.glyphIndexForCharacter(at: index)
-        let lineRect = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
-        guard lineRect.insetBy(dx: -4, dy: -4).contains(point) else { return nil }
-        switch storage.attribute(.hcLink, at: index, effectiveRange: nil) {
-        case let url as URL: return url
-        case let string as String: return URL(string: string)
-        default: return nil
+        let glyphRect = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+        guard glyphRect.insetBy(dx: -4, dy: -4).contains(point) else { return nil }
+        var range = NSRange()
+        let url: URL? = switch storage.attribute(.hcLink, at: index, effectiveRange: &range) {
+        case let url as URL: url
+        case let string as String: URL(string: string)
+        default: nil
         }
+        guard let url else { return nil }
+        let words = (storage.string as NSString).substring(with: range).replacingOccurrences(of: "\u{2028}", with: " ")
+        return Hit(url: url, words: words)
     }
 }
 
 /// A run of Markdown text blocks drawn natively, sized from `HCNativeProseLayout`'s cache.
 struct HCNativeProseBlocks: UIViewRepresentable {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var openURL
     let blocks: [MarkdownBlock]
 
@@ -351,6 +431,7 @@ struct HCNativeProseBlocks: UIViewRepresentable {
 
     func updateUIView(_ view: HCNativeProseUIView, context: Context) {
         view.text = resolved(context.coordinator).text
+        if case .heading = blocks.first { view.startsWithHeading = true } else { view.startsWithHeading = false }
         let openURL = openURL
         view.openLink = { url in openURL(url) }
     }
@@ -363,22 +444,22 @@ struct HCNativeProseBlocks: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    /// The attributed text, rebuilt only when the blocks or the palette change.
+    /// The attributed text, rebuilt only when the blocks, the palette or the text size change.
     private func resolved(_ coordinator: Coordinator) -> (text: NSAttributedString, key: String) {
-        if let cached = coordinator.cached, cached.blocks == blocks, cached.palette == palette {
+        let style = HCNativeProseStyle.shared(palette, dynamicTypeSize: dynamicTypeSize)
+        if let cached = coordinator.cached, cached.blocks == blocks, cached.style == style {
             return (cached.text, cached.key)
         }
-        let style = HCNativeProseStyle.shared(palette)
         let text = HCNativeProseText.build(blocks, style: style)
         let key = HCNativeProseLayout.key(blocks, style: style)
-        coordinator.cached = .init(blocks: blocks, palette: palette, text: text, key: key)
+        coordinator.cached = .init(blocks: blocks, style: style, text: text, key: key)
         return (text, key)
     }
 
     final class Coordinator {
         struct Cached {
             let blocks: [MarkdownBlock]
-            let palette: HappyClawPalette
+            let style: HCNativeProseStyle
             let text: NSAttributedString
             let key: String
         }

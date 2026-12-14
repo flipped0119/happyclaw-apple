@@ -1,5 +1,6 @@
 import Foundation
 import HappyClawCore
+import SwiftUI
 
 /// Which Markdown blocks of a settled message are drawn as native text (`HCNativeProseView`):
 /// runs of paragraphs, headings and list items become one text view each, instead of one SwiftUI
@@ -46,12 +47,13 @@ enum HCNativeProse {
         return result
     }
 
-    /// Whether this prose is drawn natively: settled chat text only. Streaming replies keep their
-    /// incremental SwiftUI path, exports (share images) keep SwiftUI rendering, and text the
-    /// reader can select in place keeps `textSelection` where no selection sheet replaces it.
-    static func isEnabled(isStreaming: Bool, exportMode: Bool) -> Bool {
+    /// Whether this prose is drawn natively: settled text in chat message rows only
+    /// (`hcNativeProseRow`), where the long-press menu's "自由选择文本" replaces in-place
+    /// selection. Streaming replies keep their incremental SwiftUI path, exports (share images)
+    /// keep SwiftUI rendering, and every other screen keeps `textSelection`.
+    static func isEnabled(isStreaming: Bool, exportMode: Bool, chatRow: Bool = true) -> Bool {
         #if canImport(UIKit)
-        return !isStreaming && !exportMode && !HCNativeProseKillSwitch.isDisabled
+        return chatRow && !isStreaming && !exportMode && !HCNativeProseKillSwitch.isDisabled
         #else
         return false
         #endif
@@ -69,4 +71,9 @@ enum HCNativeProseKillSwitch {
         }
         return stored == "off"
     }
+}
+
+extension EnvironmentValues {
+    /// Set by chat message rows: their settled text may be drawn natively (`HCNativeProse`).
+    @Entry var hcNativeProseRow = false
 }

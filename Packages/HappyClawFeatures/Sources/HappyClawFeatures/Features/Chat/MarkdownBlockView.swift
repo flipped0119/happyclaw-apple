@@ -7,6 +7,7 @@ import HappyClawSession
 
 struct MarkdownProseText: View {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.hcNativeProseRow) private var nativeProseRow
     #if DEBUG
     @Environment(\.renderProbeScope) private var probeScope
     #endif
@@ -38,7 +39,7 @@ struct MarkdownProseText: View {
         let lastID = current.last?.id
         streamingParserLifecycle(Group {
             #if canImport(UIKit)
-            if HCNativeProse.isEnabled(isStreaming: isStreaming, exportMode: exportMode) {
+            if HCNativeProse.isEnabled(isStreaming: isStreaming, exportMode: exportMode, chatRow: nativeProseRow) {
                 nativeBody(current)
             } else {
                 swiftUIBody(current, lastID: lastID)

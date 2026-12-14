@@ -174,10 +174,12 @@ struct ChatMessageRow: View {
 
                 if hasText, let codeChunk = part?.part.code, let part {
                     ChatCodeChunkView(messageId: message.id, content: message.content, chunk: codeChunk, code: part.text)
+                        .environment(\.hcNativeProseRow, true)
                 }
                 if hasText, part?.part.code == nil {
                     MarkdownProseText(content: part?.text ?? message.content, browserURL: state.browserURL, foldPart: part?.index)
                         .environment(\.markdownImageSessionKey, message.chatJid)
+                        .environment(\.hcNativeProseRow, true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contextMenu { messageActions } preview: {
                             // Opaque, height-capped Telegram-style preview card prevents iOS from lifting

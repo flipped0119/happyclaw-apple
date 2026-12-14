@@ -81,6 +81,7 @@ enum HCNativeCode {
 /// header and alternate rows tinted, as `NativeMarkdownTable` draws them.
 struct HCNativeTable: UIViewRepresentable {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let headers: [String]
     let rows: [[String]]
 
@@ -97,11 +98,12 @@ struct HCNativeTable: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     private func resolved(_ coordinator: Coordinator) -> HCNativeTableLayout {
-        if let cached = coordinator.cached, cached.headers == headers, cached.rows == rows, cached.palette == palette {
+        let style = HCNativeProseStyle.shared(palette, dynamicTypeSize: dynamicTypeSize)
+        if let cached = coordinator.cached, cached.headers == headers, cached.rows == rows, cached.style == style {
             return cached.layout
         }
-        let layout = HCNativeTableLayout(headers: headers, rows: rows, palette: palette)
-        coordinator.cached = .init(headers: headers, rows: rows, palette: palette, layout: layout)
+        let layout = HCNativeTableLayout(headers: headers, rows: rows, palette: palette, style: style)
+        coordinator.cached = .init(headers: headers, rows: rows, style: style, layout: layout)
         return layout
     }
 
@@ -109,7 +111,7 @@ struct HCNativeTable: UIViewRepresentable {
         struct Cached {
             let headers: [String]
             let rows: [[String]]
-            let palette: HappyClawPalette
+            let style: HCNativeProseStyle
             let layout: HCNativeTableLayout
         }
         var cached: Cached?
@@ -129,15 +131,21 @@ struct HCNativeTableLayout {
     var size: CGSize { CGSize(width: columnWidths.reduce(0, +), height: rowHeights.reduce(0, +)) }
 
     @MainActor
-    init(headers: [String], rows: [[String]], palette: HappyClawPalette) {
-        let style = HCNativeProseStyle.shared(palette)
-        let font = UIFont.preferredFont(forTextStyle: .caption1)
+    init(headers: [String], rows: [[String]], palette: HappyClawPalette, style: HCNativeProseStyle) {
+        let font = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: UITraitCollection(preferredContentSizeCategory: style.category))
         let bold = UIFont.systemFont(ofSize: font.pointSize, weight: .bold) // hc-allow-fixed-font: Dynamic Type caption size
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakStrategy = []
         let columns = max(headers.count, rows.map(\.count).max() ?? 0)
+        // Cells are not tappable: links keep the text colour instead of looking like links.
         func cell(_ raw: String, _ cellFont: UIFont) -> NSAttributedString {
-            HCNativeProseText.inline(raw, font: cellFont, color: style.primary, paragraph: paragraph, style: style)
+            let text = NSMutableAttributedString(
+                attributedString: HCNativeProseText.inline(raw, font: cellFont, color: style.primary, paragraph: paragraph, style: style)
+            )
+            let all = NSRange(location: 0, length: text.length)
+            text.removeAttribute(.hcLink, range: all)
+            text.addAttribute(.foregroundColor, value: style.primary, range: all)
+            return text
         }
         var cells = [headers.map { cell($0, bold) }]
         // A row shorter than the header leaves its last cells empty, as a `GridRow` does.
@@ -179,6 +187,9 @@ final class HCNativeTableUIView: UIView {
         contentMode = .redraw
         isAccessibilityElement = true
         accessibilityTraits = .staticText
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (view: HCNativeTableUIView, _) in
+            view.setNeedsDisplay()
+        }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -210,9 +221,5 @@ final class HCNativeTableUIView: UIView {
         }
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        setNeedsDisplay()
-    }
 }
 #endif
