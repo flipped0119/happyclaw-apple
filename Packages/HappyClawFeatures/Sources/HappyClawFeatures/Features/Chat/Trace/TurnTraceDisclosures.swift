@@ -247,19 +247,20 @@ struct StepsTraceDisclosure: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatRowPin) private var rowPin
+    @Environment(\.chatRowUIState) private var rowUI
     let steps: [StreamingStep]
     var title: String? = nil
+    var stateScope: String? = nil
     @Binding var isExpanded: Bool
-    @State private var showAllSteps = false
+    @State private var localShowAllSteps = false
+    @State private var localShowAllTasks = false
 
-    private let defaultVisibleTailCount = 5
-
-    private var nonTaskSteps: [StreamingStep] {
-        steps.filter { $0.kind != .task }
+    private var showAllStepsBinding: Binding<Bool> {
+        ChatRowUIStateStore.binding(rowUI, scope: stateScope, part: "streamingShowAllSteps", fallback: $localShowAllSteps)
     }
 
-    private var taskSteps: [StreamingStep] {
-        steps.filter { $0.kind == .task }
+    private var showAllTasksBinding: Binding<Bool> {
+        ChatRowUIStateStore.binding(rowUI, scope: stateScope, part: "streamingShowAllTasks", fallback: $localShowAllTasks)
     }
 
     private var questionSteps: [StepQuestion] {
@@ -267,16 +268,18 @@ struct StepsTraceDisclosure: View {
     }
 
     var body: some View {
-        let allVisibleCandidates = nonTaskSteps
-        let hiddenOlderCount = (!showAllSteps && allVisibleCandidates.count > defaultVisibleTailCount)
-            ? (allVisibleCandidates.count - defaultVisibleTailCount)
-            : 0
-        let displayedSteps = hiddenOlderCount > 0
-            ? Array(allVisibleCandidates.suffix(defaultVisibleTailCount))
-            : allVisibleCandidates
+        let showAllSteps = showAllStepsBinding.wrappedValue
+        let showAllTasks = showAllTasksBinding.wrappedValue
+        let slice = StepsTraceDisclosurePolicy.slice(
+            steps: steps,
+            isExpanded: isExpanded,
+            showAllSteps: showAllSteps,
+            showAllTasks: showAllTasks
+        )
+        let showsRegularBody = isExpanded && !slice.visibleSteps.isEmpty
 
         VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
                 Button {
                     HCHaptics.selection()
                     rowPin?.hold()
@@ -297,44 +300,53 @@ struct StepsTraceDisclosure: View {
                             .foregroundStyle(palette.textMuted)
                             .rotationEffect(.degrees(isExpanded ? 180 : 0))
                     }
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
-                if isExpanded {
+                if showsRegularBody {
                     VStack(alignment: .leading, spacing: 6) {
-                        if hiddenOlderCount > 0 {
+                        if slice.hiddenOlderStepCount > 0 {
                             Button {
                                 HCHaptics.selection()
+                                rowPin?.hold()
                                 withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                    showAllSteps = true
+                                    showAllStepsBinding.wrappedValue = true
                                 }
                             } label: {
                                 HStack(spacing: 5) {
                                     Image(systemName: "ellipsis.circle")
                                         .font(ChatTraceStyle.caption2)
-                                    Text("展开较早的 \(hiddenOlderCount) 步执行记录")
+                                    Text("展开较早的 \(slice.hiddenOlderStepCount) 步执行记录")
                                         .font(ChatTraceStyle.caption2.weight(.medium))
                                 }
                                 .foregroundStyle(palette.accent)
-                                .padding(.vertical, 3)
+                                .padding(.vertical, 6)
+                                .frame(minHeight: 36, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                        } else if showAllSteps && allVisibleCandidates.count > defaultVisibleTailCount {
+                        } else if showAllSteps && slice.totalStepCount > StepsTraceDisclosurePolicy.defaultVisibleStepCount {
                             Button {
                                 HCHaptics.selection()
+                                rowPin?.hold()
                                 withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                    showAllSteps = false
+                                    showAllStepsBinding.wrappedValue = false
                                 }
                             } label: {
-                                Text("只显示最新 \(defaultVisibleTailCount) 步")
+                                Text("只显示最新 \(StepsTraceDisclosurePolicy.defaultVisibleStepCount) 步")
                                     .font(ChatTraceStyle.caption2.weight(.medium))
                                     .foregroundStyle(palette.textMuted)
-                                    .padding(.vertical, 2)
+                                    .padding(.vertical, 6)
+                                    .frame(minHeight: 36, alignment: .leading)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
 
-                        ForEach(displayedSteps) { step in
+                        ForEach(slice.visibleSteps) { step in
                             let stepTitle = step.skillName.map { "技能 · \($0)" }
                                 ?? step.title
                                 ?? step.toolName
@@ -379,45 +391,89 @@ struct StepsTraceDisclosure: View {
                 }
             }
             .sheet(item: $detailStep) { ToolStepDetail(step: $0) }
-            .chatTraceContainer()
+            .chatTraceContainer(top: 0, bottom: showsRegularBody ? 11 : 0)
 
-            // Persona-adapted Subagent / Task progress capsules
-            if !taskSteps.isEmpty {
-                HCTaskRows(
-                    taskSteps.enumerated().map { idx, step in
-                        let status: HCTaskItem.Status
-                        switch step.status {
-                        case .running: status = .running(step: idx + 1)
-                        case .done: status = .completed
-                        case .error: status = .failed
-                        case .unknown: status = .pending(step: idx + 1)
-                        }
-                        var details: [HCTaskItem.Detail] = []
-                        if let preview = step.resultPreview, !preview.isEmpty {
-                            details.append(.init(preview, meta: "结果"))
-                        }
-                        // Never expose opaque internal tool call IDs (e.g. `call_1675908...` / `toolu_...`) in user UI.
-                        let visibleFootnote: String? = {
-                            guard let raw = step.taskId?.trimmingCharacters(in: .whitespacesAndNewlines),
-                                  !raw.isEmpty,
-                                  !raw.hasPrefix("call_"),
-                                  !raw.hasPrefix("toolu_"),
-                                  !raw.hasPrefix("srvtoolu_"),
-                                  raw.count <= 24 else {
-                                return nil
+            // Persona-adapted Subagent / Task progress list (collapses with the trace disclosure)
+            if isExpanded && !slice.visibleTasks.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    if slice.hiddenOlderTaskCount > 0 {
+                        Button {
+                            HCHaptics.selection()
+                            rowPin?.hold()
+                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                showAllTasksBinding.wrappedValue = true
                             }
-                            return raw
-                        }()
-                        return HCTaskItem(
-                            id: step.id,
-                            title: step.title ?? "子代理任务 #\(idx + 1)",
-                            subtitle: step.summary,
-                            footnote: visibleFootnote,
-                            status: status,
-                            details: details
-                        )
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(ChatTraceStyle.caption2)
+                                Text("展开较早的 \(slice.hiddenOlderTaskCount) 个后台任务")
+                                    .font(ChatTraceStyle.caption2.weight(.medium))
+                            }
+                            .foregroundStyle(palette.accent)
+                            .padding(.vertical, 6)
+                            .padding(.horizontal, 4)
+                            .frame(minHeight: 36, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    } else if slice.canCollapseTasks {
+                        Button {
+                            HCHaptics.selection()
+                            rowPin?.hold()
+                            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                                showAllTasksBinding.wrappedValue = false
+                            }
+                        } label: {
+                            Text("收起较早的后台任务")
+                                .font(ChatTraceStyle.caption2.weight(.medium))
+                                .foregroundStyle(palette.textMuted)
+                                .padding(.vertical, 6)
+                                .padding(.horizontal, 4)
+                                .frame(minHeight: 36, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                )
+
+                    HCTaskRows(
+                        slice.visibleTasks.map { item in
+                            let step = item.step
+                            let displayOrder = item.originalIndex + 1
+                            let status: HCTaskItem.Status
+                            switch step.status {
+                            case .running: status = .running(step: displayOrder)
+                            case .done: status = .completed
+                            case .error: status = .failed
+                            case .unknown: status = .pending(step: displayOrder)
+                            }
+                            var details: [HCTaskItem.Detail] = []
+                            if let preview = step.resultPreview, !preview.isEmpty {
+                                details.append(.init(preview, meta: "结果"))
+                            }
+                            // Never expose opaque internal tool call IDs (e.g. `call_1675908...` / `toolu_...`) in user UI.
+                            let visibleFootnote: String? = {
+                                guard let raw = step.taskId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                      !raw.isEmpty,
+                                      !raw.hasPrefix("call_"),
+                                      !raw.hasPrefix("toolu_"),
+                                      !raw.hasPrefix("srvtoolu_"),
+                                      raw.count <= 24 else {
+                                    return nil
+                                }
+                                return raw
+                            }()
+                            return HCTaskItem(
+                                id: step.id,
+                                title: step.title ?? "子代理任务 #\(displayOrder)",
+                                subtitle: step.summary,
+                                footnote: visibleFootnote,
+                                status: status,
+                                details: details
+                            )
+                        }
+                    )
+                }
             }
 
             // Persona-adapted Approval / Question card (single/multi-choice + free-text fallback)
