@@ -212,12 +212,33 @@ struct PlainLinkAndImagePreviewTests {
         let swiftSpans = HCSyntaxHighlighter.tokenize(swiftCode, language: "swift")
         #expect(swiftSpans.contains { $0.kind == .comment })
 
-        let mermaid = "flowchart LR\n  api-gateway[API] -- yes --> auth-service[Auth]"
+        let mermaid = "flowchart LR\n  api-gateway[API] -- yes --> auth-service[Auth]\n  A[Start]-->B[End]\n  B-->>C"
         let edges = HCMermaidParser.parseEdges(mermaid)
-        #expect(edges.count == 1)
-        #expect(edges.first?.from == "API")
-        #expect(edges.first?.label == "yes")
-        #expect(edges.first?.to == "Auth")
+        #expect(edges.count == 3)
+        #expect(edges[0].from == "API")
+        #expect(edges[0].label == "yes")
+        #expect(edges[0].to == "Auth")
+        #expect(edges[1].from == "Start")
+        #expect(edges[1].to == "End")
+        #expect(edges[2].from == "End")
+        #expect(edges[2].to == "C")
+
+        // Pathological unclosed quotes inside Mermaid bracket must never cause catastrophic ReDoS backtracking
+        let redosInput = "flowchart LR\n  A[" + String(repeating: "\"", count: 60) + "-->B"
+        #expect(HCMermaidParser.parseEdges(redosInput).isEmpty)
+
+        // Explicit Markdown link targeting a real IDN (xn--) host must not be rewritten
+        let idnRaw = "[https://example.com，详情](https://xn--bcher-kva.example)"
+        let idnLinked = ChatPlainLinkDetector.linkedInlineMarkdown(idnRaw, cacheResult: false)
+        #expect(idnLinked.runs.compactMap { $0.link?.absoluteString } == ["https://xn--bcher-kva.example"])
+
+        // Normalized dot-only container path resolves to nil
+        #expect(MarkdownImageSource.resolve("/workspace/group/.") == nil)
+
+        // Thumbnail fittedSize preserves aspect ratio without upscaling medium images or inflating banner height
+        #expect(AttachmentBitmapView.fittedSize(pixelWidth: 1200, pixelHeight: 100, maxWidth: 240, maxHeight: 260) == CGSize(width: 240, height: 20))
+        #expect(AttachmentBitmapView.fittedSize(pixelWidth: 150, pixelHeight: 150, maxWidth: 240, maxHeight: 260) == CGSize(width: 150, height: 150))
+        #expect(AttachmentBitmapView.fittedSize(pixelWidth: 240, pixelHeight: 420, maxWidth: 240, maxHeight: 260) == CGSize(width: 149, height: 260))
 
         #expect(WorkspaceFileKind.classify("photo.heif") == .image)
         #expect(WorkspaceFileKind.classify("scan.tiff") == .image)

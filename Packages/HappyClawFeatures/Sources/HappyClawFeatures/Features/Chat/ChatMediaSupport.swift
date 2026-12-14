@@ -248,6 +248,7 @@ struct MessageAttachmentsView: View {
                 }
             }
             .contentShape(shape)
+            .frame(minWidth: 44, minHeight: 44, alignment: alignTrailing ? .trailing : .leading)
         }
         .buttonStyle(HCTactileButtonStyle(.thumbnail))
         .contextMenu {
@@ -761,13 +762,12 @@ struct AttachmentBitmapView: View {
         guard pixelWidth > 0, pixelHeight > 0, pixelWidth.isFinite, pixelHeight.isFinite else {
             return CGSize(width: min(140, maxWidth), height: min(100, maxHeight))
         }
-        let scale = min(maxWidth / pixelWidth, maxHeight / pixelHeight, 1.0)
-        // Upscale tiny icons slightly so they stay legible while preserving aspect ratio
-        let minScale = min(maxWidth / pixelWidth, maxHeight / pixelHeight)
-        let effective = max(pixelWidth, pixelHeight) < 120 ? min(minScale, 1.5) : min(minScale, max(scale, minScale))
+        let fitScale = min(maxWidth / pixelWidth, maxHeight / pixelHeight)
+        // Downscale large images to fit; never upscale normal images, only gently boost tiny icons (<120px).
+        let scale = max(pixelWidth, pixelHeight) < 120 ? min(fitScale, 1.5) : min(fitScale, 1.0)
         return CGSize(
-            width: max(48, (pixelWidth * effective).rounded()),
-            height: max(48, (pixelHeight * effective).rounded())
+            width: max(1, (pixelWidth * scale).rounded()),
+            height: max(1, (pixelHeight * scale).rounded())
         )
     }
 }

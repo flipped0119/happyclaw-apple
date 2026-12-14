@@ -282,9 +282,13 @@ struct HCMermaidEdge: Identifiable, Sendable, Equatable {
 }
 
 enum HCMermaidParser {
-    private static let nodeRegex = try? NSRegularExpression(pattern: #"([A-Za-z0-9_\-]+)\s*[\[\(\{]+(?:"([^"\n]+)"|([^\]\)\}\n]+))[\]\)\}]+"#)
+    // Disjoint alternatives + possessive quantifiers eliminate exponential backtracking on unclosed quotes/brackets;
+    // node IDs allow interior hyphens (`api-gateway`) without swallowing the `-` of compact arrows (`A-->B`).
+    private static let nodeRegex = try? NSRegularExpression(
+        pattern: #"([A-Za-z0-9_](?:[A-Za-z0-9_\-]*[A-Za-z0-9_])?)\s*[\[\(\{]+(?:"([^"\n]*)"|([^"\]\)\}\n]+))[\]\)\}]+"#
+    )
     private static let arrowRegex = try? NSRegularExpression(
-        pattern: #"([A-Za-z0-9_\-\u4e00-\u9fff]+)(?:\s*[\[\(\{](?:"[^"\n]*"|[^\]\)\}\n])*[\]\)\}])?\s*(?:--\s+([^-\n]+?)\s+-->|-->|->|==>|-\.->|->>|-->>)\s*(?:\|([^|]+)\|)?\s*([A-Za-z0-9_\-\u4e00-\u9fff]+)(?:\s*[\[\(\{](?:"[^"\n]*"|[^\]\)\}\n])*[\]\)\}])?(?:\s*:\s*(.+))?"#
+        pattern: #"([A-Za-z0-9_\u4e00-\u9fff](?:[A-Za-z0-9_\-\u4e00-\u9fff]*[A-Za-z0-9_\u4e00-\u9fff])?)(?:\s*[\[\(\{](?:"[^"\n]*"|[^"\]\)\}\n])*+[\]\)\}])?\s*(?:--\s+([^-\n]+?)\s+-->|-->|->|==>|-\.->|->>|-->>)\s*(?:\|([^|]+)\|)?\s*([A-Za-z0-9_\u4e00-\u9fff](?:[A-Za-z0-9_\-\u4e00-\u9fff]*[A-Za-z0-9_\u4e00-\u9fff])?)(?:\s*[\[\(\{](?:"[^"\n]*"|[^"\]\)\}\n])*+[\]\)\}])?(?:\s*:\s*(.+))?"#
     )
 
     static func diagramKindTitle(_ source: String) -> String {

@@ -211,7 +211,13 @@ struct MarkdownImageView: View {
             if case .loaded(_, _, let shown) = phase { alreadyShown = shown == slot } else { alreadyShown = false }
             if !alreadyShown { phase = .loading }
         }
-        guard let data = await images.load(effectiveSource, sessionKey: sessionKey, for: store) else {
+        var fetched = await images.load(effectiveSource, sessionKey: sessionKey, for: store)
+        // If a subdirectory document referenced a workspace-root path (e.g. `![a](/assets/a.png)` or
+        // a `customCwd` absolute path), fall back from `baseDirectory + path` to the unprefixed source.
+        if fetched == nil, effectiveSource != source, !Task.isCancelled {
+            fetched = await images.load(source, sessionKey: sessionKey, for: store)
+        }
+        guard let data = fetched else {
             // A failed refresh keeps a still-valid image that was restored for this slot.
             if !Task.isCancelled, !phaseIsLoaded { phase = .failed("图片无法加载") }
             return

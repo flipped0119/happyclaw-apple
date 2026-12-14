@@ -79,6 +79,7 @@ final class HCLinkGlyphs {
 struct HCLinkPressModifier: ViewModifier {
     let links: HCTextLinks
     @Environment(\.openURL) private var openURL
+    @Environment(\.hcWorkspaceLinkRoot) private var workspaceRoot
     @State private var glyphs = HCLinkGlyphs()
 
     func body(content: Content) -> some View {
@@ -91,7 +92,7 @@ struct HCLinkPressModifier: ViewModifier {
                 }
             }
             .overlay {
-                HCLinkPressAnchor(links: links, glyphs: glyphs) { url in openURL(url) }
+                HCLinkPressAnchor(links: links, glyphs: glyphs, workspaceRoot: workspaceRoot) { url in openURL(url) }
                     .allowsHitTesting(false)
             }
     }
@@ -102,6 +103,7 @@ struct HCLinkPressModifier: ViewModifier {
 private struct HCLinkPressAnchor: UIViewRepresentable {
     let links: HCTextLinks
     let glyphs: HCLinkGlyphs
+    let workspaceRoot: String?
     let open: (URL) -> Void
 
     func makeUIView(context: Context) -> AnchorView {
@@ -114,12 +116,14 @@ private struct HCLinkPressAnchor: UIViewRepresentable {
     func updateUIView(_ view: AnchorView, context: Context) {
         view.links = links
         view.glyphs = glyphs
+        view.workspaceRoot = workspaceRoot
         view.open = open
     }
 
     final class AnchorView: UIView, UIGestureRecognizerDelegate {
         var links: HCTextLinks?
         var glyphs: HCLinkGlyphs?
+        var workspaceRoot: String?
         var open: ((URL) -> Void)?
         private var recognizer: UILongPressGestureRecognizer?
 
@@ -146,7 +150,14 @@ private struct HCLinkPressAnchor: UIViewRepresentable {
 
         @objc private func pressed(_ gesture: UILongPressGestureRecognizer) {
             guard gesture.state == .began, let link = link(at: gesture.location(in: self)) else { return }
-            HCLinkPressMenu.present(url: link.url, words: link.words, from: self, at: gesture.location(in: self), open: open)
+            HCLinkPressMenu.present(
+                url: link.url,
+                words: link.words,
+                workspaceRoot: workspaceRoot,
+                from: self,
+                at: gesture.location(in: self),
+                open: open
+            )
         }
     }
 }
@@ -292,9 +303,22 @@ enum HCLinkPressMenu {
         return UITextItem.MenuConfiguration(menu: menu)
     }
 
-    static func present(url: URL, words: String, from view: UIView, at point: CGPoint, open: ((URL) -> Void)?) {
+    static func present(url: URL, words: String, workspaceRoot: String? = nil, from view: UIView, at point: CGPoint, open: ((URL) -> Void)?) {
         guard let presenter = view.window?.rootViewController?.topmostPresented else { return }
         HCHaptics.medium()
+        if let path = workspacePath(for: url, workspaceRoot: workspaceRoot) {
+            let sheet = UIAlertController(title: (path as NSString).lastPathComponent, message: path, preferredStyle: .actionSheet)
+            sheet.addAction(UIAlertAction(title: "预览文件", style: .default) { _ in open?(url) })
+            sheet.addAction(UIAlertAction(title: "复制路径", style: .default) { _ in
+                UIPasteboard.general.string = path
+                HCHaptics.success()
+            })
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+            sheet.popoverPresentationController?.sourceView = view
+            sheet.popoverPresentationController?.sourceRect = CGRect(origin: point, size: .zero)
+            presenter.present(sheet, animated: true)
+            return
+        }
         let actionKind = HCLinkPolicy.action(for: url)
         var message = url.absoluteString
         if actionKind == .refuse {

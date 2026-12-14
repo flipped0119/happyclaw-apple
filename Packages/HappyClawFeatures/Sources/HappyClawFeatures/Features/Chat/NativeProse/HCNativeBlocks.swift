@@ -35,6 +35,9 @@ struct HCNativeAttributedText: UIViewRepresentable {
 struct HCNativeQuote: View {
     @Environment(\.hcPalette) private var palette
     let block: MarkdownBlock
+    var allowSelection: Bool = true
+    var browserURL: URL? = nil
+    var foldPart: Int? = nil
     var quoteDepth: Int = 0
 
     static func hasNestedBlockStructure(_ text: String) -> Bool {
@@ -49,7 +52,13 @@ struct HCNativeQuote: View {
     var body: some View {
         Group {
             if case let .blockquote(_, text) = block, quoteDepth < 3, Self.hasNestedBlockStructure(text) {
-                MarkdownProseText(content: text, quoteDepth: quoteDepth + 1)
+                MarkdownProseText(
+                    content: text,
+                    allowSelection: allowSelection,
+                    browserURL: browserURL,
+                    foldPart: foldPart,
+                    quoteDepth: quoteDepth + 1
+                )
             } else {
                 HCNativeProseBlocks(blocks: [block])
             }

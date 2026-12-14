@@ -69,7 +69,7 @@ struct ChatMessageRow: View {
             if showsFooter, !message.isSystemMessage {
                 let inlineImagePaths: Set<String> = Set(
                     MarkdownImageExtractor.extract(from: message.content).images.compactMap {
-                        if case let .workspace(p) = $0.source { return p }
+                        if case let .workspace(p) = $0.source, MarkdownImageStore.isImagePath(p) { return p }
                         return nil
                     }
                 )
@@ -170,7 +170,7 @@ struct ChatMessageRow: View {
                         WorkflowSubagentRunsView(runs: workflows)
                     }
 
-                    if let attachments = message.attachments, !attachments.isEmpty {
+                    if let attachments = message.attachments, attachments.contains(where: \.isImage) {
                         MessageAttachmentsView(
                             chatJid: message.chatJid,
                             messageId: message.id,

@@ -87,8 +87,18 @@ enum ChatPlainLinkDetector {
         let candidates: [String] = segment.lowercased().hasPrefix("www.")
             ? ["http://" + segment, "https://" + segment]
             : [segment]
-        let hasSynthesizedPunycode = existingLink.host?.lowercased().contains("xn--") == true
-            && !segment.lowercased().contains("xn--")
+        let hasSynthesizedPunycode: Bool = {
+            guard let existingHost = existingLink.host?.lowercased(),
+                  existingHost.contains("xn--"),
+                  !segment.lowercased().contains("xn--"),
+                  segment.unicodeScalars.contains(where: { $0.value >= 0x80 }) else { return false }
+            // Verify the synthesized punycode host actually comes from `segment`'s leading ASCII domain
+            // (so explicit Markdown links like `[https://example.com，详情](https://xn--bcher-kva.example)` are untouched).
+            let rawHost = Self.leadingASCIIHostPrefix(in: segment)
+            guard let rawHost, !rawHost.isEmpty else { return false }
+            let firstLabel = rawHost.split(separator: ".").first.map(String.init) ?? rawHost
+            return existingHost.hasPrefix(firstLabel + ".") || existingHost == rawHost
+        }()
         let isSynthesizedAutolink = hasSynthesizedPunycode || candidates.contains { raw in
             URL(string: raw)?.absoluteString.lowercased() == existingLower
         }
@@ -171,6 +181,30 @@ enum ChatPlainLinkDetector {
         let nsLen = (asciiPrefix as NSString).length
         guard nsLen > 0, nsLen < (raw as NSString).length else { return nil }
         return Match(range: NSRange(location: 0, length: nsLen), url: url)
+    }
+
+    private static func leadingASCIIHostPrefix(in raw: String) -> String? {
+        let lower = raw.lowercased()
+        let start: String.Index
+        if lower.hasPrefix("https://") {
+            start = raw.index(raw.startIndex, offsetBy: 8)
+        } else if lower.hasPrefix("http://") {
+            start = raw.index(raw.startIndex, offsetBy: 7)
+        } else if lower.hasPrefix("www.") {
+            start = raw.startIndex
+        } else {
+            return nil
+        }
+        var end = start
+        while end < raw.endIndex {
+            let scalar = raw.unicodeScalars[end]
+            guard scalar.value < 0x80 else { break }
+            let ch = raw[end]
+            if ch == "/" || ch == "?" || ch == "#" || ch == ":" { break }
+            end = raw.index(after: end)
+        }
+        guard end > start else { return nil }
+        return String(raw[start..<end]).lowercased()
     }
 
     /// Cached entry point for Markdown inline text: parses `raw` via `InlineMarkdown` and attaches

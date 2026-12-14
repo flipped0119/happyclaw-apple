@@ -38,7 +38,17 @@ struct MarkdownProseText: View {
         let current = isStreaming
             ? (streamingParser?.blocks(for: content) ?? MarkdownReader.parse(content, cacheResult: false))
             : blocks
-        let listDepths = MarkdownReader.listDepths(content)
+        let hasListItems = current.contains {
+            switch $0 {
+            case .bullet, .numbered, .task: true
+            default: false
+            }
+        }
+        let listDepths: [Int: Int] = !hasListItems
+            ? [:]
+            : (isStreaming
+                ? (streamingParser?.latestListDepths ?? MarkdownReader.listDepths(content, cacheResult: false))
+                : MarkdownReader.listDepths(content, cacheResult: true))
         let lastID = current.last?.id
         streamingParserLifecycle(Group {
             #if canImport(UIKit)
@@ -62,7 +72,13 @@ struct MarkdownProseText: View {
                 case let .text(run):
                     HCNativeProseBlocks(blocks: run, listDepths: listDepths)
                 case let .block(.blockquote(id, text)):
-                    HCNativeQuote(block: .blockquote(id: id, text: text), quoteDepth: quoteDepth)
+                    HCNativeQuote(
+                        block: .blockquote(id: id, text: text),
+                        allowSelection: allowSelection,
+                        browserURL: browserURL,
+                        foldPart: foldPart,
+                        quoteDepth: quoteDepth
+                    )
                 case let .block(.table(_, headers, rows)):
                     if MarkdownImageExtractor.containsImage(in: headers, rows: rows) {
                         NativeMarkdownTable(headers: headers, rows: rows, exportMode: false)
@@ -221,6 +237,7 @@ struct MarkdownBlockView: View, Equatable {
                         browserURL: browserURL,
                         exportMode: exportMode,
                         isStreaming: isStreaming,
+                        foldPart: foldPart,
                         quoteDepth: quoteDepth + 1
                     )
                 } else {

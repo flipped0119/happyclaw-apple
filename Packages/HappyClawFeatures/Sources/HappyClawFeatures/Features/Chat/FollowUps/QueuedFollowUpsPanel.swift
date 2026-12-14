@@ -221,11 +221,12 @@ struct QueuedFollowUpsPanel: View {
 
                             }
 
-                            if let attachments = item.attachments, !attachments.isEmpty {
+                            let imageCount = item.attachments?.filter(\.isImage).count ?? 0
+                            if imageCount > 0 {
                                 HStack(spacing: 4) {
                                     Image(systemName: "photo")
                                         .hcScaledFont(size: 10)
-                                    Text("\(attachments.count) 张图片")
+                                    Text("\(imageCount) 张图片")
                                         .font(.caption2)
                                 }
                                 .foregroundStyle(palette.textMuted)

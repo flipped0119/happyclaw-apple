@@ -339,7 +339,7 @@ final class ChatScrollController {
             let tailId = messages.last?.id
             if tailId != lastSeenTailId {
                 lastSeenTailId = tailId
-                adapter?.scrollToBottom(animated: !environment.reduceMotion())
+                adapter?.scrollToBottom(animated: !environment.reduceMotion() && !environment.isStreaming())
             }
         }
     }

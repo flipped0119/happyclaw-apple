@@ -116,7 +116,11 @@ final class ChatMessageCollectionView: UICollectionView, ChatCollectionSurface {
             CATransaction.setDisableActions(true)
             UIView.performWithoutAnimation {
                 super.layoutSubviews()
-                if pinToBottomIfFollowing() {
+                // Bounded settle loop: if pinning to the new bottom brings in or resizes a cell
+                // that grows contentSize again, re-pin in the same frame instead of stranding above bottom.
+                for _ in 0..<3 {
+                    guard pinToBottomIfFollowing() else { break }
+                    lastGeometry = geometry
                     super.layoutSubviews()
                 }
             }

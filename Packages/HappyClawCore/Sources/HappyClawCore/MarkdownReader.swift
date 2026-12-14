@@ -58,8 +58,10 @@ public enum MarkdownImageSource: Sendable, Equatable, Hashable {
         while path.hasPrefix("./") { path.removeFirst(2) }
         while path.hasPrefix("/") { path.removeFirst() }
         let parts = path.split(separator: "/", omittingEmptySubsequences: true)
-        guard !parts.isEmpty, !parts.contains("..") else { return nil }
-        return .workspace(parts.filter { $0 != "." }.joined(separator: "/"))
+        guard !parts.contains("..") else { return nil }
+        let normalizedParts = parts.filter { $0 != "." }
+        guard !normalizedParts.isEmpty else { return nil }
+        return .workspace(normalizedParts.joined(separator: "/"))
     }
 }
 
@@ -266,7 +268,7 @@ public enum MarkdownReader {
                     let source = raw(index); index += 1
                     emit(.math(id: id, source: source)); continue
                 }
-                if line == "$$" || line == "\\[" || (!isBracket && line.hasPrefix("$$")) {
+                if line.hasPrefix("$$") || line.hasPrefix("\\[") {
                     var source = [raw(index)]
                     var scan = index + 1
                     var foundClosing = false

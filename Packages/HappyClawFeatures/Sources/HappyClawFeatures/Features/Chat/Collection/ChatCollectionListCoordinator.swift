@@ -269,9 +269,9 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
             reportedUnderTopBar = underTopBar
             callbacks.contentUnderTopBarChanged(underTopBar)
         }
-        // When the view is actively bottom-pinned and not user-driven, a transient height growth
-        // between layoutSubviews and this async turn must not fire an off-bottom bucket that kicks
-        // off a competing `repinToBottom()` loop: the next layoutSubviews pins synchronously.
+        // Skip an off-bottom bucket only when the collection view ALREADY has a pending layout pass
+        // that will synchronously pin the bottom; never swallow an off-bottom state once layout settled
+        // (e.g. after a programmatic animation ended while a cell grew), or recovery would stall.
         if let bucket = geometry.bottomBucket, bucket != reportedBucket {
             let skipTransientRepin = !bucket.isWithinReArm
                 && !bucket.isStranded
@@ -279,6 +279,7 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
                 && !collectionView.isTracking
                 && !collectionView.isDecelerating
                 && !collectionView.isAnimatingProgrammaticScroll
+                && collectionView.layer.needsLayout()
             if !skipTransientRepin {
                 reportedBucket = bucket
                 callbacks.bucketChanged(bucket)
