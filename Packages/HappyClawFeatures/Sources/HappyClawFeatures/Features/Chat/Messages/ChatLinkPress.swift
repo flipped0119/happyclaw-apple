@@ -147,17 +147,87 @@ private struct HCLinkPressAnchor: UIViewRepresentable {
 /// The long-press menu of a link in a reply (SwiftUI `Text` rows and natively drawn prose alike).
 @MainActor
 enum HCLinkPressMenu {
+    static func contextMenuConfiguration(
+        url: URL,
+        words: String,
+        from view: UIView,
+        at point: CGPoint,
+        open: ((URL) -> Void)?
+    ) -> UIContextMenuConfiguration {
+        let mismatch = HCLinkLookalike.mismatch(words: words, url: url)
+        let actionKind = HCLinkPolicy.action(for: url)
+
+        return UIContextMenuConfiguration(
+            identifier: url.absoluteString as NSString,
+            previewProvider: {
+                HCLinkPreviewViewController(url: url, mismatch: mismatch)
+            },
+            actionProvider: { [weak view] _ in
+                var actions: [UIAction] = []
+                if actionKind != .refuse {
+                    actions.append(UIAction(
+                        title: "打开",
+                        image: UIImage(systemName: "safari")
+                    ) { _ in
+                        open?(url)
+                    })
+                }
+                if case .inApp(let webURL) = actionKind {
+                    actions.append(UIAction(
+                        title: "在 Safari 中打开",
+                        image: UIImage(systemName: "arrow.up.forward.app")
+                    ) { _ in
+                        UIApplication.shared.open(webURL)
+                    })
+                }
+                actions.append(UIAction(
+                    title: "复制链接",
+                    image: UIImage(systemName: "link")
+                ) { _ in
+                    UIPasteboard.general.string = url.absoluteString
+                    HCHaptics.success()
+                })
+                actions.append(UIAction(
+                    title: "分享",
+                    image: UIImage(systemName: "square.and.arrow.up")
+                ) { [weak view] _ in
+                    guard let view, let presenter = view.window?.rootViewController?.topmostPresented else { return }
+                    let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                    share.popoverPresentationController?.sourceView = view
+                    share.popoverPresentationController?.sourceRect = CGRect(origin: point, size: .zero)
+                    presenter.present(share, animated: true)
+                })
+
+                let title: String
+                if let mismatch {
+                    title = "⚠️ 文字写的是 \(mismatch.said)，实际打开 \(mismatch.opens)"
+                } else {
+                    title = url.host ?? HCLinkPolicy.shortTitle(url)
+                }
+                return UIMenu(title: title, children: actions)
+            }
+        )
+    }
+
     static func present(url: URL, words: String, from view: UIView, at point: CGPoint, open: ((URL) -> Void)?) {
         guard let presenter = view.window?.rootViewController?.topmostPresented else { return }
         HCHaptics.medium()
+        let actionKind = HCLinkPolicy.action(for: url)
         var message = url.absoluteString
         if let mismatch = HCLinkLookalike.mismatch(words: words, url: url) {
             message = "⚠️ 文字写的是 \(mismatch.said)，实际打开的是 \(mismatch.opens)\n\n" + message
         }
         let sheet = UIAlertController(title: url.host, message: message, preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "打开", style: .default) { _ in open?(url) })
-        sheet.addAction(UIAlertAction(title: "在 Safari 中打开", style: .default) { _ in UIApplication.shared.open(url) })
-        sheet.addAction(UIAlertAction(title: "复制链接", style: .default) { _ in UIPasteboard.general.url = url })
+        if actionKind != .refuse {
+            sheet.addAction(UIAlertAction(title: "打开", style: .default) { _ in open?(url) })
+        }
+        if case .inApp(let webURL) = actionKind {
+            sheet.addAction(UIAlertAction(title: "在 Safari 中打开", style: .default) { _ in UIApplication.shared.open(webURL) })
+        }
+        sheet.addAction(UIAlertAction(title: "复制链接", style: .default) { _ in
+            UIPasteboard.general.string = url.absoluteString
+            HCHaptics.success()
+        })
         sheet.addAction(UIAlertAction(title: "分享", style: .default) { [weak view] _ in
             guard let view, let presenter = view.window?.rootViewController?.topmostPresented else { return }
             let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
@@ -169,6 +239,74 @@ enum HCLinkPressMenu {
         sheet.popoverPresentationController?.sourceView = view
         sheet.popoverPresentationController?.sourceRect = CGRect(origin: point, size: .zero)
         presenter.present(sheet, animated: true)
+    }
+}
+
+/// Compact native preview card lifted when long-pressing a link in `HCNativeProseUIView`.
+private final class HCLinkPreviewViewController: UIViewController {
+    private let url: URL
+    private let mismatch: (said: String, opens: String)?
+
+    init(url: URL, mismatch: (said: String, opens: String)?) {
+        self.url = url
+        self.mismatch = mismatch
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .secondarySystemBackground
+
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let hostLabel = UILabel()
+        hostLabel.text = url.host ?? HCLinkPolicy.shortTitle(url)
+        hostLabel.font = UIFont.preferredFont(forTextStyle: .headline)
+        hostLabel.adjustsFontForContentSizeCategory = true
+        hostLabel.textColor = .label
+        hostLabel.numberOfLines = 1
+        stack.addArrangedSubview(hostLabel)
+
+        if let mismatch {
+            let warn = UILabel()
+            warn.text = "⚠️ 文字写的是 \(mismatch.said)，实际将打开 \(mismatch.opens)"
+            warn.font = UIFont.preferredFont(forTextStyle: .footnote)
+            warn.adjustsFontForContentSizeCategory = true
+            warn.textColor = .systemOrange
+            warn.numberOfLines = 2
+            stack.addArrangedSubview(warn)
+        }
+
+        let urlLabel = UILabel()
+        urlLabel.text = url.absoluteString
+        urlLabel.font = UIFont.preferredFont(forTextStyle: .caption1)
+        urlLabel.adjustsFontForContentSizeCategory = true
+        urlLabel.textColor = .secondaryLabel
+        urlLabel.numberOfLines = 3
+        urlLabel.lineBreakMode = .byTruncatingMiddle
+        stack.addArrangedSubview(urlLabel)
+
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 14),
+            stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -14),
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+        ])
+
+        let targetWidth: CGFloat = 300
+        let fitting = view.systemLayoutSizeFitting(
+            CGSize(width: targetWidth, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        )
+        preferredContentSize = CGSize(width: targetWidth, height: max(68, ceil(fitting.height)))
     }
 }
 

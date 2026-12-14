@@ -247,7 +247,8 @@ struct MarkdownBlockView: View, Equatable {
     @ViewBuilder
     private func inlineText(_ raw: String) -> some View {
         // Sealed text is cached process-wide; the open block's transient prefixes bypass the LRU.
-        if let attributed = InlineMarkdown.attributed(raw, cacheResult: sealed) {
+        if let parsed = InlineMarkdown.attributed(raw, cacheResult: sealed) {
+            let attributed = ChatPlainLinkDetector.applyingPlainLinks(to: parsed)
             #if canImport(UIKit)
             if let links = HCTextLinks(attributed) {
                 Text(attributed).modifier(HCLinkPressModifier(links: links))
@@ -258,7 +259,8 @@ struct MarkdownBlockView: View, Equatable {
             Text(attributed)
             #endif
         } else {
-            Text(raw)
+            let fallback = ChatPlainLinkDetector.applyingPlainLinks(to: AttributedString(raw))
+            Text(fallback)
         }
     }
 }

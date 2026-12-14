@@ -140,17 +140,21 @@ enum HCNativeProseText {
 
     /// Inline Markdown (bold, italic, `code`, strikethrough, links) of one block. Line breaks
     /// inside a block become line separators, so they keep the block's paragraph spacing.
+    /// Plain URLs outside inline code spans are also linked so unbracketed links stay tappable.
     static func inline(_ raw: String, font: UIFont, color: UIColor, paragraph: NSParagraphStyle, style: HCNativeProseStyle) -> NSAttributedString {
         let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
         guard let parsed = InlineMarkdown.attributed(raw) else {
-            return NSAttributedString(string: lineSeparated(raw), attributes: base)
+            let fallback = NSMutableAttributedString(string: lineSeparated(raw), attributes: base)
+            applyPlainLinks(to: fallback, accent: style.accent)
+            return fallback
         }
         let out = NSMutableAttributedString()
         for run in parsed.runs {
             var attributes = base
             let intent = run.inlinePresentationIntent ?? []
+            let isCode = intent.contains(.code)
             var runFont = font
-            if intent.contains(.code) {
+            if isCode {
                 runFont = HappyClawPalette.inlineCodeUIFont(matching: font)
             } else {
                 var traits: UIFontDescriptor.SymbolicTraits = []
@@ -159,15 +163,38 @@ enum HCNativeProseText {
                 if !traits.isEmpty { runFont = font.adding(traits) }
             }
             if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            if let link = run.link {
-                // Not `.link`: string drawing paints that the system blue, SwiftUI `Text` the tint.
-                attributes[.hcLink] = link
-                attributes[.foregroundColor] = style.accent
-            }
             attributes[.font] = runFont
-            out.append(NSAttributedString(string: lineSeparated(String(parsed[run.range].characters)), attributes: attributes))
+            let segment = lineSeparated(String(parsed[run.range].characters))
+            if let link = run.link {
+                if !isCode, let repaired = ChatPlainLinkDetector.repairedAutolinkMatches(segment: segment, existingLink: link) {
+                    let piece = NSMutableAttributedString(string: segment, attributes: attributes)
+                    for match in repaired {
+                        piece.addAttributes([.hcLink: match.url, .foregroundColor: style.accent], range: match.range)
+                    }
+                    out.append(piece)
+                } else {
+                    // Not `.link`: string drawing paints that the system blue, SwiftUI `Text` the tint.
+                    attributes[.hcLink] = link
+                    attributes[.foregroundColor] = style.accent
+                    out.append(NSAttributedString(string: segment, attributes: attributes))
+                }
+            } else {
+                let piece = NSMutableAttributedString(string: segment, attributes: attributes)
+                if !isCode {
+                    applyPlainLinks(to: piece, accent: style.accent)
+                }
+                out.append(piece)
+            }
         }
         return out
+    }
+
+    private static func applyPlainLinks(to text: NSMutableAttributedString, accent: UIColor) {
+        let matches = ChatPlainLinkDetector.matches(in: text.string)
+        guard !matches.isEmpty else { return }
+        for match in matches {
+            text.addAttributes([.hcLink: match.url, .foregroundColor: accent], range: match.range)
+        }
     }
 
     static func lineSeparated(_ text: String) -> String {
@@ -271,8 +298,10 @@ enum HCNativeLinks {
     }
 }
 
-/// Draws attributed prose with string drawing; taps on links go to `openLink`.
-final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate {
+/// Draws attributed prose with string drawing; taps on links go to `openLink`, and long-pressing
+/// a link uses a native `UIContextMenuInteraction` so it wins over the outer message `.contextMenu`
+/// only when the touch lands on a link.
+final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate {
     var text = NSAttributedString() {
         didSet {
             guard text != oldValue else { return }
@@ -292,18 +321,11 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate {
     }
     private(set) var links: [(title: String, url: URL)] = []
     private var hitTester: HCNativeProseHitTester?
+    private var activeContextMenuURL: URL?
     private lazy var tap: UITapGestureRecognizer = {
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
         tap.delegate = self
         return tap
-    }()
-    /// Long-pressing a link opens its menu (`HCLinkPressMenu`), as on SwiftUI text rows; anywhere
-    /// else the row's own long-press menu wins.
-    private lazy var press: UILongPressGestureRecognizer = {
-        let press = UILongPressGestureRecognizer(target: self, action: #selector(handlePress(_:)))
-        press.minimumPressDuration = 0.35
-        press.delegate = self
-        return press
     }()
 
     override init(frame: CGRect) {
@@ -314,7 +336,7 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate {
         isAccessibilityElement = true
         accessibilityTraits = .staticText
         addGestureRecognizer(tap)
-        addGestureRecognizer(press)
+        addInteraction(UIContextMenuInteraction(delegate: self))
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (view: HCNativeProseUIView, _) in
             view.setNeedsDisplay()
         }
@@ -345,7 +367,7 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate {
     /// Only a tap on a link is this view's; every other touch (long-press menu, swipe to quote,
     /// scrolling) goes to the row as before.
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer === tap || gestureRecognizer === press else {
+        guard gestureRecognizer === tap else {
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
         return !links.isEmpty && link(at: gestureRecognizer.location(in: self)) != nil
@@ -355,10 +377,41 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate {
         if let url = link(at: recognizer.location(in: self)) { openLink(url) }
     }
 
-    @objc private func handlePress(_ recognizer: UILongPressGestureRecognizer) {
-        let point = recognizer.location(in: self)
-        guard recognizer.state == .began, let hit = linkHit(at: point) else { return }
-        HCLinkPressMenu.present(url: hit.url, words: hit.words, from: self, at: point, open: openLink)
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        guard !links.isEmpty, let hit = linkHit(at: location) else {
+            activeContextMenuURL = nil
+            return nil
+        }
+        activeContextMenuURL = hit.url
+        return HCLinkPressMenu.contextMenuConfiguration(
+            url: hit.url,
+            words: hit.words,
+            from: self,
+            at: location,
+            open: openLink
+        )
+    }
+
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willPerformPreviewActionForMenuWith configuration: UIContextMenuConfiguration,
+        animator: any UIContextMenuInteractionCommitAnimating
+    ) {
+        guard let url = activeContextMenuURL else { return }
+        animator.addCompletion { [weak self] in
+            self?.openLink(url)
+        }
+    }
+
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willEndFor configuration: UIContextMenuConfiguration,
+        animator: (any UIContextMenuInteractionAnimating)?
+    ) {
+        activeContextMenuURL = nil
     }
 
     func link(at point: CGPoint) -> URL? { linkHit(at: point)?.url }
@@ -396,13 +449,18 @@ final class HCNativeProseHitTester {
         guard width > 0, width.isFinite else { return nil }
         container.size = CGSize(width: width, height: .greatestFiniteMagnitude)
         manager.ensureLayout(for: container)
-        guard manager.usedRect(for: container).contains(point) else { return nil }
+        let usedRect = manager.usedRect(for: container)
+        guard usedRect.insetBy(dx: -6, dy: -8).contains(point) else { return nil }
+        let clamped = CGPoint(
+            x: min(max(point.x, usedRect.minX), max(usedRect.minX, usedRect.maxX - 0.5)),
+            y: min(max(point.y, usedRect.minY), max(usedRect.minY, usedRect.maxY - 0.5))
+        )
         var fraction: CGFloat = 0
-        let index = manager.characterIndex(for: point, in: container, fractionOfDistanceBetweenInsertionPoints: &fraction)
+        let index = manager.characterIndex(for: clamped, in: container, fractionOfDistanceBetweenInsertionPoints: &fraction)
         guard index < storage.length else { return nil }
         let glyph = manager.glyphIndexForCharacter(at: index)
         let glyphRect = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
-        guard glyphRect.insetBy(dx: -4, dy: -4).contains(point) else { return nil }
+        guard glyphRect.insetBy(dx: -6, dy: -8).contains(point) else { return nil }
         var range = NSRange()
         let url: URL? = switch storage.attribute(.hcLink, at: index, effectiveRange: &range) {
         case let url as URL: url

@@ -153,12 +153,27 @@ private struct LightboxSelection: Identifiable {
 struct MessageAttachmentsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
+    @Environment(\.chatImagePreviewHandler) private var imagePreviewHandler
     let chatJid: String
     let messageId: String
     let attachments: [MessageAttachment]
     let alignTrailing: Bool
 
     @State private var selectedLightbox: LightboxSelection?
+
+    private func openLightbox(index: Int, item: MessageAttachment) {
+        HCHaptics.light()
+        if let imagePreviewHandler {
+            imagePreviewHandler.present(.attachment(
+                chatJid: chatJid,
+                messageId: messageId,
+                attachmentIndex: index,
+                attachment: item
+            ))
+        } else {
+            selectedLightbox = LightboxSelection(index: index, attachment: item)
+        }
+    }
 
     private var indexedImages: [(index: Int, item: MessageAttachment)] {
         attachments.enumerated().compactMap { idx, item in
@@ -205,8 +220,7 @@ struct MessageAttachmentsView: View {
         maxHeight: CGFloat
     ) -> some View {
         Button {
-            HCHaptics.light()
-            selectedLightbox = LightboxSelection(index: attachmentIndex, attachment: item)
+            openLightbox(index: attachmentIndex, item: item)
         } label: {
             ZStack(alignment: .bottomTrailing) {
                 Group {
@@ -233,8 +247,7 @@ struct MessageAttachmentsView: View {
         .buttonStyle(HCTactileButtonStyle(.thumbnail))
         .contextMenu {
             Button {
-                HCHaptics.light()
-                selectedLightbox = LightboxSelection(index: attachmentIndex, attachment: item)
+                openLightbox(index: attachmentIndex, item: item)
             } label: {
                 Label("查看高清原图", systemImage: "arrow.up.left.and.arrow.down.right")
             }
@@ -292,7 +305,7 @@ struct MessageAttachmentsView: View {
     }
 }
 
-private struct ImageAttachmentLightboxView: View {
+struct ImageAttachmentLightboxView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let chatJid: String
@@ -304,6 +317,15 @@ private struct ImageAttachmentLightboxView: View {
     @State private var thumbnailImage: Image?
     @State private var originalRawData: Data?
     @State private var isLoadingOriginal = false
+    @State private var hasAttemptedLoad = false
+
+    init(chatJid: String, messageId: String, attachmentIndex: Int, attachment: MessageAttachment) {
+        self.chatJid = chatJid
+        self.messageId = messageId
+        self.attachmentIndex = attachmentIndex
+        self.attachment = attachment
+        _thumbnailImage = State(initialValue: ChatImageCodec.cachedAttachmentBitmap(attachment)?.image)
+    }
 
     private var activeShareTransfer: HCShareableImageTransfer {
         let format = originalRawData.map(HCShareableImageTransfer.Format.sniff)
@@ -349,6 +371,11 @@ private struct ImageAttachmentLightboxView: View {
 
             if let image = displayedImage {
                 HCZoomableLightboxImage(image: image)
+            } else if !hasAttemptedLoad || isLoadingOriginal {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VStack(spacing: 10) {
                     Image(systemName: "photo.badge.exclamationmark")
@@ -395,14 +422,22 @@ private struct ImageAttachmentLightboxView: View {
             let scope = store.taskScope
             let thumbnail = await OffMainWork.run(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }
             guard scope.isActive else { return }
-            thumbnailImage = thumbnail?.image
-            guard attachment.hasOriginal == true else { return }
+            if let thumbnail { thumbnailImage = thumbnail.image }
+            guard attachment.hasOriginal == true else {
+                hasAttemptedLoad = true
+                return
+            }
             let originalKey = "original:" + store.identityNamespace + ":" + chatJid + ":" + messageId + ":" + String(attachmentIndex)
             if let hit = ChatImageMemoryCache.shared.image(forKey: originalKey) {
                 originalImage = ChatBitmap(cgImage: hit).image
             }
             isLoadingOriginal = true
-            defer { if !scope.isClosed { isLoadingOriginal = false } }
+            defer {
+                if !scope.isClosed {
+                    isLoadingOriginal = false
+                    hasAttemptedLoad = true
+                }
+            }
             if let data = await store.loadOriginalAttachment(
                 chatJid: chatJid,
                 messageId: messageId,

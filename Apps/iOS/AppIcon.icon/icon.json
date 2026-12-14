@@ -1,8 +1,10 @@
 {
-  "fill" : {
-    "solid" : "display-p3:1.00000,0.97647,0.87843,1.00000"
-  },
   "fill-specializations" : [
+    {
+      "value" : {
+        "solid" : "display-p3:1.00000,0.97647,0.87843,1.00000"
+      }
+    },
     {
       "appearance" : "dark",
       "value" : {
