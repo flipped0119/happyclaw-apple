@@ -1,4 +1,5 @@
 import SwiftUI
+import HappyClawDesignSystem
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -139,7 +140,7 @@ private struct HCLinkPressAnchor: UIViewRepresentable {
         @objc private func pressed(_ gesture: UILongPressGestureRecognizer) {
             guard gesture.state == .began, let link = link(at: gesture.location(in: self)),
                   let presenter = window?.rootViewController?.topmostPresented else { return }
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            HCHaptics.medium()
             var message = link.url.absoluteString
             if let mismatch = HCLinkLookalike.mismatch(words: link.words, url: link.url) {
                 message = "⚠️ 文字写的是 \(mismatch.said)，实际打开的是 \(mismatch.opens)\n\n" + message
