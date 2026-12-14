@@ -105,7 +105,7 @@ struct StreamingTurnRow: View {
                 HStack(spacing: 8) {
                     streamingIdentityHeader
                     streamingSparkleIcon
-                    HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted)
+                    HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted, allowsTruncation: true)
                         .layoutPriority(-1)
                     Spacer(minLength: 6)
                     streamingElapsedTimer

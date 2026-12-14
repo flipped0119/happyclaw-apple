@@ -1,0 +1,173 @@
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
+
+// A long press on a web link in a reply lifts that link's own menu (after nwverse/persona,
+// MIT; behaviour only, no code copied): its real address as the title, a caution line when
+// the link's words name another site, then Open / Open in Safari / Copy Link / Share.
+// Where the finger is comes from the Text's own layout (`Text.LayoutKey`). The recognizer
+// fails at once anywhere but on a link, so the message's own long press is not delayed.
+
+/// The links of one attributed block, as UTF-16 ranges of its characters.
+struct HCTextLinks: Equatable {
+    struct Link: Equatable { let range: NSRange; let url: URL; let words: String }
+    let links: [Link]
+
+    init?(_ text: AttributedString) {
+        var out: [Link] = []
+        for (link, range) in text.runs[\.link] {
+            guard let url = link, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { continue }
+            let ns = NSRange(range, in: text)
+            out.append(Link(range: ns, url: url, words: String(text[range].characters)))
+        }
+        guard !out.isEmpty else { return nil }
+        links = out
+    }
+
+    func link(at index: Int) -> Link? { links.first { NSLocationInRange(index, $0.range) } }
+}
+
+enum HCLinkLookalike {
+    /// The site the link's words name, when it is not the one it opens (`github.com` → `evil.example`).
+    static func mismatch(words: String, url: URL) -> (said: String, opens: String)? {
+        let w = words.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !w.contains(" "), w.contains("."),
+              let said = URL(string: w.contains("://") ? w : "https://" + w)?.host,
+              let opens = url.host?.lowercased() else { return nil }
+        func bare(_ h: String) -> String { h.hasPrefix("www.") ? String(h.dropFirst(4)) : h }
+        let s = bare(said), o = bare(opens)
+        guard s.contains("."), s != o, !o.hasSuffix("." + s) else { return nil }
+        return (s, o)
+    }
+}
+
+#if canImport(UIKit)
+/// Glyph lookup over the layouts a block's `Text` produced.
+final class HCLinkGlyphs {
+    var placed: [(origin: CGPoint, layout: Text.Layout)] = []
+
+    func characterIndex(at point: CGPoint) -> Int? {
+        for (origin, layout) in placed {
+            for line in layout {
+                let box = line.typographicBounds.rect.offsetBy(dx: origin.x, dy: origin.y)
+                guard point.y >= box.minY, point.y <= box.maxY else { continue }
+                for run in line {
+                    for i in run.indices {
+                        let glyph = run[i]
+                        let r = glyph.typographicBounds.rect.offsetBy(dx: origin.x, dy: origin.y)
+                        if point.x >= r.minX - 2, point.x <= r.maxX + 2, let c = glyph.characterIndices.first {
+                            // `CharacterIndex` wraps one Int offset; there is no public accessor.
+                            return unsafeBitCast(c, to: Int.self)
+                        }
+                    }
+                }
+            }
+        }
+        return nil
+    }
+}
+
+struct HCLinkPressModifier: ViewModifier {
+    let links: HCTextLinks
+    @Environment(\.openURL) private var openURL
+    @State private var glyphs = HCLinkGlyphs()
+
+    func body(content: Content) -> some View {
+        content
+            .backgroundPreferenceValue(Text.LayoutKey.self) { layouts in
+                GeometryReader { geo in
+                    // A class, so recording the layout re-renders nothing; read on a press only.
+                    let _ = (glyphs.placed = layouts.map { (geo[$0.origin], $0.layout) })
+                    Color.clear
+                }
+            }
+            .overlay {
+                HCLinkPressAnchor(links: links, glyphs: glyphs) { url in openURL(url) }
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+/// A zero-interaction view the size of the text; it hangs a long-press recognizer on its
+/// superview and reads touches in its own coordinates.
+private struct HCLinkPressAnchor: UIViewRepresentable {
+    let links: HCTextLinks
+    let glyphs: HCLinkGlyphs
+    let open: (URL) -> Void
+
+    func makeUIView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ view: AnchorView, context: Context) {
+        view.links = links
+        view.glyphs = glyphs
+        view.open = open
+    }
+
+    final class AnchorView: UIView, UIGestureRecognizerDelegate {
+        var links: HCTextLinks?
+        var glyphs: HCLinkGlyphs?
+        var open: ((URL) -> Void)?
+        private var recognizer: UILongPressGestureRecognizer?
+
+        override func didMoveToSuperview() {
+            super.didMoveToSuperview()
+            if let recognizer { recognizer.view?.removeGestureRecognizer(recognizer) }
+            recognizer = nil
+            guard let host = superview else { return }
+            let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
+            press.minimumPressDuration = 0.35
+            press.delegate = self
+            host.addGestureRecognizer(press)
+            recognizer = press
+        }
+
+        private func link(at point: CGPoint) -> HCTextLinks.Link? {
+            guard bounds.contains(point), let index = glyphs?.characterIndex(at: point) else { return nil }
+            return links?.link(at: index)
+        }
+
+        override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            link(at: gesture.location(in: self)) != nil
+        }
+
+        @objc private func pressed(_ gesture: UILongPressGestureRecognizer) {
+            guard gesture.state == .began, let link = link(at: gesture.location(in: self)),
+                  let presenter = window?.rootViewController?.topmostPresented else { return }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            var message = link.url.absoluteString
+            if let mismatch = HCLinkLookalike.mismatch(words: link.words, url: link.url) {
+                message = "⚠️ 文字写的是 \(mismatch.said)，实际打开的是 \(mismatch.opens)\n\n" + message
+            }
+            let sheet = UIAlertController(title: link.url.host, message: message, preferredStyle: .actionSheet)
+            sheet.addAction(UIAlertAction(title: "打开", style: .default) { [open] _ in open?(link.url) })
+            sheet.addAction(UIAlertAction(title: "在 Safari 中打开", style: .default) { _ in UIApplication.shared.open(link.url) })
+            sheet.addAction(UIAlertAction(title: "复制链接", style: .default) { _ in UIPasteboard.general.url = link.url })
+            sheet.addAction(UIAlertAction(title: "分享", style: .default) { [weak self] _ in
+                guard let self, let presenter = self.window?.rootViewController?.topmostPresented else { return }
+                let share = UIActivityViewController(activityItems: [link.url], applicationActivities: nil)
+                share.popoverPresentationController?.sourceView = self
+                share.popoverPresentationController?.sourceRect = CGRect(origin: gesture.location(in: self), size: .zero)
+                presenter.present(share, animated: true)
+            })
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+            sheet.popoverPresentationController?.sourceView = self
+            sheet.popoverPresentationController?.sourceRect = CGRect(origin: gesture.location(in: self), size: .zero)
+            presenter.present(sheet, animated: true)
+        }
+    }
+}
+
+private extension UIViewController {
+    var topmostPresented: UIViewController {
+        var top = self
+        while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+        return top
+    }
+}
+#endif

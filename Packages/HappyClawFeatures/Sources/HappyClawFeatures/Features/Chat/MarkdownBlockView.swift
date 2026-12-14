@@ -203,7 +203,15 @@ struct MarkdownBlockView: View, Equatable {
     private func inlineText(_ raw: String) -> some View {
         // Sealed text is cached process-wide; the open block's transient prefixes bypass the LRU.
         if let attributed = InlineMarkdown.attributed(raw, cacheResult: sealed) {
+            #if canImport(UIKit)
+            if let links = HCTextLinks(attributed) {
+                Text(attributed).modifier(HCLinkPressModifier(links: links))
+            } else {
+                Text(attributed)
+            }
+            #else
             Text(attributed)
+            #endif
         } else {
             Text(raw)
         }
