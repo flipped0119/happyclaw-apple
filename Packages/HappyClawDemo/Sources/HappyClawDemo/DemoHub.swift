@@ -383,48 +383,44 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         }
 
         #if DEBUG
-        /// Marker texts the swipe and scroll UI tests look for (`--demo-wide-content`).
-        public enum WideContentMarkers {
-            public static let intro = "宽内容滑动测试：这条回复里有一段很长的代码和一张比屏幕宽的表格。"
-            public static let codeMarker = "代码块横向滚动标记"
-            public static let tableLead = "下面这张表格比屏幕宽，可以左右滑动查看全部列。"
-            public static let firstColumnHeader = "对比项"
-            public static let lastColumnHeader = "表尾列标记"
-            public static let firstCell = "第一行"
-            public static let closing = "正文结尾段落：在这段文字上左滑应当引用这条回复。"
+        /// Rows the swipe and scroll UI tests address by accessibility identifier
+        /// (`chat-message-<id>`), oldest first (`--demo-wide-content`).
+        public enum WideContent {
+            /// A reply with prose above a table wider than any screen: the table sits low in the
+            /// row, where the row's coordinates differ from the screen's.
+            public static let tableReplyID = "demo-wide-table"
+            /// A reply that is one code block with a line wider than any screen.
+            public static let codeReplyID = "demo-wide-code"
+            /// A plain prose reply, the newest message.
+            public static let proseReplyID = "demo-wide-prose"
         }
 
         static func makeWideContentTurn(chatJid: String) -> [ChatMessage] {
-            typealias M = WideContentMarkers
-            let longLine = "let marker = \"\(M.codeMarker)\" + " + String(repeating: "\"很长的一行代码\" + ", count: 10) + "\"结尾\""
-            // Wider than an iPad's chat column too.
             var table = [
-                "| \(M.firstColumnHeader) | 修复前的表现说明 | 修复后的表现说明 | 影响到的范围 | 验证方式与结果 | 涉及的平台与机型 | 发现问题的场景 | 备注与后续计划 | \(M.lastColumnHeader) |",
+                "| 对比项 | 修复前的表现说明 | 修复后的表现说明 | 影响到的范围 | 验证方式与结果 | 涉及的平台与机型 | 发现问题的场景 | 备注与后续计划 | 表尾列标记 |",
                 "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
             ]
-            for (index, name) in ["第一行", "第二行", "第三行", "第四行", "第五行"].enumerated() {
+            for (index, name) in ["第一行", "第二行", "第三行", "第四行", "第五行", "第六行"].enumerated() {
                 table.append("| \(name) | 左滑表格会唤起引用助手回复 | 左滑只滚动表格本身 | 对话页全部消息 | 端到端测试第 \(index + 1) 项通过 | iPhone 与 iPad 全部机型 | 长回复中间的宽表格 | 后续补充更多横向内容 | 尾列 \(index + 1) |")
             }
-            // Long prose before the table puts it far below the top of the message row, as in a
-            // real long reply: the row's own coordinates then differ a lot from the screen's.
-            let filler = (1...12).map { "第 \($0) 段说明：这是一段较长的正文，用来把表格推到长回复的中后部，和真实的长回复一样需要上下滚动才能看到全部内容。" }
-            let reply = ([
-                M.intro,
-                "```swift\n// 横向滚动代码块\n\(longLine)\nprint(marker)\n```",
-            ] + filler + [
-                M.tableLead,
-                table.joined(separator: "\n"),
-                M.closing,
-            ]).joined(separator: "\n\n")
+            let filler = (1...4).map { "第 \($0) 段说明：这是一段较长的正文，用来把表格推到回复的下半部分，和真实的长回复一样。" }
+            let tableReply = (filler + ["下面这张表格比屏幕宽，可以左右滑动查看全部列。", table.joined(separator: "\n")])
+                .joined(separator: "\n\n")
+            let longLine = "let marker = \"代码块横向滚动标记\" + " + String(repeating: "\"很长的一行代码\" + ", count: 12) + "\"结尾\""
+            let codeReply = (0..<8).map { "\($0 == 0 ? longLine : "let v\($0) = transform(input.items[\($0)], factor: \($0 + 1), label: \"第 \($0) 步的说明文字比较长\")")" }
+            let codeText = "```swift\n" + codeReply.joined(separator: "\n") + "\n```"
+            let prose = (1...5).map { "正文第 \($0) 段：在这段文字上左滑应当引用这条回复，上下拖动应当滚动整个对话。" }
+                .joined(separator: "\n\n")
+            func reply(_ id: String, _ content: String, _ second: Int) -> ChatMessage {
+                ChatMessage(id: id, chatJid: chatJid, sender: "happyclaw", senderName: "HappyClaw", content: content,
+                            timestamp: String(format: "2026-12-07T09:00:%02dZ", second), isFromMe: true, sourceKind: "sdk_final")
+            }
             return [
-                ChatMessage(
-                    id: "demo-wide-user", chatJid: chatJid, sender: "demo-user-01", senderName: "我",
-                    content: "给我一张对比表，列多一点。", timestamp: "2026-12-07T09:00:00Z", isFromMe: false
-                ),
-                ChatMessage(
-                    id: "demo-wide-reply", chatJid: chatJid, sender: "happyclaw", senderName: "HappyClaw",
-                    content: reply, timestamp: "2026-12-07T09:00:05Z", isFromMe: true, sourceKind: "sdk_final"
-                ),
+                ChatMessage(id: "demo-wide-user", chatJid: chatJid, sender: "demo-user-01", senderName: "我",
+                            content: "给我一张对比表、一段代码和一段说明。", timestamp: "2026-12-07T09:00:00Z", isFromMe: false),
+                reply(WideContent.tableReplyID, tableReply, 5),
+                reply(WideContent.codeReplyID, codeText, 10),
+                reply(WideContent.proseReplyID, prose, 15),
             ]
         }
         #endif
