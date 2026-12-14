@@ -59,6 +59,8 @@ public final class SceneSession: Identifiable {
     public var scrollToBottomTrigger = 0
     public var contentPlacementTrigger = 0
     public var showWorkspaceFilesSheet = false
+    /// A web link from the chat shown in the in-app browser.
+    var presentedWebPage: HCWebPage?
     public var pendingFilesBrowserSubpath = ""
     public var contextResetTarget: String?
     public var showCreateWorkspace = false

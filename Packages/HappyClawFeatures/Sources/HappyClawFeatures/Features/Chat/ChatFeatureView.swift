@@ -319,6 +319,11 @@ struct ChatFeatureView: View {
             .hcPlainToolbarGlyphsOnMac()
         }
         .task { await store.loadChatSkillsIfNeeded() }
+        #if canImport(UIKit) && canImport(SafariServices)
+        .sheet(item: Binding(get: { scene.presentedWebPage }, set: { scene.presentedWebPage = $0 })) { page in
+            HCSafariView(url: page.url).ignoresSafeArea()
+        }
+        #endif
         .sheet(item: Binding<WorkspaceGroup?>(
             get: { scene.showWorkspaceFilesSheet ? scene.selectedWorkspace : nil },
             set: {
