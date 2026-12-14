@@ -136,6 +136,38 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
         print("built-in swipe results: " + results.joined(separator: "; "))
     }
 
+    /// Tells a following-the-bottom problem from a gesture problem: the same fast flicks, first
+    /// from the newest message, then from the middle of the history (not following the bottom).
+    @MainActor
+    func testFastFlicksAtBottomAndMidHistory() throws {
+        let app = launch()
+        _ = try visibleRow(app, Row.prose)
+        let jump = jumpButton(app)
+        var report: [String] = []
+        func flick(_ label: String, dy: CGFloat) -> Bool {
+            let band = visibleBand(app)
+            let x = screenWidth(app) * 0.5
+            let start = dy > 0 ? band.top + 60 : band.bottom - 60
+            let before = scrollPosition(app)
+            drag(app, from: CGPoint(x: x, y: start), by: CGVector(dx: 0, dy: dy), velocity: XCUIGestureVelocity(1500), settle: 1.2)
+            let after = scrollPosition(app)
+            report.append("\(label): \(before)% -> \(after)%")
+            return abs(after - before) > 0.5
+        }
+        returnToBottom(app)
+        let atBottom = flick("fast down from bottom", dy: 260)
+        // Into the middle with slow held drags until the reader no longer follows the bottom.
+        returnToBottom(app)
+        for _ in 0..<8 where !jump.exists { position(app, by: 220) }
+        for _ in 0..<3 { position(app, by: 220) }
+        let midDown = flick("fast down mid-history", dy: 260)
+        let midUp = flick("fast up mid-history", dy: -260)
+        print("fast flick report: " + report.joined(separator: "; "))
+        attach(app, "fast-flicks")
+        XCTAssertTrue(midDown && midUp, "Fast flicks must scroll the page in the middle of the history: \(report)")
+        XCTAssertTrue(atBottom, "A fast flick from the newest message must scroll the page: \(report)")
+    }
+
     @MainActor
     func testPageScrollsAfterSwipingTheTableSideways() throws {
         let app = launch()
@@ -236,8 +268,7 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
                 .matching(NSPredicate(format: "identifier BEGINSWITH %@", Row.longPrefix))
                 .allElementsBoundByIndex.map(\.identifier)
             if let last = ids.max(by: { number($0) < number($1) }), number(last) > 0 { return last }
-            let band = visibleBand(app)
-            drag(app, from: CGPoint(x: 6, y: band.top + 40), by: CGVector(dx: 0, dy: 250), velocity: XCUIGestureVelocity(400))
+            position(app, by: 220)
         }
         attach(app, "long-reply-parts-not-found")
         XCTFail("The long reply must be drawn as several part rows")
@@ -284,11 +315,12 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
             if row.exists {
                 let y = zone.point(in: row.frame, screenWidth: screenWidth(app)).y
                 if y > band.top + 30 && y < band.bottom - 30 { return row }
-                let delta = max(-300, min(300, (band.top + band.bottom) / 2 - y))
-                drag(app, from: CGPoint(x: 6, y: (band.top + band.bottom) / 2 - delta / 2), by: CGVector(dx: 0, dy: delta), velocity: XCUIGestureVelocity(400))
+                let delta = max(-220, min(220, (band.top + band.bottom) / 2 - y))
+                position(app, by: delta)
             } else {
                 // The wide replies sit at the end of the conversation: scroll towards older messages.
-                drag(app, from: CGPoint(x: 6, y: band.top + 40), by: CGVector(dx: 0, dy: 250), velocity: XCUIGestureVelocity(400))
+                _ = band
+                position(app, by: 220)
             }
         }
         attach(app, "row-not-visible-\(id.suffix(5))")
@@ -347,6 +379,15 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
         let input = app.descendants(matching: .any).matching(identifier: "chat-composer-input").firstMatch
         let composerTop = input.exists ? input.frame.minY - 24 : list.maxY
         return (max(list.minY, navBottom) + 20, min(list.maxY, composerTop) - 20)
+    }
+
+    /// A slow drag on the screen's left margin that is held at its end, so the list does not coast:
+    /// moves the content by about `dy` (positive shows older messages).
+    @MainActor
+    private func position(_ app: XCUIApplication, by dy: CGFloat) {
+        let band = visibleBand(app)
+        let mid = (band.top + band.bottom) / 2
+        drag(app, from: CGPoint(x: 6, y: mid - dy / 2), by: CGVector(dx: 0, dy: dy), velocity: XCUIGestureVelocity(250), hold: 0.4, settle: 0.6)
     }
 
     @MainActor
