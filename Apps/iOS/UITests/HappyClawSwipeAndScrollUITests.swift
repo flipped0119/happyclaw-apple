@@ -57,11 +57,10 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
     func testLeftSwipeOnProseQuotes() throws {
         let app = launch()
         let row = try visibleRow(app, Row.prose)
-        let baseline = restingX(app, Row.prose)
         swipeLeft(app, on: row, at: .middle, dx: -160, velocity: XCUIGestureVelocity(500))
         XCTAssertTrue(quoteBanner(app).waitForExistence(timeout: 4), "Swiping left on prose must quote the reply")
         attach(app, "prose-quoted")
-        assertRowAtRest(app, Row.prose, baseline: baseline, "after quoting")
+        assertRowAtRest(app, Row.prose, "after quoting")
     }
 
     /// Prose above the table in the same reply still quotes (the table's exclusion must not cover it).
@@ -70,10 +69,9 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
         try skipTableRowPositioningOnPhone()
         let app = launch()
         let row = try visibleRow(app, Row.table, zone: .top)
-        let baseline = restingX(app, Row.table)
         swipeLeft(app, on: row, at: .top, dx: -160, velocity: XCUIGestureVelocity(500))
         XCTAssertTrue(quoteBanner(app).waitForExistence(timeout: 4), "Swiping left on the prose above a table must quote the reply")
-        assertRowAtRest(app, Row.table, baseline: baseline, "after quoting")
+        assertRowAtRest(app, Row.table, "after quoting")
     }
 
     // MARK: - Problem 1: the page still scrolls after a sideways swipe and while streaming
@@ -125,22 +123,20 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
     func testHeldShortSwipeSpringsBack() throws {
         let app = launch()
         let row = try visibleRow(app, Row.prose)
-        let baseline = restingX(app, Row.prose)
         swipeLeft(app, on: row, at: .middle, dx: -26, velocity: XCUIGestureVelocity(150), hold: 1.5)
         if quoteBanner(app).exists { app.buttons["取消引用"].firstMatch.tap() }
-        assertRowAtRest(app, Row.prose, baseline: baseline, "after a held short swipe")
+        assertRowAtRest(app, Row.prose, "after a held short swipe")
     }
 
     @MainActor
     func testSwipeTurningIntoVerticalScrollSpringsBack() throws {
         let app = launch()
         let row = try visibleRow(app, Row.prose)
-        let baseline = restingX(app, Row.prose)
         // A steep drag that leans left: the list scrolls and swipe-to-quote must stay out of it.
         let start = Zone.middle.point(in: row.frame, screenWidth: screenWidth(app))
         drag(app, from: start, by: CGVector(dx: -45, dy: 220), velocity: XCUIGestureVelocity(400))
         if quoteBanner(app).waitForExistence(timeout: 1) { app.buttons["取消引用"].firstMatch.tap() }
-        assertRowAtRest(app, Row.prose, baseline: baseline, "after a swipe that turned into a scroll")
+        assertRowAtRest(app, Row.prose, "after a swipe that turned into a scroll")
     }
 
     /// Swipes on a reply while another reply streams below it, so the list re-lays out (and rows
@@ -149,14 +145,13 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
     func testSwipesDuringStreamingSpringBack() throws {
         let app = launch(extra: ["--demo-long-reply", "--demo-autostream=8", "--demo-token-ms=40"])
         _ = try visibleRow(app, Row.prose)
-        let baseline = restingX(app, Row.prose)
         // Swipe the prose row repeatedly while a reply streams below it.
         XCTAssertTrue(app.buttons["停止生成"].waitForExistence(timeout: 20), "A reply must be streaming")
         for (dx, hold) in [(-40.0, 1.2), (-70.0, 0.1), (-30.0, 0.6), (-55.0, 0.0)] {
             guard let current = try? visibleRow(app, Row.prose) else { break }
             swipeLeft(app, on: current, at: .middle, dx: dx, velocity: XCUIGestureVelocity(300), hold: hold)
             if quoteBanner(app).waitForExistence(timeout: 1) { app.buttons["取消引用"].firstMatch.tap() }
-            assertRowAtRest(app, Row.prose, baseline: baseline, "after a \(Int(-dx)) pt swipe during streaming")
+            assertRowAtRest(app, Row.prose, "after a \(Int(-dx)) pt swipe during streaming")
         }
         attach(app, "streaming-after-swipes")
     }
@@ -216,12 +211,11 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
     @MainActor
     private func assertLeftDragDoesNotQuote(app: XCUIApplication, row rowID: String, zone: Zone, velocity: XCUIGestureVelocity, name: String) throws {
         let row = try visibleRow(app, rowID, zone: zone)
-        let baseline = restingX(app, rowID)
         attach(app, "\(name)-before")
         swipeLeft(app, on: row, at: zone, dx: -220, velocity: velocity)
         attach(app, "\(name)-after")
         XCTAssertFalse(quoteBanner(app).waitForExistence(timeout: 2), "Dragging \(name) left must not quote the reply")
-        assertRowAtRest(app, rowID, baseline: baseline, "after dragging \(name) left")
+        assertRowAtRest(app, rowID, "after dragging \(name) left")
     }
 
     @MainActor
@@ -261,21 +255,19 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
         return row
     }
 
-    /// How far the part of a row that moves with a swipe sits left of the row itself (0 at rest).
-    /// `nil` when the row is not in the accessibility tree.
+    /// How far left the row is drawn by its swipe (0 at rest), read from the DEBUG-only
+    /// `chat-row-swipe-offset` probe: accessibility frames do not follow SwiftUI's `.offset`, so a
+    /// frame comparison could never see a stuck row. `nil` when the row is not in the tree.
     @MainActor
     private func swipeShift(_ app: XCUIApplication, _ id: String) -> CGFloat? {
         let row = rowElement(app, id)
-        let moving = row.descendants(matching: .any).matching(identifier: "chat-row-swipe-content").firstMatch
-        guard row.exists, moving.exists else { return nil }
-        return row.frame.minX - moving.frame.minX
+        let probe = row.descendants(matching: .any).matching(identifier: "chat-row-swipe-offset").firstMatch
+        guard row.exists, probe.exists, let value = probe.value as? String, let offset = Double(value) else { return nil }
+        return CGFloat(-offset)
     }
 
     @MainActor
-    private func restingX(_ app: XCUIApplication, _ id: String) -> CGFloat { 0 }
-
-    @MainActor
-    private func assertRowAtRest(_ app: XCUIApplication, _ id: String, baseline _: CGFloat, _ context: String) {
+    private func assertRowAtRest(_ app: XCUIApplication, _ id: String, _ context: String) {
         // Bring the row back on screen if the drag scrolled it away: a row out of view is not
         // evidence that it sprang back.
         _ = try? visibleRow(app, id)
