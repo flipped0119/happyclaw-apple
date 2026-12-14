@@ -133,7 +133,8 @@ struct SessionStatusFilterTests {
         model.sync(now: Self.fixedNow, calendar: Self.utcCalendar)
         let first = try #require(rows(model).first { $0.sessionId == "s-000" })
         #expect(first.preview == "第一行内容")
-        #expect(model.renderedSections.map(\.rowCount).reduce(0, +) == 3)
+        let renderedRows: Int = model.renderedSections.map(\.rowCount).reduce(0, +)
+        #expect(renderedRows == 3)
     }
 
     @Test("Row status maps onto the semantic run-status tokens")

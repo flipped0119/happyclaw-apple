@@ -29,6 +29,13 @@ bash ci/check_architecture_guards.sh
 bash -n ci/run_all_tests.sh
 bash -n ci/clean_test_defaults.sh
 bash -n ci/import_signing_cert.sh
+bash ci/actionlint.sh
+bash ci/sim_slim.sh --self-test
+bash ci/self-hosted/spm-budget.sh --self-test
+bash ci/self-hosted/ui-test-lock.sh --self-test
+bash ci/self-hosted/ci-sims.sh --self-test
+python3 -I ci/ui_test_shards.py --self-test
+python3 -I ci/affected_packages.py --self-test
 ruby -c ci/asc_jwt.rb
 ruby -c ci/select_testflight_build_number.rb
 ruby -c ci/attach_testflight_groups.rb

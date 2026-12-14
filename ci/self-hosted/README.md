@@ -106,9 +106,13 @@ removes what can be rebuilt:
   keep it above the heartbeat's 12 GB with room for one build, or every job starts cold)
 - daily run only, and only while no runner instance runs a job (`ci-sims.sh purge-idle`):
   CI simulators that are not booted (`hc-ci-*` devices a cancelled job left behind, and the
-  retired `ci-iphone` / `ci-ipad` devices) and not-booted clones in the XCTest device set. The
-  log records free space before and after; `du` over-counts simulator clones because they share
-  APFS blocks
+  retired `ci-iphone` / `ci-ipad` devices) and not-booted clones in the XCTest device set, then
+  the per-UDID launchd directories under `/private/var/tmp` of simulators that no longer exist in
+  either device set (deleted by hand or by Xcode; 286 of them, 478 MB, had piled up). Nothing is
+  removed if either device list fails or the default set is empty, and a directory that holds a
+  socket (a running simulator, for example an Xcode Preview from another device set) or changed
+  in the last day (`HC_SIMS_PRUNE_MIN_AGE_MIN`, 1440) is kept. The log records free space before and after; `du`
+  over-counts simulator clones because they share APFS blocks
 
 The job-completed hook's output appears in the job log, which is public, so the script prints
 only a one-line summary without paths, and its standard error goes to the log file as well (`disk cleanup: 21 GB -> 24 GB free; build cache cleared:

@@ -1413,7 +1413,8 @@ struct AppStoreTests {
         #expect(await demoStore.actOnFollowUp(messageId: "d-1", action: .steer) == true)
         #expect(demoStore.activeFollowUps.map(\.id) == ["d-2"])
         await demoStore.loadSessionContent(workspaceJid: demoWs, sessionId: demoSid, key: demoKey, generation: demoStore.loginGeneration)
-        #expect(demoStore.activeMessages.contains(where: { $0.id == "d-1" && $0.content == "第一条（已改）" }))
+        let editedFollowUpShown = demoStore.activeMessages.contains { $0.id == "d-1" && $0.content == "第一条（已改）" }
+        #expect(editedFollowUpShown)
 
         #expect(await demoStore.actOnFollowUp(messageId: "d-2", action: .cancel) == true)
         #expect(demoStore.activeFollowUps.isEmpty)

@@ -127,7 +127,7 @@ App 升级（如 TestFlight Build N → Build N+1）必须能无崩溃读取旧�
 
 - **严禁直接向 `main` 推送未经评审的大改代码**：所有修复与新功能均从 `main` 切分支（`fix/...`、`feat/...`、`chore/...`），通过 PR 合入。
 - **PR 必须通过全部 CI Job**：
-  - `Repository checks`（Linux 托管 runner：隐私/安全检查、`ci/check_engineering_guards.sh`、`ci/check_crash_guards.sh`、原生 UX 基线、CI 脚本自测；macOS job 等它通过才开始，失败时 `SwiftPM Unit Tests` 一并标红）
+  - `Repository checks`（Linux 托管 runner：隐私/安全检查、workflow 静态检查（`ci/actionlint.sh`，固定版本并校验 sha256，本地 `ci/run_all_tests.sh` 也跑）、`ci/check_engineering_guards.sh`、`ci/check_crash_guards.sh`、原生 UX 基线、CI 脚本自测；macOS job 等它通过才开始，失败时 `SwiftPM Unit Tests` 一并标红）
   - `SwiftPM Unit Tests`（4 包 Debug 单测）
   - `Xcode 27 Build`（iOS 27 Simulator 编译全部可选扩展 + macOS 原生 target 编译，不启动模拟器）
   - 模拟器 UI 测试（iPhone + iPad XCUITest + 运行时故障审计）和 SwiftPM Release `-O` 不在 PR 上跑，发版时对要发的提交跑一次。

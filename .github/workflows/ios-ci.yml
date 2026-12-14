@@ -94,7 +94,7 @@ concurrency:
   # never cancel an in-flight PR build on the same branch.
   group: ios-ci-${{ inputs.ref && format('release-{0}-{1}', inputs.ref, inputs.ui_scope || 'full') || (github.event_name == 'workflow_dispatch' && format('dispatch-{0}-{1}', github.ref, github.run_id) || github.ref) }}
   # Called from a release or manual dispatch: never cancel. Pull requests and main: a newer push replaces the run.
-  cancel-in-progress: ${{ !inputs.ref && github.event_name != 'workflow_dispatch' }}
+  cancel-in-progress: ${{ !(inputs.ref || github.event_name == 'workflow_dispatch') }}
 
 permissions:
   contents: read
@@ -226,6 +226,10 @@ jobs:
             echo "Found private IP or key material in tracked source" >&2
             exit 1
           fi
+
+      - name: Lint workflows (actionlint, pinned)
+        # GitHub rejects a workflow with a broken expression outright (no run, no error on the PR).
+        run: bash ci/actionlint.sh
 
       - name: Check CI helper scripts & workflow YAML syntax
         run: |
@@ -362,7 +366,7 @@ jobs:
           if [ "$jobs" -gt 0 ]; then set -- ${@+"$@"} -j "$jobs"; fi
           nice_cmd=(); if [ "$HC_RUNNER_ENVIRONMENT" = "self-hosted" ]; then nice_cmd=(nice -n 10); fi
           swift --version
-          ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${@+"$@"} --enable-code-coverage
+          ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${@+"$@"}
           if [ -n "$FULL" ]; then ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${@+"$@"} -c release; fi
 
       - name: Run supporting package unit tests (Diagnostics, Core, Demo, Session, Voice, DesignSystem)

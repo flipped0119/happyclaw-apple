@@ -71,7 +71,8 @@ struct FullStackE2ETests {
         await store.loadTurnTrace(for: historicalReply)
         let resolvedHistSteps = try #require(store.turnTrace(for: historicalReply)?.resolvedSteps)
         #expect(resolvedHistSteps.contains(where: { $0.kind == .thinking && ($0.text?.contains("历史深度思考") ?? false) }))
-        #expect(resolvedHistSteps.contains(where: { $0.kind == .tool && $0.toolName == "AskUserQuestion" }))
+        let hasQuestionToolStep = resolvedHistSteps.contains { $0.kind == .tool && $0.toolName == "AskUserQuestion" }
+        #expect(hasQuestionToolStep)
         let questionStep = try #require(resolvedHistSteps.first(where: { $0.toolName == "AskUserQuestion" }))
         #expect(questionStep.questions?.first?.options == ["继续发布", "先看日志"])
         #expect(questionStep.questions?.first?.multiSelect == false)

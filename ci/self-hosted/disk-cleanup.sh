@@ -359,12 +359,12 @@ self_test() {
   mkdir -p "$tmp/multi/actions-runner-happyclaw-apple/bin" "$tmp/multi/actions-runner-happyclaw-apple/DerivedData/ios-sim" \
     "$tmp/multi/actions-runner-happyclaw-apple-2/bin" "$tmp/multi/actions-runner-happyclaw-apple-2/DerivedData/ios-sim"
   echo 5 > "$tmp/free"
-  env -i PATH="$PATH" HOME="$tmp/multi" HC_CLEANUP_LOG="$tmp/multi.log" HC_CLEANUP_CONFIG=/nonexistent \
+  env -i PATH="$PATH" HOME="$tmp/multi" HC_SIMS_STORE_ROOT="$tmp/sim-store" HC_CLEANUP_LOG="$tmp/multi.log" HC_CLEANUP_CONFIG=/nonexistent \
     HC_CLEANUP_TEST_FREE_GB="$tmp/free" HC_CLEANUP_SKIP_SIMCTL=1 bash "$SCRIPT_PATH" >/dev/null
   check "the daily run cleans every runner instance" \
     '[ ! -e "$tmp/multi/actions-runner-happyclaw-apple/DerivedData" ] && [ ! -e "$tmp/multi/actions-runner-happyclaw-apple-2/DerivedData" ]'
   mkdir -p "$tmp/multi/actions-runner-happyclaw-apple/DerivedData/ios-sim" "$tmp/multi/actions-runner-happyclaw-apple-2/DerivedData/ios-sim"
-  env -i PATH="$PATH" HOME="$tmp/multi" HC_RUNNER_DIR="$tmp/multi/actions-runner-happyclaw-apple-2" HC_CLEANUP_LOG="$tmp/multi.log" \
+  env -i PATH="$PATH" HOME="$tmp/multi" HC_SIMS_STORE_ROOT="$tmp/sim-store" HC_RUNNER_DIR="$tmp/multi/actions-runner-happyclaw-apple-2" HC_CLEANUP_LOG="$tmp/multi.log" \
     HC_CLEANUP_CONFIG=/nonexistent HC_CLEANUP_TEST_FREE_GB="$tmp/free" HC_CLEANUP_SKIP_SIMCTL=1 HC_CLEANUP_FROM_HOOK=1 \
     bash "$SCRIPT_PATH" >/dev/null
   check "the hook leaves the other instance's build cache alone" \
@@ -381,14 +381,14 @@ self_test() {
     echo 'exit 0'
   } > "$tmp/simbin/xcrun"
   chmod +x "$tmp/simbin/xcrun"; rm -f "$tmp/sim-calls"
-  env -i PATH="$PATH" HOME="$tmp/multi" HC_CLEANUP_LOG="$tmp/multi.log" HC_CLEANUP_CONFIG=/nonexistent \
+  env -i PATH="$PATH" HOME="$tmp/multi" HC_SIMS_STORE_ROOT="$tmp/sim-store" HC_CLEANUP_LOG="$tmp/multi.log" HC_CLEANUP_CONFIG=/nonexistent \
     HC_CLEANUP_TEST_FREE_GB="$tmp/free" HC_CLEANUP_TEST_BIN="$tmp/simbin" bash "$SCRIPT_PATH" >/dev/null
   check "the daily run deletes idle CI simulators only" \
     'grep -q "^simctl delete CCCC0001" "$tmp/sim-calls" && ! grep -q "CCCC0002" "$tmp/sim-calls"'
   check "the daily run logs free space around the simulator purge" \
-    'grep -q "ci simulators: deleted 1 idle, 0 test clones; free space 5 GB -> 5 GB" "$tmp/multi.log"'
+    'grep -q "ci simulators: deleted 1 idle, 0 test clones, 0 orphaned launchd directories; free space 5 GB -> 5 GB" "$tmp/multi.log"'
   rm -f "$tmp/sim-calls"
-  env -i PATH="$PATH" HOME="$tmp/multi" HC_RUNNER_DIR="$tmp/multi/actions-runner-happyclaw-apple" \
+  env -i PATH="$PATH" HOME="$tmp/multi" HC_SIMS_STORE_ROOT="$tmp/sim-store" HC_RUNNER_DIR="$tmp/multi/actions-runner-happyclaw-apple" \
     HC_CLEANUP_LOG="$tmp/multi.log" HC_CLEANUP_CONFIG=/nonexistent HC_CLEANUP_TEST_FREE_GB="$tmp/free" \
     HC_CLEANUP_TEST_BIN="$tmp/simbin" HC_CLEANUP_FROM_HOOK=1 bash "$SCRIPT_PATH" >/dev/null
   check "the hook never purges idle simulators" '! grep -q "^simctl delete CCCC" "$tmp/sim-calls" 2>/dev/null'

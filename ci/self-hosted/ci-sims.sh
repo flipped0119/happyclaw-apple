@@ -14,8 +14,10 @@
 #                                          that instance's own job or its job-completed hook: an
 #                                          instance runs one job at a time.
 #   ci-sims.sh purge-idle                  delete CI simulators of any instance that are not booted,
-#                                          and not-booted clones in the XCTest device set (daily run,
-#                                          only while no job is running)
+#                                          and not-booted clones in the XCTest device set, then the
+#                                          launchd directories of simulators that no longer exist in
+#                                          either set (deleted by hand or by Xcode; daily run, only
+#                                          while no job is running)
 #   ci-sims.sh --self-test
 #
 # Standard output gets one summary line without paths (job logs are public).
@@ -71,6 +73,52 @@ delete_udids() {
   echo "$n"
 }
 
+# prune_stores: remove launchd directories whose UDID is in neither device set. Both lists must
+# succeed and the default set must not be empty: a failed or wrong-HOME list would make every
+# directory look orphaned. Simulators in other device sets (Xcode Previews, playgrounds,
+# `simctl --set <path>`) are not listed, so a directory is also kept while it holds a socket (a
+# running simulator's syslog) or was modified within PRUNE_MIN_AGE_MIN (one day). Prints the count.
+PRUNE_MIN_AGE_MIN="${HC_SIMS_PRUNE_MIN_AGE_MIN:-1440}"
+prune_stores() {
+  local known testing d u found n=0
+  case "$PRUNE_MIN_AGE_MIN" in ''|*[!0-9]*) echo 0; return 0 ;; esac
+  known="$("$XCRUN" simctl list devices -j 2>/dev/null | udids_of)" || { echo 0; return 0; }
+  [ -n "$known" ] || { echo 0; return 0; }
+  testing="$("$XCRUN" simctl --set testing list devices -j 2>/dev/null | udids_of)" || { echo 0; return 0; }
+  known="$known
+$testing"
+  for d in "$STORE_ROOT"/com.apple.CoreSimulator.SimDevice.*; do
+    [ -d "$d" ] || continue
+    u="${d##*.}"
+    case "$u" in *[!A-Fa-f0-9-]*|'') continue ;; esac
+    [ "${#u}" -eq 36 ] || continue
+    printf '%s\n' "$known" | grep -qix "$u" && continue
+    # A find that fails (unreadable entry, unsupported option) keeps the directory.
+    found="$(find "$d" -type s -print -quit 2>/dev/null)" || continue
+    [ -z "$found" ] || continue
+    found="$(find "$d" -newermt "-${PRUNE_MIN_AGE_MIN} minutes" -print -quit 2>/dev/null)" || continue
+    [ -z "$found" ] || continue
+    rm -rf "$d" && n=$((n + 1))
+  done
+  echo "$n"
+}
+
+# udids_of < simctl-json: every UDID in the list; fails on input that is not a device list.
+udids_of() {
+  "$PY" -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+    devices = data["devices"]
+except Exception:
+    sys.exit(1)
+for group in devices.values():
+    for d in group:
+        if d.get("udid"):
+            print(d["udid"])
+'
+}
+
 valid_instance() { case "$1" in ''|*[!A-Za-z0-9]*) return 1 ;; *) return 0 ;; esac; }
 
 main() {
@@ -99,7 +147,8 @@ main() {
         case "$u" in *[!A-Fa-f0-9-]*) continue ;; esac
         "$XCRUN" simctl --set testing delete "$u" >/dev/null 2>&1 && t=$((t + 1))
       done
-      echo "ci simulators: deleted ${n} idle, ${t} test clones"
+      local p; p="$(prune_stores)"
+      echo "ci simulators: deleted ${n} idle, ${t} test clones, ${p} orphaned launchd directories"
       ;;
     --self-test) self_test ;;
     *) echo "usage: ci-sims.sh delete <udid>... | purge-instance <instance> [keep-prefix] | purge-idle | --self-test" >&2; return 2 ;;
@@ -163,6 +212,37 @@ EOF
   main delete AAAA0006-0000-0000-0000-000000000006 >/dev/null
   check "delete removes the deleted device's launchd directory only" \
     "$(ls "$STORE_ROOT" | tr '\n' ' ')" "com.apple.CoreSimulator.SimDevice.AAAA0009-0000-0000-0000-000000000009 "
+  # Orphan candidates: CCCC0001 (old), cccc0002 (old, lower case), CCCC0003 (recently modified),
+  # CCCC0004 (old, holds a socket); BBBB0002 is a test clone.
+  local s="$STORE_ROOT/com.apple.CoreSimulator.SimDevice"
+  store_fixture() {
+    rm -rf "$STORE_ROOT"; mkdir -p "$s.CCCC0001-0000-0000-0000-000000000001" "$s.cccc0002-0000-0000-0000-000000000002" \
+      "$s.CCCC0003-0000-0000-0000-000000000003" "$s.CCCC0004-0000-0000-0000-000000000004" \
+      "$s.BBBB0002-0000-0000-0000-000000000002" "$s.AAAA0009-0000-0000-0000-000000000009" "$STORE_ROOT/unrelated"
+    # Relative path: AF_UNIX paths are limited to 104 bytes on macOS.
+    (cd "$s.CCCC0004-0000-0000-0000-000000000004" && "$PY" -c 'import socket; socket.socket(socket.AF_UNIX).bind("sock")')
+    touch -t 200001010000 "$s.CCCC0001-0000-0000-0000-000000000001" "$s.cccc0002-0000-0000-0000-000000000002" \
+      "$s.CCCC0004-0000-0000-0000-000000000004" "$s.CCCC0004-0000-0000-0000-000000000004/sock" \
+      "$s.BBBB0002-0000-0000-0000-000000000002" "$s.AAAA0009-0000-0000-0000-000000000009"
+  }
+  store_left() { ls "$STORE_ROOT" | sed -E 's/^com\.apple\.CoreSimulator\.SimDevice\.([0-9A-Fa-f]{8})-.*/\1/' | LC_ALL=C sort | tr '\n' ' '; }
+  store_fixture; main purge-idle >/dev/null
+  check "idle purge removes old, socket-free launchd directories of devices in neither set" \
+    "$(store_left)" "AAAA0009 BBBB0002 CCCC0003 CCCC0004 unrelated "
+  cp "$tmp/testing.json" "$tmp/json.ok"
+  store_fixture; echo "not json" > "$tmp/testing.json"; main purge-idle >/dev/null; cp "$tmp/json.ok" "$tmp/testing.json"
+  check "a failed testing-set list removes no launchd directory" "$(store_left)" \
+    "AAAA0009 BBBB0002 CCCC0001 CCCC0003 CCCC0004 cccc0002 unrelated "
+  cp "$tmp/devices.json" "$tmp/json.ok"
+  store_fixture; echo "not json" > "$tmp/devices.json"; main purge-idle >/dev/null; cp "$tmp/json.ok" "$tmp/devices.json"
+  check "a failed default-set list removes no launchd directory" "$(store_left)" \
+    "AAAA0009 BBBB0002 CCCC0001 CCCC0003 CCCC0004 cccc0002 unrelated "
+  store_fixture; echo '{"devices": {}}' > "$tmp/devices.json"; main purge-idle >/dev/null; cp "$tmp/json.ok" "$tmp/devices.json"
+  check "an empty default set (wrong HOME) removes no launchd directory" "$(store_left)" \
+    "AAAA0009 BBBB0002 CCCC0001 CCCC0003 CCCC0004 cccc0002 unrelated "
+  store_fixture; PRUNE_MIN_AGE_MIN=abc; main purge-idle >/dev/null; PRUNE_MIN_AGE_MIN=1440
+  check "an invalid minimum age removes no launchd directory" "$(store_left)" \
+    "AAAA0009 BBBB0002 CCCC0001 CCCC0003 CCCC0004 cccc0002 unrelated "
   if main purge-instance 'x;y' >/dev/null 2>&1; then check "invalid instance refused" 0 2; else echo "ok: invalid instance refused"; fi
   if grep -q 'shutdown all' "$tmp/calls"; then check "never shuts down all simulators" 1 0; fi
   rm -rf "$tmp"
