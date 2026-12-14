@@ -43,6 +43,11 @@ struct MacChatTableCoordinatorTests {
         func resize(width: CGFloat, height: CGFloat) {
             scrollView.frame = NSRect(x: 0, y: 0, width: width, height: height)
             scrollView.tile()
+            // The coordinator hears about the new clip size through NSView's frame-changed
+            // notification. Offscreen, under a busy full parallel run, that notification did not
+            // always arrive before the next assertion (2026-12-13/14, CI and release runs), leaving
+            // the old width. Deliver it directly; a second call at the same width changes nothing.
+            coordinator.clipFrameDidChange()
         }
 
         func view(_ rows: [ChatTableRow], fresh: Set<String> = []) -> MacChatTableView {
