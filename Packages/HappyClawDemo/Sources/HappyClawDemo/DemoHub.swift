@@ -48,6 +48,10 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         /// Huge code blocks (300 and 1,500 lines) near the end of the stress session, and long
         /// streamed replies that are mostly one big code block (`--demo-stress-code`).
         public var hugeCodeBlocks: Bool
+        /// Appends a reply with a table and a code block wider than the screen to the primary
+        /// session (`--demo-wide-content`), for horizontal-scroll versus swipe-to-quote and page
+        /// scrolling UI tests.
+        public var wideContent: Bool
 
         public init(
             replyStepDelayMs: Int = 180,
@@ -64,7 +68,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             autoStreamDelaySeconds: Int? = nil,
             autoStreamTurns: Int = 1,
             streamTokenIntervalMs: Int = 35,
-            hugeCodeBlocks: Bool = false
+            hugeCodeBlocks: Bool = false,
+            wideContent: Bool = false
         ) {
             self.replyStepDelayMs = max(0, replyStepDelayMs)
             self.longHistoryCount = longHistoryCount
@@ -81,6 +86,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             self.autoStreamTurns = min(max(1, autoStreamTurns), 20)
             self.streamTokenIntervalMs = min(max(1, streamTokenIntervalMs), 2_000)
             self.hugeCodeBlocks = hugeCodeBlocks
+            self.wideContent = wideContent
         }
 
         public static let standard = Configuration()
@@ -126,7 +132,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                 autoStreamDelaySeconds: autoStream,
                 autoStreamTurns: intValue("--demo-autostream-turns=") ?? 1,
                 streamTokenIntervalMs: intValue("--demo-token-ms=") ?? 35,
-                hugeCodeBlocks: arguments.contains("--demo-stress-code")
+                hugeCodeBlocks: arguments.contains("--demo-stress-code"),
+                wideContent: arguments.contains("--demo-wide-content")
             )
         }
         #endif
@@ -288,6 +295,9 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                     if let count = config.longHistoryCount, count > 0 {
                         seeded.append(contentsOf: Self.makeLongHistory(count: count, chatJid: primaryKey))
                     }
+                    if config.wideContent {
+                        seeded.append(contentsOf: Self.makeWideContentTurn(chatJid: primaryKey))
+                    }
                 }
                 #else
                 seeded = HappyClawFixtures.initialMessages.map { $0.with { $0.chatJid = primaryKey } }
@@ -371,6 +381,48 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                 messages[idx] = messages[idx].with { $0.ingestSequence = seq }
             }
         }
+
+        #if DEBUG
+        /// Marker texts the swipe and scroll UI tests look for (`--demo-wide-content`).
+        public enum WideContentMarkers {
+            public static let intro = "宽内容滑动测试：这条回复里有一段很长的代码和一张比屏幕宽的表格。"
+            public static let codeMarker = "代码块横向滚动标记"
+            public static let tableLead = "下面这张表格比屏幕宽，可以左右滑动查看全部列。"
+            public static let firstColumnHeader = "对比项"
+            public static let lastColumnHeader = "表尾列标记"
+            public static let firstCell = "第一行"
+            public static let closing = "正文结尾段落：在这段文字上左滑应当引用这条回复。"
+        }
+
+        static func makeWideContentTurn(chatJid: String) -> [ChatMessage] {
+            typealias M = WideContentMarkers
+            let longLine = "let marker = \"\(M.codeMarker)\" + " + String(repeating: "\"很长的一行代码\" + ", count: 10) + "\"结尾\""
+            var table = [
+                "| \(M.firstColumnHeader) | 修复前的表现说明 | 修复后的表现说明 | 影响到的范围 | 验证方式与结果 | \(M.lastColumnHeader) |",
+                "| --- | --- | --- | --- | --- | --- |",
+            ]
+            for (index, name) in ["第一行", "第二行", "第三行", "第四行", "第五行"].enumerated() {
+                table.append("| \(name) | 左滑表格会唤起引用助手回复 | 左滑只滚动表格本身 | 对话页全部消息 | 端到端测试第 \(index + 1) 项通过 | 尾列 \(index + 1) |")
+            }
+            let reply = [
+                M.intro,
+                "```swift\n// 横向滚动代码块\n\(longLine)\nprint(marker)\n```",
+                M.tableLead,
+                table.joined(separator: "\n"),
+                M.closing,
+            ].joined(separator: "\n\n")
+            return [
+                ChatMessage(
+                    id: "demo-wide-user", chatJid: chatJid, sender: "demo-user-01", senderName: "我",
+                    content: "给我一张对比表，列多一点。", timestamp: "2026-12-07T09:00:00Z", isFromMe: false
+                ),
+                ChatMessage(
+                    id: "demo-wide-reply", chatJid: chatJid, sender: "happyclaw", senderName: "HappyClaw",
+                    content: reply, timestamp: "2026-12-07T09:00:05Z", isFromMe: true, sourceKind: "sdk_final"
+                ),
+            ]
+        }
+        #endif
 
         static func makeLongHistory(count: Int, chatJid: String) -> [ChatMessage] {
             (0..<count).map { index in
