@@ -561,24 +561,9 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
     }
 }
 
-/// UI tests only: `--ui-test-no-swipe-quote` leaves swipe-to-quote off every row, to compare
-/// scrolling with and without its drag gesture.
-private let hcSwipeToQuoteDisabledForUITest: Bool = {
-    #if DEBUG
-    ProcessInfo.processInfo.arguments.contains("--ui-test-no-swipe-quote")
-    #else
-    false
-    #endif
-}()
-
 private extension View {
-    @ViewBuilder
     func hcSwipeLeftToQuote(enabled: Bool, onQuote: @escaping () -> Void) -> some View {
-        if hcSwipeToQuoteDisabledForUITest {
-            self
-        } else {
-            modifier(HCSwipeLeftToQuoteModifier(enabled: enabled, onQuote: onQuote))
-        }
+        modifier(HCSwipeLeftToQuoteModifier(enabled: enabled, onQuote: onQuote))
     }
 }
 #endif
