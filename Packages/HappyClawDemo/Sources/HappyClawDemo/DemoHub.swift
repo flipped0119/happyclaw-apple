@@ -391,6 +391,9 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             public static let tableReplyID = "demo-wide-table"
             /// A reply that is one code block with a line wider than any screen.
             public static let codeReplyID = "demo-wide-code"
+            /// A long reply (over `HCAnswerParts.minimumBytes`) that ends with the wide table: the list
+            /// draws it as several part rows, the table in the last one, as in a real long answer.
+            public static let longReplyID = "demo-wide-long"
             /// A plain prose reply, the newest message.
             public static let proseReplyID = "demo-wide-prose"
         }
@@ -409,6 +412,9 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             let longLine = "let marker = \"代码块横向滚动标记\" + " + String(repeating: "\"很长的一行代码\" + ", count: 12) + "\"结尾\""
             let codeReply = (0..<8).map { "\($0 == 0 ? longLine : "let v\($0) = transform(input.items[\($0)], factor: \($0 + 1), label: \"第 \($0) 步的说明文字比较长\")")" }
             let codeText = "```swift\n" + codeReply.joined(separator: "\n") + "\n```"
+            let longReply = ((1...30).map { "长回复第 \($0) 段：这是一段较长的正文，用来让这条回复超过分段阈值，被列表拆成几行分别显示，表格落在最后一段里。" }
+                + ["长回复末尾的宽表格：", table.joined(separator: "\n")])
+                .joined(separator: "\n\n")
             let prose = (1...5).map { "正文第 \($0) 段：在这段文字上左滑应当引用这条回复，上下拖动应当滚动整个对话。" }
                 .joined(separator: "\n\n")
             func reply(_ id: String, _ content: String, _ second: Int) -> ChatMessage {
@@ -420,6 +426,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                             content: "给我一张对比表、一段代码和一段说明。", timestamp: "2026-12-07T09:00:00Z", isFromMe: false),
                 reply(WideContent.tableReplyID, tableReply, 5),
                 reply(WideContent.codeReplyID, codeText, 10),
+                reply(WideContent.longReplyID, longReply, 12),
                 reply(WideContent.proseReplyID, prose, 15),
             ]
         }
