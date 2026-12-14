@@ -490,7 +490,9 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
             content
                 .coordinateSpace(HCSwipeToQuoteSpace.space)
                 .onPreferenceChange(HCSwipeToQuoteExclusionKey.self) { excluded = $0 }
-                .offset(x: offset)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("chat-row-swipe-content")
+                .offset(x: offset + (ProcessInfo.processInfo.arguments.contains("--ui-test-stuck-swipe-offset") ? -40 : 0))
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 16, coordinateSpace: HCSwipeToQuoteSpace.space)
                         .updating($gestureAlive) { _, state, _ in state = true }
