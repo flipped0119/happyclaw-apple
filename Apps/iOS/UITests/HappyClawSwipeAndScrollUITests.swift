@@ -255,14 +255,15 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
         return row
     }
 
-    /// How far the part of a row that moves with a swipe sits left of the row itself (0 at rest).
-    /// `nil` when the row is not in the accessibility tree.
+    /// How far left the row is drawn by its swipe (0 at rest), read from the DEBUG-only
+    /// `chat-row-swipe-offset` probe: accessibility frames do not follow SwiftUI's `.offset`, so a
+    /// frame comparison could never see a stuck row. `nil` when the row is not in the tree.
     @MainActor
     private func swipeShift(_ app: XCUIApplication, _ id: String) -> CGFloat? {
         let row = rowElement(app, id)
-        let moving = row.descendants(matching: .any).matching(identifier: "chat-row-swipe-content").firstMatch
-        guard row.exists, moving.exists else { return nil }
-        return row.frame.minX - moving.frame.minX
+        let probe = row.descendants(matching: .any).matching(identifier: "chat-row-swipe-offset").firstMatch
+        guard row.exists, probe.exists, let value = probe.value as? String, let offset = Double(value) else { return nil }
+        return CGFloat(-offset)
     }
 
     @MainActor

@@ -505,10 +505,7 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
 
             content
                 .onPreferenceChange(HCSwipeToQuoteExclusionKey.self) { excluded = $0 }
-                // The part that moves with the swipe, for the UI tests' stuck-row check (the row's
-                // own `chat-message-<id>` container does not move with `.offset`).
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("chat-row-swipe-content")
+                .modifier(HCSwipeToQuoteDebug.OffsetProbe(offset: offset))
                 .offset(x: offset)
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 16, coordinateSpace: HCSwipeToQuoteSpace.space)
@@ -564,9 +561,10 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
     }
 }
 
-/// UI tests only: `--ui-test-stuck-swipe-offset` shifts every row as a stuck swipe did, so the
-/// UI tests can prove their stuck-row detection sees such a row.
+/// UI tests only (DEBUG builds launched with `--demo-wide-content`).
 private enum HCSwipeToQuoteDebug {
+    /// `--ui-test-stuck-swipe-offset` shifts every row as a stuck swipe did, so the UI tests can
+    /// prove their stuck-row check sees such a row.
     static let stuckOffset: CGFloat = {
         #if DEBUG
         ProcessInfo.processInfo.arguments.contains("--ui-test-stuck-swipe-offset") ? -40 : 0
@@ -574,6 +572,35 @@ private enum HCSwipeToQuoteDebug {
         0
         #endif
     }()
+
+    static let reportsOffset: Bool = {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("--demo-wide-content")
+        #else
+        false
+        #endif
+    }()
+
+    /// Publishes the sideways offset the row is drawn at as an accessibility element
+    /// (`chat-row-swipe-offset`, value in points). Accessibility frames do not follow `.offset`,
+    /// so the UI tests read the applied offset itself.
+    struct OffsetProbe: ViewModifier {
+        let offset: CGFloat
+
+        func body(content: Content) -> some View {
+            if HCSwipeToQuoteDebug.reportsOffset {
+                content.overlay(alignment: .topLeading) {
+                    Color.clear.frame(width: 1, height: 1)
+                        .accessibilityElement()
+                        .accessibilityIdentifier("chat-row-swipe-offset")
+                        .accessibilityValue(String(format: "%.1f", Double(offset)))
+                        .allowsHitTesting(false)
+                }
+            } else {
+                content
+            }
+        }
+    }
 }
 
 private extension View {
