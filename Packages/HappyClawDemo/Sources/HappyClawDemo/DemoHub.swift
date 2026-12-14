@@ -397,20 +397,25 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         static func makeWideContentTurn(chatJid: String) -> [ChatMessage] {
             typealias M = WideContentMarkers
             let longLine = "let marker = \"\(M.codeMarker)\" + " + String(repeating: "\"很长的一行代码\" + ", count: 10) + "\"结尾\""
+            // Wider than an iPad's chat column too.
             var table = [
-                "| \(M.firstColumnHeader) | 修复前的表现说明 | 修复后的表现说明 | 影响到的范围 | 验证方式与结果 | \(M.lastColumnHeader) |",
-                "| --- | --- | --- | --- | --- | --- |",
+                "| \(M.firstColumnHeader) | 修复前的表现说明 | 修复后的表现说明 | 影响到的范围 | 验证方式与结果 | 涉及的平台与机型 | 发现问题的场景 | 备注与后续计划 | \(M.lastColumnHeader) |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
             ]
             for (index, name) in ["第一行", "第二行", "第三行", "第四行", "第五行"].enumerated() {
-                table.append("| \(name) | 左滑表格会唤起引用助手回复 | 左滑只滚动表格本身 | 对话页全部消息 | 端到端测试第 \(index + 1) 项通过 | 尾列 \(index + 1) |")
+                table.append("| \(name) | 左滑表格会唤起引用助手回复 | 左滑只滚动表格本身 | 对话页全部消息 | 端到端测试第 \(index + 1) 项通过 | iPhone 与 iPad 全部机型 | 长回复中间的宽表格 | 后续补充更多横向内容 | 尾列 \(index + 1) |")
             }
-            let reply = [
+            // Long prose before the table puts it far below the top of the message row, as in a
+            // real long reply: the row's own coordinates then differ a lot from the screen's.
+            let filler = (1...12).map { "第 \($0) 段说明：这是一段较长的正文，用来把表格推到长回复的中后部，和真实的长回复一样需要上下滚动才能看到全部内容。" }
+            let reply = ([
                 M.intro,
                 "```swift\n// 横向滚动代码块\n\(longLine)\nprint(marker)\n```",
+            ] + filler + [
                 M.tableLead,
                 table.joined(separator: "\n"),
                 M.closing,
-            ].joined(separator: "\n\n")
+            ]).joined(separator: "\n\n")
             return [
                 ChatMessage(
                     id: "demo-wide-user", chatJid: chatJid, sender: "demo-user-01", senderName: "我",

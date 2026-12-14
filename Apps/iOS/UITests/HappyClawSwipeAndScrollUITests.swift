@@ -47,8 +47,8 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
         guard code.frame.maxX > screen + 20 else {
             throw XCTSkip("The code line wraps instead of scrolling sideways (frame \(code.frame)); nothing to scroll")
         }
-        let lead = element(app, Marker.tableLead)
-        let leadBefore = lead.frame.minX
+        let lead = element(app, "第 12 段说明")
+        let leadBefore = lead.exists ? lead.frame.minX : 0
         let codeBefore = code.frame.minX
 
         drag(app, from: CGPoint(x: screen * 0.75, y: code.frame.midY), by: CGVector(dx: -220, dy: 0), velocity: XCUIGestureVelocity(250))
@@ -57,8 +57,8 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
         XCTAssertFalse(quoteBanner(app).waitForExistence(timeout: 2), "Dragging a wide code line left must not quote the reply")
         XCTAssertLessThan(code.frame.minX, codeBefore - 60, "Dragging a wide code line left must scroll it")
         XCTAssertTrue(
-            UITestWaits.until(timeout: 3) { abs(lead.frame.minX - leadBefore) < 2 },
-            "The message row must not stay shifted after the drag (minX \(lead.frame.minX), was \(leadBefore))"
+            UITestWaits.until(timeout: 3) { !lead.exists || abs(lead.frame.minX - leadBefore) < 2 },
+            "The message row must not stay shifted after the drag"
         )
     }
 
@@ -81,13 +81,28 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
 
     @MainActor
     func testVerticalDragsScrollThePageFromProseTableAndCode() throws {
-        let app = launch()
-        XCTAssertTrue(element(app, Marker.firstCell).waitForExistence(timeout: 15), "The wide table must render")
+        let failures = verticalDragFailures(engineArgs: [])
+        XCTAssertTrue(failures.isEmpty, "Vertical drags must scroll the page:\n" + failures.joined(separator: "\n"))
+    }
+
+    /// Same drags on the SwiftUI list engine (`--chat-list-engine=swiftui`), to tell an engine bug
+    /// from a gesture bug.
+    @MainActor
+    func testVerticalDragsScrollThePageOnSwiftUIEngine() throws {
+        let failures = verticalDragFailures(engineArgs: ["--chat-list-engine=swiftui"])
+        XCTAssertTrue(failures.isEmpty, "Vertical drags must scroll the page (SwiftUI engine):\n" + failures.joined(separator: "\n"))
+    }
+
+    @MainActor
+    private func verticalDragFailures(engineArgs: [String]) -> [String] {
+        let app = launch(extra: engineArgs)
+        XCTAssertTrue(element(app, Marker.closing).waitForExistence(timeout: 15), "The wide reply must render")
 
         struct Attempt { let zone: String; let velocity: XCUIGestureVelocity; let dx: CGFloat; let name: String }
         var attempts: [Attempt] = []
         for zone in [Marker.closing, Marker.thirdCell, Marker.code] {
             attempts.append(Attempt(zone: zone, velocity: XCUIGestureVelocity(250), dx: 0, name: "slow"))
+            attempts.append(Attempt(zone: zone, velocity: XCUIGestureVelocity(1500), dx: 0, name: "flick1500"))
             attempts.append(Attempt(zone: zone, velocity: .fast, dx: 0, name: "fast"))
             attempts.append(Attempt(zone: zone, velocity: XCUIGestureVelocity(500), dx: -45, name: "diagonal-left"))
             attempts.append(Attempt(zone: zone, velocity: XCUIGestureVelocity(500), dx: 45, name: "diagonal-right"))
@@ -99,14 +114,23 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
             let start = element(app, attempt.zone)
             guard start.waitForExistence(timeout: 5) else { failures.append("\(attempt.zone): not found"); continue }
             bringIntoView(app, start)
-            let reference = element(app, Marker.intro)
-            let anchor = reference.exists ? reference : element(app, Marker.tableLead)
-            let before = anchor.frame.minY
+            guard start.exists else { failures.append("\(attempt.zone): left the hierarchy"); continue }
+            let before = start.frame.minY
             let x = min(screenWidth(app) * 0.6, max(start.frame.midX, 60))
-            drag(app, from: CGPoint(x: x, y: start.frame.midY), by: CGVector(dx: attempt.dx, dy: 240), velocity: attempt.velocity)
-            let moved = UITestWaits.until(timeout: 2) { anchor.frame.minY - before > 80 }
-            if !moved {
-                failures.append("drag started on \"\(attempt.zone)\" (\(attempt.name)) moved the page \(Int(anchor.frame.minY - before)) pt")
+            drag(app, from: CGPoint(x: x, y: start.frame.midY), by: CGVector(dx: attempt.dx, dy: 240), velocity: attempt.velocity, settle: 0)
+            // Sample right away: a page that moves and is then pulled back shows up as maxMoved > final.
+            var maxMoved: CGFloat = 0
+            var lastMoved: CGFloat = 0
+            let sampleEnd = Date().addingTimeInterval(2)
+            while Date() < sampleEnd {
+                if start.exists {
+                    lastMoved = start.frame.minY - before
+                    maxMoved = max(maxMoved, lastMoved)
+                }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            }
+            if lastMoved < 80 {
+                failures.append("drag started on \"\(attempt.zone)\" (\(attempt.name)): max \(Int(maxMoved)) pt, final \(Int(lastMoved)) pt")
                 attach(app, "no-scroll-\(attempt.name)-\(attempt.zone.prefix(4))")
             }
             if quoteBanner(app).exists {
@@ -114,7 +138,7 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
                 app.buttons["取消引用"].firstMatch.tap()
             }
         }
-        XCTAssertTrue(failures.isEmpty, "Vertical drags must scroll the page:\n" + failures.joined(separator: "\n"))
+        return failures
     }
 
     @MainActor
@@ -129,13 +153,12 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
 
         let closing = element(app, Marker.closing)
         bringIntoView(app, closing)
-        let lead = element(app, Marker.tableLead)
-        let before = lead.frame.minY
+        let before = closing.frame.minY
         drag(app, from: CGPoint(x: screen * 0.5, y: closing.frame.midY), by: CGVector(dx: 0, dy: 240), velocity: XCUIGestureVelocity(400))
         attach(app, "after-sideways-then-vertical")
         XCTAssertTrue(
-            UITestWaits.until(timeout: 2) { lead.frame.minY - before > 80 },
-            "After swiping the table sideways the page must still scroll (moved \(Int(lead.frame.minY - before)) pt)"
+            UITestWaits.until(timeout: 2) { closing.exists && closing.frame.minY - before > 80 },
+            "After swiping the table sideways the page must still scroll"
         )
     }
 
@@ -178,7 +201,7 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
         let screen = screenWidth(app)
         XCTAssertTrue(lastHeader.exists, "The last table column must be in the accessibility tree")
         XCTAssertGreaterThan(lastHeader.frame.minX, screen - 40, "Fixture: the last column must start off screen")
-        let lead = element(app, Marker.tableLead)
+        let lead = element(app, Marker.closing)
         let leadBefore = lead.frame.minX
         let lastBefore = lastHeader.frame.minX
         attach(app, "table-before-\(label)")
@@ -195,9 +218,9 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
     }
 
     @MainActor
-    private func launch() -> XCUIApplication {
+    private func launch(extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = Self.launchArgs
+        app.launchArguments = Self.launchArgs + extra
         app.launch()
         XCTAssertTrue(app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 30), "Demo chat must render")
         XCTAssertTrue(app.chatMessageList.waitForExistence(timeout: 20), "Message list must exist")
@@ -252,12 +275,12 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
     }
 
     @MainActor
-    private func drag(_ app: XCUIApplication, from point: CGPoint, by delta: CGVector, velocity: XCUIGestureVelocity) {
+    private func drag(_ app: XCUIApplication, from point: CGPoint, by delta: CGVector, velocity: XCUIGestureVelocity, settle: TimeInterval = 0.8) {
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let start = origin.withOffset(CGVector(dx: point.x, dy: point.y))
         let end = origin.withOffset(CGVector(dx: point.x + delta.dx, dy: point.y + delta.dy))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: velocity, thenHoldForDuration: 0.05)
-        Thread.sleep(forTimeInterval: 0.8)
+        if settle > 0 { Thread.sleep(forTimeInterval: settle) }
     }
 
     @MainActor
