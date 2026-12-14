@@ -38,7 +38,7 @@ struct ConversationListScopeStateTests {
 
     private func makeStore() throws -> (AppStore, UserDefaults, String) {
         let suite = "io.happyclaw.conversation-list-scope.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         let store = AppStore(
             keychain: ConversationListCredentialStore(),
             userDefaults: defaults,
@@ -159,7 +159,7 @@ struct AppLockRejectedAuthenticationStateTests {
         outcomes: [AppLockCoordinator.AuthOutcome]
     ) throws -> (AppLockCoordinator, UserDefaults, String) {
         let suite = "io.happyclaw.app-lock-reject.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         let store = ConversationListLockStateStore(HCAppLockState(enabled: true, delaySeconds: 0, lastActiveAt: nil))
         let queue = OutcomeQueue(outcomes)
         let coordinator = AppLockCoordinator(
@@ -219,7 +219,7 @@ struct WorkspaceDirectoryStateAndActionIsolationTests {
 
     private func makeDirectoryStore() throws -> (AppStore, SceneSession, UserDefaults, String, URL) {
         let suite = "io.happyclaw.directory-state.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         let env = AppEnvironment(
@@ -482,7 +482,7 @@ struct CompactChatInboxNavigationStateTests {
     @Test("Opening and popping Chat inbox keeps selectedTab on .chat even when Platform is parked on .settings")
     func chatInboxBackStaysOnChatWhenPlatformParkedOnSettings() async throws {
         let suite = "io.happyclaw.compact-inbox.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         defer {

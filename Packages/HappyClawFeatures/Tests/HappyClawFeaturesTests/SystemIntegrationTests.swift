@@ -13,13 +13,13 @@ private struct SystemTestCredentials: CredentialStoring {
 @MainActor
 struct SystemIntegrationStoreTests {
     private func makeStore() -> AppStore {
-        let defaults = UserDefaults(suiteName: "b4-\(UUID())")!
+        let defaults = TestDefaults.suite(named: "b4-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         return AppStore(keychain: SystemTestCredentials(), userDefaults: defaults,
                         cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false, enableWebSocket: false)
     }
     @Test func demoWindowExpandsOnlyTheSelectedWorkspaceUntilToggled() async throws {
-        let defaults = UserDefaults(suiteName: "b4-demo-\(UUID())")!
+        let defaults = TestDefaults.suite(named: "b4-demo-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let env = AppEnvironment(
             keychain: SystemTestCredentials(),
@@ -46,7 +46,7 @@ struct SystemIntegrationStoreTests {
 
     @Test func windowsShareModelsButKeepSelectionDraftAndInspectorIndependent() async throws {
         let suite = "b4-multi-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -150,7 +150,7 @@ struct SystemIntegrationStoreTests {
     }
     @Test func concurrentWindowSendPreservesItsOwnDraft() async throws {
         let suite = "b4-concurrent-send-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -203,7 +203,7 @@ private actor RouteGate {
 @MainActor
 struct SystemRouteGenerationTests {
     @Test func newTaskReturningAfterLogoutCannotWriteIntoNextIdentity() async {
-        let defaults = UserDefaults(suiteName: "b4-route-\(UUID())")!
+        let defaults = TestDefaults.suite(named: "b4-route-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let gate = RouteGate()
         let transport = StubHTTPTransport { request in
@@ -241,7 +241,7 @@ struct SystemRouteGenerationTests {
 
     @Test func apnsPushCenterRecognizesCocoaCode3000AndEntitlementErrorsAcrossLocales() async throws {
         let suiteName = "hc-apns-test-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(named: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         // Locale-independent NSCocoaErrorDomain code 3000 (missing aps-environment entitlement)

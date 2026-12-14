@@ -54,7 +54,7 @@ private final class CountingCloudStore: KeyValueCloudStoring, @unchecked Sendabl
 struct DemoHubIntegrationTests {
     private func makeIsolatedDefaults() throws -> (UserDefaults, String) {
         let suite = "io.happyclaw.demo.integration.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         return (defaults, suite)
     }
 

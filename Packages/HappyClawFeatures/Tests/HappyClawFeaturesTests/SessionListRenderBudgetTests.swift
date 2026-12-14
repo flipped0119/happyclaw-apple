@@ -29,7 +29,7 @@ struct SessionListRenderBudgetTests {
 
     private func makeStore(sessionCount: Int = 240) throws -> (AppStore, UserDefaults, String) {
         let suite = "io.happyclaw.session-budget.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         let store = AppStore(
             keychain: SessionBudgetCredentialStore(),
             userDefaults: defaults,
@@ -241,7 +241,7 @@ struct SessionListRenderBudgetTests {
         expandAutomationGroups: Bool
     ) throws {
         let suite = "io.happyclaw.equiv.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = AppStore(
             keychain: SessionBudgetCredentialStore(),
@@ -373,7 +373,7 @@ struct SessionListRenderBudgetTests {
     @Test("In-place live status patch updates collapsed automation group failed/running counts without full rebuild")
     func livePatchUpdatesAutomationGroupCounts() throws {
         let suite = "io.happyclaw.auto-live.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = AppStore(
             keychain: SessionBudgetCredentialStore(),

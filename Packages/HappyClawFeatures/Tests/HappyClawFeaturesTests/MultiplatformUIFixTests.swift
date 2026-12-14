@@ -14,7 +14,7 @@ private struct MultiplatformFixTestCredentials: CredentialStoring {
 @MainActor
 struct MultiplatformUIFixTests {
     private func makeStore(suiteName: String) throws -> (store: AppStore, defaults: UserDefaults) {
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(named: suiteName))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let store = AppStore(
             keychain: MultiplatformFixTestCredentials(),
@@ -28,7 +28,7 @@ struct MultiplatformUIFixTests {
 
     @Test func sharedPreferencesPropagateBetweenEnvironmentAndSceneSessions() throws {
         let suite = "multiplatform-prefs-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -94,7 +94,7 @@ struct MultiplatformUIFixTests {
 
     @Test func pendingSystemRouteIsSharedBetweenEnvironmentAndSceneSessions() throws {
         let suite = "multiplatform-route-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -120,7 +120,7 @@ struct MultiplatformUIFixTests {
 
     @Test func apnsPushCenterBuffersDeepLinkUntilHandlerAttaches() throws {
         let suite = "multiplatform-apns-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let center = APNsPushCenter(userDefaults: defaults, infoDictionaryProvider: { [:] })

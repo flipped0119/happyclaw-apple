@@ -17,7 +17,7 @@ struct QA20261207Tests {
     private let transport = StubHTTPTransport()
 
     private func makeStore() -> AppStore {
-        let defaults = UserDefaults(suiteName: "qa1207-\(UUID())")!
+        let defaults = TestDefaults.suite(named: "qa1207-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let store = AppStore(
             keychain: QACredentials(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),

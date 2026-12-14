@@ -37,7 +37,7 @@ struct PreferencesStoreTests {
     @Test("旧语音偏好保留语言并兼容退役引擎，编辑后沿用原存储键")
     func preferencesStorePreservesLegacyVoicePreferences() throws {
         let suite = "hc-device-prefs-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
         defaults.set(Data(#"{"engine":"retired-fixture","language":"en"}"#.utf8), forKey: "happyclaw.apple.voice_preferences.v1")
@@ -57,7 +57,7 @@ struct PreferencesStoreTests {
     @Test("设备时钟回拨后外观仍能抵御旧云快照，接受远端更新不触发再次上传")
     func preferencesStoreKeepsAppearanceUpdateOrder() throws {
         let suite = "hc-appearance-prefs-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
         let legacy = AppearancePreferences(colorScheme: .midnight, appearanceMode: .dark)
@@ -89,7 +89,7 @@ struct PreferencesStoreTests {
     @Test("授权失败时钥匙串同步开关和旧存储值保持不变，允许重试")
     func preferencesStoreRollsBackFailedKeychainChange() throws {
         let suite = "hc-keychain-prefs-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
         defaults.set(false, forKey: "happyclaw.ios.icloud_keychain_enabled.v1")
@@ -114,7 +114,7 @@ struct PreferencesStoreTests {
     @Test("没有 KVS 能力时保留同步选项但不触发云请求")
     func preferencesStoreDoesNotRequestUnavailableCloud() throws {
         let suite = "hc-cloud-disabled-prefs-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
         defaults.set(false, forKey: "happyclaw.ios.icloud_sync_enabled.v1")
@@ -138,7 +138,7 @@ struct PreferencesStoreTests {
     @Test("服务器书签沿用原键，删除后旧快照不会复活，主动重新添加可以恢复")
     func deviceBookmarksKeepTombstonesAndAllowExplicitReAdd() throws {
         let suite = "hc-server-bookmark-prefs-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
         let time: TimeInterval = 50_000
@@ -163,7 +163,7 @@ struct PreferencesStoreTests {
     @Test("临时会话既不写真实云与钥匙串，也不改变原同步开关", arguments: [false, true])
     func ephemeralPreferencesNeverTouchCloudOrKeychain(initiallyEnabled: Bool) async throws {
         let suite = "hc-ephemeral-prefs-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
         defaults.set(true, forKey: PreferencesStore.iCloudSyncEnabledKey)

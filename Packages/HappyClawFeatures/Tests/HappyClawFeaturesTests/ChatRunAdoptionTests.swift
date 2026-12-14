@@ -8,7 +8,7 @@ import Testing
 @MainActor
 struct ChatRunAdoptionTests {
     private func makeStore() -> AppStore {
-        AppStore(keychain: AdoptionCredentials(), userDefaults: UserDefaults(suiteName: "hc-adopt-\(UUID())")!,
+        AppStore(keychain: AdoptionCredentials(), userDefaults: TestDefaults.suite(named: "hc-adopt-\(UUID())")!,
                  stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("hc-adopt-\(UUID())"),
                  autoRestore: false, enableWebSocket: false)
     }

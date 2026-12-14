@@ -31,7 +31,7 @@ struct ChatOpeningPhaseTests {
 
     @Test func slowSessionLoadShowsPlaceholderThenContent() async throws {
         let suite = "ChatOpeningPhaseTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let hub = DemoHub(configuration: .init(replyStepDelayMs: 0, longHistoryCount: 30, messageReadLatencyMs: 200))
         let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, autoRestore: false, enableWebSocket: false)

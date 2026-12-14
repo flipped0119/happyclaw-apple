@@ -17,7 +17,7 @@ private final class TimingTestCredentials: CredentialStoring, @unchecked Sendabl
 struct InteractionTimingTests {
     private func makeIsolatedEnvironment() throws -> (env: AppEnvironment, defaults: UserDefaults, suite: String) {
         let suite = "io.happyclaw.tests.timing.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let env = AppEnvironment(
             keychain: TimingTestCredentials(),

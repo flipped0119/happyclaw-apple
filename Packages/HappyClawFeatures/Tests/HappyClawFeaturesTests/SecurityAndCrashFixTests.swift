@@ -65,7 +65,7 @@ struct SecurityAndCrashFixTests {
 
     private func makeIsolatedDefaults() throws -> (UserDefaults, String) {
         let suite = "hc-security-fix-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.removePersistentDomain(forName: suite)
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         return (defaults, suite)
@@ -298,7 +298,7 @@ struct SecurityAndCrashFixTests {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let lockDefaultsSuite = "hc-security-lock-\(UUID().uuidString)"
-        let lockDefaults = try #require(UserDefaults(suiteName: lockDefaultsSuite))
+        let lockDefaults = try #require(TestDefaults.suite(named: lockDefaultsSuite))
         defer { lockDefaults.removePersistentDomain(forName: lockDefaultsSuite) }
 
         let appLock = AppLockCoordinator(userDefaults: lockDefaults, authenticator: { _ in .succeeded })
@@ -452,10 +452,10 @@ struct SecurityAndCrashFixTests {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let firstSuite = "hc-security-lock-a-\(UUID().uuidString)"
-        let firstDefaults = try #require(UserDefaults(suiteName: firstSuite))
+        let firstDefaults = try #require(TestDefaults.suite(named: firstSuite))
         defer { firstDefaults.removePersistentDomain(forName: firstSuite) }
         let secondSuite = "hc-security-lock-b-\(UUID().uuidString)"
-        let secondDefaults = try #require(UserDefaults(suiteName: secondSuite))
+        let secondDefaults = try #require(TestDefaults.suite(named: secondSuite))
         defer { secondDefaults.removePersistentDomain(forName: secondSuite) }
 
         let firstLock = AppLockCoordinator(userDefaults: firstDefaults, authenticator: { _ in .succeeded })

@@ -49,7 +49,7 @@ struct ShareCardImageLoaderTests {
 
     private func makeAppStore() -> AppStore {
         let suite = "share-card-images-\(UUID())"
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = TestDefaults.suite(named: suite)!
         defaults.removePersistentDomain(forName: suite)
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)

@@ -25,7 +25,7 @@ struct UsageSummaryScreenModelTests {
     @Test("打开页面才请求，刷新失败保留摘要，重试可恢复")
     func usageLoadsLazilyAndKeepsSnapshotOnFailure() async throws {
         let suite = "hc-usage-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let transport = StubHTTPTransport()
         let requests = LockedBox(0)
@@ -58,7 +58,7 @@ struct UsageSummaryScreenModelTests {
     @Test("缺少摘要端点时不显示加载错误或反复探测")
     func missingUsageEndpointFallsBackSilently() async throws {
         let suite = "hc-usage-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let requests = LockedBox(0)
         let transport = StubHTTPTransport()
@@ -79,7 +79,7 @@ struct UsageSummaryScreenModelTests {
     @Test("取消中的用量请求不显示错误或保留加载状态", arguments: [false, true])
     func cancelledUsageRequestIsSilent(cancelTask: Bool) async throws {
         let suite = "hc-usage-cancelled-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         let started = AsyncStream.makeStream(of: Void.self)
         let release = AsyncStream.makeStream(of: Void.self)
         defer {
@@ -112,7 +112,7 @@ struct UsageSummaryScreenModelTests {
     @Test("切换账号后不显示旧账号迟到的用量摘要")
     func lateUsageResponseCannotOverwriteNewAccount() async throws {
         let suite = "hc-usage-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         let started = AsyncStream.makeStream(of: Void.self)
         let release = AsyncStream.makeStream(of: Void.self)
         defer {

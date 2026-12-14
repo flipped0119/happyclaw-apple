@@ -191,4 +191,14 @@ if [[ -n "$FIXED_FONT_VIOLATIONS" ]]; then
   exit 1
 fi
 
+# 12. Test preferences hygiene: tests open UserDefaults suites only through TestDefaults.suite(named:),
+#     which removes each domain and its ~/Library/Preferences plist when the test process exits.
+#     Direct UserDefaults(suiteName:) in tests leaked one plist per run per test (110k files broke cfprefsd).
+DEFAULTS_MATCHES="$(grep -rn --include='*.swift' 'UserDefaults(suiteName:' Apps/*/Tests Apps/*/UITests Packages/*/Tests 2>/dev/null | grep -v '/TestDefaults.swift:' || true)"
+if [[ -n "$DEFAULTS_MATCHES" ]]; then
+  echo "ERROR: Tests must open UserDefaults suites with TestDefaults.suite(named:), not UserDefaults(suiteName:):" >&2
+  echo "$DEFAULTS_MATCHES" >&2
+  exit 1
+fi
+
 echo "All engineering & crash-safety guards passed."

@@ -76,7 +76,7 @@ struct StateReliabilityFixTests {
 
     private func makeIsolatedDefaults() throws -> (UserDefaults, String) {
         let suite = "io.happyclaw.state.reliability.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         return (defaults, suite)
     }

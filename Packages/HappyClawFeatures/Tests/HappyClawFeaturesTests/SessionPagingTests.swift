@@ -207,7 +207,7 @@ struct SessionPagingTests {
     private func makeStore(server: SessionPagingTransport.Server) throws -> (AppStore, () -> Void) {
         transport.reset(server: server)
         let suite = "io.happyclaw.tests.paging.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         let store = AppStore(
             keychain: PagingCredentialStore(), userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport,
@@ -226,7 +226,7 @@ struct SessionPagingTests {
     ) throws -> (env: AppEnvironment, session: AccountSession, sceneA: SceneSession, sceneB: SceneSession, cleanup: () -> Void) {
         transport.reset(server: server)
         let suite = "io.happyclaw.tests.paging.scenes.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let env = AppEnvironment(
             keychain: PagingCredentialStore(),

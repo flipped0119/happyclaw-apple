@@ -69,7 +69,7 @@ struct AppResumeControllerTests {
 
     private func makeStoreWithHost() throws -> (AppStore, UserDefaults, String, String) {
         let suite = "io.happyclaw.tests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         let store = AppStore(
             keychain: InMemoryCredentials(), userDefaults: defaults,
             cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport,

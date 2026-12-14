@@ -7,7 +7,7 @@ final class UITestResetHelperTests: XCTestCase {
     @MainActor
     func testResetForUITestingClearsBookmarksDefaultsKeychainAndOnDiskStores() throws {
         let suiteName = "io.happyclaw.tests.ui-reset.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suiteName))
         addTeardownBlock {
             defaults.removePersistentDomain(forName: suiteName)
         }

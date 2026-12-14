@@ -15,7 +15,7 @@ private struct ManagementCredentials: CredentialStoring {
 struct ManagementStoreTests {
     private func fixture() throws -> (AccountSession, StubHTTPTransport, () -> Void) {
         let suite = "hc-management-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         let url = try #require(URL(string: "https://management.example.com"))
         let transport = StubHTTPTransport()

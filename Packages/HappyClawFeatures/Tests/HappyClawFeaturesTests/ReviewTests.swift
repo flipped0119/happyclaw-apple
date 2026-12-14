@@ -34,7 +34,7 @@ struct ReviewTests {
     private let transport = StubHTTPTransport()
 
     func makeStore() -> AppStore {
-        let defaults = UserDefaults(suiteName: "b3-\(UUID())")!
+        let defaults = TestDefaults.suite(named: "b3-\(UUID())")!
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let store = AppStore(keychain: ReviewCredentials(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
             httpTransport: transport, stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("b3-\(UUID())"), autoRestore: false, enableWebSocket: false)

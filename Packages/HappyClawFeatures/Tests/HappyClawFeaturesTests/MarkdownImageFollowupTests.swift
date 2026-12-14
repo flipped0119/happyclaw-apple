@@ -108,7 +108,7 @@ struct MarkdownImageFollowupTests {
 
     private func makeAppStore() -> AppStore {
         let suite = "mdimg-\(UUID())"
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = TestDefaults.suite(named: suite)!
         defaults.removePersistentDomain(forName: suite)
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("mdimg-\(UUID())", isDirectory: true)
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)

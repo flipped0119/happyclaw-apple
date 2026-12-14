@@ -102,7 +102,7 @@ struct MacShellSnapshotTests {
 
     private func makeEnvironment() throws -> (env: AppEnvironment, defaults: UserDefaults, suite: String) {
         let suite = "io.happyclaw.tests.mac-snapshots.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
         let env = AppEnvironment(
             keychain: SnapshotCredentials(),

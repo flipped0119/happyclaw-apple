@@ -28,7 +28,7 @@ struct FullStackE2ETests {
         let server = try await LoopbackHappyClawServer()
         defer { server.stop() }
 
-        let defaults = UserDefaults(suiteName: "happyclaw.e2e.\(UUID().uuidString)")!
+        let defaults = TestDefaults.suite(named: "happyclaw.e2e.\(UUID().uuidString)")!
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
@@ -348,7 +348,7 @@ struct FullStackE2ETests {
         defer { server.stop() }
 
         let suiteName = "happyclaw.e2e.multiws.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(named: suiteName))
         let cacheDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("hc-e2e-multiws-\(UUID().uuidString)", isDirectory: true)
         defer {
@@ -442,7 +442,7 @@ struct FullStackE2ETests {
         defer { server.stop() }
 
         let suiteName = "happyclaw.e2e.completion.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(named: suiteName))
         let cacheDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("hc-e2e-completion-\(UUID().uuidString)", isDirectory: true)
         defer {

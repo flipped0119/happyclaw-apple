@@ -30,7 +30,7 @@ struct SessionStatusFilterTests {
 
     private func makeStore(sessionCount: Int = 240) throws -> (AppStore, UserDefaults, String) {
         let suite = "io.happyclaw.session-filter.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(named: suite))
         let store = AppStore(
             keychain: SessionFilterCredentialStore(),
             userDefaults: defaults,
