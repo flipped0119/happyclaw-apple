@@ -510,11 +510,6 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("chat-row-swipe-content")
                 .offset(x: offset)
-                // Reduce Motion: the row snaps back instead of springing; other animations in the
-                // row are left alone.
-                .transaction(value: drag.offset) { transaction in
-                    if reduceMotion { transaction.animation = nil }
-                }
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 16, coordinateSpace: HCSwipeToQuoteSpace.space)
                         .updating($drag) { value, state, transaction in
@@ -556,6 +551,11 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
         // excluded rects stayed in row coordinates, so a table deep in a long reply was not
         // excluded and quoted, and prose could land in a table's rect and not quote.
         .coordinateSpace(HCSwipeToQuoteSpace.space)
+        // Reduce Motion: the row and its icon snap back instead of springing; tied to the swipe's
+        // offset, so other animations in the row are left alone.
+        .transaction(value: drag.offset) { transaction in
+            if reduceMotion { transaction.animation = nil }
+        }
         .onChange(of: reached) { wasReached, isReached in
             guard drag.engaged == true, isReached, !wasReached, !didFireTriggerHaptic else { return }
             didFireTriggerHaptic = true
