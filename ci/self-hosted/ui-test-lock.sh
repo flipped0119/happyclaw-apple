@@ -6,6 +6,8 @@
 #
 #   ui-test-lock.sh acquire     wait until the lock is free and take it for this job
 #   ui-test-lock.sh release     give the lock back if this job holds it (safe to call twice)
+#   ui-test-lock.sh held        exit 0 if a live job holds the lock (read-only; lighter jobs such as
+#                               SwiftPM tests use it to run with fewer compile jobs meanwhile)
 #   ui-test-lock.sh --self-test run against a throwaway directory with stub holders
 #
 # The lock is a file created with O_EXCL (noclobber) that records the job's Runner.Worker process,
@@ -106,6 +108,16 @@ acquire() {
   done
 }
 
+# Read-only: does a live job hold the lock right now? Never takes over or removes anything.
+held() {
+  local holder age
+  [ -f "$LOCK" ] || return 1
+  holder="$(lock_pid)"
+  holder_alive "$holder" || return 1
+  age=$(( $(date +%s) - $(mtime "$LOCK" || date +%s) ))
+  [ "$age" -le "$MAX_AGE" ]
+}
+
 release() {
   local me
   me="$(owner_pid)" || return 0
@@ -130,8 +142,12 @@ self_test() {
   sleep 300 & a=$!
   sleep 300 & b=$!
 
+  run "$a" held; rc=$?
+  check "held reports a free lock as not held" '[ "$rc" -ne 0 ] && [ ! -e "$tmp/lock" ]'
   run "$a" acquire
   check "a free lock is taken at once" '[ "$(head -n 1 "$tmp/lock")" = "$a" ]'
+  run "$b" held; rc=$?
+  check "held reports a lock of a live job as held" '[ "$rc" -eq 0 ] && [ "$(head -n 1 "$tmp/lock")" = "$a" ]'
   run "$a" acquire
   check "taking it again from the same job succeeds" '[ $? -eq 0 ] && [ "$(head -n 1 "$tmp/lock")" = "$a" ]'
 
@@ -153,6 +169,8 @@ self_test() {
     '[ "$(cat "$tmp/b.rc")" = 0 ] && [ "$(head -n 1 "$tmp/lock")" = "$b" ]'
 
   kill "$b" 2>/dev/null; wait "$b" 2>/dev/null
+  run "$a" held; rc=$?
+  check "held ignores a lock whose job is gone and leaves it in place" '[ "$rc" -ne 0 ] && [ "$(head -n 1 "$tmp/lock")" = "$b" ]'
   HC_UI_LOCK_WAIT=5 run "$a" acquire; rc=$?
   check "a lock whose job is gone (cancelled job, crashed runner) is taken over" \
     '[ "$rc" -eq 0 ] && [ "$(head -n 1 "$tmp/lock")" = "$a" ]'
@@ -212,5 +230,6 @@ case "${1:-}" in
   --self-test) self_test; exit $? ;;
   acquire) acquire; exit $? ;;
   release) release; exit $? ;;
-  *) echo "Usage: $0 acquire|release | --self-test" >&2; exit 2 ;;
+  held) held; exit $? ;;
+  *) echo "Usage: $0 acquire|release|held | --self-test" >&2; exit 2 ;;
 esac

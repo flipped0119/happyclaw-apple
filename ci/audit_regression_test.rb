@@ -572,7 +572,11 @@ class AuditRegressionTest
     assert(project.match?(%r{path: Apps/iOS/TestPlans/Full\.xctestplan\n\s+defaultPlan: true}), 'Full plan must be the default')
     run = job['steps'].find { |s| s['run'].to_s.include?('ci/run_ios_smoke_and_audit.sh') }['run']
     assert_includes run, 'plan=Smoke'
-    assert_includes run, 'EXTRA_SIM_UDIDS="${SIM_UDID_IPAD:-}"'
+    # iPhone and iPad simulators go to the script as destinations (';') of slim simulators each.
+    assert_includes run, 'SIM_GROUPS="${SIM_UDID_SHARDS:-$SIM_UDID}${SIM_UDID_IPAD:+;${SIM_UDID_IPAD_SHARDS:-$SIM_UDID_IPAD}}"'
+    # Xcode's parallel-testing clones boot stock under new UDIDs that the log and crash audits never
+    # see (load 743 on the Mac); CI shards across its own slim simulators instead.
+    assert_includes run, 'PARALLEL_WORKERS=1'
     release = YAML.load_file(File.join(root, '.github/workflows/release.yml'))
     assert_equal 'smoke', release.dig('jobs', 'tests', 'with', 'ui_scope')
     nightly = YAML.load_file(File.join(root, '.github/workflows/ios-nightly.yml'))

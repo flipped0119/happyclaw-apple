@@ -232,6 +232,66 @@ runner instance busy, which is accepted.
 - `ui-test-lock.sh --self-test` runs in CI. To see who holds the lock: `cat` the lock file.
   To clear it by hand, delete the file.
 
+## Sharing the Mac with interactive use
+
+The Mac is also used by hand, so CI on it is sized to leave headroom rather than to finish first.
+A release once ran the iPhone smoke tests on 4 Xcode parallel-testing clones next to SwiftPM tests
+(3 packages × `-j 4`): load average 743 and 8.3 of 9.2 GB swap, and the Mac's own services stalled.
+
+**Slim simulators.** `ci/sim_slim.sh` disables 175 background daemons (`ci/sim-slim-labels.txt`,
+derived from [simslim](https://github.com/MobAI-App/simslim)) before a simulator's first boot.
+launchd_sim keeps a simulator's `disable` overrides on the host, per UDID
+(`/private/var/tmp/com.apple.CoreSimulator.SimDevice.<UDID>/disabled.plist`), and reads them at
+boot, so writing that file while the device is shut down makes it boot slim at once. Measured on
+this Mac (iPhone 18 Pro, iOS 27.2, 45 s after boot): 273 → 82 processes, 31.1 → 8.1 GB summed RSS,
+417 % → 37 % CPU; 20 s after boot the stock device was at 666 % CPU. `assistantd`, `gamed`,
+`sharingd`, `logd` and `diagnosticd` stay on (dictation, XCUITest launches, share sheets, the
+runtime log audit).
+
+**Own shards instead of Xcode clones.** Xcode's parallel testing clones the destination at test
+time; clones get new UDIDs, so they never inherit the overrides, boot stock while the tests wait
+(about 130 s of a 260 s smoke run), and the runtime log audit and the crash-report filter (both by
+UDID) never saw them. Now `.github/actions/ci-simulator` creates `count` slim simulators per
+destination that boot while the app builds, and `ci/run_ios_smoke_and_audit.sh` (`SIM_GROUPS`)
+runs one `xcodebuild test-without-building` per simulator on a share of the plan, then audits every
+one of them. `ci/ui_test_shards.py` balances the shares by the per-test durations this Mac measured
+(`~/Library/Caches/hc-apple-ci/ui-test-durations.json`). `-only-testing` replaces a test plan's own
+selection, so all shards but one get exact test methods from the plan, and the last one runs the
+plan minus those (`-skip-testing`), which also covers the unit tests and anything the scan missed.
+
+- Simulators per destination: repository variables `HC_UI_SIMS_SINGLE` (iPhone-only smoke,
+  default 2) and `HC_UI_SIMS_DUAL` (iPhone and iPad each, default 2), 1-9; one for a dispatch
+  `only_testing` filter. (They replace `HC_UI_WORKERS_*`, which counted Xcode clones.) Simulators
+  left without a shard are shut down before the tests start.
+- Shards run from the `.xctestrun` that build-for-testing wrote, so concurrent `xcodebuild`
+  processes never load the project or resolve packages in the shared DerivedData. Their output is
+  streamed with a `[shard N]` prefix.
+- UI tests pass `-collect-test-diagnostics never` on self-hosted runners (`COLLECT_TEST_DIAGNOSTICS`):
+  raw `.xcresult` bundles are never exported there, so the sysdiagnose-style logs a failure collects
+  only slowed the run down.
+- SwiftPM tests run under `nice -n 10`, sized by `spm-budget.sh` and re-read before each package
+  wave: 2 packages × `-j 4` (`HC_SPM_WAVE`, `HC_SPM_JOBS`), or 1 package × `-j 2`
+  (`HC_SPM_JOBS_SHARED`) while a UI test job holds the lock (`ui-test-lock.sh held`, read-only).
+  Simulators are started by CoreSimulator, not by the job, so the job's `nice` does not reach
+  them; `run_ios_smoke_and_audit.sh` renices each simulator's `launchd_sim` and its processes
+  instead (`SIM_NICE`, default 10 on self-hosted), and the app under test and the XCUITest runner,
+  which it starts later, inherit that. `xcodebuild` (build and test) runs under `nice -n 10` too.
+- `ci-sims.sh delete` also removes a deleted simulator's directory under `/private/var/tmp`
+  (launchd.log and overrides); install the updated copy into the hook directory (see above).
+- A failing UI test is retried up to twice on CI (`TEST_ITERATIONS`, default 3 when
+  `RUNNER_ENVIRONMENT` is set, 1 locally; `-retry-tests-on-failure`). A test that passes only on a
+  retry passes the run, and `ui_test_shards.py flaky` names it in a `Flaky UI test` warning.
+- `ci-simulator` runs `simctl runtime dyld_shared_cache update --all` first: a no-op (0.1 s) once
+  the cache exists, built once after an Xcode or runtime update.
+- Pull requests run only the SwiftPM packages a change can affect (`ci/affected_packages.py`: a
+  changed package plus every package that depends on it; app-only, docs and project files run
+  none; anything else, or a new package, runs all). Pushes to main and releases run all.
+- Not adopted: Xcode compilation caching (`COMPILATION_CACHE_ENABLE_CACHING`). On this Mac a
+  clean app build took 36 s without it, 30 s cold and 29 s warm with it (202 hits, 121 misses),
+  for a 749 MB cache; not worth the disk or another moving part.
+- Self-tests of `sim_slim.sh`, `ui_test_shards.py`, `spm-budget.sh` and `affected_packages.py` run
+  in CI.
+
 ## What the jobs do on the self-hosted Mac
 
 - Build caches live in `<runner>/DerivedData` of the instance running the job (DerivedData,

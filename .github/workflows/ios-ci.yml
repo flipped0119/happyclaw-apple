@@ -116,6 +116,9 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
       mutation: ${{ steps.filter.outputs.mutation }}
       local_ci: ${{ steps.local.outputs.verified }}
+      # SwiftPM packages whose unit tests this PR must run: all | none | "<P1> <P2> ..."
+      # (ci/affected_packages.py). Anything else, including a failed step, means all.
+      packages: ${{ steps.packages.outputs.packages || 'all' }}
     steps:
       - name: Classify changed files
         id: filter
@@ -165,6 +168,28 @@ jobs:
             echo "verified=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Local ci/run_all_tests.sh record matches this diff; SwiftPM Unit Tests are skipped."
           fi
+      # Only the packages a change can affect run their unit tests: the changed ones and everything
+      # that depends on them; CI or tooling changes run all. Like the local CI record, the selector
+      # comes from the base commit, so a PR cannot change how its own tests are chosen. Releases and
+      # the nightly regression always run every package.
+      - name: Select affected SwiftPM packages
+        id: packages
+        if: steps.filter.outputs.code == 'true'
+        continue-on-error: true
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          echo "packages=all" >> "$GITHUB_OUTPUT"
+          [ -f ci/affected_packages.py ] || { echo "::notice::Base commit predates package selection; all packages run."; exit 0; }
+          git rev-parse -q --verify refs/remotes/pr/head >/dev/null || git fetch --no-tags origin "+refs/pull/${PR}/head:refs/remotes/pr/head"
+          test "$(git rev-parse refs/remotes/pr/head)" = "$HEAD"
+          # --no-renames: a moved file must count against the package it left as well.
+          selected="$(git diff --name-only --no-renames "$BASE...refs/remotes/pr/head" | python3 -I -B ci/affected_packages.py)"
+          echo "packages=$selected" >> "$GITHUB_OUTPUT"
+          echo "::notice::SwiftPM unit tests for this PR: $selected"
 
   pick-runner:
     name: Pick runner
@@ -231,6 +256,12 @@ jobs:
           bash ci/self-hosted/job-started.sh --self-test
           bash -n ci/self-hosted/ui-test-lock.sh
           bash ci/self-hosted/ui-test-lock.sh --self-test
+          bash -n ci/self-hosted/spm-budget.sh
+          bash ci/self-hosted/spm-budget.sh --self-test
+          bash -n ci/sim_slim.sh
+          bash ci/sim_slim.sh --self-test
+          python3 -I ci/ui_test_shards.py --self-test
+          python3 -I ci/affected_packages.py --self-test
           bash -n ci/mutation_changed_files.sh
           ruby -c ci/mutation_report.rb
           bash ci/mutation_changed_files.sh --self-test
@@ -272,9 +303,17 @@ jobs:
     # Runs on every pull request that changes code (docs-only PRs and PRs with a matching local
     # `ci/run_all_tests.sh` record skip it), releases (`inputs.full`)
     # and manual stage checks (`workflow_dispatch` with `run_macos: true`).
-    if: ${{ !cancelled() && (inputs.full || (github.event_name == 'workflow_dispatch' && inputs.run_macos && needs.repo-checks.result == 'success') || (github.event_name == 'pull_request' && (needs.repo-checks.result != 'success' || (needs.changes.outputs.code != 'false' && needs.changes.outputs.local_ci != 'true')))) }}
+    if: ${{ !cancelled() && (inputs.full || (github.event_name == 'workflow_dispatch' && inputs.run_macos && needs.repo-checks.result == 'success') || (github.event_name == 'pull_request' && (needs.repo-checks.result != 'success' || (needs.changes.outputs.code != 'false' && needs.changes.outputs.local_ci != 'true' && needs.changes.outputs.packages != 'none'))))) }}
     runs-on: ${{ needs.repo-checks.result == 'success' && fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.full && 35 || 20 }}
+    # The self-hosted Mac is also used by hand: SwiftPM there runs at lower CPU priority with a
+    # capped -j, and backs off further while a UI test job holds the Mac (ci/self-hosted/spm-budget.sh).
+    env:
+      # Pull requests test the affected packages only (changes job); everything else tests all.
+      HC_PACKAGES: ${{ github.event_name == 'pull_request' && needs.changes.outputs.packages || 'all' }}
+      HC_SPM_JOBS: ${{ vars.HC_SPM_JOBS || '4' }}
+      HC_SPM_WAVE: ${{ vars.HC_SPM_WAVE || '2' }}
+      HC_SPM_JOBS_SHARED: ${{ vars.HC_SPM_JOBS_SHARED || '2' }}
 
     steps:
       - name: Require repository checks
@@ -309,17 +348,22 @@ jobs:
           fi
 
       - name: Run HappyClawKit unit tests (Debug, + Release -O for releases)
+        if: env.HC_PACKAGES == '' || env.HC_PACKAGES == 'all' || contains(format(' {0} ', env.HC_PACKAGES), ' HappyClawKit ')
         working-directory: Packages/HappyClawKit
         env:
           # Release -O catches optimizer-only bugs; pull requests skip it, releases run it.
           FULL: ${{ inputs.full && '1' || '' }}
+          HC_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
           # Self-hosted runs keep SwiftPM build products in the persistent cache directory.
           set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawKit"}
+          read -r jobs _ < <(bash "$GITHUB_WORKSPACE/ci/self-hosted/spm-budget.sh")
+          if [ "$jobs" -gt 0 ]; then set -- ${@+"$@"} -j "$jobs"; fi
+          nice_cmd=(); if [ "$HC_RUNNER_ENVIRONMENT" = "self-hosted" ]; then nice_cmd=(nice -n 10); fi
           swift --version
-          swift test ${@+"$@"} --enable-code-coverage
-          if [ -n "$FULL" ]; then swift test ${@+"$@"} -c release; fi
+          ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${@+"$@"} --enable-code-coverage
+          if [ -n "$FULL" ]; then ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${@+"$@"} -c release; fi
 
       - name: Run supporting package unit tests (Diagnostics, Core, Demo, Session, Voice, DesignSystem)
         env:
@@ -334,30 +378,44 @@ jobs:
             Packages/HappyClawVoice
             Packages/HappyClawDesignSystem
           )
+          if [ -n "$HC_PACKAGES" ] && [ "$HC_PACKAGES" != "all" ]; then
+            selected=()
+            for pkg_path in "${pkgs[@]}"; do
+              case " $HC_PACKAGES " in *" ${pkg_path##*/} "*) selected+=("$pkg_path") ;; esac
+            done
+            echo "Affected packages (this PR): ${HC_PACKAGES}"
+            if [ "${#selected[@]}" -eq 0 ]; then echo "No supporting package is affected."; exit 0; fi
+            pkgs=("${selected[@]}")
+          fi
           run_pkg() {
-            local pkg_path="$1"
+            local pkg_path="$1" jobs="$2"
             local pkg="${pkg_path##*/}"
             local args=()
             if [ -n "${SPM_SCRATCH_ROOT:-}" ]; then
               args+=(--scratch-path "$SPM_SCRATCH_ROOT/$pkg")
             fi
-            if [ "$HC_RUNNER_ENVIRONMENT" = "self-hosted" ]; then
-              args+=(-j 4)
+            if [ "$jobs" -gt 0 ]; then
+              args+=(-j "$jobs")
             fi
-            (cd "$pkg_path" && swift test ${args[@]+"${args[@]}"})
+            if [ "$HC_RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+              (cd "$pkg_path" && nice -n 10 swift test ${args[@]+"${args[@]}"})
+            else
+              (cd "$pkg_path" && swift test ${args[@]+"${args[@]}"})
+            fi
           }
           if [ "$HC_RUNNER_ENVIRONMENT" != "self-hosted" ]; then
             for pkg_path in "${pkgs[@]}"; do
               echo "::group::${pkg_path##*/}"
               rc=0
-              run_pkg "$pkg_path" || rc=$?
+              run_pkg "$pkg_path" 0 || rc=$?
               echo "::endgroup::"
               if [ "$rc" -ne 0 ]; then exit "$rc"; fi
             done
             exit 0
           fi
-          # Self-hosted M4 Pro (8P+4E, 48 GB): derive 3-package parallel waves from pkgs,
-          # capping each swift test at -j 4 and buffering logs cleanly per package.
+          # Self-hosted M4 Pro (8P+4E, 48 GB), shared with interactive use: test packages in waves
+          # sized by spm-budget.sh (default 2 packages x -j 4; 1 package x -j 2 while a UI test job
+          # holds the Mac), re-read per wave, buffering logs cleanly per package.
           log_dir="$RUNNER_TEMP/spm-pkg-logs"
           mkdir -p "$log_dir"
           fail=0
@@ -365,13 +423,15 @@ jobs:
           while [ "$idx" -lt "${#pkgs[@]}" ]; do
             pids=()
             wave_pkgs=()
-            for offset in 0 1 2; do
+            read -r jobs wave < <(bash "$GITHUB_WORKSPACE/ci/self-hosted/spm-budget.sh")
+            echo "SwiftPM wave: ${wave} package(s) x -j ${jobs}"
+            for ((offset = 0; offset < wave; offset++)); do
               pos=$((idx + offset))
               [ "$pos" -lt "${#pkgs[@]}" ] || break
               pkg_path="${pkgs[$pos]}"
               pkg="${pkg_path##*/}"
               wave_pkgs+=("$pkg")
-              run_pkg "$pkg_path" >"$log_dir/$pkg.log" 2>&1 &
+              run_pkg "$pkg_path" "$jobs" >"$log_dir/$pkg.log" 2>&1 &
               pids+=($!)
             done
             for i in "${!wave_pkgs[@]}"; do
@@ -387,21 +447,26 @@ jobs:
               fi
             done
             if [ "$fail" -ne 0 ]; then exit 1; fi
-            idx=$((idx + 3))
+            idx=$((idx + wave))
           done
 
       - name: Run HappyClawFeatures unit & loopback E2E tests (Debug, + Release -O for releases)
+        if: env.HC_PACKAGES == '' || env.HC_PACKAGES == 'all' || contains(format(' {0} ', env.HC_PACKAGES), ' HappyClawFeatures ')
         working-directory: Packages/HappyClawFeatures
         env:
           FULL: ${{ inputs.full && '1' || '' }}
           # Failed snapshot assertions write the image this runner rendered here (swift-snapshot-testing).
           SNAPSHOT_ARTIFACTS: ${{ runner.temp }}/snapshot-artifacts
+          HC_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
           rm -rf "$SNAPSHOT_ARTIFACTS"
           set -- ${SPM_SCRATCH_ROOT:+--scratch-path "$SPM_SCRATCH_ROOT/HappyClawFeatures"}
-          swift test ${@+"$@"}
-          if [ -n "$FULL" ]; then swift test ${@+"$@"} -c release; fi
+          read -r jobs _ < <(bash "$GITHUB_WORKSPACE/ci/self-hosted/spm-budget.sh")
+          if [ "$jobs" -gt 0 ]; then set -- ${@+"$@"} -j "$jobs"; fi
+          nice_cmd=(); if [ "$HC_RUNNER_ENVIRONMENT" = "self-hosted" ]; then nice_cmd=(nice -n 10); fi
+          ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${@+"$@"}
+          if [ -n "$FULL" ]; then ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${@+"$@"} -c release; fi
 
       # Reference images must be rendered by the runner that compares them: a snapshot recorded on
       # another Mac/Xcode/scale never matches here (#200). On failure this uploads the renders of
@@ -624,8 +689,8 @@ jobs:
   # test-without-building. Scope `smoke` (releases) runs the Smoke test plan on an iPhone; scope
   # `full` (nightly, dispatch, `run-ui-tests` label) runs the Full plan on an iPhone and an iPad from
   # the same products: concurrently on the self-hosted Mac, one after the other on GitHub-hosted
-  # runners. Test classes are split across parallel simulator clones (PARALLEL_WORKERS per
-  # destination, sized for the 48 GB M4 Pro Mac).
+  # runners. On the Mac each destination gets several slim simulators that boot during the build,
+  # and the plan is split across them (ci/ui_test_shards.py; see ci/self-hosted/README.md).
   ui-tests:
     name: iOS UI Tests (${{ (inputs.ui_scope || 'full') == 'smoke' && 'iPhone smoke' || 'full' }})
     needs: [pick-runner, repo-checks]
@@ -667,7 +732,8 @@ jobs:
 
       # One iOS UI test job at a time on the whole self-hosted Mac (both runner instances, other
       # releases). iPhone and iPad run inside this one job from one build, so the lock no longer
-      # serialises them; it keeps CPU and WindowServer dedicated to one UI run's parallel clones.
+      # serialises them; it keeps CPU and WindowServer dedicated to one UI run's simulators, and
+      # SwiftPM jobs on the other instance back off while it is held (ci/self-hosted/spm-budget.sh).
       - name: Wait for the Mac's iOS UI test slot
         if: runner.environment == 'self-hosted'
         run: bash ci/self-hosted/ui-test-lock.sh acquire
@@ -680,17 +746,22 @@ jobs:
         if: ${{ env.UI_SCOPE == 'full' && inputs.skip_ipad_ui_tests }}
         run: echo "::notice::iPad UI tests skipped (skip_ipad_ui_tests); only the iPhone ran."
 
-      - name: Create iPhone simulator
+      # Simulators per destination on the self-hosted Mac, created slim and booted while the app
+      # builds; the plan is split across them (ci/ui_test_shards.py). Hosted runners use one.
+      - name: Create iPhone simulators
         uses: ./.github/actions/ci-simulator
         with:
           family: iphone
+          # One simulator for a dispatch `only_testing` filter (not split) and on hosted runners.
+          count: ${{ (runner.environment != 'self-hosted' || (github.event_name == 'workflow_dispatch' && inputs.only_testing)) && '1' || (env.RUN_IPAD == 'true' && (vars.HC_UI_SIMS_DUAL || '2') || (vars.HC_UI_SIMS_SINGLE || '2')) }}
 
-      - name: Create iPad simulator
+      - name: Create iPad simulators
         if: ${{ env.RUN_IPAD == 'true' }}
         uses: ./.github/actions/ci-simulator
         with:
           family: ipad
           udid-env: SIM_UDID_IPAD
+          count: ${{ (runner.environment != 'self-hosted' || (github.event_name == 'workflow_dispatch' && inputs.only_testing)) && '1' || (vars.HC_UI_SIMS_DUAL || '2') }}
 
       - name: Build once, then run the ${{ env.UI_SCOPE }} test plan & runtime fault audit
         env:
@@ -699,24 +770,18 @@ jobs:
           ARTIFACT_DIR: ${{ runner.temp }}/ios-ui-test-artifacts
           ONLY_TESTING: ${{ github.event_name == 'workflow_dispatch' && inputs.only_testing || '' }}
           EXPORT_XCRESULTS: ${{ runner.environment == 'github-hosted' && (github.event_name == 'workflow_dispatch' && inputs.export_xcresults || 'auto') || 'never' }}
-          HC_RUNNER_ENVIRONMENT: ${{ runner.environment }}
-          HC_UI_WORKERS_SINGLE: ${{ vars.HC_UI_WORKERS_SINGLE || '4' }}
-          HC_UI_WORKERS_DUAL: ${{ vars.HC_UI_WORKERS_DUAL || '3' }}
         run: |
           set -euo pipefail
           echo "Capabilities under test: SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS}"
           # A dispatch `only_testing` filter may name any test, so it always runs against Full.
           if [ "$UI_SCOPE" = "smoke" ] && [ -z "$ONLY_TESTING" ]; then plan=Smoke; else plan=Full; fi
-          # Workers per destination on the 48 GB M4 Pro (8P+4E): 4 for iPhone-only smoke, 3 per
-          # device (6 clones total) when iPhone and iPad run side by side; hosted runners stay serial.
-          if [ "$HC_RUNNER_ENVIRONMENT" != "self-hosted" ]; then workers=1
-          elif [ "$RUN_IPAD" = "true" ]; then workers="${HC_UI_WORKERS_DUAL:-3}"
-          else workers="${HC_UI_WORKERS_SINGLE:-4}"; fi
+          # Each destination's simulators share its plan (no Xcode parallel-testing clones: those boot
+          # stock under new UDIDs; four of them next to a SwiftPM job reached load 700+ and 8 GB of swap).
           DERIVED="$HC_DERIVED_DATA_ROOT/ios-sim"
           DERIVED_DATA="$DERIVED" \
           TEST_PLAN="$plan" \
-          PARALLEL_WORKERS="$workers" \
-          EXTRA_SIM_UDIDS="${SIM_UDID_IPAD:-}" \
+          PARALLEL_WORKERS=1 \
+          SIM_GROUPS="${SIM_UDID_SHARDS:-$SIM_UDID}${SIM_UDID_IPAD:+;${SIM_UDID_IPAD_SHARDS:-$SIM_UDID_IPAD}}" \
             bash ci/run_ios_smoke_and_audit.sh
           PRODUCTS="$DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app"
           if [ -z "$HAPPYCLAW_SYSTEM_EXTENSIONS" ]; then

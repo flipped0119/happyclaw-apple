@@ -21,6 +21,9 @@
 # Standard output gets one summary line without paths (job logs are public).
 set -uo pipefail
 XCRUN="${HC_SIMS_XCRUN:-xcrun}"
+# launchd_sim keeps each simulator's launchd.log and disable overrides here, per UDID (ci/sim_slim.sh);
+# simctl delete leaves the directory behind.
+STORE_ROOT="${HC_SIMS_STORE_ROOT:-/private/var/tmp}"
 PY="${HC_SIMS_PYTHON:-/usr/bin/python3}"
 [ -x "$PY" ] || PY=python3
 
@@ -62,6 +65,8 @@ delete_udids() {
     case "$u" in *[!A-Fa-f0-9-]*|'') continue ;; esac
     "$XCRUN" simctl shutdown "$u" >/dev/null 2>&1 || true
     if "$XCRUN" simctl delete "$u" >/dev/null 2>&1; then n=$((n + 1)); fi
+    # Also when the device is already gone: the directory outlives it.
+    rm -rf "$STORE_ROOT/com.apple.CoreSimulator.SimDevice.$u"
   done
   echo "$n"
 }
@@ -134,6 +139,7 @@ exit 0
 EOF
   chmod +x "$tmp/xcrun"
   XCRUN="$tmp/xcrun"
+  STORE_ROOT="$tmp/store"
 
   deleted() { grep '^simctl delete \|^simctl --set testing delete ' "$tmp/calls" 2>/dev/null | awk '{print $NF}' | cut -c1-8 | sort | tr '\n' ' '; }
   check() {
@@ -153,6 +159,10 @@ EOF
   : > "$tmp/calls"; main delete AAAA0005-0000-0000-0000-000000000005 'bad;id' >/dev/null
   check "delete shuts down and deletes only well-formed UDIDs" "$(deleted)" "AAAA0005 "
   grep -q '^simctl shutdown AAAA0005' "$tmp/calls"; check "delete shuts the device down first" "$?" "0"
+  mkdir -p "$STORE_ROOT/com.apple.CoreSimulator.SimDevice.AAAA0006-0000-0000-0000-000000000006" "$STORE_ROOT/com.apple.CoreSimulator.SimDevice.AAAA0009-0000-0000-0000-000000000009"
+  main delete AAAA0006-0000-0000-0000-000000000006 >/dev/null
+  check "delete removes the deleted device's launchd directory only" \
+    "$(ls "$STORE_ROOT" | tr '\n' ' ')" "com.apple.CoreSimulator.SimDevice.AAAA0009-0000-0000-0000-000000000009 "
   if main purge-instance 'x;y' >/dev/null 2>&1; then check "invalid instance refused" 0 2; else echo "ok: invalid instance refused"; fi
   if grep -q 'shutdown all' "$tmp/calls"; then check "never shuts down all simulators" 1 0; fi
   rm -rf "$tmp"

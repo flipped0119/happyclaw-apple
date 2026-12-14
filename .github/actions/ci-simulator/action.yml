@@ -1,13 +1,15 @@
 name: CI iOS Simulator
 description: >
-  On the self-hosted Mac creates a fresh simulator for this job, named
-  hc-ci-<HC_RUNNER_INSTANCE>-<run id>-<attempt>-<family>, and boots it while the app builds. Any CI
+  On the self-hosted Mac creates `count` fresh simulators for this job, named
+  hc-ci-<HC_RUNNER_INSTANCE>-<run id>-<attempt>-<family>[-<n>], slims each one before its first
+  boot (ci/sim_slim.sh) and boots them while the app builds. Any CI
   simulator an earlier job of the same runner instance left behind is deleted first; the job deletes
   its own simulators at the end (`ci/self-hosted/ci-sims.sh delete $HC_CI_SIMS`) and the
   job-completed hook deletes whatever is still left, so simulator data never piles up. Simulators
-  of other tools are never touched. The UDID is appended to HC_CI_SIMS.
-  On GitHub-hosted runners picks an existing iOS 27 simulator (booted later, after the build).
-  Writes the UDID to the env variable named by `udid-env`.
+  of other tools are never touched. The UDIDs are appended to HC_CI_SIMS.
+  On GitHub-hosted runners picks one existing iOS 27 simulator (booted later, after the build).
+  Writes the first UDID to the env variable named by `udid-env`, and all of them, space-separated,
+  to `<udid-env>_SHARDS` (the test script splits the plan across them).
 inputs:
   family:
     description: iphone or ipad
@@ -17,6 +19,10 @@ inputs:
     description: Environment variable that receives the simulator UDID
     required: false
     default: SIM_UDID
+  count:
+    description: Simulators to create on the self-hosted Mac (the plan is split across them); hosted runners use one
+    required: false
+    default: "1"
 runs:
   using: composite
   steps:
@@ -25,6 +31,7 @@ runs:
       env:
         FAMILY: ${{ inputs.family }}
         UDID_ENV: ${{ inputs.udid-env }}
+        COUNT: ${{ inputs.count }}
         HC_RUNNER_ENVIRONMENT: ${{ runner.environment }}
       run: |
         set -euo pipefail
@@ -36,6 +43,10 @@ runs:
         case "$UDID_ENV" in
           [A-Z_]*) ;;
           *) echo "::error::Invalid udid-env: $UDID_ENV" >&2; exit 1 ;;
+        esac
+        case "$COUNT" in
+          [1-9]) ;;
+          *) echo "::error::count must be 1-9, got '$COUNT'" >&2; exit 1 ;;
         esac
 
         if [ "$HC_RUNNER_ENVIRONMENT" = "self-hosted" ]; then
@@ -51,31 +62,45 @@ runs:
           # Simulators an earlier job of this instance left behind (crash, cancelled job, hook not
           # run) go first; this job's own devices (an iPhone created before the iPad) stay.
           bash ci/self-hosted/ci-sims.sh purge-instance "$instance" "$run_prefix"
-          udid=""
-          if [ -z "$udid" ]; then
-            runtimes="$(xcrun simctl list runtimes -j | python3 -c '
+          # Without a dyld shared cache for the runtime, simulators boot and launch apps slower. It is
+          # built once after an Xcode or runtime update (minutes); afterwards this is a 0.1 s check.
+          xcrun simctl runtime dyld_shared_cache update --all >/dev/null 2>&1 \
+            || echo "::warning::Could not update the simulator dyld shared cache."
+          runtimes="$(xcrun simctl list runtimes -j | python3 -c '
         import json, sys
         rts = [r for r in json.load(sys.stdin)["runtimes"]
                if r.get("isAvailable") and r.get("platform") == "iOS" and r.get("version", "").startswith("27.")]
         rts.sort(key=lambda r: [int(x) for x in r["version"].split(".")], reverse=True)
         print("\n".join(r["identifier"] for r in rts))
         ')"
+          udids=()
+          for n in $(seq 1 "$COUNT"); do
+            name="$SIM_NAME"
+            [ "$n" -eq 1 ] || name="$SIM_NAME-$n"
+            udid=""
             for device_type in "${device_types[@]}"; do
               for runtime in $runtimes; do
-                if udid="$(xcrun simctl create "$SIM_NAME" "$device_type" "$runtime" 2>/dev/null)"; then
-                  echo "Created CI simulator $SIM_NAME ($device_type, $runtime)"
+                if udid="$(xcrun simctl create "$name" "$device_type" "$runtime" 2>/dev/null)"; then
+                  echo "Created CI simulator $name ($device_type, $runtime)"
                   break 2
                 fi
                 udid=""
               done
             done
-          fi
-          if [ -z "$udid" ]; then
-            echo "::error::Could not find or create the $SIM_NAME simulator" >&2
-            exit 1
-          fi
-          echo "HC_CI_SIMS=${HC_CI_SIMS:+$HC_CI_SIMS }$udid" >> "$GITHUB_ENV"
-          xcrun simctl boot "$udid" --arch=arm64 2>/dev/null || xcrun simctl boot "$udid" 2>/dev/null || true
+            if [ -z "$udid" ]; then
+              echo "::error::Could not find or create the $name simulator" >&2
+              exit 1
+            fi
+            # Record it for cleanup before anything else can fail.
+            echo "HC_CI_SIMS=${HC_CI_SIMS:+$HC_CI_SIMS }$udid" >> "$GITHUB_ENV"
+            HC_CI_SIMS="${HC_CI_SIMS:+$HC_CI_SIMS }$udid"
+            # Slim before the first boot (seconds; ~80 instead of ~250 processes per simulator).
+            bash ci/sim_slim.sh apply "$udid" || echo "::warning::Could not slim $name; it boots stock."
+            xcrun simctl boot "$udid" --arch=arm64 2>/dev/null || xcrun simctl boot "$udid" 2>/dev/null || true
+            udids+=("$udid")
+          done
+          udid="${udids[0]}"
+          echo "${UDID_ENV}_SHARDS=${udids[*]}" >> "$GITHUB_ENV"
           # Booting happens in the background while the app builds; the test step waits for it.
           # Fresh devices: test them together from one build (the Mac has the CPU and memory).
           echo "CONCURRENT_DESTINATIONS=1" >> "$GITHUB_ENV"
@@ -103,6 +128,7 @@ runs:
             sys.exit("No iOS 27 %s simulator found" % family)
         print(candidates[-1][1])
         ')"
+          echo "${UDID_ENV}_SHARDS=$udid" >> "$GITHUB_ENV"
         fi
         echo "${UDID_ENV}=$udid" >> "$GITHUB_ENV"
         echo "Using $FAMILY simulator UDID: $udid"
