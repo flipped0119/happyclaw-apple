@@ -205,7 +205,10 @@ extension GlassChatComposer {
 enum HCComposerMetrics {
     static let radius: CGFloat = 32
     static let well: CGFloat = 38
-    static let rowInset: CGFloat = 8
+    /// Where text, attachments and pasted blocks start inside the card.
+    static let contentInset: CGFloat = 18
+    /// The toolbar row's inset: puts the + glyph's left edge on `contentInset` (44pt target, ~23pt glyph).
+    static let rowInset: CGFloat = 7
     static let capsuleInset: CGFloat = 4
     static let capsuleVerticalInset: CGFloat = 2
     static let capsuleFieldHeight: CGFloat = 48

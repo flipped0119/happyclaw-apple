@@ -115,7 +115,7 @@ public enum HCComposerLayoutPolicy {
 
     /// Insets inside the composer text view. They belong to the text view itself rather than to
     /// SwiftUI padding around it, so a tap anywhere in the field lands on the text and places the caret.
-    public static let composerTextInsets = (top: CGFloat(12), leading: CGFloat(16), bottom: CGFloat(10), trailing: CGFloat(16))
+    public static let composerTextInsets = (top: CGFloat(12), leading: HCComposerMetrics.contentInset, bottom: CGFloat(10), trailing: HCComposerMetrics.contentInset)
 
     /// Return on the on-screen keyboard always inserts a newline: the Chinese keyboard shows 发送
     /// in that slot and people hit it mid-thought. Sending is the send button, or ⌘↩ on a hardware keyboard.

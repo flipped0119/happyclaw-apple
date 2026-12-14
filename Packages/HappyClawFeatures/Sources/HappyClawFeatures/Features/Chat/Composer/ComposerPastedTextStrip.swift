@@ -15,7 +15,7 @@ struct ComposerPastedTextStrip: View {
                 HStack(spacing: 8) {
                     ForEach(blocks) { block in chip(block) }
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, HCComposerMetrics.contentInset)
                 .padding(.top, 10)
             }
             .sheet(item: $previewing) { block in

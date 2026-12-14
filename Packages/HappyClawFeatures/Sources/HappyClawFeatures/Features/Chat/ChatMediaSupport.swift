@@ -606,7 +606,7 @@ struct ComposerAttachmentPreviewStrip: View {
                             .padding(.trailing, 4)
                         }
                     }
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, HCComposerMetrics.contentInset)
                 }
 
                 Text("已添加 \(attachments.count)/10 张图片")
