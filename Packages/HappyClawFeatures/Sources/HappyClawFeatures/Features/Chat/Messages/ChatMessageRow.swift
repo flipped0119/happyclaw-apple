@@ -10,6 +10,7 @@ import HappyClawKit
 // MARK: - Message Row (Bot isFromMe == true -> Assistant Left; User isFromMe == false -> Right Bubble)
 
 struct ChatMessageRow: View {
+    @Environment(\.openURL) private var openURLEnv
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene: SceneSession?
     @Environment(\.hcPalette) private var palette
@@ -90,7 +91,7 @@ struct ChatMessageRow: View {
                     store.showToast("App 只能打开工作区内的文件，这个链接是宿主机上的绝对路径")
                     return .handled
                 case nil:
-                    return .systemAction
+                    return openWebLink(url)
                 }
             })
             .environment(\.chatRowStateScope, message.id)
@@ -114,6 +115,19 @@ struct ChatMessageRow: View {
             Button("复制全文", systemImage: "doc.on.doc") { copyMessageText(message.content) }
             Button("自由选择文本", systemImage: "selection.pin.in.out") { request(.selectText) }
             Button("引用并追问", systemImage: "quote.bubble") { quoteMessageIntoComposer(message.content) }
+            let links = HCLinkPolicy.webLinks(in: message.content)
+            if !links.isEmpty {
+                Section("链接") {
+                    ForEach(links, id: \.absoluteString) { url in
+                        Menu(HCLinkPolicy.shortTitle(url)) {
+                            Button("打开", systemImage: "safari") { _ = openWebLink(url) }
+                            Button("在浏览器中打开", systemImage: "arrow.up.forward.app") { openURLOutside(url) }
+                            Button("复制链接", systemImage: "link") { copyMessageText(url.absoluteString) }
+                            ShareLink(item: url) { Label("分享链接", systemImage: "square.and.arrow.up") }
+                        }
+                    }
+                }
+            }
         }
         if state.canDelete {
             Button("删除消息", systemImage: "trash", role: .destructive) { request(.confirmDelete) }
@@ -398,6 +412,27 @@ struct ChatMessageRow: View {
             )
             .accessibilityElement(children: .combine)
         }
+    }
+
+    /// http(s) in the in-app browser (Mac: the default browser); mail/phone to the system;
+    /// any other scheme from model output is refused.
+    private func openWebLink(_ url: URL) -> OpenURLAction.Result {
+        switch HCLinkPolicy.action(for: url) {
+        case .inApp(let url):
+            if HCPlatform.isMac || scene == nil { return .systemAction(url) }
+            scene?.presentedWebPage = HCWebPage(url: url)
+            return .handled
+        case .system(let url):
+            return .systemAction(url)
+        case .refuse:
+            store.showToast("出于安全考虑，不打开这种链接")
+            return .discarded
+        }
+    }
+
+    private func openURLOutside(_ url: URL) {
+        guard case .inApp = HCLinkPolicy.action(for: url) else { return }
+        openURLEnv(url)
     }
 
     private func copyMessageText(_ text: String) {
