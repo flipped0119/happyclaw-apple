@@ -150,4 +150,77 @@ struct PlainLinkAndImagePreviewTests {
         #expect(md1.id != md2.id)
         #expect(md1.id != req1.id)
     }
+
+    @Test("Lossy attachment decoding preserves image attachments and server indices when mixed with non-image entries")
+    func lossyMixedAttachmentsKeepIndices() throws {
+        let json = """
+        {
+          "id": "m-mixed",
+          "chat_jid": "web:w1#agent:s1",
+          "sender": "user",
+          "sender_name": "me",
+          "content": "看图",
+          "timestamp": "2026-12-15T00:00:00Z",
+          "is_from_me": false,
+          "attachments": [
+            {"type": "automation_run_context", "automationId": "a1", "text": "ctx"},
+            {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png", "hasOriginal": true}
+          ]
+        }
+        """
+        let msg = try JSONDecoder().decode(ChatMessage.self, from: Data(json.utf8))
+        let atts = try #require(msg.attachments)
+        #expect(atts.count == 2)
+        #expect(atts[0].isImage == false)
+        #expect(atts[1].isImage == true)
+        #expect(atts[1].hasOriginal == true)
+    }
+
+    @Test("Multi-URL CJK runs and bare domain + CJK preserve every URL cleanly")
+    func multiURLCJKRunsAndWebLinksFilter() {
+        let multi = ChatPlainLinkDetector.linkedInlineMarkdown("参考https://a.example，以及https://b.example、https://c.example", cacheResult: false)
+        let urls = multi.runs.compactMap { $0.link?.absoluteString }
+        #expect(urls == ["https://a.example", "https://b.example", "https://c.example"])
+
+        let domainCJK = ChatPlainLinkDetector.linkedInlineMarkdown("看 https://example.com中文，谢谢", cacheResult: false)
+        let domainURLs = domainCJK.runs.compactMap { $0.link?.absoluteString }
+        #expect(domainURLs == ["https://example.com"])
+
+        let noCommaCJK = ChatPlainLinkDetector.linkedInlineMarkdown("看 https://example.com中文", cacheResult: false)
+        let noCommaURLs = noCommaCJK.runs.compactMap { $0.link?.absoluteString }
+        #expect(noCommaURLs == ["https://example.com"])
+
+        // HCLinkPolicy.webLinks must not treat README.md / deploy.sh as web links
+        let menuLinks = HCLinkPolicy.webLinks(in: "更新 README.md 和 deploy.sh，详情见 HTTPS://Example.COM/docs")
+        #expect(menuLinks.map { $0.host?.lowercased() } == ["example.com"])
+    }
+
+    @Test("Syntax highlighter preserves JSON keys, ignores Rust lifetimes, and highlights block comments; Mermaid parses hyphenated IDs and -- label -->")
+    func syntaxHighlighterAndMermaidFixes() {
+        let jsonCode = #"{"host": "localhost", "port": 8080}"#
+        let jsonSpans = HCSyntaxHighlighter.tokenize(jsonCode, language: "json")
+        // Last span covering `"host"` must be `.type` (key), not overwritten by `.string`
+        let hostRange = (jsonCode as NSString).range(of: "\"host\"")
+        let lastHostSpan = jsonSpans.last { $0.range == hostRange }
+        #expect(lastHostSpan?.kind == .type)
+
+        let rustCode = "fn parse<'a>(input: &'a str) -> &'a str"
+        let rustSpans = HCSyntaxHighlighter.tokenize(rustCode, language: "rust")
+        #expect(!rustSpans.contains { $0.kind == .string })
+
+        let swiftCode = "/* block comment */\nlet x = 1"
+        let swiftSpans = HCSyntaxHighlighter.tokenize(swiftCode, language: "swift")
+        #expect(swiftSpans.contains { $0.kind == .comment })
+
+        let mermaid = "flowchart LR\n  api-gateway[API] -- yes --> auth-service[Auth]"
+        let edges = HCMermaidParser.parseEdges(mermaid)
+        #expect(edges.count == 1)
+        #expect(edges.first?.from == "API")
+        #expect(edges.first?.label == "yes")
+        #expect(edges.first?.to == "Auth")
+
+        #expect(WorkspaceFileKind.classify("photo.heif") == .image)
+        #expect(WorkspaceFileKind.classify("scan.tiff") == .image)
+        #expect(WorkspaceFileKind.classify("hero.avif") == .image)
+    }
 }

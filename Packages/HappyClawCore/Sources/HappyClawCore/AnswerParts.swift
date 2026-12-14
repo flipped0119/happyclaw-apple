@@ -230,6 +230,11 @@ public enum HCAnswerParts {
         return PartsMemo.shared.parts(id: id, content: content)
     }
 
+    /// Clears the process-wide split cache (called on sign-out / account switch).
+    public static func clearCache() {
+        PartsMemo.shared.removeAll()
+    }
+
     /// Bounded by entry count and by the bytes it holds: a session of 20,000-character replies
     /// would otherwise keep 256 of them twice over (content and parts), about 10 MB.
     final class PartsMemo: @unchecked Sendable {
@@ -244,6 +249,14 @@ public enum HCAnswerParts {
         init(capacity: Int = 256, byteCapacity: Int = 4 << 20) {
             self.capacity = max(1, capacity)
             self.byteCapacity = max(1, byteCapacity)
+        }
+
+        func removeAll() {
+            lock.withLock {
+                memo.removeAll()
+                order.removeAll()
+                totalBytes = 0
+            }
         }
 
         /// Entries and bytes held now (tests).
@@ -316,7 +329,8 @@ public enum HCAnswerParts {
                 fence = f
                 continue
             }
-            if line.contains("$$"), line.components(separatedBy: "$$").count.isMultiple(of: 2) { inMath.toggle() }
+            let withoutInlineCode = stripInlineCodeSpans(line)
+            if withoutInlineCode.contains("$$"), withoutInlineCode.components(separatedBy: "$$").count.isMultiple(of: 2) { inMath.toggle() }
             if t == "\\[" { inMath = true } else if t == "\\]" { inMath = false }
             if let open = line.range(of: "<!--", options: .backwards) {
                 inComment = line.range(of: "-->", range: open.upperBound..<line.endIndex) == nil
@@ -325,6 +339,44 @@ public enum HCAnswerParts {
             }
         }
         close(lines.count)
+        return out
+    }
+
+    private static func stripInlineCodeSpans(_ line: String) -> String {
+        guard line.contains("`") else { return line }
+        let chars = Array(line)
+        let n = chars.count
+        var out = ""
+        out.reserveCapacity(n)
+        var i = 0
+        while i < n {
+            if chars[i] == "`" {
+                var runEnd = i
+                while runEnd < n, chars[runEnd] == "`" { runEnd += 1 }
+                let len = runEnd - i
+                var scan = runEnd
+                var closeEnd: Int?
+                while scan < n {
+                    if chars[scan] == "`" {
+                        var end = scan
+                        while end < n, chars[end] == "`" { end += 1 }
+                        if end - scan == len { closeEnd = end; break }
+                        scan = end
+                    } else {
+                        scan += 1
+                    }
+                }
+                if let closeEnd {
+                    i = closeEnd
+                    continue
+                }
+                out.append(contentsOf: chars[i..<runEnd])
+                i = runEnd
+                continue
+            }
+            out.append(chars[i])
+            i += 1
+        }
         return out
     }
 

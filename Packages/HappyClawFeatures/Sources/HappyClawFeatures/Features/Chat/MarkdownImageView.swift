@@ -9,6 +9,7 @@ struct MarkdownImageView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     @Environment(\.markdownImageSessionKey) private var sessionKey
+    @Environment(\.markdownImageBaseDirectory) private var baseDirectory
     @Environment(\.chatImagePreviewHandler) private var imagePreviewHandler
     let alt: String
     let source: MarkdownImageSource
@@ -31,17 +32,36 @@ struct MarkdownImageView: View {
         var id: String { identity }
     }
 
+    /// Resolves relative workspace paths against the enclosing Markdown document's directory when set.
+    private var resolvedSource: MarkdownImageSource {
+        guard case .workspace(let path) = source,
+              let base = baseDirectory?.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")),
+              !base.isEmpty,
+              !path.hasPrefix(base + "/") else { return source }
+        if let combined = MarkdownImageSource.resolve(base + "/" + path) {
+            return combined
+        }
+        return source
+    }
+
     private var identity: String {
-        switch source {
+        switch resolvedSource {
         case .remote(let url): url.absoluteString
         case .workspace(let path): "workspace:" + path
         }
     }
 
     var body: some View {
+        let accountToken = store.accountSession.map { String(describing: $0.id) } ?? "none"
         content
-            .task(id: identity + "|" + (sessionKey ?? "") + (remoteAllowed ? "|allowed" : "") + "|\(attempt)") { await load() }
-            .onChange(of: identity) { attempt = 0; presented = nil }
+            .task(id: slot + "|" + accountToken + "|" + store.loginGeneration.uuidString + (remoteAllowed ? "|allowed" : "") + "|\(attempt)") {
+                await load()
+            }
+            .onChange(of: slot) {
+                phase = .loading
+                attempt = 0
+                presented = nil
+            }
             .hcImageViewerCover(item: $presented) { item in
                 MarkdownImageLightboxView(data: item.data, bitmap: item.bitmap, identity: item.identity, saveKey: item.saveKey, alt: alt)
             }
@@ -57,7 +77,7 @@ struct MarkdownImageView: View {
         let isLoading: Bool
         if case .loading = phase { isLoading = true } else { isLoading = false }
         guard let images = store.accountSession?.markdownImageStore else { return phase }
-        switch images.firstFrame(source, slot: slot, remoteApproved: remoteAllowed) {
+        switch images.firstFrame(resolvedSource, slot: slot, remoteApproved: remoteAllowed) {
         case .restored(let hit): return .loaded(hit.data, hit.bitmap, slot: slot)
         case .askConsent(let host): return isLoading ? .awaitingConsent(host) : phase
         case .unsupported(let reason): return isLoading ? .unsupported(reason) : phase
@@ -169,13 +189,14 @@ struct MarkdownImageView: View {
     private func load() async {
         guard let images = store.accountSession?.markdownImageStore else { phase = .failed("图片无法加载"); return }
         let slot = self.slot
+        let effectiveSource = self.resolvedSource
         // A decoded or byte-cache hit means this URL was already approved in this account
         // session, so it shows without asking again; keep both keys URL-derived for that reason.
         let cachedBytes: Bool
-        if case .remote(let url) = source {
+        if case .remote(let url) = effectiveSource {
             cachedBytes = images.cachedData(forKey: MarkdownImageStore.remoteCacheKey(url)) != nil
         } else { cachedBytes = false }
-        switch MarkdownImageStore.loadGate(source, remoteApproved: remoteAllowed,
+        switch MarkdownImageStore.loadGate(effectiveSource, remoteApproved: remoteAllowed,
                                            hasDecoded: images.decoded(forKey: slot) != nil, hasCachedBytes: cachedBytes) {
         case .askConsent(let host): phase = .awaitingConsent(host); return
         case .unsupported(let reason): phase = .unsupported(reason); return
@@ -184,13 +205,13 @@ struct MarkdownImageView: View {
         if let restored = images.decoded(forKey: slot) {
             phase = .loaded(restored.data, restored.bitmap, slot: slot)
             // Shown from cache without a fresh tap: never contact the remote host again on our own.
-            if !MarkdownImageStore.refreshesAfterRestore(source, remoteApproved: remoteAllowed) { return }
+            if !MarkdownImageStore.refreshesAfterRestore(effectiveSource, remoteApproved: remoteAllowed) { return }
         } else {
             let alreadyShown: Bool
             if case .loaded(_, _, let shown) = phase { alreadyShown = shown == slot } else { alreadyShown = false }
             if !alreadyShown { phase = .loading }
         }
-        guard let data = await images.load(source, sessionKey: sessionKey, for: store) else {
+        guard let data = await images.load(effectiveSource, sessionKey: sessionKey, for: store) else {
             // A failed refresh keeps a still-valid image that was restored for this slot.
             if !Task.isCancelled, !phaseIsLoaded { phase = .failed("图片无法加载") }
             return
@@ -261,4 +282,6 @@ extension EnvironmentValues {
     /// Session address of the message whose Markdown is rendered; relative image paths resolve
     /// against that session's workspace instead of whatever session is currently selected.
     @Entry var markdownImageSessionKey: String? = nil
+    /// Enclosing subdirectory of a Markdown file being previewed (e.g. `docs` for `docs/guide.md`).
+    @Entry var markdownImageBaseDirectory: String? = nil
 }

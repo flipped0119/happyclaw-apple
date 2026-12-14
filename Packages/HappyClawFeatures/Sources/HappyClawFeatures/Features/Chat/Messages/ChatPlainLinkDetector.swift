@@ -27,6 +27,7 @@ enum ChatPlainLinkDetector {
         func set(_ value: AttributedString, forKey key: String, cost: Int) {
             cache.setObject(CachedAttributedString(value), forKey: key as NSString, cost: max(1, cost))
         }
+        func removeAll() { cache.removeAllObjects() }
     }
 
     private static let lock = NSLock()
@@ -34,6 +35,10 @@ enum ChatPlainLinkDetector {
         types: NSTextCheckingResult.CheckingType.link.rawValue
     )
     private static let linkedCache = LinkedCacheBox()
+
+    static func clearCache() {
+        linkedCache.removeAll()
+    }
 
     /// Full-width / CJK sentence punctuation that never belongs inside a bare autolink.
     private static let trailingDelimiters: Set<Character> = [
@@ -82,38 +87,90 @@ enum ChatPlainLinkDetector {
         let candidates: [String] = segment.lowercased().hasPrefix("www.")
             ? ["http://" + segment, "https://" + segment]
             : [segment]
-        let isSynthesizedAutolink = candidates.contains { raw in
+        let hasSynthesizedPunycode = existingLink.host?.lowercased().contains("xn--") == true
+            && !segment.lowercased().contains("xn--")
+        let isSynthesizedAutolink = hasSynthesizedPunycode || candidates.contains { raw in
             URL(string: raw)?.absoluteString.lowercased() == existingLower
         }
         guard isSynthesizedAutolink else { return nil }
 
-        // 1. Cut before the first CJK/full-width sentence delimiter if present (handles both
-        //    `https://zh.wikipedia.org/wiki/苹果，说明` and `https://example.com，谢谢`).
+        // 1. Cut before the first CJK/full-width sentence delimiter if present (handles
+        //    `https://zh.wikipedia.org/wiki/苹果，说明`, `https://example.com中文，谢谢`,
+        //    and multi-URL CJK runs like `https://a.com，https://b.com`).
         if let delimIdx = segment.firstIndex(where: { trailingDelimiters.contains($0) }) {
             let prefix = String(segment[..<delimIdx])
-            let prefixCandidate = prefix.lowercased().hasPrefix("www.") ? "http://" + prefix : prefix
-            if !prefix.isEmpty,
-               let url = URL(string: prefixCandidate),
-               HCLinkPolicy.action(for: url) != .refuse {
-                let nsLen = (prefix as NSString).length
-                if nsLen > 0, nsLen < (segment as NSString).length {
-                    return [Match(range: NSRange(location: 0, length: nsLen), url: url)]
+            let prefixNSLen = (prefix as NSString).length
+            let tail = String(segment[delimIdx...])
+            var combined: [Match] = []
+
+            if let cleaned = cleanBareDomainPrefix(prefix) {
+                combined.append(cleaned)
+            } else {
+                let prefixCandidate = prefix.lowercased().hasPrefix("www.") ? "http://" + prefix : prefix
+                if !prefix.isEmpty, let prefixURL = URL(string: prefixCandidate), HCLinkPolicy.action(for: prefixURL) != .refuse, prefixNSLen > 0 {
+                    combined.append(Match(range: NSRange(location: 0, length: prefixNSLen), url: prefixURL))
+                } else {
+                    combined.append(contentsOf: matches(in: prefix))
                 }
+            }
+
+            // Continue scanning after the delimiter so later bare URLs in the same CJK run are never dropped.
+            if !tail.isEmpty {
+                for tailMatch in matches(in: tail) {
+                    combined.append(Match(
+                        range: NSRange(location: prefixNSLen + tailMatch.range.location, length: tailMatch.range.length),
+                        url: tailMatch.url
+                    ))
+                }
+            }
+            if !combined.isEmpty {
+                return combined
             }
         }
 
-        // 2. Bare domain immediately followed by CJK text without punctuation (e.g. `https://example.com中文`),
-        //    which Foundation punycode-encodes into an `xn--` host while NSDataDetector finds the clean ASCII host.
-        let found = matches(in: segment)
-        if let first = found.first,
-           first.range.location == 0,
-           first.range.length < (segment as NSString).length,
-           existingLink.host?.lowercased().contains("xn--") == true,
-           first.url.host?.lowercased().contains("xn--") != true {
-            return found
+        // 2. Bare domain immediately followed by CJK text without punctuation (e.g. `https://example.com中文`).
+        if let cleaned = cleanBareDomainPrefix(segment) {
+            return [cleaned]
         }
 
         return nil
+    }
+
+    /// Trims CJK/non-ASCII prose attached directly to an ASCII host with no path/query separator
+    /// (e.g. `https://example.com中文` -> `https://example.com`), while leaving valid Unicode paths
+    /// and queries (`https://zh.wikipedia.org/wiki/苹果`) untouched.
+    private static func cleanBareDomainPrefix(_ raw: String) -> Match? {
+        let lower = raw.lowercased()
+        let schemeEnd: String.Index
+        if lower.hasPrefix("https://") {
+            schemeEnd = raw.index(raw.startIndex, offsetBy: 8)
+        } else if lower.hasPrefix("http://") {
+            schemeEnd = raw.index(raw.startIndex, offsetBy: 7)
+        } else if lower.hasPrefix("www.") {
+            schemeEnd = raw.startIndex
+        } else {
+            return nil
+        }
+        var i = schemeEnd
+        while i < raw.endIndex {
+            let scalar = raw.unicodeScalars[i]
+            if scalar.value < 0x80 {
+                let ch = raw[i]
+                if ch == "/" || ch == "?" || ch == "#" { return nil }
+                i = raw.index(after: i)
+            } else {
+                break
+            }
+        }
+        guard i > schemeEnd, i < raw.endIndex else { return nil }
+        let asciiPrefix = String(raw[..<i])
+        let candidate = lower.hasPrefix("www.") ? "http://" + asciiPrefix : asciiPrefix
+        guard let url = URL(string: candidate),
+              url.host?.contains(".") == true,
+              HCLinkPolicy.action(for: url) != .refuse else { return nil }
+        let nsLen = (asciiPrefix as NSString).length
+        guard nsLen > 0, nsLen < (raw as NSString).length else { return nil }
+        return Match(range: NSRange(location: 0, length: nsLen), url: url)
     }
 
     /// Cached entry point for Markdown inline text: parses `raw` via `InlineMarkdown` and attaches

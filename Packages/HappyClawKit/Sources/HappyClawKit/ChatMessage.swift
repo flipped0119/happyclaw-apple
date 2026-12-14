@@ -129,19 +129,9 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         workflowRuns = try? container.decodeIfPresent([WorkflowRunSnapshot].self, forKey: .workflowRuns)
 
         // HappyClaw server stores `attachments` as a JSON-encoded string in SQLite & REST/WS payloads,
-        // while optimistic/local payloads may encode it directly as a JSON array. Support both.
-        if let decodedArray = try? container.decodeIfPresent([MessageAttachment].self, forKey: .attachments),
-           !decodedArray.isEmpty {
-            attachments = decodedArray
-        } else if let rawString = try? container.decodeIfPresent(String.self, forKey: .attachments),
-                  !rawString.isEmpty,
-                  let data = rawString.data(using: .utf8),
-                  let parsed = try? JSONDecoder().decode([MessageAttachment].self, from: data),
-                  !parsed.isEmpty {
-            attachments = parsed
-        } else {
-            attachments = nil
-        }
+        // while optimistic/local payloads may encode it directly as a JSON array. Lossy decoding keeps
+        // original array indices intact even when non-image items without `data` are mixed in.
+        attachments = MessageAttachment.decodeLossyList(from: container, forKey: .attachments)
     }
 
     /// System marker message persisted by the backend (e.g. `query_interrupted`, `context_reset`, `agent_error:...`).

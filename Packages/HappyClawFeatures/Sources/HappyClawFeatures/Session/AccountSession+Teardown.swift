@@ -91,6 +91,11 @@ extension AppStore {
 
         ChatImageMemoryCache.shared.removeAll()
         ParsedTextCaches.removeAll()
+        ChatPlainLinkDetector.clearCache()
+        HCMermaidParseMemo.removeAll()
+        #if canImport(UIKit)
+        HCNativeProseLayout.removeAll()
+        #endif
         transports.http.clearCache()
         updateLocalBadge(count: 0)
         if wasPersistent {

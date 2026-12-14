@@ -37,10 +37,62 @@ struct MarkdownImageTests {
         #expect(MarkdownImageSource.resolve("a%00.png") == nil)
     }
 
-    @Test func inlineImagesStayInParagraph() {
+    @Test func inlineListMultiAndContainerPathImagesAreExtracted() {
         let blocks = MarkdownReader.parse("看这张 ![x](a.png) 图", cacheResult: false)
-        #expect(blocks == [.paragraph(id: 0, text: "看这张 ![x](a.png) 图")])
+        #expect(blocks == [
+            .paragraph(id: 0, text: "看这张  图"),
+            .image(id: 1, alt: "x", source: .workspace("a.png")),
+        ])
         #expect(MarkdownReader.imageReference("[not image](a.png)") == nil)
+
+        // Inline code must NOT extract image syntax
+        let inCode = MarkdownReader.parse("写法 `![x](a.png)` 示例", cacheResult: false)
+        #expect(inCode == [.paragraph(id: 0, text: "写法 `![x](a.png)` 示例")])
+
+        // Multi-image line, list-item image, unescaped space path, and container `/workspace/group/` prefix
+        let multi = MarkdownReader.parse("![A](/workspace/group/out/a.png) ![B](docs/my chart.png)", cacheResult: false)
+        #expect(multi == [
+            .image(id: 0, alt: "A", source: .workspace("out/a.png")),
+            .image(id: 1, alt: "B", source: .workspace("docs/my chart.png")),
+        ])
+
+        let listImg = MarkdownReader.parse("- 预览：![图](uxshots/1.png)", cacheResult: false)
+        #expect(listImg == [
+            .bullet(id: 0, text: "预览："),
+            .image(id: 1, alt: "图", source: .workspace("uxshots/1.png")),
+        ])
+    }
+
+    @Test func richTextEdgeCasesTablesMathFencesAndLists() {
+        // Short-dash GFM table + double-backtick pipe cell
+        let table = MarkdownReader.parse("| 列1 | 列2 |\n| - | :-: |\n| 1 | ``a | b`` |", cacheResult: false)
+        #expect(table == [.table(id: 0, headers: ["列1", "列2"], rows: [["1", "``a | b``"]])])
+
+        // Currency must NOT trigger inline math, real math still does
+        #expect(MarkdownReader.containsInlineMath("预算从 $100 提高到 $200") == false)
+        #expect(MarkdownReader.containsInlineMath("公式 $E=mc^2$ 和 $x$") == true)
+
+        // Single-line \[ ... \] math + delimiter stripping
+        let mathBlocks = MarkdownReader.parse(#"\[ x^2 + y^2 = z^2 \]"#, cacheResult: false)
+        #expect(mathBlocks == [.math(id: 0, source: #"\[ x^2 + y^2 = z^2 \]"#)])
+        #expect(!HCLaTeXMathFormatter.format(#"\[ \frac{a}{b} \]"#).contains(#"\["#))
+
+        // Nested code fence & line-start inline triple backtick
+        let nestedFence = MarkdownReader.parse("````markdown\n```swift\nlet x = 1\n```\n````", cacheResult: false)
+        #expect(nestedFence == [.codeBlock(id: 0, language: "markdown", code: "```swift\nlet x = 1\n```")])
+
+        let inlineTriple = MarkdownReader.parse("```foo``` 是行内代码\n\n后面正常正文", cacheResult: false)
+        #expect(inlineTriple == [
+            .paragraph(id: 0, text: "```foo``` 是行内代码"),
+            .paragraph(id: 1, text: "后面正常正文"),
+        ])
+
+        // Hashtag does not break paragraph, `1)` ordered list works
+        let hashAndParen = MarkdownReader.parse("修复问题\n#123 详情\n\n1) 第一项", cacheResult: false)
+        #expect(hashAndParen == [
+            .paragraph(id: 0, text: "修复问题\n#123 详情"),
+            .numbered(id: 1, index: "1", text: "第一项"),
+        ])
     }
 }
 

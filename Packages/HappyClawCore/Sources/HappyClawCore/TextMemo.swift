@@ -288,5 +288,6 @@ public enum ParsedTextCaches {
         LightweightSyntax.tokenCache.removeAll()
         HighlightedCodeCache.memo.removeAll()
         HCLaTeXMathFormatter.cache.removeAll()
+        HCAnswerParts.clearCache()
     }
 }

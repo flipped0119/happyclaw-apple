@@ -185,7 +185,7 @@ struct MessageAttachmentsView: View {
         if !indexedImages.isEmpty {
             Group {
                 if indexedImages.count == 1, let single = indexedImages.first {
-                    attachmentThumbnail(single.item, attachmentIndex: single.index, maxWidth: 240, maxHeight: 220)
+                    attachmentThumbnail(single.item, attachmentIndex: single.index, maxWidth: 240, maxHeight: 260, fixedSquare: false)
                 } else {
                     LazyVGrid(
                         columns: [
@@ -196,7 +196,7 @@ struct MessageAttachmentsView: View {
                         spacing: 6
                     ) {
                         ForEach(indexedImages, id: \.index) { pair in
-                            attachmentThumbnail(pair.item, attachmentIndex: pair.index, maxWidth: 114, maxHeight: 114)
+                            attachmentThumbnail(pair.item, attachmentIndex: pair.index, maxWidth: 114, maxHeight: 114, fixedSquare: true)
                         }
                     }
                 }
@@ -217,21 +217,25 @@ struct MessageAttachmentsView: View {
         _ item: MessageAttachment,
         attachmentIndex: Int,
         maxWidth: CGFloat,
-        maxHeight: CGFloat
+        maxHeight: CGFloat,
+        fixedSquare: Bool
     ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         Button {
             openLightbox(index: attachmentIndex, item: item)
         } label: {
             ZStack(alignment: .bottomTrailing) {
                 Group {
-                    AttachmentBitmapView(attachment: item)
+                    if fixedSquare {
+                        AttachmentBitmapView(attachment: item, contentMode: .fill)
+                            .frame(width: maxWidth, height: maxHeight)
+                            .clipped()
+                    } else {
+                        AttachmentBitmapView(attachment: item, contentMode: .fit, maxWidth: maxWidth, maxHeight: maxHeight)
+                    }
                 }
-                .frame(maxWidth: maxWidth, minHeight: 84, maxHeight: maxHeight)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75)
-                )
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75))
 
                 if item.hasOriginal == true {
                     Text("原图")
@@ -243,6 +247,7 @@ struct MessageAttachmentsView: View {
                         .padding(6)
                 }
             }
+            .contentShape(shape)
         }
         .buttonStyle(HCTactileButtonStyle(.thumbnail))
         .contextMenu {
@@ -260,7 +265,7 @@ struct MessageAttachmentsView: View {
                            let orig = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: attachmentIndex) {
                             return orig
                         }
-                        return Data(base64Encoded: item.data)
+                        return item.decodedData
                     }()
                     if let bytes, HCChatImageShareHelper.copyImageDataToPasteboard(bytes) {
                         HCHaptics.success()
@@ -391,10 +396,10 @@ struct ImageAttachmentLightboxView: View {
         }
         .hcLightboxChrome(status: lightboxStatus, dismiss: { HCHaptics.light(); dismiss() }) {
             Button {
-                let bytes = originalRawData ?? Data(base64Encoded: attachment.data)
+                let bytes = originalRawData ?? attachment.decodedData
                 if let bytes, HCChatImageShareHelper.copyImageDataToPasteboard(bytes) {
                     HCHaptics.success()
-                    store.showToast("已复制原图到剪贴板")
+                    store.showToast(originalRawData != nil ? "已复制原图到剪贴板" : "已复制图片到剪贴板")
                 } else {
                     store.showToast("复制图片失败")
                 }
@@ -456,11 +461,11 @@ struct ImageAttachmentLightboxView: View {
                     guard let bitmap = ChatImageCodec.bitmap(from: data, cacheKey: digest) else { return nil as ChatBitmap? }
                     return bitmap
                 }
-                guard scope.isActive else { return }
+                guard !Task.isCancelled, scope.isActive else { return }
                 if let bitmap {
                     ChatImageMemoryCache.shared.store(bitmap.cgImage, forKey: originalKey, byteCost: bitmap.cgImage.bytesPerRow * bitmap.cgImage.height)
+                    originalImage = bitmap.image
                 }
-                originalImage = bitmap?.image
                 originalRawData = data
             }
         }
@@ -717,19 +722,53 @@ struct CameraImagePickerSheet: UIViewControllerRepresentable {
 
 struct AttachmentBitmapView: View {
     let attachment: MessageAttachment
+    var contentMode: ContentMode = .fill
+    var maxWidth: CGFloat? = nil
+    var maxHeight: CGFloat? = nil
     @State private var bitmap: ChatBitmap?
     var body: some View {
         // A cache hit renders in the first frame, so rows re-entering the window don't flash the placeholder.
         let shown = bitmap ?? ChatImageCodec.cachedAttachmentBitmap(attachment)
         Group {
-            if let shown { shown.image.resizable().scaledToFill() }
-            else { Color.secondary.opacity(0.12).overlay(Image(systemName: "photo")) }
+            if let shown {
+                if contentMode == .fit {
+                    // Preserve exact natural aspect ratio inside (maxWidth, maxHeight) without expanding
+                    // empty padding inside the rounded border.
+                    let w = CGFloat(shown.cgImage.width)
+                    let h = CGFloat(shown.cgImage.height)
+                    let fitSize = Self.fittedSize(pixelWidth: w, pixelHeight: h, maxWidth: maxWidth ?? 240, maxHeight: maxHeight ?? 260)
+                    shown.image
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: fitSize.width, height: fitSize.height)
+                } else {
+                    shown.image.resizable().scaledToFill()
+                }
+            } else {
+                Color.secondary.opacity(0.12)
+                    .frame(width: 140, height: 100)
+                    .overlay(Image(systemName: "photo").foregroundStyle(.secondary))
+            }
         }.task(id: attachment.contentDigest) {
             if bitmap == nil, let hit = ChatImageCodec.cachedAttachmentBitmap(attachment) { bitmap = hit; return }
             let value = await OffMainWork.run(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }
             guard !Task.isCancelled else { return }
             bitmap = value
         }
+    }
+
+    static func fittedSize(pixelWidth: CGFloat, pixelHeight: CGFloat, maxWidth: CGFloat, maxHeight: CGFloat) -> CGSize {
+        guard pixelWidth > 0, pixelHeight > 0, pixelWidth.isFinite, pixelHeight.isFinite else {
+            return CGSize(width: min(140, maxWidth), height: min(100, maxHeight))
+        }
+        let scale = min(maxWidth / pixelWidth, maxHeight / pixelHeight, 1.0)
+        // Upscale tiny icons slightly so they stay legible while preserving aspect ratio
+        let minScale = min(maxWidth / pixelWidth, maxHeight / pixelHeight)
+        let effective = max(pixelWidth, pixelHeight) < 120 ? min(minScale, 1.5) : min(minScale, max(scale, minScale))
+        return CGSize(
+            width: max(48, (pixelWidth * effective).rounded()),
+            height: max(48, (pixelHeight * effective).rounded())
+        )
     }
 }
 
@@ -754,6 +793,6 @@ extension HCPhotoLibrarySaver {
                                     loadOriginal: @MainActor () async -> Data?) async -> (Data?, Bool) {
         var bytes = loadedOriginal
         if bytes == nil, hasOriginal { bytes = await loadOriginal() }
-        return (bytes ?? Data(base64Encoded: previewBase64), bytes == nil && hasOriginal)
+        return (bytes ?? Data(base64Encoded: previewBase64, options: .ignoreUnknownCharacters), bytes == nil && hasOriginal)
     }
 }

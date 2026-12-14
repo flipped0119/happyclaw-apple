@@ -253,7 +253,8 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
     }
 
     private func reportGeometry() {
-        guard let geometry = collectionView?.geometry, geometry.isMeasured else { return }
+        guard let collectionView, collectionView.geometry.isMeasured else { return }
+        let geometry = collectionView.geometry
         if needsAccessibilityRefresh {
             // The collection view's accessibility container keeps the rows it last read until it
             // scrolls; without this, VoiceOver and UI tests do not see rows that were just added.
@@ -268,9 +269,20 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
             reportedUnderTopBar = underTopBar
             callbacks.contentUnderTopBarChanged(underTopBar)
         }
+        // When the view is actively bottom-pinned and not user-driven, a transient height growth
+        // between layoutSubviews and this async turn must not fire an off-bottom bucket that kicks
+        // off a competing `repinToBottom()` loop: the next layoutSubviews pins synchronously.
         if let bucket = geometry.bottomBucket, bucket != reportedBucket {
-            reportedBucket = bucket
-            callbacks.bucketChanged(bucket)
+            let skipTransientRepin = !bucket.isWithinReArm
+                && !bucket.isStranded
+                && callbacks.isFollowingBottom()
+                && !collectionView.isTracking
+                && !collectionView.isDecelerating
+                && !collectionView.isAnimatingProgrammaticScroll
+            if !skipTransientRepin {
+                reportedBucket = bucket
+                callbacks.bucketChanged(bucket)
+            }
         }
     }
 

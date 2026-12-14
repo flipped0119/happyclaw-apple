@@ -23,6 +23,8 @@ struct MarkdownProseText: View {
     /// The part of a split answer this text is (`HCAnswerParts`), so the fold keys of its code
     /// blocks stay apart from other parts' (each part numbers its blocks from 0).
     var foldPart: Int? = nil
+    /// Recursion depth when rendering nested block structure inside a blockquote.
+    var quoteDepth: Int = 0
     private var blocks: [MarkdownBlock] { MarkdownReader.parse(content, cacheResult: !isStreaming) }
 
     static func parseBlocks(_ content: String) -> [MarkdownBlock] {
@@ -36,38 +38,44 @@ struct MarkdownProseText: View {
         let current = isStreaming
             ? (streamingParser?.blocks(for: content) ?? MarkdownReader.parse(content, cacheResult: false))
             : blocks
+        let listDepths = MarkdownReader.listDepths(content)
         let lastID = current.last?.id
         streamingParserLifecycle(Group {
             #if canImport(UIKit)
             if HCNativeProse.isEnabled(isStreaming: isStreaming, exportMode: exportMode, chatRow: nativeProseRow) {
-                nativeBody(current)
+                nativeBody(current, listDepths: listDepths)
             } else {
-                swiftUIBody(current, lastID: lastID)
+                swiftUIBody(current, listDepths: listDepths, lastID: lastID)
             }
             #else
-            swiftUIBody(current, lastID: lastID)
+            swiftUIBody(current, listDepths: listDepths, lastID: lastID)
             #endif
         })
     }
 
     #if canImport(UIKit)
     /// Settled text: runs of paragraphs, headings and list items drawn natively (`HCNativeProse`).
-    private func nativeBody(_ blocks: [MarkdownBlock]) -> some View {
+    private func nativeBody(_ blocks: [MarkdownBlock], listDepths: [Int: Int]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(HCNativeProse.segments(blocks), id: \.id) { segment in
                 switch segment {
                 case let .text(run):
-                    HCNativeProseBlocks(blocks: run)
+                    HCNativeProseBlocks(blocks: run, listDepths: listDepths)
                 case let .block(.blockquote(id, text)):
-                    HCNativeQuote(block: .blockquote(id: id, text: text))
+                    HCNativeQuote(block: .blockquote(id: id, text: text), quoteDepth: quoteDepth)
                 case let .block(.table(_, headers, rows)):
-                    // A wide table scrolls sideways itself: swipe-to-quote must leave drags on it alone.
-                    ScrollView(.horizontal) { HCNativeTable(headers: headers, rows: rows) }
-                        .hcExcludedFromSwipeToQuote()
+                    if MarkdownImageExtractor.containsImage(in: headers, rows: rows) {
+                        NativeMarkdownTable(headers: headers, rows: rows, exportMode: false)
+                    } else {
+                        // A wide table scrolls sideways itself: swipe-to-quote must leave drags on it alone.
+                        ScrollView(.horizontal) { HCNativeTable(headers: headers, rows: rows) }
+                            .hcExcludedFromSwipeToQuote()
+                    }
                 case let .block(block):
                     MarkdownBlockView(
                         block: block, sealed: true, isStreaming: false, allowSelection: allowSelection,
-                        exportMode: exportMode, browserURL: browserURL, foldPart: foldPart
+                        exportMode: exportMode, browserURL: browserURL, foldPart: foldPart,
+                        listDepth: listDepths[block.id] ?? 0, quoteDepth: quoteDepth
                     )
                     .equatable()
                     .modifier(HCConditionalTextSelection(enabled: allowSelection))
@@ -77,7 +85,7 @@ struct MarkdownProseText: View {
     }
     #endif
 
-    private func swiftUIBody(_ current: [MarkdownBlock], lastID: Int?) -> some View {
+    private func swiftUIBody(_ current: [MarkdownBlock], listDepths: [Int: Int], lastID: Int?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(current) { block in
                 MarkdownBlockView(
@@ -87,7 +95,9 @@ struct MarkdownProseText: View {
                     allowSelection: allowSelection,
                     exportMode: exportMode,
                     browserURL: browserURL,
-                    foldPart: foldPart
+                    foldPart: foldPart,
+                    listDepth: listDepths[block.id] ?? 0,
+                    quoteDepth: quoteDepth
                 )
                 .equatable()
                 // Per-block, not on the whole stack: a container-level textSelection makes every
@@ -127,6 +137,8 @@ struct MarkdownBlockView: View, Equatable {
     let exportMode: Bool
     let browserURL: URL?
     var foldPart: Int? = nil
+    var listDepth: Int = 0
+    var quoteDepth: Int = 0
 
     /// The last block of a streaming reply can still grow; every other block is final.
     static func isSealed(_ block: MarkdownBlock, lastID: Int?, isStreaming: Bool) -> Bool {
@@ -136,7 +148,33 @@ struct MarkdownBlockView: View, Equatable {
     nonisolated static func == (lhs: MarkdownBlockView, rhs: MarkdownBlockView) -> Bool {
         lhs.block == rhs.block && lhs.sealed == rhs.sealed && lhs.isStreaming == rhs.isStreaming
             && lhs.allowSelection == rhs.allowSelection
-            && lhs.exportMode == rhs.exportMode && lhs.browserURL == rhs.browserURL && lhs.foldPart == rhs.foldPart
+            && lhs.exportMode == rhs.exportMode && lhs.browserURL == rhs.browserURL
+            && lhs.foldPart == rhs.foldPart && lhs.listDepth == rhs.listDepth && lhs.quoteDepth == rhs.quoteDepth
+    }
+
+    private func headingFont(level: Int) -> Font {
+        switch level {
+        case 1: palette.proseFont(size: 21).weight(.bold)
+        case 2: palette.proseFont(size: 19).weight(.bold)
+        case 3: palette.proseFont(size: 18).weight(.semibold)
+        default: palette.proseFont(size: 17).weight(.semibold)
+        }
+    }
+
+    private var bulletGlyph: String {
+        switch listDepth % 3 {
+        case 1: "◦"
+        case 2: "▪"
+        default: "•"
+        }
+    }
+
+    private static func hasNestedQuoteBlocks(_ text: String) -> Bool {
+        let parsed = MarkdownReader.parse(text, cacheResult: false)
+        return parsed.contains {
+            if case .paragraph = $0 { return false }
+            return true
+        }
     }
 
     var body: some View {
@@ -146,12 +184,12 @@ struct MarkdownBlockView: View, Equatable {
         switch block {
         case .heading(_, let level, let text):
             inlineText(text)
-                .font(level == 1 ? .title3.weight(.bold) : (level == 2 ? .headline.weight(.bold) : .subheadline.weight(.semibold)))
+                .font(headingFont(level: level))
                 .foregroundStyle(palette.textPrimary)
                 .padding(.top, level == 1 ? 6 : 4)
         case .bullet(_, let text):
             HStack(alignment: .firstTextBaseline, spacing: 9) {
-                Text("•")
+                Text(bulletGlyph)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(palette.textSecondary)
                 inlineText(text)
@@ -159,7 +197,7 @@ struct MarkdownBlockView: View, Equatable {
                     .foregroundStyle(palette.textPrimary)
                     .lineSpacing(4.5)
             }
-            .padding(.leading, 2)
+            .padding(.leading, 2 + CGFloat(max(0, listDepth)) * 16)
         case .numbered(_, let index, let text):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("\(index).")
@@ -170,21 +208,34 @@ struct MarkdownBlockView: View, Equatable {
                     .foregroundStyle(palette.textPrimary)
                     .lineSpacing(4.5)
             }
-            .padding(.leading, 2)
+            .padding(.leading, 2 + CGFloat(max(0, listDepth)) * 16)
         case .blockquote(_, let text):
             // The bar is an overlay sized by the text: as a sibling in an HStack its height was
             // flexible and stretched to whatever height the list proposed (the 320 pt row
             // estimate while a cell self-sizes), leaving blank space under a short quote.
-            inlineText(text)
-                .font(palette.proseFont(size: 15))
-                .foregroundStyle(palette.textSecondary)
-                .lineSpacing(4)
-                .padding(.leading, 13)
-                .overlay(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(palette.accent.opacity(0.75))
-                        .frame(width: 3)
+            Group {
+                if quoteDepth < 3, Self.hasNestedQuoteBlocks(text) {
+                    MarkdownProseText(
+                        content: text,
+                        allowSelection: allowSelection,
+                        browserURL: browserURL,
+                        exportMode: exportMode,
+                        isStreaming: isStreaming,
+                        quoteDepth: quoteDepth + 1
+                    )
+                } else {
+                    inlineText(text)
+                        .font(palette.proseFont(size: 15))
+                        .foregroundStyle(palette.textSecondary)
+                        .lineSpacing(4)
                 }
+            }
+            .padding(.leading, 13)
+            .overlay(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(palette.accent.opacity(0.75))
+                    .frame(width: 3)
+            }
             .padding(.vertical, 6)
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -210,11 +261,17 @@ struct MarkdownBlockView: View, Equatable {
                 )
             }
         case .task(_, let checked, let text):
-            HStack(alignment: .firstTextBaseline) {
-                Image(systemName: checked ? "checkmark.square" : "square")
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: checked ? "checkmark.square.fill" : "square")
+                    .font(.body)
+                    .foregroundStyle(checked ? palette.accent : palette.textSecondary)
                     .accessibilityLabel(checked ? "已完成" : "未完成")
                 inlineText(text)
+                    .font(palette.proseFont(size: 17))
+                    .foregroundStyle(checked ? palette.textSecondary : palette.textPrimary)
+                    .lineSpacing(4.5)
             }
+            .padding(.leading, 2 + CGFloat(max(0, listDepth)) * 16)
         case .divider:
             Divider().padding(.vertical, 6)
         case .math(_, let source):

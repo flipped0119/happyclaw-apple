@@ -24,6 +24,17 @@ extension MarkdownReader {
                 while let last = open.last, last >= indent { open.removeLast() }
                 depths[id] = min(open.count, maxListDepth)
                 open.append(indent)
+            case .image:
+                // An image extracted from a list item or indented inside a list keeps the enclosing list stack.
+                continue
+            case .paragraph, .codeBlock:
+                // An indented continuation paragraph or code block inside a list keeps the enclosing stack.
+                let lineIndex = span.endLine - 1
+                let indent = lines.indices.contains(lineIndex) ? indentColumns(lines[lineIndex]) : 0
+                if let outer = open.first, indent > outer {
+                    continue
+                }
+                open.removeAll()
             default:
                 open.removeAll()
             }

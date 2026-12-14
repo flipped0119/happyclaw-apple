@@ -51,6 +51,10 @@ public enum MarkdownImageSource: Sendable, Equatable, Hashable {
         // A "%" surviving a successful decode means double encoding; refuse rather than let a server
         // decode it again. An undecodable value (`100%.png`) is a literal name and is kept.
         if decoded != nil, decoded != value, path.contains("%") { return nil }
+        if path == "/workspace/group" { return nil }
+        if path.hasPrefix("/workspace/group/") {
+            path.removeFirst("/workspace/group/".count)
+        }
         while path.hasPrefix("./") { path.removeFirst(2) }
         while path.hasPrefix("/") { path.removeFirst() }
         let parts = path.split(separator: "/", omittingEmptySubsequences: true)
@@ -60,38 +64,66 @@ public enum MarkdownImageSource: Sendable, Equatable, Hashable {
 }
 
 public enum MarkdownReader {
-    private static let imageLineRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"^!\[([^\]\n]*)\]\(\s*(<[^>\n]+>|(?:[^\s()]|\([^\s()]*\))+)(?:\s+"[^"\n]*")?\s*\)$"#
-    )
-
     /// Parses a line that consists of exactly one Markdown image.
     public static func imageReference(_ line: String) -> (alt: String, source: MarkdownImageSource)? {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard trimmed.hasPrefix("!["), trimmed.hasSuffix(")"), let regex = imageLineRegex else { return nil }
-        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
-        guard let match = regex.firstMatch(in: trimmed, range: range),
-              let altRange = Range(match.range(at: 1), in: trimmed),
-              let srcRange = Range(match.range(at: 2), in: trimmed),
-              let source = MarkdownImageSource.resolve(String(trimmed[srcRange])) else { return nil }
-        return (String(trimmed[altRange]), source)
+        guard trimmed.contains("![") else { return nil }
+        let extracted = MarkdownImageExtractor.extract(from: trimmed)
+        guard extracted.cleanedText.isEmpty, extracted.images.count == 1, let first = extracted.images.first else {
+            return nil
+        }
+        return (first.alt, first.source)
     }
 
     public static func tableCells(_ raw: String) -> [String] {
         var line = raw.trimmingCharacters(in: .whitespaces)
         if line.hasPrefix("|") { line.removeFirst() }
         if line.hasSuffix("|"), !line.hasSuffix("\\|") { line.removeLast() }
-        var cells: [String] = [], cell = "", escaped = false, inCode = false
-        for char in line {
-            if escaped {
-                if char != "|", char != "\\" { cell.append("\\") }
-                cell.append(char); escaped = false; continue
+        let chars = Array(line)
+        let n = chars.count
+        var cells: [String] = []
+        var cell = ""
+        var i = 0
+        while i < n {
+            let char = chars[i]
+            if char == "\\", i + 1 < n {
+                let next = chars[i + 1]
+                if next != "|", next != "\\" { cell.append("\\") }
+                cell.append(next)
+                i += 2
+                continue
             }
-            if char == "\\" { escaped = true; continue }
-            if char == "`" { inCode.toggle() }
-            if char == "|", !inCode { cells.append(cell.trimmingCharacters(in: .whitespaces)); cell = "" }
-            else { cell.append(char) }
+            if char == "`" {
+                // Match balanced backtick runs (e.g. ``a | b``); an unclosed backtick is literal.
+                var runEnd = i
+                while runEnd < n, chars[runEnd] == "`" { runEnd += 1 }
+                let runLen = runEnd - i
+                var scan = runEnd
+                var closeEnd: Int?
+                while scan < n {
+                    if chars[scan] == "`" {
+                        var end = scan
+                        while end < n, chars[end] == "`" { end += 1 }
+                        if end - scan == runLen { closeEnd = end; break }
+                        scan = end
+                    } else {
+                        scan += 1
+                    }
+                }
+                let stop = closeEnd ?? runEnd
+                cell.append(contentsOf: chars[i..<stop])
+                i = stop
+                continue
+            }
+            if char == "|" {
+                cells.append(cell.trimmingCharacters(in: .whitespaces))
+                cell = ""
+                i += 1
+                continue
+            }
+            cell.append(char)
+            i += 1
         }
-        if escaped { cell.append("\\") }
         cells.append(cell.trimmingCharacters(in: .whitespaces))
         return cells
     }
@@ -99,15 +131,17 @@ public enum MarkdownReader {
         let cells = tableCells(line)
         return !cells.isEmpty && cells.allSatisfy {
             let value = $0.trimmingCharacters(in: CharacterSet(charactersIn: ":"))
-            return value.count >= 3 && value.allSatisfy { $0 == "-" }
+            return value.count >= 1 && value.allSatisfy { $0 == "-" }
         }
     }
     public static func isDivider(_ line: String) -> Bool {
         let chars = line.filter { !$0.isWhitespace }
         return chars.count >= 3 && (chars.allSatisfy { $0 == "-" } || chars.allSatisfy { $0 == "*" } || chars.allSatisfy { $0 == "_" })
     }
+    /// Pandoc/KaTeX inline-math boundary rules: opening `$` cannot precede whitespace, closing `$`
+    /// cannot follow whitespace or precede a digit (prevents currency false positives like `$100 to $200`).
     private static let inlineMathRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"(?<!\\)\$[^$\n]+\$|\\\(.+?\\\)"#
+        pattern: #"(?<!\\)\$(?!\s)(?:[^$\n]|(?<=\\)\$)+(?<!\s)\$(?!\d)|\\\(.+?\\\)"#
     )
 
     public static func containsInlineMath(_ text: String) -> Bool {
@@ -168,41 +202,82 @@ public enum MarkdownReader {
             spans.append(BlockSpan(block: block, endLine: index, lastConsultedLine: consulted))
         }
         func numbered(_ line: String) -> (String, String)? {
-            guard let dot = line.firstIndex(of: "."), !line[..<dot].isEmpty, line[..<dot].allSatisfy(\.isNumber), line[dot...].hasPrefix(". ") else { return nil }
-            return (String(line[..<dot]), String(line[line.index(dot, offsetBy: 2)...]))
+            guard let sepIdx = line.firstIndex(where: { $0 == "." || $0 == ")" }),
+                  !line[..<sepIdx].isEmpty,
+                  line[..<sepIdx].allSatisfy(\.isNumber) else { return nil }
+            let afterSep = line.index(after: sepIdx)
+            guard afterSep < line.endIndex, line[afterSep] == " " else { return nil }
+            return (String(line[..<sepIdx]), String(line[line.index(after: afterSep)...]))
+        }
+        func isAtxHeading(_ s: String) -> Bool {
+            let hashes = s.prefix(while: { $0 == "#" }).count
+            return (1...6).contains(hashes) && s.dropFirst(hashes).hasPrefix(" ")
+        }
+        func openingFence(_ s: String) -> (char: Character, count: Int, language: String)? {
+            guard let first = s.first, first == "`" || first == "~" else { return nil }
+            let count = s.prefix(while: { $0 == first }).count
+            guard count >= 3 else { return nil }
+            let info = String(s.dropFirst(count)).trimmingCharacters(in: .whitespaces)
+            // CommonMark: backtick fence info strings cannot contain backticks (keeps line-start ```foo``` inline).
+            if first == "`", info.contains("`") { return nil }
+            return (first, count, info)
+        }
+        func isClosingFence(_ s: String, char: Character, minCount: Int) -> Bool {
+            let count = s.prefix(while: { $0 == char }).count
+            return count >= minCount && s.dropFirst(count).allSatisfy(\.isWhitespace)
+        }
+        func isStandaloneImageLine(_ s: String) -> Bool {
+            guard s.contains("![") else { return false }
+            let extracted = MarkdownImageExtractor.extract(from: s)
+            return extracted.cleanedText.isEmpty && !extracted.images.isEmpty
         }
         func startsBlock(_ i: Int) -> Bool {
             let s = trimmed(i)
-            return s.isEmpty || s.hasPrefix("#") || s.hasPrefix(">") || s.hasPrefix("```") || s.hasPrefix("~~~") || s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("+ ") || s.hasPrefix("$$") || s == "\\[" || isDivider(s) || numbered(s) != nil || (s.hasPrefix("![") && imageReference(s) != nil) || (has(i + 1) && tableSeparator(trimmed(i + 1)))
+            return s.isEmpty || isAtxHeading(s) || s.hasPrefix(">") || openingFence(s) != nil
+                || s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("+ ") || s.hasPrefix("• ")
+                || s.hasPrefix("$$") || s.hasPrefix("\\[") || isDivider(s) || numbered(s) != nil
+                || isStandaloneImageLine(s) || (has(i + 1) && tableSeparator(trimmed(i + 1)) && s.contains("|"))
+        }
+        func emitImages(_ images: [MarkdownImageExtractor.Extracted]) {
+            for img in images {
+                emit(.image(id: firstID + spans.count, alt: img.alt, source: img.source))
+            }
         }
         while index < lines.count {
             consulted = index
             let line = trimmed(index), id = firstID + spans.count
             if line.isEmpty { index += 1; continue }
-            if line.hasPrefix("```") || line.hasPrefix("~~~") {
-                let marker = String(line.prefix(while: { $0 == line.first! }))
-                let language = String(line.dropFirst(marker.count)).trimmingCharacters(in: .whitespaces)
+            if let fence = openingFence(line) {
                 index += 1; var code: [String] = []
-                while has(index), !trimmed(index).hasPrefix(marker) { code.append(raw(index)); index += 1 }
+                while has(index), !isClosingFence(trimmed(index), char: fence.char, minCount: fence.count) {
+                    code.append(raw(index)); index += 1
+                }
                 if has(index) { index += 1 }
-                emit(.codeBlock(id: id, language: language, code: code.joined(separator: "\n"))); continue
+                emit(.codeBlock(id: id, language: fence.language, code: code.joined(separator: "\n"))); continue
             }
-            if line.hasPrefix("$$") || line == "\\[" {
-                let closing = line == "\\[" ? "\\]" : "$$"
-                if line.hasPrefix("$$") && line.count > 4 && line.hasSuffix("$$") {
+            if line.hasPrefix("$$") || line.hasPrefix("\\[") {
+                let isBracket = line.hasPrefix("\\[")
+                let closing = isBracket ? "\\]" : "$$"
+                if !isBracket && line.count > 4 && line.hasSuffix("$$") {
                     let source = raw(index); index += 1
                     emit(.math(id: id, source: source)); continue
                 }
-                var source = [raw(index)]
-                var scan = index + 1
-                var foundClosing = false
-                while has(scan) {
-                    let next = trimmed(scan); source.append(raw(scan)); scan += 1
-                    if next.hasSuffix(closing) { foundClosing = true; break }
+                if isBracket && line.count > 4 && line.hasSuffix("\\]") {
+                    let source = raw(index); index += 1
+                    emit(.math(id: id, source: source)); continue
                 }
-                if foundClosing {
-                    index = scan
-                    emit(.math(id: id, source: source.joined(separator: "\n"))); continue
+                if line == "$$" || line == "\\[" || (!isBracket && line.hasPrefix("$$")) {
+                    var source = [raw(index)]
+                    var scan = index + 1
+                    var foundClosing = false
+                    while has(scan) {
+                        let next = trimmed(scan); source.append(raw(scan)); scan += 1
+                        if next.hasSuffix(closing) { foundClosing = true; break }
+                    }
+                    if foundClosing {
+                        index = scan
+                        emit(.math(id: id, source: source.joined(separator: "\n"))); continue
+                    }
                 }
                 // Unclosed `$$` / `\[` mid-stream: render as plain paragraph so trailing lines never flicker.
             }
@@ -230,15 +305,50 @@ public enum MarkdownReader {
                 let value = String(line.dropFirst(2))
                 index += 1
                 if value.hasPrefix("[ ] ") || value.lowercased().hasPrefix("[x] ") {
-                    emit(.task(id: id, checked: value.lowercased().hasPrefix("[x]"), text: String(value.dropFirst(4))))
-                } else { emit(.bullet(id: id, text: value)) }
+                    let body = String(value.dropFirst(4))
+                    let extracted = MarkdownImageExtractor.extract(from: body)
+                    if !extracted.cleanedText.isEmpty || extracted.images.isEmpty {
+                        emit(.task(id: firstID + spans.count, checked: value.lowercased().hasPrefix("[x]"), text: extracted.cleanedText))
+                    }
+                    emitImages(extracted.images)
+                } else {
+                    let extracted = MarkdownImageExtractor.extract(from: value)
+                    if !extracted.cleanedText.isEmpty || extracted.images.isEmpty {
+                        emit(.bullet(id: firstID + spans.count, text: extracted.cleanedText))
+                    }
+                    emitImages(extracted.images)
+                }
                 continue
             }
-            if let (number, text) = numbered(line) { index += 1; emit(.numbered(id: id, index: number, text: text)); continue }
-            if let image = imageReference(line) { index += 1; emit(.image(id: id, alt: image.alt, source: image.source)); continue }
+            if let (number, text) = numbered(line) {
+                index += 1
+                let extracted = MarkdownImageExtractor.extract(from: text)
+                if !extracted.cleanedText.isEmpty || extracted.images.isEmpty {
+                    emit(.numbered(id: firstID + spans.count, index: number, text: extracted.cleanedText))
+                }
+                emitImages(extracted.images)
+                continue
+            }
+            if line.contains("![") {
+                let extracted = MarkdownImageExtractor.extract(from: line)
+                if extracted.cleanedText.isEmpty, !extracted.images.isEmpty {
+                    index += 1
+                    emitImages(extracted.images)
+                    continue
+                }
+            }
             var paragraph = [raw(index)]; index += 1
             while has(index), !startsBlock(index) { paragraph.append(raw(index)); index += 1 }
-            emit(.paragraph(id: id, text: paragraph.joined(separator: "\n")))
+            let joined = paragraph.joined(separator: "\n")
+            let extracted = MarkdownImageExtractor.extract(from: joined)
+            if extracted.images.isEmpty {
+                emit(.paragraph(id: id, text: joined))
+            } else {
+                if !extracted.cleanedText.isEmpty {
+                    emit(.paragraph(id: firstID + spans.count, text: extracted.cleanedText))
+                }
+                emitImages(extracted.images)
+            }
         }
         return spans
     }

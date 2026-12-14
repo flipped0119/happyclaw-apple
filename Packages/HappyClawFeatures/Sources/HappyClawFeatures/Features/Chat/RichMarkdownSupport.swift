@@ -35,6 +35,8 @@ enum HCSyntaxHighlighter {
     private static let yamlKeyRegex = try? NSRegularExpression(pattern: "^\\s*[A-Za-z0-9_.-]+(?=\\s*:)", options: [.anchorsMatchLines])
     private static let doubleStringRegex = try? NSRegularExpression(pattern: "\"(?:\\\\.|[^\"\\\\\\n])*+\"", options: [.anchorsMatchLines])
     private static let singleStringRegex = try? NSRegularExpression(pattern: "'(?:\\\\.|[^'\\\\\\n])*+'", options: [.anchorsMatchLines])
+    private static let rustCharLiteralRegex = try? NSRegularExpression(pattern: "'(?:\\\\(?:u\\{[0-9A-Fa-f]+\\}|x[0-9A-Fa-f]{2}|.)|[^'\\\\\\n])'", options: [.anchorsMatchLines])
+    private static let blockCommentRegex = try? NSRegularExpression(pattern: "/\\*[\\s\\S]*?\\*/")
     private static let hashMarkerRegex = try? NSRegularExpression(pattern: "#")
     private static let sqlMarkerRegex = try? NSRegularExpression(pattern: "--")
     private static let slashMarkerRegex = try? NSRegularExpression(pattern: "//")
@@ -104,12 +106,10 @@ enum HCSyntaxHighlighter {
         }
         // 2. Numbers
         collect(regex: numberRegex, kind: .number)
-        // 3. Language keywords (or JSON/YAML keys)
-        if lang == "json" {
-            collect(regex: jsonKeyRegex, kind: .type)
-        } else if lang == "yaml" {
+        // 3. Language keywords (YAML keys here; JSON keys are applied after strings so string tokens never overwrite them)
+        if lang == "yaml" {
             collect(regex: yamlKeyRegex, kind: .type)
-        } else {
+        } else if lang != "json" {
             collect(regex: keywordRegexByLanguage[lang], kind: .keyword)
         }
         // 4. Strings (double & single quoted) — capture spans so comments never match inside URLs like "https://..."
@@ -120,13 +120,31 @@ enum HCSyntaxHighlighter {
                 spans.append(TokenSpan(range: m.range, kind: .string))
             }
         }
-        if lang != "json", let singleStringRegex {
+        if lang == "rust", let rustCharLiteralRegex {
+            // Rust lifetimes (`'a`, `'static`) are not strings; only match single-char literals.
+            for m in rustCharLiteralRegex.matches(in: code, range: fullRange) {
+                stringRanges.append(m.range)
+                spans.append(TokenSpan(range: m.range, kind: .string))
+            }
+        } else if lang != "json", lang != "rust", let singleStringRegex {
             for m in singleStringRegex.matches(in: code, range: fullRange) {
                 stringRanges.append(m.range)
                 spans.append(TokenSpan(range: m.range, kind: .string))
             }
         }
-        // 5. Comments (highest precedence): first comment delimiter per line outside string literals
+        if lang == "json" {
+            collect(regex: jsonKeyRegex, kind: .type)
+        }
+        // 5. Comments (highest precedence): block comments `/* ... */` + line comments outside strings
+        if lang != "python" && lang != "bash" && lang != "yaml" && lang != "json", let blockCommentRegex {
+            for m in blockCommentRegex.matches(in: code, range: fullRange) {
+                let loc = m.range.location
+                if stringRanges.contains(where: { loc >= $0.location && loc < ($0.location + $0.length) }) {
+                    continue
+                }
+                spans.append(TokenSpan(range: m.range, kind: .comment))
+            }
+        }
         let markerRegex: NSRegularExpression?
         if lang == "python" || lang == "bash" || lang == "yaml" {
             markerRegex = hashMarkerRegex
@@ -264,9 +282,9 @@ struct HCMermaidEdge: Identifiable, Sendable, Equatable {
 }
 
 enum HCMermaidParser {
-    private static let nodeRegex = try? NSRegularExpression(pattern: #"([A-Za-z0-9_]+)\s*[\[\(\{]+\"?([^\"\]\)\}]+)\"?[\]\)\}]+"#)
+    private static let nodeRegex = try? NSRegularExpression(pattern: #"([A-Za-z0-9_\-]+)\s*[\[\(\{]+(?:"([^"\n]+)"|([^\]\)\}\n]+))[\]\)\}]+"#)
     private static let arrowRegex = try? NSRegularExpression(
-        pattern: #"([A-Za-z0-9_\u4e00-\u9fff]+)(?:\s*[\[\(\{][^\]\)\}]*[\]\)\}])?\s*(?:--?>|==?>|-\.->|->>|-->>)\s*(?:\|([^|]+)\|)?\s*([A-Za-z0-9_\u4e00-\u9fff]+)(?:\s*[\[\(\{][^\]\)\}]*[\]\)\}])?(?:\s*:\s*(.+))?"#
+        pattern: #"([A-Za-z0-9_\-\u4e00-\u9fff]+)(?:\s*[\[\(\{](?:"[^"\n]*"|[^\]\)\}\n])*[\]\)\}])?\s*(?:--\s+([^-\n]+?)\s+-->|-->|->|==>|-\.->|->>|-->>)\s*(?:\|([^|]+)\|)?\s*([A-Za-z0-9_\-\u4e00-\u9fff]+)(?:\s*[\[\(\{](?:"[^"\n]*"|[^\]\)\}\n])*[\]\)\}])?(?:\s*:\s*(.+))?"#
     )
 
     static func diagramKindTitle(_ source: String) -> String {
@@ -291,7 +309,15 @@ enum HCMermaidParser {
                 let ns = line as NSString
                 for m in nodeRegex.matches(in: line, range: NSRange(location: 0, length: ns.length)) {
                     let id = ns.substring(with: m.range(at: 1))
-                    let lbl = ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespaces)
+                    let rawLbl: String
+                    if m.range(at: 2).location != NSNotFound {
+                        rawLbl = ns.substring(with: m.range(at: 2))
+                    } else if m.range(at: 3).location != NSNotFound {
+                        rawLbl = ns.substring(with: m.range(at: 3))
+                    } else {
+                        rawLbl = ""
+                    }
+                    let lbl = rawLbl.trimmingCharacters(in: .whitespaces)
                     if !lbl.isEmpty { labelsByNodeId[id] = lbl }
                 }
             }
@@ -307,12 +333,14 @@ enum HCMermaidParser {
                 continue
             }
             let rawFrom = ns.substring(with: match.range(at: 1))
-            let rawTo = ns.substring(with: match.range(at: 3))
+            let rawTo = ns.substring(with: match.range(at: 4))
             var label: String?
             if match.range(at: 2).location != NSNotFound {
                 label = ns.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespaces)
-            } else if match.range(at: 4).location != NSNotFound {
-                label = ns.substring(with: match.range(at: 4)).trimmingCharacters(in: .whitespaces)
+            } else if match.range(at: 3).location != NSNotFound {
+                label = ns.substring(with: match.range(at: 3)).trimmingCharacters(in: .whitespaces)
+            } else if match.range(at: 5).location != NSNotFound {
+                label = ns.substring(with: match.range(at: 5)).trimmingCharacters(in: .whitespaces)
             }
             edges.append(
                 HCMermaidEdge(
@@ -362,6 +390,8 @@ enum HCMermaidParseMemo {
     }
 
     static func isCached(_ source: String) -> Bool { cache.object(forKey: source as NSString) != nil }
+
+    static func removeAll() { cache.removeAllObjects() }
 }
 
 struct HCMermaidDiagramCard: View {

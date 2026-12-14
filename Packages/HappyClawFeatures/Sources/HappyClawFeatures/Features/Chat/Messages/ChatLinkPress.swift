@@ -1,8 +1,15 @@
+import HappyClawCore
 import HappyClawDesignSystem
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
+
+extension EnvironmentValues {
+    /// Current workspace host root (`customCwd`), used by link long-press menus to recognize
+    /// workspace file links as previewable rather than unsafe URLs.
+    @Entry var hcWorkspaceLinkRoot: String? = nil
+}
 
 // A long press on a web link in a reply lifts that link's own menu (after nwverse/persona,
 // MIT; behaviour only, no code copied): its real address as the title, a caution line when
@@ -148,7 +155,21 @@ private struct HCLinkPressAnchor: UIViewRepresentable {
 /// `UITextView` selectable text sheets alike).
 @MainActor
 enum HCLinkPressMenu {
-    static func menuTitle(url: URL, words: String) -> String {
+    static func workspacePath(for url: URL, workspaceRoot: String? = nil) -> String? {
+        if case let .workspace(path) = WorkspacePath.linkTarget(url, root: workspaceRoot) {
+            return path
+        }
+        return nil
+    }
+
+    static func allowsOpen(url: URL, workspaceRoot: String? = nil) -> Bool {
+        workspacePath(for: url, workspaceRoot: workspaceRoot) != nil || HCLinkPolicy.action(for: url) != .refuse
+    }
+
+    static func menuTitle(url: URL, words: String, workspaceRoot: String? = nil) -> String {
+        if let path = workspacePath(for: url, workspaceRoot: workspaceRoot) {
+            return path
+        }
         if HCLinkPolicy.action(for: url) == .refuse {
             return "出于安全考虑，不打开这种链接"
         }
@@ -170,9 +191,22 @@ enum HCLinkPressMenu {
     static func buildMenu(
         url: URL,
         words: String,
+        workspaceRoot: String? = nil,
         open: ((URL) -> Void)?,
         onShare: @escaping @MainActor () -> Void
     ) -> UIMenu {
+        if let path = workspacePath(for: url, workspaceRoot: workspaceRoot) {
+            let actions: [UIAction] = [
+                UIAction(title: "预览文件", image: UIImage(systemName: "doc.text.magnifyingglass")) { _ in
+                    open?(url)
+                },
+                UIAction(title: "复制路径", image: UIImage(systemName: "doc.on.doc")) { _ in
+                    UIPasteboard.general.string = path
+                    HCHaptics.success()
+                },
+            ]
+            return UIMenu(title: path, children: actions)
+        }
         let actionKind = HCLinkPolicy.action(for: url)
         var actions: [UIAction] = []
         if actionKind != .refuse {
@@ -206,7 +240,7 @@ enum HCLinkPressMenu {
                 onShare()
             })
         }
-        return UIMenu(title: menuTitle(url: url, words: words), children: actions)
+        return UIMenu(title: menuTitle(url: url, words: words, workspaceRoot: workspaceRoot), children: actions)
     }
 
     static func presentShareSheet(url: URL, from view: UIView, at point: CGPoint) {
@@ -221,19 +255,21 @@ enum HCLinkPressMenu {
     static func contextMenuConfiguration(
         url: URL,
         words: String,
+        workspaceRoot: String? = nil,
         open: ((URL) -> Void)?,
         onShare: @escaping @MainActor () -> Void
     ) -> UIContextMenuConfiguration {
-        let mismatch = HCLinkLookalike.mismatch(words: words, url: url)
-        let isRefused = HCLinkPolicy.action(for: url) == .refuse
+        let wsPath = workspacePath(for: url, workspaceRoot: workspaceRoot)
+        let mismatch = wsPath == nil ? HCLinkLookalike.mismatch(words: words, url: url) : nil
+        let isRefused = wsPath == nil && HCLinkPolicy.action(for: url) == .refuse
 
         return UIContextMenuConfiguration(
             identifier: url.absoluteString as NSString,
             previewProvider: {
-                HCLinkPreviewViewController(url: url, mismatch: mismatch, isRefused: isRefused)
+                HCLinkPreviewViewController(url: url, workspacePath: wsPath, mismatch: mismatch, isRefused: isRefused)
             },
             actionProvider: { _ in
-                buildMenu(url: url, words: words, open: open, onShare: onShare)
+                buildMenu(url: url, words: words, workspaceRoot: workspaceRoot, open: open, onShare: onShare)
             }
         )
     }
@@ -297,11 +333,13 @@ enum HCLinkPressMenu {
 /// Compact native preview card lifted when long-pressing a link in `HCNativeProseUIView`.
 private final class HCLinkPreviewViewController: UIViewController {
     private let url: URL
+    private let workspacePath: String?
     private let mismatch: (said: String, opens: String)?
     private let isRefused: Bool
 
-    init(url: URL, mismatch: (said: String, opens: String)?, isRefused: Bool) {
+    init(url: URL, workspacePath: String?, mismatch: (said: String, opens: String)?, isRefused: Bool) {
         self.url = url
+        self.workspacePath = workspacePath
         self.mismatch = mismatch
         self.isRefused = isRefused
         super.init(nibName: nil, bundle: nil)
@@ -320,10 +358,18 @@ private final class HCLinkPreviewViewController: UIViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let hostLabel = UILabel()
-        hostLabel.text = isRefused ? "不安全的链接" : (url.host ?? HCLinkPolicy.shortTitle(url))
+        if let workspacePath {
+            hostLabel.text = (workspacePath as NSString).lastPathComponent
+            hostLabel.textColor = .label
+        } else if isRefused {
+            hostLabel.text = "不安全的链接"
+            hostLabel.textColor = .systemOrange
+        } else {
+            hostLabel.text = url.host ?? HCLinkPolicy.shortTitle(url)
+            hostLabel.textColor = .label
+        }
         hostLabel.font = UIFont.preferredFont(forTextStyle: .headline)
         hostLabel.adjustsFontForContentSizeCategory = true
-        hostLabel.textColor = isRefused ? .systemOrange : .label
         hostLabel.numberOfLines = 1
         stack.addArrangedSubview(hostLabel)
 
@@ -346,7 +392,7 @@ private final class HCLinkPreviewViewController: UIViewController {
         }
 
         let urlLabel = UILabel()
-        urlLabel.text = url.absoluteString
+        urlLabel.text = workspacePath ?? url.absoluteString
         urlLabel.font = UIFont.preferredFont(forTextStyle: .caption1)
         urlLabel.adjustsFontForContentSizeCategory = true
         urlLabel.textColor = .secondaryLabel

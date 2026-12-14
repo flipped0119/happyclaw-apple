@@ -22,13 +22,13 @@ enum HCLinkPolicy {
         }
     }
 
-    /// The message's web links in order, de-duplicated, at most `limit` (for the long-press menu).
+    /// The message's explicit web links in order, de-duplicated, at most `limit` (for the long-press menu).
+    /// Reuses `ChatPlainLinkDetector` so filenames like `README.md` or `deploy.sh` are never listed.
     static func webLinks(in text: String, limit: Int = 3) -> [URL] {
-        guard text.contains("http") || text.contains("www."),
-              let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return [] }
         var seen = Set<String>(), out: [URL] = []
-        for match in detector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-            guard let url = match.url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+        for match in ChatPlainLinkDetector.matches(in: text) {
+            let url = match.url
+            guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
                   seen.insert(url.absoluteString).inserted else { continue }
             out.append(url)
             if out.count == limit { break }

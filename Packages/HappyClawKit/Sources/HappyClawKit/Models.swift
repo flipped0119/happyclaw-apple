@@ -368,17 +368,18 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
-            type: try container.decode(String.self, forKey: .type),
-            data: try container.decode(String.self, forKey: .data),
-            mimeType: try container.decodeIfPresent(String.self, forKey: .mimeType),
-            name: try container.decodeIfPresent(String.self, forKey: .name),
-            hasOriginal: try container.decodeIfPresent(Bool.self, forKey: .hasOriginal),
-            originalBytes: try container.decodeIfPresent(Int.self, forKey: .originalBytes)
+            type: (try? container.decodeIfPresent(String.self, forKey: .type)) ?? "",
+            data: (try? container.decodeIfPresent(String.self, forKey: .data)) ?? "",
+            mimeType: try? container.decodeIfPresent(String.self, forKey: .mimeType),
+            name: try? container.decodeIfPresent(String.self, forKey: .name),
+            hasOriginal: try? container.decodeIfPresent(Bool.self, forKey: .hasOriginal),
+            originalBytes: try? container.decodeIfPresent(Int.self, forKey: .originalBytes)
         )
     }
 
     public var isImage: Bool {
-        type == "image" || (mimeType?.hasPrefix("image/") ?? false)
+        (type == "image" || (mimeType?.hasPrefix("image/") ?? false))
+            && (!data.isEmpty || hasOriginal == true)
     }
 
     public var decodedData: Data? {
@@ -556,18 +557,7 @@ public struct QueuedFollowUp: Codable, Sendable, Identifiable, Equatable {
         deliveryMode = try container.decodeIfPresent(String.self, forKey: .deliveryMode)
         deliveryUpdatedAt = try container.decodeIfPresent(String.self, forKey: .deliveryUpdatedAt)
 
-        if let decodedArray = try? container.decodeIfPresent([MessageAttachment].self, forKey: .attachments),
-           !decodedArray.isEmpty {
-            attachments = decodedArray
-        } else if let rawString = try? container.decodeIfPresent(String.self, forKey: .attachments),
-                  !rawString.isEmpty,
-                  let data = rawString.data(using: .utf8),
-                  let parsed = try? JSONDecoder().decode([MessageAttachment].self, from: data),
-                  !parsed.isEmpty {
-            attachments = parsed
-        } else {
-            attachments = nil
-        }
+        attachments = MessageAttachment.decodeLossyList(from: container, forKey: .attachments)
     }
 
     public var isPromoting: Bool {
