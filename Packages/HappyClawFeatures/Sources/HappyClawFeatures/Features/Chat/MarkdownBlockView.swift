@@ -61,7 +61,9 @@ struct MarkdownProseText: View {
                 case let .block(.blockquote(id, text)):
                     HCNativeQuote(block: .blockquote(id: id, text: text))
                 case let .block(.table(_, headers, rows)):
+                    // A wide table scrolls sideways itself: swipe-to-quote must leave drags on it alone.
                     ScrollView(.horizontal) { HCNativeTable(headers: headers, rows: rows) }
+                        .hcExcludedFromSwipeToQuote()
                 case let .block(block):
                     MarkdownBlockView(
                         block: block, sealed: true, isStreaming: false, allowSelection: allowSelection,
