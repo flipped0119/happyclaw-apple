@@ -303,7 +303,7 @@ jobs:
     # Runs on every pull request that changes code (docs-only PRs and PRs with a matching local
     # `ci/run_all_tests.sh` record skip it), releases (`inputs.full`)
     # and manual stage checks (`workflow_dispatch` with `run_macos: true`).
-    if: ${{ !cancelled() && (inputs.full || (github.event_name == 'workflow_dispatch' && inputs.run_macos && needs.repo-checks.result == 'success') || (github.event_name == 'pull_request' && (needs.repo-checks.result != 'success' || (needs.changes.outputs.code != 'false' && needs.changes.outputs.local_ci != 'true' && needs.changes.outputs.packages != 'none'))))) }}
+    if: ${{ !cancelled() && (inputs.full || (github.event_name == 'workflow_dispatch' && inputs.run_macos && needs.repo-checks.result == 'success') || (github.event_name == 'pull_request' && (needs.repo-checks.result != 'success' || (needs.changes.outputs.code != 'false' && needs.changes.outputs.local_ci != 'true' && needs.changes.outputs.packages != 'none')))) }}
     runs-on: ${{ needs.repo-checks.result == 'success' && fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.full && 35 || 20 }}
     # The self-hosted Mac is also used by hand: SwiftPM there runs at lower CPU priority with a
