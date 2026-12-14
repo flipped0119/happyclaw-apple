@@ -60,7 +60,7 @@ struct ChatLiveStreamingTurnRow: View {
         StreamingTurnRow(
             reducer: scene.activeReducer,
             isStopping: scene.isActiveSessionStopping,
-            sessionId: scene.selectedSessionId
+            sessionKey: scene.activeSessionKey
         )
     }
 }

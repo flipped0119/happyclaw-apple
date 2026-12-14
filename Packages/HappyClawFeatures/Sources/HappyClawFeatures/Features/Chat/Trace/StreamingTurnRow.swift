@@ -14,14 +14,18 @@ struct StreamingTurnRow: View {
     @Environment(\.chatRowUIState) private var rowUI
     let reducer: StreamTurnReducer
     var isStopping: Bool = false
-    var sessionId: String? = nil
+    var sessionKey: String? = nil
     @State private var expandFullThinking = false
     @State private var localToolsCollapsed = false
+
+    private var liveTurnScope: String? {
+        StepsTraceDisclosurePolicy.liveTurnScope(sessionKey: sessionKey, startedAt: reducer.runStartedAt)
+    }
 
     private var expandToolsBinding: Binding<Bool> {
         let collapsed = ChatRowUIStateStore.binding(
             rowUI,
-            scope: StepsTraceDisclosurePolicy.liveTurnScope(sessionId: sessionId, startedAt: reducer.runStartedAt),
+            scope: liveTurnScope,
             part: "streamingToolsCollapsed",
             fallback: $localToolsCollapsed
         )
@@ -158,6 +162,7 @@ struct StreamingTurnRow: View {
                 StepsTraceDisclosure(
                     steps: nonThinkingSteps,
                     title: "执行过程 · \(nonThinkingSteps.count) 步",
+                    stateScope: liveTurnScope,
                     isExpanded: expandToolsBinding
                 )
             }

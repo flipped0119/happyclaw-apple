@@ -30,6 +30,8 @@ public enum StepsTraceDisclosurePolicy {
         public let visibleTasks: [IndexedTask]
         public let hiddenOlderTaskCount: Int
         public let totalTaskCount: Int
+        /// True when collapsing back from `showAllTasks == true` would actually hide at least one finished task.
+        public let canCollapseTasks: Bool
 
         public init(
             visibleSteps: [StreamingStep],
@@ -37,7 +39,8 @@ public enum StepsTraceDisclosurePolicy {
             totalStepCount: Int,
             visibleTasks: [IndexedTask],
             hiddenOlderTaskCount: Int,
-            totalTaskCount: Int
+            totalTaskCount: Int,
+            canCollapseTasks: Bool
         ) {
             self.visibleSteps = visibleSteps
             self.hiddenOlderStepCount = hiddenOlderStepCount
@@ -45,6 +48,7 @@ public enum StepsTraceDisclosurePolicy {
             self.visibleTasks = visibleTasks
             self.hiddenOlderTaskCount = hiddenOlderTaskCount
             self.totalTaskCount = totalTaskCount
+            self.canCollapseTasks = canCollapseTasks
         }
     }
 
@@ -66,7 +70,8 @@ public enum StepsTraceDisclosurePolicy {
                 totalStepCount: regular.count,
                 visibleTasks: [],
                 hiddenOlderTaskCount: 0,
-                totalTaskCount: tasks.count
+                totalTaskCount: tasks.count,
+                canCollapseTasks: false
             )
         }
 
@@ -82,11 +87,14 @@ public enum StepsTraceDisclosurePolicy {
         }
 
         let taskLimit = max(1, defaultTaskLimit)
+        let runningIndices = Set(tasks.indices.filter { tasks[$0].status == .running })
+        let remainingBudget = max(0, taskLimit - runningIndices.count)
+        let finishedCount = tasks.count - runningIndices.count
+        let collapsibleTaskCount = tasks.count > taskLimit ? max(0, finishedCount - remainingBudget) : 0
+
         let shownTasks: [IndexedTask]
         let hiddenTasks: Int
-        if !showAllTasks && tasks.count > taskLimit {
-            let runningIndices = Set(tasks.indices.filter { tasks[$0].status == .running })
-            let remainingBudget = max(0, taskLimit - runningIndices.count)
+        if !showAllTasks && collapsibleTaskCount > 0 {
             let recentFinishedIndices = tasks.indices
                 .filter { !runningIndices.contains($0) }
                 .suffix(remainingBudget)
@@ -106,17 +114,23 @@ public enum StepsTraceDisclosurePolicy {
             totalStepCount: regular.count,
             visibleTasks: shownTasks,
             hiddenOlderTaskCount: hiddenTasks,
-            totalTaskCount: tasks.count
+            totalTaskCount: tasks.count,
+            canCollapseTasks: showAllTasks && collapsibleTaskCount > 0
         )
     }
 
-    /// Stable list-scope key for persisting the live turn's collapsed state across cell recycling.
-    public static func liveTurnScope(sessionId: String? = nil, startedAt: Date?) -> String? {
+    /// Stable list-scope key for persisting a live turn's disclosure state across cell recycling.
+    /// Returns `nil` when `startedAt` is absent or out of safe millisecond `Int64` range.
+    public static func liveTurnScope(sessionKey: String? = nil, startedAt: Date?) -> String? {
         guard let startedAt else { return nil }
-        let ts = Int64(startedAt.timeIntervalSince1970)
-        if let sessionId, !sessionId.isEmpty {
-            return "live-turn-\(sessionId)-\(ts)"
+        let rawMs = startedAt.timeIntervalSince1970 * 1000.0
+        // Double cannot represent Int64.max exactly; stay strictly within safe bounds to avoid trapping.
+        let safeBound = 9_000_000_000_000_000.0
+        guard rawMs.isFinite, rawMs >= -safeBound, rawMs <= safeBound else { return nil }
+        let tsMs = Int64(rawMs.rounded())
+        if let sessionKey, !sessionKey.isEmpty {
+            return "live-turn-\(sessionKey)-\(tsMs)"
         }
-        return "live-turn-\(ts)"
+        return "live-turn-\(tsMs)"
     }
 }

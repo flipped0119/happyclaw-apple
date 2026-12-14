@@ -247,17 +247,29 @@ struct StepsTraceDisclosure: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatRowPin) private var rowPin
+    @Environment(\.chatRowUIState) private var rowUI
     let steps: [StreamingStep]
     var title: String? = nil
+    var stateScope: String? = nil
     @Binding var isExpanded: Bool
-    @State private var showAllSteps = false
-    @State private var showAllTasks = false
+    @State private var localShowAllSteps = false
+    @State private var localShowAllTasks = false
+
+    private var showAllStepsBinding: Binding<Bool> {
+        ChatRowUIStateStore.binding(rowUI, scope: stateScope, part: "streamingShowAllSteps", fallback: $localShowAllSteps)
+    }
+
+    private var showAllTasksBinding: Binding<Bool> {
+        ChatRowUIStateStore.binding(rowUI, scope: stateScope, part: "streamingShowAllTasks", fallback: $localShowAllTasks)
+    }
 
     private var questionSteps: [StepQuestion] {
         steps.compactMap(\.questions).flatMap { $0 }
     }
 
     var body: some View {
+        let showAllSteps = showAllStepsBinding.wrappedValue
+        let showAllTasks = showAllTasksBinding.wrappedValue
         let slice = StepsTraceDisclosurePolicy.slice(
             steps: steps,
             isExpanded: isExpanded,
@@ -288,8 +300,8 @@ struct StepsTraceDisclosure: View {
                             .foregroundStyle(palette.textMuted)
                             .rotationEffect(.degrees(isExpanded ? 180 : 0))
                     }
-                    .padding(.vertical, 10)
-                    .frame(minHeight: 40)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -301,7 +313,7 @@ struct StepsTraceDisclosure: View {
                                 HCHaptics.selection()
                                 rowPin?.hold()
                                 withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                    showAllSteps = true
+                                    showAllStepsBinding.wrappedValue = true
                                 }
                             } label: {
                                 HStack(spacing: 5) {
@@ -311,7 +323,8 @@ struct StepsTraceDisclosure: View {
                                         .font(ChatTraceStyle.caption2.weight(.medium))
                                 }
                                 .foregroundStyle(palette.accent)
-                                .padding(.vertical, 3)
+                                .padding(.vertical, 6)
+                                .frame(minHeight: 36, alignment: .leading)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -320,13 +333,14 @@ struct StepsTraceDisclosure: View {
                                 HCHaptics.selection()
                                 rowPin?.hold()
                                 withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                    showAllSteps = false
+                                    showAllStepsBinding.wrappedValue = false
                                 }
                             } label: {
                                 Text("只显示最新 \(StepsTraceDisclosurePolicy.defaultVisibleStepCount) 步")
                                     .font(ChatTraceStyle.caption2.weight(.medium))
                                     .foregroundStyle(palette.textMuted)
-                                    .padding(.vertical, 2)
+                                    .padding(.vertical, 6)
+                                    .frame(minHeight: 36, alignment: .leading)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -387,7 +401,7 @@ struct StepsTraceDisclosure: View {
                             HCHaptics.selection()
                             rowPin?.hold()
                             withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                showAllTasks = true
+                                showAllTasksBinding.wrappedValue = true
                             }
                         } label: {
                             HStack(spacing: 5) {
@@ -397,24 +411,26 @@ struct StepsTraceDisclosure: View {
                                     .font(ChatTraceStyle.caption2.weight(.medium))
                             }
                             .foregroundStyle(palette.accent)
-                            .padding(.vertical, 3)
+                            .padding(.vertical, 6)
                             .padding(.horizontal, 4)
+                            .frame(minHeight: 36, alignment: .leading)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                    } else if showAllTasks && slice.totalTaskCount > StepsTraceDisclosurePolicy.defaultVisibleTaskCount {
+                    } else if slice.canCollapseTasks {
                         Button {
                             HCHaptics.selection()
                             rowPin?.hold()
                             withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                                showAllTasks = false
+                                showAllTasksBinding.wrappedValue = false
                             }
                         } label: {
-                            Text("只显示最新 \(StepsTraceDisclosurePolicy.defaultVisibleTaskCount) 个后台任务")
+                            Text("收起较早的后台任务")
                                 .font(ChatTraceStyle.caption2.weight(.medium))
                                 .foregroundStyle(palette.textMuted)
-                                .padding(.vertical, 2)
+                                .padding(.vertical, 6)
                                 .padding(.horizontal, 4)
+                                .frame(minHeight: 36, alignment: .leading)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
