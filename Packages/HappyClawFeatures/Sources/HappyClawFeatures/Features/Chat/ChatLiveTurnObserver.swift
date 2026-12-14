@@ -57,7 +57,11 @@ struct ChatLiveStreamingTurnRow: View {
     @Environment(SceneSession.self) private var scene
 
     var body: some View {
-        StreamingTurnRow(reducer: scene.activeReducer, isStopping: scene.isActiveSessionStopping)
+        StreamingTurnRow(
+            reducer: scene.activeReducer,
+            isStopping: scene.isActiveSessionStopping,
+            sessionId: scene.selectedSessionId
+        )
     }
 }
 
