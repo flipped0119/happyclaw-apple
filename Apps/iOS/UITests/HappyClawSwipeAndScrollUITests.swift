@@ -85,6 +85,14 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
         XCTAssertTrue(failures.isEmpty, "Vertical drags must scroll the page:\n" + failures.joined(separator: "\n"))
     }
 
+    /// Same drags with swipe-to-quote removed from every row (`--ui-test-no-swipe-quote`), to tell
+    /// whether its drag gesture is what keeps the page still.
+    @MainActor
+    func testVerticalDragsScrollThePageWithoutSwipeToQuote() throws {
+        let failures = verticalDragFailures(engineArgs: ["--ui-test-no-swipe-quote"])
+        XCTAssertTrue(failures.isEmpty, "Vertical drags must scroll the page (no swipe-to-quote):\n" + failures.joined(separator: "\n"))
+    }
+
     /// Same drags on the SwiftUI list engine (`--chat-list-engine=swiftui`), to tell an engine bug
     /// from a gesture bug.
     @MainActor
@@ -224,6 +232,13 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 30), "Demo chat must render")
         XCTAssertTrue(app.chatMessageList.waitForExistence(timeout: 20), "Message list must exist")
+        // The collection list publishes rows to accessibility when it scrolls; nudge it until the
+        // reply's text is readable (a few points on the left margin, then back).
+        let closing = element(app, Marker.closing)
+        for _ in 0..<4 where !closing.waitForExistence(timeout: 4) {
+            drag(app, from: CGPoint(x: 6, y: 400), by: CGVector(dx: 0, dy: 60), velocity: XCUIGestureVelocity(200))
+            drag(app, from: CGPoint(x: 6, y: 460), by: CGVector(dx: 0, dy: -80), velocity: XCUIGestureVelocity(200))
+        }
         return app
     }
 
