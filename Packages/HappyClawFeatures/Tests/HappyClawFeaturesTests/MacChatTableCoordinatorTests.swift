@@ -45,7 +45,7 @@ struct MacChatTableCoordinatorTests {
         }
 
         func resize(width: CGFloat, height: CGFloat) {
-            // Again on every resize: AppKit resets it when the system preference changes mid-run.
+            // Again on every resize: AppKit may reset it when the system preference changes mid-run.
             scrollView.scrollerStyle = .overlay
             scrollView.frame = NSRect(x: 0, y: 0, width: width, height: height)
             scrollView.tile()
