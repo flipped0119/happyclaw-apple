@@ -36,12 +36,30 @@ enum HCLinkPolicy {
         return out
     }
 
-    /// `host/path…` short enough for a menu title.
+    /// `host/path` short enough for a menu title, middle-truncating long paths so sibling URLs
+    /// under the same repository or domain keep their distinguishing trailing segments.
     static func shortTitle(_ url: URL) -> String {
-        let host = (url.host ?? "").replacingOccurrences(of: "www.", with: "")
+        let rawHost = url.host ?? ""
+        let host = rawHost.lowercased().hasPrefix("www.") ? String(rawHost.dropFirst(4)) : rawHost
         let path = url.path == "/" ? "" : url.path
         let full = host + path
-        return full.count > 36 ? String(full.prefix(35)) + "…" : full
+        guard full.count > 36 else { return full }
+        let segments = path.split(separator: "/").map(String.init)
+        if !host.isEmpty {
+            if segments.count >= 3 {
+                let tail2 = segments.suffix(2).joined(separator: "/")
+                let withTail2 = "\(host)/…/\(tail2)"
+                if withTail2.count <= 38 { return withTail2 }
+            }
+            if segments.count >= 2, let tail1 = segments.last {
+                let withTail1 = "\(host)/…/\(tail1)"
+                if withTail1.count <= 38 { return withTail1 }
+            }
+        }
+        // Fallback: keep host/head + tail so long single-segment or host-only URLs stay distinguishable.
+        let headCount = min(18, max(host.count, 12))
+        let tailCount = max(8, 35 - headCount)
+        return String(full.prefix(headCount)) + "…" + String(full.suffix(tailCount))
     }
 }
 

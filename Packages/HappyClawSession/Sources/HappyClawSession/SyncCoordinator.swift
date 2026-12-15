@@ -29,6 +29,7 @@ public protocol SyncExecuting: AnyObject {
     var liveBootstrapPending: Bool { get }
     var visibleSessionKeys: Set<String> { get }
     func completeBootstrap() async
+    func probeSocket() async
     func resumeSocket() async
     /// Executes one coalesced catch-up pull of `domains` for `visibleSessionKeys`.
     func resync(domains: Set<HCSyncDomain>, visibleSessionKeys: Set<String>, resumeID: UUID) async
@@ -36,6 +37,10 @@ public protocol SyncExecuting: AnyObject {
     func didSuspend()
     /// The app as a whole came back from the background (triggers local outbox drain only).
     func didResume()
+}
+
+public extension SyncExecuting {
+    func probeSocket() async { await resumeSocket() }
 }
 
 /// Unified account-scoped foreground/reconnect coordinator (RFC-0001 #80).
@@ -151,6 +156,9 @@ public final class SyncCoordinator: AccountSessionSyncCoordinatorHook {
             switch action {
             case .completeBootstrap:
                 work = startBootstrap(executor: executor)
+
+            case .probeSocket:
+                work = startSocketProbe(executor: executor)
 
             case .resumeSocket:
                 work = startSocketResume(executor: executor)
@@ -283,6 +291,29 @@ public final class SyncCoordinator: AccountSessionSyncCoordinatorHook {
         }
         bootstrapTaskID = taskID
         bootstrapTask = task
+        return task
+    }
+
+    private func startSocketProbe(executor: any SyncExecuting) -> Task<Void, Never> {
+        socketResumeTask?.cancel()
+        if resumeID == nil {
+            resumeID = UUID()
+        }
+        phase = .resuming
+        let taskID = UUID()
+        let task = Task { @MainActor [weak self, weak executor] in
+            defer {
+                if let self, self.socketResumeTask != nil, self.socketResumeTaskID == taskID {
+                    self.socketResumeTask = nil
+                    // When the probe succeeds, no socket reconnect event arrives: settle back to `.live`.
+                    self.settlePhaseIfIdle()
+                }
+            }
+            guard let executor, !Task.isCancelled else { return }
+            await executor.probeSocket()
+        }
+        socketResumeTaskID = taskID
+        socketResumeTask = task
         return task
     }
 

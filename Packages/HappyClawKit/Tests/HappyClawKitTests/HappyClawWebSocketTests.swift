@@ -944,4 +944,179 @@ struct HappyClawWebSocketTests {
         // even when the server itself says `gap: false`.
         #expect(resumeGaps == [true, true])
     }
+
+    @Test("probeOrResume keeps a live socket open when ping succeeds and cycles immediately when ping fails")
+    func probeOrResumePreservesHealthySocketAndCyclesDeadSocket() async {
+        final class ProbeableTransport: EventTransportConnection, @unchecked Sendable {
+            private let state = TransportState()
+            private let probeHandler: @Sendable () async throws -> Void
+            private let onClose: @Sendable () -> Void
+            let pingCount = Mutex<Int>(0)
+
+            init(probeHandler: @escaping @Sendable () async throws -> Void, onClose: @escaping @Sendable () -> Void) {
+                self.probeHandler = probeHandler
+                self.onClose = onClose
+            }
+
+            func open() async throws {}
+            func receive() async throws -> EventTransportFrame { try await state.nextMessage() }
+            func probePing(timeout: Duration) async throws {
+                pingCount.withLock { $0 += 1 }
+                try await probeHandler()
+            }
+            func close() {
+                onClose()
+                Task { await state.close() }
+            }
+        }
+
+        let attemptCounter = Mutex<Int>(0)
+        let closeCounter = TransportCloseCounter()
+        let firstPingFail = Mutex<Bool>(false)
+
+        let client = HappyClawWebSocketClient(
+            baseURL: URL(string: "https://claw.example.com")!,
+            sessionToken: "tok.sig",
+            transportFactory: { _ in
+                attemptCounter.withLock { $0 += 1 }
+                return ProbeableTransport(
+                    probeHandler: {
+                        if firstPingFail.withLock({ $0 }) {
+                            throw URLError(.timedOut)
+                        }
+                    },
+                    onClose: { closeCounter.record() }
+                )
+            },
+            sleepHandler: { _ in }
+        )
+
+        let stream = await client.events()
+        var iterator = stream.makeAsyncIterator()
+
+        // 1. Initial connection establishes.
+        let first = await iterator.next()
+        guard case .connected = first else {
+            Issue.record("Expected initial .connected")
+            await client.disconnect()
+            return
+        }
+
+        // 2. Foreground probe with healthy pong: MUST NOT close or reconnect.
+        await client.probeOrResume(timeout: .milliseconds(200))
+        #expect(attemptCounter.withLock { $0 } == 1)
+        #expect(closeCounter.value == 0)
+
+        // 3. Foreground probe when socket is half-open (ping times out): MUST cycle immediately.
+        firstPingFail.withLock { $0 = true }
+        await client.probeOrResume(timeout: .milliseconds(200))
+
+        var sawDisconnected = false
+        var sawReconnected = false
+        while let ev = await iterator.next() {
+            if case .disconnected = ev { sawDisconnected = true }
+            if case .connected = ev { sawReconnected = true; break }
+        }
+        #expect(sawDisconnected)
+        #expect(sawReconnected)
+        #expect(attemptCounter.withLock { $0 } == 2)
+        await client.disconnect()
+    }
+
+    @Test("Cancelled or stale-transport probeOrResume never tears down or poisons the active socket")
+    func probeOrResumeCancellationAndStaleTransportSafety() async {
+        final class ControlledProbeTransport: EventTransportConnection, @unchecked Sendable {
+            private let state = TransportState()
+            private let id: Int
+            private let onClose: @Sendable (Int) -> Void
+            private let probeBlock: @Sendable (Int) async throws -> Void
+
+            init(id: Int, onClose: @escaping @Sendable (Int) -> Void, probeBlock: @escaping @Sendable (Int) async throws -> Void) {
+                self.id = id
+                self.onClose = onClose
+                self.probeBlock = probeBlock
+            }
+
+            func open() async throws {}
+            func receive() async throws -> EventTransportFrame { try await state.nextMessage() }
+            func probePing(timeout: Duration) async throws { try await probeBlock(id) }
+            func close() {
+                onClose(id)
+                Task { await state.close() }
+            }
+        }
+
+        let created = Mutex<Int>(0)
+        let closedIDs = Mutex<[Int]>([])
+        let gate = Mutex<CheckedContinuation<Void, any Error>?>(nil)
+        let probeStarted = Mutex<CheckedContinuation<Void, Never>?>(nil)
+
+        let client = HappyClawWebSocketClient(
+            baseURL: URL(string: "https://claw.example.com")!,
+            sessionToken: "tok.sig",
+            transportFactory: { _ in
+                let id = created.withLock { $0 += 1; return $0 }
+                return ControlledProbeTransport(
+                    id: id,
+                    onClose: { closedID in closedIDs.withLock { $0.append(closedID) } },
+                    probeBlock: { tid in
+                        if tid == 1 {
+                            try await withTaskCancellationHandler {
+                                try await withCheckedThrowingContinuation { cont in
+                                    gate.withLock { $0 = cont }
+                                    probeStarted.withLock { let c = $0; $0 = nil; return c }?.resume()
+                                }
+                            } onCancel: {
+                                gate.withLock { let c = $0; $0 = nil; return c }?.resume(throwing: CancellationError())
+                            }
+                        }
+                    }
+                )
+            },
+            sleepHandler: { _ in }
+        )
+
+        let stream = await client.events()
+        var iterator = stream.makeAsyncIterator()
+        guard case .connected = await iterator.next() else {
+            Issue.record("Expected initial .connected")
+            await client.disconnect()
+            return
+        }
+
+        // 1. Cancelling a probe mid-flight must NOT close transport #1.
+        let waitStart1 = Task {
+            await withCheckedContinuation { cont in probeStarted.withLock { $0 = cont } }
+        }
+        let cancelledProbe = Task { await client.probeOrResume(timeout: .seconds(5)) }
+        await waitStart1.value
+        cancelledProbe.cancel()
+        await cancelledProbe.value
+        #expect(closedIDs.withLock { $0 }.isEmpty)
+
+        // 2. Stale transport #1 probe failing AFTER transport #2 has connected must NOT poison transport #2.
+        let waitStart2 = Task {
+            await withCheckedContinuation { cont in probeStarted.withLock { $0 = cont } }
+        }
+        let staleProbe = Task { await client.probeOrResume(timeout: .seconds(5)) }
+        await waitStart2.value
+        // Cycle transport #1 -> transport #2 comes online under the same connectionGeneration.
+        await client.resume()
+        while let ev = await iterator.next() {
+            if case .connected = ev { break }
+        }
+        #expect(created.withLock { $0 } == 2)
+        // Now fail the old transport #1's suspended probe with a non-cancellation URLError.
+        gate.withLock { let c = $0; $0 = nil; return c }?.resume(throwing: URLError(.cancelled))
+        await staleProbe.value
+
+        // Transport #2 must still be connected and responsive to explicit `resume()` -> transport #3.
+        #expect(!closedIDs.withLock { $0 }.contains(2))
+        await client.resume()
+        while let ev = await iterator.next() {
+            if case .connected = ev { break }
+        }
+        #expect(created.withLock { $0 } == 3)
+        await client.disconnect()
+    }
 }

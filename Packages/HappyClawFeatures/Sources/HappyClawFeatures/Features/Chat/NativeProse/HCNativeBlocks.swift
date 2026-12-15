@@ -8,6 +8,7 @@ import UIKit
 /// natural size (code that scrolls sideways).
 struct HCNativeAttributedText: UIViewRepresentable {
     @Environment(\.openURL) private var openURL
+    @Environment(\.chatMessageContextMenuProvider) private var messageMenuProvider
     let text: NSAttributedString
     /// Layout identity of `text` for the size cache (`HCNativeProseLayout`).
     let key: String
@@ -17,6 +18,7 @@ struct HCNativeAttributedText: UIViewRepresentable {
 
     func updateUIView(_ view: HCNativeProseUIView, context: Context) {
         view.text = text
+        view.messageMenuProvider = messageMenuProvider
         let openURL = openURL
         view.openLink = { url in openURL(url) }
     }
@@ -111,6 +113,7 @@ struct HCNativeTable: UIViewRepresentable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var openURL
     @Environment(\.hcWorkspaceLinkRoot) private var workspaceRoot
+    @Environment(\.chatMessageContextMenuProvider) private var messageMenuProvider
     let headers: [String]
     let rows: [[String]]
 
@@ -119,6 +122,7 @@ struct HCNativeTable: UIViewRepresentable {
     func updateUIView(_ view: HCNativeTableUIView, context: Context) {
         view.layout = resolved(context.coordinator)
         view.workspaceRoot = workspaceRoot
+        view.messageMenuProvider = messageMenuProvider
         let openURL = openURL
         view.openLink = { url in openURL(url) }
     }
@@ -238,7 +242,15 @@ final class HCNativeTableUIView: UIView, UIGestureRecognizerDelegate, UIContextM
     }
     var openLink: @MainActor (URL) -> Void = { _ in }
     var workspaceRoot: String? = nil
+    var messageMenuProvider: ChatMessageContextMenuProvider? = nil
+    /// Injectable share presenter so unit tests can verify both callback orders without a window.
+    var presentShare: @MainActor (URL, UIView, CGPoint) -> Void = { url, view, point in
+        HCLinkPressMenu.presentShareSheet(url: url, from: view, at: point)
+    }
+    private let messageMenuAnchorView = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+    private var lastMessageMenuLocation: CGPoint = .zero
     private var activeMenuURL: URL?
+    private var activeMenuIsMessageMenu = false
     private var menuSessionID: UInt64 = 0
     private var menuState = 0 // 0=idle, 1=open, 2=dismissing
     private var pendingShare: (url: URL, point: CGPoint)?
@@ -279,29 +291,79 @@ final class HCNativeTableUIView: UIView, UIGestureRecognizerDelegate, UIContextM
         if let hit = linkHit(at: recognizer.location(in: self)) { openLink(hit.url) }
     }
 
+    func requestShareFromContextMenu(url: URL, at point: CGPoint) {
+        if menuState == 0 {
+            presentShare(url, self, point)
+        } else {
+            pendingShare = (url, point)
+        }
+    }
+
     func contextMenuInteraction(
         _ interaction: UIContextMenuInteraction,
         configurationForMenuAtLocation location: CGPoint
     ) -> UIContextMenuConfiguration? {
-        guard let hit = linkHit(at: location) else {
-            activeMenuURL = nil; pendingShare = nil; menuState = 0
+        if let hit = linkHit(at: location) {
+            menuSessionID &+= 1
+            activeMenuURL = hit.url
+            activeMenuIsMessageMenu = false
+            pendingShare = nil
+            menuState = 1
+            let url = hit.url
+            return HCLinkPressMenu.contextMenuConfiguration(
+                url: url, words: hit.words, workspaceRoot: workspaceRoot, open: openLink,
+                onShare: { [weak self] in
+                    self?.requestShareFromContextMenu(url: url, at: location)
+                }
+            )
+        }
+        guard let provider = messageMenuProvider else {
+            activeMenuURL = nil; activeMenuIsMessageMenu = false; pendingShare = nil; menuState = 0
             return nil
         }
         menuSessionID &+= 1
-        activeMenuURL = hit.url
+        activeMenuURL = nil
+        activeMenuIsMessageMenu = true
         pendingShare = nil
         menuState = 1
-        let url = hit.url
-        return HCLinkPressMenu.contextMenuConfiguration(
-            url: url, words: hit.words, workspaceRoot: workspaceRoot, open: openLink,
-            onShare: { [weak self] in
-                guard let self else { return }
-                if self.menuState == 0 {
-                    HCLinkPressMenu.presentShareSheet(url: url, from: self, at: location)
-                } else {
-                    self.pendingShare = (url, location)
+        lastMessageMenuLocation = location
+        return UIContextMenuConfiguration(
+            identifier: ChatMessageContextMenuProvider.messageMenuIdentifier as NSString,
+            previewProvider: nil,
+            actionProvider: { [weak self] _ in
+                guard let self else { return nil }
+                return provider.makeMenu { [weak self] url in
+                    self?.requestShareFromContextMenu(url: url, at: location)
                 }
             }
+        )
+    }
+
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configuration: UIContextMenuConfiguration,
+        highlightPreviewForItemWithIdentifier identifier: any NSCopying
+    ) -> UITargetedPreview? {
+        guard activeMenuIsMessageMenu,
+              (identifier as? String) == ChatMessageContextMenuProvider.messageMenuIdentifier else { return nil }
+        return ChatMessageContextMenuProvider.targetedTouchAnchorPreview(
+            in: self,
+            anchorView: messageMenuAnchorView,
+            at: lastMessageMenuLocation
+        )
+    }
+
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configuration: UIContextMenuConfiguration,
+        dismissalPreviewForItemWithIdentifier identifier: any NSCopying
+    ) -> UITargetedPreview? {
+        guard activeMenuIsMessageMenu,
+              (identifier as? String) == ChatMessageContextMenuProvider.messageMenuIdentifier else { return nil }
+        return ChatMessageContextMenuProvider.targetedTouchAnchorPreview(
+            in: self,
+            anchorView: messageMenuAnchorView,
+            at: lastMessageMenuLocation
         )
     }
 
@@ -325,9 +387,10 @@ final class HCNativeTableUIView: UIView, UIGestureRecognizerDelegate, UIContextM
         let finish: @MainActor () -> Void = { [weak self] in
             guard let self, self.menuSessionID == session else { return }
             self.menuState = 0
+            self.activeMenuIsMessageMenu = false
             if let pending = self.pendingShare {
                 self.pendingShare = nil
-                HCLinkPressMenu.presentShareSheet(url: pending.url, from: self, at: pending.point)
+                self.presentShare(pending.url, self, pending.point)
             }
         }
         if let animator { animator.addCompletion { finish() } } else { finish() }

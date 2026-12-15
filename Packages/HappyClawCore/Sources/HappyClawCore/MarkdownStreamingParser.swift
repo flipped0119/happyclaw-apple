@@ -31,14 +31,14 @@ public final class MarkdownStreamingParser {
 
         var reusable = 0
         let newLines: [String]
-        if !source.isEmpty, content.utf8.count > source.utf8.count, content.utf8.starts(with: source.utf8) {
+        if !source.isEmpty, content.utf8.count > source.utf8.count, content.utf8.starts(with: source.utf8), !content.utf8.contains(UInt8(ascii: "\r")) {
             // Only the old last line can change; lines before it are identical.
             let oldLastLine = lines.count - 1
             while reusable < spans.count, spans[reusable].lastConsultedLine < oldLastLine { reusable += 1 }
             let appended = String(decoding: content.utf8.dropFirst(source.utf8.count), as: UTF8.self)
             newLines = Array(lines.dropLast()) + (lines[oldLastLine] + appended).components(separatedBy: "\n")
         } else {
-            newLines = content.components(separatedBy: "\n")
+            newLines = MarkdownReader.splitLines(content)
         }
 
         let kept = spans.prefix(reusable)

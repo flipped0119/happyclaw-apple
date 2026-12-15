@@ -196,6 +196,10 @@ final class AppStoreSyncExecutor: SyncExecuting {
         _ = await store?.completePendingLiveBootstrapIfNeeded()
     }
 
+    func probeSocket() async {
+        await store?.wsClient?.probeOrResume()
+    }
+
     func resumeSocket() async {
         await store?.wsClient?.resume()
     }

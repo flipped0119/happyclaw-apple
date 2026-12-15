@@ -68,7 +68,7 @@ struct ReconnectPlanTests {
     @Test("Foreground after a suspension: socket decides, never pulls inline")
     func foregroundTable() {
         let expected: [(HCReconnectSocketState, [HCReconnectAction])] = [
-            (.connected, [.resumeSocket]),
+            (.connected, [.probeSocket]),
             (.backoff, [.resumeSocket]),
             (.disconnected, [.resumeSocket]),
             (.connecting, []),

@@ -98,8 +98,25 @@ struct MarkdownProseText: View {
                     )
                     .equatable()
                     .modifier(HCConditionalTextSelection(enabled: allowSelection))
+                    .modifier(HCCompactBlockContextMenuModifier(enabled: Self.usesCompactBlockContextMenu(block)))
                 }
             }
+        }
+    }
+
+    /// True for compact SwiftUI-rendered blocks in `nativeBody` (task rows, math, inline-math
+    /// paragraphs, mermaid diagrams, dividers) that do not have their own native UIKit menu or
+    /// image menu, so messages containing only those blocks stay long-pressable.
+    private static func usesCompactBlockContextMenu(_ block: MarkdownBlock) -> Bool {
+        switch block {
+        case .image:
+            return false
+        case let .codeBlock(_, language, _):
+            // Regular code blocks use `HCNativeAttributedText` (which reads `messageMenuProvider`);
+            // diff/patch blocks keep text selection without lifting a large multi-line block.
+            return language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "mermaid"
+        default:
+            return true
         }
     }
     #endif

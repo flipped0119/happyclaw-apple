@@ -68,11 +68,13 @@ public protocol EventTransportConnection: Sendable {
     func open() async throws
     func receive() async throws -> EventTransportFrame
     func sendPing() async throws
+    func probePing(timeout: Duration) async throws
     func close()
 }
 
 public extension EventTransportConnection {
     func sendPing() async throws {}
+    func probePing(timeout: Duration) async throws { try await sendPing() }
     var frames: EventFrameSequence { EventFrameSequence(connection: self) }
 }
 

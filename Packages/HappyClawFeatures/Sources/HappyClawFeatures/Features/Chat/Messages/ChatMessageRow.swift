@@ -112,7 +112,7 @@ struct ChatMessageRow: View {
                 Section("链接") {
                     ForEach(links, id: \.absoluteString) { url in
                         Menu(HCLinkPolicy.shortTitle(url)) {
-                            Button("打开", systemImage: "safari") { _ = openWebLink(url) }
+                            Button("打开", systemImage: "safari") { openLinkFromMenu(url) }
                             Button("在浏览器中打开", systemImage: "arrow.up.forward.app") { openURLOutside(url) }
                             Button("复制链接", systemImage: "link") { copyMessageText(url.absoluteString) }
                             ShareLink(item: url) { Label("分享链接", systemImage: "square.and.arrow.up") }
@@ -189,34 +189,7 @@ struct ChatMessageRow: View {
                         .contextMenu { messageActions }
                 }
                 if hasText, part?.part.code == nil {
-                    MarkdownProseText(content: part?.text ?? message.content, browserURL: state.browserURL, foldPart: part?.index)
-                        .environment(\.markdownImageSessionKey, message.chatJid)
-                        .environment(\.hcNativeProseRow, true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contextMenu { messageActions } preview: {
-                            // Opaque, height-capped Telegram-style preview card prevents iOS from lifting
-                            // a giant transparent MarkdownProseText over live streaming turns underneath.
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 6) {
-                                    HCBrandMark(size: 18)
-                                    Text(message.senderName.isEmpty ? "HappyClaw" : message.senderName)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(palette.textSecondary)
-                                    Spacer()
-                                    Text("\(message.content.count) 字")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(palette.textMuted)
-                                }
-                                Text(message.content)
-                                    .font(palette.proseFont(size: 15))
-                                    .foregroundStyle(palette.textPrimary)
-                                    .lineLimit(10)
-                                    .multilineTextAlignment(.leading)
-                            }
-                            .padding(14)
-                            .frame(minWidth: 260, idealWidth: 320, maxWidth: 360, alignment: .leading)
-                            .background(palette.elevated)
-                        }
+                    assistantProseView
                 }
                 // Subtle Claude/ChatGPT-style quiet action strip under settled assistant replies (44pt hit targets)
                 if hasText, showsFooter {
@@ -430,6 +403,87 @@ struct ChatMessageRow: View {
         }
     }
 
+    @ViewBuilder
+    private var assistantProseView: some View {
+        let base = MarkdownProseText(content: part?.text ?? message.content, browserURL: state.browserURL, foldPart: part?.index)
+            .environment(\.markdownImageSessionKey, message.chatJid)
+            .environment(\.hcNativeProseRow, true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        #if canImport(UIKit)
+        if HCNativeProse.isEnabled(isStreaming: false, exportMode: false, chatRow: true) {
+            // Native UIKit `UIContextMenuInteraction` inside `HCNativeProseUIView` / `HCNativeTableUIView` /
+            // `HCNativeAttributedText` anchors the menu at the touch point with zero giant-message lift or
+            // raw-Markdown preview morph, while leaving image `.contextMenu` gestures uncontested.
+            base
+                .environment(\.chatMessageContextMenuProvider, makeNativeContextMenuProvider())
+                .environment(\.chatMessageCompactBlockMenu, { AnyView(messageActions) })
+        } else {
+            base.contextMenu { messageActions }
+        }
+        #else
+        base.contextMenu { messageActions }
+        #endif
+    }
+
+    #if canImport(UIKit)
+    private func makeNativeContextMenuProvider() -> ChatMessageContextMenuProvider {
+        // Capture concrete dependencies instead of the SwiftUI `ChatMessageRow` view struct so
+        // recycled UIKit views never hold stale SwiftUI `@Environment`/`@State` wrappers.
+        let message = self.message
+        let content = message.content
+        let canDelete = state.canDelete
+        let deleteBusy = state.deleteBusy
+        let store = self.store
+        let scene = self.scene
+        let actionHandler = self.actionHandler
+        let openURLEnv = self.openURLEnv
+        return ChatMessageContextMenuProvider { requestShare in
+            ChatMessageContextMenuProvider.buildMessageMenu(
+                content: content,
+                canDelete: canDelete,
+                deleteBusy: deleteBusy,
+                onShareCard: {
+                    actionHandler?.perform(ChatRowAction(message: message, kind: .shareCard(MessageShareCardContext(store: store, scene: scene))))
+                },
+                onCopyAll: {
+                    HCClipboard.copy(content)
+                    HCHaptics.success()
+                    store.showToast("已复制到剪贴板")
+                },
+                onSelectText: {
+                    actionHandler?.perform(ChatRowAction(message: message, kind: .selectText))
+                },
+                onQuote: {
+                    HCHaptics.selection()
+                    if let scene { scene.replyingToMessage = message } else { store.replyingToMessage = message }
+                    store.focusComposerTrigger &+= 1
+                },
+                onOpenLinkInApp: { url in
+                    Self.openLinkFromMenu(url, scene: scene, store: store, openURL: openURLEnv)
+                },
+                onOpenLinkOutside: { url in
+                    guard case .inApp = HCLinkPolicy.action(for: url) else { return }
+                    openURLEnv(url)
+                },
+                onCopyLink: { url in
+                    HCClipboard.copy(url.absoluteString)
+                    HCHaptics.success()
+                    store.showToast("已复制到剪贴板")
+                },
+                onShareLink: { url in requestShare(url) },
+                onPreviewFile: { path in
+                    if let target = scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path) {
+                        actionHandler?.perform(ChatRowAction(message: message, kind: .previewFile(target)))
+                    }
+                },
+                onDelete: {
+                    actionHandler?.perform(ChatRowAction(message: message, kind: .confirmDelete))
+                }
+            )
+        }
+    }
+    #endif
+
     /// Workspace file references shown in the message's "文件" menu section: excludes paths
     /// already rendered inline as Markdown images so image galleries never crowd out code/doc links.
     nonisolated static func menuFileReferences(in content: String) -> [String] {
@@ -437,22 +491,37 @@ struct ChatMessageRow: View {
         guard !refs.isEmpty else { return [] }
         var inlineImages = Set<String>()
         if content.contains("![") {
-            for block in MarkdownReader.parse(content, cacheResult: true) {
-                switch block {
-                case let .image(_, _, .workspace(path)):
-                    inlineImages.insert(path)
-                case let .table(_, headers, rows):
-                    for cell in headers + rows.flatMap({ $0 }) where cell.contains("![") {
-                        for ref in MarkdownImageExtractor.extract(from: cell).images {
-                            if case let .workspace(path) = ref.source { inlineImages.insert(path) }
-                        }
-                    }
-                default:
-                    break
-                }
-            }
+            collectInlineImagePaths(in: MarkdownReader.parse(content, cacheResult: true), depth: 0, into: &inlineImages)
         }
         return Array(refs.filter { !inlineImages.contains($0) }.prefix(6))
+    }
+
+    private nonisolated static func collectInlineImagePaths(
+        in blocks: [MarkdownBlock],
+        depth: Int,
+        into out: inout Set<String>
+    ) {
+        guard depth <= 3 else { return }
+        for block in blocks {
+            switch block {
+            case let .image(_, _, .workspace(path)):
+                if MarkdownImageStore.isImagePath(path) { out.insert(path) }
+            case let .table(_, headers, rows):
+                for cell in headers + rows.flatMap({ $0 }) where cell.contains("![") {
+                    for ref in MarkdownImageExtractor.extract(from: cell).images {
+                        if case let .workspace(path) = ref.source, MarkdownImageStore.isImagePath(path) {
+                            out.insert(path)
+                        }
+                    }
+                }
+            case let .blockquote(_, text):
+                if text.contains("![") {
+                    collectInlineImagePaths(in: MarkdownReader.parse(text, cacheResult: false), depth: depth + 1, into: &out)
+                }
+            default:
+                break
+            }
+        }
     }
 
     /// http(s) in the in-app browser (Mac: the default browser); mail/phone to the system;
@@ -468,6 +537,25 @@ struct ChatMessageRow: View {
         case .refuse:
             store.showToast("出于安全考虑，不打开这种链接")
             return .discarded
+        }
+    }
+
+    private func openLinkFromMenu(_ url: URL) {
+        Self.openLinkFromMenu(url, scene: scene, store: store, openURL: openURLEnv)
+    }
+
+    private static func openLinkFromMenu(_ url: URL, scene: SceneSession?, store: AppStore, openURL: OpenURLAction) {
+        switch HCLinkPolicy.action(for: url) {
+        case .inApp(let target):
+            if HCPlatform.isMac || scene == nil {
+                openURL(target)
+            } else {
+                scene?.presentedWebPage = HCWebPage(url: target)
+            }
+        case .system(let target):
+            openURL(target)
+        case .refuse:
+            store.showToast("出于安全考虑，不打开这种链接")
         }
     }
 
