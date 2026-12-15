@@ -284,7 +284,7 @@ struct GlassChatComposer: View {
                         }
                     )
 
-                    HStack(alignment: .bottom, spacing: 6) {
+                    HStack(alignment: isCapsule ? .center : .bottom, spacing: 6) {
                         if isCapsule {
                             plusMenu(well: true)
                                 .transition(.opacity)

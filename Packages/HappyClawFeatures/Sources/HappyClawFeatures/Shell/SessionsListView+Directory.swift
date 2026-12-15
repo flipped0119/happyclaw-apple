@@ -218,6 +218,7 @@ extension SessionsListContentView {
                     Image(systemName: "chevron.down")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.textMuted)
+                        .frame(width: 44, height: 44)
                         .accessibilityHidden(true)
                 }
                 .frame(minHeight: 44)
@@ -363,12 +364,25 @@ extension SessionsListContentView {
 
     private func emptyWorkspaceSessionPrompt(workspace: WorkspaceGroup) -> some View {
         Button {
+            HCHaptics.light()
             scene.newSessionWorkspaceJid = workspace.jid
         } label: {
-            Label("点击发起新对话", systemImage: "plus.bubble")
-                .font(.subheadline)
-                .foregroundStyle(palette.accent)
+            HStack(spacing: 10) {
+                Image(systemName: "plus.bubble")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.accent)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+                Text("点击发起新对话")
+                    .font(.subheadline)
+                    .foregroundStyle(palette.accent)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .opacity(store.isCreatingSession ? 0.45 : 1)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .disabled(store.isCreatingSession)
     }
 
