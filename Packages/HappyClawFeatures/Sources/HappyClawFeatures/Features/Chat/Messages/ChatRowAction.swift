@@ -1,4 +1,6 @@
+import QuickLook
 import SwiftUI
+import UniformTypeIdentifiers
 import HappyClawDesignSystem
 import HappyClawKit
 
@@ -29,6 +31,8 @@ struct ChatImagePreviewHandler {
 struct ChatRowAction: Identifiable {
     enum Kind {
         case previewFile(WorkspaceReviewTarget)
+        case exportFile(URL)
+        case quickLookFile(URL)
         case selectText
         case shareCard(MessageShareCardContext)
         case confirmDelete
@@ -40,6 +44,8 @@ struct ChatRowAction: Identifiable {
     var id: String {
         switch kind {
         case .previewFile(let target): "preview|" + message.id + "|" + target.id
+        case .exportFile(let url): "export|" + message.id + "|" + url.path
+        case .quickLookFile(let url): "quicklook|" + message.id + "|" + url.path
         case .selectText: "select|" + message.id
         case .shareCard(let context): "share|" + message.id + "|" + context.id.uuidString
         case .confirmDelete: "delete|" + message.id
@@ -69,6 +75,9 @@ struct ChatRowActionPresenter: ViewModifier {
     @Environment(AppStore.self) private var store
     @Binding var action: ChatRowAction?
     @State private var presentedImage: ChatImagePreviewRequest?
+    @State private var quickLookURL: URL?
+    @State private var exportFile: HCExportableFile?
+    @State private var isExportingFile = false
 
     /// The current action while it is of the given kind. The sheet closure receives the action
     /// itself, so its content keeps the message through the dismiss animation.
@@ -81,8 +90,31 @@ struct ChatRowActionPresenter: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .environment(\.chatRowActionHandler, ChatRowActionHandler { action = $0 })
+            .environment(\.chatRowActionHandler, ChatRowActionHandler { incoming in
+                switch incoming.kind {
+                case .quickLookFile(let url):
+                    quickLookURL = url
+                case .exportFile(let url):
+                    if !HCSystemFileShare.presentIfAvailable(url: url) {
+                        exportFile = HCExportableFile(url: url)
+                        isExportingFile = true
+                    }
+                default:
+                    action = incoming
+                }
+            })
             .environment(\.chatImagePreviewHandler, ChatImagePreviewHandler { presentedImage = $0 })
+            .quickLookPreview($quickLookURL)
+            .fileExporter(
+                isPresented: $isExportingFile,
+                item: exportFile,
+                contentTypes: [.data],
+                defaultFilename: exportFile?.filename
+            ) { result in
+                if case .failure = result {
+                    store.showToast("保存文件失败")
+                }
+            }
             .hcImageViewerCover(item: $presentedImage) { request in
                 Group {
                     switch request {
@@ -105,7 +137,12 @@ struct ChatRowActionPresenter: ViewModifier {
                 }
                 .id(request.id)
             }
-            .onChange(of: store.loginGeneration) { _, _ in presentedImage = nil }
+            .onChange(of: store.loginGeneration) { _, _ in
+                presentedImage = nil
+                quickLookURL = nil
+                exportFile = nil
+                isExportingFile = false
+            }
             .sheet(item: item { $0.previewTarget != nil }) { item in
                 if let target = item.previewTarget { WorkspaceFilePreview(target: target) }
             }

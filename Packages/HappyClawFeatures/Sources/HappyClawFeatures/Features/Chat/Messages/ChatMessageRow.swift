@@ -55,6 +55,10 @@ struct ChatMessageRow: View {
     private var showsFooter: Bool { part?.isLast ?? true }
     /// Stops at the first visible character instead of copying a 20k-character reply to trim it.
     private var hasText: Bool { message.content.contains { !$0.isWhitespace } }
+    private var hasFileAttachments: Bool { message.attachments?.contains(where: \.isFile) == true }
+    private var hasVisibleText: Bool {
+        hasText && !WorkspaceFilePreviewLogic.isFilePlaceholderOnly(message.content, attachments: message.attachments)
+    }
     private var hasTraceAvailable: Bool {
         if let steps = message.steps, !steps.isEmpty { return true }
         return (message.hasTrace == true) && !(message.turnId?.isEmpty ?? true)
@@ -69,7 +73,7 @@ struct ChatMessageRow: View {
                 withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) { isHovered = hovering }
             }
             #if os(iOS)
-            .hcSwipeLeftToQuote(enabled: hasText) {
+            .hcSwipeLeftToQuote(enabled: hasVisibleText) {
                 quoteMessageIntoComposer(message.content)
             }
             #endif
@@ -102,7 +106,7 @@ struct ChatMessageRow: View {
         .accessibilityLabel("消息更多操作")
     }
     @ViewBuilder private var messageActions: some View {
-        if hasText {
+        if hasVisibleText {
             Button("分享回复", systemImage: "square.and.arrow.up") { request(.shareCard(MessageShareCardContext(store: store, scene: scene))) }
             Button("复制全文", systemImage: "doc.on.doc") { copyMessageText(message.content) }
             Button("自由选择文本", systemImage: "selection.pin.in.out") { request(.selectText) }
@@ -166,33 +170,29 @@ struct ChatMessageRow: View {
                         WorkflowSubagentRunsView(runs: workflows)
                     }
 
-                    if let attachments = message.attachments, attachments.contains(where: \.isImage) {
-                        MessageAttachmentsView(
-                            chatJid: message.chatJid,
-                            messageId: message.id,
-                            attachments: attachments,
-                            alignTrailing: false
-                        )
-                        if !hasText, state.canDelete {
-                            HStack {
-                                moreMenu
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.leading, -12)
+                    if let attachments = message.attachments {
+                        if attachments.contains(where: \.isImage) {
+                            MessageAttachmentsView(chatJid: message.chatJid, messageId: message.id, attachments: attachments, alignTrailing: false)
+                        }
+                        if hasFileAttachments {
+                            MessageFileAttachmentsView(message: message, attachments: attachments, alignTrailing: false)
+                        }
+                        if (attachments.contains(where: \.isImage) || hasFileAttachments), !hasVisibleText, state.canDelete {
+                            HStack { moreMenu; Spacer(minLength: 0) }.padding(.leading, -12)
                         }
                     }
                 }
 
-                if hasText, let codeChunk = part?.part.code, let part {
+                if hasVisibleText, let codeChunk = part?.part.code, let part {
                     ChatCodeChunkView(messageId: message.id, content: message.content, chunk: codeChunk, code: part.text)
                         .environment(\.hcNativeProseRow, true)
                         .contextMenu { messageActions }
                 }
-                if hasText, part?.part.code == nil {
+                if hasVisibleText, part?.part.code == nil {
                     assistantProseView
                 }
                 // Subtle Claude/ChatGPT-style quiet action strip under settled assistant replies (44pt hit targets)
-                if hasText, showsFooter {
+                if hasVisibleText, showsFooter {
                         HStack(spacing: 0) {
                             Button {
                                 copyMessageText(message.content)
@@ -320,7 +320,10 @@ struct ChatMessageRow: View {
                             alignTrailing: true
                         )
                     }
-                    if hasText {
+                    if let attachments = message.attachments, hasFileAttachments {
+                        MessageFileAttachmentsView(message: message, attachments: attachments, alignTrailing: true)
+                    }
+                    if hasVisibleText {
                         let foldable = HCUserBubbleFoldPolicy.shouldFold(message.content)
                         let isUserBubbleExpanded = userBubbleExpanded.wrappedValue
                         VStack(alignment: .leading, spacing: 6) {

@@ -251,13 +251,26 @@ extension SceneSession {
         composerAttachments = []
     }
 
-    public func reviewTarget(path: String = "") -> WorkspaceReviewTarget? {
-        guard let workspaceJid = selectedWorkspaceJid, let sessionId = selectedSessionId else { return nil }
+    public func reviewTarget(path: String = "", agentId: String? = nil) -> WorkspaceReviewTarget? {
+        guard let workspaceJid = selectedWorkspaceJid else { return nil }
+        let explicit = agentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedSessionId = (explicit?.isEmpty == false ? explicit : nil) ?? selectedSessionId
+        guard let resolvedSessionId else { return nil }
         return WorkspaceReviewTarget(
             generation: store.loginGeneration,
             workspaceJid: workspaceJid,
-            sessionId: sessionId,
+            sessionId: resolvedSessionId,
             path: path
+        )
+    }
+
+    public func reviewTarget(for attachment: MessageAttachment, chatJid: String) -> WorkspaceReviewTarget? {
+        WorkspaceReviewTarget.forFileAttachment(
+            attachment,
+            chatJid: chatJid,
+            generation: store.loginGeneration,
+            fallbackWorkspaceJid: selectedWorkspaceJid,
+            fallbackSessionId: selectedSessionId
         )
     }
 
