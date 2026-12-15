@@ -154,4 +154,46 @@ struct MarkdownImageSourceEdgeTests {
         #expect(MarkdownStreamingTailRepair.repair(#"点击 \[链接](https://ex"#) == #"点击 \[链接](https://ex"#)
         #expect(MarkdownStreamingTailRepair.repair("***斜粗体") == "***斜粗体")
     }
+
+    @Test func cjkFlankingHtmlBreaksInlineCodeMathAndMultilineLists() throws {
+        // CJK flanking works for `~~` and `*` next to punctuation without breaking `foo_bar_baz`
+        let strike = try #require(InlineMarkdown.attributed("~~「已废弃」~~后面 和 看~~（旧版）~~", cacheResult: false))
+        #expect(String(strike.characters) == "「已废弃」后面 和 看（旧版）")
+        #expect(strike.runs.contains { $0.inlinePresentationIntent?.contains(.strikethrough) == true })
+
+        let cpp = try #require(InlineMarkdown.attributed("**C++**语言、**C#**教程、**100%**可用、a_b_c", cacheResult: false))
+        #expect(String(cpp.characters) == "C++语言、C#教程、100%可用、a_b_c")
+        #expect(cpp.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+
+        // HTML `<br>` / `<br/>` converts to newline outside inline code; escaped `\<br>` and inline code stay literal
+        let brText = try #require(InlineMarkdown.attributed(#"第一行<br/>第二行<br />第三行，代码 `<br>` 与 \<br> 保留"#, cacheResult: false))
+        #expect(String(brText.characters) == "第一行\n第二行\n第三行，代码 <br> 与 <br> 保留")
+
+        // Shell variables inside inline code spans must NEVER falsely trigger inline math fallback
+        #expect(MarkdownReader.containsInlineMath("运行 `echo $HOME` 和 `rm -rf $TMPDIR` 清理") == false)
+        #expect(MarkdownReader.containsInlineMath("说明 `echo $1` 和公式 $E=mc^2$ 同时出现") == true)
+
+        // Multi-line list continuations stay inside the list item and keep nesting depths accurate
+        let multiList = "- **第一项**\n  第二行续行\n  - 子项\n    子项续行\n1.\t编号项\n   编号续行\n## 标题 ##"
+        let blocks = MarkdownReader.parse(multiList, cacheResult: false)
+        #expect(blocks == [
+            .bullet(id: 0, text: "**第一项**\n第二行续行"),
+            .bullet(id: 1, text: "子项\n子项续行"),
+            .numbered(id: 2, index: "1", text: "编号项\n编号续行"),
+            .heading(id: 3, level: 2, text: "标题"),
+        ])
+        let depths = MarkdownReader.listDepths(multiList, cacheResult: false)
+        #expect(depths[0] == 0)
+        #expect(depths[1] == 1)
+        #expect(depths[2] == 0)
+
+        // Streaming parser matches full parse identically across CRLF and multi-line list items
+        let crlf = "- 第一项\r\n  续行内容\r\n- 第二项"
+        let streamParser = MarkdownStreamingParser()
+        for end in stride(from: 1, through: crlf.count, by: 3) {
+            let prefix = String(crlf.prefix(end))
+            #expect(streamParser.blocks(for: prefix) == MarkdownReader.parse(prefix, cacheResult: false))
+        }
+        #expect(streamParser.blocks(for: crlf) == MarkdownReader.parse(crlf, cacheResult: false))
+    }
 }

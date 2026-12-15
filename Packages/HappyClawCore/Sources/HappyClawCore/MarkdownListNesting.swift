@@ -14,11 +14,11 @@ extension MarkdownReader {
     /// `parse(content)`.
     public static func listDepths(_ content: String, cacheResult: Bool = true) -> [Int: Int] {
         guard cacheResult else {
-            let lines = content.components(separatedBy: "\n")
+            let lines = splitLines(content)
             return listDepths(lines: lines, spans: parseSpans(lines, from: 0, firstID: 0))
         }
         return listDepthsCache.value(for: content) {
-            let lines = content.components(separatedBy: "\n")
+            let lines = splitLines(content)
             return listDepths(lines: lines, spans: parseSpans(lines, from: 0, firstID: 0))
         }
     }
@@ -30,8 +30,8 @@ extension MarkdownReader {
         for span in spans {
             switch span.block {
             case .bullet(let id, _), .task(let id, _, _), .numbered(let id, _, _):
-                // A list item is always the one line before `endLine`.
-                let lineIndex = span.endLine - 1
+                // Use the opening marker line so multi-line continuation items keep their marker indent.
+                let lineIndex = span.startLine
                 let indent = lines.indices.contains(lineIndex) ? indentColumns(lines[lineIndex]) : 0
                 while let last = open.last, last >= indent { open.removeLast() }
                 depths[id] = min(open.count, maxListDepth)

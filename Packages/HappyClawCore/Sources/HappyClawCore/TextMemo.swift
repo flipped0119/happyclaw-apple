@@ -129,7 +129,8 @@ public enum InlineMarkdown {
     }
 
     private static func parseUnmeasured(_ raw: String) -> AttributedString? {
-        let (source, inserted) = cjkFlankingFixed(raw)
+        let withBreaks = replacingHTMLBreaksOutsideCode(raw)
+        let (source, inserted) = cjkFlankingFixed(withBreaks)
         guard var result = try? AttributedString(
             markdown: source,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
@@ -138,6 +139,69 @@ public enum InlineMarkdown {
             result = removingZeroWidthSpaces(from: result)
         }
         return result
+    }
+
+    private static let htmlBreakRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"<br\s*/?>"#,
+        options: [.caseInsensitive]
+    )
+
+    /// Converts `<br>`, `<br/>`, `<br />` outside inline code spans into `\n` so Markdown table
+    /// cells and prose using HTML line breaks wrap cleanly instead of displaying literal `<br>`.
+    static func replacingHTMLBreaksOutsideCode(_ raw: String) -> String {
+        guard raw.utf8.contains(UInt8(ascii: "<")),
+              raw.range(of: "<br", options: .caseInsensitive) != nil,
+              let regex = htmlBreakRegex else { return raw }
+        let chars = Array(raw)
+        let n = chars.count
+        var out = ""
+        out.reserveCapacity(raw.count)
+        var chunkStart = 0
+        var i = 0
+
+        func flush(_ end: Int) {
+            guard end > chunkStart else { return }
+            let seg = String(chars[chunkStart..<end])
+            let range = NSRange(seg.startIndex..., in: seg)
+            out.append(regex.stringByReplacingMatches(in: seg, range: range, withTemplate: "\n"))
+        }
+
+        while i < n {
+            if chars[i] == "\\", i + 1 < n {
+                flush(i)
+                out.append(chars[i])
+                out.append(chars[i + 1])
+                i += 2
+                chunkStart = i
+                continue
+            }
+            if chars[i] == "`" {
+                flush(i)
+                var runEnd = i
+                while runEnd < n, chars[runEnd] == "`" { runEnd += 1 }
+                let len = runEnd - i
+                var scan = runEnd
+                var closeEnd: Int?
+                while scan < n {
+                    if chars[scan] == "`" {
+                        var end = scan
+                        while end < n, chars[end] == "`" { end += 1 }
+                        if end - scan == len { closeEnd = end; break }
+                        scan = end
+                    } else {
+                        scan += 1
+                    }
+                }
+                let stop = closeEnd ?? runEnd
+                out.append(contentsOf: chars[i..<stop])
+                i = stop
+                chunkStart = stop
+                continue
+            }
+            i += 1
+        }
+        flush(n)
+        return out
     }
 
     /// Drops the flanking ZWSPs in one linear pass, keeping every run's attributes. Repeated
@@ -194,7 +258,8 @@ public enum InlineMarkdown {
     /// punctuation); the spaces are stripped again after parsing. Only `*` runs next to non-ASCII text are
     /// touched, so ASCII Markdown parses exactly as before, and code spans are copied verbatim.
     static func cjkFlankingFixed(_ raw: String) -> (String, Bool) {
-        guard raw.contains("*"), raw.unicodeScalars.contains(where: { !$0.isASCII }) else { return (raw, false) }
+        guard raw.contains(where: { $0 == "*" || $0 == "~" }),
+              raw.unicodeScalars.contains(where: { !$0.isASCII }) else { return (raw, false) }
         let scalars = Array(raw.unicodeScalars)
         var out = String.UnicodeScalarView()
         out.reserveCapacity(scalars.count + 8)
@@ -217,7 +282,7 @@ public enum InlineMarkdown {
         }
         func isLetterLike(_ s: Unicode.Scalar?) -> Bool {
             guard let s else { return false }
-            return !isWhitespace(s) && !isPunctuation(s) && s != "*"
+            return !isWhitespace(s) && !isPunctuation(s) && s != "*" && s != "~"
         }
 
         while i < scalars.count {
@@ -249,13 +314,20 @@ public enum InlineMarkdown {
                 i += 2
                 continue
             }
-            guard s == "*" else {
+            guard s == "*" || s == "~" else {
                 out.append(s)
                 i += 1
                 continue
             }
             var runEnd = i
-            while runEnd < scalars.count, scalars[runEnd] == "*" { runEnd += 1 }
+            while runEnd < scalars.count, scalars[runEnd] == s { runEnd += 1 }
+            let runLen = runEnd - i
+            // For `~`, only fix strikethrough pairs (`~~`) so single `~` (e.g. `~100ms`) stays literal.
+            if s == "~", runLen != 2 {
+                out.append(contentsOf: scalars[i..<runEnd])
+                i = runEnd
+                continue
+            }
             let prev: Unicode.Scalar? = i > 0 ? scalars[i - 1] : nil
             let next: Unicode.Scalar? = runEnd < scalars.count ? scalars[runEnd] : nil
             let touchesNonASCII = !(prev?.isASCII ?? true) || !(next?.isASCII ?? true)

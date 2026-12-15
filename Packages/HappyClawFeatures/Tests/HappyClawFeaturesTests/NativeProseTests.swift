@@ -342,5 +342,144 @@ struct HCNativeProseTextTests {
         view.requestShareFromContextMenu(url: url, at: CGPoint(x: 12, y: 10))
         #expect(presented == [url])
     }
+
+    @Test func proseAndTableFallbackToTouchAnchoredMessageMenuWithoutStealingLinks() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let view = HCNativeProseUIView(frame: CGRect(x: 0, y: 0, width: 320, height: 60))
+        view.text = HCNativeProseText.build(
+            [.paragraph(id: 0, text: "[碰撞](io.happyclaw.chat.messageMenu) 后面是普通正文内容")],
+            style: style
+        )
+        let interaction = try #require(view.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
+        view.messageMenuProvider = ChatMessageContextMenuProvider { _ in
+            UIMenu(title: "", children: [UIAction(title: "复制全文") { _ in }])
+        }
+
+        // Off-window anchor preview must safely return nil instead of trapping UIKit.
+        let offWindowAnchor = UIView(frame: .zero)
+        #expect(ChatMessageContextMenuProvider.targetedTouchAnchorPreview(
+            in: view, anchorView: offWindowAnchor, at: CGPoint(x: 50, y: 20)
+        ) == nil)
+
+        window.addSubview(view)
+        defer { view.removeFromSuperview() }
+
+        // Even if a link's URL literally equals `messageMenuIdentifier`, hitting the link must NOT
+        // use the touch-anchor preview (it keeps UIKit's link preview).
+        let linkConfig = try #require(view.contextMenuInteraction(interaction, configurationForMenuAtLocation: CGPoint(x: 10, y: 10)))
+        #expect(view.contextMenuInteraction(
+            interaction,
+            configuration: linkConfig,
+            highlightPreviewForItemWithIdentifier: linkConfig.identifier
+        ) == nil)
+        view.contextMenuInteraction(interaction, willEndFor: linkConfig, animator: nil)
+
+        // Long-pressing plain prose opens the message menu and returns a 1×1 transparent touch anchor.
+        let prosePoint = CGPoint(x: 240, y: 10)
+        let msgConfig = try #require(view.contextMenuInteraction(interaction, configurationForMenuAtLocation: prosePoint))
+        #expect((msgConfig.identifier as? String) == ChatMessageContextMenuProvider.messageMenuIdentifier)
+        let highlightPreview = try #require(view.contextMenuInteraction(
+            interaction,
+            configuration: msgConfig,
+            highlightPreviewForItemWithIdentifier: msgConfig.identifier
+        ))
+        #expect(highlightPreview.view.frame.size == CGSize(width: 1, height: 1))
+        #expect(highlightPreview.view.isOpaque == false)
+        let dismissPreview = try #require(view.contextMenuInteraction(
+            interaction,
+            configuration: msgConfig,
+            dismissalPreviewForItemWithIdentifier: msgConfig.identifier
+        ))
+        #expect(dismissPreview.view === highlightPreview.view)
+
+        // Out-of-bounds touch coordinates clamp inside container bounds.
+        let clampedPreview = try #require(ChatMessageContextMenuProvider.targetedTouchAnchorPreview(
+            in: view, anchorView: UIView(frame: .zero), at: CGPoint(x: 999, y: -50)
+        ))
+        #expect(clampedPreview.view.frame == CGRect(x: 319, y: 0, width: 1, height: 1))
+        clampedPreview.view.removeFromSuperview()
+
+        // Message-menu share action defers until `willEndFor` finishes, preventing presentation collisions.
+        var sharedURLs: [URL] = []
+        view.presentShare = { url, _, _ in sharedURLs.append(url) }
+        let testURL = try #require(URL(string: "https://example.com/msg-share"))
+        view.requestShareFromContextMenu(url: testURL, at: prosePoint)
+        #expect(sharedURLs.isEmpty)
+        view.contextMenuInteraction(interaction, willEndFor: msgConfig, animator: nil)
+        #expect(sharedURLs == [testURL])
+
+        // Native table view shares the exact same link-first + message-menu fallback & share deferral.
+        let tableView = HCNativeTableUIView(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
+        let palette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false)
+        tableView.layout = HCNativeTableLayout(
+            headers: ["名称", "地址"],
+            rows: [["示例", "[官网](https://example.com/tab)"]],
+            palette: palette,
+            style: style
+        )
+        window.addSubview(tableView)
+        defer { tableView.removeFromSuperview() }
+        let tableInteraction = try #require(tableView.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
+        tableView.messageMenuProvider = ChatMessageContextMenuProvider { _ in
+            UIMenu(title: "", children: [UIAction(title: "复制全文") { _ in }])
+        }
+        var tableSharedURLs: [URL] = []
+        tableView.presentShare = { url, _, _ in tableSharedURLs.append(url) }
+        let tableMsgConfig = try #require(tableView.contextMenuInteraction(tableInteraction, configurationForMenuAtLocation: CGPoint(x: 12, y: 12)))
+        #expect((tableMsgConfig.identifier as? String) == ChatMessageContextMenuProvider.messageMenuIdentifier)
+        #expect(tableView.contextMenuInteraction(
+            tableInteraction,
+            configuration: tableMsgConfig,
+            highlightPreviewForItemWithIdentifier: tableMsgConfig.identifier
+        ) != nil)
+        // Order A: share requested before willEndFor
+        tableView.requestShareFromContextMenu(url: testURL, at: CGPoint(x: 12, y: 12))
+        #expect(tableSharedURLs.isEmpty)
+        tableView.contextMenuInteraction(tableInteraction, willEndFor: tableMsgConfig, animator: nil)
+        #expect(tableSharedURLs == [testURL])
+        // Order B: willEndFor fires before action handler runs
+        tableSharedURLs.removeAll()
+        let tableMsgConfig2 = try #require(tableView.contextMenuInteraction(tableInteraction, configurationForMenuAtLocation: CGPoint(x: 12, y: 12)))
+        tableView.contextMenuInteraction(tableInteraction, willEndFor: tableMsgConfig2, animator: nil)
+        #expect(tableSharedURLs.isEmpty)
+        tableView.requestShareFromContextMenu(url: testURL, at: CGPoint(x: 12, y: 12))
+        #expect(tableSharedURLs == [testURL])
+    }
+
+    @Test func buildMessageMenuPopulatesSectionsLinksFilesAndDeleteState() throws {
+        let menu = ChatMessageContextMenuProvider.buildMessageMenu(
+            content: "查看 https://github.com/flipped0119/happyclaw-apple/pull/285 和 `src/index.ts`",
+            canDelete: true,
+            deleteBusy: true,
+            onShareCard: {},
+            onCopyAll: {},
+            onSelectText: {},
+            onQuote: {},
+            onOpenLinkInApp: { _ in },
+            onOpenLinkOutside: { _ in },
+            onCopyLink: { _ in },
+            onShareLink: { _ in },
+            onPreviewFile: { _ in },
+            onDelete: {}
+        )
+        let topActions = menu.children.compactMap { ($0 as? UIAction)?.title }
+        #expect(topActions == ["分享回复", "复制全文", "自由选择文本", "引用并追问"])
+
+        let inlineMenus = menu.children.compactMap { $0 as? UIMenu }
+        let linkSection = try #require(inlineMenus.first(where: { $0.title == "链接" }))
+        let firstLinkMenu = try #require(linkSection.children.first as? UIMenu)
+        #expect(firstLinkMenu.title == "github.com/…/pull/285")
+        let linkActionTitles = firstLinkMenu.children.compactMap { ($0 as? UIAction)?.title }
+        #expect(linkActionTitles == ["打开", "在浏览器中打开", "复制链接", "分享链接"])
+
+        let fileSection = try #require(inlineMenus.first(where: { $0.title == "文件" }))
+        #expect(fileSection.children.compactMap { ($0 as? UIAction)?.title } == ["src/index.ts"])
+
+        let deleteSection = try #require(inlineMenus.last)
+        let deleteAction = try #require(deleteSection.children.first as? UIAction)
+        #expect(deleteAction.title == "删除消息")
+        #expect(deleteAction.attributes.contains(.destructive))
+        #expect(deleteAction.attributes.contains(.disabled))
+    }
 }
 #endif

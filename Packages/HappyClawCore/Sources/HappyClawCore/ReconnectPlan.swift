@@ -88,6 +88,8 @@ public struct HCReconnectContext: Equatable, Sendable {
 public enum HCReconnectAction: Equatable, Sendable {
     /// Finish the deferred live bootstrap; it connects the socket, whose outcome plans the pull.
     case completeBootstrap
+    /// Verify a connected socket with a quick ping; only cycle it if half-open or dead.
+    case probeSocket
     /// Cut any reconnect backoff and (re)connect now; the handshake outcome decides the pull.
     case resumeSocket
     /// Start the `resumeAckGrace` timer for a resuming connect.
@@ -130,9 +132,11 @@ public enum HCReconnectPlan {
             guard context.wasSuspended else { return [] }
             if context.liveBootstrapPending { return [.completeBootstrap] }
             switch context.socket {
-            case .connected, .backoff, .disconnected:
-                // A connected socket may be half-open after a suspension: cycle it and let
-                // the resume handshake decide whether to pull.
+            case .connected:
+                // Probe with a quick ping first so brief app switches never tear down a healthy
+                // socket or flash "正在重新连接…"; half-open sockets still cycle on ping failure.
+                return [.probeSocket]
+            case .backoff, .disconnected:
                 return [.resumeSocket]
             case .connecting:
                 return []

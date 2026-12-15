@@ -196,7 +196,7 @@ struct PlainLinkAndImagePreviewTests {
     }
 
     @Test("Syntax highlighter preserves JSON keys, ignores Rust lifetimes, and highlights block comments; Mermaid parses hyphenated IDs and -- label -->")
-    func syntaxHighlighterAndMermaidFixes() {
+    func syntaxHighlighterAndMermaidFixes() throws {
         let jsonCode = #"{"host": "localhost", "port": 8080}"#
         let jsonSpans = HCSyntaxHighlighter.tokenize(jsonCode, language: "json")
         // Last span covering `"host"` must be `.type` (key), not overwritten by `.string`
@@ -287,14 +287,38 @@ struct PlainLinkAndImagePreviewTests {
         #expect(ChatPlainLinkDetector.cleanBareDomainPrefix("http://198.51.100.10:8080中文")?.url.absoluteString == "http://198.51.100.10:8080")
         #expect(ChatPlainLinkDetector.cleanBareDomainPrefix("https://example.xn--fiqs8s中文")?.url.absoluteString == "https://example.xn--fiqs8s")
 
-        // Inline Markdown images are excluded from the message "文件" menu so they don't crowd out real files
+        // Inline Markdown images (including inside blockquotes) are excluded from the "文件" menu,
+        // while non-image paths written with image syntax remain previewable as files.
         let mixedFileMsg = """
         ![1](shots/1.png) ![2](shots/2.png) ![3](shots/3.png)
         ![4](shots/4.png) ![5](shots/5.png) ![6](shots/6.png)
+        > ![quote](shots/quote.png)
+        ![报告](docs/report.pdf)
         修改了 `src/index.ts` 和 `docs/guide.md`。
         """
         let menuFiles = ChatMessageRow.menuFileReferences(in: mixedFileMsg)
-        #expect(menuFiles == ["src/index.ts", "docs/guide.md"])
+        #expect(menuFiles == ["docs/report.pdf", "src/index.ts", "docs/guide.md"])
+
+        // HCLinkPolicy.shortTitle keeps trailing path segments so sibling URLs stay distinguishable
+        let runURL = try #require(URL(string: "https://github.com/flipped0119/happyclaw-apple/actions/runs/49402819512"))
+        let prURL = try #require(URL(string: "https://github.com/flipped0119/happyclaw-apple/pull/285"))
+        let wwwURL = try #require(URL(string: "https://www.mywww.example.com/path"))
+        let twoSegSlash = try #require(URL(string: "https://example.com/foo/bar012345678901234567/"))
+        let singleLongSeg = try #require(URL(string: "https://example.com/verylongsinglesegment0123456789abcdef"))
+        let longHostOnly = try #require(URL(string: "https://very-long-subdomain-name-0123456789.example.com/"))
+        let queryOnly = try #require(URL(string: "https://example.com/?token=12345"))
+        let ipv4URL = try #require(URL(string: "http://198.51.100.10:8080/a/b/c/status-report-2026"))
+        #expect(HCLinkPolicy.shortTitle(runURL) == "github.com/…/runs/49402819512")
+        #expect(HCLinkPolicy.shortTitle(prURL) == "github.com/…/pull/285")
+        #expect(HCLinkPolicy.shortTitle(runURL) != HCLinkPolicy.shortTitle(prURL))
+        #expect(HCLinkPolicy.shortTitle(wwwURL) == "mywww.example.com/path")
+        #expect(HCLinkPolicy.shortTitle(twoSegSlash) == "example.com/…/bar012345678901234567")
+        #expect(HCLinkPolicy.shortTitle(twoSegSlash).count < "example.com/foo/bar012345678901234567".count)
+        #expect(HCLinkPolicy.shortTitle(singleLongSeg).contains("…"))
+        #expect(HCLinkPolicy.shortTitle(singleLongSeg).hasSuffix("456789abcdef"))
+        #expect(HCLinkPolicy.shortTitle(longHostOnly).count <= 36)
+        #expect(HCLinkPolicy.shortTitle(queryOnly) == "example.com")
+        #expect(HCLinkPolicy.shortTitle(ipv4URL) == "198.51.100.10/…/c/status-report-2026")
 
         #expect(WorkspaceFileKind.classify("photo.heif") == .image)
         #expect(WorkspaceFileKind.classify("scan.tiff") == .image)

@@ -9,13 +9,22 @@ final class DemoEventConnection: EventTransportConnection, @unchecked Sendable {
     private var waiter: CheckedContinuation<EventTransportFrame, any Error>?
     private let onOpen: @Sendable () -> [EventTransportFrame]
     private let onClose: @Sendable () -> Void
+    private let failProbePing: Bool
 
     init(
+        failProbePing: Bool = false,
         onOpen: @escaping @Sendable () -> [EventTransportFrame],
         onClose: @escaping @Sendable () -> Void
     ) {
+        self.failProbePing = failProbePing
         self.onOpen = onOpen
         self.onClose = onClose
+    }
+
+    func probePing(timeout: Duration) async throws {
+        if failProbePing {
+            throw URLError(.networkConnectionLost)
+        }
     }
 
     func open() async throws {
@@ -99,6 +108,7 @@ extension DemoHub {
         let clientStreamId = queryItems.first(where: { $0.name == "streamId" })?.value
 
         let connection = DemoEventConnection(
+            failProbePing: configuration.simulateLiveResume,
             onOpen: { [weak self] in
                 guard let self else { return [] }
                 return self.handleSocketOpen(afterSeq: afterSeq, clientStreamId: clientStreamId)

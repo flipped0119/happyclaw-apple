@@ -159,6 +159,12 @@ internal final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocket
         }, close: { [weak self] in self?.close() })
     }
 
+    func probePing(timeout: Duration) async throws {
+        try await waitForPong(timeout: timeout, send: { [task] callback in
+            task.sendPing(pongReceiveHandler: callback)
+        }, close: {})
+    }
+
     func close() {
         task.cancel(with: .goingAway, reason: nil)
         finishOpen(with: .failure(CancellationError()))
@@ -230,6 +236,9 @@ public actor HappyClawWebSocketClient {
     private var immediateReconnectRequested = false
     private var isTransportConnected = false
     private var connectionGeneration: UInt64 = 0
+    /// Monotonically incremented on each new `activeTransport` instance so a stale probe
+    /// failing on a replaced transport can never clear the new transport's connected flag.
+    private var transportGeneration: UInt64 = 0
     private var lastReceivedSeq: Int = 0
     /// The `streamId` of the last `ws_resume_ack` that carried one. Sent back with the next
     /// `afterSeq` so the server can tell a cursor from an older sequence space (a restart) and
@@ -241,6 +250,9 @@ public actor HappyClawWebSocketClient {
     private var wakeFromBackoffRequested = false
     /// Set by `resume()`: the next failure starts the backoff from 1 s again.
     private var backoffResetRequested = false
+    /// Identifies the transport currently being probed, coalescing overlapping foreground probes
+    /// on the same transport without blocking probes on a newer replacement transport.
+    private var probingTransportGeneration: UInt64?
 
     public init(baseURL: URL, sessionToken: String, session: URLSession? = nil) {
         self.init(
@@ -317,10 +329,50 @@ public actor HappyClawWebSocketClient {
         stopActiveConnection()
     }
 
-    /// Reconnects as soon as possible after the app comes back or the network returns.
+    /// Foreground liveness probe: when the socket looks connected after returning from the
+    /// background, verify it with a short WebSocket ping instead of unconditionally tearing down
+    /// a healthy connection. Only cycles the transport if the ping fails or times out (half-open
+    /// TCP after long suspension). If already in backoff, wakes immediately just like `resume()`.
+    public func probeOrResume(timeout: Duration = .milliseconds(1_500)) async {
+        guard !isStopped else { return }
+        if let sleep = backoffSleepTask {
+            backoffResetRequested = true
+            wakeFromBackoffRequested = true
+            sleep.cancel()
+            return
+        }
+        guard isTransportConnected, let transport = activeTransport else { return }
+        let probedGeneration = connectionGeneration
+        let probedTransportGen = transportGeneration
+        guard probingTransportGeneration != probedTransportGen else { return }
+        probingTransportGeneration = probedTransportGen
+        defer {
+            if probingTransportGeneration == probedTransportGen {
+                probingTransportGeneration = nil
+            }
+        }
+        do {
+            try await transport.probePing(timeout: timeout)
+        } catch is CancellationError {
+            // Cancelled (e.g. app returned to background before pong arrived): leave the live socket alone.
+            return
+        } catch {
+            guard !isStopped,
+                  probedGeneration == connectionGeneration,
+                  probedTransportGen == transportGeneration,
+                  isTransportConnected,
+                  activeTransport != nil else { return }
+            backoffResetRequested = true
+            immediateReconnectRequested = true
+            isTransportConnected = false
+            transport.close()
+        }
+    }
+
+    /// Reconnects as soon as possible after the network changes or on explicit user reconnect.
     ///
     /// - In a backoff sleep: cuts it short and connects now, with the backoff reset to 1 s.
-    /// - With an open transport: cycles it (a suspended TCP socket may be half-open).
+    /// - With an open transport: cycles it immediately.
     /// - During a handshake: leaves it alone; its outcome arrives as `.connected` or
     ///   `.disconnected`.
     ///
@@ -366,6 +418,8 @@ public actor HappyClawWebSocketClient {
     }
 
     private func stopActiveConnection() {
+        transportGeneration &+= 1
+        probingTransportGeneration = nil
         isTransportConnected = false
         immediateReconnectRequested = false
         wakeFromBackoffRequested = false
@@ -418,6 +472,7 @@ public actor HappyClawWebSocketClient {
             request.setValue(HCUserAgent.value, forHTTPHeaderField: "User-Agent")
 
             let transport = transportFactory(request)
+            transportGeneration &+= 1
             activeTransport = transport
 
             var openedAt: ContinuousClock.Instant?

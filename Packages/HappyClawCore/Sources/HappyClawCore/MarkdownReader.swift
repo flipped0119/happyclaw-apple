@@ -150,8 +150,64 @@ public enum MarkdownReader {
         guard hasInlineMathMarker(text), let regex = inlineMathRegex else {
             return false
         }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        return regex.firstMatch(in: text, options: [], range: range) != nil
+        let target = text.utf8.contains(UInt8(ascii: "`")) ? strippingInlineCodeSpans(text) : text
+        guard hasInlineMathMarker(target) else { return false }
+        let range = NSRange(target.startIndex..<target.endIndex, in: target)
+        return regex.firstMatch(in: target, options: [], range: range) != nil
+    }
+
+    /// Replaces balanced inline code spans (`` `...` ``) with spaces so shell variables like
+    /// `` `echo $HOME` 和 `rm -rf $TMPDIR` `` never trigger inline-math detection.
+    private static func strippingInlineCodeSpans(_ text: String) -> String {
+        let chars = Array(text)
+        let n = chars.count
+        var out = ""
+        out.reserveCapacity(n)
+        var i = 0
+        while i < n {
+            if chars[i] == "\\", i + 1 < n {
+                out.append(chars[i])
+                out.append(chars[i + 1])
+                i += 2
+                continue
+            }
+            if chars[i] == "`" {
+                var runEnd = i
+                while runEnd < n, chars[runEnd] == "`" { runEnd += 1 }
+                let len = runEnd - i
+                var scan = runEnd
+                var closeEnd: Int?
+                while scan < n {
+                    if chars[scan] == "`" {
+                        var end = scan
+                        while end < n, chars[end] == "`" { end += 1 }
+                        if end - scan == len { closeEnd = end; break }
+                        scan = end
+                    } else {
+                        scan += 1
+                    }
+                }
+                if let closeEnd {
+                    out.append(" ")
+                    i = closeEnd
+                    continue
+                }
+                out.append(contentsOf: chars[i..<runEnd])
+                i = runEnd
+                continue
+            }
+            out.append(chars[i])
+            i += 1
+        }
+        return out
+    }
+
+    static func splitLines(_ content: String) -> [String] {
+        guard content.utf8.contains(UInt8(ascii: "\r")) else { return content.components(separatedBy: "\n") }
+        let normalized = content
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        return normalized.components(separatedBy: "\n")
     }
     /// Whether `text` holds a `$` or a `\(` at all, by a byte scan. `String.contains("$")`
     /// resolved to Foundation's `range(of:)`, which walks CJK text character by character with
@@ -175,7 +231,7 @@ public enum MarkdownReader {
     }
     private static func parseUncached(_ content: String) -> [MarkdownBlock] {
         HCPerf.measure(.markdownParse) {
-            let lines = content.components(separatedBy: "\n")
+            let lines = splitLines(content)
             return parseSpans(lines, from: 0, firstID: 0).map(\.block)
         }
     }
@@ -183,6 +239,8 @@ public enum MarkdownReader {
     /// One parsed block and the input its parse depended on.
     struct BlockSpan: Sendable, Equatable {
         let block: MarkdownBlock
+        /// First line index of this block.
+        let startLine: Int
         /// Line where the scan for the next block starts.
         let endLine: Int
         /// Highest line index read while deciding this block; `lines.count` when the block ran
@@ -195,25 +253,40 @@ public enum MarkdownReader {
     /// The scan carries no state between blocks except the line index and the block count, so
     /// resuming at a block boundary yields exactly what a parse from the top would.
     static func parseSpans(_ lines: [String], from startLine: Int, firstID: Int) -> [BlockSpan] {
-        var spans: [BlockSpan] = [], index = startLine, consulted = startLine
+        var spans: [BlockSpan] = [], index = startLine, consulted = startLine, blockStart = startLine
         func raw(_ i: Int) -> String { consulted = max(consulted, i); return lines[i] }
         func trimmed(_ i: Int) -> String { raw(i).trimmingCharacters(in: .whitespacesAndNewlines) }
         // Bounds checks count as reads: a block that stopped at the end of the input may grow.
         func has(_ i: Int) -> Bool { consulted = max(consulted, i); return i < lines.count }
         func emit(_ block: MarkdownBlock) {
-            spans.append(BlockSpan(block: block, endLine: index, lastConsultedLine: consulted))
+            spans.append(BlockSpan(block: block, startLine: blockStart, endLine: index, lastConsultedLine: consulted))
+        }
+        func bulletBody(_ line: String) -> String? {
+            guard let first = line.first, first == "-" || first == "*" || first == "+" || first == "•" else { return nil }
+            let rest = line.dropFirst()
+            guard let sep = rest.first, sep == " " || sep == "\t" else { return nil }
+            return String(rest.dropFirst())
         }
         func numbered(_ line: String) -> (String, String)? {
             guard let sepIdx = line.firstIndex(where: { $0 == "." || $0 == ")" }),
                   !line[..<sepIdx].isEmpty,
                   line[..<sepIdx].allSatisfy(\.isNumber) else { return nil }
             let afterSep = line.index(after: sepIdx)
-            guard afterSep < line.endIndex, line[afterSep] == " " else { return nil }
+            guard afterSep < line.endIndex, line[afterSep] == " " || line[afterSep] == "\t" else { return nil }
             return (String(line[..<sepIdx]), String(line[line.index(after: afterSep)...]))
         }
         func isAtxHeading(_ s: String) -> Bool {
             let hashes = s.prefix(while: { $0 == "#" }).count
-            return (1...6).contains(hashes) && s.dropFirst(hashes).hasPrefix(" ")
+            return (1...6).contains(hashes) && (s.dropFirst(hashes).hasPrefix(" ") || s.dropFirst(hashes).hasPrefix("\t"))
+        }
+        func cleanHeadingText(_ rawHeading: String) -> String {
+            let trimmedHeading = rawHeading.trimmingCharacters(in: .whitespaces)
+            guard trimmedHeading.hasSuffix("#") else { return trimmedHeading }
+            let withoutHashes = trimmedHeading.reversed().drop(while: { $0 == "#" })
+            if let lastBeforeHashes = withoutHashes.first, lastBeforeHashes == " " || lastBeforeHashes == "\t" {
+                return String(withoutHashes.reversed()).trimmingCharacters(in: .whitespaces)
+            }
+            return trimmedHeading
         }
         func openingFence(_ s: String) -> (char: Character, count: Int, language: String)? {
             guard let first = s.first, first == "`" || first == "~" else { return nil }
@@ -236,9 +309,22 @@ public enum MarkdownReader {
         func startsBlock(_ i: Int) -> Bool {
             let s = trimmed(i)
             return s.isEmpty || isAtxHeading(s) || s.hasPrefix(">") || openingFence(s) != nil
-                || s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("+ ") || s.hasPrefix("• ")
+                || bulletBody(s) != nil
                 || s.hasPrefix("$$") || s.hasPrefix("\\[") || isDivider(s) || numbered(s) != nil
                 || isStandaloneImageLine(s) || (has(i + 1) && tableSeparator(trimmed(i + 1)) && s.contains("|"))
+        }
+        func collectListContinuation(initial: String, markerIndent: Int) -> String {
+            var parts = [initial]
+            while has(index) {
+                let nextRaw = raw(index)
+                let nextTrimmed = nextRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !nextTrimmed.isEmpty,
+                      indentColumns(nextRaw) > markerIndent,
+                      !startsBlock(index) else { break }
+                parts.append(nextTrimmed)
+                index += 1
+            }
+            return parts.joined(separator: "\n")
         }
         func emitImages(_ images: [MarkdownImageExtractor.Extracted]) {
             for img in images {
@@ -247,6 +333,7 @@ public enum MarkdownReader {
         }
         while index < lines.count {
             consulted = index
+            blockStart = index
             let line = trimmed(index), id = firstID + spans.count
             if line.isEmpty { index += 1; continue }
             if let fence = openingFence(line) {
@@ -300,21 +387,22 @@ public enum MarkdownReader {
                 emit(.blockquote(id: id, text: quote.joined(separator: "\n"))); continue
             }
             let hashes = line.prefix(while: { $0 == "#" }).count
-            if (1...6).contains(hashes), line.dropFirst(hashes).hasPrefix(" ") {
-                index += 1; emit(.heading(id: id, level: hashes, text: String(line.dropFirst(hashes + 1)))); continue
+            if (1...6).contains(hashes), line.dropFirst(hashes).hasPrefix(" ") || line.dropFirst(hashes).hasPrefix("\t") {
+                index += 1; emit(.heading(id: id, level: hashes, text: cleanHeadingText(String(line.dropFirst(hashes + 1))))); continue
             }
-            if ["- ", "* ", "+ ", "• "].contains(String(line.prefix(2))) {
-                let value = String(line.dropFirst(2))
+            if let value = bulletBody(line) {
+                let markerIndent = indentColumns(raw(index))
                 index += 1
                 if value.hasPrefix("[ ] ") || value.lowercased().hasPrefix("[x] ") {
-                    let body = String(value.dropFirst(4))
+                    let body = collectListContinuation(initial: String(value.dropFirst(4)), markerIndent: markerIndent)
                     let extracted = MarkdownImageExtractor.extract(from: body)
                     if !extracted.cleanedText.isEmpty || extracted.images.isEmpty {
                         emit(.task(id: firstID + spans.count, checked: value.lowercased().hasPrefix("[x]"), text: extracted.cleanedText))
                     }
                     emitImages(extracted.images)
                 } else {
-                    let extracted = MarkdownImageExtractor.extract(from: value)
+                    let fullValue = collectListContinuation(initial: value, markerIndent: markerIndent)
+                    let extracted = MarkdownImageExtractor.extract(from: fullValue)
                     if !extracted.cleanedText.isEmpty || extracted.images.isEmpty {
                         emit(.bullet(id: firstID + spans.count, text: extracted.cleanedText))
                     }
@@ -323,8 +411,10 @@ public enum MarkdownReader {
                 continue
             }
             if let (number, text) = numbered(line) {
+                let markerIndent = indentColumns(raw(index))
                 index += 1
-                let extracted = MarkdownImageExtractor.extract(from: text)
+                let fullText = collectListContinuation(initial: text, markerIndent: markerIndent)
+                let extracted = MarkdownImageExtractor.extract(from: fullText)
                 if !extracted.cleanedText.isEmpty || extracted.images.isEmpty {
                     emit(.numbered(id: firstID + spans.count, index: number, text: extracted.cleanedText))
                 }

@@ -307,4 +307,40 @@ struct SyncCoordinatorTests {
         #expect(executor.resyncRecords[0].visibleSessionKeys == ["web:w1#agent:s1"])
         await coordinator.stop()
     }
+
+    @Test("Foreground with a connected socket probes liveness without reconnecting and settles back to live")
+    func foregroundWithConnectedSocketProbesWithoutReconnecting() async {
+        @MainActor
+        final class ProbeTrackingExecutor: SyncExecuting {
+            var isSignedIn = true
+            var socketState: HCReconnectSocketState = .connected
+            var liveBootstrapPending = false
+            var visibleSessionKeys: Set<String> = ["web:w1#agent:s1"]
+            private(set) var probeCount = 0
+            private(set) var resumeCount = 0
+            private(set) var resyncCount = 0
+            func completeBootstrap() async {}
+            func probeSocket() async { probeCount += 1 }
+            func resumeSocket() async { resumeCount += 1 }
+            func resync(domains: Set<HCSyncDomain>, visibleSessionKeys: Set<String>, resumeID: UUID) async { resyncCount += 1 }
+            func didSuspend() {}
+            func didResume() {}
+        }
+
+        let executor = ProbeTrackingExecutor()
+        let coordinator = SyncCoordinator(executor: executor, sleep: { _ in })
+
+        coordinator.handleAppPhaseTransition(.suspended, visibleSessionKeys: [])
+        #expect(coordinator.phase == .suspended)
+
+        coordinator.handleAppPhaseTransition(.resumed, visibleSessionKeys: ["web:w1#agent:s1"])
+        await settle { executor.probeCount == 1 && coordinator.phase == .live }
+
+        #expect(executor.probeCount == 1)
+        #expect(executor.resumeCount == 0)
+        #expect(executor.resyncCount == 0)
+        #expect(coordinator.phase == .live)
+        #expect(coordinator.resyncCount == 0)
+        await coordinator.stop()
+    }
 }
