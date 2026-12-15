@@ -204,8 +204,12 @@ enum HCSystemFileShare {
             return .busyTransitioning
         }
 
+        guard let sourceView = top.viewIfLoaded, sourceView.window != nil else {
+            return .unavailable
+        }
+
         let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        if let popover = controller.popoverPresentationController, let sourceView = top.view {
+        if let popover = controller.popoverPresentationController {
             popover.sourceView = sourceView
             popover.sourceRect = CGRect(
                 x: sourceView.bounds.midX,

@@ -607,6 +607,55 @@ struct FileAttachmentPreviewTests {
         await Task.yield()
         #expect(coordinator.isDownloading(target.id) == false)
         #expect(coordinator.quickLookURL == localFile)
+
+        // 5. Slow file A finishing after faster file B caches A without hijacking B's QuickLook.
+        let targetSlow = WorkspaceReviewTarget(generation: target.generation, workspaceJid: "web:w", sessionId: "s1", path: "slow.docx")
+        let targetFast = WorkspaceReviewTarget(generation: target.generation, workspaceJid: "web:w", sessionId: "s1", path: "fast.docx")
+        let slowFile = tempDir.appendingPathComponent("slow.docx")
+        let fastFile = tempDir.appendingPathComponent("fast.docx")
+        try Data("SLOW".utf8).write(to: slowFile)
+        try Data("FAST".utf8).write(to: fastFile)
+
+        let slowStart = AsyncStream.makeStream(of: Void.self)
+        let slowRelease = AsyncStream.makeStream(of: Void.self)
+        coordinator.quickLookURL = nil
+        coordinator.hooks.download = { req in
+            if req.path == "slow.docx" {
+                slowStart.continuation.yield(())
+                for await _ in slowRelease.stream { break }
+                return slowFile
+            }
+            return fastFile
+        }
+        let slowTask = coordinator.requestFile(target: targetSlow, mode: .quickLook)
+        for await _ in slowStart.stream { break }
+        let fastTask = coordinator.requestFile(target: targetFast, mode: .quickLook)
+        await fastTask?.value
+        await Task.yield()
+        #expect(coordinator.quickLookURL == fastFile)
+
+        slowRelease.continuation.yield(())
+        await slowTask?.value
+        await Task.yield()
+        #expect(coordinator.isDownloaded(targetSlow.id) == true)
+        #expect(coordinator.quickLookURL == fastFile)
+
+        // 6. Failure after handleDisappear() suppresses toast.
+        let hiddenTarget = WorkspaceReviewTarget(generation: target.generation, workspaceJid: "web:w", sessionId: "s1", path: "gone.pdf")
+        let hideStart = AsyncStream.makeStream(of: Void.self)
+        let hideRelease = AsyncStream.makeStream(of: Void.self)
+        coordinator.hooks.download = { _ in
+            hideStart.continuation.yield(())
+            for await _ in hideRelease.stream { break }
+            return nil
+        }
+        let toastsBeforeHide = state.toasts.count
+        let hiddenTask = coordinator.requestFile(target: hiddenTarget, mode: .quickLook)
+        for await _ in hideStart.stream { break }
+        coordinator.handleDisappear()
+        hideRelease.continuation.yield(())
+        await hiddenTask?.value
+        #expect(state.toasts.count == toastsBeforeHide)
     }
 
     @Test("DemoHub download route allows csv and json text files")

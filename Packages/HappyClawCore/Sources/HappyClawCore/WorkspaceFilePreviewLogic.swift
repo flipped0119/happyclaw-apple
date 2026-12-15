@@ -91,8 +91,12 @@ public enum WorkspaceFilePreviewLogic {
         var inQuotes = false
         var fieldHasContent = false
 
+        func isKeepingCurrentRow() -> Bool {
+            headers == nil || dataRows.count < effectiveMaxRows
+        }
+
         func finishField() {
-            if currentRow.count < effectiveMaxColumns {
+            if isKeepingCurrentRow(), currentRow.count < effectiveMaxColumns {
                 currentRow.append(currentField)
             }
             currentRowTotalColumns += 1
@@ -101,9 +105,10 @@ public enum WorkspaceFilePreviewLogic {
         }
 
         func commitRowIfNonEmpty() {
+            let hadOnlyEmptyField = currentRowTotalColumns == 0 && !fieldHasContent && currentField.isEmpty
             finishField()
             // Skip trailing completely empty line (single empty cell at EOF or blank separator lines at end).
-            let isBlankLine = currentRowTotalColumns == 1 && (currentRow.first?.isEmpty ?? true)
+            let isBlankLine = currentRowTotalColumns == 1 && hadOnlyEmptyField
             let row = currentRow
             let rowCols = currentRowTotalColumns
             currentRow = []
@@ -123,10 +128,11 @@ public enum WorkspaceFilePreviewLogic {
 
         while index < count {
             let ch = chars[index]
+            let shouldBuffer = isKeepingCurrentRow() && currentRow.count < effectiveMaxColumns
             if inQuotes {
                 if ch == "\"" {
                     if index + 1 < count, chars[index + 1] == "\"" {
-                        if currentRow.count < effectiveMaxColumns { currentField.append("\"") }
+                        if shouldBuffer { currentField.append("\"") }
                         index += 2
                         continue
                     } else {
@@ -135,7 +141,7 @@ public enum WorkspaceFilePreviewLogic {
                         continue
                     }
                 } else {
-                    if currentRow.count < effectiveMaxColumns { currentField.append(ch) }
+                    if shouldBuffer { currentField.append(ch) }
                     index += 1
                     continue
                 }
@@ -152,7 +158,7 @@ public enum WorkspaceFilePreviewLogic {
                 index += 1
                 commitRowIfNonEmpty()
             } else {
-                if currentRow.count < effectiveMaxColumns { currentField.append(ch) }
+                if shouldBuffer { currentField.append(ch) }
                 fieldHasContent = true
                 index += 1
             }

@@ -20,6 +20,7 @@ struct WorkspaceFilePreview: View {
     let target: WorkspaceReviewTarget
     var onFileMutated: (@MainActor (String) -> Void)? = nil
     @State private var loadedTargetID: String?
+    @State private var loadRequest = UUID()
     @State private var text: String?
     @State private var draft = ""
     @State private var localURL: URL?
@@ -44,7 +45,7 @@ struct WorkspaceFilePreview: View {
     private var modeTitles: (primary: String, raw: String)? { WorkspaceFilePreviewLogic.previewModeTitles(for: kind) }
     private var modeSummary: String? {
         if kind == .csv, let parsedCSV, !parsedCSV.headers.isEmpty {
-            return "\(parsedCSV.totalRowCount) 行 · \(parsedCSV.headers.count) 列"
+            return "\(parsedCSV.totalRowCount) 行 · \(parsedCSV.totalColumnCount) 列"
         }
         return nil
     }
@@ -153,6 +154,7 @@ struct WorkspaceFilePreview: View {
                 Button("丢弃修改", role: .destructive) { editing = false; draft = text ?? ""; if closeAfterDiscard { dismiss() } }
             }
         }
+        .hcAdaptiveSheetFrame(minWidth: 520, idealWidth: 720, minHeight: 520, idealHeight: 680)
     }
 
     @ViewBuilder
@@ -225,23 +227,25 @@ struct WorkspaceFilePreview: View {
             quickLookURL = nil
             editing = false
         }
+        let request = UUID(); loadRequest = request
         loading = true; localError = nil
-        defer { loading = false }
+        defer { if loadRequest == request { loading = false } }
         if kind.isTextBased {
             let value = await store.readReviewText(target)
-            guard store.reviewIsCurrent(target), !Task.isCancelled else { return }
+            guard loadRequest == request, loadedTargetID == target.id, store.reviewIsCurrent(target), !Task.isCancelled else { return }
             if let value {
                 let (csv, json) = await computeStructuredPreview(for: value)
-                guard store.reviewIsCurrent(target), !Task.isCancelled else { return }
+                guard loadRequest == request, loadedTargetID == target.id, store.reviewIsCurrent(target), !Task.isCancelled else { return }
                 parsedCSV = csv
                 formattedJSON = json
                 text = value; draft = value; editing = false
                 // Invalidate any previously downloaded copy so Save/Share/QuickLook reflect reloaded text.
                 localURL = nil
                 downloadedFileSize = nil
+                quickLookURL = nil
             }
         } else {
-            await download()
+            await download(existingRequest: request)
         }
     }
 
@@ -262,18 +266,20 @@ struct WorkspaceFilePreview: View {
         return (nil, nil)
     }
 
-    private func download() async {
+    private func download(existingRequest: UUID? = nil) async {
+        let request = existingRequest ?? UUID()
+        if existingRequest == nil { loadRequest = request }
         loading = true
-        defer { loading = false }
+        defer { if loadRequest == request { loading = false } }
         let url = await store.downloadReviewFile(target)
-        guard store.reviewIsCurrent(target), let url else { return }
+        guard loadRequest == request, loadedTargetID == target.id, store.reviewIsCurrent(target), !Task.isCancelled, let url else { return }
         let fileBytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
         if kind == .image {
             let value = await OffMainWork.run(priority: .userInitiated) {
                 guard let data = try? Data(contentsOf: url) else { return nil as ChatBitmap? }
                 return ChatImageCodec.bitmap(from: data, cacheKey: url.path)
             }
-            guard store.reviewIsCurrent(target) else { return }
+            guard loadRequest == request, loadedTargetID == target.id, store.reviewIsCurrent(target), !Task.isCancelled else { return }
             previewBitmap = value
         }
         downloadedFileSize = fileBytes
@@ -285,7 +291,7 @@ struct WorkspaceFilePreview: View {
             quickLookURL = nil
             Task { @MainActor in
                 await Task.yield()
-                guard store.reviewIsCurrent(target) else { return }
+                guard store.reviewIsCurrent(target), localURL == url else { return }
                 quickLookURL = url
             }
         } else {
@@ -301,15 +307,17 @@ struct WorkspaceFilePreview: View {
     private func save() async {
         guard let text else { return }
         let submitted = draft
+        let request = UUID(); loadRequest = request
         loading = true
-        defer { loading = false }
+        defer { if loadRequest == request { loading = false } }
         if await store.saveReviewText(target, original: text, draft: submitted), store.reviewIsCurrent(target) {
             // Invalidate cached download immediately after remote write succeeds, even if preview closes mid-recompute.
             localURL = nil
             downloadedFileSize = nil
+            quickLookURL = nil
             onFileMutated?(target.id)
             let (csv, json) = await computeStructuredPreview(for: submitted)
-            guard store.reviewIsCurrent(target), !Task.isCancelled else { return }
+            guard loadRequest == request, loadedTargetID == target.id, store.reviewIsCurrent(target), !Task.isCancelled else { return }
             parsedCSV = csv
             formattedJSON = json
             self.text = submitted

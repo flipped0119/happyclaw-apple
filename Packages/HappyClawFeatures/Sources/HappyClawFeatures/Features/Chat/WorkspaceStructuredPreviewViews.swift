@@ -68,6 +68,7 @@ struct WorkspaceCSVTableView: View {
                                     Text(cellText.isEmpty ? " " : cellText)
                                         .hcFont(.meta)
                                         .monospacedDigit()
+                                        .lineLimit(8)
                                         .foregroundStyle(palette.textPrimary)
                                         .frame(width: columnWidth(at: col), alignment: .leading)
                                         .padding(.horizontal, 10)

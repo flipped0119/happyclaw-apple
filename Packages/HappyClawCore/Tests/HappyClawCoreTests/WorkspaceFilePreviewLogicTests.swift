@@ -93,6 +93,20 @@ struct WorkspaceFilePreviewLogicTests {
         #expect(wideParsed.rows.count == 40)
         #expect(wideParsed.rows.allSatisfy { $0.count == 100 })
         #expect(wideParsed.suggestedColumnWidths.count == 100)
+
+        // Rows beyond maxRows still contribute to totalColumnCount without allocating cell buffers.
+        let beyondCap = WorkspaceFilePreviewLogic.parseTabular("a,b\n1,2\n1,2,3,4,5", maxRows: 1, maxColumns: 3)
+        #expect(beyondCap.rows == [["1", "2"]])
+        #expect(beyondCap.totalRowCount == 2)
+        #expect(beyondCap.isTruncated == true)
+        #expect(beyondCap.totalColumnCount == 5)
+        #expect(beyondCap.hasTruncatedColumns == true)
+    }
+
+    @Test("Bare inline code identifiers like process.env or dict.key are not misclassified as workspace files")
+    func bareInlineCodeAmbiguousExtensionsExcluded() {
+        let prose = "检查 `process.env`、`dict.key` 和 `mutex.lock`，但保留 `README.md` 与 `docs/deck.key`。"
+        #expect(WorkspacePath.references(in: prose) == ["README.md", "docs/deck.key"])
     }
 
     @Test("CSV parser handles empty input and unclosed quote without crashing")

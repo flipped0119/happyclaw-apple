@@ -27,6 +27,9 @@ final class ChatFileAttachmentCoordinator {
         var hasBlockingOverlay: @MainActor () -> Bool = { false }
         var isTransitionBusy: @MainActor () -> Bool = { false }
         var presentNativeShare: @MainActor (URL) -> HCSystemFileShare.PresentationResult = { _ in .unavailable }
+        var spawnDownloadTask: @MainActor (@escaping @MainActor () async -> Void) -> Task<Void, Never> = { op in
+            Task { @MainActor in await op() }
+        }
         var now: @MainActor () -> Date = Date.init
         var sleepStep: @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(50)) }
     }
@@ -41,6 +44,7 @@ final class ChatFileAttachmentCoordinator {
         let task: Task<Void, Never>
         var mode: DeliveryMode
         var originSessionKey: String?
+        var intentSequence: UInt64
     }
 
     private(set) var downloadingTargetIDs: Set<String> = []
@@ -58,6 +62,7 @@ final class ChatFileAttachmentCoordinator {
     @ObservationIgnored private var activeDownloads: [String: ActiveDownload] = [:]
     @ObservationIgnored private var pendingPresentationTask: Task<Void, Never>?
     @ObservationIgnored private var pendingPresentationToken: UUID?
+    @ObservationIgnored private var latestIntentSequence: UInt64 = 0
 
     func isDownloading(_ targetID: String) -> Bool {
         downloadingTargetIDs.contains(targetID)
@@ -101,6 +106,8 @@ final class ChatFileAttachmentCoordinator {
 
     @discardableResult
     func requestFile(target: WorkspaceReviewTarget, mode: DeliveryMode) -> Task<Void, Never>? {
+        latestIntentSequence &+= 1
+        let requestSequence = latestIntentSequence
         let originSessionKey = hooks.currentSessionKey()
         if let entry = cache[target.id],
            hooks.now().timeIntervalSince(entry.cachedAt) <= cacheTTL,
@@ -109,7 +116,8 @@ final class ChatFileAttachmentCoordinator {
                 url: entry.url,
                 target: target,
                 originSessionKey: originSessionKey,
-                mode: mode
+                mode: mode,
+                intentSequence: requestSequence
             )
         }
 
@@ -121,6 +129,7 @@ final class ChatFileAttachmentCoordinator {
         if var existing = activeDownloads[target.id] {
             existing.mode = mode
             existing.originSessionKey = originSessionKey
+            existing.intentSequence = requestSequence
             activeDownloads[target.id] = existing
             return existing.task
         }
@@ -128,37 +137,43 @@ final class ChatFileAttachmentCoordinator {
         let downloadToken = UUID()
         downloadingTargetIDs.insert(target.id)
 
-        let task = Task { @MainActor in
-            let url = await hooks.download(target)
-            let owned = activeDownloads[target.id]?.token == downloadToken
-            let finalMode = activeDownloads[target.id]?.mode ?? mode
-            let finalOriginSession = activeDownloads[target.id]?.originSessionKey ?? originSessionKey
+        let task = hooks.spawnDownloadTask { [weak self] in
+            guard let self else { return }
+            let url = await self.hooks.download(target)
+            let owned = self.activeDownloads[target.id]?.token == downloadToken
+            let finalMode = self.activeDownloads[target.id]?.mode ?? mode
+            let finalOriginSession = self.activeDownloads[target.id]?.originSessionKey ?? originSessionKey
+            let finalSequence = self.activeDownloads[target.id]?.intentSequence ?? requestSequence
             if owned {
-                activeDownloads.removeValue(forKey: target.id)
-                downloadingTargetIDs.remove(target.id)
+                self.activeDownloads.removeValue(forKey: target.id)
+                self.downloadingTargetIDs.remove(target.id)
             }
-            guard owned, hooks.isTargetCurrent(target), !Task.isCancelled else { return }
+            guard owned, self.hooks.isTargetCurrent(target), !Task.isCancelled else { return }
             guard let url else {
-                if isVisible, hooks.currentSessionKey() == finalOriginSession {
+                if self.isVisible, self.hooks.currentSessionKey() == finalOriginSession {
                     HCHaptics.error()
-                    hooks.showToast(hooks.errorMessage(target.id) ?? "文件下载失败")
+                    self.hooks.showToast(self.hooks.errorMessage(target.id) ?? "文件下载失败")
                 }
                 return
             }
-            cache[target.id] = CachedEntry(url: url, cachedAt: hooks.now())
-            downloadedTargetIDs.insert(target.id)
-            _ = scheduleDelivery(
+            self.cache[target.id] = CachedEntry(url: url, cachedAt: self.hooks.now())
+            self.downloadedTargetIDs.insert(target.id)
+            // Only present if the user has not subsequently requested a different file.
+            guard finalSequence == self.latestIntentSequence else { return }
+            _ = self.scheduleDelivery(
                 url: url,
                 target: target,
                 originSessionKey: finalOriginSession,
-                mode: finalMode
+                mode: finalMode,
+                intentSequence: finalSequence
             )
         }
         activeDownloads[target.id] = ActiveDownload(
             token: downloadToken,
             task: task,
             mode: mode,
-            originSessionKey: originSessionKey
+            originSessionKey: originSessionKey,
+            intentSequence: requestSequence
         )
         return task
     }
@@ -174,7 +189,8 @@ final class ChatFileAttachmentCoordinator {
         url: URL,
         target: WorkspaceReviewTarget,
         originSessionKey: String?,
-        mode: DeliveryMode
+        mode: DeliveryMode,
+        intentSequence: UInt64
     ) -> Task<Void, Never> {
         let token = UUID()
         pendingPresentationTask?.cancel()
@@ -189,6 +205,7 @@ final class ChatFileAttachmentCoordinator {
             }
             await waitUntilTransitionIdle()
             guard pendingPresentationToken == token,
+                  intentSequence == latestIntentSequence,
                   canPresent(target: target, originSessionKey: originSessionKey) else {
                 return
             }
@@ -199,6 +216,7 @@ final class ChatFileAttachmentCoordinator {
                     quickLookURL = nil
                     await Task.yield()
                     guard pendingPresentationToken == token,
+                          intentSequence == latestIntentSequence,
                           canPresent(target: target, originSessionKey: originSessionKey) else {
                         return
                     }

@@ -141,6 +141,13 @@ public enum WorkspacePath {
     public static func references(in content: String) -> [String] {
         referenceCache.value(for: content) { uncachedReferences(in: content) }
     }
+    /// Short or code-identifier-like extensions (e.g. `process.env`, `dict.key`, `mutex.lock`)
+    /// require a `/` path separator when matched inside bare inline code spans so normal prose code
+    /// references are not mistaken for workspace files.
+    private static let bareInlineCodeExcludedExtensions: Set<String> = [
+        "key", "env", "lock", "r", "m", "ex", "mk", "h", "c",
+    ]
+
     private static func uncachedReferences(in content: String) -> [String] {
         guard let regex = referenceRegex else { return [] }
         var result: [String] = []
@@ -148,7 +155,12 @@ public enum WorkspacePath {
             for index in 1..<match.numberOfRanges where match.range(at: index).location != NSNotFound {
                 guard let range = Range(match.range(at: index), in: content), let path = relative(String(content[range])),
                       !(path as NSString).pathExtension.isEmpty, !path.contains("\n"), !result.contains(path) else { continue }
-                if index == 1, !path.contains("/"), WorkspaceFileKind.classify(path) == .other { continue }
+                if index == 1, !path.contains("/") {
+                    let ext = (path as NSString).pathExtension.lowercased()
+                    if WorkspaceFileKind.classify(path) == .other || bareInlineCodeExcludedExtensions.contains(ext) {
+                        continue
+                    }
+                }
                 result.append(path)
             }
         }

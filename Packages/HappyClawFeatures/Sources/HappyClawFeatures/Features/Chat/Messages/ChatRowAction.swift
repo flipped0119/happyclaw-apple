@@ -207,6 +207,9 @@ struct ChatRowActionPresenter: ViewModifier {
                 #else
                 return HCSystemFileShare.presentIfAvailable(url: url)
                 #endif
+            },
+            spawnDownloadTask: { operation in
+                store.taskScope.spawn { await operation() }
             }
         )
     }
