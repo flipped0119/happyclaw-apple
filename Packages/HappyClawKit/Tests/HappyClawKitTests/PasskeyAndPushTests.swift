@@ -74,6 +74,30 @@ struct PasskeyAndPushTests {
         }
         let resultOK = await client.registerAPNsDeviceToken("deadbeef12345678")
         #expect(resultOK.serverAccepted == true)
+        #expect(resultOK.serverConfigured == nil)
+
+        transport.handler = { req in
+            StubHTTPTransport.response(for: req, status: 200, body: #"{"success":true,"configured":false,"mode":"unconfigured"}"#)
+        }
+        let resultUnconfigured = await client.registerAPNsDeviceToken("deadbeef12345678")
+        #expect(resultUnconfigured.serverAccepted == true)
+        #expect(resultUnconfigured.serverConfigured == false)
+        #expect(resultUnconfigured.mode == "unconfigured")
+        #expect(resultUnconfigured.message.contains("尚未配置"))
+
+        transport.handler = { req in
+            StubHTTPTransport.response(for: req, status: 503, body: #"{"error":"APNs is not configured on this server"}"#)
+        }
+        let test503 = await client.sendTestAPNsPush()
+        #expect(test503.delivered == false)
+        #expect(test503.message.contains("尚未配置"))
+
+        transport.handler = { req in
+            StubHTTPTransport.response(for: req, status: 200, body: #"{"success":true,"attempted":1,"delivered":1,"removed":0}"#)
+        }
+        let testOK = await client.sendTestAPNsPush()
+        #expect(testOK.delivered == true)
+        #expect(testOK.deliveredCount == 1)
     }
 
     @Test("ChatMessage decodes workflow_runs snapshots for subagent UI")

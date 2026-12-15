@@ -63,6 +63,10 @@ struct ReconnectPlanTests {
         for socket in Self.allSockets {
             #expect(HCReconnectPlan.actions(for: .foreground, in: context(socket: socket)).isEmpty)
         }
+        // Alive probe triggers one debounced silent catch-up resync without reconnecting.
+        #expect(HCReconnectPlan.actions(for: .socketProbeAlive, in: context(socket: .connected)) == [.resync(HCSyncDomain.all)])
+        let justSynced = context(socket: .connected, lastResync: t0.addingTimeInterval(-0.5))
+        #expect(HCReconnectPlan.actions(for: .socketProbeAlive, in: justSynced).isEmpty)
     }
 
     @Test("Foreground after a suspension: socket decides, never pulls inline")

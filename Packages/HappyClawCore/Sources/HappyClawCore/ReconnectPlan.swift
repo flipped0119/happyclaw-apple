@@ -25,6 +25,10 @@ public enum HCReconnectTrigger: Equatable, Sendable {
     /// ack). Unlike `.socketResumed`, this is not tied to a handshake: the router is already
     /// buffering live frames and only a resync can drain it, so it always pulls.
     case sequenceGap
+    /// A foreground liveness probe confirmed the existing socket is still alive without cycling
+    /// it. Performs a single debounced silent catch-up pull so rebuilt scenes or non-WS away
+    /// messages reconcile without disconnecting or flashing reconnect UI.
+    case socketProbeAlive
     /// App Lock was unlocked. Unlocking is not a resume; it never syncs.
     case unlock
 }
@@ -183,6 +187,9 @@ public enum HCReconnectPlan {
         case .resumeAckTimeout:
             guard context.awaitingResumeAck else { return [] }
             return [.resync(HCSyncDomain.all)]
+
+        case .socketProbeAlive:
+            return speculativeResync(in: context)
 
         case .sequenceGap:
             // Never debounced or gated on the handshake: skipping it would leave the router

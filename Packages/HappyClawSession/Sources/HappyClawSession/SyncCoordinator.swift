@@ -29,7 +29,8 @@ public protocol SyncExecuting: AnyObject {
     var liveBootstrapPending: Bool { get }
     var visibleSessionKeys: Set<String> { get }
     func completeBootstrap() async
-    func probeSocket() async
+    /// Returns `true` when the live socket responded and stayed open without reconnecting.
+    func probeSocket() async -> Bool
     func resumeSocket() async
     /// Executes one coalesced catch-up pull of `domains` for `visibleSessionKeys`.
     func resync(domains: Set<HCSyncDomain>, visibleSessionKeys: Set<String>, resumeID: UUID) async
@@ -40,7 +41,10 @@ public protocol SyncExecuting: AnyObject {
 }
 
 public extension SyncExecuting {
-    func probeSocket() async { await resumeSocket() }
+    func probeSocket() async -> Bool {
+        await resumeSocket()
+        return false
+    }
 }
 
 /// Unified account-scoped foreground/reconnect coordinator (RFC-0001 #80).
@@ -310,7 +314,9 @@ public final class SyncCoordinator: AccountSessionSyncCoordinatorHook {
                 }
             }
             guard let executor, !Task.isCancelled else { return }
-            await executor.probeSocket()
+            let stayedAlive = await executor.probeSocket()
+            guard stayedAlive, let self, !Task.isCancelled, !self.isStopped, self.phase != .suspended else { return }
+            _ = self.handle(.socketProbeAlive, visibleSessionKeys: self.latestVisibleSessionKeys)
         }
         socketResumeTaskID = taskID
         socketResumeTask = task

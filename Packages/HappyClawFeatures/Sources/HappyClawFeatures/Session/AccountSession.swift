@@ -376,6 +376,14 @@ public final class AccountSession: Identifiable {
         return try LocalStore.openInMemory(account: account)
     }
 
+    func sendTestAPNsPush() async {
+        guard !isClosed, let client = store.apiClient else { return }
+        let result = await client.sendTestAPNsPush()
+        guard !isClosed else { return }
+        APNsPushCenter.shared.updateServerRegistrationMessage(result.message)
+        store.showToast(result.message)
+    }
+
     nonisolated static func closeLocalStoreLoggingFailure(_ store: LocalStore?, context: String) {
         guard let store, !store.isClosed else { return }
         do {

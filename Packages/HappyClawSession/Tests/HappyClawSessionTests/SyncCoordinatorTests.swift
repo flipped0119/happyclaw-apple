@@ -308,7 +308,7 @@ struct SyncCoordinatorTests {
         await coordinator.stop()
     }
 
-    @Test("Foreground with a connected socket probes liveness without reconnecting and settles back to live")
+    @Test("Foreground with a connected socket probes liveness without reconnecting and runs one silent catch-up resync")
     func foregroundWithConnectedSocketProbesWithoutReconnecting() async {
         @MainActor
         final class ProbeTrackingExecutor: SyncExecuting {
@@ -320,7 +320,7 @@ struct SyncCoordinatorTests {
             private(set) var resumeCount = 0
             private(set) var resyncCount = 0
             func completeBootstrap() async {}
-            func probeSocket() async { probeCount += 1 }
+            func probeSocket() async -> Bool { probeCount += 1; return true }
             func resumeSocket() async { resumeCount += 1 }
             func resync(domains: Set<HCSyncDomain>, visibleSessionKeys: Set<String>, resumeID: UUID) async { resyncCount += 1 }
             func didSuspend() {}
@@ -334,13 +334,13 @@ struct SyncCoordinatorTests {
         #expect(coordinator.phase == .suspended)
 
         coordinator.handleAppPhaseTransition(.resumed, visibleSessionKeys: ["web:w1#agent:s1"])
-        await settle { executor.probeCount == 1 && coordinator.phase == .live }
+        await settle { executor.probeCount == 1 && executor.resyncCount == 1 && coordinator.phase == .live }
 
         #expect(executor.probeCount == 1)
         #expect(executor.resumeCount == 0)
-        #expect(executor.resyncCount == 0)
+        #expect(executor.resyncCount == 1)
         #expect(coordinator.phase == .live)
-        #expect(coordinator.resyncCount == 0)
+        #expect(coordinator.resyncCount == 1)
         await coordinator.stop()
     }
 }
