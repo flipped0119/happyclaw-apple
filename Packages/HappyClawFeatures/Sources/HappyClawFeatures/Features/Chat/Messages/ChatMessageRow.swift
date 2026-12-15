@@ -51,7 +51,7 @@ struct ChatMessageRow: View {
     private var isAssistant: Bool { message.isFromMe }
     /// The reply's header (badges, trace, attachments) goes on its first row only.
     private var showsHeader: Bool { part?.isFirst ?? true }
-    /// The action strip and file links go on its last row only.
+    /// The action strip goes on its last row only.
     private var showsFooter: Bool { part?.isLast ?? true }
     /// Stops at the first visible character instead of copying a 20k-character reply to trim it.
     private var hasText: Bool { message.content.contains { !$0.isWhitespace } }
@@ -64,23 +64,7 @@ struct ChatMessageRow: View {
         #if DEBUG
         let _ = RenderProbe.hit(RenderProbe.chatMessageRow, scope: probeScope)
         #endif
-        VStack(alignment: .leading, spacing: 8) {
-            messageContent
-            if showsFooter, !message.isSystemMessage {
-                let inlineImagePaths: Set<String> = Set(
-                    MarkdownImageExtractor.extract(from: message.content).images.compactMap {
-                        if case let .workspace(p) = $0.source, MarkdownImageStore.isImagePath(p) { return p }
-                        return nil
-                    }
-                )
-                let fileRefs = WorkspacePath.references(in: message.content).filter { !inlineImagePaths.contains($0) }
-                ForEach(fileRefs, id: \.self) { path in
-                    Button { preview(scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path)) } label: {
-                        Label(path, systemImage: "doc.text.magnifyingglass").font(.caption).lineLimit(2)
-                    }.frame(minHeight: 44).accessibilityLabel("预览文件 \(path)")
-                }
-            }
-        }
+        messageContent
             .onHover { hovering in
                 withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) { isHovered = hovering }
             }
@@ -132,6 +116,18 @@ struct ChatMessageRow: View {
                             Button("在浏览器中打开", systemImage: "arrow.up.forward.app") { openURLOutside(url) }
                             Button("复制链接", systemImage: "link") { copyMessageText(url.absoluteString) }
                             ShareLink(item: url) { Label("分享链接", systemImage: "square.and.arrow.up") }
+                        }
+                    }
+                }
+            }
+            let fileRefs = Self.menuFileReferences(in: message.content)
+            if !fileRefs.isEmpty {
+                Section("文件") {
+                    ForEach(fileRefs, id: \.self) { path in
+                        Button {
+                            preview(scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path))
+                        } label: {
+                            Label(path, systemImage: "doc.text.magnifyingglass")
                         }
                     }
                 }
@@ -290,6 +286,8 @@ struct ChatMessageRow: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel("引用并追问")
 
+                            moreMenu
+
                             Spacer(minLength: 0)
                         }
                         // 44 pt hit areas without growing the row: glyphs stay where the 36x32 frames had them.
@@ -341,7 +339,7 @@ struct ChatMessageRow: View {
                         }
                         if let error = state.pendingError { Text(error).font(.caption).foregroundStyle(palette.danger) }
                     }
-                    if let attachments = message.attachments, !attachments.isEmpty {
+                    if let attachments = message.attachments, attachments.contains(where: \.isImage) {
                         MessageAttachmentsView(
                             chatJid: message.chatJid,
                             messageId: message.id,
@@ -430,6 +428,31 @@ struct ChatMessageRow: View {
             )
             .accessibilityElement(children: .combine)
         }
+    }
+
+    /// Workspace file references shown in the message's "文件" menu section: excludes paths
+    /// already rendered inline as Markdown images so image galleries never crowd out code/doc links.
+    nonisolated static func menuFileReferences(in content: String) -> [String] {
+        let refs = WorkspacePath.references(in: content)
+        guard !refs.isEmpty else { return [] }
+        var inlineImages = Set<String>()
+        if content.contains("![") {
+            for block in MarkdownReader.parse(content, cacheResult: true) {
+                switch block {
+                case let .image(_, _, .workspace(path)):
+                    inlineImages.insert(path)
+                case let .table(_, headers, rows):
+                    for cell in headers + rows.flatMap({ $0 }) where cell.contains("![") {
+                        for ref in MarkdownImageExtractor.extract(from: cell).images {
+                            if case let .workspace(path) = ref.source { inlineImages.insert(path) }
+                        }
+                    }
+                default:
+                    break
+                }
+            }
+        }
+        return Array(refs.filter { !inlineImages.contains($0) }.prefix(6))
     }
 
     /// http(s) in the in-app browser (Mac: the default browser); mail/phone to the system;

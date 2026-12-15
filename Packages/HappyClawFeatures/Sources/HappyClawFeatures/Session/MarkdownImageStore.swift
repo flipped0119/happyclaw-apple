@@ -420,11 +420,19 @@ extension MarkdownImageStore {
         workspaceJid: String?,
         in store: AppStore
     ) -> MarkdownImageSource {
-        guard case .workspace(let path) = source,
-              let wsJid = workspaceJid,
-              let rawCwd = store.workspaces.first(where: { $0.jid == wsJid })?.customCwd,
-              !rawCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return source }
-        let normalizedCwd = URL(fileURLWithPath: rawCwd).standardizedFileURL.path
+        guard let wsJid = workspaceJid else { return source }
+        let rawCwd = store.workspaces.first(where: { $0.jid == wsJid })?.customCwd
+        return strippingCustomCwdPrefix(source, customCwd: rawCwd)
+    }
+
+    nonisolated static func strippingCustomCwdPrefix(
+        _ source: MarkdownImageSource,
+        customCwd: String?
+    ) -> MarkdownImageSource {
+        guard case .workspace(let path) = source, let rawCwd = customCwd else { return source }
+        let trimmedCwd = rawCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedCwd.hasPrefix("/") else { return source }
+        let normalizedCwd = URL(fileURLWithPath: trimmedCwd).standardizedFileURL.path
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !normalizedCwd.isEmpty else { return source }
         let prefix = normalizedCwd + "/"

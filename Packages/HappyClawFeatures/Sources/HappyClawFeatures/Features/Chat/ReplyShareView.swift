@@ -143,7 +143,7 @@ struct NativeMarkdownTable: View {
                     text
                 }
                 ForEach(Array(extracted.images.enumerated()), id: \.offset) { _, img in
-                    MarkdownImageView(alt: img.alt, source: img.source)
+                    MarkdownImageView(alt: img.alt, source: img.source, displayStyle: .tableCell)
                 }
             }
         }

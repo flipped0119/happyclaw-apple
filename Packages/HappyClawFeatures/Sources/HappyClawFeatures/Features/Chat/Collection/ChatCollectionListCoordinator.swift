@@ -222,11 +222,13 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
         let row = model.view(content)
         let environment = environment
         cell.contentConfiguration = UIHostingConfiguration {
-            ChatCollectionHostedRow(rowID: id, environment: environment) {
-                row
-                    .padding(.horizontal, appearance.column.horizontalPadding)
-                    .frame(maxWidth: appearance.column.contentMaxWidth)
-                    .frame(maxWidth: .infinity)
+            ChatTopAlignedRowLayout {
+                ChatCollectionHostedRow(rowID: id, environment: environment) {
+                    row
+                        .padding(.horizontal, appearance.column.horizontalPadding)
+                        .frame(maxWidth: appearance.column.contentMaxWidth)
+                        .frame(maxWidth: .infinity)
+                }
             }
         }
         .margins(.all, 0)

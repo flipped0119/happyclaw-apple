@@ -23,4 +23,22 @@ struct MarkdownQuoteSizingTests {
         #expect(proposedTall < 120)
         #expect(abs(proposedTall - compact) <= 1)
     }
+
+    @Test func topAlignedRowLayoutDoesNotInflateShortRowsUnder320ptEstimate() throws {
+        let row = ChatTopAlignedRowLayout {
+            Text("你好")
+                .font(.body)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        let compactRenderer = ImageRenderer(content: row)
+        compactRenderer.proposedSize = ProposedViewSize(width: 320, height: nil)
+        let natural = try #require(compactRenderer.cgImage.map { CGFloat($0.height) / compactRenderer.scale })
+
+        let estimatedRenderer = ImageRenderer(content: row)
+        estimatedRenderer.proposedSize = ProposedViewSize(width: 320, height: 320)
+        let underEstimate = try #require(estimatedRenderer.cgImage.map { CGFloat($0.height) / estimatedRenderer.scale })
+
+        #expect(underEstimate < 80)
+        #expect(abs(underEstimate - natural) <= 1)
+    }
 }

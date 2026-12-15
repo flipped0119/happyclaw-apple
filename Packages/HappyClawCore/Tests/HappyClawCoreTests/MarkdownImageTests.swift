@@ -124,4 +124,34 @@ struct MarkdownImageSourceEdgeTests {
     @Test func plainHTTPResolvesSoTheViewCanExplainTheRefusal() {
         #expect(MarkdownImageSource.resolve("http://example.com/a.png") == .remote(URL(string: "http://example.com/a.png")!))
     }
+
+    @Test func streamingTailRepairStabilizesUnclosedInlineSyntax() {
+        #expect(MarkdownStreamingTailRepair.repair("- **单图太大") == "- **单图太大**")
+        #expect(MarkdownStreamingTailRepair.repair("- **单图太大*") == "- **单图太大**")
+        #expect(MarkdownStreamingTailRepair.repair("这是 **") == "这是 ")
+        #expect(MarkdownStreamingTailRepair.repair("这是 **~~") == "这是 ")
+        #expect(MarkdownStreamingTailRepair.repair("删除 ~~旧文案") == "删除 ~~旧文案~~")
+        #expect(MarkdownStreamingTailRepair.repair("点击 [查看记录](https://github.com/flip") == "点击 查看记录")
+        #expect(MarkdownStreamingTailRepair.repair("如图：![测试](web/public/ic") == "如图：")
+        // Unclosed inline code closes cleanly without triggering bold/strike inside code; fences stay untouched
+        #expect(MarkdownStreamingTailRepair.repair("代码 `**未闭合") == "代码 `**未闭合`")
+        #expect(MarkdownStreamingTailRepair.repair("代码 ``code`") == "代码 ``code``")
+        #expect(MarkdownStreamingTailRepair.repair("代码 `") == "代码 ")
+        #expect(MarkdownStreamingTailRepair.repair("```swift") == "```swift")
+        #expect(MarkdownStreamingTailRepair.repair("代码 `**ok**` 正常") == "代码 `**ok**` 正常")
+        // Cross-soft-newline spans stay intact and do not get spurious trailing markers
+        #expect(MarkdownStreamingTailRepair.repair("第一行 **重点\n第二行** 正常") == "第一行 **重点\n第二行** 正常")
+        #expect(MarkdownStreamingTailRepair.repair("第一行 `code\n第二行` 正常") == "第一行 `code\n第二行` 正常")
+        // Operators / whitespace after opener must not be treated as emphasis
+        #expect(MarkdownStreamingTailRepair.repair("计算 2 ** 3 等于 8") == "计算 2 ** 3 等于 8")
+        #expect(MarkdownStreamingTailRepair.repair("** 标题") == "** 标题")
+        // Nested delimiters close in LIFO order and preserve trailing spaces
+        #expect(MarkdownStreamingTailRepair.repair("这是 **粗体里的 ~~删除线") == "这是 **粗体里的 ~~删除线~~**")
+        #expect(MarkdownStreamingTailRepair.repair("这是 **粗体里的 ~~删除线~") == "这是 **粗体里的 ~~删除线~~**")
+        #expect(MarkdownStreamingTailRepair.repair("**粗体   ") == "**粗体**   ")
+        // Escaped openers and triple runs stay untouched
+        #expect(MarkdownStreamingTailRepair.repair(#"转义 \**不算粗体"#) == #"转义 \**不算粗体"#)
+        #expect(MarkdownStreamingTailRepair.repair(#"点击 \[链接](https://ex"#) == #"点击 \[链接](https://ex"#)
+        #expect(MarkdownStreamingTailRepair.repair("***斜粗体") == "***斜粗体")
+    }
 }
