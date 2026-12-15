@@ -310,6 +310,153 @@ struct FileAttachmentPreviewTests {
         #expect(fromAtt.path == "out/state.json")
     }
 
+    @Test("Opaque path without extension preserves attachment.name for classification, title, and disk download")
+    func opaquePathPreservesDisplayNameAndExtension() async throws {
+        let store = makeStore()
+        let attachment = MessageAttachment(
+            type: "file",
+            data: "",
+            mimeType: "application/pdf",
+            name: "Q4 Report.pdf",
+            path: "blobs/tmp_12345",
+            size: 16,
+            agentId: "wt-blob"
+        )
+        let target = try #require(WorkspaceReviewTarget.forFileAttachment(
+            attachment,
+            chatJid: "web:ws-1#agent:s1",
+            generation: store.loginGeneration,
+            fallbackWorkspaceJid: store.selectedWorkspaceJid,
+            fallbackSessionId: store.selectedSessionId
+        ))
+        #expect(target.title == "Q4 Report.pdf")
+        #expect(target.downloadFileName == "Q4 Report.pdf")
+        #expect(WorkspaceFileKind.classify(target.classificationPath) == .pdf)
+
+        transport.statusBodyHandler = { _ in (200, "%PDF-1.4") }
+        let downloaded = try #require(await store.downloadReviewFile(target))
+        defer { try? FileManager.default.removeItem(at: downloaded.deletingLastPathComponent()) }
+        #expect(downloaded.lastPathComponent == "Q4 Report.pdf")
+    }
+
+    @Test("ChatFileAttachmentCoordinator deduplicates downloads, guards session/modal/busy races, and expires cache")
+    func coordinatorStateMachineAndRaces() async throws {
+        let coordinator = ChatFileAttachmentCoordinator()
+        let targetA = WorkspaceReviewTarget(generation: UUID(), workspaceJid: "web:w", sessionId: "s1", path: "a.docx", displayName: "Deck.docx")
+        let targetB = WorkspaceReviewTarget(generation: targetA.generation, workspaceJid: "web:w", sessionId: "s1", path: "b.zip", displayName: "Archive.zip")
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("coord-test-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileA = tempDir.appendingPathComponent("Deck.docx")
+        let fileB = tempDir.appendingPathComponent("Archive.zip")
+        try Data("A".utf8).write(to: fileA)
+        try Data("B".utf8).write(to: fileB)
+
+        var currentTime = Date(timeIntervalSince1970: 1_000)
+        var currentSession: String? = "web:w#agent:s1"
+        var hasOverlay = false
+        var transitionBusy = false
+        var shareResult: HCSystemFileShare.PresentationResult = .unavailable
+        var downloadCalls = 0
+        var toasts: [String] = []
+        let started = AsyncStream.makeStream(of: Void.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        var shouldGateDownload = true
+
+        coordinator.cacheTTL = 30
+        coordinator.hooks = ChatFileAttachmentCoordinator.Hooks(
+            download: { target in
+                downloadCalls += 1
+                if shouldGateDownload {
+                    started.continuation.yield(())
+                    for await _ in release.stream { break }
+                }
+                return target.path == "a.docx" ? fileA : fileB
+            },
+            isTargetCurrent: { _ in true },
+            errorMessage: { _ in "自定义下载失败" },
+            showToast: { toasts.append($0) },
+            currentSessionKey: { currentSession },
+            hasBlockingOverlay: { hasOverlay },
+            isTransitionBusy: { transitionBusy },
+            presentNativeShare: { _ in shareResult },
+            now: { currentTime },
+            sleepStep: { await Task.yield() }
+        )
+
+        // 1. Concurrent requests deduplicate into a single download; loading state clears on finish.
+        let t1 = coordinator.requestFile(target: targetA, mode: .quickLook)
+        for await _ in started.stream { break }
+        #expect(coordinator.isDownloading(targetA.id) == true)
+        let t2 = coordinator.requestFile(target: targetA, mode: .quickLook)
+        #expect(downloadCalls == 1)
+        release.continuation.yield(())
+        await t1?.value
+        await t2?.value
+        await Task.yield()
+        #expect(coordinator.isDownloading(targetA.id) == false)
+        #expect(coordinator.isDownloaded(targetA.id) == true)
+        #expect(coordinator.quickLookURL == fileA)
+
+        // 2. Cache hit within TTL avoids re-download; switching session suppresses presentation.
+        shouldGateDownload = false
+        coordinator.quickLookURL = nil
+        currentSession = "web:w#agent:s1"
+        transitionBusy = true
+        let switchedTask = coordinator.requestFile(target: targetA, mode: .quickLook)
+        currentSession = "web:w#agent:s2"
+        transitionBusy = false
+        await switchedTask?.value
+        #expect(downloadCalls == 1)
+        #expect(coordinator.quickLookURL == nil)
+
+        // 3. busyTransitioning never falls back to .fileExporter and notifies user.
+        currentSession = "web:w#agent:s1"
+        shareResult = .busyTransitioning
+        let busyTask = coordinator.requestFile(target: targetB, mode: .export(suggestedFilename: "Archive.zip"))
+        await busyTask?.value
+        await Task.yield()
+        #expect(coordinator.isExportingFile == false)
+        #expect(toasts.last?.contains("切换") == true)
+
+        // 4. unavailable falls back to .fileExporter with suggestedFilename.
+        shareResult = .unavailable
+        let exportTask = coordinator.requestFile(target: targetB, mode: .export(suggestedFilename: "Archive.zip"))
+        await exportTask?.value
+        await Task.yield()
+        #expect(coordinator.isExportingFile == true)
+        #expect(coordinator.exportFile?.filename == "Archive.zip")
+
+        // 5. Blocking overlay suppresses presenting another file on top.
+        coordinator.isExportingFile = false
+        hasOverlay = true
+        let blockedTask = coordinator.requestFile(target: targetA, mode: .quickLook)
+        await blockedTask?.value
+        #expect(coordinator.quickLookURL == nil)
+        hasOverlay = false
+
+        // 6. TTL expiry and explicit invalidate force a fresh download.
+        let callsBeforeExpire = downloadCalls
+        currentTime = currentTime.addingTimeInterval(31)
+        let expiredTask = coordinator.requestFile(target: targetA, mode: .quickLook)
+        await expiredTask?.value
+        await Task.yield()
+        #expect(downloadCalls == callsBeforeExpire + 1)
+
+        coordinator.quickLookURL = nil
+        coordinator.invalidate(targetID: targetA.id)
+        #expect(coordinator.isDownloaded(targetA.id) == false)
+
+        // 7. User cancellation in fileExporter does not toast an error; real error does.
+        let toastCountBefore = toasts.count
+        coordinator.handleExportCompletion(.failure(CancellationError()))
+        coordinator.handleExportCompletion(.failure(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError)))
+        #expect(toasts.count == toastCountBefore)
+        coordinator.handleExportCompletion(.failure(NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError)))
+        #expect(toasts.count == toastCountBefore + 1)
+    }
+
     @Test("DemoHub download route allows csv and json text files")
     func demoHubAllowsCSVAndJSONDownloads() async throws {
         let hub = DemoHub()

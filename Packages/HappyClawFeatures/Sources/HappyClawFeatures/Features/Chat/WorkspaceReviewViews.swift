@@ -18,6 +18,7 @@ struct WorkspaceFilePreview: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     let target: WorkspaceReviewTarget
+    var onFileMutated: (@MainActor (String) -> Void)? = nil
     @State private var text: String?
     @State private var draft = ""
     @State private var localURL: URL?
@@ -36,7 +37,7 @@ struct WorkspaceFilePreview: View {
     @State private var confirmDiscard = false
     @State private var closeAfterDiscard = false
     @State private var localError: String?
-    private var kind: WorkspaceFileKind { .classify(target.path) }
+    private var kind: WorkspaceFileKind { .classify(target.classificationPath) }
     private var dirty: Bool { editing && draft != text }
     private var busy: Bool { loading || store.workflowBusyKeys.contains(target.id) }
     private var modeTitles: (primary: String, raw: String)? { WorkspaceFilePreviewLogic.previewModeTitles(for: kind) }
@@ -70,10 +71,11 @@ struct WorkspaceFilePreview: View {
                     else if kind == .image { imagePreview(localURL) }
                     else {
                         WorkspaceQuickLookCardView(
-                            path: target.path,
+                            title: target.title,
+                            classificationPath: target.classificationPath,
                             kind: kind,
                             fileSize: downloadedFileSize,
-                            localURL: localURL,
+                            busy: busy,
                             onQuickLook: { presentQuickLook(localURL) },
                             onSave: { presentSave(localURL) }
                         )
@@ -89,7 +91,7 @@ struct WorkspaceFilePreview: View {
                     onSave: { url in presentSave(url) }
                 )
             }
-            .navigationTitle((target.path as NSString).lastPathComponent)
+            .navigationTitle(target.title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -115,7 +117,7 @@ struct WorkspaceFilePreview: View {
                     .accessibilityLabel("文件操作").disabled(busy)
                 }
             }
-            .task { await load() }
+            .task(id: target.id) { await load() }
             .onChange(of: store.loginGeneration) { _, _ in
                 quickLookURL = nil
                 isExporting = false
@@ -128,14 +130,19 @@ struct WorkspaceFilePreview: View {
                 contentTypes: [.data],
                 defaultFilename: exportFile?.filename
             ) { result in
-                if case .failure = result {
+                if case .failure(let error) = result, !HCFileExportError.isUserCancellation(error) {
                     store.showToast("保存文件失败")
                 }
             }
             .interactiveDismissDisabled(dirty || busy)
             .confirmationDialog("删除文件？", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("删除", role: .destructive) {
-                    Task { if await store.deleteReviewFile(target), store.reviewIsCurrent(target) { dismiss() } }
+                    Task {
+                        if await store.deleteReviewFile(target), store.reviewIsCurrent(target) {
+                            onFileMutated?(target.id)
+                            dismiss()
+                        }
+                    }
                 }
             } message: { Text("\(target.path) 将从工作区删除，此操作不可撤销。") }
             .confirmationDialog("丢弃草稿并重新加载？", isPresented: $confirmReload, titleVisibility: .visible) {
@@ -168,7 +175,7 @@ struct WorkspaceFilePreview: View {
                 WorkspaceCSVTableView(data: parsedCSV)
             } else {
                 ScrollView {
-                    NumberedCodeView(code: text, language: (target.path as NSString).pathExtension).padding()
+                    NumberedCodeView(code: text, language: (target.classificationPath as NSString).pathExtension).padding()
                 }
             }
         case .json:
@@ -186,7 +193,7 @@ struct WorkspaceFilePreview: View {
             }
         default:
             ScrollView {
-                NumberedCodeView(code: text, language: (target.path as NSString).pathExtension).padding()
+                NumberedCodeView(code: text, language: (target.classificationPath as NSString).pathExtension).padding()
             }
         }
     }
@@ -226,10 +233,10 @@ struct WorkspaceFilePreview: View {
 
     private func computeStructuredPreview(for content: String) async -> (ParsedTabularData?, FormattedJSONResult?) {
         let fileKind = kind
-        let path = target.path
+        let classifyPath = target.classificationPath
         if fileKind == .csv {
             let parsed = await OffMainWork.run(priority: .userInitiated) {
-                WorkspaceFilePreviewLogic.parseTabular(content, delimiter: WorkspaceFilePreviewLogic.csvDelimiter(for: path))
+                WorkspaceFilePreviewLogic.parseTabular(content, delimiter: WorkspaceFilePreviewLogic.csvDelimiter(for: classifyPath))
             }
             return (parsed, nil)
         } else if fileKind == .json {
@@ -273,13 +280,15 @@ struct WorkspaceFilePreview: View {
     }
 
     private func presentSave(_ url: URL) {
-        exportFile = HCExportableFile(url: url, filename: (target.path as NSString).lastPathComponent)
+        exportFile = HCExportableFile(url: url, filename: target.downloadFileName)
         isExporting = true
     }
 
     private func save() async {
         guard let text else { return }
         let submitted = draft
+        loading = true
+        defer { loading = false }
         if await store.saveReviewText(target, original: text, draft: submitted), store.reviewIsCurrent(target) {
             let (csv, json) = await computeStructuredPreview(for: submitted)
             guard store.reviewIsCurrent(target), !Task.isCancelled else { return }
@@ -289,6 +298,7 @@ struct WorkspaceFilePreview: View {
             if draft == submitted { editing = false }
             localURL = nil
             downloadedFileSize = nil
+            onFileMutated?(target.id)
         }
     }
 }

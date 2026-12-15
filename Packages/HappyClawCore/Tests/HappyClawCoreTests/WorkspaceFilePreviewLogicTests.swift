@@ -103,6 +103,11 @@ struct WorkspaceFilePreviewLogicTests {
         #expect(objectResult.prettyText.contains("\"a\" : \"https://example.test/x\""))
         #expect(objectResult.prettyText.contains("\n"))
 
+        // UTF-8 BOM prefixed JSON must parse and pretty-print cleanly.
+        let bomResult = WorkspaceFilePreviewLogic.formatJSON("\u{FEFF}{\"ok\":true}")
+        #expect(bomResult.isValid == true)
+        #expect(bomResult.prettyText.contains("\"ok\" : true"))
+
         // Scalar JSON fragments must not trigger NSInvalidArgumentException in JSONSerialization.data.
         for scalar in ["true", "42", "\"hello\"", "null"] {
             let result = WorkspaceFilePreviewLogic.formatJSON(scalar)
@@ -134,7 +139,9 @@ struct WorkspaceFilePreviewLogicTests {
         #expect(WorkspaceFilePreviewLogic.isFilePlaceholderOnly("已生成报告，请查收：\n[文件: report.pdf]", attachments: [fileAttachment]) == false)
         #expect(WorkspaceFilePreviewLogic.isFilePlaceholderOnly("[文件: report.pdf] 已更新", attachments: [fileAttachment]) == false)
         #expect(WorkspaceFilePreviewLogic.isFilePlaceholderOnly("[文件: a.pdf] 说明 [v2]", attachments: [fileAttachment]) == false)
-        // Without a real file attachment, do not hide the text.
+        // Without a valid downloadable file attachment, do not hide the text.
+        let invalidPathFile = MessageAttachment(type: "file", data: "", mimeType: nil, name: "bad.pdf", path: "../secret.pdf")
+        #expect(WorkspaceFilePreviewLogic.isFilePlaceholderOnly("[文件: bad.pdf]", attachments: [invalidPathFile]) == false)
         #expect(WorkspaceFilePreviewLogic.isFilePlaceholderOnly("[文件: report.pdf]", attachments: [imageAttachment]) == false)
         #expect(WorkspaceFilePreviewLogic.isFilePlaceholderOnly("[文件: report.pdf]", attachments: nil) == false)
     }

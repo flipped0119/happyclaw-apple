@@ -163,9 +163,10 @@ public enum WorkspaceFilePreviewLogic {
         )
     }
 
-    /// Pretty-prints JSON safely (never triggers Objective-C `NSInvalidArgumentException` on JSON scalars).
+    /// Pretty-prints JSON safely (strips UTF-8 BOM; never triggers Objective-C `NSInvalidArgumentException` on JSON scalars).
     public static func formatJSON(_ raw: String) -> FormattedJSONResult {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = raw.hasPrefix("\u{FEFF}") ? String(raw.dropFirst()) : raw
+        let trimmed = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else {
             return FormattedJSONResult(prettyText: raw, isValid: false, errorDescription: "内容为空")
         }
@@ -190,10 +191,12 @@ public enum WorkspaceFilePreviewLogic {
         }
     }
 
-    /// Returns `true` when the message carries at least one `send_file` attachment and its text
-    /// contains only whitespace or auto-generated `[文件: xxx]` placeholder lines.
+    /// Returns `true` when the message carries at least one valid, downloadable `send_file` attachment
+    /// and its text contains only whitespace or auto-generated `[文件: xxx]` placeholder lines.
     public static func isFilePlaceholderOnly(_ content: String, attachments: [MessageAttachment]?) -> Bool {
-        guard attachments?.contains(where: \.isFile) == true else { return false }
+        guard attachments?.contains(where: { $0.isFile && relativeAttachmentPath($0.path ?? "") != nil }) == true else {
+            return false
+        }
         // O(1) fast reject for normal prose messages so long replies with attachments allocate nothing.
         guard let firstVisible = content.first(where: { !$0.isWhitespace }) else { return true }
         guard firstVisible == "[" else { return false }

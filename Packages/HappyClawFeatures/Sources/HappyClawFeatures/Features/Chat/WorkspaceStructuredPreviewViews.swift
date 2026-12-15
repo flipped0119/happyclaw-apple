@@ -176,17 +176,13 @@ struct WorkspaceCSVTableView: View {
 /// oversized/non-UTF-8 text files downloaded as fallback, and `.other` binaries.
 struct WorkspaceQuickLookCardView: View {
     @Environment(\.hcPalette) private var palette
-    let path: String
+    let title: String
+    let classificationPath: String
     let kind: WorkspaceFileKind
     let fileSize: Int?
-    let localURL: URL
+    let busy: Bool
     let onQuickLook: () -> Void
     let onSave: () -> Void
-
-    private var fileName: String {
-        let name = (path as NSString).lastPathComponent
-        return name.isEmpty ? localURL.lastPathComponent : name
-    }
 
     private var descriptionText: String {
         if kind == .quickLook {
@@ -203,7 +199,7 @@ struct WorkspaceQuickLookCardView: View {
     }
 
     var body: some View {
-        let extBadge = WorkspaceFilePreviewLogic.fileExtensionBadge(for: path)
+        let extBadge = WorkspaceFilePreviewLogic.fileExtensionBadge(for: classificationPath)
         let sizeText = WorkspaceFilePreviewLogic.formattedByteCount(fileSize)
 
         VStack(spacing: 16) {
@@ -211,7 +207,7 @@ struct WorkspaceQuickLookCardView: View {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .fill(palette.accentSoft)
                     .frame(width: 72, height: 72)
-                Image(systemName: WorkspaceFilePreviewLogic.symbolName(for: kind, path: path))
+                Image(systemName: WorkspaceFilePreviewLogic.symbolName(for: kind, path: classificationPath))
                     .hcScaledFont(size: 30, weight: .semibold)
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .foregroundStyle(palette.accent)
@@ -219,7 +215,7 @@ struct WorkspaceQuickLookCardView: View {
             .accessibilityHidden(true)
 
             VStack(spacing: 6) {
-                Text(fileName)
+                Text(title)
                     .hcFont(.title, weight: .semibold)
                     .foregroundStyle(palette.textPrimary)
                     .multilineTextAlignment(.center)
@@ -262,6 +258,7 @@ struct WorkspaceQuickLookCardView: View {
                             .frame(maxWidth: 260, minHeight: 44)
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(busy)
                 } else {
                     Button {
                         HCHaptics.light()
@@ -271,6 +268,7 @@ struct WorkspaceQuickLookCardView: View {
                             .frame(maxWidth: 260, minHeight: 44)
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(busy)
 
                     Button {
                         HCHaptics.light()
@@ -280,6 +278,7 @@ struct WorkspaceQuickLookCardView: View {
                             .frame(maxWidth: 260, minHeight: 44)
                     }
                     .buttonStyle(.bordered)
+                    .disabled(busy)
                 }
             }
         }

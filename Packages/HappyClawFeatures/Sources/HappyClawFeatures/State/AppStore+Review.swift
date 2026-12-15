@@ -3,15 +3,6 @@ import HappyClawCore
 import HappyClawKit
 import HappyClawSession
 
-/// Immutable checkout and identity captured when opening a preview/review.
-public struct WorkspaceReviewTarget: Identifiable, Sendable, Equatable {
-    public var id: String { "\(generation)/\(workspaceJid)/\(sessionId ?? "")/\(path)" }
-    public let generation: UUID
-    public let workspaceJid: String
-    public let sessionId: String?
-    public let path: String
-}
-
 @MainActor
 extension AppStore {
     public func reviewTarget(path: String = "") -> WorkspaceReviewTarget? {
@@ -58,9 +49,9 @@ extension AppStore {
             guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
             let data = try await client.downloadWorkspaceFile(workspaceJid: target.workspaceJid, sessionId: target.sessionId, path: target.path)
             guard reviewIsCurrent(target) else { throw CancellationError() }
-            let name = (target.path as NSString).lastPathComponent
+            let name = target.downloadFileName
             return try await OffMainWork.run(priority: .userInitiated) {
-                try ShareFiles.write(data, name: name.isEmpty ? "file" : name)
+                try ShareFiles.write(data, name: name)
             }
         }
     }

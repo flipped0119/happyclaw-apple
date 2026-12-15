@@ -4,10 +4,6 @@ import UniformTypeIdentifiers
 import HappyClawDesignSystem
 import HappyClawKit
 
-#if canImport(UIKit)
-import UIKit
-#endif
-
 /// Image lightbox request lifted out of chat list cells (`UICollectionView` `UIHostingConfiguration`
 /// / `NSTableView` cells) to list scope so full-screen presentation never depends on a hosted cell.
 enum ChatImagePreviewRequest: Identifiable {
@@ -36,7 +32,7 @@ struct ChatRowAction: Identifiable {
     enum Kind {
         case previewFile(WorkspaceReviewTarget)
         case downloadAndExportFile(WorkspaceReviewTarget, suggestedFilename: String)
-        case downloadAndQuickLookFile(WorkspaceReviewTarget, suggestedFilename: String)
+        case downloadAndQuickLookFile(WorkspaceReviewTarget)
         case selectText
         case shareCard(MessageShareCardContext)
         case confirmDelete
@@ -49,7 +45,7 @@ struct ChatRowAction: Identifiable {
         switch kind {
         case .previewFile(let target): "preview|" + message.id + "|" + target.id
         case .downloadAndExportFile(let target, _): "export|" + message.id + "|" + target.id
-        case .downloadAndQuickLookFile(let target, _): "quicklook|" + message.id + "|" + target.id
+        case .downloadAndQuickLookFile(let target): "quicklook|" + message.id + "|" + target.id
         case .selectText: "select|" + message.id
         case .shareCard(let context): "share|" + message.id + "|" + context.id.uuidString
         case .confirmDelete: "delete|" + message.id
@@ -72,10 +68,6 @@ extension EnvironmentValues {
     @Entry var chatRowActionHandler: ChatRowActionHandler? = nil
     /// Set by the chat message list; nil outside the list (where image views fall back to local covers).
     @Entry var chatImagePreviewHandler: ChatImagePreviewHandler? = nil
-    /// `WorkspaceReviewTarget.id` set of file attachments currently downloading in this list.
-    @Entry var chatFileDownloadingIDs: Set<String> = []
-    /// `WorkspaceReviewTarget.id` set of file attachments already cached on disk in this list.
-    @Entry var chatFileDownloadedIDs: Set<String> = []
 }
 
 /// Presents every row's sheet, image lightbox, file download/QuickLook/export, and dialog once, at list scope.
@@ -84,22 +76,8 @@ struct ChatRowActionPresenter: ViewModifier {
     @Environment(SceneSession.self) private var scene: SceneSession?
     @Binding var action: ChatRowAction?
     @State private var presentedImage: ChatImagePreviewRequest?
-    @State private var quickLookURL: URL?
-    @State private var exportFile: HCExportableFile?
-    @State private var isExportingFile = false
-    @State private var downloadingTargetIDs: Set<String> = []
-    @State private var downloadedFiles: [String: URL] = [:]
-    @State private var activeDownloadTasks: [String: Task<Void, Never>] = [:]
-    @State private var pendingPresentationTask: Task<Void, Never>?
-    @State private var isPresenterVisible = true
-    #if canImport(UIKit)
-    @State private var hostWindow: UIWindow?
-    #endif
-
-    private enum FileDeliveryMode {
-        case export(suggestedFilename: String)
-        case quickLook
-    }
+    @State private var fileCoordinator = ChatFileAttachmentCoordinator()
+    @State private var hostWindowBox = HCWindowBox()
 
     /// The current action while it is of the given kind. The sheet closure receives the action
     /// itself, so its content keeps the message through the dismiss animation.
@@ -111,33 +89,31 @@ struct ChatRowActionPresenter: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        let _ = syncCoordinatorHooks()
         content
             #if canImport(UIKit)
-            .background(HCUIWindowProbe { hostWindow = $0 })
+            .background(HCUIWindowProbe(box: hostWindowBox))
             #endif
             .environment(\.chatRowActionHandler, ChatRowActionHandler { incoming in
                 switch incoming.kind {
                 case let .downloadAndExportFile(target, suggestedFilename):
-                    handleFileDownload(target: target, mode: .export(suggestedFilename: suggestedFilename))
-                case let .downloadAndQuickLookFile(target, _):
-                    handleFileDownload(target: target, mode: .quickLook)
+                    fileCoordinator.requestFile(target: target, mode: .export(suggestedFilename: suggestedFilename))
+                case let .downloadAndQuickLookFile(target):
+                    fileCoordinator.requestFile(target: target, mode: .quickLook)
                 default:
                     action = incoming
                 }
             })
             .environment(\.chatImagePreviewHandler, ChatImagePreviewHandler { presentedImage = $0 })
-            .environment(\.chatFileDownloadingIDs, downloadingTargetIDs)
-            .environment(\.chatFileDownloadedIDs, Set(downloadedFiles.keys))
-            .quickLookPreview($quickLookURL)
+            .environment(\.chatFileAttachmentCoordinator, fileCoordinator)
+            .quickLookPreview($fileCoordinator.quickLookURL)
             .fileExporter(
-                isPresented: $isExportingFile,
-                item: exportFile,
+                isPresented: $fileCoordinator.isExportingFile,
+                item: fileCoordinator.exportFile,
                 contentTypes: [.data],
-                defaultFilename: exportFile?.filename
+                defaultFilename: fileCoordinator.exportFile?.filename
             ) { result in
-                if case .failure = result {
-                    store.showToast("保存文件失败")
-                }
+                fileCoordinator.handleExportCompletion(result)
             }
             .hcImageViewerCover(item: $presentedImage) { request in
                 Group {
@@ -161,21 +137,21 @@ struct ChatRowActionPresenter: ViewModifier {
                 }
                 .id(request.id)
             }
-            .onAppear { isPresenterVisible = true }
-            .onDisappear {
-                isPresenterVisible = false
-                pendingPresentationTask?.cancel()
-                pendingPresentationTask = nil
-            }
+            .onAppear { fileCoordinator.isVisible = true }
+            .onDisappear { fileCoordinator.handleDisappear() }
             .onChange(of: scene?.activeSessionKey) { _, _ in
-                pendingPresentationTask?.cancel()
-                pendingPresentationTask = nil
+                fileCoordinator.handleSessionChange()
             }
             .onChange(of: store.loginGeneration) { _, _ in
-                resetAllState()
+                presentedImage = nil
+                fileCoordinator.resetAll()
             }
             .sheet(item: item { $0.previewTarget != nil }) { item in
-                if let target = item.previewTarget { WorkspaceFilePreview(target: target) }
+                if let target = item.previewTarget {
+                    WorkspaceFilePreview(target: target) { mutatedTargetID in
+                        fileCoordinator.invalidate(targetID: mutatedTargetID)
+                    }
+                }
             }
             .sheet(item: item(\.isSelectText)) { item in
                 HCSelectableTextSheet(title: "自由选择文本", text: item.message.content)
@@ -198,97 +174,39 @@ struct ChatRowActionPresenter: ViewModifier {
             } message: { _ in Text("将删除聊天记录；已进入运行中的输入不会因此撤回。") }
     }
 
-    private func resetAllState() {
-        presentedImage = nil
-        quickLookURL = nil
-        exportFile = nil
-        isExportingFile = false
-        pendingPresentationTask?.cancel()
-        pendingPresentationTask = nil
-        for task in activeDownloadTasks.values { task.cancel() }
-        activeDownloadTasks.removeAll()
-        downloadingTargetIDs.removeAll()
-        downloadedFiles.removeAll()
-    }
-
-    private func handleFileDownload(target: WorkspaceReviewTarget, mode: FileDeliveryMode) {
-        let originSessionKey = scene?.activeSessionKey
-        if let cached = downloadedFiles[target.id], FileManager.default.fileExists(atPath: cached.path) {
-            scheduleDelivery(url: cached, target: target, originSessionKey: originSessionKey, mode: mode)
-            return
-        }
-        downloadedFiles.removeValue(forKey: target.id)
-        guard !downloadingTargetIDs.contains(target.id) else { return }
-        downloadingTargetIDs.insert(target.id)
-
-        let task = Task { @MainActor in
-            let url = await store.downloadReviewFile(target)
-            activeDownloadTasks.removeValue(forKey: target.id)
-            downloadingTargetIDs.remove(target.id)
-            guard store.reviewIsCurrent(target), !Task.isCancelled else { return }
-            guard let url else {
-                HCHaptics.error()
-                store.showToast(store.domainErrors[target.id] ?? "文件下载失败")
-                return
-            }
-            downloadedFiles[target.id] = url
-            HCHaptics.success()
-            scheduleDelivery(url: url, target: target, originSessionKey: originSessionKey, mode: mode)
-        }
-        activeDownloadTasks[target.id] = task
-    }
-
-    private func scheduleDelivery(
-        url: URL,
-        target: WorkspaceReviewTarget,
-        originSessionKey: String?,
-        mode: FileDeliveryMode
-    ) {
-        pendingPresentationTask?.cancel()
-        pendingPresentationTask = Task { @MainActor in
-            defer { pendingPresentationTask = nil }
-            // Wait briefly if a context menu or modal is actively dismissing so presentation never collides.
-            await waitUntilTransitionIdle()
-            guard canPresent(target: target, originSessionKey: originSessionKey) else { return }
-
-            switch mode {
-            case .quickLook:
-                if quickLookURL == url {
-                    quickLookURL = nil
-                    await Task.yield()
-                    guard canPresent(target: target, originSessionKey: originSessionKey) else { return }
-                }
-                quickLookURL = url
-            case .export(let suggestedFilename):
+    private func syncCoordinatorHooks() {
+        let store = self.store
+        let scene = self.scene
+        let windowBox = self.hostWindowBox
+        let hasLocalModal = { self.action != nil || self.presentedImage != nil }
+        fileCoordinator.hooks = ChatFileAttachmentCoordinator.Hooks(
+            download: { target in await store.downloadReviewFile(target) },
+            isTargetCurrent: { target in store.reviewIsCurrent(target) },
+            errorMessage: { id in store.domainErrors[id] },
+            showToast: { message in store.showToast(message) },
+            currentSessionKey: { scene?.activeSessionKey },
+            hasBlockingOverlay: {
+                if hasLocalModal() { return true }
                 #if canImport(UIKit)
-                let result = HCSystemFileShare.presentIfAvailable(url: url, in: hostWindow)
-                if result == .presented { return }
+                return HCSystemFileShare.hasActiveModalPresentation(in: windowBox.window)
+                #else
+                return false
                 #endif
-                exportFile = HCExportableFile(url: url, filename: suggestedFilename)
-                isExportingFile = true
+            },
+            isTransitionBusy: {
+                #if canImport(UIKit)
+                return HCSystemFileShare.isTransitionBusy(in: windowBox.window)
+                #else
+                return false
+                #endif
+            },
+            presentNativeShare: { url in
+                #if canImport(UIKit)
+                return HCSystemFileShare.presentIfAvailable(url: url, in: windowBox.window)
+                #else
+                return HCSystemFileShare.presentIfAvailable(url: url)
+                #endif
             }
-        }
-    }
-
-    private func canPresent(target: WorkspaceReviewTarget, originSessionKey: String?) -> Bool {
-        guard !Task.isCancelled,
-              isPresenterVisible,
-              store.reviewIsCurrent(target),
-              scene?.activeSessionKey == originSessionKey,
-              action == nil,
-              presentedImage == nil else {
-            return false
-        }
-        return true
-    }
-
-    private func waitUntilTransitionIdle() async {
-        #if canImport(UIKit)
-        for _ in 0..<12 {
-            guard HCSystemFileShare.isTransitionBusy(in: hostWindow) else { return }
-            try? await Task.sleep(for: .milliseconds(50))
-            if Task.isCancelled { return }
-        }
-        #endif
+        )
     }
 }

@@ -6,14 +6,14 @@ import HappyClawKit
 
 /// Renders `send_file` attachments inside a chat message row as warm paper cards.
 /// Carries zero per-cell presentation modifiers or download tasks: all preview, download, QuickLook,
-/// and export flows are dispatched to the list-scoped `ChatRowActionPresenter`.
+/// and export flows are dispatched to the list-scoped `ChatRowActionPresenter` and observed via
+/// the reference-type `ChatFileAttachmentCoordinator` so hosted list cells update in place.
 struct MessageFileAttachmentsView: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene: SceneSession?
     @Environment(\.hcPalette) private var palette
     @Environment(\.chatRowActionHandler) private var actionHandler
-    @Environment(\.chatFileDownloadingIDs) private var downloadingIDs
-    @Environment(\.chatFileDownloadedIDs) private var downloadedIDs
+    @Environment(\.chatFileAttachmentCoordinator) private var fileCoordinator
 
     let message: ChatMessage
     let attachments: [MessageAttachment]
@@ -45,11 +45,11 @@ struct MessageFileAttachmentsView: View {
         let sizeText = WorkspaceFilePreviewLogic.formattedByteCount(attachment.size)
         let directory = WorkspaceFilePreviewLogic.displayDirectory(for: attachment)
         let target = resolvedTarget(for: attachment)
-        let isDownloading = target.map { downloadingIDs.contains($0.id) } ?? false
-        let isDownloaded = target.map { downloadedIDs.contains($0.id) } ?? false
+        let isDownloading = target.map { fileCoordinator?.isDownloading($0.id) == true } ?? false
+        let isDownloaded = target.map { fileCoordinator?.isDownloaded($0.id) == true } ?? false
         let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
 
-        HStack(spacing: 0) {
+        let cardBody = HStack(spacing: 0) {
             Button {
                 guard let target else { return }
                 HCHaptics.light()
@@ -57,12 +57,12 @@ struct MessageFileAttachmentsView: View {
                 case .quickLook:
                     actionHandler?.perform(ChatRowAction(
                         message: message,
-                        kind: .downloadAndQuickLookFile(target, suggestedFilename: displayName)
+                        kind: .downloadAndQuickLookFile(target)
                     ))
                 case .other:
                     actionHandler?.perform(ChatRowAction(
                         message: message,
-                        kind: .downloadAndExportFile(target, suggestedFilename: displayName)
+                        kind: .downloadAndExportFile(target, suggestedFilename: target.downloadFileName)
                     ))
                 default:
                     actionHandler?.perform(ChatRowAction(message: message, kind: .previewFile(target)))
@@ -87,12 +87,19 @@ struct MessageFileAttachmentsView: View {
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
 
-                        metadataLine(
-                            extBadge: extBadge,
-                            sizeText: sizeText,
-                            directory: directory,
-                            isPreviewable: kind.isPreviewable
-                        )
+                        if target == nil {
+                            Text("路径无效，无法在应用内访问")
+                                .hcFont(.caption)
+                                .foregroundStyle(palette.textMuted)
+                                .lineLimit(1)
+                        } else {
+                            metadataLine(
+                                extBadge: extBadge,
+                                sizeText: sizeText,
+                                directory: directory,
+                                isPreviewable: kind.isPreviewable
+                            )
+                        }
                     }
 
                     Spacer(minLength: 4)
@@ -104,47 +111,49 @@ struct MessageFileAttachmentsView: View {
             }
             .buttonStyle(.plain)
             .disabled(target == nil || ((kind == .other || kind == .quickLook) && isDownloading))
-            .accessibilityLabel(kind.isPreviewable ? "预览文件 \(displayName)" : "下载文件 \(displayName)")
+            .accessibilityLabel(target == nil ? "\(displayName)，路径无效" : (kind.isPreviewable ? "预览文件 \(displayName)" : "下载文件 \(displayName)"))
 
-            Divider()
-                .frame(height: 28)
-                .overlay(palette.border.opacity(0.6))
+            if let target {
+                Divider()
+                    .frame(height: 28)
+                    .overlay(palette.border.opacity(0.6))
 
-            Button {
-                guard let target else { return }
-                HCHaptics.selection()
-                actionHandler?.perform(ChatRowAction(
-                    message: message,
-                    kind: .downloadAndExportFile(target, suggestedFilename: displayName)
-                ))
-            } label: {
-                Group {
-                    if isDownloading {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Image(systemName: isDownloaded ? "square.and.arrow.up" : "arrow.down.circle")
-                            .hcFont(.body, weight: .medium)
-                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                            .foregroundStyle(isDownloaded ? palette.accent : palette.textSecondary)
+                Button {
+                    HCHaptics.selection()
+                    actionHandler?.perform(ChatRowAction(
+                        message: message,
+                        kind: .downloadAndExportFile(target, suggestedFilename: target.downloadFileName)
+                    ))
+                } label: {
+                    Group {
+                        if isDownloading {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: isDownloaded ? "square.and.arrow.up" : "arrow.down.circle")
+                                .hcFont(.body, weight: .medium)
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                                .foregroundStyle(isDownloaded ? palette.accent : palette.textSecondary)
+                        }
                     }
+                    .frame(width: 48, height: 56)
+                    .contentShape(Rectangle())
                 }
-                .frame(width: 48, height: 56)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .disabled(isDownloading)
+                .accessibilityLabel(isDownloaded ? "保存或分享 \(displayName)" : "下载 \(displayName)")
             }
-            .buttonStyle(.plain)
-            .disabled(target == nil || isDownloading)
-            .accessibilityLabel(isDownloaded ? "保存或分享 \(displayName)" : "下载 \(displayName)")
         }
         .background(cardShape.fill(palette.surface))
         .overlay(cardShape.strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75))
-        .contextMenu {
-            if let target {
+
+        if let target {
+            cardBody.contextMenu {
                 if kind == .quickLook {
                     Button("系统预览（QuickLook）", systemImage: "eye") {
                         actionHandler?.perform(ChatRowAction(
                             message: message,
-                            kind: .downloadAndQuickLookFile(target, suggestedFilename: displayName)
+                            kind: .downloadAndQuickLookFile(target)
                         ))
                     }
                     Button("查看文件详情", systemImage: "doc.text.magnifyingglass") {
@@ -157,21 +166,21 @@ struct MessageFileAttachmentsView: View {
                     Button("系统预览（QuickLook）", systemImage: "doc.viewfinder") {
                         actionHandler?.perform(ChatRowAction(
                             message: message,
-                            kind: .downloadAndQuickLookFile(target, suggestedFilename: displayName)
+                            kind: .downloadAndQuickLookFile(target)
                         ))
                     }
                 }
                 Button("下载并保存", systemImage: "square.and.arrow.down") {
                     actionHandler?.perform(ChatRowAction(
                         message: message,
-                        kind: .downloadAndExportFile(target, suggestedFilename: displayName)
+                        kind: .downloadAndExportFile(target, suggestedFilename: target.downloadFileName)
                     ))
                 }
                 if kind == .other {
                     Button("尝试系统预览", systemImage: "doc.viewfinder") {
                         actionHandler?.perform(ChatRowAction(
                             message: message,
-                            kind: .downloadAndQuickLookFile(target, suggestedFilename: displayName)
+                            kind: .downloadAndQuickLookFile(target)
                         ))
                     }
                 }
@@ -181,6 +190,8 @@ struct MessageFileAttachmentsView: View {
                     store.showToast("已复制文件路径")
                 }
             }
+        } else {
+            cardBody
         }
     }
 
@@ -190,6 +201,8 @@ struct MessageFileAttachmentsView: View {
             if let extBadge {
                 Text(extBadge)
                     .hcFont(.micro, weight: .semibold)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(palette.textSecondary)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
@@ -202,6 +215,8 @@ struct MessageFileAttachmentsView: View {
                 Text(sizeText)
                     .hcFont(.caption)
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(palette.textMuted)
             }
             if let directory {
@@ -213,6 +228,7 @@ struct MessageFileAttachmentsView: View {
             } else if !isPreviewable {
                 Text("· 点击下载")
                     .hcFont(.caption)
+                    .lineLimit(1)
                     .foregroundStyle(palette.textMuted)
             }
         }
