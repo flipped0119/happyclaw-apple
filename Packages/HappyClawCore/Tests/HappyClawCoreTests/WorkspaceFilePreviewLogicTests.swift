@@ -82,6 +82,17 @@ struct WorkspaceFilePreviewLogicTests {
         let trailingEmpty = WorkspaceFilePreviewLogic.parseTabular("a,b\n1,")
         #expect(trailingEmpty.headers == ["a", "b"])
         #expect(trailingEmpty.rows == [["1", ""]])
+
+        // Adversarial wide single row + many short rows must cap columns in O(rows * maxColumns) memory.
+        let wideRow = (1...1200).map { "c\($0)" }.joined(separator: ",")
+        let shortRows = Array(repeating: "x,y", count: 40).joined(separator: "\n")
+        let wideParsed = WorkspaceFilePreviewLogic.parseTabular(wideRow + "\n" + shortRows, maxRows: 50, maxColumns: 100)
+        #expect(wideParsed.headers.count == 100)
+        #expect(wideParsed.totalColumnCount == 1200)
+        #expect(wideParsed.hasTruncatedColumns == true)
+        #expect(wideParsed.rows.count == 40)
+        #expect(wideParsed.rows.allSatisfy { $0.count == 100 })
+        #expect(wideParsed.suggestedColumnWidths.count == 100)
     }
 
     @Test("CSV parser handles empty input and unclosed quote without crashing")
@@ -189,5 +200,9 @@ struct WorkspaceFilePreviewLogicTests {
         let extFromName = MessageAttachment(type: "file", data: "", mimeType: nil, name: "Q4 Report.pdf", path: "blobs/tmp_12345")
         #expect(WorkspaceFilePreviewLogic.classificationSource(for: extFromName) == "Q4 Report.pdf")
         #expect(WorkspaceFileKind.classify(WorkspaceFilePreviewLogic.classificationSource(for: extFromName)) == .pdf)
+
+        let numericSuffixPath = MessageAttachment(type: "file", data: "", mimeType: nil, name: "report.pdf", path: "blobs/v1.2")
+        #expect(WorkspaceFilePreviewLogic.classificationSource(for: numericSuffixPath) == "report.pdf")
+        #expect(WorkspaceFileKind.classify(WorkspaceFilePreviewLogic.classificationSource(for: numericSuffixPath)) == .pdf)
     }
 }

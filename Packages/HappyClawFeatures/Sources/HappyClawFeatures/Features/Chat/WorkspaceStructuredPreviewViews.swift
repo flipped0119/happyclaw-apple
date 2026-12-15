@@ -34,40 +34,14 @@ struct WorkspaceStructuredModeBar: View {
 }
 
 /// Horizontally and vertically scrollable table view for RFC 4180 CSV/TSV files.
+/// Column caps and widths are precomputed off-main by `WorkspaceFilePreviewLogic.parseTabular`.
 struct WorkspaceCSVTableView: View {
-    private static let maxRenderedColumns = 100
-
     @Environment(\.hcPalette) private var palette
     let data: ParsedTabularData
-    private let visibleColumnCount: Int
-    private let columnWidths: [CGFloat]
-    private let hasTruncatedColumns: Bool
 
-    init(data: ParsedTabularData) {
-        self.data = data
-        let capped = min(data.headers.count, Self.maxRenderedColumns)
-        self.visibleColumnCount = capped
-        self.hasTruncatedColumns = data.headers.count > capped
-
-        let sampleRows = data.rows.prefix(40)
-        self.columnWidths = (0..<capped).map { col in
-            var maxPoints = Self.estimatedTextWidth(data.headers[col])
-            for row in sampleRows where col < row.count {
-                let firstLine = row[col].split(separator: "\n", maxSplits: 1).first.map(String.init) ?? ""
-                let w = Self.estimatedTextWidth(firstLine)
-                if w > maxPoints { maxPoints = w }
-            }
-            return min(240, max(84, maxPoints + 24))
-        }
-    }
-
-    private static func estimatedTextWidth(_ text: String) -> CGFloat {
-        var points: CGFloat = 0
-        for scalar in text.unicodeScalars {
-            points += scalar.value >= 0x2E80 ? 14.0 : 8.5
-            if points >= 240 { break }
-        }
-        return points
+    private func columnWidth(at col: Int) -> CGFloat {
+        guard col < data.suggestedColumnWidths.count else { return 120 }
+        return CGFloat(data.suggestedColumnWidths[col])
     }
 
     var body: some View {
@@ -89,14 +63,13 @@ struct WorkspaceCSVTableView: View {
                                     .padding(.vertical, 8)
                                     .accessibilityHidden(true)
 
-                                ForEach(0..<visibleColumnCount, id: \.self) { col in
-                                    let width = col < columnWidths.count ? columnWidths[col] : 120
+                                ForEach(0..<data.headers.count, id: \.self) { col in
                                     let cellText = col < row.count ? row[col] : ""
                                     Text(cellText.isEmpty ? " " : cellText)
                                         .hcFont(.meta)
                                         .monospacedDigit()
                                         .foregroundStyle(palette.textPrimary)
-                                        .frame(width: width, alignment: .leading)
+                                        .frame(width: columnWidth(at: col), alignment: .leading)
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 8)
                                         .textSelection(.enabled)
@@ -120,13 +93,12 @@ struct WorkspaceCSVTableView: View {
                                 .padding(.trailing, 8)
                                 .padding(.vertical, 10)
 
-                            ForEach(0..<visibleColumnCount, id: \.self) { col in
-                                let width = col < columnWidths.count ? columnWidths[col] : 120
-                                let header = col < data.headers.count ? data.headers[col] : ""
+                            ForEach(0..<data.headers.count, id: \.self) { col in
+                                let header = data.headers[col]
                                 Text(header.isEmpty ? "列 \(col + 1)" : header)
                                     .hcFont(.meta, weight: .semibold)
                                     .foregroundStyle(palette.textPrimary)
-                                    .frame(width: width, alignment: .leading)
+                                    .frame(width: columnWidth(at: col), alignment: .leading)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 10)
                                     .textSelection(.enabled)
@@ -142,7 +114,7 @@ struct WorkspaceCSVTableView: View {
                 }
             }
 
-            if data.isTruncated || hasTruncatedColumns {
+            if data.isTruncated || data.hasTruncatedColumns {
                 HStack(spacing: 6) {
                     Image(systemName: "info.circle")
                         .hcFont(.caption)
@@ -159,13 +131,13 @@ struct WorkspaceCSVTableView: View {
     }
 
     private var truncationBannerText: String {
-        switch (data.isTruncated, hasTruncatedColumns) {
+        switch (data.isTruncated, data.hasTruncatedColumns) {
         case (true, true):
-            return "表格视图仅展示前 \(data.rows.count) 行、前 \(visibleColumnCount) 列（共 \(data.totalRowCount) 行 · \(data.headers.count) 列），可切换源码或下载查看完整内容。"
+            return "表格视图仅展示前 \(data.rows.count) 行、前 \(data.headers.count) 列（共 \(data.totalRowCount) 行 · \(data.totalColumnCount) 列），可切换源码或下载查看完整内容。"
         case (true, false):
             return "表格视图仅展示前 \(data.rows.count) 行（共 \(data.totalRowCount) 行），可切换源码或下载查看完整内容。"
         case (false, true):
-            return "表格视图仅展示前 \(visibleColumnCount) 列（共 \(data.headers.count) 列），可切换源码或下载查看完整内容。"
+            return "表格视图仅展示前 \(data.headers.count) 列（共 \(data.totalColumnCount) 列），可切换源码或下载查看完整内容。"
         case (false, false):
             return ""
         }

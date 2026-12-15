@@ -337,6 +337,36 @@ struct FileAttachmentPreviewTests {
         let downloaded = try #require(await store.downloadReviewFile(target))
         defer { try? FileManager.default.removeItem(at: downloaded.deletingLastPathComponent()) }
         #expect(downloaded.lastPathComponent == "Q4 Report.pdf")
+
+        // Numeric extension path ("v1.2") defers to recognizable displayName ("report.pdf").
+        let numericTarget = WorkspaceReviewTarget(
+            generation: store.loginGeneration,
+            workspaceJid: "web:ws-1",
+            sessionId: "s1",
+            path: "blobs/v1.2",
+            displayName: "report.pdf"
+        )
+        #expect(WorkspaceFileKind.classify(numericTarget.classificationPath) == .pdf)
+
+        // Unsafe displayName values ("/", ".", "..", directory prefix) fall back safely.
+        for unsafe in ["/", "///", ".", ".."] {
+            let safeTarget = WorkspaceReviewTarget(
+                generation: store.loginGeneration,
+                workspaceJid: "web:ws-1",
+                sessionId: "s1",
+                path: "blobs/tmp_12345",
+                displayName: unsafe
+            )
+            #expect(safeTarget.downloadFileName == "tmp_12345")
+        }
+        let prefixed = WorkspaceReviewTarget(
+            generation: store.loginGeneration,
+            workspaceJid: "web:ws-1",
+            sessionId: "s1",
+            path: "blobs/tmp_12345",
+            displayName: "sub/dir/final.xlsx"
+        )
+        #expect(prefixed.downloadFileName == "final.xlsx")
     }
 
     @Test("ChatFileAttachmentCoordinator deduplicates downloads, guards session/modal/busy races, and expires cache")
@@ -455,6 +485,128 @@ struct FileAttachmentPreviewTests {
         #expect(toasts.count == toastCountBefore)
         coordinator.handleExportCompletion(.failure(NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError)))
         #expect(toasts.count == toastCountBefore + 1)
+
+        // 8. QuickLook switching from file A to file B, same-file re-trigger, and export while QuickLook is open.
+        coordinator.quickLookURL = fileA
+        let switchToB = coordinator.requestFile(target: targetB, mode: .quickLook)
+        await switchToB?.value
+        await Task.yield()
+        #expect(coordinator.quickLookURL == fileB)
+
+        let retriggerB = coordinator.requestFile(target: targetB, mode: .quickLook)
+        await retriggerB?.value
+        await Task.yield()
+        #expect(coordinator.quickLookURL == fileB)
+
+        shareResult = .unavailable
+        let exportWhileQuickLook = coordinator.requestFile(target: targetA, mode: .export(suggestedFilename: "Deck.docx"))
+        await exportWhileQuickLook?.value
+        await Task.yield()
+        #expect(coordinator.quickLookURL == nil)
+        #expect(coordinator.isExportingFile == true)
+        coordinator.isExportingFile = false
+    }
+
+    @Test("ChatFileAttachmentCoordinator handles download failure, mode upgrade in flight, and resetAll race safely")
+    func coordinatorFailureModeUpgradeAndResetRace() async throws {
+        let coordinator = ChatFileAttachmentCoordinator()
+        let target = WorkspaceReviewTarget(generation: UUID(), workspaceJid: "web:w", sessionId: "s1", path: "doc.docx")
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("coord-race-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let localFile = tempDir.appendingPathComponent("doc.docx")
+        try Data("OK".utf8).write(to: localFile)
+
+        @MainActor final class RaceState {
+            var currentSession: String? = "web:w#agent:s1"
+            var toasts: [String] = []
+            var failDownload = true
+            var gate: (stream: AsyncStream<Void>, continuation: AsyncStream<Void>.Continuation)?
+            var started: (stream: AsyncStream<Void>, continuation: AsyncStream<Void>.Continuation)?
+        }
+        let state = RaceState()
+
+        coordinator.hooks = ChatFileAttachmentCoordinator.Hooks(
+            download: { _ in
+                if let s = state.started { s.continuation.yield(()) }
+                if let g = state.gate {
+                    for await _ in g.stream { break }
+                }
+                return state.failDownload ? nil : localFile
+            },
+            isTargetCurrent: { _ in true },
+            errorMessage: { _ in "网络超时" },
+            showToast: { state.toasts.append($0) },
+            currentSessionKey: { state.currentSession },
+            hasBlockingOverlay: { false },
+            isTransitionBusy: { false },
+            presentNativeShare: { _ in .unavailable },
+            sleepStep: { await Task.yield() }
+        )
+
+        // 1. Download failure clears downloading state and shows toast when visible in same session.
+        let failTask = coordinator.requestFile(target: target, mode: .quickLook)
+        await failTask?.value
+        #expect(coordinator.isDownloading(target.id) == false)
+        #expect(state.toasts == ["网络超时"])
+
+        // 2. Failure after switching away from origin session does not toast into the new session.
+        let sGate = AsyncStream.makeStream(of: Void.self)
+        let rGate = AsyncStream.makeStream(of: Void.self)
+        state.started = sGate
+        state.gate = rGate
+        let bgFailTask = coordinator.requestFile(target: target, mode: .quickLook)
+        for await _ in sGate.stream { break }
+        state.currentSession = "web:w#agent:s2"
+        rGate.continuation.yield(())
+        await bgFailTask?.value
+        #expect(state.toasts.count == 1)
+
+        // 3. In-flight mode upgrade (.export -> .quickLook) honors latest mode on completion.
+        state.currentSession = "web:w#agent:s1"
+        state.failDownload = false
+        let sGate2 = AsyncStream.makeStream(of: Void.self)
+        let rGate2 = AsyncStream.makeStream(of: Void.self)
+        state.started = sGate2
+        state.gate = rGate2
+        let first = coordinator.requestFile(target: target, mode: .export(suggestedFilename: "doc.docx"))
+        for await _ in sGate2.stream { break }
+        let second = coordinator.requestFile(target: target, mode: .quickLook)
+        rGate2.continuation.yield(())
+        await first?.value
+        await second?.value
+        await Task.yield()
+        #expect(coordinator.isExportingFile == false)
+        #expect(coordinator.quickLookURL == localFile)
+
+        // 4. resetAll() cancels old download; finishing old download cannot clear a newer download's token.
+        coordinator.invalidate(targetID: target.id)
+        coordinator.quickLookURL = nil
+        let oldStart = AsyncStream.makeStream(of: Void.self)
+        let oldRelease = AsyncStream.makeStream(of: Void.self)
+        state.started = oldStart
+        state.gate = oldRelease
+        let oldTask = coordinator.requestFile(target: target, mode: .quickLook)
+        for await _ in oldStart.stream { break }
+
+        coordinator.resetAll()
+        let newStart = AsyncStream.makeStream(of: Void.self)
+        let newRelease = AsyncStream.makeStream(of: Void.self)
+        state.started = newStart
+        state.gate = newRelease
+        let newTask = coordinator.requestFile(target: target, mode: .quickLook)
+        for await _ in newStart.stream { break }
+
+        // Release old cancelled task first: it must NOT clear `isDownloading(target.id)` owned by `newTask`.
+        oldRelease.continuation.yield(())
+        await oldTask?.value
+        #expect(coordinator.isDownloading(target.id) == true)
+
+        newRelease.continuation.yield(())
+        await newTask?.value
+        await Task.yield()
+        #expect(coordinator.isDownloading(target.id) == false)
+        #expect(coordinator.quickLookURL == localFile)
     }
 
     @Test("DemoHub download route allows csv and json text files")

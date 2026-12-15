@@ -6,6 +6,9 @@ public struct ParsedTabularData: Sendable, Equatable {
     public let rows: [[String]]
     public let totalRowCount: Int
     public let isTruncated: Bool
+    public let totalColumnCount: Int
+    public let hasTruncatedColumns: Bool
+    public let suggestedColumnWidths: [Double]
     public let delimiter: Character
 
     public init(
@@ -13,12 +16,18 @@ public struct ParsedTabularData: Sendable, Equatable {
         rows: [[String]],
         totalRowCount: Int,
         isTruncated: Bool,
+        totalColumnCount: Int? = nil,
+        hasTruncatedColumns: Bool = false,
+        suggestedColumnWidths: [Double] = [],
         delimiter: Character
     ) {
         self.headers = headers
         self.rows = rows
         self.totalRowCount = totalRowCount
         self.isTruncated = isTruncated
+        self.totalColumnCount = totalColumnCount ?? headers.count
+        self.hasTruncatedColumns = hasTruncatedColumns
+        self.suggestedColumnWidths = suggestedColumnWidths
         self.delimiter = delimiter
     }
 }
@@ -38,6 +47,7 @@ public struct FormattedJSONResult: Sendable, Equatable {
 /// Pure logic for `send_file` attachment cards, CSV/TSV parsing, JSON formatting, and placeholder folding.
 public enum WorkspaceFilePreviewLogic {
     public static let defaultCSVMaxRows = 500
+    public static let defaultCSVMaxColumns = 100
 
     /// Returns `\t` for `.tsv` files and `,` for `.csv` or other tabular files.
     public static func csvDelimiter(for path: String) -> Character {
@@ -46,13 +56,16 @@ public enum WorkspaceFilePreviewLogic {
     }
 
     /// RFC 4180 compliant CSV/TSV parser supporting quoted fields, embedded newlines/delimiters,
-    /// escaped quotes (`""`), CRLF/LF/CR line endings, UTF-8 BOM stripping, and a data row cap.
+    /// escaped quotes (`""`), CRLF/LF/CR line endings, UTF-8 BOM stripping, and both row and column caps
+    /// so adversarial wide rows within 512 KB cannot cause quadratic `rows × columns` memory blow-ups.
     public static func parseTabular(
         _ rawText: String,
         delimiter: Character = ",",
-        maxRows: Int = defaultCSVMaxRows
+        maxRows: Int = defaultCSVMaxRows,
+        maxColumns: Int = defaultCSVMaxColumns
     ) -> ParsedTabularData {
         let effectiveMaxRows = max(0, maxRows)
+        let effectiveMaxColumns = max(1, maxColumns)
         let text: String
         if rawText.hasPrefix("\u{FEFF}") {
             text = String(rawText.dropFirst())
@@ -70,22 +83,34 @@ public enum WorkspaceFilePreviewLogic {
         var headers: [String]?
         var dataRows: [[String]] = []
         var totalDataRows = 0
+        var observedMaxColumns = 0
 
         var currentRow: [String] = []
+        var currentRowTotalColumns = 0
         var currentField = ""
         var inQuotes = false
         var fieldHasContent = false
 
-        func commitRowIfNonEmpty() {
-            currentRow.append(currentField)
+        func finishField() {
+            if currentRow.count < effectiveMaxColumns {
+                currentRow.append(currentField)
+            }
+            currentRowTotalColumns += 1
             currentField = ""
             fieldHasContent = false
+        }
+
+        func commitRowIfNonEmpty() {
+            finishField()
             // Skip trailing completely empty line (single empty cell at EOF or blank separator lines at end).
-            let isBlankLine = currentRow.count == 1 && currentRow[0].isEmpty
+            let isBlankLine = currentRowTotalColumns == 1 && (currentRow.first?.isEmpty ?? true)
             let row = currentRow
+            let rowCols = currentRowTotalColumns
             currentRow = []
+            currentRowTotalColumns = 0
             guard !isBlankLine else { return }
 
+            if rowCols > observedMaxColumns { observedMaxColumns = rowCols }
             if headers == nil {
                 headers = row
             } else {
@@ -101,7 +126,7 @@ public enum WorkspaceFilePreviewLogic {
             if inQuotes {
                 if ch == "\"" {
                     if index + 1 < count, chars[index + 1] == "\"" {
-                        currentField.append("\"")
+                        if currentRow.count < effectiveMaxColumns { currentField.append("\"") }
                         index += 2
                         continue
                     } else {
@@ -110,7 +135,7 @@ public enum WorkspaceFilePreviewLogic {
                         continue
                     }
                 } else {
-                    currentField.append(ch)
+                    if currentRow.count < effectiveMaxColumns { currentField.append(ch) }
                     index += 1
                     continue
                 }
@@ -121,21 +146,19 @@ public enum WorkspaceFilePreviewLogic {
                 fieldHasContent = true
                 index += 1
             } else if ch == delimiter {
-                currentRow.append(currentField)
-                currentField = ""
-                fieldHasContent = false
+                finishField()
                 index += 1
             } else if ch == "\r\n" || ch == "\r" || ch == "\n" {
                 index += 1
                 commitRowIfNonEmpty()
             } else {
-                currentField.append(ch)
+                if currentRow.count < effectiveMaxColumns { currentField.append(ch) }
                 fieldHasContent = true
                 index += 1
             }
         }
 
-        if !currentRow.isEmpty || fieldHasContent || !currentField.isEmpty {
+        if currentRowTotalColumns > 0 || fieldHasContent || !currentField.isEmpty {
             commitRowIfNonEmpty()
         }
 
@@ -143,15 +166,26 @@ public enum WorkspaceFilePreviewLogic {
             return ParsedTabularData(headers: [], rows: [], totalRowCount: 0, isTruncated: false, delimiter: delimiter)
         }
 
-        let maxColumns = max(resolvedHeaders.count, dataRows.map(\.count).max() ?? 0)
-        if resolvedHeaders.count < maxColumns {
-            for col in resolvedHeaders.count..<maxColumns {
+        let cappedColumns = min(effectiveMaxColumns, max(resolvedHeaders.count, dataRows.map(\.count).max() ?? 0))
+        if resolvedHeaders.count < cappedColumns {
+            for col in resolvedHeaders.count..<cappedColumns {
                 resolvedHeaders.append("列 \(col + 1)")
             }
         }
         let normalizedRows: [[String]] = dataRows.map { row in
-            guard row.count < maxColumns else { return row }
-            return row + Array(repeating: "", count: maxColumns - row.count)
+            guard row.count < cappedColumns else { return row }
+            return row + Array(repeating: "", count: cappedColumns - row.count)
+        }
+
+        let sampleRows = normalizedRows.prefix(40)
+        let widths: [Double] = (0..<cappedColumns).map { col in
+            var maxPoints = estimatedCellWidth(resolvedHeaders[col])
+            for row in sampleRows where col < row.count {
+                let firstLine = row[col].split(separator: "\n", maxSplits: 1).first.map(String.init) ?? ""
+                let w = estimatedCellWidth(firstLine)
+                if w > maxPoints { maxPoints = w }
+            }
+            return min(240.0, max(84.0, maxPoints + 24.0))
         }
 
         return ParsedTabularData(
@@ -159,8 +193,20 @@ public enum WorkspaceFilePreviewLogic {
             rows: normalizedRows,
             totalRowCount: totalDataRows,
             isTruncated: totalDataRows > normalizedRows.count,
+            totalColumnCount: observedMaxColumns,
+            hasTruncatedColumns: observedMaxColumns > cappedColumns,
+            suggestedColumnWidths: widths,
             delimiter: delimiter
         )
+    }
+
+    private static func estimatedCellWidth(_ text: String) -> Double {
+        var points = 0.0
+        for scalar in text.unicodeScalars {
+            points += scalar.value >= 0x2E80 ? 14.0 : 8.5
+            if points >= 240.0 { break }
+        }
+        return points
     }
 
     /// Pretty-prints JSON safely (strips UTF-8 BOM; never triggers Objective-C `NSInvalidArgumentException` on JSON scalars).
@@ -264,14 +310,16 @@ public enum WorkspaceFilePreviewLogic {
     }
 
     /// Chooses the string carrying the best file extension for classification/badges:
-    /// prefers `path` when it has an extension, otherwise falls back to `name`.
+    /// prefers `path` when it classifies as a known kind (or has a meaningful extension while `name` does not),
+    /// otherwise falls back to `name` when `name` yields a recognized file kind or extension.
     public static func classificationSource(for attachment: MessageAttachment) -> String {
-        if let path = attachment.path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
+        let trimmedPath = attachment.path?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = attachment.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let path = trimmedPath, !path.isEmpty {
+            if WorkspaceFileKind.classify(path) != .other { return path }
+            if let name = trimmedName, !name.isEmpty, WorkspaceFileKind.classify(name) != .other { return name }
             if !(path as NSString).pathExtension.isEmpty { return path }
-            if let name = attachment.name?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !(name as NSString).pathExtension.isEmpty {
-                return name
-            }
+            if let name = trimmedName, !(name as NSString).pathExtension.isEmpty { return name }
             return path
         }
         return displayFileName(for: attachment)

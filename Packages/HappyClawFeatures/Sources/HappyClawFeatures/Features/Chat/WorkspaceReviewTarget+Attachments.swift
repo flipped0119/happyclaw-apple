@@ -42,6 +42,8 @@ public struct WorkspaceReviewTarget: Identifiable, Sendable, Equatable {
 
     /// Best path/filename string for `WorkspaceFileKind.classify` and extension badges.
     public var classificationPath: String {
+        if WorkspaceFileKind.classify(path) != .other { return path }
+        if let displayName, WorkspaceFileKind.classify(displayName) != .other { return displayName }
         if !(path as NSString).pathExtension.isEmpty { return path }
         if let displayName, !(displayName as NSString).pathExtension.isEmpty { return displayName }
         return path
@@ -52,12 +54,21 @@ public struct WorkspaceReviewTarget: Identifiable, Sendable, Equatable {
         let pathLeaf = (path as NSString).lastPathComponent
         if let displayName {
             let safeDisplay = (displayName as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !safeDisplay.isEmpty, safeDisplay != ".", safeDisplay != "..",
+            let isSafe = !safeDisplay.isEmpty
+                && safeDisplay != "."
+                && safeDisplay != ".."
+                && safeDisplay != "/"
+                && !safeDisplay.contains("/")
+                && !safeDisplay.contains("\\")
+                && !safeDisplay.contains("\0")
+                && !safeDisplay.contains("\r")
+                && !safeDisplay.contains("\n")
+            if isSafe,
                !(safeDisplay as NSString).pathExtension.isEmpty || (pathLeaf as NSString).pathExtension.isEmpty {
                 return safeDisplay
             }
         }
-        return pathLeaf.isEmpty ? "file" : pathLeaf
+        return (pathLeaf.isEmpty || pathLeaf == "/" || pathLeaf == "." || pathLeaf == "..") ? "file" : pathLeaf
     }
 
     /// Builds a `WorkspaceReviewTarget` for a `send_file` attachment.

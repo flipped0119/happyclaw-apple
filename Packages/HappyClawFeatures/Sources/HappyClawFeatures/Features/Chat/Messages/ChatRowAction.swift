@@ -151,6 +151,7 @@ struct ChatRowActionPresenter: ViewModifier {
                     WorkspaceFilePreview(target: target) { mutatedTargetID in
                         fileCoordinator.invalidate(targetID: mutatedTargetID)
                     }
+                    .id(target.id)
                 }
             }
             .sheet(item: item(\.isSelectText)) { item in

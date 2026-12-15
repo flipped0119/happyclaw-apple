@@ -19,6 +19,7 @@ struct WorkspaceFilePreview: View {
     @Environment(\.dismiss) private var dismiss
     let target: WorkspaceReviewTarget
     var onFileMutated: (@MainActor (String) -> Void)? = nil
+    @State private var loadedTargetID: String?
     @State private var text: String?
     @State private var draft = ""
     @State private var localURL: URL?
@@ -211,6 +212,19 @@ struct WorkspaceFilePreview: View {
     }
 
     private func load() async {
+        if loadedTargetID != target.id {
+            loadedTargetID = target.id
+            text = nil
+            draft = ""
+            localURL = nil
+            downloadedFileSize = nil
+            previewBitmap = nil
+            parsedCSV = nil
+            formattedJSON = nil
+            showRawSource = false
+            quickLookURL = nil
+            editing = false
+        }
         loading = true; localError = nil
         defer { loading = false }
         if kind.isTextBased {
@@ -290,15 +304,16 @@ struct WorkspaceFilePreview: View {
         loading = true
         defer { loading = false }
         if await store.saveReviewText(target, original: text, draft: submitted), store.reviewIsCurrent(target) {
+            // Invalidate cached download immediately after remote write succeeds, even if preview closes mid-recompute.
+            localURL = nil
+            downloadedFileSize = nil
+            onFileMutated?(target.id)
             let (csv, json) = await computeStructuredPreview(for: submitted)
             guard store.reviewIsCurrent(target), !Task.isCancelled else { return }
             parsedCSV = csv
             formattedJSON = json
             self.text = submitted
             if draft == submitted { editing = false }
-            localURL = nil
-            downloadedFileSize = nil
-            onFileMutated?(target.id)
         }
     }
 }

@@ -36,6 +36,13 @@ final class ChatFileAttachmentCoordinator {
         let cachedAt: Date
     }
 
+    private struct ActiveDownload {
+        let token: UUID
+        let task: Task<Void, Never>
+        var mode: DeliveryMode
+        var originSessionKey: String?
+    }
+
     private(set) var downloadingTargetIDs: Set<String> = []
     private(set) var downloadedTargetIDs: Set<String> = []
 
@@ -48,7 +55,7 @@ final class ChatFileAttachmentCoordinator {
     @ObservationIgnored var hooks = Hooks()
 
     @ObservationIgnored private var cache: [String: CachedEntry] = [:]
-    @ObservationIgnored private var activeDownloadTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var activeDownloads: [String: ActiveDownload] = [:]
     @ObservationIgnored private var pendingPresentationTask: Task<Void, Never>?
     @ObservationIgnored private var pendingPresentationToken: UUID?
 
@@ -79,8 +86,8 @@ final class ChatFileAttachmentCoordinator {
         exportFile = nil
         isExportingFile = false
         cancelPendingPresentation()
-        for task in activeDownloadTasks.values { task.cancel() }
-        activeDownloadTasks.removeAll()
+        for active in activeDownloads.values { active.task.cancel() }
+        activeDownloads.removeAll()
         downloadingTargetIDs.removeAll()
         downloadedTargetIDs.removeAll()
         cache.removeAll()
@@ -102,8 +109,7 @@ final class ChatFileAttachmentCoordinator {
                 url: entry.url,
                 target: target,
                 originSessionKey: originSessionKey,
-                mode: mode,
-                allowResetSameQuickLook: true
+                mode: mode
             )
         }
 
@@ -111,31 +117,49 @@ final class ChatFileAttachmentCoordinator {
         cache.removeValue(forKey: target.id)
         downloadedTargetIDs.remove(target.id)
 
-        guard !downloadingTargetIDs.contains(target.id) else { return activeDownloadTasks[target.id] }
+        // Deduplicate concurrent requests for the same target while honoring the latest requested mode.
+        if var existing = activeDownloads[target.id] {
+            existing.mode = mode
+            existing.originSessionKey = originSessionKey
+            activeDownloads[target.id] = existing
+            return existing.task
+        }
+
+        let downloadToken = UUID()
         downloadingTargetIDs.insert(target.id)
 
         let task = Task { @MainActor in
             let url = await hooks.download(target)
-            activeDownloadTasks.removeValue(forKey: target.id)
-            downloadingTargetIDs.remove(target.id)
-            guard hooks.isTargetCurrent(target), !Task.isCancelled else { return }
+            let owned = activeDownloads[target.id]?.token == downloadToken
+            let finalMode = activeDownloads[target.id]?.mode ?? mode
+            let finalOriginSession = activeDownloads[target.id]?.originSessionKey ?? originSessionKey
+            if owned {
+                activeDownloads.removeValue(forKey: target.id)
+                downloadingTargetIDs.remove(target.id)
+            }
+            guard owned, hooks.isTargetCurrent(target), !Task.isCancelled else { return }
             guard let url else {
-                HCHaptics.error()
-                hooks.showToast(hooks.errorMessage(target.id) ?? "文件下载失败")
+                if isVisible, hooks.currentSessionKey() == finalOriginSession {
+                    HCHaptics.error()
+                    hooks.showToast(hooks.errorMessage(target.id) ?? "文件下载失败")
+                }
                 return
             }
             cache[target.id] = CachedEntry(url: url, cachedAt: hooks.now())
             downloadedTargetIDs.insert(target.id)
-            HCHaptics.success()
             _ = scheduleDelivery(
                 url: url,
                 target: target,
-                originSessionKey: originSessionKey,
-                mode: mode,
-                allowResetSameQuickLook: false
+                originSessionKey: finalOriginSession,
+                mode: finalMode
             )
         }
-        activeDownloadTasks[target.id] = task
+        activeDownloads[target.id] = ActiveDownload(
+            token: downloadToken,
+            task: task,
+            mode: mode,
+            originSessionKey: originSessionKey
+        )
         return task
     }
 
@@ -150,8 +174,7 @@ final class ChatFileAttachmentCoordinator {
         url: URL,
         target: WorkspaceReviewTarget,
         originSessionKey: String?,
-        mode: DeliveryMode,
-        allowResetSameQuickLook: Bool
+        mode: DeliveryMode
     ) -> Task<Void, Never> {
         let token = UUID()
         pendingPresentationTask?.cancel()
@@ -166,7 +189,7 @@ final class ChatFileAttachmentCoordinator {
             }
             await waitUntilTransitionIdle()
             guard pendingPresentationToken == token,
-                  canPresent(target: target, originSessionKey: originSessionKey, allowResetSameQuickLook: allowResetSameQuickLook, candidateQuickLookURL: url) else {
+                  canPresent(target: target, originSessionKey: originSessionKey) else {
                 return
             }
 
@@ -176,19 +199,24 @@ final class ChatFileAttachmentCoordinator {
                     quickLookURL = nil
                     await Task.yield()
                     guard pendingPresentationToken == token,
-                          canPresent(target: target, originSessionKey: originSessionKey, allowResetSameQuickLook: false, candidateQuickLookURL: url) else {
+                          canPresent(target: target, originSessionKey: originSessionKey) else {
                         return
                     }
                 }
+                HCHaptics.success()
                 quickLookURL = url
             case .export(let suggestedFilename):
+                // Clear any stale or floating QuickLook URL before handing off to share/export.
+                if quickLookURL != nil { quickLookURL = nil }
                 switch hooks.presentNativeShare(url) {
                 case .presented:
+                    HCHaptics.success()
                     return
                 case .busyTransitioning:
                     hooks.showToast("当前页面正在切换，请稍后再试")
                     return
                 case .unavailable:
+                    HCHaptics.success()
                     exportFile = HCExportableFile(url: url, filename: suggestedFilename)
                     isExportingFile = true
                 }
@@ -200,9 +228,7 @@ final class ChatFileAttachmentCoordinator {
 
     private func canPresent(
         target: WorkspaceReviewTarget,
-        originSessionKey: String?,
-        allowResetSameQuickLook: Bool,
-        candidateQuickLookURL: URL
+        originSessionKey: String?
     ) -> Bool {
         guard !Task.isCancelled,
               isVisible,
@@ -211,9 +237,6 @@ final class ChatFileAttachmentCoordinator {
               !hooks.hasBlockingOverlay(),
               !isExportingFile else {
             return false
-        }
-        if let activeQuickLook = quickLookURL {
-            return allowResetSameQuickLook && activeQuickLook == candidateQuickLookURL
         }
         return true
     }
