@@ -92,24 +92,41 @@ struct FileAttachmentPreviewTests {
         #expect(fromChatJid.sessionId == "session-msg")
         #expect(fromChatJid.path == "exports/2026-12-15T10:30:00.csv")
 
-        let fromFallback = try #require(WorkspaceReviewTarget.forFileAttachment(
+        // Same workspace without #agent: inherits the active window's fallbackSessionId.
+        let sameWorkspaceFallback = try #require(WorkspaceReviewTarget.forFileAttachment(
             noAgent,
-            chatJid: "web:ws-only",
+            chatJid: "web:ws-active",
             generation: generation,
             fallbackWorkspaceJid: "web:ws-active",
             fallbackSessionId: "session-active"
         ))
-        #expect(fromFallback.workspaceJid == "web:ws-only")
-        #expect(fromFallback.sessionId == "session-active")
+        #expect(sameWorkspaceFallback.workspaceJid == "web:ws-active")
+        #expect(sameWorkspaceFallback.sessionId == "session-active")
 
-        let traversal = MessageAttachment(type: "file", data: "", mimeType: nil, name: "bad", path: "../../etc/passwd")
-        #expect(WorkspaceReviewTarget.forFileAttachment(
-            traversal,
-            chatJid: "web:ws-msg#agent:s",
+        // Cross-workspace message without #agent: must NOT borrow another workspace's session ID.
+        let crossWorkspaceNoAgent = try #require(WorkspaceReviewTarget.forFileAttachment(
+            noAgent,
+            chatJid: "web:ws-other",
             generation: generation,
             fallbackWorkspaceJid: "web:ws-active",
             fallbackSessionId: "session-active"
-        ) == nil)
+        ))
+        #expect(crossWorkspaceNoAgent.workspaceJid == "web:ws-other")
+        #expect(crossWorkspaceNoAgent.sessionId == nil)
+
+        // Non-file attachments and traversal paths return nil.
+        let imageAtt = MessageAttachment(type: "image", data: "AAAA", mimeType: "image/png", name: "a.png")
+        let contextAtt = MessageAttachment(type: "automation_run_context", data: "", mimeType: nil, name: nil)
+        let traversal = MessageAttachment(type: "file", data: "", mimeType: nil, name: "bad", path: "../../etc/passwd")
+        for rejected in [imageAtt, contextAtt, traversal] {
+            #expect(WorkspaceReviewTarget.forFileAttachment(
+                rejected,
+                chatJid: "web:ws-msg#agent:s",
+                generation: generation,
+                fallbackWorkspaceJid: "web:ws-active",
+                fallbackSessionId: "session-active"
+            ) == nil)
+        }
     }
 
     @Test("Downloading a send_file attachment targets its own agentId even after switching sessions")
@@ -218,17 +235,29 @@ struct FileAttachmentPreviewTests {
         #expect(captured.all.contains { $0.url?.path.contains("/files/download/") == true })
     }
 
-    @Test("Failed file download records user-facing error and does not crash")
+    @Test("Failed file download (404/401/500) records user-facing error and recovers on retry")
     func downloadFailureRecordsFriendlyError() async throws {
         let store = makeStore()
         let target = try #require(store.reviewTarget(path: "missing.xlsx"))
-        transport.statusBodyHandler = { _ in
-            (404, #"{"error":"File not found"}"#)
-        }
 
-        let result = await store.downloadReviewFile(target)
-        #expect(result == nil)
+        transport.statusBodyHandler = { _ in (404, #"{"error":"File not found"}"#) }
+        #expect(await store.downloadReviewFile(target) == nil)
         #expect(store.domainErrors[target.id]?.contains("文件已被移动或删除") == true)
+
+        transport.statusBodyHandler = { _ in (500, #"{"error":"Internal Server Error"}"#) }
+        #expect(await store.downloadReviewFile(target) == nil)
+        #expect(store.domainErrors[target.id]?.contains("服务器出错") == true)
+
+        transport.statusBodyHandler = { _ in (401, #"{"error":"Unauthorized"}"#) }
+        #expect(await store.downloadReviewFile(target) == nil)
+        #expect(store.domainErrors[target.id]?.contains("登录已失效") == true)
+
+        // Successful retry clears prior domain error.
+        transport.statusBodyHandler = { _ in (200, "RECOVERED") }
+        let recovered = try #require(await store.downloadReviewFile(target))
+        defer { try? FileManager.default.removeItem(at: recovered.deletingLastPathComponent()) }
+        #expect(store.domainErrors[target.id] == nil)
+        #expect(try String(contentsOf: recovered, encoding: .utf8) == "RECOVERED")
     }
 
     @Test("HCExportableFile resolves sensible filename fallbacks")

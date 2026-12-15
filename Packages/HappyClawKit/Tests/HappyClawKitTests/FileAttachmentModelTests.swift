@@ -101,5 +101,28 @@ struct FileAttachmentModelTests {
         #expect(files[0].id != files[1].id)
         #expect(files[0].agentId == "s1")
         #expect(files[1].agentId == nil)
+
+        // Wire format where `attachments` is a JSON-encoded string containing mixed/corrupt entries.
+        let escapedList = #"[{\"type\":\"automation_run_context\",\"data\":\"\"},{\"type\":\"image\",\"data\":\"AAAA\",\"mimeType\":\"image/png\"},\"corrupt-element\",{\"type\":\"file\",\"name\":\"a.pdf\",\"path\":\"out/a.pdf\",\"size\":10,\"agentId\":\"s1\"},{\"type\":\"file\",\"name\":\"b.pdf\",\"path\":\"out/b.pdf\",\"size\":20}]"#
+        let wireJSON = """
+        {
+          "id": "m-file-2",
+          "chat_jid": "web:ws1#agent:s1",
+          "sender": "assistant",
+          "sender_name": "HappyClaw",
+          "content": "[文件: a.pdf]\\n[文件: b.pdf]",
+          "timestamp": "2026-12-15T10:01:00.000Z",
+          "is_from_me": true,
+          "attachments": "\(escapedList)"
+        }
+        """
+        let wireMsg = try JSONDecoder().decode(ChatMessage.self, from: Data(wireJSON.utf8))
+        let all = try #require(wireMsg.attachments)
+        #expect(all.count == 5)
+        #expect(all[1].isImage == true)
+        #expect(all[2].type == "")
+        #expect(all[3].isFile == true && all[3].path == "out/a.pdf")
+        #expect(all[4].isFile == true && all[4].path == "out/b.pdf")
+        #expect(all[3].id != all[4].id)
     }
 }

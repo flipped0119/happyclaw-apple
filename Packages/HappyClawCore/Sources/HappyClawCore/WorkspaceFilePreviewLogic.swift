@@ -190,44 +190,88 @@ public enum WorkspaceFilePreviewLogic {
         }
     }
 
-    private static let placeholderLineRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"^\[(?:文件|file)\s*[:：]\s*[^\]\r\n]+\]$"#,
-        options: [.caseInsensitive]
-    )
-
     /// Returns `true` when the message carries at least one `send_file` attachment and its text
     /// contains only whitespace or auto-generated `[文件: xxx]` placeholder lines.
     public static func isFilePlaceholderOnly(_ content: String, attachments: [MessageAttachment]?) -> Bool {
         guard attachments?.contains(where: \.isFile) == true else { return false }
-        let nonEmptyLines = content
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        guard !nonEmptyLines.isEmpty else { return true }
-        guard let regex = placeholderLineRegex else { return false }
-        return nonEmptyLines.allSatisfy { line in
-            let range = NSRange(line.startIndex..., in: line)
-            return regex.firstMatch(in: line, range: range) != nil
+        // O(1) fast reject for normal prose messages so long replies with attachments allocate nothing.
+        guard let firstVisible = content.first(where: { !$0.isWhitespace }) else { return true }
+        guard firstVisible == "[" else { return false }
+
+        var sawNonEmptyLine = false
+        for rawLine in content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            sawNonEmptyLine = true
+            if !isSingleFilePlaceholderLine(trimmed) { return false }
         }
+        return sawNonEmptyLine
+    }
+
+    /// Matches `[文件: <name>]` or `[file: <name>]` (half/full-width colon, case-insensitive),
+    /// allowing balanced inner brackets like `[文件: report [v2].pdf]` while rejecting trailing prose
+    /// such as `[文件: a.pdf] 说明 [v2]`.
+    private static func isSingleFilePlaceholderLine(_ line: String) -> Bool {
+        guard line.hasPrefix("["), line.hasSuffix("]"), line.count >= 4 else { return false }
+        let inner = line.dropFirst().dropLast()
+        // Ensure the opening `[` is only closed by the final `]` (balanced inner brackets allowed).
+        var depth = 0
+        for ch in inner {
+            if ch == "[" {
+                depth += 1
+            } else if ch == "]" {
+                depth -= 1
+                if depth < 0 { return false }
+            }
+        }
+        guard depth == 0 else { return false }
+
+        let trimmedInner = inner.trimmingCharacters(in: .whitespaces)
+        let lower = trimmedInner.lowercased()
+        let prefixLen: Int
+        if lower.hasPrefix("文件") {
+            prefixLen = 2
+        } else if lower.hasPrefix("file") {
+            prefixLen = 4
+        } else {
+            return false
+        }
+        let afterLabel = trimmedInner.dropFirst(prefixLen).trimmingCharacters(in: .whitespaces)
+        guard afterLabel.hasPrefix(":") || afterLabel.hasPrefix("：") else { return false }
+        let filePart = afterLabel.dropFirst().trimmingCharacters(in: .whitespaces)
+        return !filePart.isEmpty
     }
 
     /// Normalizes a `send_file` attachment path relative to the workspace root.
-    /// Unlike `WorkspacePath.relative`, permits colons in timestamps while still blocking traversal.
+    /// Unlike `WorkspacePath.relative`, permits colons in timestamps while blocking traversal,
+    /// directory dot segments (`.`, `..`), trailing slashes, and control characters.
     public static func relativeAttachmentPath(_ raw: String) -> String? {
-        var path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.contains("\r"), !raw.contains("\n"), !raw.contains("\0"), !raw.contains("\\") else { return nil }
+        var path = raw.trimmingCharacters(in: .whitespaces)
         if path.hasPrefix("/workspace/group/") {
             path = String(path.dropFirst("/workspace/group/".count))
         }
         while path.hasPrefix("./") {
             path = String(path.dropFirst(2))
         }
-        guard !path.isEmpty,
-              !path.hasPrefix("/"),
-              !path.contains("\\"),
-              !path.contains("\0"),
-              !path.components(separatedBy: "/").contains("..")
-        else { return nil }
+        guard !path.isEmpty, !path.hasPrefix("/"), !path.hasSuffix("/") else { return nil }
+        let components = path.components(separatedBy: "/")
+        guard !components.contains(".."), !components.contains("."), !components.contains("") else { return nil }
         return path
+    }
+
+    /// Chooses the string carrying the best file extension for classification/badges:
+    /// prefers `path` when it has an extension, otherwise falls back to `name`.
+    public static func classificationSource(for attachment: MessageAttachment) -> String {
+        if let path = attachment.path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
+            if !(path as NSString).pathExtension.isEmpty { return path }
+            if let name = attachment.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !(name as NSString).pathExtension.isEmpty {
+                return name
+            }
+            return path
+        }
+        return displayFileName(for: attachment)
     }
 
     public static func displayFileName(for attachment: MessageAttachment) -> String {

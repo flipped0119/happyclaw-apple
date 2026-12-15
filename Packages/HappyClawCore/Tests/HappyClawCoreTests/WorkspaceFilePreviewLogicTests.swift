@@ -62,7 +62,7 @@ struct WorkspaceFilePreviewLogicTests {
         ])
     }
 
-    @Test("CSV parser enforces maxRows cap while reporting totalRowCount and truncation")
+    @Test("CSV parser enforces maxRows cap (including 0) and preserves trailing empty cells")
     func enforcesCSVRowCap() {
         let lines = ["col1,col2"] + (1...12).map { "r\($0),\($0)" }
         let parsed = WorkspaceFilePreviewLogic.parseTabular(lines.joined(separator: "\n"), maxRows: 5)
@@ -72,6 +72,16 @@ struct WorkspaceFilePreviewLogicTests {
         #expect(parsed.rows.last == ["r5", "5"])
         #expect(parsed.totalRowCount == 12)
         #expect(parsed.isTruncated == true)
+
+        let zeroCap = WorkspaceFilePreviewLogic.parseTabular("a,b\n1,2\n3,4", maxRows: 0)
+        #expect(zeroCap.headers == ["a", "b"])
+        #expect(zeroCap.rows.isEmpty)
+        #expect(zeroCap.totalRowCount == 2)
+        #expect(zeroCap.isTruncated == true)
+
+        let trailingEmpty = WorkspaceFilePreviewLogic.parseTabular("a,b\n1,")
+        #expect(trailingEmpty.headers == ["a", "b"])
+        #expect(trailingEmpty.rows == [["1", ""]])
     }
 
     @Test("CSV parser handles empty input and unclosed quote without crashing")
@@ -117,17 +127,19 @@ struct WorkspaceFilePreviewLogicTests {
         #expect(WorkspaceFilePreviewLogic.isFilePlaceholderOnly("[文件: report.pdf]", attachments: [fileAttachment]) == true)
         #expect(WorkspaceFilePreviewLogic.isFilePlaceholderOnly("[文件：report.pdf]\n[文件: data.csv]", attachments: [fileAttachment]) == true)
         #expect(WorkspaceFilePreviewLogic.isFilePlaceholderOnly("  [File: report.pdf]  \n", attachments: [fileAttachment]) == true)
+        #expect(WorkspaceFilePreviewLogic.isFilePlaceholderOnly("[文件: report [v2].pdf]", attachments: [fileAttachment]) == true)
         #expect(WorkspaceFilePreviewLogic.isFilePlaceholderOnly("   ", attachments: [fileAttachment]) == true)
 
-        // Real prose stays visible.
+        // Real prose stays visible, including prose after a bracketed placeholder.
         #expect(WorkspaceFilePreviewLogic.isFilePlaceholderOnly("已生成报告，请查收：\n[文件: report.pdf]", attachments: [fileAttachment]) == false)
         #expect(WorkspaceFilePreviewLogic.isFilePlaceholderOnly("[文件: report.pdf] 已更新", attachments: [fileAttachment]) == false)
+        #expect(WorkspaceFilePreviewLogic.isFilePlaceholderOnly("[文件: a.pdf] 说明 [v2]", attachments: [fileAttachment]) == false)
         // Without a real file attachment, do not hide the text.
         #expect(WorkspaceFilePreviewLogic.isFilePlaceholderOnly("[文件: report.pdf]", attachments: [imageAttachment]) == false)
         #expect(WorkspaceFilePreviewLogic.isFilePlaceholderOnly("[文件: report.pdf]", attachments: nil) == false)
     }
 
-    @Test("Attachment path normalization allows timestamp colons and rejects traversal")
+    @Test("Attachment path normalization allows timestamp colons and rejects traversal, dot segments, and newlines")
     func normalizesAttachmentPaths() {
         #expect(WorkspaceFilePreviewLogic.relativeAttachmentPath("output/report.pdf") == "output/report.pdf")
         #expect(WorkspaceFilePreviewLogic.relativeAttachmentPath("./output/2026-12-15T10:30:00.csv") == "output/2026-12-15T10:30:00.csv")
@@ -135,6 +147,13 @@ struct WorkspaceFilePreviewLogicTests {
         #expect(WorkspaceFilePreviewLogic.relativeAttachmentPath("../secret.txt") == nil)
         #expect(WorkspaceFilePreviewLogic.relativeAttachmentPath("/etc/passwd") == nil)
         #expect(WorkspaceFilePreviewLogic.relativeAttachmentPath("a\\b.txt") == nil)
+        #expect(WorkspaceFilePreviewLogic.relativeAttachmentPath(".") == nil)
+        #expect(WorkspaceFilePreviewLogic.relativeAttachmentPath("./") == nil)
+        #expect(WorkspaceFilePreviewLogic.relativeAttachmentPath("output/.") == nil)
+        #expect(WorkspaceFilePreviewLogic.relativeAttachmentPath("output/") == nil)
+        #expect(WorkspaceFilePreviewLogic.relativeAttachmentPath("output//a.txt") == nil)
+        #expect(WorkspaceFilePreviewLogic.relativeAttachmentPath("a\nb.txt") == nil)
+        #expect(WorkspaceFilePreviewLogic.relativeAttachmentPath("a\rb.txt") == nil)
         #expect(WorkspaceFilePreviewLogic.relativeAttachmentPath("") == nil)
     }
 
@@ -144,9 +163,14 @@ struct WorkspaceFilePreviewLogicTests {
         #expect(WorkspaceFilePreviewLogic.displayFileName(for: attachment) == "summary.xlsx")
         #expect(WorkspaceFilePreviewLogic.displayDirectory(for: attachment) == "output/reports")
         #expect(WorkspaceFilePreviewLogic.fileExtensionBadge(for: "output/reports/summary.xlsx") == "XLSX")
-        #expect(WorkspaceFilePreviewLogic.formattedByteCount(attachment.size) == "1.5 MB")
+        #expect(WorkspaceFilePreviewLogic.formattedByteCount(0) == "0 B")
         #expect(WorkspaceFilePreviewLogic.formattedByteCount(512) == "512 B")
+        #expect(WorkspaceFilePreviewLogic.formattedByteCount(1023) == "1023 B")
+        #expect(WorkspaceFilePreviewLogic.formattedByteCount(1024) == "1 KB")
         #expect(WorkspaceFilePreviewLogic.formattedByteCount(2048) == "2 KB")
+        #expect(WorkspaceFilePreviewLogic.formattedByteCount(1_048_575) == "1024 KB")
+        #expect(WorkspaceFilePreviewLogic.formattedByteCount(1_048_576) == "1 MB")
+        #expect(WorkspaceFilePreviewLogic.formattedByteCount(attachment.size) == "1.5 MB")
         #expect(WorkspaceFilePreviewLogic.formattedByteCount(-1) == nil)
         #expect(WorkspaceFilePreviewLogic.symbolName(for: .other, path: "release.zip") == "doc.zipper")
         #expect(WorkspaceFilePreviewLogic.symbolName(for: .quickLook, path: "demo.mp4") == "film")
@@ -154,5 +178,9 @@ struct WorkspaceFilePreviewLogicTests {
         #expect(WorkspaceFilePreviewLogic.previewModeTitles(for: .json)?.primary == "格式化")
         #expect(WorkspaceFilePreviewLogic.previewModeTitles(for: .markdown)?.primary == "渲染")
         #expect(WorkspaceFilePreviewLogic.previewModeTitles(for: .text) == nil)
+
+        let extFromName = MessageAttachment(type: "file", data: "", mimeType: nil, name: "Q4 Report.pdf", path: "blobs/tmp_12345")
+        #expect(WorkspaceFilePreviewLogic.classificationSource(for: extFromName) == "Q4 Report.pdf")
+        #expect(WorkspaceFileKind.classify(WorkspaceFilePreviewLogic.classificationSource(for: extFromName)) == .pdf)
     }
 }

@@ -1,29 +1,23 @@
-import QuickLook
 import SwiftUI
-import UniformTypeIdentifiers
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
 /// Renders `send_file` attachments inside a chat message row as warm paper cards.
-/// Previewable files open `WorkspaceFilePreview` when tapping the card body and download+share/save
-/// when tapping the trailing action button; non-previewable archives/binaries download directly on tap.
+/// Carries zero per-cell presentation modifiers or download tasks: all preview, download, QuickLook,
+/// and export flows are dispatched to the list-scoped `ChatRowActionPresenter`.
 struct MessageFileAttachmentsView: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene: SceneSession?
     @Environment(\.hcPalette) private var palette
     @Environment(\.chatRowActionHandler) private var actionHandler
+    @Environment(\.chatFileDownloadingIDs) private var downloadingIDs
+    @Environment(\.chatFileDownloadedIDs) private var downloadedIDs
 
     let message: ChatMessage
     let attachments: [MessageAttachment]
     let alignTrailing: Bool
-
-    @State private var downloadingKeys: Set<String> = []
-    @State private var cachedURLs: [String: URL] = [:]
-    @State private var fallbackQuickLookURL: URL?
-    @State private var fallbackExportFile: HCExportableFile?
-    @State private var fallbackExporting = false
 
     private var indexedFiles: [(index: Int, item: MessageAttachment)] {
         attachments.enumerated().compactMap { idx, item in
@@ -35,55 +29,43 @@ struct MessageFileAttachmentsView: View {
         if !indexedFiles.isEmpty {
             VStack(alignment: alignTrailing ? .trailing : .leading, spacing: 8) {
                 ForEach(indexedFiles, id: \.index) { pair in
-                    fileCard(for: pair.item, rowKey: "\(pair.index)::\(pair.item.id)")
+                    fileCard(for: pair.item)
                 }
             }
             .frame(maxWidth: 360, alignment: alignTrailing ? .trailing : .leading)
-            .quickLookPreview($fallbackQuickLookURL)
-            .fileExporter(
-                isPresented: $fallbackExporting,
-                item: fallbackExportFile,
-                contentTypes: [.data],
-                defaultFilename: fallbackExportFile?.filename
-            ) { result in
-                if case .failure = result {
-                    store.showToast("保存文件失败")
-                }
-            }
-            .onChange(of: store.loginGeneration) { _, _ in
-                downloadingKeys.removeAll()
-                cachedURLs.removeAll()
-                fallbackQuickLookURL = nil
-                fallbackExportFile = nil
-                fallbackExporting = false
-            }
         }
     }
 
     @ViewBuilder
-    private func fileCard(for attachment: MessageAttachment, rowKey: String) -> some View {
+    private func fileCard(for attachment: MessageAttachment) -> some View {
         let displayName = WorkspaceFilePreviewLogic.displayFileName(for: attachment)
-        let rawPath = attachment.path ?? displayName
-        let kind = WorkspaceFileKind.classify(rawPath)
-        let extBadge = WorkspaceFilePreviewLogic.fileExtensionBadge(for: rawPath)
+        let classifySource = WorkspaceFilePreviewLogic.classificationSource(for: attachment)
+        let kind = WorkspaceFileKind.classify(classifySource)
+        let extBadge = WorkspaceFilePreviewLogic.fileExtensionBadge(for: classifySource)
         let sizeText = WorkspaceFilePreviewLogic.formattedByteCount(attachment.size)
         let directory = WorkspaceFilePreviewLogic.displayDirectory(for: attachment)
-        let isDownloading = downloadingKeys.contains(rowKey)
-        let isDownloaded = cachedURLs[rowKey].map { FileManager.default.fileExists(atPath: $0.path) } ?? false
         let target = resolvedTarget(for: attachment)
+        let isDownloading = target.map { downloadingIDs.contains($0.id) } ?? false
+        let isDownloaded = target.map { downloadedIDs.contains($0.id) } ?? false
         let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
 
         HStack(spacing: 0) {
             Button {
-                guard let target else {
-                    store.showToast("文件路径无效，无法打开")
-                    return
-                }
+                guard let target else { return }
                 HCHaptics.light()
-                if kind.isPreviewable {
-                    emitPreview(target)
-                } else {
-                    downloadAndPresent(target: target, rowKey: rowKey, mode: .export)
+                switch kind {
+                case .quickLook:
+                    actionHandler?.perform(ChatRowAction(
+                        message: message,
+                        kind: .downloadAndQuickLookFile(target, suggestedFilename: displayName)
+                    ))
+                case .other:
+                    actionHandler?.perform(ChatRowAction(
+                        message: message,
+                        kind: .downloadAndExportFile(target, suggestedFilename: displayName)
+                    ))
+                default:
+                    actionHandler?.perform(ChatRowAction(message: message, kind: .previewFile(target)))
                 }
             } label: {
                 HStack(spacing: 10) {
@@ -91,7 +73,7 @@ struct MessageFileAttachmentsView: View {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .fill(iconTint(for: kind).opacity(palette.isDark ? 0.22 : 0.13))
                             .frame(width: 40, height: 40)
-                        Image(systemName: WorkspaceFilePreviewLogic.symbolName(for: kind, path: rawPath))
+                        Image(systemName: WorkspaceFilePreviewLogic.symbolName(for: kind, path: classifySource))
                             .hcFont(.body, weight: .semibold)
                             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                             .foregroundStyle(iconTint(for: kind))
@@ -105,7 +87,12 @@ struct MessageFileAttachmentsView: View {
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
 
-                        metadataLine(extBadge: extBadge, sizeText: sizeText, directory: directory, isPreviewable: kind.isPreviewable)
+                        metadataLine(
+                            extBadge: extBadge,
+                            sizeText: sizeText,
+                            directory: directory,
+                            isPreviewable: kind.isPreviewable
+                        )
                     }
 
                     Spacer(minLength: 4)
@@ -116,7 +103,7 @@ struct MessageFileAttachmentsView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(target == nil || (!kind.isPreviewable && isDownloading))
+            .disabled(target == nil || ((kind == .other || kind == .quickLook) && isDownloading))
             .accessibilityLabel(kind.isPreviewable ? "预览文件 \(displayName)" : "下载文件 \(displayName)")
 
             Divider()
@@ -124,12 +111,12 @@ struct MessageFileAttachmentsView: View {
                 .overlay(palette.border.opacity(0.6))
 
             Button {
-                guard let target else {
-                    store.showToast("文件路径无效，无法下载")
-                    return
-                }
+                guard let target else { return }
                 HCHaptics.selection()
-                downloadAndPresent(target: target, rowKey: rowKey, mode: .export)
+                actionHandler?.perform(ChatRowAction(
+                    message: message,
+                    kind: .downloadAndExportFile(target, suggestedFilename: displayName)
+                ))
             } label: {
                 Group {
                     if isDownloading {
@@ -153,16 +140,40 @@ struct MessageFileAttachmentsView: View {
         .overlay(cardShape.strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75))
         .contextMenu {
             if let target {
-                if kind.isPreviewable {
+                if kind == .quickLook {
+                    Button("系统预览（QuickLook）", systemImage: "eye") {
+                        actionHandler?.perform(ChatRowAction(
+                            message: message,
+                            kind: .downloadAndQuickLookFile(target, suggestedFilename: displayName)
+                        ))
+                    }
+                    Button("查看文件详情", systemImage: "doc.text.magnifyingglass") {
+                        actionHandler?.perform(ChatRowAction(message: message, kind: .previewFile(target)))
+                    }
+                } else if kind.isPreviewable {
                     Button("打开预览", systemImage: "eye") {
-                        emitPreview(target)
+                        actionHandler?.perform(ChatRowAction(message: message, kind: .previewFile(target)))
+                    }
+                    Button("系统预览（QuickLook）", systemImage: "doc.viewfinder") {
+                        actionHandler?.perform(ChatRowAction(
+                            message: message,
+                            kind: .downloadAndQuickLookFile(target, suggestedFilename: displayName)
+                        ))
                     }
                 }
-                Button("系统预览（QuickLook）", systemImage: "doc.viewfinder") {
-                    downloadAndPresent(target: target, rowKey: rowKey, mode: .quickLook)
-                }
                 Button("下载并保存", systemImage: "square.and.arrow.down") {
-                    downloadAndPresent(target: target, rowKey: rowKey, mode: .export)
+                    actionHandler?.perform(ChatRowAction(
+                        message: message,
+                        kind: .downloadAndExportFile(target, suggestedFilename: displayName)
+                    ))
+                }
+                if kind == .other {
+                    Button("尝试系统预览", systemImage: "doc.viewfinder") {
+                        actionHandler?.perform(ChatRowAction(
+                            message: message,
+                            kind: .downloadAndQuickLookFile(target, suggestedFilename: displayName)
+                        ))
+                    }
                 }
                 Button("复制路径", systemImage: "doc.on.doc") {
                     HCClipboard.copy(target.path)
@@ -211,8 +222,7 @@ struct MessageFileAttachmentsView: View {
         switch kind {
         case .pdf: palette.danger
         case .csv: palette.success
-        case .json, .text, .markdown: palette.accent
-        case .image, .quickLook: palette.accent
+        case .json, .text, .markdown, .image, .quickLook: palette.accent
         case .other: palette.textSecondary
         }
     }
@@ -228,55 +238,5 @@ struct MessageFileAttachmentsView: View {
             fallbackWorkspaceJid: store.selectedWorkspaceJid,
             fallbackSessionId: store.selectedSessionId
         )
-    }
-
-    private func emitPreview(_ target: WorkspaceReviewTarget) {
-        actionHandler?.perform(ChatRowAction(message: message, kind: .previewFile(target)))
-    }
-
-    private enum DeliveryMode {
-        case export
-        case quickLook
-    }
-
-    private func downloadAndPresent(target: WorkspaceReviewTarget, rowKey: String, mode: DeliveryMode) {
-        if let existing = cachedURLs[rowKey], FileManager.default.fileExists(atPath: existing.path) {
-            deliver(url: existing, mode: mode)
-            return
-        }
-        guard !downloadingKeys.contains(rowKey) else { return }
-        downloadingKeys.insert(rowKey)
-
-        store.taskScope.spawn {
-            let url = await store.downloadReviewFile(target)
-            downloadingKeys.remove(rowKey)
-            guard store.reviewIsCurrent(target), !Task.isCancelled else { return }
-            guard let url else {
-                HCHaptics.error()
-                store.showToast(store.domainErrors[target.id] ?? "文件下载失败")
-                return
-            }
-            cachedURLs[rowKey] = url
-            HCHaptics.success()
-            deliver(url: url, mode: mode)
-        }
-    }
-
-    private func deliver(url: URL, mode: DeliveryMode) {
-        switch mode {
-        case .export:
-            if let actionHandler {
-                actionHandler.perform(ChatRowAction(message: message, kind: .exportFile(url)))
-            } else if !HCSystemFileShare.presentIfAvailable(url: url) {
-                fallbackExportFile = HCExportableFile(url: url)
-                fallbackExporting = true
-            }
-        case .quickLook:
-            if let actionHandler {
-                actionHandler.perform(ChatRowAction(message: message, kind: .quickLookFile(url)))
-            } else {
-                fallbackQuickLookURL = url
-            }
-        }
     }
 }

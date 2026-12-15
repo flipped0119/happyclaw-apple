@@ -68,9 +68,9 @@ public enum WorkspaceFileKind: Sendable, Equatable {
         self != .other
     }
 
-    /// Server's content endpoint allowlist. Other UTF-8 code can be previewed through download.
+    /// Server's text-content edit endpoint allowlist (excludes `.svg`, which previews via native QuickLook).
     public static func isEditable(_ path: String) -> Bool {
-        ["txt", "md", "json", "js", "ts", "jsx", "tsx", "css", "html", "xml", "py", "go", "rs", "java", "c", "cpp", "h", "sh", "yaml", "yml", "toml", "ini", "conf", "log", "csv", "svg"].contains((path as NSString).pathExtension.lowercased())
+        ["txt", "md", "json", "js", "ts", "jsx", "tsx", "css", "html", "xml", "py", "go", "rs", "java", "c", "cpp", "h", "sh", "yaml", "yml", "toml", "ini", "conf", "log", "csv"].contains((path as NSString).pathExtension.lowercased())
     }
 }
 

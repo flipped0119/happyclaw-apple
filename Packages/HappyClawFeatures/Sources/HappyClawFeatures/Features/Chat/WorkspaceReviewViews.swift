@@ -27,7 +27,6 @@ struct WorkspaceFilePreview: View {
     @State private var formattedJSON: FormattedJSONResult?
     @State private var showRawSource = false
     @State private var quickLookURL: URL?
-    @State private var didAutoPresentQuickLook = false
     @State private var exportFile: HCExportableFile?
     @State private var isExporting = false
     @State private var editing = false
@@ -75,7 +74,7 @@ struct WorkspaceFilePreview: View {
                             kind: kind,
                             fileSize: downloadedFileSize,
                             localURL: localURL,
-                            onQuickLook: { quickLookURL = localURL },
+                            onQuickLook: { presentQuickLook(localURL) },
                             onSave: { presentSave(localURL) }
                         )
                     }
@@ -85,8 +84,8 @@ struct WorkspaceFilePreview: View {
                 WorkspaceFileBottomBar(
                     localURL: localURL,
                     busy: busy,
-                    onDownload: { Task { await download(autoQuickLook: false) } },
-                    onQuickLook: { url in quickLookURL = url },
+                    onDownload: { Task { await download() } },
+                    onQuickLook: { url in presentQuickLook(url) },
                     onSave: { url in presentSave(url) }
                 )
             }
@@ -209,35 +208,40 @@ struct WorkspaceFilePreview: View {
         defer { loading = false }
         if kind.isTextBased {
             let value = await store.readReviewText(target)
-            guard store.reviewIsCurrent(target) else { return }
+            guard store.reviewIsCurrent(target), !Task.isCancelled else { return }
             if let value {
+                let (csv, json) = await computeStructuredPreview(for: value)
+                guard store.reviewIsCurrent(target), !Task.isCancelled else { return }
+                parsedCSV = csv
+                formattedJSON = json
                 text = value; draft = value; editing = false
-                await computeStructuredPreview(for: value)
+                // Invalidate any previously downloaded copy so Save/Share/QuickLook reflect reloaded text.
+                localURL = nil
+                downloadedFileSize = nil
             }
         } else {
-            await download(autoQuickLook: kind == .quickLook && !didAutoPresentQuickLook)
+            await download()
         }
     }
 
-    private func computeStructuredPreview(for content: String) async {
+    private func computeStructuredPreview(for content: String) async -> (ParsedTabularData?, FormattedJSONResult?) {
         let fileKind = kind
         let path = target.path
         if fileKind == .csv {
             let parsed = await OffMainWork.run(priority: .userInitiated) {
                 WorkspaceFilePreviewLogic.parseTabular(content, delimiter: WorkspaceFilePreviewLogic.csvDelimiter(for: path))
             }
-            guard store.reviewIsCurrent(target), !Task.isCancelled else { return }
-            parsedCSV = parsed
+            return (parsed, nil)
         } else if fileKind == .json {
             let formatted = await OffMainWork.run(priority: .userInitiated) {
                 WorkspaceFilePreviewLogic.formatJSON(content)
             }
-            guard store.reviewIsCurrent(target), !Task.isCancelled else { return }
-            formattedJSON = formatted
+            return (nil, formatted)
         }
+        return (nil, nil)
     }
 
-    private func download(autoQuickLook: Bool) async {
+    private func download() async {
         loading = true
         defer { loading = false }
         let url = await store.downloadReviewFile(target)
@@ -253,8 +257,17 @@ struct WorkspaceFilePreview: View {
         }
         downloadedFileSize = fileBytes
         localURL = url
-        if autoQuickLook {
-            didAutoPresentQuickLook = true
+    }
+
+    private func presentQuickLook(_ url: URL) {
+        if quickLookURL == url {
+            quickLookURL = nil
+            Task { @MainActor in
+                await Task.yield()
+                guard store.reviewIsCurrent(target) else { return }
+                quickLookURL = url
+            }
+        } else {
             quickLookURL = url
         }
     }
@@ -268,9 +281,14 @@ struct WorkspaceFilePreview: View {
         guard let text else { return }
         let submitted = draft
         if await store.saveReviewText(target, original: text, draft: submitted), store.reviewIsCurrent(target) {
+            let (csv, json) = await computeStructuredPreview(for: submitted)
+            guard store.reviewIsCurrent(target), !Task.isCancelled else { return }
+            parsedCSV = csv
+            formattedJSON = json
             self.text = submitted
             if draft == submitted { editing = false }
-            await computeStructuredPreview(for: submitted)
+            localURL = nil
+            downloadedFileSize = nil
         }
     }
 }

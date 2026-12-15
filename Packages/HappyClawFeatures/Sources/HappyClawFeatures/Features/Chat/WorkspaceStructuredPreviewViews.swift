@@ -35,24 +35,42 @@ struct WorkspaceStructuredModeBar: View {
 
 /// Horizontally and vertically scrollable table view for RFC 4180 CSV/TSV files.
 struct WorkspaceCSVTableView: View {
+    private static let maxRenderedColumns = 100
+
     @Environment(\.hcPalette) private var palette
     let data: ParsedTabularData
+    private let visibleColumnCount: Int
+    private let columnWidths: [CGFloat]
+    private let hasTruncatedColumns: Bool
 
-    private var columnWidths: [CGFloat] {
+    init(data: ParsedTabularData) {
+        self.data = data
+        let capped = min(data.headers.count, Self.maxRenderedColumns)
+        self.visibleColumnCount = capped
+        self.hasTruncatedColumns = data.headers.count > capped
+
         let sampleRows = data.rows.prefix(40)
-        return data.headers.enumerated().map { col, header in
-            var maxChars = header.count
+        self.columnWidths = (0..<capped).map { col in
+            var maxPoints = Self.estimatedTextWidth(data.headers[col])
             for row in sampleRows where col < row.count {
-                let firstLineLength = row[col].split(separator: "\n", maxSplits: 1).first?.count ?? 0
-                if firstLineLength > maxChars { maxChars = firstLineLength }
+                let firstLine = row[col].split(separator: "\n", maxSplits: 1).first.map(String.init) ?? ""
+                let w = Self.estimatedTextWidth(firstLine)
+                if w > maxPoints { maxPoints = w }
             }
-            let estimated = CGFloat(maxChars) * 8.5 + 24
-            return min(240, max(84, estimated))
+            return min(240, max(84, maxPoints + 24))
         }
     }
 
+    private static func estimatedTextWidth(_ text: String) -> CGFloat {
+        var points: CGFloat = 0
+        for scalar in text.unicodeScalars {
+            points += scalar.value >= 0x2E80 ? 14.0 : 8.5
+            if points >= 240 { break }
+        }
+        return points
+    }
+
     var body: some View {
-        let widths = columnWidths
         VStack(alignment: .leading, spacing: 0) {
             ScrollView([.horizontal, .vertical]) {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
@@ -62,13 +80,17 @@ struct WorkspaceCSVTableView: View {
                                 Text("\(rowIndex + 1)")
                                     .hcFont(.caption)
                                     .monospacedDigit()
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                                     .foregroundStyle(palette.textMuted)
-                                    .frame(width: 44, alignment: .trailing)
+                                    .frame(width: 48, alignment: .trailing)
                                     .padding(.trailing, 8)
                                     .padding(.vertical, 8)
                                     .accessibilityHidden(true)
 
-                                ForEach(Array(widths.enumerated()), id: \.offset) { col, width in
+                                ForEach(0..<visibleColumnCount, id: \.self) { col in
+                                    let width = col < columnWidths.count ? columnWidths[col] : 120
                                     let cellText = col < row.count ? row[col] : ""
                                     Text(cellText.isEmpty ? " " : cellText)
                                         .hcFont(.meta)
@@ -91,13 +113,16 @@ struct WorkspaceCSVTableView: View {
                         HStack(alignment: .center, spacing: 0) {
                             Text("#")
                                 .hcFont(.caption, weight: .semibold)
+                                .lineLimit(1)
+                                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                                 .foregroundStyle(palette.textMuted)
-                                .frame(width: 44, alignment: .trailing)
+                                .frame(width: 48, alignment: .trailing)
                                 .padding(.trailing, 8)
                                 .padding(.vertical, 10)
 
-                            ForEach(Array(data.headers.enumerated()), id: \.offset) { col, header in
-                                let width = col < widths.count ? widths[col] : 120
+                            ForEach(0..<visibleColumnCount, id: \.self) { col in
+                                let width = col < columnWidths.count ? columnWidths[col] : 120
+                                let header = col < data.headers.count ? data.headers[col] : ""
                                 Text(header.isEmpty ? "列 \(col + 1)" : header)
                                     .hcFont(.meta, weight: .semibold)
                                     .foregroundStyle(palette.textPrimary)
@@ -117,11 +142,11 @@ struct WorkspaceCSVTableView: View {
                 }
             }
 
-            if data.isTruncated {
+            if data.isTruncated || hasTruncatedColumns {
                 HStack(spacing: 6) {
                     Image(systemName: "info.circle")
                         .hcFont(.caption)
-                    Text("表格视图仅展示前 \(data.rows.count) 行（共 \(data.totalRowCount) 行），可切换源码或下载查看完整内容。")
+                    Text(truncationBannerText)
                         .hcFont(.caption)
                 }
                 .foregroundStyle(palette.textSecondary)
@@ -132,9 +157,23 @@ struct WorkspaceCSVTableView: View {
             }
         }
     }
+
+    private var truncationBannerText: String {
+        switch (data.isTruncated, hasTruncatedColumns) {
+        case (true, true):
+            return "表格视图仅展示前 \(data.rows.count) 行、前 \(visibleColumnCount) 列（共 \(data.totalRowCount) 行 · \(data.headers.count) 列），可切换源码或下载查看完整内容。"
+        case (true, false):
+            return "表格视图仅展示前 \(data.rows.count) 行（共 \(data.totalRowCount) 行），可切换源码或下载查看完整内容。"
+        case (false, true):
+            return "表格视图仅展示前 \(visibleColumnCount) 列（共 \(data.headers.count) 列），可切换源码或下载查看完整内容。"
+        case (false, false):
+            return ""
+        }
+    }
 }
 
-/// Download-ready card for QuickLook-capable formats (Office, iWork, media, SVG, USDZ) and `.other` binaries.
+/// Download-ready card for QuickLook-capable formats (Office, iWork, media, SVG, USDZ),
+/// oversized/non-UTF-8 text files downloaded as fallback, and `.other` binaries.
 struct WorkspaceQuickLookCardView: View {
     @Environment(\.hcPalette) private var palette
     let path: String
@@ -149,6 +188,20 @@ struct WorkspaceQuickLookCardView: View {
         return name.isEmpty ? localURL.lastPathComponent : name
     }
 
+    private var descriptionText: String {
+        if kind == .quickLook {
+            return "使用系统快速查看（QuickLook）直接预览此文件，支持标记、分享与存储到“文件”。"
+        }
+        if kind.isTextBased {
+            return "文件体积超过内嵌预览上限或非 UTF-8 编码，已下载到本地，可使用系统预览或保存后查看。"
+        }
+        return "文件已下载到本地，此格式不支持内嵌预览，可直接保存或通过系统分享在其他 App 中打开。"
+    }
+
+    private var prefersQuickLookPrimary: Bool {
+        kind == .quickLook || kind.isTextBased
+    }
+
     var body: some View {
         let extBadge = WorkspaceFilePreviewLogic.fileExtensionBadge(for: path)
         let sizeText = WorkspaceFilePreviewLogic.formattedByteCount(fileSize)
@@ -160,8 +213,10 @@ struct WorkspaceQuickLookCardView: View {
                     .frame(width: 72, height: 72)
                 Image(systemName: WorkspaceFilePreviewLogic.symbolName(for: kind, path: path))
                     .hcScaledFont(size: 30, weight: .semibold)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .foregroundStyle(palette.accent)
             }
+            .accessibilityHidden(true)
 
             VStack(spacing: 6) {
                 Text(fileName)
@@ -191,16 +246,14 @@ struct WorkspaceQuickLookCardView: View {
                 }
             }
 
-            Text(kind == .quickLook
-                 ? "使用系统快速查看（QuickLook）直接预览此文件，支持标记、分享与存储到“文件”。"
-                 : "文件已下载到本地，此格式不支持内嵌预览，可直接保存或通过系统分享在其他 App 中打开。")
+            Text(descriptionText)
                 .hcFont(.meta)
                 .foregroundStyle(palette.textSecondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 320)
 
             VStack(spacing: 10) {
-                if kind == .quickLook {
+                if prefersQuickLookPrimary {
                     Button {
                         HCHaptics.light()
                         onQuickLook()

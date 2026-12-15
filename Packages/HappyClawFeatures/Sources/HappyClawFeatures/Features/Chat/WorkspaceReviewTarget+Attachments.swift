@@ -10,8 +10,10 @@ import UIKit
 
 extension WorkspaceReviewTarget {
     /// Builds a `WorkspaceReviewTarget` for a `send_file` attachment.
-    /// The attachment's own `agentId` takes precedence over the parsed/active session ID so switching
-    /// sessions or inspecting worktree messages never resolves against the wrong checkout.
+    /// - The attachment's own `agentId` takes precedence over the parsed/active session ID so switching
+    ///   sessions or inspecting worktree messages never resolves against the wrong checkout.
+    /// - `fallbackSessionId` is only used when the message belongs to the same workspace as the fallback,
+    ///   preventing cross-workspace workspace-level messages from borrowing an unrelated worktree ID.
     public static func forFileAttachment(
         _ attachment: MessageAttachment,
         chatJid: String,
@@ -34,10 +36,11 @@ extension WorkspaceReviewTarget {
         guard let workspaceJid else { return nil }
 
         let explicitAgent = attachment.agentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sameWorkspaceAsFallback = parsedWorkspace.isEmpty || parsedWorkspace == fallbackWorkspaceJid
         let resolvedSessionId: String? = {
             if let explicitAgent, !explicitAgent.isEmpty { return explicitAgent }
             if let parsedSession, !parsedSession.isEmpty { return parsedSession }
-            if let fallbackSessionId, !fallbackSessionId.isEmpty { return fallbackSessionId }
+            if sameWorkspaceAsFallback, let fallbackSessionId, !fallbackSessionId.isEmpty { return fallbackSessionId }
             return nil
         }()
 
@@ -69,16 +72,48 @@ struct HCExportableFile: Transferable, Sendable, Equatable {
     }
 }
 
-/// Presents the native system share sheet on UIKit platforms (includes "Save to Files", AirDrop, etc.)
-/// and returns `false` on AppKit or when no presenter is available so callers fall back to `.fileExporter`.
+/// Presents the native system share sheet on UIKit platforms (includes "Save to Files", AirDrop, etc.).
+/// Never silently drops a presentation during an active modal/context-menu transition, and pins
+/// presentation to the caller's own `UIWindow` on multi-window iPadOS.
 @MainActor
 enum HCSystemFileShare {
-    @discardableResult
-    static func presentIfAvailable(url: URL) -> Bool {
-        #if canImport(UIKit)
-        guard let presenter = activeTopmostViewController() else { return false }
+    enum PresentationResult: Equatable {
+        case presented
+        case busyTransitioning
+        case unavailable
+    }
+
+    #if canImport(UIKit)
+    static func isTransitionBusy(in hostWindow: UIWindow?) -> Bool {
+        guard let root = resolvedWindow(hostWindow)?.rootViewController else { return false }
+        var top = root
+        while let next = top.presentedViewController {
+            if next.isBeingDismissed || next.isBeingPresented || next.transitionCoordinator != nil {
+                return true
+            }
+            top = next
+        }
+        return top.isBeingDismissed || top.isBeingPresented || top.transitionCoordinator != nil
+    }
+
+    static func presentIfAvailable(url: URL, in hostWindow: UIWindow?) -> PresentationResult {
+        guard let root = resolvedWindow(hostWindow)?.rootViewController else { return .unavailable }
+        var top = root
+        while let next = top.presentedViewController {
+            if next.isBeingDismissed || next.isBeingPresented || next.transitionCoordinator != nil {
+                return .busyTransitioning
+            }
+            top = next
+        }
+        if top.presentedViewController != nil
+            || top.isBeingDismissed
+            || top.isBeingPresented
+            || top.transitionCoordinator != nil {
+            return .busyTransitioning
+        }
+
         let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        if let popover = controller.popoverPresentationController, let sourceView = presenter.view {
+        if let popover = controller.popoverPresentationController, let sourceView = top.view {
             popover.sourceView = sourceView
             popover.sourceRect = CGRect(
                 x: sourceView.bounds.midX,
@@ -88,23 +123,47 @@ enum HCSystemFileShare {
             )
             popover.permittedArrowDirections = []
         }
-        presenter.present(controller, animated: true)
-        return true
-        #else
-        return false
-        #endif
+        top.present(controller, animated: true)
+        return .presented
     }
 
-    #if canImport(UIKit)
-    private static func activeTopmostViewController() -> UIViewController? {
+    private static func resolvedWindow(_ hostWindow: UIWindow?) -> UIWindow? {
+        if let hostWindow { return hostWindow }
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let preferredScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
-        let keyWindow = preferredScene?.windows.first(where: \.isKeyWindow) ?? preferredScene?.windows.first
-        guard var top = keyWindow?.rootViewController else { return nil }
-        while let next = top.presentedViewController, !next.isBeingDismissed {
-            top = next
-        }
-        return top
+        return preferredScene?.windows.first(where: \.isKeyWindow) ?? preferredScene?.windows.first
     }
+    #else
+    static func isTransitionBusy() -> Bool { false }
+
+    static func presentIfAvailable(url: URL) -> PresentationResult { .unavailable }
     #endif
 }
+
+#if canImport(UIKit)
+/// Zero-sized background probe that captures the hosting `UIWindow` for multi-window iPadOS presentation.
+struct HCUIWindowProbe: UIViewRepresentable {
+    let onWindow: @MainActor (UIWindow?) -> Void
+
+    func makeUIView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.isHidden = true
+        view.isUserInteractionEnabled = false
+        view.onWindow = onWindow
+        return view
+    }
+
+    func updateUIView(_ uiView: ProbeView, context: Context) {
+        uiView.onWindow = onWindow
+        onWindow(uiView.window)
+    }
+
+    final class ProbeView: UIView {
+        var onWindow: (@MainActor (UIWindow?) -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onWindow?(window)
+        }
+    }
+}
+#endif
