@@ -500,6 +500,7 @@ struct AccountSettingsView: View {
     @State private var pendingScannedPairingLink: HCPairingLink?
     @State private var showServerLogin = false
     @State private var bookmarkURL = ""
+    @State private var isSendingTestPush = false
 
     private var appVersionDisplay: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.3.0"
@@ -679,6 +680,19 @@ struct AccountSettingsView: View {
                         pushCenter.authorizationState == .authorized ? "重新同步 APNs 令牌" : "开启 APNs 远程推送",
                         systemImage: "bell.badge"
                     )
+                }
+                if pushCenter.deviceTokenHex != nil {
+                    Button {
+                        guard !isSendingTestPush, let account = environment.currentSession else { return }
+                        isSendingTestPush = true
+                        Task {
+                            defer { isSendingTestPush = false }
+                            await account.sendTestAPNsPush()
+                        }
+                    } label: {
+                        Label(isSendingTestPush ? "正在发送测试推送…" : "发送测试推送", systemImage: "paperplane")
+                    }
+                    .disabled(isSendingTestPush)
                 }
                 if let token = pushCenter.deviceTokenHex {
                     Button {

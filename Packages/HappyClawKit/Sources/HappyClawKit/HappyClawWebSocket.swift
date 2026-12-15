@@ -331,20 +331,21 @@ public actor HappyClawWebSocketClient {
 
     /// Foreground liveness probe: when the socket looks connected after returning from the
     /// background, verify it with a short WebSocket ping instead of unconditionally tearing down
-    /// a healthy connection. Only cycles the transport if the ping fails or times out (half-open
-    /// TCP after long suspension). If already in backoff, wakes immediately just like `resume()`.
-    public func probeOrResume(timeout: Duration = .milliseconds(1_500)) async {
-        guard !isStopped else { return }
+    /// a healthy connection. Returns `true` if the live socket stayed open (pong succeeded), or
+    /// `false` if it was dead/cycled/woken/cancelled and a reconnect or other path handles it.
+    @discardableResult
+    public func probeOrResume(timeout: Duration = .milliseconds(1_500)) async -> Bool {
+        guard !isStopped else { return false }
         if let sleep = backoffSleepTask {
             backoffResetRequested = true
             wakeFromBackoffRequested = true
             sleep.cancel()
-            return
+            return false
         }
-        guard isTransportConnected, let transport = activeTransport else { return }
+        guard isTransportConnected, let transport = activeTransport else { return false }
         let probedGeneration = connectionGeneration
         let probedTransportGen = transportGeneration
-        guard probingTransportGeneration != probedTransportGen else { return }
+        guard probingTransportGeneration != probedTransportGen else { return false }
         probingTransportGeneration = probedTransportGen
         defer {
             if probingTransportGeneration == probedTransportGen {
@@ -353,19 +354,21 @@ public actor HappyClawWebSocketClient {
         }
         do {
             try await transport.probePing(timeout: timeout)
+            return !isStopped && probedGeneration == connectionGeneration && probedTransportGen == transportGeneration && isTransportConnected
         } catch is CancellationError {
             // Cancelled (e.g. app returned to background before pong arrived): leave the live socket alone.
-            return
+            return false
         } catch {
             guard !isStopped,
                   probedGeneration == connectionGeneration,
                   probedTransportGen == transportGeneration,
                   isTransportConnected,
-                  activeTransport != nil else { return }
+                  activeTransport != nil else { return false }
             backoffResetRequested = true
             immediateReconnectRequested = true
             isTransportConnected = false
             transport.close()
+            return false
         }
     }
 

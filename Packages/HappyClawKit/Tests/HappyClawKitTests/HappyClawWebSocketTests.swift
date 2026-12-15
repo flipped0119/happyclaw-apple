@@ -1002,14 +1002,16 @@ struct HappyClawWebSocketTests {
             return
         }
 
-        // 2. Foreground probe with healthy pong: MUST NOT close or reconnect.
-        await client.probeOrResume(timeout: .milliseconds(200))
+        // 2. Foreground probe with healthy pong: MUST NOT close or reconnect, returns true.
+        let stayedAlive = await client.probeOrResume(timeout: .milliseconds(200))
+        #expect(stayedAlive == true)
         #expect(attemptCounter.withLock { $0 } == 1)
         #expect(closeCounter.value == 0)
 
-        // 3. Foreground probe when socket is half-open (ping times out): MUST cycle immediately.
+        // 3. Foreground probe when socket is half-open (ping times out): MUST cycle immediately, returns false.
         firstPingFail.withLock { $0 = true }
-        await client.probeOrResume(timeout: .milliseconds(200))
+        let afterTimeout = await client.probeOrResume(timeout: .milliseconds(200))
+        #expect(afterTimeout == false)
 
         var sawDisconnected = false
         var sawReconnected = false
@@ -1049,7 +1051,8 @@ struct HappyClawWebSocketTests {
         let created = Mutex<Int>(0)
         let closedIDs = Mutex<[Int]>([])
         let gate = Mutex<CheckedContinuation<Void, any Error>?>(nil)
-        let probeStarted = Mutex<CheckedContinuation<Void, Never>?>(nil)
+        let (probeStartedStream, probeStartedCont) = AsyncStream<Void>.makeStream()
+        var probeStartedIter = probeStartedStream.makeAsyncIterator()
 
         let client = HappyClawWebSocketClient(
             baseURL: URL(string: "https://claw.example.com")!,
@@ -1064,7 +1067,7 @@ struct HappyClawWebSocketTests {
                             try await withTaskCancellationHandler {
                                 try await withCheckedThrowingContinuation { cont in
                                     gate.withLock { $0 = cont }
-                                    probeStarted.withLock { let c = $0; $0 = nil; return c }?.resume()
+                                    probeStartedCont.yield(())
                                 }
                             } onCancel: {
                                 gate.withLock { let c = $0; $0 = nil; return c }?.resume(throwing: CancellationError())
@@ -1085,21 +1088,15 @@ struct HappyClawWebSocketTests {
         }
 
         // 1. Cancelling a probe mid-flight must NOT close transport #1.
-        let waitStart1 = Task {
-            await withCheckedContinuation { cont in probeStarted.withLock { $0 = cont } }
-        }
         let cancelledProbe = Task { await client.probeOrResume(timeout: .seconds(5)) }
-        await waitStart1.value
+        _ = await probeStartedIter.next()
         cancelledProbe.cancel()
-        await cancelledProbe.value
+        #expect(await cancelledProbe.value == false)
         #expect(closedIDs.withLock { $0 }.isEmpty)
 
         // 2. Stale transport #1 probe failing AFTER transport #2 has connected must NOT poison transport #2.
-        let waitStart2 = Task {
-            await withCheckedContinuation { cont in probeStarted.withLock { $0 = cont } }
-        }
         let staleProbe = Task { await client.probeOrResume(timeout: .seconds(5)) }
-        await waitStart2.value
+        _ = await probeStartedIter.next()
         // Cycle transport #1 -> transport #2 comes online under the same connectionGeneration.
         await client.resume()
         while let ev = await iterator.next() {
@@ -1108,7 +1105,7 @@ struct HappyClawWebSocketTests {
         #expect(created.withLock { $0 } == 2)
         // Now fail the old transport #1's suspended probe with a non-cancellation URLError.
         gate.withLock { let c = $0; $0 = nil; return c }?.resume(throwing: URLError(.cancelled))
-        await staleProbe.value
+        #expect(await staleProbe.value == false)
 
         // Transport #2 must still be connected and responsive to explicit `resume()` -> transport #3.
         #expect(!closedIDs.withLock { $0 }.contains(2))

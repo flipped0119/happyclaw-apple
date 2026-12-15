@@ -240,10 +240,34 @@ public struct WorkflowRunSnapshot: Codable, Sendable, Equatable, Identifiable {
 
 public struct APNsRegistrationResult: Sendable, Equatable {
     public let serverAccepted: Bool
+    /// `false` when the server saved the token but has no APNs credentials/relay configured yet.
+    public let serverConfigured: Bool?
+    public let mode: String?
     public let message: String
 
-    public init(serverAccepted: Bool, message: String) {
+    public init(
+        serverAccepted: Bool,
+        serverConfigured: Bool? = nil,
+        mode: String? = nil,
+        message: String
+    ) {
         self.serverAccepted = serverAccepted
+        self.serverConfigured = serverConfigured
+        self.mode = mode
+        self.message = message
+    }
+}
+
+public struct APNsTestPushResult: Sendable, Equatable {
+    public let delivered: Bool
+    public let attempted: Int
+    public let deliveredCount: Int
+    public let message: String
+
+    public init(delivered: Bool, attempted: Int = 0, deliveredCount: Int = 0, message: String) {
+        self.delivered = delivered
+        self.attempted = attempted
+        self.deliveredCount = deliveredCount
         self.message = message
     }
 }
@@ -304,9 +328,11 @@ extension HappyClawAPIClient {
         }
         struct RegisterResponse: Decodable {
             let success: Bool?
+            let configured: Bool?
+            let mode: String?
         }
         do {
-            let _: RegisterResponse = try await request(
+            let response: RegisterResponse = try await request(
                 "POST",
                 path: "/api/push/apns/register",
                 body: RegisterBody(
@@ -316,7 +342,21 @@ extension HappyClawAPIClient {
                     environment: environment
                 )
             )
-            return APNsRegistrationResult(serverAccepted: true, message: "APNs 设备令牌已注册到服务端")
+            if response.configured == false {
+                return APNsRegistrationResult(
+                    serverAccepted: true,
+                    serverConfigured: false,
+                    mode: response.mode,
+                    message: "设备令牌已保存，但服务端尚未配置 APNs 密钥（需设置 APNS_KEY_PATH / APNS_KEY_ID / APNS_TEAM_ID 或 APNS_RELAY_URL）"
+                )
+            }
+            let modeSuffix = response.mode.map { "（\($0)）" } ?? ""
+            return APNsRegistrationResult(
+                serverAccepted: true,
+                serverConfigured: response.configured,
+                mode: response.mode,
+                message: "APNs 设备令牌已注册到服务端\(modeSuffix)"
+            )
         } catch let HappyClawAPIError.serverError(status, _, _, _, _) where status == 404 || status == 405 {
             return APNsRegistrationResult(
                 serverAccepted: false,
@@ -326,6 +366,55 @@ extension HappyClawAPIClient {
             return APNsRegistrationResult(
                 serverAccepted: false,
                 message: "APNs 服务端同步暂未成功：\(error.localizedDescription)"
+            )
+        }
+    }
+
+    public func sendTestAPNsPush() async -> APNsTestPushResult {
+        struct TestResponse: Decodable {
+            let success: Bool?
+            let attempted: Int?
+            let delivered: Int?
+        }
+        do {
+            let res: TestResponse = try await request("POST", path: "/api/push/apns/test")
+            let attempted = res.attempted ?? 0
+            let delivered = res.delivered ?? 0
+            if res.success == true || delivered > 0 {
+                return APNsTestPushResult(
+                    delivered: true,
+                    attempted: attempted,
+                    deliveredCount: delivered,
+                    message: "已发送测试推送（送达 \(delivered)/\(max(attempted, delivered)) 台设备）"
+                )
+            }
+            return APNsTestPushResult(
+                delivered: false,
+                attempted: attempted,
+                deliveredCount: delivered,
+                message: attempted == 0
+                    ? "服务端尚未登记当前设备令牌，请先点击「重新同步 APNs 令牌」"
+                    : "测试推送未送达（尝试 \(attempted) 台，成功 0 台），请检查服务端 APNs 日志"
+            )
+        } catch let HappyClawAPIError.serverError(status, msg, _, _, _) where status == 503 {
+            return APNsTestPushResult(
+                delivered: false,
+                message: "服务端尚未配置 APNs 密钥：\(msg)"
+            )
+        } catch let HappyClawAPIError.serverError(status, _, _, _, _) where status == 429 {
+            return APNsTestPushResult(
+                delivered: false,
+                message: "测试推送过于频繁，请 1 分钟后再试"
+            )
+        } catch let HappyClawAPIError.serverError(status, _, _, _, _) where status == 404 || status == 405 {
+            return APNsTestPushResult(
+                delivered: false,
+                message: "当前服务端尚未支持 /api/push/apns/test 接口"
+            )
+        } catch {
+            return APNsTestPushResult(
+                delivered: false,
+                message: "测试推送失败：\(error.localizedDescription)"
             )
         }
     }

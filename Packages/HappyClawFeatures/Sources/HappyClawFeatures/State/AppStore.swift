@@ -1288,7 +1288,7 @@ public final class AppStore {
         if result.serverAccepted { registeredAPNsToken = deviceTokenHex }
         APNsPushCenter.shared.updateServerRegistrationMessage(result.message)
         if result.serverAccepted {
-            showToast("APNs 推送已激活")
+            showToast(result.serverConfigured == false ? "令牌已同步，但服务端未配置 APNs 密钥" : "APNs 推送已激活")
         }
     }
 
