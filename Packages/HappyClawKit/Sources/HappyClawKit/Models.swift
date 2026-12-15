@@ -347,78 +347,8 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
 
 // MARK: - Messages & Context
 
-public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
-    public let type: String
-    public let data: String
-    public let mimeType: String?
-    public let name: String?
-    public let hasOriginal: Bool?
-    public let originalBytes: Int?
+// MessageAttachment lives in MessageAttachment.swift.
 
-    /// Lazily derived and shared across value copies; JSON decoding does no image decoding or hashing.
-    private let digestStorage: AttachmentDigest
-    public var contentDigest: String { digestStorage.value }
-
-    enum CodingKeys: String, CodingKey {
-        case type, data, mimeType, name, hasOriginal, originalBytes
-    }
-
-    public var id: String { "\(type):\(mimeType ?? ""):\(contentDigest)" }
-
-    public init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            type: (try? container.decodeIfPresent(String.self, forKey: .type)) ?? "",
-            data: (try? container.decodeIfPresent(String.self, forKey: .data)) ?? "",
-            mimeType: try? container.decodeIfPresent(String.self, forKey: .mimeType),
-            name: try? container.decodeIfPresent(String.self, forKey: .name),
-            hasOriginal: try? container.decodeIfPresent(Bool.self, forKey: .hasOriginal),
-            originalBytes: try? container.decodeIfPresent(Int.self, forKey: .originalBytes)
-        )
-    }
-
-    public var isImage: Bool {
-        (type == "image" || (mimeType?.hasPrefix("image/") ?? false))
-            && (!data.isEmpty || hasOriginal == true)
-    }
-
-    public var decodedData: Data? {
-        Data(base64Encoded: data, options: .ignoreUnknownCharacters)
-    }
-
-    public init(
-        type: String = "image",
-        data: String,
-        mimeType: String? = "image/jpeg",
-        name: String? = nil,
-        hasOriginal: Bool? = nil,
-        originalBytes: Int? = nil
-    ) {
-        self.type = type
-        self.data = data
-        self.mimeType = mimeType
-        self.name = name
-        self.hasOriginal = hasOriginal
-        self.originalBytes = originalBytes
-        self.digestStorage = AttachmentDigest(data)
-    }
-}
-
-private final class AttachmentDigest: @unchecked Sendable, Equatable {
-    private let source: String
-    private let lock = NSLock()
-    private var cached: String?
-    init(_ source: String) { self.source = source }
-    static func == (lhs: AttachmentDigest, rhs: AttachmentDigest) -> Bool { lhs === rhs || lhs.source == rhs.source }
-    var value: String {
-        lock.lock(); defer { lock.unlock() }
-        if let cached { return cached }
-        let bytes = Data(base64Encoded: source, options: .ignoreUnknownCharacters) ?? Data(source.utf8)
-        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-        cached = digest
-        return digest
-    }
-}
 
 public struct OutgoingImageAttachment: Codable, Sendable, Equatable, Identifiable {
     public let id: String

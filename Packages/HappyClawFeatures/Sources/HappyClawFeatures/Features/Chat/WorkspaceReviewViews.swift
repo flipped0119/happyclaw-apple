@@ -1,5 +1,7 @@
 import SwiftUI
 import PDFKit
+import QuickLook
+import UniformTypeIdentifiers
 import HappyClawCore
 import HappyClawKit
 import HappyClawDesignSystem
@@ -13,12 +15,23 @@ import AppKit
 struct WorkspaceFilePreview: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
+    @Environment(\.hcPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     let target: WorkspaceReviewTarget
+    var onFileMutated: (@MainActor (String) -> Void)? = nil
+    @State private var loadedTargetID: String?
+    @State private var loadRequest = UUID()
     @State private var text: String?
     @State private var draft = ""
     @State private var localURL: URL?
+    @State private var downloadedFileSize: Int?
     @State private var previewBitmap: ChatBitmap?
+    @State private var parsedCSV: ParsedTabularData?
+    @State private var formattedJSON: FormattedJSONResult?
+    @State private var showRawSource = false
+    @State private var quickLookURL: URL?
+    @State private var exportFile: HCExportableFile?
+    @State private var isExporting = false
     @State private var editing = false
     @State private var loading = false
     @State private var confirmDelete = false
@@ -26,9 +39,16 @@ struct WorkspaceFilePreview: View {
     @State private var confirmDiscard = false
     @State private var closeAfterDiscard = false
     @State private var localError: String?
-    private var kind: WorkspaceFileKind { .classify(target.path) }
+    private var kind: WorkspaceFileKind { .classify(target.classificationPath) }
     private var dirty: Bool { editing && draft != text }
     private var busy: Bool { loading || store.workflowBusyKeys.contains(target.id) }
+    private var modeTitles: (primary: String, raw: String)? { WorkspaceFilePreviewLogic.previewModeTitles(for: kind) }
+    private var modeSummary: String? {
+        if kind == .csv, let parsedCSV, !parsedCSV.headers.isEmpty {
+            return "\(parsedCSV.totalRowCount) 行 · \(parsedCSV.totalColumnCount) 列"
+        }
+        return nil
+    }
 
     var body: some View {
         NavigationStack {
@@ -44,33 +64,36 @@ struct WorkspaceFilePreview: View {
                     Text("保存前会检查远端内容；服务器暂不支持原子版本校验。")
                         .font(.caption).foregroundStyle(.secondary).padding(.horizontal)
                 } else if let text {
-                    ScrollView {
-                        if kind == .markdown {
-                            let sessionKey = target.sessionId.map { SessionAddress.runtimeJid(workspaceJid: target.workspaceJid, sessionId: $0) } ?? target.workspaceJid
-                            let baseDir = (target.path as NSString).deletingLastPathComponent
-                            MarkdownProseText(content: text, browserURL: store.reviewBrowserURL)
-                                .environment(\.markdownImageSessionKey, sessionKey)
-                                .environment(\.markdownImageBaseDirectory, baseDir.isEmpty || baseDir == "." ? nil : baseDir)
-                                .padding()
-                        } else { NumberedCodeView(code: text, language: (target.path as NSString).pathExtension).padding() }
+                    if let modeTitles {
+                        WorkspaceStructuredModeBar(titles: modeTitles, showRawSource: $showRawSource, summary: modeSummary)
                     }
+                    structuredTextBody(text)
                 } else if let localURL {
                     if kind == .pdf { PDFFileView(url: localURL) }
                     else if kind == .image { imagePreview(localURL) }
-                    else { ContentUnavailableView("文件已下载", systemImage: "doc", description: Text("使用下方分享按钮，在其他 App 中查看此类型。")) }
+                    else {
+                        WorkspaceQuickLookCardView(
+                            title: target.title,
+                            classificationPath: target.classificationPath,
+                            kind: kind,
+                            fileSize: downloadedFileSize,
+                            busy: busy,
+                            onQuickLook: { presentQuickLook(localURL) },
+                            onSave: { presentSave(localURL) }
+                        )
+                    }
                 } else if !loading {
                     ContentUnavailableView("未能读取文件", systemImage: "doc.questionmark", description: Text(error ?? "请重新加载，或下载后分享。"))
                 }
-                HStack {
-                    Button("下载文件", systemImage: "arrow.down.to.line") { Task { await download() } }
-                        .frame(minHeight: 44).disabled(busy)
-                    Spacer()
-                    if let localURL {
-                        ShareLink(item: localURL) { Label("分享文件", systemImage: "square.and.arrow.up") }.frame(minHeight: 44)
-                    }
-                }.padding(.horizontal)
+                WorkspaceFileBottomBar(
+                    localURL: localURL,
+                    busy: busy,
+                    onDownload: { Task { await download() } },
+                    onQuickLook: { url in presentQuickLook(url) },
+                    onSave: { url in presentSave(url) }
+                )
             }
-            .navigationTitle((target.path as NSString).lastPathComponent)
+            .navigationTitle(target.title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -96,12 +119,32 @@ struct WorkspaceFilePreview: View {
                     .accessibilityLabel("文件操作").disabled(busy)
                 }
             }
-            .task { await load() }
-            .onChange(of: store.loginGeneration) { _, _ in dismiss() }
+            .task(id: target.id) { await load() }
+            .onChange(of: store.loginGeneration) { _, _ in
+                quickLookURL = nil
+                isExporting = false
+                dismiss()
+            }
+            .quickLookPreview($quickLookURL)
+            .fileExporter(
+                isPresented: $isExporting,
+                item: exportFile,
+                contentTypes: [.data],
+                defaultFilename: exportFile?.filename
+            ) { result in
+                if case .failure(let error) = result, !HCFileExportError.isUserCancellation(error) {
+                    store.showToast("保存文件失败")
+                }
+            }
             .interactiveDismissDisabled(dirty || busy)
             .confirmationDialog("删除文件？", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("删除", role: .destructive) {
-                    Task { if await store.deleteReviewFile(target), store.reviewIsCurrent(target) { dismiss() } }
+                    Task {
+                        if await store.deleteReviewFile(target), store.reviewIsCurrent(target) {
+                            onFileMutated?(target.id)
+                            dismiss()
+                        }
+                    }
                 }
             } message: { Text("\(target.path) 将从工作区删除，此操作不可撤销。") }
             .confirmationDialog("丢弃草稿并重新加载？", isPresented: $confirmReload, titleVisibility: .visible) {
@@ -111,7 +154,53 @@ struct WorkspaceFilePreview: View {
                 Button("丢弃修改", role: .destructive) { editing = false; draft = text ?? ""; if closeAfterDiscard { dismiss() } }
             }
         }
+        .hcAdaptiveSheetFrame(minWidth: 520, idealWidth: 720, minHeight: 520, idealHeight: 680)
     }
+
+    @ViewBuilder
+    private func structuredTextBody(_ text: String) -> some View {
+        switch kind {
+        case .markdown:
+            ScrollView {
+                if showRawSource {
+                    NumberedCodeView(code: text, language: "markdown").padding()
+                } else {
+                    let sessionKey = target.sessionId.map { SessionAddress.runtimeJid(workspaceJid: target.workspaceJid, sessionId: $0) } ?? target.workspaceJid
+                    let baseDir = (target.path as NSString).deletingLastPathComponent
+                    MarkdownProseText(content: text, browserURL: store.reviewBrowserURL)
+                        .environment(\.markdownImageSessionKey, sessionKey)
+                        .environment(\.markdownImageBaseDirectory, baseDir.isEmpty || baseDir == "." ? nil : baseDir)
+                        .padding()
+                }
+            }
+        case .csv:
+            if !showRawSource, let parsedCSV, !parsedCSV.headers.isEmpty {
+                WorkspaceCSVTableView(data: parsedCSV)
+            } else {
+                ScrollView {
+                    NumberedCodeView(code: text, language: (target.classificationPath as NSString).pathExtension).padding()
+                }
+            }
+        case .json:
+            VStack(alignment: .leading, spacing: 6) {
+                if !showRawSource, let formattedJSON, !formattedJSON.isValid {
+                    Label("JSON 语法有误，已按原样显示", systemImage: "exclamationmark.triangle")
+                        .hcFont(.caption)
+                        .foregroundStyle(palette.warning)
+                        .padding(.horizontal)
+                }
+                ScrollView {
+                    let display = (!showRawSource ? formattedJSON?.prettyText : nil) ?? text
+                    NumberedCodeView(code: display, language: "json").padding()
+                }
+            }
+        default:
+            ScrollView {
+                NumberedCodeView(code: text, language: (target.classificationPath as NSString).pathExtension).padding()
+            }
+        }
+    }
+
     @ViewBuilder private func imagePreview(_ url: URL) -> some View {
         if let previewBitmap {
             HCZoomableLightboxImage(image: previewBitmap.image)
@@ -123,34 +212,114 @@ struct WorkspaceFilePreview: View {
             Text("图片无法解码，请下载后分享").padding()
         }
     }
+
     private func load() async {
+        if loadedTargetID != target.id {
+            loadedTargetID = target.id
+            text = nil
+            draft = ""
+            localURL = nil
+            downloadedFileSize = nil
+            previewBitmap = nil
+            parsedCSV = nil
+            formattedJSON = nil
+            showRawSource = false
+            quickLookURL = nil
+            editing = false
+        }
+        let request = UUID(); loadRequest = request
         loading = true; localError = nil
-        defer { loading = false }
-        if kind == .text || kind == .markdown {
+        defer { if loadRequest == request { loading = false } }
+        if kind.isTextBased {
             let value = await store.readReviewText(target)
-            guard store.reviewIsCurrent(target) else { return }
-            if let value { text = value; draft = value; editing = false }
-        } else { await download() }
+            guard loadRequest == request, loadedTargetID == target.id, store.reviewIsCurrent(target), !Task.isCancelled else { return }
+            if let value {
+                let (csv, json) = await computeStructuredPreview(for: value)
+                guard loadRequest == request, loadedTargetID == target.id, store.reviewIsCurrent(target), !Task.isCancelled else { return }
+                parsedCSV = csv
+                formattedJSON = json
+                text = value; draft = value; editing = false
+                // Invalidate any previously downloaded copy so Save/Share/QuickLook reflect reloaded text.
+                localURL = nil
+                downloadedFileSize = nil
+                quickLookURL = nil
+            }
+        } else {
+            await download(existingRequest: request)
+        }
     }
-    private func download() async {
+
+    private func computeStructuredPreview(for content: String) async -> (ParsedTabularData?, FormattedJSONResult?) {
+        let fileKind = kind
+        let classifyPath = target.classificationPath
+        if fileKind == .csv {
+            let parsed = await OffMainWork.run(priority: .userInitiated) {
+                WorkspaceFilePreviewLogic.parseTabular(content, delimiter: WorkspaceFilePreviewLogic.csvDelimiter(for: classifyPath))
+            }
+            return (parsed, nil)
+        } else if fileKind == .json {
+            let formatted = await OffMainWork.run(priority: .userInitiated) {
+                WorkspaceFilePreviewLogic.formatJSON(content)
+            }
+            return (nil, formatted)
+        }
+        return (nil, nil)
+    }
+
+    private func download(existingRequest: UUID? = nil) async {
+        let request = existingRequest ?? UUID()
+        if existingRequest == nil { loadRequest = request }
         loading = true
-        defer { loading = false }
+        defer { if loadRequest == request { loading = false } }
         let url = await store.downloadReviewFile(target)
-        guard store.reviewIsCurrent(target), let url else { return }
+        guard loadRequest == request, loadedTargetID == target.id, store.reviewIsCurrent(target), !Task.isCancelled, let url else { return }
+        let fileBytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
         if kind == .image {
             let value = await OffMainWork.run(priority: .userInitiated) {
                 guard let data = try? Data(contentsOf: url) else { return nil as ChatBitmap? }
                 return ChatImageCodec.bitmap(from: data, cacheKey: url.path)
             }
-            guard store.reviewIsCurrent(target) else { return }
+            guard loadRequest == request, loadedTargetID == target.id, store.reviewIsCurrent(target), !Task.isCancelled else { return }
             previewBitmap = value
         }
+        downloadedFileSize = fileBytes
         localURL = url
     }
+
+    private func presentQuickLook(_ url: URL) {
+        if quickLookURL == url {
+            quickLookURL = nil
+            Task { @MainActor in
+                await Task.yield()
+                guard store.reviewIsCurrent(target), localURL == url else { return }
+                quickLookURL = url
+            }
+        } else {
+            quickLookURL = url
+        }
+    }
+
+    private func presentSave(_ url: URL) {
+        exportFile = HCExportableFile(url: url, filename: target.downloadFileName)
+        isExporting = true
+    }
+
     private func save() async {
         guard let text else { return }
         let submitted = draft
+        let request = UUID(); loadRequest = request
+        loading = true
+        defer { if loadRequest == request { loading = false } }
         if await store.saveReviewText(target, original: text, draft: submitted), store.reviewIsCurrent(target) {
+            // Invalidate cached download immediately after remote write succeeds, even if preview closes mid-recompute.
+            localURL = nil
+            downloadedFileSize = nil
+            quickLookURL = nil
+            onFileMutated?(target.id)
+            let (csv, json) = await computeStructuredPreview(for: submitted)
+            guard loadRequest == request, loadedTargetID == target.id, store.reviewIsCurrent(target), !Task.isCancelled else { return }
+            parsedCSV = csv
+            formattedJSON = json
             self.text = submitted
             if draft == submitted { editing = false }
         }

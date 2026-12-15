@@ -1,18 +1,76 @@
 import Foundation
 
 public enum WorkspaceFileKind: Sendable, Equatable {
-    case text, markdown, image, pdf, other
+    case text, markdown, csv, json, image, pdf, quickLook, other
+
+    private static let imageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "tif", "tiff", "avif",
+    ]
+
+    private static let quickLookExtensions: Set<String> = [
+        // Office & Rich Text
+        "doc", "docx", "xls", "xlsx", "ppt", "pptx", "rtf",
+        // Apple iWork
+        "pages", "numbers", "key",
+        // Audio
+        "mp3", "m4a", "wav", "aac", "flac", "aiff", "aif", "caf",
+        // Video
+        "mp4", "mov", "m4v",
+        // Vector & 3D
+        "svg", "usdz", "reality",
+        // Calendar / Contacts
+        "ics", "vcf",
+    ]
+
+    private static let textExtensions: Set<String> = [
+        "txt", "js", "ts", "jsx", "tsx", "mjs", "cjs", "mts", "cts",
+        "css", "scss", "sass", "less", "html", "htm", "xhtml", "xml", "vue", "svelte", "astro",
+        "py", "go", "rs", "java", "kt", "kts", "scala", "cs", "rb", "php", "pl", "pm", "lua", "r",
+        "c", "cc", "cpp", "cxx", "h", "hh", "hpp", "m", "mm", "swift", "dart", "zig", "nim",
+        "ex", "exs", "erl", "hrl", "hs", "ml", "clj", "cljs", "groovy", "gradle",
+        "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd",
+        "yaml", "yml", "toml", "ini", "conf", "cfg", "env", "properties", "plist", "xcconfig",
+        "pbxproj", "entitlements", "gitignore", "gitattributes", "editorconfig", "dockerignore",
+        "log", "sql", "graphql", "gql", "proto", "prisma", "tf", "tfvars", "hcl", "nix",
+        "jsonl", "ndjson", "jsonc", "json5", "mdx", "rst", "adoc", "org", "tex", "bib",
+        "diff", "patch", "cmake", "mk", "dockerfile", "makefile", "srt", "vtt", "lrc", "lock",
+    ]
+
+    private static let textBasenames: Set<String> = [
+        "dockerfile", "makefile", "procfile", "gemfile", "podfile", "rakefile", "vagrantfile",
+        "license", "readme", "changelog", ".env", ".gitignore", ".gitattributes", ".dockerignore", ".editorconfig",
+    ]
+
     public static func classify(_ path: String) -> Self {
-        let ext = (path as NSString).pathExtension.lowercased()
+        let nsPath = path as NSString
+        let ext = nsPath.pathExtension.lowercased()
         if ext == "md" || ext == "markdown" { return .markdown }
-        if ["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "tif", "tiff", "avif"].contains(ext) { return .image }
+        if ext == "csv" || ext == "tsv" { return .csv }
+        if ext == "json" { return .json }
+        if imageExtensions.contains(ext) { return .image }
         if ext == "pdf" { return .pdf }
-        if ["txt", "json", "js", "ts", "jsx", "tsx", "css", "html", "xml", "py", "go", "rs", "java", "c", "cpp", "h", "sh", "yaml", "yml", "toml", "ini", "conf", "log", "csv", "svg", "swift", "sql", "bash"].contains(ext) { return .text }
+        if quickLookExtensions.contains(ext) { return .quickLook }
+        if textExtensions.contains(ext) { return .text }
+        if ext.isEmpty, textBasenames.contains(nsPath.lastPathComponent.lowercased()) { return .text }
         return .other
     }
-    /// Server's content endpoint allowlist. Other UTF-8 code can be previewed through download.
+
+    /// Text-based kinds loaded via `/files/content` or UTF-8 download.
+    public var isTextBased: Bool {
+        switch self {
+        case .text, .markdown, .csv, .json: true
+        case .image, .pdf, .quickLook, .other: false
+        }
+    }
+
+    /// Whether the app provides an in-app or native QuickLook preview (rather than download-only).
+    public var isPreviewable: Bool {
+        self != .other
+    }
+
+    /// Server's text-content edit endpoint allowlist (excludes `.svg`, which previews via native QuickLook).
     public static func isEditable(_ path: String) -> Bool {
-        ["txt", "md", "json", "js", "ts", "jsx", "tsx", "css", "html", "xml", "py", "go", "rs", "java", "c", "cpp", "h", "sh", "yaml", "yml", "toml", "ini", "conf", "log", "csv", "svg"].contains((path as NSString).pathExtension.lowercased())
+        ["txt", "md", "json", "js", "ts", "jsx", "tsx", "css", "html", "xml", "py", "go", "rs", "java", "c", "cpp", "h", "sh", "yaml", "yml", "toml", "ini", "conf", "log", "csv"].contains((path as NSString).pathExtension.lowercased())
     }
 }
 
@@ -83,6 +141,13 @@ public enum WorkspacePath {
     public static func references(in content: String) -> [String] {
         referenceCache.value(for: content) { uncachedReferences(in: content) }
     }
+    /// Short or code-identifier-like extensions (e.g. `process.env`, `dict.key`, `mutex.lock`)
+    /// require a `/` path separator when matched inside bare inline code spans so normal prose code
+    /// references are not mistaken for workspace files.
+    private static let bareInlineCodeExcludedExtensions: Set<String> = [
+        "key", "env", "lock", "r", "m", "ex", "mk", "h", "c",
+    ]
+
     private static func uncachedReferences(in content: String) -> [String] {
         guard let regex = referenceRegex else { return [] }
         var result: [String] = []
@@ -90,7 +155,12 @@ public enum WorkspacePath {
             for index in 1..<match.numberOfRanges where match.range(at: index).location != NSNotFound {
                 guard let range = Range(match.range(at: index), in: content), let path = relative(String(content[range])),
                       !(path as NSString).pathExtension.isEmpty, !path.contains("\n"), !result.contains(path) else { continue }
-                if index == 1, !path.contains("/"), WorkspaceFileKind.classify(path) == .other { continue }
+                if index == 1, !path.contains("/") {
+                    let ext = (path as NSString).pathExtension.lowercased()
+                    if WorkspaceFileKind.classify(path) == .other || bareInlineCodeExcludedExtensions.contains(ext) {
+                        continue
+                    }
+                }
                 result.append(path)
             }
         }

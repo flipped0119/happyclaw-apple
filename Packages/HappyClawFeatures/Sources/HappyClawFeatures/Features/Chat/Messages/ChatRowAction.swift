@@ -1,4 +1,6 @@
+import QuickLook
 import SwiftUI
+import UniformTypeIdentifiers
 import HappyClawDesignSystem
 import HappyClawKit
 
@@ -24,11 +26,13 @@ struct ChatImagePreviewHandler {
 }
 
 /// A sheet or dialog a chat row asks for. Rows only emit these intents; the message list owns
-/// the single `.sheet` / `.confirmationDialog` set, so a row carries no presentation state that
-/// LazyVStack recycling could drop and no per-row presentation modifiers.
+/// the single `.sheet` / `.confirmationDialog` / `.quickLookPreview` / `.fileExporter` set, so a
+/// row carries no presentation state that list recycling could drop and no per-row presentation modifiers.
 struct ChatRowAction: Identifiable {
     enum Kind {
         case previewFile(WorkspaceReviewTarget)
+        case downloadAndExportFile(WorkspaceReviewTarget, suggestedFilename: String)
+        case downloadAndQuickLookFile(WorkspaceReviewTarget)
         case selectText
         case shareCard(MessageShareCardContext)
         case confirmDelete
@@ -40,6 +44,8 @@ struct ChatRowAction: Identifiable {
     var id: String {
         switch kind {
         case .previewFile(let target): "preview|" + message.id + "|" + target.id
+        case .downloadAndExportFile(let target, _): "export|" + message.id + "|" + target.id
+        case .downloadAndQuickLookFile(let target): "quicklook|" + message.id + "|" + target.id
         case .selectText: "select|" + message.id
         case .shareCard(let context): "share|" + message.id + "|" + context.id.uuidString
         case .confirmDelete: "delete|" + message.id
@@ -64,11 +70,14 @@ extension EnvironmentValues {
     @Entry var chatImagePreviewHandler: ChatImagePreviewHandler? = nil
 }
 
-/// Presents every row's sheet, image lightbox and dialog once, at list scope.
+/// Presents every row's sheet, image lightbox, file download/QuickLook/export, and dialog once, at list scope.
 struct ChatRowActionPresenter: ViewModifier {
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene: SceneSession?
     @Binding var action: ChatRowAction?
     @State private var presentedImage: ChatImagePreviewRequest?
+    @State private var fileCoordinator = ChatFileAttachmentCoordinator()
+    @State private var hostWindowBox = HCWindowBox()
 
     /// The current action while it is of the given kind. The sheet closure receives the action
     /// itself, so its content keeps the message through the dismiss animation.
@@ -80,9 +89,32 @@ struct ChatRowActionPresenter: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        let _ = syncCoordinatorHooks()
         content
-            .environment(\.chatRowActionHandler, ChatRowActionHandler { action = $0 })
+            #if canImport(UIKit)
+            .background(HCUIWindowProbe(box: hostWindowBox))
+            #endif
+            .environment(\.chatRowActionHandler, ChatRowActionHandler { incoming in
+                switch incoming.kind {
+                case let .downloadAndExportFile(target, suggestedFilename):
+                    fileCoordinator.requestFile(target: target, mode: .export(suggestedFilename: suggestedFilename))
+                case let .downloadAndQuickLookFile(target):
+                    fileCoordinator.requestFile(target: target, mode: .quickLook)
+                default:
+                    action = incoming
+                }
+            })
             .environment(\.chatImagePreviewHandler, ChatImagePreviewHandler { presentedImage = $0 })
+            .environment(\.chatFileAttachmentCoordinator, fileCoordinator)
+            .quickLookPreview($fileCoordinator.quickLookURL)
+            .fileExporter(
+                isPresented: $fileCoordinator.isExportingFile,
+                item: fileCoordinator.exportFile,
+                contentTypes: [.data],
+                defaultFilename: fileCoordinator.exportFile?.filename
+            ) { result in
+                fileCoordinator.handleExportCompletion(result)
+            }
             .hcImageViewerCover(item: $presentedImage) { request in
                 Group {
                     switch request {
@@ -105,9 +137,22 @@ struct ChatRowActionPresenter: ViewModifier {
                 }
                 .id(request.id)
             }
-            .onChange(of: store.loginGeneration) { _, _ in presentedImage = nil }
+            .onAppear { fileCoordinator.isVisible = true }
+            .onDisappear { fileCoordinator.handleDisappear() }
+            .onChange(of: scene?.activeSessionKey) { _, _ in
+                fileCoordinator.handleSessionChange()
+            }
+            .onChange(of: store.loginGeneration) { _, _ in
+                presentedImage = nil
+                fileCoordinator.resetAll()
+            }
             .sheet(item: item { $0.previewTarget != nil }) { item in
-                if let target = item.previewTarget { WorkspaceFilePreview(target: target) }
+                if let target = item.previewTarget {
+                    WorkspaceFilePreview(target: target) { mutatedTargetID in
+                        fileCoordinator.invalidate(targetID: mutatedTargetID)
+                    }
+                    .id(target.id)
+                }
             }
             .sheet(item: item(\.isSelectText)) { item in
                 HCSelectableTextSheet(title: "自由选择文本", text: item.message.content)
@@ -128,5 +173,44 @@ struct ChatRowActionPresenter: ViewModifier {
             ) { target in
                 Button("删除消息", role: .destructive) { Task { await store.deleteMessage(target) } }
             } message: { _ in Text("将删除聊天记录；已进入运行中的输入不会因此撤回。") }
+    }
+
+    private func syncCoordinatorHooks() {
+        let store = self.store
+        let scene = self.scene
+        let windowBox = self.hostWindowBox
+        let hasLocalModal = { self.action != nil || self.presentedImage != nil }
+        fileCoordinator.hooks = ChatFileAttachmentCoordinator.Hooks(
+            download: { target in await store.downloadReviewFile(target) },
+            isTargetCurrent: { target in store.reviewIsCurrent(target) },
+            errorMessage: { id in store.domainErrors[id] },
+            showToast: { message in store.showToast(message) },
+            currentSessionKey: { scene?.activeSessionKey },
+            hasBlockingOverlay: {
+                if hasLocalModal() { return true }
+                #if canImport(UIKit)
+                return HCSystemFileShare.hasActiveModalPresentation(in: windowBox.window)
+                #else
+                return false
+                #endif
+            },
+            isTransitionBusy: {
+                #if canImport(UIKit)
+                return HCSystemFileShare.isTransitionBusy(in: windowBox.window)
+                #else
+                return false
+                #endif
+            },
+            presentNativeShare: { url in
+                #if canImport(UIKit)
+                return HCSystemFileShare.presentIfAvailable(url: url, in: windowBox.window)
+                #else
+                return HCSystemFileShare.presentIfAvailable(url: url)
+                #endif
+            },
+            spawnDownloadTask: { operation in
+                store.taskScope.spawn { await operation() }
+            }
+        )
     }
 }

@@ -61,7 +61,7 @@ extension DemoHub {
                 }
             }
             #endif
-            if kind != .text && kind != .markdown {
+            if !kind.isTextBased {
                 return jsonError(url, status: 403, message: "演示模式仅提供文本文件预览与分享")
             }
             let text = lock.withLock { state.fileContentsByPath[decodedPath] } ?? HappyClawFixtures.reviewText(path: decodedPath)

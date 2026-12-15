@@ -19,7 +19,7 @@ extension MessageAttachment {
         guard let wrapped = try? JSONDecoder().decode([LossyElement].self, from: data),
               !wrapped.isEmpty else { return nil }
         let items = wrapped.map(\.value)
-        guard items.contains(where: { $0.isImage || !$0.data.isEmpty || !$0.type.isEmpty }) else { return nil }
+        guard items.contains(where: { $0.isImage || $0.isFile || !$0.data.isEmpty || !$0.type.isEmpty }) else { return nil }
         return items
     }
 
@@ -27,7 +27,7 @@ extension MessageAttachment {
         if let wrapped = try? container.decodeIfPresent([LossyElement].self, forKey: key),
            !wrapped.isEmpty {
             let items = wrapped.map(\.value)
-            if items.contains(where: { $0.isImage || !$0.data.isEmpty || !$0.type.isEmpty }) {
+            if items.contains(where: { $0.isImage || $0.isFile || !$0.data.isEmpty || !$0.type.isEmpty }) {
                 return items
             }
         }
