@@ -22,7 +22,7 @@ export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 LOCK="${HC_UI_LOCK_FILE:-$HOME/Library/Caches/hc-apple-ci/ios-ui-test.lock}"
 WAIT="${HC_UI_LOCK_WAIT:-2700}"          # seconds a job waits before failing (45 min)
 MAX_AGE="${HC_UI_LOCK_MAX_AGE:-10800}"   # seconds after which any lock counts as stale
-POLL="${HC_UI_LOCK_POLL:-5}"
+POLL="${HC_UI_LOCK_POLL:-5}"           # seconds between tries; fractions work (sleep 0.1)
 HOLDER_COMM="${HC_UI_LOCK_HOLDER_COMM:-Runner.Worker}"
 GUARD="$LOCK.takeover"
 
@@ -70,11 +70,14 @@ take_over() {
 }
 
 acquire() {
-  local me holder age waited=0 next_note=0 note
+  local me holder age start waited=0 next_note=0 note
   me="$(owner_pid)" || { echo "::error::ui-test-lock: no Runner.Worker process above this step" >&2; return 1; }
   mkdir -p "$(dirname "$LOCK")" || return 1
   note="${GITHUB_REPOSITORY:-local} run ${GITHUB_RUN_ID:-?} job ${GITHUB_JOB:-?}${HC_RUNNER_INSTANCE:+ (instance $HC_RUNNER_INSTANCE)}"
+  start=$(date +%s)
   while :; do
+    # Measured on the clock, not by adding up polls: POLL may be a fraction.
+    waited=$(( $(date +%s) - start ))
     if ( set -o noclobber; printf '%s\n%s\n' "$me" "$note" > "$LOCK" ) 2>/dev/null; then
       log "acquired after ${waited}s"
       return 0
@@ -104,7 +107,6 @@ acquire() {
       next_note=$((next_note + 60))
     fi
     sleep "$POLL"
-    waited=$((waited + POLL))
   done
 }
 
@@ -136,7 +138,7 @@ self_test() {
   # Stub job workers are `sleep` processes; the lock lives in the throwaway directory.
   run() {
     local owner="$1"; shift
-    HC_UI_LOCK_FILE="$tmp/lock" HC_UI_LOCK_HOLDER_COMM=sleep HC_UI_LOCK_POLL=1 \
+    HC_UI_LOCK_FILE="$tmp/lock" HC_UI_LOCK_HOLDER_COMM=sleep HC_UI_LOCK_POLL=0.1 \
       HC_UI_LOCK_OWNER_PID="$owner" bash "$SCRIPT_PATH" "$@" 2>/dev/null
   }
   sleep 300 & a=$!
@@ -152,16 +154,16 @@ self_test() {
   check "taking it again from the same job succeeds" '[ $? -eq 0 ] && [ "$(head -n 1 "$tmp/lock")" = "$a" ]'
 
   start=$(date +%s)
-  HC_UI_LOCK_WAIT=2 run "$b" acquire; rc=$?
+  HC_UI_LOCK_WAIT=1 run "$b" acquire; rc=$?
   check "a second job waits, then gives up without touching the lock" \
-    '[ "$rc" -ne 0 ] && [ $(( $(date +%s) - start )) -ge 2 ] && [ "$(head -n 1 "$tmp/lock")" = "$a" ]'
+    '[ "$rc" -ne 0 ] && [ $(( $(date +%s) - start )) -ge 1 ] && [ "$(head -n 1 "$tmp/lock")" = "$a" ]'
 
   run "$b" release
   check "release by a job that does not hold the lock keeps it" '[ "$(head -n 1 "$tmp/lock")" = "$a" ]'
 
   ( HC_UI_LOCK_WAIT=20 run "$b" acquire; echo $? > "$tmp/b.rc" ) &
   local waiter=$!
-  sleep 2
+  sleep 0.5
   check "the waiter is still waiting while the holder runs" '[ ! -e "$tmp/b.rc" ]'
   run "$a" release
   wait "$waiter"
@@ -199,7 +201,7 @@ self_test() {
   for _ in 1 2 3; do
     sleep 300 & p=$!
     ( HC_UI_LOCK_WAIT=30 run "$p" acquire && echo "$p" >> "$tmp/order" \
-        && sleep 1 && [ "$(head -n 1 "$tmp/lock")" = "$p" ] && echo ok >> "$tmp/held" \
+        && sleep 0.3 && [ "$(head -n 1 "$tmp/lock")" = "$p" ] && echo ok >> "$tmp/held" \
         && run "$p" release ) &
     racers+=($!)
   done

@@ -17,6 +17,78 @@ if [ "${CI:-false}" = "true" ] || [ "${1:-}" = "--include-keychain-selftest" ]; 
   INCLUDE_KEYCHAIN_SELFTEST=true
 fi
 
+# The SwiftPM suites build and test in lanes that start now, alongside the script checks below:
+# HappyClawFeatures alone takes as long as the other seven packages together, so it gets a lane of
+# its own and the rest share three. Each lane runs its packages one after another at low priority
+# (nice) so the machine stays responsive; HC_TEST_LANES=1 runs every package in one lane.
+# Each package's output is printed in full, in the usual order, once all lanes are done.
+SWIFT_LANES=(
+  "Packages/HappyClawFeatures"
+  "Packages/HappyClawSession Packages/HappyClawVoice"
+  "Packages/HappyClawKit Packages/HappyClawDiagnostics Packages/HappyClawDemo"
+  "Packages/HappyClawCore Packages/HappyClawDesignSystem"
+)
+SWIFT_PACKAGES=(
+  Packages/HappyClawKit
+  Packages/HappyClawDiagnostics
+  Packages/HappyClawCore
+  Packages/HappyClawDemo
+  Packages/HappyClawSession
+  Packages/HappyClawVoice
+  Packages/HappyClawDesignSystem
+  Packages/HappyClawFeatures
+)
+# Every package is tested, in exactly one lane.
+expected_pkgs="$(for f in Packages/*/Package.swift; do dirname "$f"; done | LC_ALL=C sort)"
+if [ "$(printf '%s\n' "${SWIFT_PACKAGES[@]}" | LC_ALL=C sort)" != "$expected_pkgs" ] \
+  || [ "$(printf '%s\n' ${SWIFT_LANES[*]} | LC_ALL=C sort)" != "$expected_pkgs" ]; then
+  echo "ci/run_all_tests.sh: SWIFT_PACKAGES and SWIFT_LANES must each list every Packages/*/Package.swift exactly once" >&2
+  exit 1
+fi
+case "${HC_TEST_LANES:-}" in
+  "") ;;
+  1) SWIFT_LANES=("${SWIFT_PACKAGES[*]}") ;;
+  *) echo "ci/run_all_tests.sh: HC_TEST_LANES may only be 1 (one serial lane); got '${HC_TEST_LANES}'" >&2; exit 2 ;;
+esac
+SWIFT_LOGS="$(mktemp -d)"
+LANE_PIDS=()
+
+# Stops the lanes and everything under them (swift-build, swift-frontend, test runners).
+# The parent goes first so a lane cannot start its next package meanwhile.
+kill_tree() {
+  local children child
+  children="$(pgrep -P "$1" 2>/dev/null || true)"
+  kill "$1" 2>/dev/null || true
+  for child in $children; do kill_tree "$child"; done
+}
+stop_lanes() {
+  local pid
+  for pid in ${LANE_PIDS[@]+"${LANE_PIDS[@]}"}; do kill_tree "$pid"; done
+  # Let the lanes exit before the logs go (SwiftPM stops its compilers on SIGTERM).
+  wait 2>/dev/null || true
+  rm -rf "$SWIFT_LOGS"
+}
+trap stop_lanes EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+log_name() { basename "$1"; }
+for lane in "${SWIFT_LANES[@]}"; do
+  (
+    for pkg in $lane; do
+      log="$SWIFT_LOGS/$(log_name "$pkg")"
+      start=$(date +%s)
+      if nice -n 10 swift test --package-path "$pkg" > "$log.out" 2>&1; then
+        echo "passed in $(( $(date +%s) - start ))s" > "$log.status"
+      else
+        echo "FAILED after $(( $(date +%s) - start ))s" > "$log.status"
+        exit 1
+      fi
+    done
+  ) &
+  LANE_PIDS+=($!)
+done
+
 echo "=== 1. Engineering & crash-safety guards ==="
 bash ci/check_engineering_guards.sh
 
@@ -63,20 +135,32 @@ python3 -I -B ci/local_ci_gate.py --self-test
 ruby -ryaml -e 'Dir[".github/workflows/*.yml"].each { |f| YAML.load_file(f) }'
 echo "All CI scripts & workflow YAML checks passed."
 
-for pkg in \
-  Packages/HappyClawKit \
-  Packages/HappyClawDiagnostics \
-  Packages/HappyClawCore \
-  Packages/HappyClawDemo \
-  Packages/HappyClawSession \
-  Packages/HappyClawVoice \
-  Packages/HappyClawDesignSystem \
-  Packages/HappyClawFeatures
-do
-  echo ""
-  echo "=== Running swift test in ${pkg} ==="
-  swift test --package-path "$pkg"
+echo ""
+echo "=== 3. SwiftPM tests (${#SWIFT_LANES[@]} lanes, started with the checks above) ==="
+swift_failed=0
+for pid in "${LANE_PIDS[@]}"; do
+  wait "$pid" || swift_failed=1
 done
+LANE_PIDS=()
+for pkg in "${SWIFT_PACKAGES[@]}"; do
+  log="$SWIFT_LOGS/$(log_name "$pkg")"
+  echo ""
+  if [ -f "$log.status" ]; then
+    echo "=== swift test in ${pkg}: $(cat "$log.status") ==="
+    cat "$log.out"
+  else
+    echo "=== swift test in ${pkg}: not run (its lane stopped early: an earlier package failed or the lane was killed) ==="
+  fi
+done
+if [ "$swift_failed" -ne 0 ]; then
+  echo ""
+  echo "SwiftPM tests failed:" >&2
+  for pkg in "${SWIFT_PACKAGES[@]}"; do
+    log="$SWIFT_LOGS/$(log_name "$pkg")"
+    if grep -q FAILED "$log.status" 2>/dev/null; then echo "  ${pkg} ($(cat "$log.status"))" >&2; fi
+  done
+  exit 1
+fi
 
 echo ""
 echo "All guards, CI self-tests, and SwiftPM test suites passed."

@@ -117,7 +117,7 @@ App 升级（如 TestFlight Build N → Build N+1）必须能无崩溃读取旧�
    ```bash
    bash ci/run_all_tests.sh
    ```
-   确保静态崩溃守护 + 4 个 SwiftPM Package 单测全部 100% 通过。
+   确保静态崩溃守护、CI 脚本自测与全部 8 个 SwiftPM Package 单测 100% 通过。各包的单测与前面的检查同时开始，分 4 路并行（HappyClawFeatures 单独一路，以 `nice` 低优先级运行），全部结束后按固定顺序打印每个包的完整输出；`HC_TEST_LANES=1` 改回逐个串行。
 5. **禁止跳过或弱化失败单测**
    - 不得为了合入而注释、删除或放宽断言；若业务契约变更，需同步更新测试断言并在 PR 描述中说明原因。
 

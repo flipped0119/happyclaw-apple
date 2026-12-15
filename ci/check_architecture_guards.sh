@@ -12,9 +12,15 @@ ROOT_DIR="${HC_ARCH_GUARD_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 IF_OS_REGEX='^[[:space:]]*#(else)?if[[:space:]]+(.*[^A-Za-z0-9_])?os\('
 
 _SELF_TEST_TMP=""
+_SELF_TEST_SNAPS=""
 _STATE_OWNERS_TMP=""
 cleanup_temps() {
+  # Self-test cases still running (after a failure or Ctrl-C) would write into deleted directories.
+  local pids
+  pids="$(jobs -p)"
+  if [ -n "$pids" ]; then kill $pids 2>/dev/null || true; wait 2>/dev/null || true; fi
   if [ -n "${_SELF_TEST_TMP:-}" ]; then rm -rf -- "$_SELF_TEST_TMP"; fi
+  if [ -n "${_SELF_TEST_SNAPS:-}" ]; then rm -rf -- "$_SELF_TEST_SNAPS"; fi
   if [ -n "${_STATE_OWNERS_TMP:-}" ]; then rm -f -- "$_STATE_OWNERS_TMP"; fi
 }
 trap cleanup_temps EXIT
@@ -99,28 +105,55 @@ metric test_sleep_calls 0
 if_os Apps/Shared 1
 EOF
 
-  local assertions=0
-  assert_pass() {
-    local name="$1"
+  # Each assertion checks a snapshot of the fixture as it is at that point, in the background, so
+  # the cases (about half a second each) run side by side; results are checked once all have run.
+  local assertions=0 running=0 snaps jobs
+  snaps="$(mktemp -d)"
+  _SELF_TEST_SNAPS="$snaps"
+  jobs="${HC_ARCH_GUARD_SELF_TEST_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
+  case "$jobs" in ''|*[!0-9]*|0) jobs=4 ;; esac
+  [ "$jobs" -le 8 ] || jobs=8
+  run_case() {
+    local kind="$1" name="$2" expect="${3:-}" d
     assertions=$((assertions + 1))
-    if ! HC_ARCH_GUARD_ROOT="$tmp" bash "$SCRIPT_PATH" >/dev/null 2>&1; then
-      echo "SELF-TEST FAIL ($name): expected guard to pass" >&2
-      HC_ARCH_GUARD_ROOT="$tmp" bash "$SCRIPT_PATH" || true
-      exit 1
-    fi
+    d="$snaps/$assertions"
+    mkdir "$d"
+    cp -R "$tmp/." "$d/root"
+    printf '%s' "$kind" > "$d/kind"
+    printf '%s' "$name" > "$d/name"
+    printf '%s' "$expect" > "$d/expect"
+    ( rc=0; HC_ARCH_GUARD_ROOT="$d/root" bash "$SCRIPT_PATH" > "$d/out" 2>&1 || rc=$?
+      echo "$rc" > "$d/rc"; rm -rf "$d/root" ) &
+    running=$((running + 1))
+    if [ "$running" -ge "$jobs" ]; then wait; running=0; fi
   }
-  assert_fail() {
-    local name="$1" expect="$2"
-    local out=""
-    assertions=$((assertions + 1))
-    if out="$(HC_ARCH_GUARD_ROOT="$tmp" bash "$SCRIPT_PATH" 2>&1)"; then
-      echo "SELF-TEST FAIL ($name): expected guard to fail" >&2
-      exit 1
-    fi
-    if ! printf '%s' "$out" | grep -qF -- "$expect"; then
-      echo "SELF-TEST FAIL ($name): expected error containing '$expect', got: $out" >&2
-      exit 1
-    fi
+  assert_pass() { run_case pass "$1"; }
+  assert_fail() { run_case fail "$1" "$2"; }
+  check_cases() {
+    local i d rc name failed=0
+    wait
+    for ((i = 1; i <= assertions; i++)); do
+      d="$snaps/$i"
+      rc="$(cat "$d/rc" 2>/dev/null || echo missing)"
+      name="$(cat "$d/name")"
+      if [ "$rc" = missing ]; then
+        echo "SELF-TEST FAIL ($name): the guard run did not finish" >&2
+        failed=1
+      elif [ "$(cat "$d/kind")" = pass ]; then
+        if [ "$rc" != 0 ]; then
+          echo "SELF-TEST FAIL ($name): expected guard to pass" >&2
+          cat "$d/out" >&2
+          failed=1
+        fi
+      elif [ "$rc" = 0 ]; then
+        echo "SELF-TEST FAIL ($name): expected guard to fail" >&2
+        failed=1
+      elif ! grep -qF -- "$(cat "$d/expect")" "$d/out"; then
+        echo "SELF-TEST FAIL ($name): expected error containing '$(cat "$d/expect")', got: $(cat "$d/out")" >&2
+        failed=1
+      fi
+    done
+    [ "$failed" -eq 0 ] || exit 1
   }
 
   assert_pass "valid baseline fixture"
@@ -334,7 +367,22 @@ EOF
   assert_pass "withKnownIssue with preceding comment issue reference"
   printf '%s\n' "$clean_stub_test" > "$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests/StubTests.swift"
 
+  # One awk reads many files: comment and lookahead state must not carry from one file to the next.
+  local t="$tmp/Packages/HappyClawKit/Tests/HappyClawKitTests"
+  printf '/* unclosed comment at the end of a file\n' > "$t/ZZA.swift"
+  printf '@Test func real() async { try? await Task.sleep(for: .seconds(1)) }\n' > "$t/ZZB.swift"
+  assert_fail "unclosed /* does not hide the next test file" "metric test_sleep_calls = 1, baseline 0"
+  printf '@Test func last() {\n  withKnownIssue(\n' > "$t/ZZA.swift"
+  printf '// #123\n  "on the next file"\n) {}\n}\n' > "$t/ZZB.swift"
+  assert_fail "withKnownIssue lookahead stops at the end of its file" "withKnownIssue without an issue reference"
+  rm -f "$t/ZZA.swift" "$t/ZZB.swift"
+  printf '/* unclosed comment at the end of a file\n' > "$tmp/Apps/Shared/ZZA.swift"
+  printf 'func bg() { _ = Task.detached { } }\n' > "$tmp/Apps/Shared/ZZB.swift"
+  assert_fail "unclosed /* does not hide the next source file" "metric task_detached_calls = 1, baseline 0"
+  rm -f "$tmp/Apps/Shared/ZZA.swift" "$tmp/Apps/Shared/ZZB.swift"
+
   assert_pass "clean fixture after negative checks"
+  check_cases
   echo "check_architecture_guards self-test: passed (${assertions} assertions)"
 }
 
@@ -351,16 +399,22 @@ STATE_DIR="Packages/HappyClawFeatures/Sources/HappyClawFeatures/State"
 FILE_CAP=800
 SRC_DIRS=(Packages/*/Sources Apps)
 
-swift_sources() {
-  find "${SRC_DIRS[@]}" -type f -name '*.swift' -not -path '*/Tests/*' -not -path '*/UITests/*' -not -path '*/.build/*' 2>/dev/null | LC_ALL=C sort
-}
+# File lists are found once per run; each check reads them from these variables. Build directories
+# are pruned, not filtered: ci/run_all_tests.sh builds the packages while this runs, and a find that
+# walks a .build directory as SwiftPM deletes files in it fails ("No such file or directory").
+SWIFT_SOURCES="$(find "${SRC_DIRS[@]}" -name .build -prune -o -type f -name '*.swift' -not -path '*/Tests/*' -not -path '*/UITests/*' -print 2>/dev/null | LC_ALL=C sort)"
+SWIFT_ALL_TESTS="$(find Packages Apps \( -name .build -o -name DerivedData \) -prune -o -type f -name '*.swift' \( -path '*/Tests/*' -o -path '*/UITests/*' \) -print 2>/dev/null | LC_ALL=C sort)"
+SWIFT_UNIT_TESTS="$(printf '%s\n' "$SWIFT_ALL_TESTS" | { grep '/Tests/' || true; })"
 
-swift_unit_tests() {
-  find Packages Apps -type f -name '*.swift' -path '*/Tests/*' -not -path '*/.build/*' -not -path '*/DerivedData/*' 2>/dev/null | LC_ALL=C sort
-}
+swift_sources() { [ -z "$SWIFT_SOURCES" ] || printf '%s\n' "$SWIFT_SOURCES"; }
 
-swift_all_tests() {
-  find Packages Apps -type f -name '*.swift' \( -path '*/Tests/*' -o -path '*/UITests/*' \) -not -path '*/.build/*' -not -path '*/DerivedData/*' 2>/dev/null | LC_ALL=C sort
+# Runs one awk over every file in a newline-separated list ($1); does nothing for an empty list.
+# xargs may split a long list over several awk processes, so programs reset per-file state on
+# FNR == 1, name files by FILENAME, and leave totals to the caller.
+awk_over() {
+  local list="$1"; shift
+  [ -n "$list" ] || return 0
+  printf '%s\n' "$list" | tr '\n' '\0' | xargs -0 awk "$@"
 }
 
 count_token() {
@@ -371,8 +425,8 @@ count_token() {
 count_test_sleep_calls() {
   # R0-7.1: count Task.sleep(, Thread.sleep(, and bare sleep(/usleep(/nanosleep( calls in */Tests/.
   # Excludes comments, fake-clock declarations (`func sleep(`), and member calls like `gate.sleep(`.
-  swift_unit_tests | while IFS= read -r f; do
-    awk '
+  awk_over "$SWIFT_UNIT_TESTS" '
+      FNR == 1 { in_block = 0 }
       {
         line = $0
         while (1) {
@@ -413,14 +467,13 @@ count_test_sleep_calls() {
         }
       }
       END { print count + 0 }
-    ' "$f"
-  done | awk '{sum += $1} END {print sum + 0}'
+    ' | awk '{sum += $1} END {print sum + 0}'
 }
 
 count_task_detached_calls() {
   # RFC-0001 Amendment 2 §6.2 (#82 / D8): count Task.detached calls in production sources (excluding comments).
-  swift_sources | while IFS= read -r f; do
-    awk '
+  awk_over "$SWIFT_SOURCES" '
+      FNR == 1 { in_block = 0 }
       {
         line = $0
         while (1) {
@@ -460,13 +513,12 @@ count_task_detached_calls() {
         }
       }
       END { print count + 0 }
-    ' "$f"
-  done | awk '{sum += $1} END {print sum + 0}'
+    ' | awk '{sum += $1} END {print sum + 0}'
 }
 
 current_values() {
   local appstore_lines
-  appstore_lines="$(find Packages -type f -name 'AppStore*.swift' -path '*/Sources/*' -not -path '*/.build/*' -print0 | xargs -0 cat 2>/dev/null | wc -l | tr -d ' ')"
+  appstore_lines="$(find Packages -name .build -prune -o -type f -name 'AppStore*.swift' -path '*/Sources/*' -print0 | xargs -0 cat 2>/dev/null | wc -l | tr -d ' ')"
   echo "metric appstore_lines ${appstore_lines}"
   echo "metric is_demo_mode $(count_token 'isDemoMode')"
   echo "metric is_current_generation $(count_token 'isCurrentGeneration(')"
@@ -476,16 +528,18 @@ current_values() {
   echo "metric view_api_client ${view_api}"
   echo "metric task_detached_calls $(count_task_detached_calls)"
   echo "metric test_sleep_calls $(count_test_sleep_calls)"
-  swift_sources | while IFS= read -r f; do
-    n="$(wc -l < "$f" | tr -d ' ')"
-    if [ "$n" -gt "$FILE_CAP" ]; then echo "file ${f} ${n}"; fi
-  done
-  swift_sources | while IFS= read -r f; do
-    n="$(grep -cE "$IF_OS_REGEX" "$f" 2>/dev/null || true)"
-    if [ "${n:-0}" -gt 0 ]; then
-      printf '%s\t%s\n' "$(dirname "$f")" "$n"
-    fi
-  done | awk -F'\t' '{sum[$1]+=$2} END {for (d in sum) printf "if_os %s %d\n", d, sum[d]}' | LC_ALL=C sort
+  # wc -l counts newlines, like the baseline always has; its "total" lines are skipped.
+  swift_sources | tr '\n' '\0' | xargs -0 wc -l \
+    | awk -v cap="$FILE_CAP" '$2 != "total" && $1 > cap { print "file " $2 " " $1 }'
+  # grep -H prints "<file>:<count>" even for a single file; grep exits 1 when nothing matches.
+  swift_sources | tr '\n' '\0' | { xargs -0 grep -HcE -- "$IF_OS_REGEX" 2>/dev/null || true; } \
+    | awk '{
+        n = $0; sub(/^.*:/, "", n)
+        if (n + 0 == 0) next
+        d = substr($0, 1, length($0) - length(n) - 1)
+        if (d ~ /\//) sub(/\/[^\/]*$/, "", d); else d = "."
+        sum[d] += n
+      } END {for (d in sum) printf "if_os %s %d\n", d, sum[d]}' | LC_ALL=C sort
 }
 
 baseline_value() {
@@ -532,12 +586,16 @@ if [ "$mode" = "--tighten" ]; then
   exit 0
 fi
 
+# Production Swift files under $1, sorted.
+sources_under() {
+  find "$1" -type f -name '*.swift' -not -path '*/Tests/*' -not -path '*/UITests/*' 2>/dev/null | LC_ALL=C sort
+}
+
 # Prints "<file>\t<module>" for every top-level Swift import statement under $1.
 imported_modules_in() {
   local dir="$1"
   [ -d "$dir" ] || return 0
-  find "$dir" -type f -name '*.swift' -not -path '*/Tests/*' -not -path '*/UITests/*' 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do
-    awk -v file="$f" '
+  awk_over "$(sources_under "$dir")" '
       /^[[:space:]]*(@[A-Za-z_][A-Za-z0-9_]*(\([^)]*\))?[[:space:]]+)*((public|package|internal|fileprivate|private)[[:space:]]+)?import[[:space:]]+/ {
         line = $0
         sub(/^[[:space:]]*/, "", line)
@@ -550,10 +608,9 @@ imported_modules_in() {
           sub(/^(typealias|struct|class|enum|protocol|let|var|func)[[:space:]]+/, "", line)
         }
         sub(/[^A-Za-z0-9_].*$/, "", line)
-        if (line != "") printf "%s\t%s\n", file, line
+        if (line != "") printf "%s\t%s\n", FILENAME, line
       }
-    ' "$f"
-  done
+    '
 }
 
 check_allowed_imports() {
@@ -627,17 +684,15 @@ check_no_local_store_writer() {
   local label="$1" dir="$2"
   [ -d "$dir" ] || return 0
   local hits
-  hits="$(find "$dir" -type f -name '*.swift' -not -path '*/Tests/*' -not -path '*/UITests/*' 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do
-    awk -v file="$f" '
+  hits="$(awk_over "$(sources_under "$dir")" '
       {
         line = $0
         sub(/\/\/.*$/, "", line)
         if (line ~ /(^|[^A-Za-z0-9_])(DatabaseWriter|DatabaseQueue|DatabasePool|LocalStoreWriter)([^A-Za-z0-9_]|$)/) {
-          printf "%s:%d: %s\n", file, NR, $0
+          printf "%s:%d: %s\n", FILENAME, FNR, $0
         }
       }
-    ' "$f"
-  done)"
+    ')"
   if [ -n "$hits" ]; then
     echo "ERROR: ${label} must not access LocalStore write facade (#110; token scan strips // comments, avoid mentioning these identifiers in string literals or /* */ comments):" >&2
     echo "$hits" >&2
@@ -694,18 +749,21 @@ check_state_owners() {
   local actual_tmp
   actual_tmp="$(mktemp)"
   _STATE_OWNERS_TMP="$actual_tmp"
-  find "$STATE_DIR" -type f -name '*.swift' 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do
-    rel="${f#"$STATE_DIR"/}"
-    printf 'file\t%s\n' "$rel"
-    awk -v rel="$rel" '
+  local state_files
+  state_files="$(find "$STATE_DIR" -type f -name '*.swift' 2>/dev/null | LC_ALL=C sort)"
+  {
+    if [ -n "$state_files" ]; then
+      printf '%s\n' "$state_files" | while IFS= read -r f; do printf 'file\t%s\n' "${f#"$STATE_DIR"/}"; done
+    fi
+    awk_over "$state_files" -v prefix="$STATE_DIR/" '
       /^[[:space:]]*\/\/[[:space:]]*MARK:/ {
         line = $0
         sub(/^[[:space:]]+/, "", line)
         sub(/[[:space:]]+$/, "", line)
-        printf "mark\t%s\t%s\n", rel, line
+        printf "mark\t%s\t%s\n", substr(FILENAME, length(prefix) + 1), line
       }
-    ' "$f"
-  done > "$actual_tmp"
+    '
+  } > "$actual_tmp"
 
   if ! awk -F'\t' '
     NR == FNR {
@@ -839,33 +897,25 @@ if swift_sources | tr '\n' '\0' | xargs -0 grep -lF 'static weak var store' 2>/d
   echo "ERROR: static weak var store is forbidden; route via AppEnvironment.active -> currentSession -> SceneRegistry (#82)." >&2
   fail=1
 fi
-retire_hits="$(swift_sources | while IFS= read -r f; do
-  awk -v file="$f" '{ l=$0; sub(/\/\/.*$/, "", l); if (l ~ /(^|[^A-Za-z0-9_])retireIdentity([^A-Za-z0-9_]|$)/) printf "%s:%d: %s\n", file, NR, $0 }' "$f"
-done)"
+retire_hits="$(awk_over "$SWIFT_SOURCES" '{ l=$0; sub(/\/\/.*$/, "", l); if (l ~ /(^|[^A-Za-z0-9_])retireIdentity([^A-Za-z0-9_]|$)/) printf "%s:%d: %s\n", FILENAME, FNR, $0 }')"
 if [ -n "$retire_hits" ]; then
   echo "ERROR: retireIdentity is gone; close AccountSession via AccountSession.close(reason:) (#82):" >&2
   echo "$retire_hits" >&2
   fail=1
 fi
-clone_hits="$(swift_sources | while IFS= read -r f; do
-  awk -v file="$f" '{ l=$0; sub(/\/\/.*$/, "", l); if (l ~ /(^|[^A-Za-z0-9_])makeWindowStore([^A-Za-z0-9_]|$)/) printf "%s:%d: %s\n", file, NR, $0 }' "$f"
-done)"
+clone_hits="$(awk_over "$SWIFT_SOURCES" '{ l=$0; sub(/\/\/.*$/, "", l); if (l ~ /(^|[^A-Za-z0-9_])makeWindowStore([^A-Za-z0-9_]|$)/) printf "%s:%d: %s\n", FILENAME, FNR, $0 }')"
 if [ -n "$clone_hits" ]; then
   echo "ERROR: makeWindowStore is gone; every window uses SceneSession sharing one AccountSession (#140):" >&2
   echo "$clone_hits" >&2
   fail=1
 fi
-generation_hits="$(swift_sources | while IFS= read -r f; do
-  awk -v file="$f" '{ l=$0; sub(/\/\/.*$/, "", l); if (l ~ /scrollSurfaceGeneration/) printf "%s:%d: %s\n", file, NR, $0 }' "$f"
-done)"
+generation_hits="$(awk_over "$SWIFT_SOURCES" '{ l=$0; sub(/\/\/.*$/, "", l); if (l ~ /scrollSurfaceGeneration/) printf "%s:%d: %s\n", FILENAME, FNR, $0 }')"
 if [ -n "$generation_hits" ]; then
   echo "ERROR: scrollSurfaceGeneration is gone; rebuild the list in place via ChatListViewportAdapter.rebuildSurface() (#84):" >&2
   echo "$generation_hits" >&2
   fail=1
 fi
-chat_sleep_hits="$(swift_sources | { grep -E '/Features/Chat/(Scroll/[^/]+|ChatFeatureView[^/]*)\.swift$' || true; } | while IFS= read -r f; do
-  awk -v file="$f" '{ l=$0; sub(/\/\/.*$/, "", l); if (l ~ /Task\.sleep/) printf "%s:%d: %s\n", file, NR, $0 }' "$f"
-done)"
+chat_sleep_hits="$(awk_over "$(swift_sources | { grep -E '/Features/Chat/(Scroll/[^/]+|ChatFeatureView[^/]*)\.swift$' || true; })" '{ l=$0; sub(/\/\/.*$/, "", l); if (l ~ /Task\.sleep/) printf "%s:%d: %s\n", FILENAME, FNR, $0 }')"
 if [ -n "$chat_sleep_hits" ]; then
   echo "ERROR: chat scroll code must wait on the injected clock, not Task.sleep (#84):" >&2
   echo "$chat_sleep_hits" >&2
@@ -874,10 +924,7 @@ fi
 
 # Resume/reconnect (#109 / #140): @Environment(\.scenePhase) is strictly confined to HappyClawSceneView (count <= 1)
 # and scene phases reach sync only through HappyClawSceneView -> SceneSession -> SceneRegistry -> AppResumeController.
-scene_phase_outside="$(swift_sources | while IFS= read -r f; do
-  [ "$f" = "Apps/Shared/HappyClawSceneView.swift" ] && continue
-  awk -v file="$f" '{ l=$0; sub(/\/\/.*$/, "", l); if (index(l, "@Environment(\\.scenePhase)") > 0) printf "%s:%d: %s\n", file, NR, $0 }' "$f"
-done)"
+scene_phase_outside="$(awk_over "$(swift_sources | { grep -vxF 'Apps/Shared/HappyClawSceneView.swift' || true; })" '{ l=$0; sub(/\/\/.*$/, "", l); if (index(l, "@Environment(\\.scenePhase)") > 0) printf "%s:%d: %s\n", FILENAME, FNR, $0 }')"
 if [ -n "$scene_phase_outside" ]; then
   echo "ERROR: only Apps/Shared/HappyClawSceneView.swift may observe @Environment(\\.scenePhase) (RFC-0001 Amendment 2 §6.2):" >&2
   echo "$scene_phase_outside" >&2
@@ -900,9 +947,7 @@ if swift_sources | tr '\n' '\0' | xargs -0 grep -lF 'handleAppDidBecomeActive' 2
   echo "ERROR: handleAppDidBecomeActive is gone; foreground sync goes through SyncCoordinator (#80)." >&2
   fail=1
 fi
-legacy_resume_hits="$(swift_sources | while IFS= read -r f; do
-  awk -v file="$f" '{ l=$0; sub(/\/\/.*$/, "", l); if (index(l, "hc.sync.legacyResume") > 0 || l ~ /(^|[^A-Za-z0-9_])LegacyResumeHandlers([^A-Za-z0-9_]|$)/) printf "%s:%d: %s\n", file, NR, $0 }' "$f"
-done)"
+legacy_resume_hits="$(awk_over "$SWIFT_SOURCES" '{ l=$0; sub(/\/\/.*$/, "", l); if (index(l, "hc.sync.legacyResume") > 0 || l ~ /(^|[^A-Za-z0-9_])LegacyResumeHandlers([^A-Za-z0-9_]|$)/) printf "%s:%d: %s\n", FILENAME, FNR, $0 }')"
 if [ -n "$legacy_resume_hits" ]; then
   echo "ERROR: hc.sync.legacyResume / LegacyResumeHandlers are gone; foreground sync runs solely through SyncCoordinator (#80):" >&2
   echo "$legacy_resume_hits" >&2
@@ -912,10 +957,40 @@ fi
 # R0-7.2: Any withKnownIssue(...) in Swift tests must reference a tracked issue number (#<digits>).
 check_with_known_issue_refs() {
   local bad=""
-  bad="$(swift_all_tests | while IFS= read -r f; do
-    awk -v file="$f" '
+  bad="$(awk_over "$SWIFT_ALL_TESTS" '
+      # Each file is checked when the next one starts and at the end (one awk reads many files).
+      function report(file, n,    i, j, has_ref) {
+        for (i = 1; i <= n; i++) {
+          if ((" " code[i]) ~ /[^A-Za-z0-9_]withKnownIssue[[:space:]]*\(/) {
+            has_ref = (raw[i] ~ /#[0-9]+/)
+            for (j = i - 1; !has_ref && j >= 1 && j >= i - 3; j--) {
+              if (raw[j] ~ /^[[:space:]]*\/\//) {
+                if (raw[j] ~ /#[0-9]+/) has_ref = 1
+              } else {
+                break
+              }
+            }
+            if (!has_ref && code[i] !~ /\)/) {
+              for (j = i + 1; !has_ref && j <= n && j <= i + 3; j++) {
+                if (raw[j] ~ /#[0-9]+/) has_ref = 1
+                if (code[j] ~ /\)/) break
+              }
+            }
+            if (!has_ref) {
+              printf "%s:%d: %s\n", file, i, raw[i]
+            }
+          }
+        }
+        split("", raw); split("", code)
+      }
+      FNR == 1 {
+        if (cur != "") report(cur, lines)
+        cur = FILENAME
+        in_block = 0
+      }
       {
-        raw[NR] = $0
+        lines = FNR
+        raw[FNR] = $0
         line = $0
         while (1) {
           if (in_block) {
@@ -947,33 +1022,10 @@ check_with_known_issue_refs() {
             }
           }
         }
-        code[NR] = line
+        code[FNR] = line
       }
-      END {
-        for (i = 1; i <= NR; i++) {
-          if ((" " code[i]) ~ /[^A-Za-z0-9_]withKnownIssue[[:space:]]*\(/) {
-            has_ref = (raw[i] ~ /#[0-9]+/)
-            for (j = i - 1; !has_ref && j >= 1 && j >= i - 3; j--) {
-              if (raw[j] ~ /^[[:space:]]*\/\//) {
-                if (raw[j] ~ /#[0-9]+/) has_ref = 1
-              } else {
-                break
-              }
-            }
-            if (!has_ref && code[i] !~ /\)/) {
-              for (j = i + 1; !has_ref && j <= NR && j <= i + 3; j++) {
-                if (raw[j] ~ /#[0-9]+/) has_ref = 1
-                if (code[j] ~ /\)/) break
-              }
-            }
-            if (!has_ref) {
-              printf "%s:%d: %s\n", file, i, raw[i]
-            }
-          }
-        }
-      }
-    ' "$f"
-  done)"
+      END { if (cur != "") report(cur, lines) }
+    ')"
   if [ -n "$bad" ]; then
     echo "ERROR: Found withKnownIssue without an issue reference (#<issue>) (RFC-0001 R0-7.2):" >&2
     echo "$bad" >&2
