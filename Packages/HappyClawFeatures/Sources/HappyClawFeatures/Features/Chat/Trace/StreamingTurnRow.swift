@@ -95,7 +95,6 @@ struct StreamingTurnRow: View {
     }
 
     @State private var headerTwoLines = false
-    @State private var headerIdealWidth: CGFloat = 0
     @State private var headerAvailableWidth: CGFloat = 0
 
     var body: some View {
@@ -104,52 +103,56 @@ struct StreamingTurnRow: View {
             // flow the status pill onto a clean second line when a long status message
             // (e.g. background-task progress) would otherwise crush the "HappyClaw" label.
             // One line while it fits; once the status needs two lines it stays two for the rest
-            // of the turn. ViewThatFits flipped back and forth as the timer and status text
-            // changed width, and each flip moved the whole reply by a line (the jitter).
+            // of the turn. Avoid storing `headerIdealWidth` in `@State` so the 1 Hz elapsed timer
+            // never invalidates the whole `StreamingTurnRow` body every second.
             Group {
                 if headerTwoLines {
-                VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            streamingIdentityHeader
+                            Spacer(minLength: 8)
+                            streamingElapsedTimer
+                        }
+                        HStack(alignment: .top, spacing: 6) {
+                            streamingSparkleIcon
+                                .padding(.top, 5)
+                            HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted, maxLines: 2)
+                        }
+                    }
+                } else {
                     HStack(spacing: 8) {
                         streamingIdentityHeader
-                        Spacer(minLength: 8)
+                        streamingSparkleIcon
+                        HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted, allowsTruncation: true)
+                            .layoutPriority(-1)
+                        Spacer(minLength: 6)
                         streamingElapsedTimer
                     }
-                    HStack(alignment: .top, spacing: 6) {
-                        streamingSparkleIcon
-                            .padding(.top, 5)
-                        HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted, maxLines: 2)
-                    }
-                }
-                } else {
-                HStack(spacing: 8) {
-                    streamingIdentityHeader
-                    streamingSparkleIcon
-                    HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted, allowsTruncation: true)
-                        .layoutPriority(-1)
-                    Spacer(minLength: 6)
-                    streamingElapsedTimer
-                }
-
                 }
             }
             .background(alignment: .topLeading) {
                 if !headerTwoLines {
                     // The one-line header at its ideal width, measured against the row's width.
-                HStack(spacing: 8) {
-                    streamingIdentityHeader
-                    streamingSparkleIcon
-                    HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted)
-                    Spacer(minLength: 6)
-                    streamingElapsedTimer
-                }
+                    HStack(spacing: 8) {
+                        streamingIdentityHeader
+                        streamingSparkleIcon
+                        HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted)
+                        Spacer(minLength: 6)
+                        streamingElapsedTimer
+                    }
                     .fixedSize()
                     .hidden()
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { headerIdealWidth = $0 }
+                    .onGeometryChange(for: Bool.self) { proxy in
+                        headerAvailableWidth > 0 && proxy.size.width > headerAvailableWidth + 0.5
+                    } action: { overflows in
+                        if overflows { headerTwoLines = true }
+                    }
                 }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { headerAvailableWidth = $0 }
-            .onChange(of: headerIdealWidth > headerAvailableWidth + 0.5 && headerAvailableWidth > 0) { _, overflows in
-                if overflows { headerTwoLines = true }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                if abs(width - headerAvailableWidth) > 0.5 {
+                    headerAvailableWidth = width
+                }
             }
 
             // Live Thinking Card (stable across deltas and tool calls; never flickers away)
@@ -170,6 +173,7 @@ struct StreamingTurnRow: View {
             if !reducer.partialText.isEmpty {
                 StreamRevealText(text: reducer.displayText, isStreaming: reducer.isActivelyRunning)
                     .environment(\.markdownImageSessionKey, sessionKey)
+                    .transaction { $0.animation = nil }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

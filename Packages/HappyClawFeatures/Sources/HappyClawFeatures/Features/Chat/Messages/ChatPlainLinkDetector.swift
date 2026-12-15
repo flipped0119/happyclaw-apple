@@ -149,7 +149,7 @@ enum ChatPlainLinkDetector {
     /// Trims CJK/non-ASCII prose attached directly to an ASCII host with no path/query separator
     /// (e.g. `https://example.com中文` -> `https://example.com`), while leaving valid Unicode paths
     /// and queries (`https://zh.wikipedia.org/wiki/苹果`) untouched.
-    private static func cleanBareDomainPrefix(_ raw: String) -> Match? {
+    static func cleanBareDomainPrefix(_ raw: String) -> Match? {
         let lower = raw.lowercased()
         let schemeEnd: String.Index
         if lower.hasPrefix("https://") {
@@ -176,11 +176,26 @@ enum ChatPlainLinkDetector {
         let asciiPrefix = String(raw[..<i])
         let candidate = lower.hasPrefix("www.") ? "http://" + asciiPrefix : asciiPrefix
         guard let url = URL(string: candidate),
-              url.host?.contains(".") == true,
+              let host = url.host,
+              Self.isValidASCIIHost(host),
               HCLinkPolicy.action(for: url) != .refuse else { return nil }
         let nsLen = (asciiPrefix as NSString).length
         guard nsLen > 0, nsLen < (raw as NSString).length else { return nil }
         return Match(range: NSRange(location: 0, length: nsLen), url: url)
+    }
+
+    private static func isValidASCIIHost(_ host: String) -> Bool {
+        guard host.contains("."), !host.hasPrefix("."), !host.hasSuffix(".") else { return false }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.allSatisfy({ !$0.isEmpty }), let tld = labels.last else { return false }
+        if labels.count == 4, labels.allSatisfy({ UInt8($0) != nil }) {
+            return true
+        }
+        let lowerTLD = tld.lowercased()
+        if lowerTLD.hasPrefix("xn--"), lowerTLD.count > 4 {
+            return lowerTLD.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+        }
+        return tld.count >= 2 && tld.allSatisfy { $0.isASCII && $0.isLetter }
     }
 
     private static func leadingASCIIHostPrefix(in raw: String) -> String? {

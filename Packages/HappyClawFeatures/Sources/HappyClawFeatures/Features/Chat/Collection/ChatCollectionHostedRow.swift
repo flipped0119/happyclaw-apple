@@ -24,3 +24,27 @@ struct ChatCollectionHostedRow<Content: View>: View {
             .environment(\.accessibilityEnabled, accessibilityEnabled)
     }
 }
+
+/// Pins a hosted row to `bounds.minY` while reporting only its natural height. Unlike
+/// `.frame(maxHeight: .infinity, alignment: .top)`, this never inflates short cells to
+/// `UICollectionView`'s 320 pt estimated row height during self-sizing, yet prevents a
+/// growing streaming cell from briefly centering vertically and snapping back down.
+struct ChatTopAlignedRowLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width
+        guard let subview = subviews.first else {
+            return CGSize(width: width ?? 0, height: 0)
+        }
+        let fitted = subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        return CGSize(width: width ?? fitted.width, height: fitted.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        subview.place(
+            at: CGPoint(x: bounds.midX, y: bounds.minY),
+            anchor: .top,
+            proposal: ProposedViewSize(width: bounds.width, height: nil)
+        )
+    }
+}

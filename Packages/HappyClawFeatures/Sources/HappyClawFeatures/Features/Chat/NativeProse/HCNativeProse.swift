@@ -10,13 +10,15 @@ enum HCNativeProse {
     enum Segment: Equatable {
         /// Consecutive text blocks drawn by one native view.
         case text([MarkdownBlock])
+        /// Two or more consecutive image blocks grouped into a compact 2-column gallery.
+        case images([MarkdownBlock])
         /// Any other block, drawn by `MarkdownBlockView` as before.
         case block(MarkdownBlock)
 
         /// Stable within one parse: the first block's id.
         var id: Int {
             switch self {
-            case let .text(blocks): blocks.first?.id ?? -1
+            case let .text(blocks), let .images(blocks): blocks.first?.id ?? -1
             case let .block(block): block.id
             }
         }
@@ -31,19 +33,40 @@ enum HCNativeProse {
         }
     }
 
-    /// `blocks` in order, consecutive text blocks merged into one segment.
+    /// `blocks` in order, consecutive text blocks merged into `.text` and consecutive images (≥ 2)
+    /// grouped into `.images`.
     static func segments(_ blocks: [MarkdownBlock]) -> [Segment] {
         var result: [Segment] = []
-        var run: [MarkdownBlock] = []
+        var textRun: [MarkdownBlock] = []
+        var imageRun: [MarkdownBlock] = []
+
+        func flushText() {
+            if !textRun.isEmpty { result.append(.text(textRun)); textRun = [] }
+        }
+        func flushImages() {
+            if imageRun.count >= 2 {
+                result.append(.images(imageRun))
+            } else if let single = imageRun.first {
+                result.append(.block(single))
+            }
+            imageRun = []
+        }
+
         for block in blocks {
             if isNativeText(block) {
-                run.append(block)
+                flushImages()
+                textRun.append(block)
+            } else if case .image = block {
+                flushText()
+                imageRun.append(block)
             } else {
-                if !run.isEmpty { result.append(.text(run)); run = [] }
+                flushText()
+                flushImages()
                 result.append(.block(block))
             }
         }
-        if !run.isEmpty { result.append(.text(run)) }
+        flushText()
+        flushImages()
         return result
     }
 

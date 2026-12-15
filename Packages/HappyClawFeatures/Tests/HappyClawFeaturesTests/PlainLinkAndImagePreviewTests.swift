@@ -240,8 +240,76 @@ struct PlainLinkAndImagePreviewTests {
         #expect(AttachmentBitmapView.fittedSize(pixelWidth: 150, pixelHeight: 150, maxWidth: 240, maxHeight: 260) == CGSize(width: 150, height: 150))
         #expect(AttachmentBitmapView.fittedSize(pixelWidth: 240, pixelHeight: 420, maxWidth: 240, maxHeight: 260) == CGSize(width: 149, height: 260))
 
+        // MarkdownImageView aspect-aware compact display sizing & caption filtering
+        #expect(MarkdownImageView.fittedDisplaySize(pixelWidth: 1024, pixelHeight: 1024, style: .standard) == CGSize(width: 200, height: 200))
+        #expect(MarkdownImageView.fittedDisplaySize(pixelWidth: 1600, pixelHeight: 900, style: .standard) == CGSize(width: 260, height: 146))
+        #expect(MarkdownImageView.fittedDisplaySize(pixelWidth: 1024, pixelHeight: 1024, style: .tableCell) == CGSize(width: 96, height: 96))
+        #expect(MarkdownImageView.fittedDisplaySize(pixelWidth: 640, pixelHeight: 480, style: .gridTile) == CGSize(width: 136, height: 136))
+        #expect(MarkdownImageView.fittedDisplaySize(pixelWidth: 60, pixelHeight: 40, style: .standard) == CGSize(width: 90, height: 60))
+        #expect(MarkdownImageView.fittedDisplaySize(pixelWidth: 1200, pixelHeight: 100, style: .standard) == CGSize(width: 260, height: 22))
+        #expect(MarkdownImageView.fittedDisplaySize(pixelWidth: 0, pixelHeight: .nan, style: .standard) == CGSize(width: 160, height: 110))
+        #expect(MarkdownImageView.cleanCaption("HappyClaw Logo") == "HappyClaw Logo")
+        #expect(MarkdownImageView.cleanCaption("图片") == nil)
+        #expect(MarkdownImageView.cleanCaption("IMG") == nil)
+        #expect(MarkdownImageView.cleanCaption("image") == nil)
+        #expect(MarkdownImageView.cleanCaption("  ") == nil)
+        #expect(MarkdownImageView.cleanCaption(String(repeating: "a", count: 81)) == nil)
+
+        // Consecutive Markdown images group into a gallery segment while single images stay individual
+        let galleryBlocks: [MarkdownBlock] = [
+            .paragraph(id: 0, text: "对比："),
+            .image(id: 1, alt: "A", source: .workspace("a.png")),
+            .image(id: 2, alt: "B", source: .workspace("b.png")),
+            .paragraph(id: 3, text: "单图："),
+            .image(id: 4, alt: "C", source: .workspace("c.png")),
+        ]
+        let segs = HCNativeProse.segments(galleryBlocks)
+        #expect(segs.count == 4)
+        #expect(segs[1] == .images([galleryBlocks[1], galleryBlocks[2]]))
+        #expect(segs[3] == .block(galleryBlocks[4]))
+
+        // SwiftUI path gallery grouping (respects exportMode = false / true)
+        let swGrouped = MarkdownProseText.groupConsecutiveImages(galleryBlocks, enabled: true)
+        #expect(swGrouped == [
+            .single(galleryBlocks[0]),
+            .gallery([galleryBlocks[1], galleryBlocks[2]]),
+            .single(galleryBlocks[3]),
+            .single(galleryBlocks[4]),
+        ])
+        let swExport = MarkdownProseText.groupConsecutiveImages(galleryBlocks, enabled: false)
+        #expect(swExport.count == 5)
+        #expect(swExport[1] == .single(galleryBlocks[1]))
+
+        // IDN domains stay intact while IPv4 / punycode TLDs followed by CJK trim cleanly
+        let idnBare = ChatPlainLinkDetector.linkedInlineMarkdown("访问 https://sub.中文.com 查看", cacheResult: false)
+        #expect(idnBare.runs.compactMap { $0.link?.host }.first?.contains("xn--") == true)
+        #expect(ChatPlainLinkDetector.cleanBareDomainPrefix("https://sub.中文.com") == nil)
+        #expect(ChatPlainLinkDetector.cleanBareDomainPrefix("http://198.51.100.10:8080中文")?.url.absoluteString == "http://198.51.100.10:8080")
+        #expect(ChatPlainLinkDetector.cleanBareDomainPrefix("https://example.xn--fiqs8s中文")?.url.absoluteString == "https://example.xn--fiqs8s")
+
+        // Inline Markdown images are excluded from the message "文件" menu so they don't crowd out real files
+        let mixedFileMsg = """
+        ![1](shots/1.png) ![2](shots/2.png) ![3](shots/3.png)
+        ![4](shots/4.png) ![5](shots/5.png) ![6](shots/6.png)
+        修改了 `src/index.ts` 和 `docs/guide.md`。
+        """
+        let menuFiles = ChatMessageRow.menuFileReferences(in: mixedFileMsg)
+        #expect(menuFiles == ["src/index.ts", "docs/guide.md"])
+
         #expect(WorkspaceFileKind.classify("photo.heif") == .image)
         #expect(WorkspaceFileKind.classify("scan.tiff") == .image)
         #expect(WorkspaceFileKind.classify("hero.avif") == .image)
+    }
+
+    @Test("MarkdownImageStore.strippingCustomCwdPrefix handles whitespace and ignores relative customCwd")
+    func strippingCustomCwdPrefixEdgeCases() {
+        #expect(
+            MarkdownImageStore.strippingCustomCwdPrefix(.workspace("srv/demo-app/out/a.png"), customCwd: "  /srv/demo-app/  ")
+            == .workspace("out/a.png")
+        )
+        #expect(
+            MarkdownImageStore.strippingCustomCwdPrefix(.workspace("relative/path/a.png"), customCwd: "relative/path")
+            == .workspace("relative/path/a.png")
+        )
     }
 }

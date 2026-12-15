@@ -247,8 +247,8 @@ struct MessageAttachmentsView: View {
                         .padding(6)
                 }
             }
-            .contentShape(shape)
             .frame(minWidth: 44, minHeight: 44, alignment: alignTrailing ? .trailing : .leading)
+            .contentShape(.interaction, Rectangle())
         }
         .buttonStyle(HCTactileButtonStyle(.thumbnail))
         .contextMenu {

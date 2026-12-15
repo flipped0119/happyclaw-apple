@@ -71,6 +71,9 @@ struct MarkdownProseText: View {
                 switch segment {
                 case let .text(run):
                     HCNativeProseBlocks(blocks: run, listDepths: listDepths)
+                case let .images(imageBlocks):
+                    MarkdownImageGalleryView(blocks: imageBlocks)
+                        .equatable()
                 case let .block(.blockquote(id, text)):
                     HCNativeQuote(
                         block: .blockquote(id: id, text: text),
@@ -102,25 +105,60 @@ struct MarkdownProseText: View {
     #endif
 
     private func swiftUIBody(_ current: [MarkdownBlock], listDepths: [Int: Int], lastID: Int?) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(current) { block in
-                MarkdownBlockView(
-                    block: block,
-                    sealed: MarkdownBlockView.isSealed(block, lastID: lastID, isStreaming: isStreaming),
-                    isStreaming: isStreaming,
-                    allowSelection: allowSelection,
-                    exportMode: exportMode,
-                    browserURL: browserURL,
-                    foldPart: foldPart,
-                    listDepth: listDepths[block.id] ?? 0,
-                    quoteDepth: quoteDepth
-                )
-                .equatable()
-                // Per-block, not on the whole stack: a container-level textSelection makes every
-                // streaming re-render re-propagate selection state across all blocks.
-                .modifier(HCConditionalTextSelection(enabled: allowSelection))
+        let grouped = Self.groupConsecutiveImages(current, enabled: !exportMode)
+        return VStack(alignment: .leading, spacing: 10) {
+            ForEach(grouped, id: \.id) { entry in
+                switch entry {
+                case let .gallery(imageBlocks):
+                    MarkdownImageGalleryView(blocks: imageBlocks)
+                        .equatable()
+                case let .single(block):
+                    MarkdownBlockView(
+                        block: block,
+                        sealed: MarkdownBlockView.isSealed(block, lastID: lastID, isStreaming: isStreaming),
+                        isStreaming: isStreaming,
+                        allowSelection: allowSelection,
+                        exportMode: exportMode,
+                        browserURL: browserURL,
+                        foldPart: foldPart,
+                        listDepth: listDepths[block.id] ?? 0,
+                        quoteDepth: quoteDepth
+                    )
+                    .equatable()
+                    // Per-block, not on the whole stack: a container-level textSelection makes every
+                    // streaming re-render re-propagate selection state across all blocks.
+                    .modifier(HCConditionalTextSelection(enabled: allowSelection))
+                }
             }
         }
+    }
+
+    enum SwiftUIEntry: Equatable {
+        case single(MarkdownBlock)
+        case gallery([MarkdownBlock])
+        var id: Int {
+            switch self {
+            case let .single(block): block.id
+            case let .gallery(blocks): blocks.first?.id ?? -1
+            }
+        }
+    }
+
+    nonisolated static func groupConsecutiveImages(_ blocks: [MarkdownBlock], enabled: Bool) -> [SwiftUIEntry] {
+        guard enabled else { return blocks.map(SwiftUIEntry.single) }
+        var out: [SwiftUIEntry] = []
+        var imageRun: [MarkdownBlock] = []
+        func flush() {
+            if imageRun.count >= 2 { out.append(.gallery(imageRun)) }
+            else if let one = imageRun.first { out.append(.single(one)) }
+            imageRun = []
+        }
+        for block in blocks {
+            if case .image = block { imageRun.append(block) }
+            else { flush(); out.append(.single(block)) }
+        }
+        flush()
+        return out
     }
 
     private func streamingParserLifecycle<V: View>(_ content: V) -> some View {
@@ -320,9 +358,10 @@ struct MarkdownBlockView: View, Equatable {
 
     @ViewBuilder
     private func inlineText(_ raw: String) -> some View {
-        // Sealed text is cached process-wide (with plain-link detection folded into the LRU);
-        // the open streaming block bypasses the cache.
-        let attributed = ChatPlainLinkDetector.linkedInlineMarkdown(raw, cacheResult: sealed)
+        // While streaming an open block, repair unclosed trailing emphasis/links/images so the text
+        // never flashes raw `**` markers and jumps line wraps when the closing delimiter arrives.
+        let effective = (isStreaming && !sealed) ? MarkdownStreamingTailRepair.repair(raw) : raw
+        let attributed = ChatPlainLinkDetector.linkedInlineMarkdown(effective, cacheResult: sealed)
         #if canImport(UIKit)
         if let links = HCTextLinks(attributed) {
             Text(attributed).modifier(HCLinkPressModifier(links: links))
