@@ -1179,51 +1179,41 @@ extension AppStore {
         // Resolve target session: reuse selected session, pick existing first session,
         // or transparently create a fresh session so tapping Send never fails silently.
         let resolvedSessionId: String
-        if let currentSid = selectedSessionId {
-            resolvedSessionId = currentSid
-        } else if let existingSid = sessionsByWorkspace[resolvedWorkspaceJid]?.first?.id {
-            selectedSessionId = existingSid
+        var ownsTargetSessionDraft = true
+        var deferredSelectExistingSession = false
+        if let currentSid = selectedSessionId { resolvedSessionId = currentSid }
+        else if let existingSid = sessionsByWorkspace[resolvedWorkspaceJid]?.first?.id {
             resolvedSessionId = existingSid
+            if draftsBySessionKey[draftKey(SessionAddress.runtimeJid(workspaceJid: resolvedWorkspaceJid, sessionId: existingSid))] != nil {
+                ownsTargetSessionDraft = false; deferredSelectExistingSession = true
+            } else { selectedSessionId = existingSid }
         } else {
             let preservedText = overrideText == nil ? composerText : nil
             let preservedAttachments = overrideText == nil ? composerAttachments : []
             guard let created = await createSession(in: resolvedWorkspaceJid) else {
-                guard scope.isActive else { return false }
-                let reason = chatError ?? "无法自动创建新会话，请稍后重试"
-                showToast("发送失败：\(reason)")
+                if scope.isActive { showToast("发送失败：\(chatError ?? "无法自动创建新会话，请稍后重试")") }
                 return false
             }
             guard scope.isActive else { return false }
-            if let preservedText, composerText.isEmpty { composerText = preservedText }
+            if let preservedText, composerText.isEmpty { composerText = preservedText } else if composerText != submittedDraftText { ownsTargetSessionDraft = false }
             let existingAttIds = Set(composerAttachments.map(\.id))
             composerAttachments += preservedAttachments.filter { !existingAttIds.contains($0.id) }
             resolvedSessionId = created.id
         }
-
-        let wsJid = resolvedWorkspaceJid
-        let sid = resolvedSessionId
+        let wsJid = resolvedWorkspaceJid, sid = resolvedSessionId
         let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
         let effectiveFollowUpMode = mode ?? (activeReducer.isStreaming ? composerFollowUpMode : .queue)
-        if text == "/clear", pendingAttachments.isEmpty {
-            contextResetTarget = key
-            return false
-        }
+        if text == "/clear", pendingAttachments.isEmpty { contextResetTarget = key; return false }
         guard !sendingSessionKeys.contains(key), !stagingSessionKeys.contains(key) else {
-            showToast("此会话正在发送消息，请稍后重试")
-            return false
+            showToast("此会话正在发送消息，请稍后重试"); return false
         }
-        if overrideText != nil,
-           let existing = pendingOutgoing.values.first(where: { item in
-               item.sessionKey == key && item.draftText == nil && item.content == text
-                   && item.mode == effectiveFollowUpMode && item.matchesAttachments(pendingAttachments)
-                   && !item.isSending
-           }) {
-            return await retryOutboxHead(existing)
-        }
+        if overrideText != nil, let existing = pendingOutgoing.values.first(where: {
+            $0.sessionKey == key && $0.draftText == nil && $0.content == text && $0.mode == effectiveFollowUpMode
+                && $0.matchesAttachments(pendingAttachments) && !$0.isSending
+        }) { return await retryOutboxHead(existing) }
 
-        let submittedDraftUpdatedAt = overrideText == nil ? draftsBySessionKey[draftKey(key)]?.updatedAt : nil
-        let submittedAttachmentIds = Set(pendingAttachments.map(\.id))
-        let submittedQuoteId = quotedReply?.id
+        let submittedDraftUpdatedAt = (overrideText == nil && ownsTargetSessionDraft) ? draftsBySessionKey[draftKey(key)]?.updatedAt : nil
+        let submittedAttachmentIds = Set(pendingAttachments.map(\.id)), submittedQuoteId = quotedReply?.id
         let currentTime = now()
         let pending = PendingOutgoingMessage(
             id: UUID().uuidString.lowercased(), sessionKey: key, content: text, attachments: pendingAttachments,
@@ -1233,33 +1223,39 @@ extension AppStore {
         )
         return await enqueueOutgoing(pending) { [weak self] in
             guard let self else { return }
+            let draft = self.draftsBySessionKey[self.draftKey(key)]
+            if deferredSelectExistingSession && self.selectedWorkspaceJid == wsJid && self.selectedSessionId == nil {
+                self.selectedSessionId = sid
+                let existingAtts = self.attachmentsBySessionKey[key] ?? []
+                let existingIds = Set(existingAtts.map(\.id))
+                let merged = existingAtts + self.composerAttachments.filter { !submittedAttachmentIds.contains($0.id) && !existingIds.contains($0.id) }
+                if !merged.isEmpty { self.attachmentsBySessionKey[key] = merged }
+                self.isSwitchingSessionDraft = true
+                self.composerAttachments = merged
+                if submittedDraftText == nil, self.composerText.isEmpty, let preserved = draft?.text, !preserved.isEmpty { self.composerText = preserved }
+                self.isSwitchingSessionDraft = false
+            }
             if self.activeSessionKey == key { self.composerFollowUpMode = .queue }
             guard let submitted = submittedDraftText else { return }
-            if let quoteId = submittedQuoteId, self.replyingToMessageBySessionKey[key]?.id == quoteId {
-                self.replyingToMessageBySessionKey[key] = nil
-            }
-            let draft = self.draftsBySessionKey[self.draftKey(key)]
-            let sameRevision = draft == nil || submittedDraftUpdatedAt == draft?.updatedAt
+            if let quoteId = submittedQuoteId, self.replyingToMessageBySessionKey[key]?.id == quoteId { self.replyingToMessageBySessionKey[key] = nil }
+            let sameRevision = !ownsTargetSessionDraft || draft == nil || submittedDraftUpdatedAt == draft?.updatedAt
             if self.activeSessionKey == key {
-                if sameRevision && self.composerText == submitted {
+                if self.composerText == submitted && (sameRevision || (ownsTargetSessionDraft && !submitted.isEmpty)) {
                     self.isSwitchingSessionDraft = true
-                    self.composerText = ""
+                    self.composerText = ((!ownsTargetSessionDraft || !sameRevision) ? draft?.text : nil) ?? ""
                     self.isSwitchingSessionDraft = false
                 }
-                if !submittedAttachmentIds.isEmpty {
-                    self.composerAttachments.removeAll { submittedAttachmentIds.contains($0.id) }
-                }
+                if !submittedAttachmentIds.isEmpty { self.composerAttachments.removeAll { submittedAttachmentIds.contains($0.id) } }
             } else if !submittedAttachmentIds.isEmpty {
                 self.attachmentsBySessionKey[key]?.removeAll { submittedAttachmentIds.contains($0.id) }
             }
             self.appEnvironment?.clearCommittedDraftInScenes(
                 store: self, sessionKey: key, submittedText: submitted, submittedAttachmentIds: submittedAttachmentIds,
-                submittedQuoteId: submittedQuoteId, sameRevision: sameRevision
+                submittedQuoteId: submittedQuoteId, sameRevision: ownsTargetSessionDraft && sameRevision
             )
-            if sameRevision, let draft, draft.text == submitted {
-                self.deleteDraft(for: key)
-                self.saveLocalDrafts()
-                self.pushCloudSnapshotIfEnabled()
+            if ownsTargetSessionDraft, sameRevision, let draft,
+               draft.text == submitted || (submittedDraftUpdatedAt != nil && submitted.hasPrefix(draft.text)) {
+                self.deleteDraft(for: key); self.saveLocalDrafts(); self.pushCloudSnapshotIfEnabled()
             }
         }
     }

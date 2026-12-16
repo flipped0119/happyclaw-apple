@@ -914,12 +914,19 @@ struct ComposerSendStagingTests {
             photoScene.isSwitchingSessionDraft = true
             photoScene.composerText = "hello"
             photoScene.isSwitchingSessionDraft = false
-            photoScene.composerAttachments = [OutgoingImageAttachment(id: "stage-photo", data: String(repeating: "A", count: 8_192))]
+            photoScene.composerAttachments = [OutgoingImageAttachment(id: "stage-photo", data: String(repeating: "A", count: 65_536))]
             let peerWin = h.env.makeSceneSession()
             await peerWin.selectSession(workspaceJid: "web:ios", sessionId: "s2", loadContent: false)
             let sendTask = Task { await photoScene.sendCurrentDraft() }
-            // Yield once while `stageAttachments` runs on `ioQueue`, then write a brand-new draft in `peerWin`.
-            await Task.yield()
+            var observedStaging = false
+            for _ in 0 ..< 20 {
+                if h.store.stagingSessionKeys.contains(s2Key) {
+                    observedStaging = true
+                    break
+                }
+                await Task.yield()
+            }
+            #expect(observedStaging || h.store.pendingOutgoing.values.contains { $0.sessionKey == s2Key })
             peerWin.composerText = "hello"
             #expect(await sendTask.value)
             #expect(h.store.draftsBySessionKey[s2Scoped]?.text == "hello")
@@ -957,6 +964,70 @@ struct ComposerSendStagingTests {
             #expect(await appSendTask.value)
             #expect(h.store.selectedSessionId == "app-s1")
             #expect(h.store.composerText == "edited mid create")
+        }
+    }
+
+    @Test("Round-4 review regressions: >512KB truncated draft deletes cleanly on send, deferred existingSid overrideText restores draft and chips, mid-staging peer edit refreshes origin scene, and AppStore defers existingSid with draft")
+    func roundFourReviewRegressionsOversizedDraftDeleteOverrideRestoreAndPeerMidStagingRefresh() async throws {
+        try await withHarness { h in
+            let s1Key = "web:ios#agent:s1"
+            let s1Scoped = h.store.draftKey(s1Key)
+            transport.responseHandler = { req in
+                stagingJSONResponse(url: req.url!, body: #"{"success":true,"message_id":"m-r4","disposition":"started"}"#)
+            }
+
+            // 1. >512 KB local draft truncated by `saveLocalDrafts()` is still deleted cleanly on send (no zombie draft).
+            let hugeText = String(repeating: "a", count: CloudSyncEngine.maxLocalDraftsTotalUTF8Bytes + 20_000)
+            h.scene.composerText = hugeText
+            h.store.saveLocalDrafts()
+            let persistedTruncated = try #require(h.store.draftsBySessionKey[s1Scoped]?.text)
+            #expect(persistedTruncated.utf8.count <= CloudSyncEngine.maxLocalDraftsTotalUTF8Bytes)
+            #expect(await h.scene.sendCurrentDraft())
+            #expect(h.scene.composerText.isEmpty)
+            #expect(h.store.draftsBySessionKey[s1Scoped] == nil)
+            #expect(AppStore.loadLocalDrafts(from: h.defaults)[s1Scoped] == nil)
+
+            // 2. `deferredSelectExistingSession` with `overrideText != nil` restores `s1`'s existing draft AND migrates `unkeyedPastedBlocks`.
+            h.store.draftsBySessionKey[s1Scoped] = SyncedDraft(text: "s1 已保存长草稿", updatedAt: 1_800_000_000)
+            let overrideScene = h.env.makeSceneSession()
+            overrideScene.selectedWorkspaceJid = "web:ios"
+            overrideScene.selectedSessionId = nil
+            let unkeyedChip = HCPastedTextBlock(text: "待保留的无主粘贴块")
+            overrideScene.composerPastedBlocks = [unkeyedChip]
+            #expect(await overrideScene.sendCurrentDraft(overrideText: "快捷建议消息"))
+            #expect(overrideScene.selectedSessionId == "s1")
+            #expect(overrideScene.composerText == "s1 已保存长草稿")
+            #expect(overrideScene.composerPastedBlocks == [unkeyedChip])
+            #expect(overrideScene.unkeyedPastedBlocks.isEmpty)
+            #expect(h.store.draftsBySessionKey[s1Scoped]?.text == "s1 已保存长草稿")
+
+            // 3. Mid-staging peer edit updates originating scene from stale `submittedRaw` to the newer peer draft.
+            let winA = h.env.makeSceneSession()
+            let winB = h.env.makeSceneSession()
+            await winA.selectSession(workspaceJid: "web:ios", sessionId: "s2", loadContent: false)
+            await winB.selectSession(workspaceJid: "web:ios", sessionId: "s2", loadContent: false)
+            let s2Key = "web:ios#agent:s2"
+            winA.composerText = "origin text"
+            winA.composerAttachments = [OutgoingImageAttachment(id: "peer-stage-photo", data: String(repeating: "B", count: 65_536))]
+            let sendA = Task { await winA.sendCurrentDraft() }
+            for _ in 0 ..< 20 where !h.store.stagingSessionKeys.contains(s2Key) {
+                await Task.yield()
+            }
+            winB.composerText = "winB newer edit"
+            #expect(await sendA.value)
+            #expect(winA.composerText == "winB newer edit")
+            #expect(winB.composerText == "winB newer edit")
+
+            // 4. `AppStore.sendCurrentDraft` defers `existingSid` selection when target already has a draft and preserves it on failure.
+            let dir = try #require(h.store.outboxDirectory)
+            try FileManager.default.createDirectory(at: dir.appendingPathComponent("outbox.json"), withIntermediateDirectories: true)
+            h.store.selectedWorkspaceJid = "web:ios"
+            h.store.selectedSessionId = nil
+            h.store.composerText = "store unkeyed temp"
+            #expect(await h.store.sendCurrentDraft() == false)
+            #expect(h.store.selectedSessionId == nil)
+            #expect(h.store.draftsBySessionKey[s1Scoped]?.text == "s1 已保存长草稿")
+            try FileManager.default.removeItem(at: dir.appendingPathComponent("outbox.json"))
         }
     }
 }
