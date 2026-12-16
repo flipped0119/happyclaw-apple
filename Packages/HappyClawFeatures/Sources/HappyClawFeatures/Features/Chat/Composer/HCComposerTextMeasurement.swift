@@ -38,7 +38,8 @@ struct HCComposerTextMeasurement {
     /// during keyboard and spring animations without overflowing near `CGFloat.greatestFiniteMagnitude`.
     static func quantizedWidth(_ width: CGFloat) -> CGFloat {
         guard width.isFinite, width > 0, width < 1_000_000 else { return width }
-        return (width * 2).rounded(.toNearestOrAwayFromZero) / 2
+        // Round down: laying out narrower than proposed never yields a height that is too small.
+        return (width * 2).rounded(.down) / 2
     }
 
     /// Returns `true` when `text` is guaranteed to exceed `lineLimit` visual lines at `width`,

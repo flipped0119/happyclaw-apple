@@ -92,6 +92,7 @@ struct APNsSettingsSection: View {
         } footer: {
             Text("开启后将在长任务完成或需要回答 AskUserQuestion 时通过 APNs 唤醒设备并直达目标会话。")
         }
+        .task { await pushCenter.refreshAuthorizationStatus() }
         .onChange(of: scenePhase) { oldPhase, newPhase in
             guard oldPhase != .active, newPhase == .active else { return }
             Task {

@@ -202,6 +202,7 @@ struct ComposerBoundedSizingAndHonestUITests {
         #expect(coordinator.pendingEndEditingSync == false)
     }
 
+    @MainActor
     @Test("End-editing followed by begin-editing before the async turn neither syncs nor leaves the flag set")
     func endThenBeginEditingIsGuardedByGeneration() async {
         var text = ""
@@ -257,6 +258,10 @@ struct ComposerBoundedSizingAndHonestUITests {
         let thin = String(repeating: "\u{2009}", count: 700)
         #expect(!HCComposerTextMeasurement.isGuaranteedToOverflow(hair, width: 320, lineLimit: 6, pointSize: 17))
         #expect(!HCComposerTextMeasurement.isGuaranteedToOverflow(thin, width: 320, lineLimit: 6, pointSize: 17))
+        let arabic = String(repeating: "سلام ", count: 30)
+        #expect(!HCComposerTextMeasurement.isGuaranteedToOverflow(arabic, width: 320, lineLimit: 6, pointSize: 17))
+        #expect(HCComposerTextMeasurement.quantizedWidth(320.74) == 320.5)
+        #expect(HCComposerTextMeasurement.quantizedWidth(320.5) == 320.5)
         #expect(HCComposerTextMeasurement.isGuaranteedToOverflow(String(repeating: "W ", count: 2000), width: 320, lineLimit: 6, pointSize: 17))
     }
 
@@ -264,7 +269,9 @@ struct ComposerBoundedSizingAndHonestUITests {
     func apnsAutoEnableOnlyOnGrantTransition() {
         typealias P = APNsPushCenter.NotificationPromptPolicy
         #expect(P.shouldAutoEnable(from: .denied, to: .authorized))
-        #expect(P.shouldAutoEnable(from: .notDetermined, to: .provisional))
+        #expect(P.shouldAutoEnable(from: .notDetermined, to: .authorized))
+        #expect(!P.shouldAutoEnable(from: .notDetermined, to: .provisional))
+        #expect(!P.shouldAutoEnable(from: .unknown, to: .authorized))
         #expect(!P.shouldAutoEnable(from: .authorized, to: .authorized))
         #expect(!P.shouldAutoEnable(from: .provisional, to: .authorized))
         #expect(!P.shouldAutoEnable(from: .denied, to: .denied))

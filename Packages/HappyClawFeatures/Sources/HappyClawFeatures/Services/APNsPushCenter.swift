@@ -55,8 +55,9 @@ public final class APNsPushCenter: NSObject {
         /// True when authorization just became granted (e.g. the user enabled notifications in
         /// System Settings and returned), so the token should be registered without another tap.
         public static func shouldAutoEnable(from old: AuthorizationState, to new: AuthorizationState) -> Bool {
-            let granted: (AuthorizationState) -> Bool = { $0 == .authorized || $0 == .provisional }
-            return granted(new) && !granted(old)
+            // `.unknown` is "not read yet", not a prior state; `.provisional` is left alone because
+            // enabling calls requestAuthorization and could raise an alert the user didn't ask for.
+            (old == .denied || old == .notDetermined) && new == .authorized
         }
 
         public static func guidanceText(for state: AuthorizationState) -> String? {
