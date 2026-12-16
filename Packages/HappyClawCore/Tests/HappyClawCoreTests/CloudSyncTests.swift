@@ -193,4 +193,44 @@ extension CloudSyncTests {
             bundleIdentifier: bundleID
         ))
     }
+
+    @Test("本地草稿归一化与合并保留超 4000 字和超 20 条，写入 iCloud KVS 仍按上限裁剪")
+    func localDraftNormalizationAndMergePreserveOverFourThousandCharsWhileKVSBoundsApply() throws {
+        let now: TimeInterval = 2_000
+        let longText = String(repeating: "长", count: 6_500)
+        var drafts: [String: SyncedDraft] = [:]
+        for idx in 0 ..< 25 {
+            drafts["s-\(idx)"] = SyncedDraft(text: "draft-\(idx)", updatedAt: now - Double(30 - idx))
+        }
+        drafts["long"] = SyncedDraft(text: longText, updatedAt: now)
+        drafts["blank"] = SyncedDraft(text: "  \n\t ", updatedAt: now)
+        drafts["deleted"] = SyncedDraft(text: "stale", updatedAt: now - 10)
+        let deletions = ["deleted": now - 5, "expired": now - CloudSyncEngine.deletionRetention - 1]
+
+        let normalized = CloudSyncEngine.normalizeLocalDrafts(drafts: drafts, draftDeletions: deletions, now: now)
+        #expect(normalized.drafts.count == 26)
+        #expect(normalized.drafts["long"]?.text.count == 6_500)
+        #expect(normalized.drafts["blank"] == nil)
+        #expect(normalized.drafts["deleted"] == nil)
+        #expect(normalized.draftDeletions["deleted"] == now - 5)
+        #expect(normalized.draftDeletions["expired"] == nil)
+
+        // KVS saveSnapshot still caps to 20 drafts and 4,000 characters, while mergePreservingLocalDrafts
+        // keeps the full local 6,500-char text when remote only carries the same-timestamp KVS copy.
+        let backing = InMemoryKeyValueCloudStore()
+        let engine = CloudSyncEngine(store: backing)
+        let localSnapshot = CloudSyncSnapshot(drafts: normalized.drafts, draftDeletions: normalized.draftDeletions)
+        let savedRemote = engine.saveSnapshot(localSnapshot, now: now)
+        #expect(savedRemote.drafts.count == CloudSyncEngine.maxDrafts)
+        #expect(savedRemote.drafts["long"]?.text.count == CloudSyncEngine.maxDraftCharacters)
+
+        let remoteWithNewerPeer = CloudSyncSnapshot(
+            drafts: savedRemote.drafts.merging(["s-0": SyncedDraft(text: "peer-newer", updatedAt: now + 10)]) { _, r in r },
+            draftDeletions: savedRemote.draftDeletions
+        )
+        let merged = CloudSyncEngine.mergePreservingLocalDrafts(local: localSnapshot, remote: remoteWithNewerPeer, now: now + 10)
+        #expect(merged.drafts["long"]?.text == longText)
+        #expect(merged.drafts["s-0"]?.text == "peer-newer")
+        #expect(merged.drafts.count == 26)
+    }
 }

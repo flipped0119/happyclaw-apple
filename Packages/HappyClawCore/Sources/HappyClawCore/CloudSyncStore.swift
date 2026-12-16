@@ -270,8 +270,8 @@ public struct CloudSyncEngine: Sendable {
     }
 
     @discardableResult
-    public func saveSnapshot(_ snapshot: CloudSyncSnapshot) -> CloudSyncSnapshot {
-        let normalized = Self.normalize(snapshot)
+    public func saveSnapshot(_ snapshot: CloudSyncSnapshot, now: TimeInterval = Date().timeIntervalSince1970) -> CloudSyncSnapshot {
+        let normalized = Self.normalize(snapshot, now: now)
         if let data = try? JSONEncoder().encode(normalized) {
             store.set(data, forKey: Self.snapshotKey)
             _ = store.synchronize()
@@ -337,6 +337,56 @@ public struct CloudSyncEngine: Sendable {
                 selectionUpdatedAt: max(local.selectionUpdatedAt, remote.selectionUpdatedAt)
             ),
             now: now
+        )
+    }
+
+    /// Normalizes local drafts without applying iCloud KVS size or count caps so long local drafts
+    /// are never truncated or evicted by local persistence.
+    public static func normalizeLocalDrafts(
+        drafts: [String: SyncedDraft],
+        draftDeletions: [String: TimeInterval],
+        now: TimeInterval = Date().timeIntervalSince1970
+    ) -> (drafts: [String: SyncedDraft], draftDeletions: [String: TimeInterval]) {
+        let keptDrafts = drafts.filter {
+            !$0.value.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && $0.value.updatedAt > (draftDeletions[$0.key] ?? -.infinity)
+        }
+        let keptDeletions = draftDeletions.filter { $0.value >= now - deletionRetention }
+        return (keptDrafts, keptDeletions)
+    }
+
+    /// Merges local and remote snapshots with LWW semantics while preserving full (untruncated)
+    /// local draft text whenever the local draft is at least as recent as the remote copy.
+    /// Callers writing back to iCloud KVS still pass the result through `saveSnapshot` (which runs
+    /// `normalize` for KVS size bounds).
+    public static func mergePreservingLocalDrafts(
+        local: CloudSyncSnapshot,
+        remote: CloudSyncSnapshot,
+        now: TimeInterval = Date().timeIntervalSince1970
+    ) -> CloudSyncSnapshot {
+        let base = merge(local: local, remote: remote, now: now)
+        let allDeletions = (local.draftDeletions ?? [:]).merging(remote.draftDeletions ?? [:], uniquingKeysWith: max)
+        var mergedDrafts = local.drafts
+        for (sessionKey, remoteDraft) in remote.drafts {
+            if let localDraft = mergedDrafts[sessionKey] {
+                if remoteDraft.updatedAt > localDraft.updatedAt {
+                    mergedDrafts[sessionKey] = remoteDraft
+                }
+            } else {
+                mergedDrafts[sessionKey] = remoteDraft
+            }
+        }
+        let localNormalized = normalizeLocalDrafts(drafts: mergedDrafts, draftDeletions: allDeletions, now: now)
+        return CloudSyncSnapshot(
+            appearance: base.appearance,
+            appearanceUpdatedAt: base.appearanceUpdatedAt,
+            bookmarks: base.bookmarks,
+            drafts: localNormalized.drafts,
+            draftDeletions: localNormalized.draftDeletions,
+            bookmarkDeletions: base.bookmarkDeletions,
+            lastWorkspaceJid: base.lastWorkspaceJid,
+            lastSessionId: base.lastSessionId,
+            selectionUpdatedAt: base.selectionUpdatedAt
         )
     }
 

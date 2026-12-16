@@ -27,15 +27,30 @@ extension AppEnvironment {
         }
     }
 
-    func applyRestoredOutboxAttachments(_ loaded: [OutgoingImageAttachment], for key: String) {
-        for scene in liveSceneSessions {
-            scene.applyRestoredOutboxAttachments(loaded, for: key)
+    func clearCommittedDraftInScenes(
+        sessionKey: String,
+        submittedText: String,
+        submittedPastedBlockIds: Set<UUID> = [],
+        submittedAttachmentIds: Set<String> = [],
+        submittedQuoteId: String? = nil,
+        sameRevision: Bool,
+        excludingSceneID: SceneID? = nil
+    ) {
+        for scene in liveSceneSessions where scene.id != excludingSceneID {
+            scene.clearCommittedDraft(
+                sessionKey: sessionKey,
+                submittedText: submittedText,
+                submittedPastedBlockIds: submittedPastedBlockIds,
+                submittedAttachmentIds: submittedAttachmentIds,
+                submittedQuoteId: submittedQuoteId,
+                sameRevision: sameRevision
+            )
         }
     }
 
-    func acknowledgePendingMessageInScenes(_ pending: PendingOutgoingMessage, sameRevision: Bool) {
-        for scene in liveSceneSessions {
-            scene.acknowledgePendingMessage(pending, sameRevision: sameRevision)
+    func syncComposerDraftsFromStore(_ store: AppStore) {
+        for scene in liveSceneSessions where scene.accountSession?.store === store {
+            scene.syncComposerDraftFromStore()
         }
     }
 

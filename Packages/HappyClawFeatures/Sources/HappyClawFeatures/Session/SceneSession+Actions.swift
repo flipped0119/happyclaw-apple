@@ -21,19 +21,33 @@ extension SceneSession {
 
     @discardableResult
     public func sendCurrentDraft(overrideText: String? = nil, mode: FollowUpMode? = nil) async -> Bool {
+        await sendCurrentDraft(overrideText: overrideText, mode: mode, submissionToken: nil)
+    }
+
+    @discardableResult
+    func sendCurrentDraft(overrideText: String? = nil, mode: FollowUpMode? = nil, submissionToken: UUID?) async -> Bool {
+        let token: UUID
+        if let submissionToken {
+            token = submissionToken
+        } else {
+            guard let reserved = beginDraftSubmission() else { return false }
+            token = reserved
+        }
+        defer { endDraftSubmission(token) }
+
         let backing = store
         voiceDictation.cancel()
-        if overrideText == nil, !composerPastedBlocks.isEmpty, !isSending {
-            // Fold chips into the draft so the existing draft-preservation path owns them.
-            composerText = HCComposerPastePolicy.merge(text: composerText, blocks: composerPastedBlocks.map(\.text))
-            composerPastedBlocks = []
-        }
         let scope = backing.taskScope
-        let submittedDraftText = overrideText == nil ? composerText : nil
-        let rawText = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
+        let submittedRawComposerText = overrideText == nil ? composerText : nil
+        let submittedPastedBlocks = overrideText == nil ? composerPastedBlocks : []
+        let mergedDraftText: String = {
+            if let overrideText { return overrideText }
+            if submittedPastedBlocks.isEmpty { return composerText }
+            return HCComposerPastePolicy.merge(text: composerText, blocks: submittedPastedBlocks.map(\.text))
+        }()
+        let rawText = mergedDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingAttachments = overrideText == nil ? composerAttachments : []
         guard !rawText.isEmpty || !pendingAttachments.isEmpty else { return false }
-        guard !isSending else { return false }
 
         let quoteKey = activeSessionKey
         let quotedReply = overrideText == nil ? quoteKey.flatMap { replyingToMessageBySessionKey[$0] } : nil
@@ -68,10 +82,16 @@ extension SceneSession {
         } else if let existingSid = backing.sessionsByWorkspace[resolvedWorkspaceJid]?.first?.id {
             selectedSessionId = existingSid
             resolvedSessionId = existingSid
+            let existingKey = SessionAddress.runtimeJid(workspaceJid: resolvedWorkspaceJid, sessionId: existingSid)
+            if !submittedPastedBlocks.isEmpty, pastedBlocksBySessionKey[existingKey]?.isEmpty ?? true {
+                pastedBlocksBySessionKey[existingKey] = submittedPastedBlocks
+                unkeyedPastedBlocks = []
+            }
         } else {
             let originWorkspace = selectedWorkspaceJid
             let originSession = selectedSessionId
-            let preservedText = submittedDraftText
+            let preservedText = submittedRawComposerText
+            let preservedPastedBlocks = submittedPastedBlocks
             let preservedAttachments = pendingAttachments
             guard let created = await backing.createSession(in: resolvedWorkspaceJid) else {
                 guard scope.isActive else { return false }
@@ -84,11 +104,14 @@ extension SceneSession {
                 selectedWorkspaceJid = resolvedWorkspaceJid
                 selectedSessionId = created.id
                 expandedWorkspaces.insert(resolvedWorkspaceJid)
+                let newKey = SessionAddress.runtimeJid(workspaceJid: resolvedWorkspaceJid, sessionId: created.id)
+                if !preservedPastedBlocks.isEmpty {
+                    pastedBlocksBySessionKey[newKey] = preservedPastedBlocks
+                    unkeyedPastedBlocks = []
+                }
                 if let preservedText {
-                    isSwitchingSessionDraft = true
                     composerText = preservedText
                     composerAttachments = preservedAttachments
-                    isSwitchingSessionDraft = false
                 }
             }
             resolvedSessionId = created.id
@@ -97,13 +120,9 @@ extension SceneSession {
         let wsJid = resolvedWorkspaceJid
         let sid = resolvedSessionId
         let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
-        let restored = overrideText == nil ? backing.pendingDraft(for: key) : nil
-        let matchingMode = restored.flatMap { item in
-            item.content == text && item.matchesAttachments(pendingAttachments) ? item.mode : nil
-        }
         let targetIsStreaming = backing.reducerBySessionKey[key]?.isStreaming == true
-        let effectiveFollowUpMode = mode ?? matchingMode ?? (targetIsStreaming ? composerFollowUpMode : .queue)
-        if text == "/clear", pendingAttachments.isEmpty {
+        let effectiveFollowUpMode = mode ?? (targetIsStreaming ? composerFollowUpMode : .queue)
+        if text == "/clear", pendingAttachments.isEmpty, submittedPastedBlocks.isEmpty {
             contextResetTarget = key
             return false
         }
@@ -111,20 +130,20 @@ extension SceneSession {
             backing.showToast("此会话正在发送消息，请稍后重试")
             return false
         }
-
-        if activeSessionKey == key {
-            composerFollowUpMode = .queue
-        }
-        let previous = backing.pendingOutgoing.values.first { item in
-            item.sessionKey == key && item.content == text && item.mode == effectiveFollowUpMode
-                && item.matchesAttachments(pendingAttachments) && !item.isSending
-        }
-        if let existing = matchingMode == effectiveFollowUpMode ? restored : previous {
+        if overrideText != nil,
+           let existing = backing.pendingOutgoing.values.first(where: { item in
+               item.sessionKey == key && item.draftText == nil && item.content == text
+                   && item.mode == effectiveFollowUpMode && item.matchesAttachments(pendingAttachments)
+                   && !item.isSending
+           }) {
+            endDraftSubmission(token)
             return await backing.retryOutboxHead(existing)
         }
-        backing.saveLocalDrafts()
-        backing.pushCloudSnapshotIfEnabled()
 
+        let submittedDraftUpdatedAt = overrideText == nil ? backing.draftsBySessionKey[backing.draftKey(key)]?.updatedAt : nil
+        let submittedPastedBlockIds = Set(submittedPastedBlocks.map(\.id))
+        let submittedAttachmentIds = Set(pendingAttachments.map(\.id))
+        let submittedQuoteId = quotedReply?.id
         let currentTime = environment.now()
         let pending = PendingOutgoingMessage(
             id: UUID().uuidString.lowercased(),
@@ -136,12 +155,43 @@ extension SceneSession {
             createdAt: currentTime,
             isSending: false,
             quotedReply: quotedReply,
-            draftText: submittedDraftText,
-            draftUpdatedAt: overrideText == nil ? backing.draftsBySessionKey[backing.draftKey(key)]?.updatedAt : nil,
+            draftText: overrideText == nil ? mergedDraftText : nil,
+            draftUpdatedAt: submittedDraftUpdatedAt,
             originWindow: id.rawValue
         )
         lastSubmittedClientMessageId = pending.id
-        return await backing.enqueueOutgoing(pending)
+        return await backing.enqueueOutgoing(pending) { [weak self, weak backing] in
+            guard let self, let backing else { return }
+            self.endDraftSubmission(token)
+            if self.activeSessionKey == key {
+                self.composerFollowUpMode = .queue
+            }
+            guard let submittedRaw = submittedRawComposerText else { return }
+            let draft = backing.draftsBySessionKey[backing.draftKey(key)]
+            let sameRevision = submittedDraftUpdatedAt == nil || submittedDraftUpdatedAt == draft?.updatedAt
+            self.clearCommittedDraft(
+                sessionKey: key,
+                submittedText: submittedRaw,
+                submittedPastedBlockIds: submittedPastedBlockIds,
+                submittedAttachmentIds: submittedAttachmentIds,
+                submittedQuoteId: submittedQuoteId,
+                sameRevision: sameRevision
+            )
+            self.environment.clearCommittedDraftInScenes(
+                sessionKey: key,
+                submittedText: submittedRaw,
+                submittedPastedBlockIds: submittedPastedBlockIds,
+                submittedAttachmentIds: submittedAttachmentIds,
+                submittedQuoteId: submittedQuoteId,
+                sameRevision: sameRevision,
+                excludingSceneID: self.id
+            )
+            if sameRevision, let draft, draft.text == submittedRaw {
+                backing.deleteDraft(for: key)
+                backing.saveLocalDrafts()
+                backing.pushCloudSnapshotIfEnabled()
+            }
+        }
     }
 
     public func retryPendingMessage(_ id: String) async {
@@ -158,14 +208,6 @@ extension SceneSession {
         let backing = store
         guard let pending = backing.pendingOutgoing[id], !pending.isSending,
               pending.sessionKey == activeSessionKey else { return }
-        if let quote = pending.quotedReply, replyingToMessage == nil {
-            replyingToMessage = quote
-        }
-        if composerText != pending.draftText {
-            composerText = [composerText, pending.draftText ?? pending.content]
-                .filter { !$0.isEmpty }
-                .joined(separator: "\n\n")
-        }
         let restoredAttachments: [OutgoingImageAttachment]
         if !pending.attachments.isEmpty {
             restoredAttachments = pending.attachments
@@ -177,41 +219,59 @@ extension SceneSession {
         } else {
             restoredAttachments = []
         }
+        backing.discardPendingMessage(id)
+        guard backing.pendingOutgoing[id] == nil else { return }
+        if let quote = pending.quotedReply, replyingToMessage == nil {
+            replyingToMessage = quote
+        }
+        if composerText != pending.draftText {
+            composerText = [composerText, pending.draftText ?? pending.content]
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n\n")
+        }
         let existing = Set(composerAttachments.map(\.id))
         composerAttachments += restoredAttachments.filter { !existing.contains($0.id) }
-        backing.discardPendingMessage(id)
     }
 
-    func applyRestoredOutboxAttachments(_ loaded: [OutgoingImageAttachment], for key: String) {
-        let current = attachmentsBySessionKey[key] ?? []
-        let currentIds = Set(current.map(\.id))
-        let merged = loaded.filter { !currentIds.contains($0.id) } + current
-        attachmentsBySessionKey[key] = merged
-        if activeSessionKey == key {
-            isSwitchingSessionDraft = true
-            composerAttachments = merged
-            isSwitchingSessionDraft = false
-        }
-    }
-
-    func acknowledgePendingMessage(_ pending: PendingOutgoingMessage, sameRevision: Bool) {
-        let key = pending.sessionKey
-        if let quote = pending.quotedReply, replyingToMessageBySessionKey[key]?.id == quote.id {
+    func clearCommittedDraft(
+        sessionKey key: String,
+        submittedText: String,
+        submittedPastedBlockIds: Set<UUID>,
+        submittedAttachmentIds: Set<String>,
+        submittedQuoteId: String?,
+        sameRevision: Bool
+    ) {
+        if let quoteId = submittedQuoteId, replyingToMessageBySessionKey[key]?.id == quoteId {
             replyingToMessageBySessionKey.removeValue(forKey: key)
         }
-        guard let submitted = pending.draftText else { return }
+        if !submittedPastedBlockIds.isEmpty {
+            if var blocks = pastedBlocksBySessionKey[key] {
+                blocks.removeAll { submittedPastedBlockIds.contains($0.id) }
+                pastedBlocksBySessionKey[key] = blocks.isEmpty ? nil : blocks
+            }
+            unkeyedPastedBlocks.removeAll { submittedPastedBlockIds.contains($0.id) }
+        }
         if activeSessionKey == key {
-            if sameRevision && composerText == submitted {
+            if sameRevision && composerText == submittedText {
                 isSwitchingSessionDraft = true
                 composerText = ""
                 isSwitchingSessionDraft = false
             }
-            if composerAttachments == pending.attachments {
-                composerAttachments = []
+            if !submittedAttachmentIds.isEmpty {
+                composerAttachments.removeAll { submittedAttachmentIds.contains($0.id) }
             }
-        } else if attachmentsBySessionKey[key] == pending.attachments {
-            attachmentsBySessionKey[key] = []
+        } else if !submittedAttachmentIds.isEmpty {
+            attachmentsBySessionKey[key]?.removeAll { submittedAttachmentIds.contains($0.id) }
         }
+    }
+
+    func syncComposerDraftFromStore() {
+        guard let key = activeSessionKey else { return }
+        let next = store.draftsBySessionKey[store.draftKey(key)]?.text ?? ""
+        guard composerText != next else { return }
+        isSwitchingSessionDraft = true
+        composerText = next
+        isSwitchingSessionDraft = false
     }
 
     public func insertFileReferenceToComposer(_ path: String) {
@@ -553,7 +613,7 @@ extension SceneSession {
             openWorkspaceFiles()
             return true
         case let .newTask(_, prompt, newSession), let .ask(prompt, _, newSession):
-            if !composerText.isEmpty || !composerAttachments.isEmpty {
+            if !composerText.isEmpty || !composerAttachments.isEmpty || !composerPastedBlocks.isEmpty {
                 backing.showToast("请先发送或清空当前草稿，再发起快捷任务")
                 return false
             }
@@ -584,7 +644,7 @@ extension SceneSession {
             }
             await selectSession(workspaceJid: ws.jid, sessionId: targetSession.id, switchToChat: true, loadContent: true)
             guard scope.isActive, !lock.isLocked else { return false }
-            guard composerText.isEmpty, composerAttachments.isEmpty else {
+            guard composerText.isEmpty, composerAttachments.isEmpty, composerPastedBlocks.isEmpty else {
                 backing.showToast("目标会话已有草稿，请处理后重试")
                 return false
             }

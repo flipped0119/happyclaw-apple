@@ -214,7 +214,7 @@ struct ReviewFixTests {
         let send = Task { await store.sendCurrentDraft() }
         for await _ in started.stream { break }
         let pending = try #require(store.pendingOutgoing.values.first)
-        #expect(store.composerText == "原草稿")
+        #expect(store.composerText.isEmpty)
         store.composerText = "新的草稿"
         await store.handleSocketEventCommitted(.newMessage(chatJid: pending.sessionKey, message: ChatMessage(id: "server", chatJid: pending.sessionKey, sender: "alice", senderName: "我", content: pending.content, timestamp: pending.timestamp, isFromMe: false, clientMessageId: pending.id)))
         #expect(store.pendingOutgoing.isEmpty)

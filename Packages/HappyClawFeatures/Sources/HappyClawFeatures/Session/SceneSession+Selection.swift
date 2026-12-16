@@ -41,10 +41,10 @@ extension SceneSession {
         backing.tracePrefetchTask?.cancel()
         backing.tracePrefetchTask = nil
         hasProvisionalCacheSeed = isProvisionalSeed
-        // Images picked while no session was selected (cold start before the seed lands, an empty
-        // workspace) live only in `composerAttachments`: `attachmentsBySessionKey` has no key for
-        // them, so the restore below used to replace them with the target's empty entry.
+        // Images and large pastes created while no session was selected (cold start before the seed
+        // lands, an empty workspace) live outside the per-session maps; carry them into the target.
         let unkeyedAttachments = activeSessionKey == nil ? composerAttachments : []
+        let carriedPastedBlocks = activeSessionKey == nil ? unkeyedPastedBlocks : []
 
         selectedWorkspaceJid = workspaceJid
         selectedSessionId = sessionId
@@ -69,20 +69,15 @@ extension SceneSession {
 
         isSwitchingSessionDraft = true
         composerText = backing.draftsBySessionKey[backing.draftKey(key)]?.text ?? ""
-        let pending = backing.pendingDraft(for: key)
-        if attachmentsBySessionKey[key] == nil, let pending, pending.originWindow == nil {
-            if !pending.attachments.isEmpty {
-                attachmentsBySessionKey[key] = pending.attachments
-            }
-            if replyingToMessageBySessionKey[key] == nil {
-                replyingToMessageBySessionKey[key] = pending.quotedReply
-            }
-        }
         if !unkeyedAttachments.isEmpty, attachmentsBySessionKey[key]?.isEmpty ?? true {
             attachmentsBySessionKey[key] = unkeyedAttachments
         }
+        if !carriedPastedBlocks.isEmpty, pastedBlocksBySessionKey[key]?.isEmpty ?? true {
+            pastedBlocksBySessionKey[key] = carriedPastedBlocks
+        }
+        unkeyedPastedBlocks = []
         composerAttachments = attachmentsBySessionKey[key] ?? []
-        composerFollowUpMode = pending?.mode ?? .queue
+        composerFollowUpMode = .queue
         isSwitchingSessionDraft = false
 
         backing.scheduleHydrateCachedMessages(for: key)
@@ -130,6 +125,7 @@ extension SceneSession {
         isSwitchingSessionDraft = true
         composerText = ""
         composerAttachments = []
+        unkeyedPastedBlocks = []
         composerFollowUpMode = .queue
         isSwitchingSessionDraft = false
     }
@@ -415,6 +411,7 @@ extension SceneSession {
                 && scene.newSessionWorkspaceJid == nil
                 && !scene.hasNonWhitespaceComposerDraft
                 && scene.composerAttachments.isEmpty
+                && scene.composerPastedBlocks.isEmpty
             if scene.selectedWorkspaceJid == nil || scene.hasProvisionalCacheSeed || canUpgradeEmpty {
                 // Resolve `candidateWs` with the exact priority order used by `resolveSeedSelection`
                 // (`sceneSelected -> saved -> storeSelected -> first`, ignoring `sceneSelected` on
@@ -573,6 +570,7 @@ extension SceneSession {
             && newSessionWorkspaceJid == nil
             && !hasComposerDraft
             && composerAttachments.isEmpty
+            && composerPastedBlocks.isEmpty
         // Fast-path exit before allocating collection snapshots when this window is already seeded.
         guard selectedWorkspaceJid == nil || isProvisionalReconcile || canUpgradeZeroSessionSelection else {
             return nil

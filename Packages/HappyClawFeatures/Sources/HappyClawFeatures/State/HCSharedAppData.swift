@@ -191,6 +191,7 @@ final class HCSharedAppData {
     @ObservationIgnored var activeSessionPersistsState: Bool = true
     var startedRunIdsBySessionKey: [String: [String]] = [:]
     var sendingSessionKeys: Set<String> = []
+    var stagingSessionKeys: Set<String> = []
     var stoppingSessionKeys: Set<String> = []
     var interruptFallbackTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var outboxRetryTasks: [String: Task<Void, Never>] = [:]
