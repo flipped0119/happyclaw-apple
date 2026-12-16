@@ -568,7 +568,7 @@ struct ComposerSendStagingTests {
     }
 
     @Test("Review regressions: nil draftUpdatedAt ACK never wipes new draft; mid-createSession edits survive; stale token after rebind is ignored; legacy ACK and failed edit discard are safe")
-    func reviewRegressionsNilDraftAckMidCreateEditsRebindTokenAndDeallocatedOriginScene() async throws {
+    func reviewRegressionsNilDraftAckMidCreateEditsRebindTokenAndSiblingClear() async throws {
         let clock = LockedBox<Date>(Date(timeIntervalSince1970: 1_800_001_000))
         try await withHarness(now: { clock.value }) { h in
             let key = try #require(h.scene.activeSessionKey)
@@ -732,6 +732,96 @@ struct ComposerSendStagingTests {
             nextSession.store.connectionState = .connected(demo: false)
             #expect(await siblingA.sendCurrentDraft())
             #expect(siblingA.composerText.isEmpty)
+        }
+    }
+
+    @Test("Round-2 review regressions: existingSid preserves target draft/attachments, mid-createSession switch never leaks chips/photos, selection merges unkeyed chips, and scene clear isolates by store")
+    func roundTwoReviewRegressionsExistingSessionDraftPreservationAndSelectionLeakGuard() async throws {
+        try await withHarness { h in
+            let s1Key = "web:ios#agent:s1"
+            let s1Scoped = h.store.draftKey(s1Key)
+
+            // 1. Unkeyed send falling back to existing session `s1` preserves `s1`'s pre-existing draft & photo.
+            let oldPhoto = OutgoingImageAttachment(id: "s1-old-photo", data: "QUFB")
+            h.store.draftsBySessionKey[s1Scoped] = SyncedDraft(text: "s1 原有长草稿", updatedAt: 1_800_000_000)
+            let unkeyedScene = h.env.makeSceneSession()
+            unkeyedScene.attachmentsBySessionKey[s1Key] = [oldPhoto]
+            unkeyedScene.selectedWorkspaceJid = "web:ios"
+            unkeyedScene.selectedSessionId = nil
+            unkeyedScene.composerText = "临时无主消息"
+
+            transport.responseHandler = { req in
+                stagingJSONResponse(url: req.url!, body: #"{"success":true,"message_id":"m-unkeyed","disposition":"started"}"#)
+            }
+            #expect(await unkeyedScene.sendCurrentDraft())
+            #expect(h.store.draftsBySessionKey[s1Scoped]?.text == "s1 原有长草稿")
+            #expect(unkeyedScene.composerText == "s1 原有长草稿")
+            #expect(unkeyedScene.composerAttachments == [oldPhoto])
+            #expect(unkeyedScene.attachmentsBySessionKey[s1Key] == [oldPhoto])
+
+            // 2. Switching away during suspended `createSession` must NOT leak in-flight unkeyed image/chip into the target session.
+            let createGate = StagingTestGate()
+            h.store.workspaces.append(WorkspaceGroup(jid: "web:empty2", name: "Empty2", folder: "empty2"))
+            let switchScene = h.env.makeSceneSession()
+            switchScene.selectedWorkspaceJid = "web:empty2"
+            switchScene.selectedSessionId = nil
+            let flightChip = HCPastedTextBlock(text: "建会话在途粘贴块")
+            let flightPhoto = OutgoingImageAttachment(id: "flight-photo", data: "QkJC")
+            switchScene.composerPastedBlocks = [flightChip]
+            switchScene.composerAttachments = [flightPhoto]
+
+            transport.responseHandler = { req in
+                if req.url?.path.hasSuffix("/sessions") == true {
+                    await createGate.arriveAndWait()
+                    return stagingJSONResponse(
+                        url: req.url!,
+                        body: #"{"session":{"id":"created-2","name":"新建2","status":"idle","created_at":"2026-12-06T03:00:00Z"}}"#
+                    )
+                }
+                return stagingJSONResponse(url: req.url!, body: #"{"success":true,"message_id":"m-c2","disposition":"started"}"#)
+            }
+            let switchSend = Task { await switchScene.sendCurrentDraft() }
+            await createGate.waitForArrival()
+
+            await switchScene.selectSession(workspaceJid: "web:ios", sessionId: "s2", loadContent: false)
+            #expect(switchScene.composerAttachments.isEmpty)
+            #expect(switchScene.composerPastedBlocks.isEmpty)
+
+            await createGate.release()
+            #expect(await switchSend.value)
+            #expect(switchScene.composerAttachments.isEmpty)
+            #expect(switchScene.composerPastedBlocks.isEmpty)
+            #expect(switchScene.attachmentsBySessionKey["web:ios#agent:s2"]?.isEmpty ?? true)
+            #expect(switchScene.pastedBlocksBySessionKey["web:ios#agent:s2"]?.isEmpty ?? true)
+
+            // 3. Selecting a session that already has pasted blocks merges `unkeyedPastedBlocks` instead of dropping them.
+            let mergeScene = h.env.makeSceneSession()
+            let blockA = HCPastedTextBlock(text: "已有粘贴块 A")
+            let blockB = HCPastedTextBlock(text: "空工作区粘贴块 B")
+            mergeScene.pastedBlocksBySessionKey[s1Key] = [blockA]
+            mergeScene.composerPastedBlocks = [blockB]
+            await mergeScene.selectSession(workspaceJid: "web:ios", sessionId: "s1", loadContent: false)
+            #expect(mergeScene.composerPastedBlocks == [blockA, blockB])
+
+            // 4. `clearCommittedDraftInScenes(store: ...)` never clears a scene bound to a different AppStore.
+            let otherScene = h.env.makeSceneSession()
+            let (_, otherSession) = h.env.replaceSession(
+                reason: .switchAccount,
+                state: .live,
+                serverURL: "https://other2.example.com",
+                username: "carol"
+            )
+            otherScene.rebind(to: otherSession)
+            otherScene.selectedWorkspaceJid = "web:ios"
+            otherScene.selectedSessionId = "s1"
+            otherScene.composerText = "Carol 同名草稿"
+            h.env.clearCommittedDraftInScenes(
+                store: h.store,
+                sessionKey: s1Key,
+                submittedText: "Carol 同名草稿",
+                sameRevision: true
+            )
+            #expect(otherScene.composerText == "Carol 同名草稿")
         }
     }
 }

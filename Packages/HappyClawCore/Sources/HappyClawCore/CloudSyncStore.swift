@@ -368,7 +368,7 @@ public struct CloudSyncEngine: Sendable {
         for (key, draft) in sorted {
             let entryBytes = key.utf8.count + draft.text.utf8.count
             if !keptDrafts.isEmpty && usedBytes + entryBytes > maxLocalDraftsTotalUTF8Bytes {
-                continue
+                break
             }
             if entryBytes > maxLocalDraftsTotalUTF8Bytes {
                 let budget = max(0, maxLocalDraftsTotalUTF8Bytes - key.utf8.count)
@@ -377,6 +377,7 @@ public struct CloudSyncEngine: Sendable {
                     end = draft.text.utf8.index(before: end)
                 }
                 let boundedText = String(draft.text[..<end])
+                guard !boundedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
                 keptDrafts[key] = SyncedDraft(text: boundedText, updatedAt: draft.updatedAt)
                 usedBytes += key.utf8.count + boundedText.utf8.count
             } else {

@@ -42,9 +42,10 @@ extension SceneSession {
         backing.tracePrefetchTask = nil
         hasProvisionalCacheSeed = isProvisionalSeed
         // Images and large pastes created while no session was selected (cold start before the seed
-        // lands, an empty workspace) live outside the per-session maps; carry them into the target.
-        let unkeyedAttachments = activeSessionKey == nil ? composerAttachments : []
-        let carriedPastedBlocks = activeSessionKey == nil ? unkeyedPastedBlocks : []
+        // lands, an empty workspace) live outside the per-session maps; carry them into the target
+        // unless a submission is already in flight for them.
+        let unkeyedAttachments = (activeSessionKey == nil && !isSubmittingDraft) ? composerAttachments : []
+        let carriedPastedBlocks = (activeSessionKey == nil && !isSubmittingDraft) ? unkeyedPastedBlocks : []
 
         selectedWorkspaceJid = workspaceJid
         selectedSessionId = sessionId
@@ -69,13 +70,19 @@ extension SceneSession {
 
         isSwitchingSessionDraft = true
         composerText = backing.draftsBySessionKey[backing.draftKey(key)]?.text ?? ""
-        if !unkeyedAttachments.isEmpty, attachmentsBySessionKey[key]?.isEmpty ?? true {
-            attachmentsBySessionKey[key] = unkeyedAttachments
+        if !unkeyedAttachments.isEmpty {
+            let current = attachmentsBySessionKey[key] ?? []
+            let currentIds = Set(current.map(\.id))
+            attachmentsBySessionKey[key] = current + unkeyedAttachments.filter { !currentIds.contains($0.id) }
         }
-        if !carriedPastedBlocks.isEmpty, pastedBlocksBySessionKey[key]?.isEmpty ?? true {
-            pastedBlocksBySessionKey[key] = carriedPastedBlocks
+        if !carriedPastedBlocks.isEmpty {
+            let current = pastedBlocksBySessionKey[key] ?? []
+            let currentIds = Set(current.map(\.id))
+            pastedBlocksBySessionKey[key] = current + carriedPastedBlocks.filter { !currentIds.contains($0.id) }
+            unkeyedPastedBlocks = []
+        } else if !isSubmittingDraft {
+            unkeyedPastedBlocks = []
         }
-        unkeyedPastedBlocks = []
         composerAttachments = attachmentsBySessionKey[key] ?? []
         composerFollowUpMode = .queue
         isSwitchingSessionDraft = false

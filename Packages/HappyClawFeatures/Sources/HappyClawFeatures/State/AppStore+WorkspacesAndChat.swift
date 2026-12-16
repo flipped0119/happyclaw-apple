@@ -432,9 +432,10 @@ extension AppStore {
             $0.sessionKey == key && $0.attachments.isEmpty && !$0.persistedAttachmentRefs.isEmpty
         }
         for pending in targets {
-            guard let loaded = try? await loadOutboxAttachmentsForSelection(pending.persistedAttachmentRefs, outboxDirectory),
-                  scope.isActive, scope.id == expectedGen,
-                  pendingOutgoing[pending.id] != nil else { continue }
+            guard scope.isActive, scope.id == expectedGen else { return }
+            guard let loaded = try? await loadOutboxAttachmentsForSelection(pending.persistedAttachmentRefs, outboxDirectory) else { continue }
+            guard scope.isActive, scope.id == expectedGen else { return }
+            guard pendingOutgoing[pending.id] != nil else { continue }
             pendingOutgoing[pending.id]?.attachments = loaded
         }
     }
@@ -1191,10 +1192,9 @@ extension AppStore {
                 return false
             }
             guard scope.isActive else { return false }
-            if let preservedText {
-                composerText = preservedText
-                composerAttachments = preservedAttachments
-            }
+            if let preservedText, composerText.isEmpty { composerText = preservedText }
+            let existingAttIds = Set(composerAttachments.map(\.id))
+            composerAttachments += preservedAttachments.filter { !existingAttIds.contains($0.id) }
             resolvedSessionId = created.id
         }
 
@@ -1252,7 +1252,7 @@ extension AppStore {
                 self.attachmentsBySessionKey[key]?.removeAll { submittedAttachmentIds.contains($0.id) }
             }
             self.appEnvironment?.clearCommittedDraftInScenes(
-                sessionKey: key, submittedText: submitted, submittedAttachmentIds: submittedAttachmentIds,
+                store: self, sessionKey: key, submittedText: submitted, submittedAttachmentIds: submittedAttachmentIds,
                 submittedQuoteId: submittedQuoteId, sameRevision: sameRevision
             )
             if sameRevision, let draft, draft.text == submitted {
@@ -1738,7 +1738,7 @@ extension AppStore {
             isSwitchingSessionDraft = false
         }
         appEnvironment?.clearCommittedDraftInScenes(
-            sessionKey: key, submittedText: submitted, submittedAttachmentIds: [],
+            store: self, sessionKey: key, submittedText: submitted, submittedAttachmentIds: [],
             submittedQuoteId: pending.quotedReply?.id, sameRevision: true
         )
         deleteDraft(for: key)

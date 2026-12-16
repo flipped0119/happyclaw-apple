@@ -28,6 +28,7 @@ extension AppEnvironment {
     }
 
     func clearCommittedDraftInScenes(
+        store: AppStore,
         sessionKey: String,
         submittedText: String,
         submittedPastedBlockIds: Set<UUID> = [],
@@ -36,7 +37,7 @@ extension AppEnvironment {
         sameRevision: Bool,
         excludingSceneID: SceneID? = nil
     ) {
-        for scene in liveSceneSessions where scene.id != excludingSceneID {
+        for scene in liveSceneSessions where scene.id != excludingSceneID && scene.accountSession?.store === store {
             scene.clearCommittedDraft(
                 sessionKey: sessionKey,
                 submittedText: submittedText,

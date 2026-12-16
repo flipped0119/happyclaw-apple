@@ -248,5 +248,34 @@ extension CloudSyncTests {
         #expect(cappedCount.drafts.count == CloudSyncEngine.maxLocalDrafts)
         #expect(cappedCount.drafts["k-0"] == nil)
         #expect(cappedCount.drafts["k-\(CloudSyncEngine.maxLocalDrafts + 14)"] != nil)
+
+        // Multi-draft UTF-8 byte budget stops strictly newest-first (never skips a newer draft to keep an older tiny one).
+        let byteBudgetDrafts: [String: SyncedDraft] = [
+            "newest": SyncedDraft(text: String(repeating: "a", count: 1_000_000), updatedAt: now + 30),
+            "middle": SyncedDraft(text: String(repeating: "b", count: 600_000), updatedAt: now + 20),
+            "oldest": SyncedDraft(text: "tiny", updatedAt: now + 10),
+        ]
+        let byteCapped = CloudSyncEngine.normalizeLocalDrafts(drafts: byteBudgetDrafts, draftDeletions: [:], now: now)
+        #expect(byteCapped.drafts.keys.sorted() == ["newest"])
+
+        // Single oversized multi-byte CJK draft truncates cleanly at a UTF-8 character boundary within budget.
+        let hugeCJK = String(repeating: "汉", count: 600_000) // 1.8 MB UTF-8
+        let truncatedCJK = CloudSyncEngine.normalizeLocalDrafts(
+            drafts: ["cjk": SyncedDraft(text: hugeCJK, updatedAt: now)],
+            draftDeletions: [:],
+            now: now
+        )
+        let keptCJK = try #require(truncatedCJK.drafts["cjk"]?.text)
+        #expect(keptCJK.utf8.count <= CloudSyncEngine.maxLocalDraftsTotalUTF8Bytes)
+        #expect(keptCJK.count > 400_000)
+
+        // Single oversized draft whose bounded prefix is all whitespace is dropped instead of emitting a blank entry.
+        let whitespacePrefixed = String(repeating: " ", count: CloudSyncEngine.maxLocalDraftsTotalUTF8Bytes + 10) + "tail"
+        let blankFiltered = CloudSyncEngine.normalizeLocalDrafts(
+            drafts: ["ws": SyncedDraft(text: whitespacePrefixed, updatedAt: now)],
+            draftDeletions: [:],
+            now: now
+        )
+        #expect(blankFiltered.drafts["ws"] == nil)
     }
 }
