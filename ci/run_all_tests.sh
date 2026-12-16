@@ -185,11 +185,12 @@ print(devs[0]["udid"] if devs else "")
     IOS_LOG=$(mktemp)
     IOS_DD="${HC_IOS_DERIVED_DATA:-$HOME/Library/Developer/Xcode/DerivedData/hc-ios-feature-tests}"
     if (cd Packages/HappyClawFeatures && nice -n 10 xcodebuild test -scheme HappyClawFeatures \
-          -destination "platform=iOS Simulator,id=$IOS_SIM" -derivedDataPath "$IOS_DD" -quiet) > "$IOS_LOG" 2>&1; then
-      grep -E "Test run with" "$IOS_LOG" | tail -1
+          -destination "platform=iOS Simulator,id=$IOS_SIM" -derivedDataPath "$IOS_DD") > "$IOS_LOG" 2>&1; then
+      # Summary only; under pipefail a grep with no match must not end the script.
+      { grep -E "Test run with" "$IOS_LOG" || echo "iOS tests passed."; } | tail -1
       rm -f "$IOS_LOG"
     else
-      grep -E "error:|✘|Terminating app|Test run with|TEST FAILED" "$IOS_LOG" | sort -u | head -40 >&2
+      { grep -E "error:|✘|Terminating app|Test run with|TEST FAILED" "$IOS_LOG" || tail -40 "$IOS_LOG"; } | sort -u | head -40 >&2
       echo "iOS HappyClawFeatures tests failed (full log: $IOS_LOG)." >&2
       exit 1
     fi
