@@ -157,9 +157,8 @@ struct GlassChatComposer: View {
         let canSend = hasText || hasAttachments
 
         let autocompleteTrigger = activeAutocompleteTrigger
-        let autocompleteOptionsCount = autocompleteTrigger.map {
-            ComposerAutocompleteOverlay.choices(trigger: $0, store: store, scene: scene).count
-        } ?? 0
+        let autocompleteOptions = ComposerAutocompleteOverlay.choices(trigger: autocompleteTrigger, store: store, scene: scene)
+        let autocompleteOptionsCount = autocompleteOptions.count
         let showsAutocompleteOverlay = ComposerAutocompletePolicy.rendersOverlay(
             trigger: autocompleteTrigger,
             optionsCount: autocompleteOptionsCount
@@ -173,10 +172,9 @@ struct GlassChatComposer: View {
         #else
         let isDesktop = true
         #endif
-        let isComposerActive = isKeyboardActive || isComposerFocused.wrappedValue
         let presentation = HCComposerPresentation.resolve(
             isDesktop: isDesktop,
-            focused: isComposerActive,
+            focused: isKeyboardActive || isComposerFocused.wrappedValue,
             hasDraft: hasText,
             hasAttachments: hasAttachments || scene.replyingToMessage != nil,
             hasQueuedItems: !queuedItems.isEmpty
@@ -274,6 +272,7 @@ struct GlassChatComposer: View {
             if showsAutocompleteOverlay, let autocompleteTrigger {
                 ComposerAutocompleteOverlay(
                     trigger: autocompleteTrigger,
+                    options: autocompleteOptions,
                     selection: autocompleteSelection,
                     maxHeight: ComposerAutocompletePolicy.maxHeight(isKeyboardActive: isKeyboardActive, isPhone: !isDesktop),
                     onDismiss: { _ = dismissCompletion() }
@@ -449,12 +448,10 @@ struct GlassChatComposer: View {
                     }
                     .onChange(of: scene.composerText) { _, newValue in
                         autocompleteSelection = 0
-                        if ComposerAutocompleteTrigger.detect(in: newValue)?.dismissKey != dismissedAutocompleteKey {
-                            dismissedAutocompleteKey = nil
-                        }
+                        dismissedAutocompleteKey = ComposerAutocompletePolicy.dismissedKey(afterTextChange: newValue, current: dismissedAutocompleteKey)
                     }
                     .onChange(of: isComposerFocused.wrappedValue) { _, focused in
-                        if !focused { dismissedAutocompleteKey = nil }
+                        dismissedAutocompleteKey = ComposerAutocompletePolicy.dismissedKey(afterFocusChange: focused, current: dismissedAutocompleteKey)
                     }
                         // The UIKit field carries its own insets (composerTextInsets); the SwiftUI
                         // TextField (Mac) keeps the outer padding.

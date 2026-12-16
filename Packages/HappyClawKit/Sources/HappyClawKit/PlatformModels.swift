@@ -275,7 +275,7 @@ public struct AutomationRunRecord: Codable, Sendable, Identifiable, Equatable {
     public var sessionJid: String? = nil
     public var readAt: String? = nil
     public var failure: String? = nil
-    public var isRunning: Bool { status == "running" || status == "queued" }
+    public var isRunning: Bool { ["accepted", "running", "queued"].contains(status) }
     public var isFailure: Bool { ["failed", "interrupted", "missed"].contains(status) }
 
     public init(

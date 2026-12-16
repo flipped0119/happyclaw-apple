@@ -201,7 +201,75 @@ struct ComposerBoundedSizingAndHonestUITests {
         }
         #expect(coordinator.pendingEndEditingSync == false)
     }
+
+    @Test("End-editing followed by begin-editing before the async turn neither syncs nor leaves the flag set")
+    func endThenBeginEditingIsGuardedByGeneration() async {
+        var text = ""
+        var focused = true
+        let view = HCComposerTextView(
+            text: Binding(get: { text }, set: { text = $0 }),
+            isFocused: Binding(get: { focused }, set: { focused = $0 }),
+            placeholder: "Ask",
+            lineLimit: 6,
+            minHeight: 44,
+            textColor: .primary,
+            placeholderColor: .secondary,
+            returnKeySends: false,
+            completionNavigationActive: false,
+            onReturn: { false },
+            onMoveCompletion: { _ in },
+            onLargePaste: { _ in }
+        )
+        let coordinator = view.makeCoordinator()
+        let uiView = HCComposerUITextView()
+        uiView.coordinator = coordinator
+        coordinator.textViewDidEndEditing(uiView)
+        let generationAfterEnd = coordinator.endEditingGeneration
+        coordinator.textViewDidBeginEditing(uiView)
+        #expect(coordinator.pendingEndEditingSync == false)
+        #expect(coordinator.endEditingGeneration != generationAfterEnd)
+        #expect(focused == true)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(coordinator.pendingEndEditingSync == false)
+        #expect(focused == true)
+    }
     #endif
+
+    @Test("Dismissed autocomplete stays hidden only for the same token and resets on new trigger or blur")
+    func dismissedKeyResetRules() throws {
+        let key = try #require(ComposerAutocompleteTrigger.detect(in: "/cl")).dismissKey
+        #expect(ComposerAutocompletePolicy.dismissedKey(afterTextChange: "/cl", current: key) == key)
+        #expect(ComposerAutocompletePolicy.dismissedKey(afterTextChange: "/cle", current: key) == nil)
+        #expect(ComposerAutocompletePolicy.dismissedKey(afterTextChange: "@cl", current: key) == nil)
+        #expect(ComposerAutocompletePolicy.dismissedKey(afterTextChange: "plain", current: key) == nil)
+        #expect(ComposerAutocompletePolicy.dismissedKey(afterTextChange: "/cl", current: nil) == nil)
+        #expect(ComposerAutocompletePolicy.dismissedKey(afterFocusChange: true, current: key) == key)
+        #expect(ComposerAutocompletePolicy.dismissedKey(afterFocusChange: false, current: key) == nil)
+        #expect(ComposerAutocompletePolicy.maxHeight(isKeyboardActive: true, isPhone: true) == 168)
+        #expect(ComposerAutocompletePolicy.maxHeight(isKeyboardActive: false, isPhone: true) == 220)
+    }
+
+    @Test("Thin/hair spaces never trigger the guaranteed-overflow short-circuit")
+    func thinSpacesDoNotFalselyOverflow() {
+        let hair = String(repeating: "\u{200A}", count: 700)
+        let thin = String(repeating: "\u{2009}", count: 700)
+        #expect(!HCComposerTextMeasurement.isGuaranteedToOverflow(hair, width: 320, lineLimit: 6, pointSize: 17))
+        #expect(!HCComposerTextMeasurement.isGuaranteedToOverflow(thin, width: 320, lineLimit: 6, pointSize: 17))
+        #expect(HCComposerTextMeasurement.isGuaranteedToOverflow(String(repeating: "W ", count: 2000), width: 320, lineLimit: 6, pointSize: 17))
+    }
+
+    @Test("APNs auto-registers only when authorization transitions to granted")
+    func apnsAutoEnableOnlyOnGrantTransition() {
+        typealias P = APNsPushCenter.NotificationPromptPolicy
+        #expect(P.shouldAutoEnable(from: .denied, to: .authorized))
+        #expect(P.shouldAutoEnable(from: .notDetermined, to: .provisional))
+        #expect(!P.shouldAutoEnable(from: .authorized, to: .authorized))
+        #expect(!P.shouldAutoEnable(from: .provisional, to: .authorized))
+        #expect(!P.shouldAutoEnable(from: .denied, to: .denied))
+        #expect(!P.shouldAutoEnable(from: .authorized, to: .denied))
+    }
 
     @Test("HCComposerPagePolicy.offersPage detects line/char thresholds cleanly with LF, CRLF, and lone CR")
     func pagePolicyEarlyExitsCorrectly() {
@@ -270,5 +338,11 @@ struct ComposerBoundedSizingAndHonestUITests {
         #expect(makeRecord("owner_skipped").statusLabel == "已跳过")
         #expect(makeRecord("succeeded").statusLabel == "已完成")
         #expect(makeRecord("future_phase").statusLabel == "future_phase")
+        #expect(makeRecord("accepted").isRunning)
+        #expect(makeRecord("queued").isRunning)
+        #expect(makeRecord("running").isRunning)
+        #expect(!makeRecord("unconfirmed").isRunning && !makeRecord("unconfirmed").isFailure)
+        #expect(!makeRecord("delivery_unknown").isRunning && !makeRecord("delivery_unknown").isFailure)
+        #expect(!makeRecord("accepted").isFailure)
     }
 }

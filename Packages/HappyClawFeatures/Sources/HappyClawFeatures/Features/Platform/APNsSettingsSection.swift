@@ -94,7 +94,13 @@ struct APNsSettingsSection: View {
         }
         .onChange(of: scenePhase) { oldPhase, newPhase in
             guard oldPhase != .active, newPhase == .active else { return }
-            Task { await pushCenter.refreshAuthorizationStatus() }
+            Task {
+                let before = pushCenter.authorizationState
+                await pushCenter.refreshAuthorizationStatus()
+                if APNsPushCenter.NotificationPromptPolicy.shouldAutoEnable(from: before, to: pushCenter.authorizationState) {
+                    await store.enableAPNsPushNotifications()
+                }
+            }
         }
     }
 }

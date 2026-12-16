@@ -69,6 +69,18 @@ enum ComposerAutocompletePolicy {
         return trigger.dismissKey != dismissedKey
     }
 
+    /// Dismissed state after the draft changes: kept only while the trailing token is the same one
+    /// the user dismissed; typing into another trigger (or clearing it) shows the menu again.
+    static func dismissedKey(afterTextChange text: String, current: String?) -> String? {
+        guard let current, ComposerAutocompleteTrigger.detect(in: text)?.dismissKey == current else { return nil }
+        return current
+    }
+
+    /// Losing composer focus forgets the dismissal so refocusing on the same token shows the menu.
+    static func dismissedKey(afterFocusChange focused: Bool, current: String?) -> String? {
+        focused ? current : nil
+    }
+
     /// True when the overlay actually renders visible content (either candidate rows or the `.file` empty-state banner).
     /// Empty `.slash` triggers (e.g. exact `/clear` or unknown `/foo`) render nothing and must not intercept keys.
     static func rendersOverlay(trigger: ComposerAutocompleteTrigger?, optionsCount: Int) -> Bool {
@@ -103,8 +115,10 @@ struct ComposerAutocompleteOverlay: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     let trigger: ComposerAutocompleteTrigger
+    /// Precomputed by the composer once per render so filtering doesn't run twice per keystroke.
+    let options: [ComposerAutocompleteChoice]
     let selection: Int
-    var maxHeight: CGFloat = 200
+    let maxHeight: CGFloat
     var onDismiss: (() -> Void)? = nil
     let onApplyReplacement: (String, Range<String.Index>) -> Void
 
@@ -149,7 +163,6 @@ struct ComposerAutocompleteOverlay: View {
     }
 
     var body: some View {
-        let options = Self.choices(trigger: trigger, store: store, scene: scene)
         Group {
             if !options.isEmpty {
                 ScrollViewReader { proxy in
@@ -167,7 +180,11 @@ struct ComposerAutocompleteOverlay: View {
                                     }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal, 12)
                                         .background(index == selection ? Color.accentColor.opacity(0.16) : Color.clear)
                                         .contentShape(Rectangle())
-                                }.buttonStyle(.plain).id(option.id).accessibilityLabel(option.title + "，" + option.subtitle)
+                                }.buttonStyle(.plain)
+                                    // Keyboard-navigation focus on mouse-down (macOS Full Keyboard Access)
+                                    // would blur the composer and remove the overlay before the click lands.
+                                    .focusable(false)
+                                    .id(option.id).accessibilityLabel(option.title + "，" + option.subtitle)
                             }
                         }
                     }.frame(maxHeight: maxHeight)

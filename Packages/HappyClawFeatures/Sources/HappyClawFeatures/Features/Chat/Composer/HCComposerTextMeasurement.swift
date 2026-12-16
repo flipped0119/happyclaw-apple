@@ -99,6 +99,10 @@ struct HCComposerTextMeasurement {
         switch scalar.properties.generalCategory {
         case .nonspacingMark, .enclosingMark, .format:
             return true
+        case .spaceSeparator:
+            // Thin/hair/six-per-em spaces render at ~0.1–0.2 em, below the per-char lower bound;
+            // only the regular space keeps its weight.
+            return v != 0x20
         default:
             return false
         }

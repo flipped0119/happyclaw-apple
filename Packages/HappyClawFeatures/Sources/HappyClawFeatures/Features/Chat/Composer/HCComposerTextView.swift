@@ -116,7 +116,9 @@ struct HCComposerTextView: UIViewRepresentable {
             insets: [i.top, i.left, i.bottom, i.right],
             verticalInset: (i.top + i.bottom) / 2
         ) {
-            ceil(view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+            // Lay out at the same quantized width the cache key uses, so a cached height is exact
+            // for every width that maps to that key.
+            ceil(view.sizeThatFits(CGSize(width: HCComposerTextMeasurement.quantizedWidth(width), height: .greatestFiniteMagnitude)).height)
         }
         context.coordinator.desiredScrollEnabled = shouldScroll
         if view.isScrollEnabled != shouldScroll { context.coordinator.requestSync(view) }
@@ -135,7 +137,7 @@ struct HCComposerTextView: UIViewRepresentable {
         /// before the deferred `isFocused = false` binding update lands. Auto-clears on the next
         /// main-queue turn so same-frame `true → false → true` re-focus requests can never deadlock.
         var pendingEndEditingSync = false
-        private var endEditingGeneration: UInt64 = 0
+        private(set) var endEditingGeneration: UInt64 = 0
 
         /// Set by `sizeThatFits`; applied outside layout because UIKit forbids it mid-pass.
         var desiredScrollEnabled: Bool?
