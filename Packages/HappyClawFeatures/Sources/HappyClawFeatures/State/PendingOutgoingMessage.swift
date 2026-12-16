@@ -39,6 +39,7 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
     var draftText: String? = nil
     var draftUpdatedAt: TimeInterval? = nil
     var originWindow: UUID? = nil
+    var draftClearedOnPersist: Bool = false
 
     public var hasAttachments: Bool {
         !attachments.isEmpty || !persistedAttachmentRefs.isEmpty
@@ -61,7 +62,8 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
         quotedReply: ChatMessage? = nil,
         draftText: String? = nil,
         draftUpdatedAt: TimeInterval? = nil,
-        originWindow: UUID? = nil
+        originWindow: UUID? = nil,
+        draftClearedOnPersist: Bool = false
     ) {
         self.id = id
         self.sessionKey = sessionKey
@@ -80,6 +82,7 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
         self.draftText = draftText
         self.draftUpdatedAt = draftUpdatedAt
         self.originWindow = originWindow
+        self.draftClearedOnPersist = draftClearedOnPersist
     }
 
     func matchesAttachments(_ candidate: [OutgoingImageAttachment]) -> Bool {

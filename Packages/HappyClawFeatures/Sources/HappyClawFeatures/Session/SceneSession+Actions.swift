@@ -79,42 +79,47 @@ extension SceneSession {
 
         let resolvedSessionId: String
         var ownsTargetSessionDraft = true
+        var deferredSelectExistingSession = false
         if let currentSid = selectedSessionId {
             resolvedSessionId = currentSid
         } else if let existingSid = backing.sessionsByWorkspace[resolvedWorkspaceJid]?.first?.id {
-            let livePastedBlocks = unkeyedPastedBlocks
-            let liveAttachments = composerAttachments
-            let liveText = composerText
-            selectedSessionId = existingSid
             resolvedSessionId = existingSid
             let existingKey = SessionAddress.runtimeJid(workspaceJid: resolvedWorkspaceJid, sessionId: existingSid)
-            if !livePastedBlocks.isEmpty {
-                let current = pastedBlocksBySessionKey[existingKey] ?? []
-                let currentIds = Set(current.map(\.id))
-                pastedBlocksBySessionKey[existingKey] = current + livePastedBlocks.filter { !currentIds.contains($0.id) }
-                unkeyedPastedBlocks = []
-            }
-            let currentAtts = attachmentsBySessionKey[existingKey] ?? []
-            let currentAttIds = Set(currentAtts.map(\.id))
-            let mergedAtts = currentAtts + liveAttachments.filter { !currentAttIds.contains($0.id) }
-            if !mergedAtts.isEmpty {
-                attachmentsBySessionKey[existingKey] = mergedAtts
-            }
-            isSwitchingSessionDraft = true
-            composerAttachments = mergedAtts
-            isSwitchingSessionDraft = false
             let scoped = backing.draftKey(existingKey)
             if backing.draftsBySessionKey[scoped] != nil {
-                // Preserve any pre-existing unsent draft already stored on `existingSid`.
+                // Target session already holds an unsent draft: defer selecting it until outbox
+                // persist succeeds so validation/disk failures never let edits clobber its draft.
                 ownsTargetSessionDraft = false
-            } else if overrideText == nil, !liveText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let ts = HCDraftPersistencePolicy.nextMonotonicTimestamp(
-                    now: environment.now().timeIntervalSince1970,
-                    existingUpdatedAt: nil,
-                    deletionTimestamp: backing.draftDeletions[scoped]
-                )
-                backing.draftsBySessionKey[scoped] = SyncedDraft(text: liveText, updatedAt: ts)
-                backing.scheduleDebouncedDraftPersistence()
+                deferredSelectExistingSession = true
+            } else {
+                let livePastedBlocks = unkeyedPastedBlocks
+                let liveAttachments = composerAttachments
+                let liveText = composerText
+                selectedSessionId = existingSid
+                if !livePastedBlocks.isEmpty {
+                    let current = pastedBlocksBySessionKey[existingKey] ?? []
+                    let currentIds = Set(current.map(\.id))
+                    pastedBlocksBySessionKey[existingKey] = current + livePastedBlocks.filter { !currentIds.contains($0.id) }
+                    unkeyedPastedBlocks = []
+                }
+                let currentAtts = attachmentsBySessionKey[existingKey] ?? []
+                let currentAttIds = Set(currentAtts.map(\.id))
+                let mergedAtts = currentAtts + liveAttachments.filter { !currentAttIds.contains($0.id) }
+                if !mergedAtts.isEmpty {
+                    attachmentsBySessionKey[existingKey] = mergedAtts
+                }
+                isSwitchingSessionDraft = true
+                composerAttachments = mergedAtts
+                isSwitchingSessionDraft = false
+                if overrideText == nil, !liveText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let ts = HCDraftPersistencePolicy.nextMonotonicTimestamp(
+                        now: environment.now().timeIntervalSince1970,
+                        existingUpdatedAt: nil,
+                        deletionTimestamp: backing.draftDeletions[scoped]
+                    )
+                    backing.draftsBySessionKey[scoped] = SyncedDraft(text: liveText, updatedAt: ts)
+                    backing.scheduleDebouncedDraftPersistence()
+                }
             }
         } else {
             let originWorkspace = selectedWorkspaceJid
@@ -197,7 +202,8 @@ extension SceneSession {
             quotedReply: quotedReply,
             draftText: overrideText == nil ? mergedDraftText : nil,
             draftUpdatedAt: submittedDraftUpdatedAt,
-            originWindow: id.rawValue
+            originWindow: id.rawValue,
+            draftClearedOnPersist: true
         )
         let env = environment
         let originSceneID = id
@@ -206,12 +212,25 @@ extension SceneSession {
             self?.endDraftSubmission(token)
             guard let backing, backing.taskScope.isActive else { return }
             let selfMatchesStore = self?.accountSession?.store === backing
-            if selfMatchesStore, let self, self.activeSessionKey == key {
-                self.composerFollowUpMode = .queue
+            if selfMatchesStore, let self {
+                if deferredSelectExistingSession && self.selectedWorkspaceJid == wsJid && self.selectedSessionId == nil {
+                    self.selectedSessionId = sid
+                    let existingAtts = self.attachmentsBySessionKey[key] ?? []
+                    let remainingUnkeyed = self.composerAttachments.filter { !submittedAttachmentIds.contains($0.id) }
+                    let existingIds = Set(existingAtts.map(\.id))
+                    let merged = existingAtts + remainingUnkeyed.filter { !existingIds.contains($0.id) }
+                    if !merged.isEmpty { self.attachmentsBySessionKey[key] = merged }
+                    self.isSwitchingSessionDraft = true
+                    self.composerAttachments = merged
+                    self.isSwitchingSessionDraft = false
+                }
+                if self.activeSessionKey == key {
+                    self.composerFollowUpMode = .queue
+                }
             }
             guard let submittedRaw = submittedRawComposerText else { return }
             let draft = backing.draftsBySessionKey[backing.draftKey(key)]
-            let sameRevision = !ownsTargetSessionDraft || submittedDraftUpdatedAt == nil || draft == nil || submittedDraftUpdatedAt == draft?.updatedAt
+            let sameRevision = !ownsTargetSessionDraft || draft == nil || submittedDraftUpdatedAt == draft?.updatedAt
             if selfMatchesStore {
                 self?.clearCommittedDraft(
                     sessionKey: key,
@@ -321,8 +340,9 @@ extension SceneSession {
     }
 
     func syncComposerDraftFromStore() {
-        guard let key = activeSessionKey else { return }
+        guard !isSubmittingDraft, let key = activeSessionKey else { return }
         let next = store.draftsBySessionKey[store.draftKey(key)]?.text ?? ""
+        if next.isEmpty && composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
         guard composerText != next else { return }
         isSwitchingSessionDraft = true
         composerText = next

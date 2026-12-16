@@ -824,4 +824,139 @@ struct ComposerSendStagingTests {
             #expect(otherScene.composerText == "Carol 同名草稿")
         }
     }
+
+    @Test("Round-3 review regressions: draftClearedOnPersist blocks ACK wiping preserved drafts, deferred existingSid never clobbers on failure, sameRevision protects new drafts during async staging, and syncComposerDraftFromStore guards submitting and whitespace")
+    func roundThreeReviewRegressionsDraftClearedOnPersistSameRevisionAndDeferredFallback() async throws {
+        let clock = LockedBox<Date>(Date(timeIntervalSince1970: 1_800_002_000))
+        try await withHarness(now: { clock.value }) { h in
+            let s1Key = "web:ios#agent:s1"
+            let s1Scoped = h.store.draftKey(s1Key)
+
+            // 1. Blocker #1A: unkeyed fallback to `s1` with identical pre-existing draft "hello":
+            //    outbox persist AND subsequent server ACK (even after disk reload) must NEVER delete `s1`'s "hello".
+            h.store.draftsBySessionKey[s1Scoped] = SyncedDraft(text: "hello", updatedAt: clock.value.timeIntervalSince1970 - 500)
+            let unkeyedSameText = h.env.makeSceneSession()
+            unkeyedSameText.selectedWorkspaceJid = "web:ios"
+            unkeyedSameText.selectedSessionId = nil
+            unkeyedSameText.composerText = "hello"
+            transport.responseHandler = { req in
+                stagingJSONResponse(url: req.url!, body: #"{"success":true,"message_id":"m-same","disposition":"started"}"#)
+            }
+            #expect(await unkeyedSameText.sendCurrentDraft())
+            #expect(h.store.draftsBySessionKey[s1Scoped]?.text == "hello")
+            #expect(unkeyedSameText.composerText == "hello")
+
+            // Verify `draftClearedOnPersist` round-trips through disk persistence so restart ACK also preserves "hello".
+            let persistedFlagItem = PendingOutgoingMessage(
+                id: "persisted-flag-1", sessionKey: s1Key, content: "hello", attachments: [], mode: .queue,
+                timestamp: "2026-12-06T00:00:00Z", createdAt: clock.value, isSending: false,
+                draftText: "hello", draftUpdatedAt: nil, originWindow: nil, draftClearedOnPersist: true
+            )
+            HCMessageOutboxStore.saveSync([persistedFlagItem], in: h.store.outboxDirectory)
+            h.store.loadPersistedOutbox()
+            #expect(h.store.pendingOutgoing[persistedFlagItem.id]?.draftClearedOnPersist == true)
+            h.store.acknowledgePendingMessage(persistedFlagItem.id)
+            #expect(h.store.draftsBySessionKey[s1Scoped]?.text == "hello")
+
+            // 2. Blocker #1B: multi-window pasted-block-only send matching window 2's draft text:
+            //    neither onPersisted nor ACK may wipe window 2's unsent draft.
+            let win2 = h.env.makeSceneSession()
+            await win2.selectSession(workspaceJid: "web:ios", sessionId: "s1", loadContent: false)
+            win2.composerText = "block text"
+            h.scene.isSwitchingSessionDraft = true
+            h.scene.composerText = ""
+            h.scene.isSwitchingSessionDraft = false
+            h.scene.composerPastedBlocks = [HCPastedTextBlock(text: "block text")]
+            #expect(await h.scene.sendCurrentDraft())
+            #expect(h.scene.composerPastedBlocks.isEmpty)
+            #expect(win2.composerText == "block text")
+            #expect(h.store.draftsBySessionKey[s1Scoped]?.text == "block text")
+
+            // 3. Important #4A: unkeyed fallback to `s1` (which already has a draft) when outbox persist fails:
+            //    must NOT switch `selectedSessionId` to `s1`, so further edits never clobber `s1`'s existing draft.
+            let dir = try #require(h.store.outboxDirectory)
+            try FileManager.default.createDirectory(at: dir.appendingPathComponent("outbox.json"), withIntermediateDirectories: true)
+            let deferredScene = h.env.makeSceneSession()
+            deferredScene.selectedWorkspaceJid = "web:ios"
+            deferredScene.selectedSessionId = nil
+            deferredScene.composerText = "temp msg"
+            #expect(await deferredScene.sendCurrentDraft() == false)
+            #expect(deferredScene.selectedSessionId == nil)
+            #expect(deferredScene.composerText == "temp msg")
+            deferredScene.composerText = "temp msg edited"
+            #expect(h.store.draftsBySessionKey[s1Scoped]?.text == "block text")
+            try FileManager.default.removeItem(at: dir.appendingPathComponent("outbox.json"))
+
+            // 4. Important #4B & Nit #7: `syncComposerDraftFromStore` skips while `isSubmittingDraft` is active
+            //    and never clobbers whitespace-only typing when stored draft is empty.
+            let token = try #require(win2.beginDraftSubmission())
+            h.store.draftsBySessionKey[s1Scoped] = SyncedDraft(text: "cloud overwrite attempt", updatedAt: clock.value.timeIntervalSince1970 + 10)
+            win2.syncComposerDraftFromStore()
+            #expect(win2.composerText == "block text")
+            win2.endDraftSubmission(token)
+            win2.syncComposerDraftFromStore()
+            #expect(win2.composerText == "cloud overwrite attempt")
+
+            h.store.deleteDraft(for: s1Key)
+            win2.isSwitchingSessionDraft = true
+            win2.composerText = "   \n"
+            win2.isSwitchingSessionDraft = false
+            win2.syncComposerDraftFromStore()
+            #expect(win2.composerText == "   \n")
+
+            // 5. Important #3: real async `stageAttachments` with `submittedDraftUpdatedAt == nil` while a new draft
+            //    is written by another window -> `sameRevision` must be false and must NOT wipe the new draft.
+            let photoScene = h.env.makeSceneSession()
+            await photoScene.selectSession(workspaceJid: "web:ios", sessionId: "s2", loadContent: false)
+            let s2Key = "web:ios#agent:s2"
+            let s2Scoped = h.store.draftKey(s2Key)
+            h.store.draftsBySessionKey.removeValue(forKey: s2Scoped)
+            photoScene.isSwitchingSessionDraft = true
+            photoScene.composerText = "hello"
+            photoScene.isSwitchingSessionDraft = false
+            photoScene.composerAttachments = [OutgoingImageAttachment(id: "stage-photo", data: String(repeating: "A", count: 8_192))]
+            let peerWin = h.env.makeSceneSession()
+            await peerWin.selectSession(workspaceJid: "web:ios", sessionId: "s2", loadContent: false)
+            let sendTask = Task { await photoScene.sendCurrentDraft() }
+            // Yield once while `stageAttachments` runs on `ioQueue`, then write a brand-new draft in `peerWin`.
+            await Task.yield()
+            peerWin.composerText = "hello"
+            #expect(await sendTask.value)
+            #expect(h.store.draftsBySessionKey[s2Scoped]?.text == "hello")
+            #expect(peerWin.composerText == "hello")
+
+            // 6. Important #2: `AppStore.sendCurrentDraft` captures `submittedDraftText` before `createSession`,
+            //    preserving edits typed while `createSession` is hydrating session metadata.
+            let appHydrateGate = StagingTestGate()
+            h.store.workspaces.append(WorkspaceGroup(jid: "web:appauto", name: "AppAuto", folder: "appauto"))
+            h.store.selectedWorkspaceJid = "web:appauto"
+            h.store.selectedSessionId = nil
+            h.store.composerText = "old"
+            transport.responseHandler = { req in
+                let path = req.url?.path ?? ""
+                if path.hasSuffix("/sessions"), req.httpMethod == "POST" {
+                    return stagingJSONResponse(
+                        url: req.url!,
+                        body: #"{"session":{"id":"app-s1","name":"App新建","status":"idle","created_at":"2026-12-06T03:00:00Z"}}"#
+                    )
+                }
+                if path.contains("model") {
+                    await appHydrateGate.arriveAndWait()
+                    return stagingJSONResponse(url: req.url!, body: "{}")
+                }
+                if path.hasSuffix("/messages") {
+                    return stagingJSONResponse(url: req.url!, body: #"{"success":true,"message_id":"m-app","disposition":"started"}"#)
+                }
+                return stagingJSONResponse(url: req.url!, body: "{}")
+            }
+            let appSendTask = Task { await h.store.sendCurrentDraft() }
+            await appHydrateGate.waitForArrival()
+            // `createSession` has already switched to `app-s1` and cleared `composerText`; user types a new edit now.
+            h.store.composerText = "edited mid create"
+            await appHydrateGate.release()
+            #expect(await appSendTask.value)
+            #expect(h.store.selectedSessionId == "app-s1")
+            #expect(h.store.composerText == "edited mid create")
+        }
+    }
 }

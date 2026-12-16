@@ -433,7 +433,8 @@ extension AppStore {
         }
         for pending in targets {
             guard scope.isActive, scope.id == expectedGen else { return }
-            guard let loaded = try? await loadOutboxAttachmentsForSelection(pending.persistedAttachmentRefs, outboxDirectory) else { continue }
+            guard let current = pendingOutgoing[pending.id], current.attachments.isEmpty else { continue }
+            guard let loaded = try? await loadOutboxAttachmentsForSelection(current.persistedAttachmentRefs, outboxDirectory) else { continue }
             guard scope.isActive, scope.id == expectedGen else { return }
             guard pendingOutgoing[pending.id] != nil else { continue }
             pendingOutgoing[pending.id]?.attachments = loaded
@@ -1141,6 +1142,7 @@ extension AppStore {
     @discardableResult
     public func sendCurrentDraft(overrideText: String? = nil, mode: FollowUpMode? = nil) async -> Bool {
         let scope = taskScope
+        let submittedDraftText = overrideText == nil ? composerText : nil
         let rawText = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingAttachments = overrideText == nil ? composerAttachments : []
         guard !rawText.isEmpty || !pendingAttachments.isEmpty else { return false }
@@ -1219,7 +1221,6 @@ extension AppStore {
             return await retryOutboxHead(existing)
         }
 
-        let submittedDraftText = overrideText == nil ? composerText : nil
         let submittedDraftUpdatedAt = overrideText == nil ? draftsBySessionKey[draftKey(key)]?.updatedAt : nil
         let submittedAttachmentIds = Set(pendingAttachments.map(\.id))
         let submittedQuoteId = quotedReply?.id
@@ -1228,7 +1229,7 @@ extension AppStore {
             id: UUID().uuidString.lowercased(), sessionKey: key, content: text, attachments: pendingAttachments,
             mode: effectiveFollowUpMode, timestamp: HCISO8601.plain.string(from: currentTime), createdAt: currentTime,
             isSending: false, quotedReply: quotedReply, draftText: submittedDraftText,
-            draftUpdatedAt: submittedDraftUpdatedAt, originWindow: windowID
+            draftUpdatedAt: submittedDraftUpdatedAt, originWindow: windowID, draftClearedOnPersist: true
         )
         return await enqueueOutgoing(pending) { [weak self] in
             guard let self else { return }
@@ -1238,7 +1239,7 @@ extension AppStore {
                 self.replyingToMessageBySessionKey[key] = nil
             }
             let draft = self.draftsBySessionKey[self.draftKey(key)]
-            let sameRevision = submittedDraftUpdatedAt == nil || draft == nil || submittedDraftUpdatedAt == draft?.updatedAt
+            let sameRevision = draft == nil || submittedDraftUpdatedAt == draft?.updatedAt
             if self.activeSessionKey == key {
                 if sameRevision && self.composerText == submitted {
                     self.isSwitchingSessionDraft = true
@@ -1727,7 +1728,7 @@ extension AppStore {
         persistPendingOutbox()
         mirrorOutboxRemovalToEventRouter(clientMessageId: id)
         // Clean up any pre-upgrade legacy draft whose revision predates this pending entry.
-        guard let submitted = pending.draftText, !submitted.isEmpty else { return }
+        guard !pending.draftClearedOnPersist, let submitted = pending.draftText, !submitted.isEmpty else { return }
         let key = pending.sessionKey
         guard let draft = draftsBySessionKey[draftKey(key)], draft.text == submitted,
               pending.draftUpdatedAt.map({ $0 == draft.updatedAt }) ?? (draft.updatedAt < pending.createdAt.timeIntervalSince1970)

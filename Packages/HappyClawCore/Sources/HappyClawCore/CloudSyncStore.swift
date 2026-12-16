@@ -252,7 +252,9 @@ public struct CloudSyncEngine: Sendable {
     public static let maxDrafts = 20
     public static let maxDraftCharacters = 4_000
     public static let maxLocalDrafts = 100
-    public static let maxLocalDraftsTotalUTF8Bytes = 1_500_000
+    /// Raw UTF-8 safety ceiling (512 KB) keeping JSON-encoded local drafts well under iOS's 4 MB CFPreferences limit
+    /// even under worst-case JSON escaping expansion.
+    public static let maxLocalDraftsTotalUTF8Bytes = 512_000
     public static let deletionRetention: TimeInterval = 30 * 24 * 60 * 60
 
     private let store: any KeyValueCloudStoring
