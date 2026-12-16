@@ -1195,9 +1195,11 @@ extension AppStore {
                 return false
             }
             guard scope.isActive else { return false }
-            if let preservedText, composerText.isEmpty { composerText = preservedText } else if composerText != submittedDraftText { ownsTargetSessionDraft = false }
-            let existingAttIds = Set(composerAttachments.map(\.id))
-            composerAttachments += preservedAttachments.filter { !existingAttIds.contains($0.id) }
+            if selectedWorkspaceJid == resolvedWorkspaceJid && selectedSessionId == created.id {
+                if let preservedText, composerText.isEmpty { composerText = preservedText } else if composerText != submittedDraftText { ownsTargetSessionDraft = false }
+                let existingAttIds = Set(composerAttachments.map(\.id))
+                composerAttachments += preservedAttachments.filter { !existingAttIds.contains($0.id) }
+            }
             resolvedSessionId = created.id
         }
         let wsJid = resolvedWorkspaceJid, sid = resolvedSessionId
@@ -1224,7 +1226,8 @@ extension AppStore {
         return await enqueueOutgoing(pending) { [weak self] in
             guard let self else { return }
             let draft = self.draftsBySessionKey[self.draftKey(key)]
-            if deferredSelectExistingSession && self.selectedWorkspaceJid == wsJid && self.selectedSessionId == nil {
+            let safeToSelect = submittedDraftText.map { self.composerText == $0 } ?? self.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if deferredSelectExistingSession && safeToSelect && self.selectedWorkspaceJid == wsJid && self.selectedSessionId == nil {
                 self.selectedSessionId = sid
                 let existingAtts = self.attachmentsBySessionKey[key] ?? []
                 let existingIds = Set(existingAtts.map(\.id))
@@ -1232,7 +1235,7 @@ extension AppStore {
                 if !merged.isEmpty { self.attachmentsBySessionKey[key] = merged }
                 self.isSwitchingSessionDraft = true
                 self.composerAttachments = merged
-                if submittedDraftText == nil, self.composerText.isEmpty, let preserved = draft?.text, !preserved.isEmpty { self.composerText = preserved }
+                if submittedDraftText == nil, let preserved = draft?.text, !preserved.isEmpty { self.composerText = preserved }
                 self.isSwitchingSessionDraft = false
             }
             if self.activeSessionKey == key { self.composerFollowUpMode = .queue }
@@ -1253,8 +1256,10 @@ extension AppStore {
                 store: self, sessionKey: key, submittedText: submitted, submittedAttachmentIds: submittedAttachmentIds,
                 submittedQuoteId: submittedQuoteId, sameRevision: ownsTargetSessionDraft && sameRevision
             )
+            let scopedKey = self.draftKey(key)
+            let oversized = submitted.utf8.count > CloudSyncEngine.maxLocalDraftsTotalUTF8Bytes - scopedKey.utf8.count
             if ownsTargetSessionDraft, sameRevision, let draft,
-               draft.text == submitted || (submittedDraftUpdatedAt != nil && submitted.hasPrefix(draft.text)) {
+               draft.text == submitted || (oversized && submittedDraftUpdatedAt != nil && submitted.hasPrefix(draft.text)) {
                 self.deleteDraft(for: key); self.saveLocalDrafts(); self.pushCloudSnapshotIfEnabled()
             }
         }
@@ -1311,11 +1316,7 @@ extension AppStore {
         }
         if !pending.attachments.isEmpty && pending.persistedAttachmentRefs.isEmpty, let dir = stagingDir {
             do {
-                let refs = try await HCMessageOutboxStore.stageAttachments(
-                    for: pending.id,
-                    attachments: pending.attachments,
-                    in: dir
-                )
+                let refs = try await sharedData.stageOutboxAttachments(pending.id, pending.attachments, dir)
                 stagedRefs = refs
                 guard scope.isActive else { return false }
                 pending.persistedAttachmentRefs = refs

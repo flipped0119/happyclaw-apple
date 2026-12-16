@@ -94,7 +94,8 @@ public final class LocalStoreWriter: Sendable {
                 attachmentRefs: existing.attachmentRefs,
                 quotedReply: existing.quotedReply,
                 draftText: existing.draftText,
-                draftUpdatedAt: existing.draftUpdatedAt
+                draftUpdatedAt: existing.draftUpdatedAt,
+                draftClearedOnPersist: existing.draftClearedOnPersist
             )
             let encoder = Self.makeEncoder()
             try Self.upsertOutboxEntry(updated, encoder: encoder, in: db)

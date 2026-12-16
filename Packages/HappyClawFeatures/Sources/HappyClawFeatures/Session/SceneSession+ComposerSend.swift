@@ -176,6 +176,26 @@ extension SceneSession {
                    && item.mode == effectiveFollowUpMode && item.matchesAttachments(pendingAttachments)
                    && !item.isSending
            }) {
+            if deferredSelectExistingSession && selectedWorkspaceJid == wsJid && selectedSessionId == nil
+                && composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                selectedSessionId = sid
+                if !unkeyedPastedBlocks.isEmpty {
+                    let current = pastedBlocksBySessionKey[key] ?? []
+                    let currentIds = Set(current.map(\.id))
+                    pastedBlocksBySessionKey[key] = current + unkeyedPastedBlocks.filter { !currentIds.contains($0.id) }
+                    unkeyedPastedBlocks = []
+                }
+                let existingAtts = attachmentsBySessionKey[key] ?? []
+                let existingIds = Set(existingAtts.map(\.id))
+                let merged = existingAtts + composerAttachments.filter { !existingIds.contains($0.id) }
+                if !merged.isEmpty { attachmentsBySessionKey[key] = merged }
+                isSwitchingSessionDraft = true
+                composerAttachments = merged
+                if let preserved = backing.draftsBySessionKey[backing.draftKey(key)]?.text, !preserved.isEmpty {
+                    composerText = preserved
+                }
+                isSwitchingSessionDraft = false
+            }
             endDraftSubmission(token)
             return await backing.retryOutboxHead(existing)
         }
@@ -210,7 +230,13 @@ extension SceneSession {
             let selfMatchesStore = self?.accountSession?.store === backing
             let draft = backing.draftsBySessionKey[backing.draftKey(key)]
             if selfMatchesStore, let self {
-                if deferredSelectExistingSession && self.selectedWorkspaceJid == wsJid && self.selectedSessionId == nil {
+                let safeToSelectDeferred: Bool = {
+                    if let submittedRaw = submittedRawComposerText {
+                        return self.composerText == submittedRaw
+                    }
+                    return self.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }()
+                if deferredSelectExistingSession && safeToSelectDeferred && self.selectedWorkspaceJid == wsJid && self.selectedSessionId == nil {
                     self.selectedSessionId = sid
                     let remainingBlocks = self.unkeyedPastedBlocks.filter { !submittedPastedBlockIds.contains($0.id) }
                     if !remainingBlocks.isEmpty {
@@ -226,7 +252,7 @@ extension SceneSession {
                     if !merged.isEmpty { self.attachmentsBySessionKey[key] = merged }
                     self.isSwitchingSessionDraft = true
                     self.composerAttachments = merged
-                    if submittedRawComposerText == nil, self.composerText.isEmpty, let preserved = draft?.text, !preserved.isEmpty {
+                    if submittedRawComposerText == nil, let preserved = draft?.text, !preserved.isEmpty {
                         self.composerText = preserved
                     }
                     self.isSwitchingSessionDraft = false
@@ -270,8 +296,10 @@ extension SceneSession {
                 sameRevision: ownsTargetSessionDraft && sameRevision,
                 excludingSceneID: originSceneID
             )
+            let scopedDraftKey = backing.draftKey(key)
+            let exceededLocalCap = submittedRaw.utf8.count > CloudSyncEngine.maxLocalDraftsTotalUTF8Bytes - scopedDraftKey.utf8.count
             if ownsTargetSessionDraft, sameRevision, let draft,
-               draft.text == submittedRaw || (submittedDraftUpdatedAt != nil && submittedRaw.hasPrefix(draft.text)) {
+               draft.text == submittedRaw || (exceededLocalCap && submittedDraftUpdatedAt != nil && submittedRaw.hasPrefix(draft.text)) {
                 backing.deleteDraft(for: key)
                 backing.saveLocalDrafts()
                 backing.pushCloudSnapshotIfEnabled()
@@ -353,9 +381,11 @@ extension SceneSession {
         }
     }
 
-    func syncComposerDraftFromStore() {
+    func syncComposerDraftFromStore(onlyScopedKeys: Set<String>? = nil) {
         guard !isSubmittingDraft, let key = activeSessionKey else { return }
-        let next = store.draftsBySessionKey[store.draftKey(key)]?.text ?? ""
+        let scoped = store.draftKey(key)
+        if let onlyScopedKeys, !onlyScopedKeys.contains(scoped) { return }
+        let next = store.draftsBySessionKey[scoped]?.text ?? ""
         if next.isEmpty && composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
         guard composerText != next else { return }
         isSwitchingSessionDraft = true

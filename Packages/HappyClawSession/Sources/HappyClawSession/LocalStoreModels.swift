@@ -139,6 +139,7 @@ public struct LocalOutboxEntry: Codable, Sendable, Equatable, Identifiable {
     public let quotedReply: ChatMessage?
     public let draftText: String?
     public let draftUpdatedAt: TimeInterval?
+    public let draftClearedOnPersist: Bool?
 
     public init(
         clientMessageId: String,
@@ -153,7 +154,8 @@ public struct LocalOutboxEntry: Codable, Sendable, Equatable, Identifiable {
         attachmentRefs: [LocalOutboxAttachmentRef] = [],
         quotedReply: ChatMessage? = nil,
         draftText: String? = nil,
-        draftUpdatedAt: TimeInterval? = nil
+        draftUpdatedAt: TimeInterval? = nil,
+        draftClearedOnPersist: Bool? = nil
     ) {
         self.clientMessageId = clientMessageId
         self.sessionKey = sessionKey
@@ -168,6 +170,7 @@ public struct LocalOutboxEntry: Codable, Sendable, Equatable, Identifiable {
         self.quotedReply = quotedReply
         self.draftText = draftText
         self.draftUpdatedAt = draftUpdatedAt
+        self.draftClearedOnPersist = draftClearedOnPersist
     }
 }
 

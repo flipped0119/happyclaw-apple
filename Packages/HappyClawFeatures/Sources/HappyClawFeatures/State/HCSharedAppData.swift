@@ -196,6 +196,9 @@ final class HCSharedAppData {
     var interruptFallbackTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var outboxRetryTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var outboxDrainTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var stageOutboxAttachments: @Sendable (String, [OutgoingImageAttachment], URL?) async throws -> [OutboxAttachmentRef] = { messageId, attachments, directory in
+        try await HCMessageOutboxStore.stageAttachments(for: messageId, attachments: attachments, in: directory)
+    }
     var outboxReadFailed = false
     var syntheticReplyIdBySessionKey: [String: String] = [:]
     var unmatchedAssistantMessageIdBySessionKey: [String: String] = [:]

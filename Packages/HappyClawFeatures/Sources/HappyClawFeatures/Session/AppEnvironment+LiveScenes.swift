@@ -49,9 +49,9 @@ extension AppEnvironment {
         }
     }
 
-    func syncComposerDraftsFromStore(_ store: AppStore) {
+    func syncComposerDraftsFromStore(_ store: AppStore, onlyScopedKeys: Set<String>? = nil) {
         for scene in liveSceneSessions where scene.accountSession?.store === store {
-            scene.syncComposerDraftFromStore()
+            scene.syncComposerDraftFromStore(onlyScopedKeys: onlyScopedKeys)
         }
     }
 

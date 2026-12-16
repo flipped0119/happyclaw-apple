@@ -2,6 +2,7 @@ import Foundation
 import HappyClawCore
 @testable import HappyClawFeatures
 import HappyClawKit
+import HappyClawSession
 import Testing
 
 private final class StagingTestCredentialStore: CredentialStoring, @unchecked Sendable {
@@ -904,8 +905,14 @@ struct ComposerSendStagingTests {
             win2.syncComposerDraftFromStore()
             #expect(win2.composerText == "   \n")
 
-            // 5. Important #3: real async `stageAttachments` with `submittedDraftUpdatedAt == nil` while a new draft
-            //    is written by another window -> `sameRevision` must be false and must NOT wipe the new draft.
+            // 5. Important #3: deterministic async `stageAttachments` gate with `submittedDraftUpdatedAt == nil`
+            //    while a new draft is written by another window -> `sameRevision` must be false and must NOT wipe it.
+            let stageGate1 = StagingTestGate()
+            let origStage = h.store.sharedData.stageOutboxAttachments
+            h.store.sharedData.stageOutboxAttachments = { id, atts, dir in
+                await stageGate1.arriveAndWait()
+                return try await origStage(id, atts, dir)
+            }
             let photoScene = h.env.makeSceneSession()
             await photoScene.selectSession(workspaceJid: "web:ios", sessionId: "s2", loadContent: false)
             let s2Key = "web:ios#agent:s2"
@@ -914,21 +921,16 @@ struct ComposerSendStagingTests {
             photoScene.isSwitchingSessionDraft = true
             photoScene.composerText = "hello"
             photoScene.isSwitchingSessionDraft = false
-            photoScene.composerAttachments = [OutgoingImageAttachment(id: "stage-photo", data: String(repeating: "A", count: 65_536))]
+            photoScene.composerAttachments = [OutgoingImageAttachment(id: "stage-photo", data: "QUFB")]
             let peerWin = h.env.makeSceneSession()
             await peerWin.selectSession(workspaceJid: "web:ios", sessionId: "s2", loadContent: false)
             let sendTask = Task { await photoScene.sendCurrentDraft() }
-            var observedStaging = false
-            for _ in 0 ..< 20 {
-                if h.store.stagingSessionKeys.contains(s2Key) {
-                    observedStaging = true
-                    break
-                }
-                await Task.yield()
-            }
-            #expect(observedStaging || h.store.pendingOutgoing.values.contains { $0.sessionKey == s2Key })
+            await stageGate1.waitForArrival()
+            #expect(h.store.stagingSessionKeys.contains(s2Key))
             peerWin.composerText = "hello"
+            await stageGate1.release()
             #expect(await sendTask.value)
+            h.store.sharedData.stageOutboxAttachments = origStage
             #expect(h.store.draftsBySessionKey[s2Scoped]?.text == "hello")
             #expect(peerWin.composerText == "hello")
 
@@ -1001,20 +1003,27 @@ struct ComposerSendStagingTests {
             #expect(overrideScene.unkeyedPastedBlocks.isEmpty)
             #expect(h.store.draftsBySessionKey[s1Scoped]?.text == "s1 已保存长草稿")
 
-            // 3. Mid-staging peer edit updates originating scene from stale `submittedRaw` to the newer peer draft.
+            // 3. Deterministic mid-staging peer edit updates originating scene from stale `submittedRaw` to the newer peer draft.
+            let stageGate2 = StagingTestGate()
+            let origStage2 = h.store.sharedData.stageOutboxAttachments
+            h.store.sharedData.stageOutboxAttachments = { id, atts, dir in
+                await stageGate2.arriveAndWait()
+                return try await origStage2(id, atts, dir)
+            }
             let winA = h.env.makeSceneSession()
             let winB = h.env.makeSceneSession()
             await winA.selectSession(workspaceJid: "web:ios", sessionId: "s2", loadContent: false)
             await winB.selectSession(workspaceJid: "web:ios", sessionId: "s2", loadContent: false)
             let s2Key = "web:ios#agent:s2"
             winA.composerText = "origin text"
-            winA.composerAttachments = [OutgoingImageAttachment(id: "peer-stage-photo", data: String(repeating: "B", count: 65_536))]
+            winA.composerAttachments = [OutgoingImageAttachment(id: "peer-stage-photo", data: "QkJC")]
             let sendA = Task { await winA.sendCurrentDraft() }
-            for _ in 0 ..< 20 where !h.store.stagingSessionKeys.contains(s2Key) {
-                await Task.yield()
-            }
+            await stageGate2.waitForArrival()
+            #expect(h.store.stagingSessionKeys.contains(s2Key))
             winB.composerText = "winB newer edit"
+            await stageGate2.release()
             #expect(await sendA.value)
+            h.store.sharedData.stageOutboxAttachments = origStage2
             #expect(winA.composerText == "winB newer edit")
             #expect(winB.composerText == "winB newer edit")
 
@@ -1028,6 +1037,87 @@ struct ComposerSendStagingTests {
             #expect(h.store.selectedSessionId == nil)
             #expect(h.store.draftsBySessionKey[s1Scoped]?.text == "s1 已保存长草稿")
             try FileManager.default.removeItem(at: dir.appendingPathComponent("outbox.json"))
+        }
+    }
+
+    @Test("Round-5 review regressions: SQLite LocalStore preserves draftClearedOnPersist across cold restart, cloud push never truncates/evicts live composer, and mid-staging edit in deferred fallback does not switch session")
+    func roundFiveReviewRegressionsSQLiteFlagCloudLiveDraftProtectionAndDeferredMidEdit() async throws {
+        let clock = LockedBox<Date>(Date(timeIntervalSince1970: 1_800_003_000))
+        let cloud = InMemoryKeyValueCloudStore()
+        try await withHarness(cloud: cloud, iCloudSyncEnabled: true, now: { clock.value }) { h in
+            let s1Key = "web:ios#agent:s1"
+            let s1Scoped = h.store.draftKey(s1Key)
+
+            // 1. SQLite LocalOutboxEntry preserves `draftClearedOnPersist` across write, status update, and cold reopen.
+            let sqliteRoot = h.rootDir.appendingPathComponent("round5-sqlite", isDirectory: true)
+            let accountKey = try AccountIdentityKey(serverURL: "https://staging.example.com", userId: "alice")
+            let localStore = try LocalStore.open(account: accountKey, rootDirectory: sqliteRoot, now: clock.value)
+            let pending = PendingOutgoingMessage(
+                id: "sqlite-cleared-1", sessionKey: s1Key, content: "hello", attachments: [], mode: .queue,
+                timestamp: "2026-12-06T00:00:00Z", createdAt: clock.value, isSending: false,
+                draftText: "hello", draftUpdatedAt: nil, originWindow: nil, draftClearedOnPersist: true
+            )
+            try await localStore.writer.enqueueOutbox(pending.asLocalOutboxEntry())
+            try await localStore.writer.updateOutboxStatus(clientMessageId: pending.id, error: "offline", autoRetryCount: 1, canAutoRetry: true)
+            try await localStore.close()
+
+            let reopenedStore = try LocalStore.open(account: accountKey, rootDirectory: sqliteRoot, now: clock.value)
+            let restoredEntry = try #require(try await reopenedStore.reader.fetchOutbox().first { $0.clientMessageId == pending.id })
+            #expect(restoredEntry.draftClearedOnPersist == true)
+            let restoredPending = restoredEntry.asPendingOutgoingMessage(now: clock.value)
+            #expect(restoredPending.draftClearedOnPersist == true)
+            h.store.draftsBySessionKey[s1Scoped] = SyncedDraft(text: "hello", updatedAt: clock.value.timeIntervalSince1970 - 100)
+            h.store.pendingOutgoing[restoredPending.id] = restoredPending
+            h.store.acknowledgePendingMessage(restoredPending.id)
+            #expect(h.store.draftsBySessionKey[s1Scoped]?.text == "hello")
+            try await reopenedStore.close()
+
+            // 2. Cloud push/sync never truncates active >512 KB composerText or wipes a sibling window's capacity-evicted draft.
+            let hugeActive = String(repeating: "x", count: CloudSyncEngine.maxLocalDraftsTotalUTF8Bytes + 30_000)
+            h.scene.composerText = hugeActive
+            h.store.pushCloudSnapshotIfEnabled()
+            #expect(h.scene.composerText == hugeActive)
+
+            let winS1 = h.env.makeSceneSession()
+            let winS2 = h.env.makeSceneSession()
+            await winS1.selectSession(workspaceJid: "web:ios", sessionId: "s1", loadContent: false)
+            await winS2.selectSession(workspaceJid: "web:ios", sessionId: "s2", loadContent: false)
+            let draft300K = String(repeating: "A", count: 300_000)
+            let draft300KB = String(repeating: "B", count: 300_000)
+            winS1.composerText = draft300K
+            clock.value = clock.value.addingTimeInterval(5)
+            winS2.composerText = draft300KB
+            h.store.pushCloudSnapshotIfEnabled()
+            #expect(winS1.composerText == draft300K)
+            #expect(winS2.composerText == draft300KB)
+
+            // 3. Deferred existingSid fallback: editing composerText during async `stageAttachments` keeps window unkeyed
+            //    so `s1`'s existing draft is never overwritten on the next keystroke.
+            h.store.draftsBySessionKey[s1Scoped] = SyncedDraft(text: "s1 protected draft", updatedAt: clock.value.timeIntervalSince1970)
+            let stageGate = StagingTestGate()
+            let origStage = h.store.sharedData.stageOutboxAttachments
+            h.store.sharedData.stageOutboxAttachments = { id, atts, dir in
+                await stageGate.arriveAndWait()
+                return try await origStage(id, atts, dir)
+            }
+            transport.responseHandler = { req in
+                stagingJSONResponse(url: req.url!, body: #"{"success":true,"message_id":"m-def-edit","disposition":"started"}"#)
+            }
+            let defScene = h.env.makeSceneSession()
+            defScene.selectedWorkspaceJid = "web:ios"
+            defScene.selectedSessionId = nil
+            defScene.composerText = "temp"
+            defScene.composerAttachments = [OutgoingImageAttachment(id: "def-photo", data: "QUFB")]
+            let defTask = Task { await defScene.sendCurrentDraft() }
+            await stageGate.waitForArrival()
+            defScene.composerText = "temp 2"
+            await stageGate.release()
+            #expect(await defTask.value)
+            h.store.sharedData.stageOutboxAttachments = origStage
+            #expect(defScene.selectedSessionId == nil)
+            #expect(defScene.composerText == "temp 2")
+            defScene.composerText = "temp 2 more"
+            #expect(h.store.draftsBySessionKey[s1Scoped]?.text == "s1 protected draft")
         }
     }
 }
