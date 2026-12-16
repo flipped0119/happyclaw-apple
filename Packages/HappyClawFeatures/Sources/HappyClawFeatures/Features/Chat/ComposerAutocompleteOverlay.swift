@@ -10,6 +10,15 @@ enum ComposerAutocompleteTrigger: Equatable {
     case slash(query: String, range: Range<String.Index>)
     case file(query: String, range: Range<String.Index>)
 
+    /// Value-stable identity independent of `String.Index` so dismissed state never retains indices
+    /// across string mutations.
+    var dismissKey: String {
+        switch self {
+        case let .slash(query, _): "slash:\(query)"
+        case let .file(query, _): "file:\(query)"
+        }
+    }
+
     static func detect(in text: String) -> ComposerAutocompleteTrigger? {
         guard !text.isEmpty else { return nil }
         // Inspect the trailing token after the last whitespace/newline.
@@ -47,11 +56,70 @@ struct ComposerAutocompleteChoice: Identifiable {
     let subtitle: String
 }
 
+/// Visibility, key-interception, and vertical room policy for the nonmodal `/` and `@` autocomplete menu.
+enum ComposerAutocompletePolicy {
+    /// Only shows the autocomplete overlay when the composer field itself holds focus (switching focus
+    /// to in-chat search or another text field hides it even while the software keyboard remains up).
+    static func isVisible(
+        trigger: ComposerAutocompleteTrigger?,
+        dismissedKey: String?,
+        isComposerFocused: Bool
+    ) -> Bool {
+        guard isComposerFocused, let trigger else { return false }
+        return trigger.dismissKey != dismissedKey
+    }
+
+    /// Dismissed state after the draft changes: kept only while the trailing token is the same one
+    /// the user dismissed; typing into another trigger (or clearing it) shows the menu again.
+    static func dismissedKey(afterTextChange text: String, current: String?) -> String? {
+        guard let current, ComposerAutocompleteTrigger.detect(in: text)?.dismissKey == current else { return nil }
+        return current
+    }
+
+    /// Losing composer focus forgets the dismissal so refocusing on the same token shows the menu.
+    static func dismissedKey(afterFocusChange focused: Bool, current: String?) -> String? {
+        focused ? current : nil
+    }
+
+    /// True when the overlay actually renders visible content (either candidate rows or the `.file` empty-state banner).
+    /// Empty `.slash` triggers (e.g. exact `/clear` or unknown `/foo`) render nothing and must not intercept keys.
+    static func rendersOverlay(trigger: ComposerAutocompleteTrigger?, optionsCount: Int) -> Bool {
+        guard let trigger else { return false }
+        if optionsCount > 0 { return true }
+        if case .file = trigger { return true }
+        return false
+    }
+
+    /// Up/Down navigation keys are only intercepted when there is at least one selectable choice.
+    static func canNavigateChoices(trigger: ComposerAutocompleteTrigger?, optionsCount: Int) -> Bool {
+        trigger != nil && optionsCount > 0
+    }
+
+    /// Escape dismisses only when a visible overlay is on screen and no IME composition is active.
+    static func canDismissWithEscape(
+        trigger: ComposerAutocompleteTrigger?,
+        optionsCount: Int,
+        hasMarkedText: Bool
+    ) -> Bool {
+        !hasMarkedText && rendersOverlay(trigger: trigger, optionsCount: optionsCount)
+    }
+
+    /// Keeps the menu unclipped above the software keyboard on compact phones while leaving generous
+    /// vertical room on iPad and macOS.
+    static func maxHeight(isKeyboardActive: Bool, isPhone: Bool) -> CGFloat {
+        isPhone && isKeyboardActive ? 168 : 220
+    }
+}
+
 struct ComposerAutocompleteOverlay: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     let trigger: ComposerAutocompleteTrigger
+    /// Precomputed by the composer once per render so filtering doesn't run twice per keystroke.
+    let options: [ComposerAutocompleteChoice]
     let selection: Int
+    let maxHeight: CGFloat
+    var onDismiss: (() -> Void)? = nil
     let onApplyReplacement: (String, Range<String.Index>) -> Void
 
     static func choices(
@@ -95,7 +163,6 @@ struct ComposerAutocompleteOverlay: View {
     }
 
     var body: some View {
-        let options = Self.choices(trigger: trigger, store: store, scene: scene)
         Group {
             if !options.isEmpty {
                 ScrollViewReader { proxy in
@@ -113,14 +180,22 @@ struct ComposerAutocompleteOverlay: View {
                                     }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal, 12)
                                         .background(index == selection ? Color.accentColor.opacity(0.16) : Color.clear)
                                         .contentShape(Rectangle())
-                                }.buttonStyle(.plain).id(option.id).accessibilityLabel(option.title + "，" + option.subtitle)
+                                }.buttonStyle(.plain)
+                                    // Keyboard-navigation focus on mouse-down (macOS Full Keyboard Access)
+                                    // would blur the composer and remove the overlay before the click lands.
+                                    .focusable(false)
+                                    .id(option.id).accessibilityLabel(option.title + "，" + option.subtitle)
                             }
                         }
-                    }.frame(maxHeight: 200)
+                    }.frame(maxHeight: maxHeight)
                         .onChange(of: selection) { _, index in
                             if options.indices.contains(index) { proxy.scrollTo(options[index].id) }
                         }
-                }.background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                }
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("补全建议")
+                .accessibilityAction(.escape) { onDismiss?() }
             } else if case let .file(query, _) = trigger {
                 // 没有候选时明确说出原因，否则用户分不清是没匹配、还在加载还是功能没响应。
                 Label(
@@ -133,6 +208,7 @@ struct ComposerAutocompleteOverlay: View {
                 .padding(.horizontal, 12)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
                 .accessibilityElement(children: .combine)
+                .accessibilityAction(.escape) { onDismiss?() }
             }
         }
         .task(id: fileAutocompleteTaskId) {

@@ -32,6 +32,57 @@ public final class APNsPushCenter: NSObject {
         case provisional = "临时静默授权"
     }
 
+    public enum PrimaryNotificationAction: Equatable, Sendable {
+        /// Prompt for system notification authorization for the first time (or unknown initial state).
+        case requestPermission
+        /// Permission was explicitly denied; system prompt will not reappear, so direct to System Settings.
+        case openSystemSettings
+        /// Already granted; allow re-syncing the APNs token with the server.
+        case resyncToken
+    }
+
+    /// Distinguishes never-asked (`.notDetermined`) from denied (`.denied`) so Settings offers
+    /// an in-app authorization prompt before iOS Settings even has a Notifications row for the app.
+    public enum NotificationPromptPolicy {
+        public static func primaryAction(for state: AuthorizationState) -> PrimaryNotificationAction {
+            switch state {
+            case .authorized, .provisional: .resyncToken
+            case .denied: .openSystemSettings
+            case .notDetermined, .unknown: .requestPermission
+            }
+        }
+
+        /// True when authorization just became granted (e.g. the user enabled notifications in
+        /// System Settings and returned), so the token should be registered without another tap.
+        public static func shouldAutoEnable(from old: AuthorizationState, to new: AuthorizationState) -> Bool {
+            // `.unknown` is "not read yet", not a prior state; `.provisional` is left alone because
+            // enabling calls requestAuthorization and could raise an alert the user didn't ask for.
+            (old == .denied || old == .notDetermined) && new == .authorized
+        }
+
+        public static func guidanceText(for state: AuthorizationState) -> String? {
+            switch state {
+            case .notDetermined:
+                return "尚未开启通知权限，轻点下方按钮即可向系统申请并启用远程推送。"
+            case .denied:
+                return "系统通知权限已关闭，请前往系统设置开启通知后再同步 APNs 令牌。"
+            case .authorized, .provisional, .unknown:
+                return nil
+            }
+        }
+
+        /// Deep link to the system Notifications preferences for this app (iOS & macOS).
+        @MainActor
+        public static var systemNotificationSettingsURL: URL? {
+            #if canImport(UIKit)
+            return URL(string: UIApplication.openNotificationSettingsURLString)
+                ?? URL(string: UIApplication.openSettingsURLString)
+            #else
+            return URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+            #endif
+        }
+    }
+
     public private(set) var authorizationState: AuthorizationState = .unknown
     public private(set) var deviceTokenHex: String?
     public private(set) var lastRegistrationMessage: String?

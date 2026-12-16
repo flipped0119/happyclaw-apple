@@ -660,53 +660,14 @@ struct AccountSettingsView: View {
                 if let error = store.domainErrors["badge"] {
                     Text(error).foregroundStyle(.red)
                     #if os(iOS)
-                    Link("前往系统设置", destination: URL(string: UIApplication.openSettingsURLString)!).frame(minHeight: 44)
+                    if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                        Link("前往系统设置", destination: settingsURL).frame(minHeight: 44)
+                    }
                     #endif
                 }
             }
 
-            Section {
-                LabeledContent("通知权限", value: pushCenter.authorizationState.rawValue)
-                LabeledContent("设备令牌", value: pushCenter.maskedTokenPreview)
-                if let statusMsg = pushCenter.lastRegistrationMessage {
-                    Text(statusMsg)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Button {
-                    Task { await store.enableAPNsPushNotifications() }
-                } label: {
-                    Label(
-                        pushCenter.authorizationState == .authorized ? "重新同步 APNs 令牌" : "开启 APNs 远程推送",
-                        systemImage: "bell.badge"
-                    )
-                }
-                if pushCenter.deviceTokenHex != nil {
-                    Button {
-                        guard !isSendingTestPush, let account = environment.currentSession else { return }
-                        isSendingTestPush = true
-                        Task {
-                            defer { isSendingTestPush = false }
-                            await account.sendTestAPNsPush()
-                        }
-                    } label: {
-                        Label(isSendingTestPush ? "正在发送测试推送…" : "发送测试推送", systemImage: "paperplane")
-                    }
-                    .disabled(isSendingTestPush)
-                }
-                if let token = pushCenter.deviceTokenHex {
-                    Button {
-                        HCClipboard.copy(token)
-                        store.showToast("已复制 APNs 设备令牌")
-                    } label: {
-                        Label("复制设备令牌（调试用）", systemImage: "doc.on.doc")
-                    }
-                }
-            } header: {
-                Text("APNs 远程推送")
-            } footer: {
-                Text("开启后将在长任务完成或需要回答 AskUserQuestion 时通过 APNs 唤醒设备并直达目标会话。")
-            }
+            APNsSettingsSection(isSendingTestPush: $isSendingTestPush)
 
             Section {
                 Button(role: .destructive) {

@@ -23,10 +23,12 @@ struct HCComposerTextView: UIViewRepresentable {
     var textColor: Color
     var placeholderColor: Color
     var returnKeySends: Bool
-    var completionActive: Bool
+    var completionNavigationActive: Bool
+    var completionDismissActive: Bool = false
     /// Return pressed with no IME composition. Return true when handled (completion applied or sent).
     var onReturn: () -> Bool
     var onMoveCompletion: (Int) -> Void
+    var onDismissCompletion: () -> Void = {}
     var onLargePaste: (String) -> Void
     /// Paste with an image on the pasteboard (#188). Return true when handled as attachments.
     var onImagePaste: () -> Bool = { false }
@@ -55,6 +57,7 @@ struct HCComposerTextView: UIViewRepresentable {
 
     func updateUIView(_ view: HCComposerUITextView, context: Context) {
         context.coordinator.parent = self
+        if !isFocused { context.coordinator.pendingEndEditingSync = false }
         compositionCommitter?.view = view
         switch HCComposerIMEPolicy.externalUpdate(
             boundText: text,
@@ -101,14 +104,22 @@ struct HCComposerTextView: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: HCComposerUITextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
         let lineHeight = view.font?.lineHeight ?? 20
-        let key = HCComposerTextMeasurement.Key(width: width, text: view.text ?? "", lineHeight: lineHeight, font: view.font?.fontName ?? "", pointSize: view.font?.pointSize ?? 0, insets: { let i = view.textContainerInset; return [i.top, i.left, i.bottom, i.right] }())
-        let fitting = context.coordinator.measurement.fittingHeight(for: key) {
-            ceil(view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+        let i = view.textContainerInset
+        let (height, shouldScroll) = context.coordinator.measurement.resolvedHeight(
+            text: view.text ?? "",
+            width: width,
+            lineHeight: lineHeight,
+            minHeight: minHeight,
+            lineLimit: lineLimit,
+            font: view.font?.fontName ?? "",
+            pointSize: view.font?.pointSize ?? 17,
+            insets: [i.top, i.left, i.bottom, i.right],
+            verticalInset: (i.top + i.bottom) / 2
+        ) {
+            // Lay out at the same quantized width the cache key uses, so a cached height is exact
+            // for every width that maps to that key.
+            ceil(view.sizeThatFits(CGSize(width: HCComposerTextMeasurement.quantizedWidth(width), height: .greatestFiniteMagnitude)).height)
         }
-        let (height, shouldScroll) = HCComposerTextMeasurement.resolve(
-            fitting: fitting, lineHeight: lineHeight, minHeight: minHeight, lineLimit: lineLimit,
-            verticalInset: (view.textContainerInset.top + view.textContainerInset.bottom) / 2
-        )
         context.coordinator.desiredScrollEnabled = shouldScroll
         if view.isScrollEnabled != shouldScroll { context.coordinator.requestSync(view) }
         return CGSize(width: width, height: height)
@@ -122,6 +133,11 @@ struct HCComposerTextView: UIViewRepresentable {
         /// (mid-composition) apart from an external change.
         var lastSyncedText = ""
         var isApplyingExternalText = false
+        /// Prevents synchronous redraws during `resignFirstResponder()` from bouncing focus back
+        /// before the deferred `isFocused = false` binding update lands. Auto-clears on the next
+        /// main-queue turn so same-frame `true → false → true` re-focus requests can never deadlock.
+        var pendingEndEditingSync = false
+        private(set) var endEditingGeneration: UInt64 = 0
 
         /// Set by `sizeThatFits`; applied outside layout because UIKit forbids it mid-pass.
         var desiredScrollEnabled: Bool?
@@ -135,7 +151,8 @@ struct HCComposerTextView: UIViewRepresentable {
         func requestSync(_ view: HCComposerUITextView) {
             guard !syncScheduled, HCComposerFocusPolicy.needsSync(
                 wantsFocus: parent.isFocused, isFirstResponder: view.isFirstResponder, inWindow: view.window != nil,
-                wantsScroll: desiredScrollEnabled, isScrollEnabled: view.isScrollEnabled
+                wantsScroll: desiredScrollEnabled, isScrollEnabled: view.isScrollEnabled,
+                pendingEndEditingSync: pendingEndEditingSync
             ) else { return }
             syncScheduled = true
             DispatchQueue.main.async { [weak self, weak view] in
@@ -147,7 +164,7 @@ struct HCComposerTextView: UIViewRepresentable {
 
         func applySync(_ view: HCComposerUITextView) {
             if let want = desiredScrollEnabled, view.isScrollEnabled != want { view.isScrollEnabled = want }
-            if parent.isFocused, !view.isFirstResponder, view.window != nil {
+            if parent.isFocused, !pendingEndEditingSync, !view.isFirstResponder, view.window != nil {
                 _ = view.becomeFirstResponder()
             } else if !parent.isFocused, view.isFirstResponder {
                 _ = view.resignFirstResponder()
@@ -163,11 +180,27 @@ struct HCComposerTextView: UIViewRepresentable {
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
+            endEditingGeneration &+= 1
+            pendingEndEditingSync = false
             if !parent.isFocused { parent.isFocused = true }
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
-            if parent.isFocused { parent.isFocused = false }
+            if parent.isFocused {
+                pendingEndEditingSync = true
+                endEditingGeneration &+= 1
+                let generation = endEditingGeneration
+                parent.isFocused = false
+                DispatchQueue.main.async { [weak self, weak textView] in
+                    guard let self, self.endEditingGeneration == generation, self.pendingEndEditingSync else { return }
+                    self.pendingEndEditingSync = false
+                    if let composerView = textView as? HCComposerUITextView {
+                        self.requestSync(composerView)
+                    }
+                }
+            } else {
+                pendingEndEditingSync = false
+            }
         }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText replacement: String) -> Bool {
@@ -248,13 +281,18 @@ final class HCComposerUITextView: UITextView {
 
     override var keyCommands: [UIKeyCommand]? {
         var commands = super.keyCommands ?? []
-        if coordinator?.parent.completionActive == true {
+        if coordinator?.parent.completionNavigationActive == true {
             for (input, selector) in [(UIKeyCommand.inputUpArrow, #selector(completionUp)),
                                       (UIKeyCommand.inputDownArrow, #selector(completionDown))] {
                 let command = UIKeyCommand(input: input, modifierFlags: [], action: selector)
                 command.wantsPriorityOverSystemBehavior = true
                 commands.append(command)
             }
+        }
+        if coordinator?.parent.completionDismissActive == true, markedTextRange == nil {
+            let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(completionDismiss))
+            escape.wantsPriorityOverSystemBehavior = true
+            commands.append(escape)
         }
         if coordinator?.parent.returnKeySends == true {
             let newline = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(insertNewlineCommand))
@@ -266,6 +304,10 @@ final class HCComposerUITextView: UITextView {
 
     @objc private func completionUp() { coordinator?.parent.onMoveCompletion(-1) }
     @objc private func completionDown() { coordinator?.parent.onMoveCompletion(1) }
+    @objc private func completionDismiss() {
+        guard markedTextRange == nil else { return }
+        coordinator?.parent.onDismissCompletion()
+    }
 
     @objc private func insertNewlineCommand() {
         guard markedTextRange == nil else { return }
