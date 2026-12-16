@@ -162,8 +162,42 @@ if [ "$swift_failed" -ne 0 ]; then
   exit 1
 fi
 
+# SwiftPM on macOS skips every `#if canImport(UIKit)` test, so HappyClawFeatures also runs on an
+# iOS simulator: UIKit-only tests and iOS-only crash paths (e.g. UNUserNotificationCenter in a
+# hostless runner) are otherwise never compiled or run before release. HC_SKIP_IOS_TESTS=1 skips it.
 echo ""
-echo "All guards, CI self-tests, and SwiftPM test suites passed."
+echo "=== 4. HappyClawFeatures on iOS Simulator ==="
+if [ "${HC_SKIP_IOS_TESTS:-0}" = "1" ]; then
+  echo "Skipped (HC_SKIP_IOS_TESTS=1)."
+elif ! command -v xcodebuild >/dev/null 2>&1; then
+  echo "Skipped: xcodebuild not found."
+else
+  # Reuse a booted iPhone simulator, else the first available one; never creates devices.
+  IOS_SIM=$(xcrun simctl list devices available -j 2>/dev/null | python3 -I -c '
+import json, sys
+devs = [d for rt, ds in json.load(sys.stdin).get("devices", {}).items() if "iOS" in rt for d in ds if d.get("name", "").startswith("iPhone")]
+devs.sort(key=lambda d: d.get("state") != "Booted")
+print(devs[0]["udid"] if devs else "")
+' || true)
+  if [ -z "$IOS_SIM" ]; then
+    echo "Skipped: no available iPhone simulator."
+  else
+    IOS_LOG=$(mktemp)
+    IOS_DD="${HC_IOS_DERIVED_DATA:-$HOME/Library/Developer/Xcode/DerivedData/hc-ios-feature-tests}"
+    if (cd Packages/HappyClawFeatures && nice -n 10 xcodebuild test -scheme HappyClawFeatures \
+          -destination "platform=iOS Simulator,id=$IOS_SIM" -derivedDataPath "$IOS_DD" -quiet) > "$IOS_LOG" 2>&1; then
+      grep -E "Test run with" "$IOS_LOG" | tail -1
+      rm -f "$IOS_LOG"
+    else
+      grep -E "error:|✘|Terminating app|Test run with|TEST FAILED" "$IOS_LOG" | sort -u | head -40 >&2
+      echo "iOS HappyClawFeatures tests failed (full log: $IOS_LOG)." >&2
+      exit 1
+    fi
+  fi
+fi
+
+echo ""
+echo "All guards, CI self-tests, SwiftPM and iOS test suites passed."
 
 # Evidence for the PR (CONTRIBUTING.md): paste this into the PR description and the remote
 # "SwiftPM Unit Tests" job is skipped for this exact diff instead of running the same suites again.

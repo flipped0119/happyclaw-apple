@@ -147,11 +147,16 @@ public final class APNsPushCenter: NSObject {
     }
 
     public func configureNotificationCenterDelegate() {
+        guard UserNotificationCenterAvailability.isAvailable() else { return }
         UNUserNotificationCenter.current().delegate = self
         Task { await refreshAuthorizationStatus() }
     }
 
     public func refreshAuthorizationStatus() async {
+        guard UserNotificationCenterAvailability.isAvailable() else {
+            authorizationState = .unknown
+            return
+        }
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         switch settings.authorizationStatus {
         case .notDetermined:
@@ -172,6 +177,7 @@ public final class APNsPushCenter: NSObject {
             lastRegistrationMessage = Self.missingEntitlementMessage
             return false
         }
+        guard UserNotificationCenterAvailability.isAvailable() else { return false }
         do {
             let granted = try await UNUserNotificationCenter.current().requestAuthorization(
                 options: [.alert, .badge, .sound]
