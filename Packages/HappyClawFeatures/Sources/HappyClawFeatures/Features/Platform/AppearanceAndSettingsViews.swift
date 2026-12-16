@@ -660,26 +660,55 @@ struct AccountSettingsView: View {
                 if let error = store.domainErrors["badge"] {
                     Text(error).foregroundStyle(.red)
                     #if os(iOS)
-                    Link("前往系统设置", destination: URL(string: UIApplication.openSettingsURLString)!).frame(minHeight: 44)
+                    if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                        Link("前往系统设置", destination: settingsURL).frame(minHeight: 44)
+                    }
                     #endif
                 }
             }
 
             Section {
+                let promptAction = APNsPushCenter.NotificationPromptPolicy.primaryAction(for: pushCenter.authorizationState)
                 LabeledContent("通知权限", value: pushCenter.authorizationState.rawValue)
                 LabeledContent("设备令牌", value: pushCenter.maskedTokenPreview)
+                if let guidance = APNsPushCenter.NotificationPromptPolicy.guidanceText(for: pushCenter.authorizationState) {
+                    Text(guidance)
+                        .font(.caption)
+                        .foregroundStyle(promptAction == .openSystemSettings ? .orange : .secondary)
+                }
                 if let statusMsg = pushCenter.lastRegistrationMessage {
                     Text(statusMsg)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Button {
-                    Task { await store.enableAPNsPushNotifications() }
-                } label: {
-                    Label(
-                        pushCenter.authorizationState == .authorized ? "重新同步 APNs 令牌" : "开启 APNs 远程推送",
-                        systemImage: "bell.badge"
-                    )
+                switch promptAction {
+                case .openSystemSettings:
+                    #if canImport(UIKit)
+                    if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                        Link(destination: settingsURL) {
+                            Label("前往系统设置开启通知", systemImage: "gear")
+                        }
+                        .frame(minHeight: 44)
+                    }
+                    #else
+                    Button {
+                        Task { await store.enableAPNsPushNotifications() }
+                    } label: {
+                        Label("重新检查通知权限", systemImage: "bell.badge")
+                    }
+                    #endif
+                case .requestPermission:
+                    Button {
+                        Task { await store.enableAPNsPushNotifications() }
+                    } label: {
+                        Label("开启通知与 APNs 推送", systemImage: "bell.badge")
+                    }
+                case .resyncToken:
+                    Button {
+                        Task { await store.enableAPNsPushNotifications() }
+                    } label: {
+                        Label("重新同步 APNs 令牌", systemImage: "bell.badge")
+                    }
                 }
                 if pushCenter.deviceTokenHex != nil {
                     Button {

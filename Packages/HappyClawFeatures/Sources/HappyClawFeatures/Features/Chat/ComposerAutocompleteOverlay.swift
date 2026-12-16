@@ -10,6 +10,15 @@ enum ComposerAutocompleteTrigger: Equatable {
     case slash(query: String, range: Range<String.Index>)
     case file(query: String, range: Range<String.Index>)
 
+    /// Value-stable identity independent of `String.Index` so dismissed state never retains indices
+    /// across string mutations.
+    var dismissKey: String {
+        switch self {
+        case let .slash(query, _): "slash:\(query)"
+        case let .file(query, _): "file:\(query)"
+        }
+    }
+
     static func detect(in text: String) -> ComposerAutocompleteTrigger? {
         guard !text.isEmpty else { return nil }
         // Inspect the trailing token after the last whitespace/newline.
@@ -47,11 +56,31 @@ struct ComposerAutocompleteChoice: Identifiable {
     let subtitle: String
 }
 
+/// Visibility and vertical room policy for the nonmodal `/` and `@` autocomplete menu.
+enum ComposerAutocompletePolicy {
+    static func isVisible(
+        trigger: ComposerAutocompleteTrigger?,
+        dismissedKey: String?,
+        isComposerActive: Bool
+    ) -> Bool {
+        guard isComposerActive, let trigger else { return false }
+        return trigger.dismissKey != dismissedKey
+    }
+
+    /// Keeps the menu unclipped above the software keyboard on compact phones while leaving generous
+    /// vertical room on iPad and macOS.
+    static func maxHeight(isKeyboardActive: Bool, isPhone: Bool) -> CGFloat {
+        isPhone && isKeyboardActive ? 168 : 220
+    }
+}
+
 struct ComposerAutocompleteOverlay: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     let trigger: ComposerAutocompleteTrigger
     let selection: Int
+    var maxHeight: CGFloat = 200
+    var onDismiss: (() -> Void)? = nil
     let onApplyReplacement: (String, Range<String.Index>) -> Void
 
     static func choices(
@@ -116,11 +145,15 @@ struct ComposerAutocompleteOverlay: View {
                                 }.buttonStyle(.plain).id(option.id).accessibilityLabel(option.title + "，" + option.subtitle)
                             }
                         }
-                    }.frame(maxHeight: 200)
+                    }.frame(maxHeight: maxHeight)
                         .onChange(of: selection) { _, index in
                             if options.indices.contains(index) { proxy.scrollTo(options[index].id) }
                         }
-                }.background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                }
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("补全建议")
+                .accessibilityAction(.escape) { onDismiss?() }
             } else if case let .file(query, _) = trigger {
                 // 没有候选时明确说出原因，否则用户分不清是没匹配、还在加载还是功能没响应。
                 Label(
@@ -133,6 +166,7 @@ struct ComposerAutocompleteOverlay: View {
                 .padding(.horizontal, 12)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
                 .accessibilityElement(children: .combine)
+                .accessibilityAction(.escape) { onDismiss?() }
             }
         }
         .task(id: fileAutocompleteTaskId) {

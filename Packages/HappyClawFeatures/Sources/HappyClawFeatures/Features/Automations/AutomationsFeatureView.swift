@@ -358,8 +358,10 @@ struct AutomationErrorRows: View {
 extension AutomationRunRecord {
     var statusLabel: String {
         switch status {
+        case "accepted": return "已受理"
         case "running": return "执行中"
         case "queued": return "排队中"
+        case "unconfirmed", "delivery_unknown": return "状态未确认"
         // 服务端的 success 只表示这一轮跑完了；结果本身（例如审阅结论是「拦截」）在摘要里，
         // 写成「成功」会被误读为结论通过。
         case "success", "succeeded", "completed": return "已完成"
@@ -367,7 +369,7 @@ extension AutomationRunRecord {
         case "cancelled": return "已取消"
         case "interrupted": return "已中断"
         case "missed": return "错过运行"
-        case "skipped": return "已跳过"
+        case "skipped", "owner_skipped": return "已跳过"
         default: return status
         }
     }

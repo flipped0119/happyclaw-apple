@@ -27,8 +27,17 @@ enum HCComposerPagePolicy {
     static let minimumCharacters = 160
 
     static func offersPage(_ text: String) -> Bool {
-        let lines = text.reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
-        return lines >= minimumLines || text.count >= minimumCharacters
+        var lines = 1
+        var count = 0
+        for ch in text {
+            count += 1
+            if ch == "\n" || ch == "\r\n" {
+                lines += 1
+                if lines >= minimumLines { return true }
+            }
+            if count >= minimumCharacters { return true }
+        }
+        return false
     }
 
     /// Room the field keeps free at its trailing edge for the expand button.

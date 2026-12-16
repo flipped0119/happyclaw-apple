@@ -34,6 +34,54 @@ struct HCComposerTextMeasurement {
         return fitting
     }
 
+    /// Quantizes proposed widths to half-point increments to avoid subpixel layout cache churn
+    /// during keyboard and spring animations.
+    static func quantizedWidth(_ width: CGFloat) -> CGFloat {
+        (width * 2).rounded(.toNearestOrAwayFromZero) / 2
+    }
+
+    /// Returns `true` when `text` is guaranteed to exceed `lineLimit` visual lines at `width`,
+    /// letting the caller short-circuit to `(maxHeight, scrolls: true)` in O(1) without running a
+    /// full-document `UITextView.sizeThatFits` TextKit layout pass.
+    static func isGuaranteedToOverflow(
+        _ text: String,
+        width: CGFloat,
+        lineLimit: Int,
+        pointSize: CGFloat = 17
+    ) -> Bool {
+        let safeLimit = max(1, lineLimit)
+        let effectiveWidth = max(40, width)
+        // Conservative lower bound on glyph advance (~0.28× pointSize covers narrow Latin punctuation)
+        // plus a 2-line safety margin so short/medium drafts always take exact TextKit measurement.
+        let minCharAdvance = max(4.0, pointSize * 0.28)
+        let maxCharsPerLine = max(16.0, ceil(effectiveWidth / minCharAdvance))
+        let charBudget = Int(ceil(maxCharsPerLine * Double(safeLimit + 2)))
+
+        var newlines = 0
+        var weightedUnits = 0
+        var previousWasCR = false
+        for scalar in text.unicodeScalars {
+            if scalar == "\r" {
+                newlines += 1
+                previousWasCR = true
+                if newlines >= safeLimit { return true }
+                continue
+            }
+            if scalar == "\n" {
+                if !previousWasCR {
+                    newlines += 1
+                    if newlines >= safeLimit { return true }
+                }
+                previousWasCR = false
+                continue
+            }
+            previousWasCR = false
+            weightedUnits += scalar.value >= 0x2E80 ? 3 : 1
+            if weightedUnits > charBudget { return true }
+        }
+        return false
+    }
+
     /// Top and bottom text inset that centres one line of text inside `minHeight`.
     static func verticalInset(minHeight: CGFloat, lineHeight: CGFloat) -> CGFloat {
         max(0, floor((minHeight - lineHeight) / 2))
@@ -43,6 +91,36 @@ struct HCComposerTextMeasurement {
     static func resolve(fitting: CGFloat, lineHeight: CGFloat, minHeight: CGFloat, lineLimit: Int, verticalInset: CGFloat = 0) -> (height: CGFloat, scrolls: Bool) {
         let maxHeight = ceil(lineHeight * CGFloat(max(lineLimit, 1)) + verticalInset * 2)
         return (min(max(fitting, minHeight, lineHeight), maxHeight), fitting > maxHeight)
+    }
+
+    /// Resolves composer height with O(1) overflow short-circuiting for long drafts before falling
+    /// back to cached TextKit measurement for drafts within the visible line budget.
+    mutating func resolvedHeight(
+        text: String,
+        width: CGFloat,
+        lineHeight: CGFloat,
+        minHeight: CGFloat,
+        lineLimit: Int,
+        font: String = "",
+        pointSize: CGFloat = 17,
+        insets: [CGFloat] = [],
+        verticalInset: CGFloat = 0,
+        measure: () -> CGFloat
+    ) -> (height: CGFloat, scrolls: Bool) {
+        let qWidth = Self.quantizedWidth(width)
+        let maxHeight = ceil(lineHeight * CGFloat(max(lineLimit, 1)) + verticalInset * 2)
+        if Self.isGuaranteedToOverflow(text, width: qWidth, lineLimit: lineLimit, pointSize: pointSize > 0 ? pointSize : 17) {
+            return (max(maxHeight, minHeight, lineHeight), true)
+        }
+        let key = Key(width: qWidth, text: text, lineHeight: lineHeight, font: font, pointSize: pointSize, insets: insets)
+        let fitting = fittingHeight(for: key, measure: measure)
+        return Self.resolve(
+            fitting: fitting,
+            lineHeight: lineHeight,
+            minHeight: minHeight,
+            lineLimit: lineLimit,
+            verticalInset: verticalInset
+        )
     }
 }
 
@@ -59,10 +137,18 @@ enum HCComposerFocusPolicy {
         !boundText.isEmpty || !(fieldText ?? "").isEmpty
     }
 
-    /// Whether the text view is out of step with the binding. Focus needs a window to take hold.
-    static func needsSync(wantsFocus: Bool, isFirstResponder: Bool, inWindow: Bool, wantsScroll: Bool?, isScrollEnabled: Bool) -> Bool {
+    /// Whether the text view is out of step with the binding. Focus needs a window to take hold,
+    /// and is suppressed while an end-editing transition is waiting for the binding to catch up.
+    static func needsSync(
+        wantsFocus: Bool,
+        isFirstResponder: Bool,
+        inWindow: Bool,
+        wantsScroll: Bool?,
+        isScrollEnabled: Bool,
+        pendingEndEditingSync: Bool = false
+    ) -> Bool {
         if let wantsScroll, wantsScroll != isScrollEnabled { return true }
-        if wantsFocus { return !isFirstResponder && inWindow }
+        if wantsFocus { return !pendingEndEditingSync && !isFirstResponder && inWindow }
         return isFirstResponder
     }
 }
