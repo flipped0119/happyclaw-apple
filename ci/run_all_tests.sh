@@ -167,6 +167,7 @@ fi
 # hostless runner) are otherwise never compiled or run before release. HC_SKIP_IOS_TESTS=1 skips it.
 echo ""
 echo "=== 4. HappyClawFeatures on iOS Simulator ==="
+IOS_SKIPPED=1
 if [ "${HC_SKIP_IOS_TESTS:-0}" = "1" ]; then
   echo "Skipped (HC_SKIP_IOS_TESTS=1)."
 elif ! command -v xcodebuild >/dev/null 2>&1; then
@@ -183,21 +184,29 @@ print(devs[0]["udid"] if devs else "")
     echo "Skipped: no available iPhone simulator."
   else
     IOS_LOG=$(mktemp)
-    IOS_DD="${HC_IOS_DERIVED_DATA:-$HOME/Library/Developer/Xcode/DerivedData/hc-ios-feature-tests}"
+    # Per-run build directory, deleted afterwards (test DerivedData must not pile up on the Mac).
+    IOS_DD=$(mktemp -d)
     if (cd Packages/HappyClawFeatures && nice -n 10 xcodebuild test -scheme HappyClawFeatures \
           -destination "platform=iOS Simulator,id=$IOS_SIM" -derivedDataPath "$IOS_DD") > "$IOS_LOG" 2>&1; then
       # Summary only; under pipefail a grep with no match must not end the script.
       { grep -E "Test run with" "$IOS_LOG" || echo "iOS tests passed."; } | tail -1
-      rm -f "$IOS_LOG"
+      rm -rf "$IOS_LOG" "$IOS_DD"
+      IOS_SKIPPED=0
     else
       { grep -E "error:|✘|Terminating app|Test run with|TEST FAILED" "$IOS_LOG" || tail -40 "$IOS_LOG"; } | sort -u | head -40 >&2
-      echo "iOS HappyClawFeatures tests failed (full log: $IOS_LOG)." >&2
+      rm -rf "$IOS_DD"
+      echo "iOS HappyClawFeatures tests failed (full log kept for inspection: $IOS_LOG)." >&2
       exit 1
     fi
   fi
 fi
 
 echo ""
+if [ "$IOS_SKIPPED" = 1 ]; then
+  echo "All guards, CI self-tests, and SwiftPM test suites passed; iOS tests were SKIPPED."
+  echo "No local CI record: the iOS lane did not run (it must pass before the remote job can be skipped)."
+  exit 0
+fi
 echo "All guards, CI self-tests, SwiftPM and iOS test suites passed."
 
 # Evidence for the PR (CONTRIBUTING.md): paste this into the PR description and the remote

@@ -15,17 +15,12 @@ struct UserNotificationCenterAvailabilityTests {
     @Test("Hostless test runner never reaches UNUserNotificationCenter (regression: ObjC crash on iOS simulator)")
     @MainActor
     func hostlessRunnerIsGuarded() async throws {
+        // This package's test scheme has no host app; if one is ever added, this premise changes.
         #expect(!UserNotificationCenterAvailability.isAvailable())
         let badge = SystemPendingBadgeAuthorization()
         try await badge.setCount(3)
-        #expect(try await badge.requestBadgePermission() == false || !isIOS)
-    }
-
-    private var isIOS: Bool {
         #if os(iOS)
-        true
-        #else
-        false
+        #expect(try await badge.requestBadgePermission() == false)
         #endif
     }
 }
