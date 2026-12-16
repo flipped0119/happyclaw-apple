@@ -3,6 +3,10 @@ import Foundation
 import HappyClawKit
 import Testing
 @testable import HappyClawFeatures
+#if canImport(UIKit)
+import SwiftUI
+import UIKit
+#endif
 
 @Suite("Composer bounded sizing, autocomplete hosting, and honest status UI")
 struct ComposerBoundedSizingAndHonestUITests {
@@ -28,7 +32,7 @@ struct ComposerBoundedSizingAndHonestUITests {
         #expect(latinScrolls == true)
         #expect(latinHeight == ceil(20 * 6 + 16))
 
-        let longCJK = String(repeating: "测试长文本输入性能", count: 60) // 540 CJK chars -> > 6 lines at 340pt
+        let longCJK = String(repeating: "测试长文本输入性能", count: 80) // 720 CJK chars -> > 6 lines at 340pt
         let (_, cjkScrolls) = measurement.resolvedHeight(
             text: longCJK,
             width: 340,
@@ -52,6 +56,49 @@ struct ComposerBoundedSizingAndHonestUITests {
         #expect(!HCComposerTextMeasurement.isGuaranteedToOverflow(fiveCRLF, width: 340, lineLimit: 6))
         let sixCRLF = "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7"
         #expect(HCComposerTextMeasurement.isGuaranteedToOverflow(sixCRLF, width: 340, lineLimit: 6))
+    }
+
+    @Test("Extreme/non-finite widths never trap Int(Double) and resolvedHeight matches resolve when minHeight > maxHeight")
+    func extremeWidthsAndResolveParityAreCrashSafe() {
+        let sample = String(repeating: "a", count: 5000)
+        for badWidth: CGFloat in [.greatestFiniteMagnitude, .infinity, -.infinity, .nan, 0, -50, 1e20] {
+            #expect(!HCComposerTextMeasurement.isGuaranteedToOverflow(sample, width: badWidth, lineLimit: 6))
+            _ = HCComposerTextMeasurement.quantizedWidth(badWidth)
+        }
+        #expect(!HCComposerTextMeasurement.isGuaranteedToOverflow(sample, width: 340, lineLimit: 0))
+        #expect(!HCComposerTextMeasurement.isGuaranteedToOverflow(sample, width: 340, lineLimit: 100_000))
+        #expect(HCComposerTextMeasurement.isGuaranteedToOverflow(sample, width: 340, lineLimit: 8, pointSize: 0))
+        #expect(HCComposerTextMeasurement.isGuaranteedToOverflow(sample, width: 340, lineLimit: 8, pointSize: 53)) // AX5
+
+        // Parity with resolve() when minHeight > maxHeight (e.g. single-line capsule).
+        var measurement = HCComposerTextMeasurement()
+        let direct = HCComposerTextMeasurement.resolve(fitting: 100, lineHeight: 20, minHeight: 44, lineLimit: 1, verticalInset: 0)
+        let bounded = measurement.resolvedHeight(
+            text: "line1\nline2",
+            width: 340,
+            lineHeight: 20,
+            minHeight: 44,
+            lineLimit: 1,
+            verticalInset: 0
+        ) { 100 }
+        #expect(bounded == direct)
+    }
+
+    @Test("Emoji ZWJ, variation selectors, half-width katakana, and narrow Latin at xSmall never falsely short-circuit")
+    func unicodeAndNarrowLatinDoNotFalselyOverflow() {
+        // 39 family emoji (~2.5 lines on 340pt) must NOT trigger 6-line overflow short-circuit.
+        let families = String(repeating: "👨‍👩‍👧‍👦", count: 39)
+        #expect(!HCComposerTextMeasurement.isGuaranteedToOverflow(families, width: 340, lineLimit: 6, pointSize: 17))
+
+        let heartsWithVS = String(repeating: "❤️", count: 80)
+        #expect(!HCComposerTextMeasurement.isGuaranteedToOverflow(heartsWithVS, width: 340, lineLimit: 6, pointSize: 17))
+
+        let halfWidthKatakana = String(repeating: "ｱｲｳｴｵ", count: 50) // 250 half-width chars
+        #expect(!HCComposerTextMeasurement.isGuaranteedToOverflow(halfWidthKatakana, width: 340, lineLimit: 6, pointSize: 17))
+
+        // Narrow Latin at xSmall (14pt) within 6 lines must remain exact-measured.
+        let narrowLatin = String(repeating: "il.", count: 160) // 480 narrow chars (~4.5 lines at 14pt/340pt)
+        #expect(!HCComposerTextMeasurement.isGuaranteedToOverflow(narrowLatin, width: 340, lineLimit: 6, pointSize: 14))
     }
 
     @Test("Short and medium drafts use exact cached measurement with half-point width quantization")
@@ -118,32 +165,86 @@ struct ComposerBoundedSizingAndHonestUITests {
         ))
     }
 
-    @Test("HCComposerPagePolicy.offersPage detects line/char thresholds cleanly with CRLF and short drafts")
+    #if canImport(UIKit)
+    @MainActor
+    @Test("Coordinator auto-clears pendingEndEditingSync on next turn so same-frame re-focus never deadlocks")
+    func coordinatorAutoClearsPendingEndEditingOnSameFrameRefocus() async {
+        var text = ""
+        var focused = true
+        let view = HCComposerTextView(
+            text: Binding(get: { text }, set: { text = $0 }),
+            isFocused: Binding(get: { focused }, set: { focused = $0 }),
+            placeholder: "Ask",
+            lineLimit: 6,
+            minHeight: 44,
+            textColor: .primary,
+            placeholderColor: .secondary,
+            returnKeySends: false,
+            completionNavigationActive: false,
+            onReturn: { false },
+            onMoveCompletion: { _ in },
+            onLargePaste: { _ in }
+        )
+        let coordinator = view.makeCoordinator()
+        let uiView = HCComposerUITextView()
+        uiView.coordinator = coordinator
+
+        // Simulate resignFirstResponder firing textViewDidEndEditing, followed immediately by same-frame re-focus.
+        coordinator.textViewDidEndEditing(uiView)
+        #expect(coordinator.pendingEndEditingSync == true)
+        #expect(focused == false)
+        focused = true
+
+        // On the next main-queue turn, pendingEndEditingSync must automatically clear so re-focus is never deadlocked.
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(coordinator.pendingEndEditingSync == false)
+    }
+    #endif
+
+    @Test("HCComposerPagePolicy.offersPage detects line/char thresholds cleanly with LF, CRLF, and lone CR")
     func pagePolicyEarlyExitsCorrectly() {
         #expect(!HCComposerPagePolicy.offersPage("line1\nline2\nline3"))
         #expect(HCComposerPagePolicy.offersPage("line1\nline2\nline3\nline4"))
         #expect(HCComposerPagePolicy.offersPage("a\r\nb\r\nc\r\nd"))
+        #expect(HCComposerPagePolicy.offersPage("a\rb\rc\rd"))
         #expect(!HCComposerPagePolicy.offersPage(String(repeating: "a", count: 159)))
         #expect(HCComposerPagePolicy.offersPage(String(repeating: "a", count: 160)))
     }
 
-    @Test("Autocomplete visibility requires active composer, honors Escape dismissal, and caps height above phone keyboard")
-    func autocompletePolicyVisibilityAndHeight() throws {
+    @Test("Autocomplete visibility requires composer focus, ignores empty slash for keys, and respects IME Escape")
+    func autocompletePolicyVisibilityKeysAndIME() throws {
         let slash = try #require(ComposerAutocompleteTrigger.detect(in: "/cl"))
         let file = try #require(ComposerAutocompleteTrigger.detect(in: "see @read"))
 
-        #expect(ComposerAutocompletePolicy.isVisible(trigger: slash, dismissedKey: nil, isComposerActive: true))
-        #expect(!ComposerAutocompletePolicy.isVisible(trigger: slash, dismissedKey: nil, isComposerActive: false))
-        #expect(!ComposerAutocompletePolicy.isVisible(trigger: slash, dismissedKey: slash.dismissKey, isComposerActive: true))
-        // Typing a different query re-opens the menu.
-        #expect(ComposerAutocompletePolicy.isVisible(trigger: file, dismissedKey: slash.dismissKey, isComposerActive: true))
+        // Visibility strictly requires composer's own focus (not global keyboard visibility).
+        #expect(ComposerAutocompletePolicy.isVisible(trigger: slash, dismissedKey: nil, isComposerFocused: true))
+        #expect(!ComposerAutocompletePolicy.isVisible(trigger: slash, dismissedKey: nil, isComposerFocused: false))
+        #expect(!ComposerAutocompletePolicy.isVisible(trigger: slash, dismissedKey: slash.dismissKey, isComposerFocused: true))
+        #expect(ComposerAutocompletePolicy.isVisible(trigger: file, dismissedKey: slash.dismissKey, isComposerFocused: true))
+
+        // Empty slash (e.g. exact `/clear` or `/unknown`) renders no overlay and intercepts neither arrows nor Escape.
+        #expect(!ComposerAutocompletePolicy.rendersOverlay(trigger: slash, optionsCount: 0))
+        #expect(!ComposerAutocompletePolicy.canNavigateChoices(trigger: slash, optionsCount: 0))
+        #expect(!ComposerAutocompletePolicy.canDismissWithEscape(trigger: slash, optionsCount: 0, hasMarkedText: false))
+
+        // Empty `.file` shows its empty-state banner (dismissible with Escape, but does NOT hijack Up/Down arrows).
+        #expect(ComposerAutocompletePolicy.rendersOverlay(trigger: file, optionsCount: 0))
+        #expect(!ComposerAutocompletePolicy.canNavigateChoices(trigger: file, optionsCount: 0))
+        #expect(ComposerAutocompletePolicy.canDismissWithEscape(trigger: file, optionsCount: 0, hasMarkedText: false))
+
+        // During IME marked-text composition, Escape is left to the IME.
+        #expect(!ComposerAutocompletePolicy.canDismissWithEscape(trigger: slash, optionsCount: 3, hasMarkedText: true))
+        #expect(ComposerAutocompletePolicy.canDismissWithEscape(trigger: slash, optionsCount: 3, hasMarkedText: false))
 
         #expect(ComposerAutocompletePolicy.maxHeight(isKeyboardActive: true, isPhone: true) == 168)
         #expect(ComposerAutocompletePolicy.maxHeight(isKeyboardActive: false, isPhone: true) == 220)
         #expect(ComposerAutocompletePolicy.maxHeight(isKeyboardActive: true, isPhone: false) == 220)
     }
 
-    @Test("APNsNotificationPromptPolicy distinguishes never-asked (.notDetermined) from denied")
+    @MainActor
+    @Test("APNsNotificationPromptPolicy distinguishes never-asked (.notDetermined) from denied and provides settings URL")
     func apnsPromptPolicySeparatesNotDeterminedFromDenied() {
         #expect(APNsPushCenter.NotificationPromptPolicy.primaryAction(for: .notDetermined) == .requestPermission)
         #expect(APNsPushCenter.NotificationPromptPolicy.primaryAction(for: .unknown) == .requestPermission)
@@ -154,6 +255,7 @@ struct ComposerBoundedSizingAndHonestUITests {
         #expect(APNsPushCenter.NotificationPromptPolicy.guidanceText(for: .notDetermined)?.contains("尚未开启") == true)
         #expect(APNsPushCenter.NotificationPromptPolicy.guidanceText(for: .denied)?.contains("系统设置") == true)
         #expect(APNsPushCenter.NotificationPromptPolicy.guidanceText(for: .authorized) == nil)
+        #expect(APNsPushCenter.NotificationPromptPolicy.systemNotificationSettingsURL != nil)
     }
 
     @Test("AutomationRunRecord distinguishes accepted, unconfirmed, skipped, and unknown phases honestly")

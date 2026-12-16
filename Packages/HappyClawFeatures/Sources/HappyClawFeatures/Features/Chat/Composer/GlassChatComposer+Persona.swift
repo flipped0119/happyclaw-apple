@@ -31,7 +31,7 @@ enum HCComposerPagePolicy {
         var count = 0
         for ch in text {
             count += 1
-            if ch == "\n" || ch == "\r\n" {
+            if ch.isNewline {
                 lines += 1
                 if lines >= minimumLines { return true }
             }

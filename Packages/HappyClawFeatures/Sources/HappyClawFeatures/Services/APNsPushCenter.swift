@@ -62,6 +62,17 @@ public final class APNsPushCenter: NSObject {
                 return nil
             }
         }
+
+        /// Deep link to the system Notifications preferences for this app (iOS & macOS).
+        @MainActor
+        public static var systemNotificationSettingsURL: URL? {
+            #if canImport(UIKit)
+            return URL(string: UIApplication.openNotificationSettingsURLString)
+                ?? URL(string: UIApplication.openSettingsURLString)
+            #else
+            return URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+            #endif
+        }
     }
 
     public private(set) var authorizationState: AuthorizationState = .unknown

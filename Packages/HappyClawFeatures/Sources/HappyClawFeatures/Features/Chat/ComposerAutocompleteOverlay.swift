@@ -56,15 +56,40 @@ struct ComposerAutocompleteChoice: Identifiable {
     let subtitle: String
 }
 
-/// Visibility and vertical room policy for the nonmodal `/` and `@` autocomplete menu.
+/// Visibility, key-interception, and vertical room policy for the nonmodal `/` and `@` autocomplete menu.
 enum ComposerAutocompletePolicy {
+    /// Only shows the autocomplete overlay when the composer field itself holds focus (switching focus
+    /// to in-chat search or another text field hides it even while the software keyboard remains up).
     static func isVisible(
         trigger: ComposerAutocompleteTrigger?,
         dismissedKey: String?,
-        isComposerActive: Bool
+        isComposerFocused: Bool
     ) -> Bool {
-        guard isComposerActive, let trigger else { return false }
+        guard isComposerFocused, let trigger else { return false }
         return trigger.dismissKey != dismissedKey
+    }
+
+    /// True when the overlay actually renders visible content (either candidate rows or the `.file` empty-state banner).
+    /// Empty `.slash` triggers (e.g. exact `/clear` or unknown `/foo`) render nothing and must not intercept keys.
+    static func rendersOverlay(trigger: ComposerAutocompleteTrigger?, optionsCount: Int) -> Bool {
+        guard let trigger else { return false }
+        if optionsCount > 0 { return true }
+        if case .file = trigger { return true }
+        return false
+    }
+
+    /// Up/Down navigation keys are only intercepted when there is at least one selectable choice.
+    static func canNavigateChoices(trigger: ComposerAutocompleteTrigger?, optionsCount: Int) -> Bool {
+        trigger != nil && optionsCount > 0
+    }
+
+    /// Escape dismisses only when a visible overlay is on screen and no IME composition is active.
+    static func canDismissWithEscape(
+        trigger: ComposerAutocompleteTrigger?,
+        optionsCount: Int,
+        hasMarkedText: Bool
+    ) -> Bool {
+        !hasMarkedText && rendersOverlay(trigger: trigger, optionsCount: optionsCount)
     }
 
     /// Keeps the menu unclipped above the software keyboard on compact phones while leaving generous

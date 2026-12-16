@@ -96,23 +96,34 @@ struct GlassChatComposer: View {
 
     private var activeAutocompleteTrigger: ComposerAutocompleteTrigger? {
         let raw = ComposerAutocompleteTrigger.detect(in: scene.composerText)
-        let active = isKeyboardActive || isComposerFocused.wrappedValue
         return ComposerAutocompletePolicy.isVisible(
             trigger: raw,
             dismissedKey: dismissedAutocompleteKey,
-            isComposerActive: active
+            isComposerFocused: isComposerFocused.wrappedValue
         ) ? raw : nil
     }
 
     private func moveCompletion(_ offset: Int) -> KeyPress.Result {
-        let options = ComposerAutocompleteOverlay.choices(trigger: activeAutocompleteTrigger, store: store, scene: scene)
-        guard !options.isEmpty else { return .ignored }
+        let trigger = activeAutocompleteTrigger
+        let options = ComposerAutocompleteOverlay.choices(trigger: trigger, store: store, scene: scene)
+        guard ComposerAutocompletePolicy.canNavigateChoices(trigger: trigger, optionsCount: options.count) else {
+            return .ignored
+        }
         autocompleteSelection = HCKeyboardSelection.move(autocompleteSelection, by: offset, count: options.count)
         HCHaptics.selection()
         return .handled
     }
-    private func dismissCompletion() -> Bool {
-        guard let trigger = activeAutocompleteTrigger else { return false }
+    private func dismissCompletion(hasMarkedText: Bool = false) -> Bool {
+        let trigger = activeAutocompleteTrigger
+        let optionsCount = ComposerAutocompleteOverlay.choices(trigger: trigger, store: store, scene: scene).count
+        guard let trigger,
+              ComposerAutocompletePolicy.canDismissWithEscape(
+                trigger: trigger,
+                optionsCount: optionsCount,
+                hasMarkedText: hasMarkedText
+              ) else {
+            return false
+        }
         dismissedAutocompleteKey = trigger.dismissKey
         HCHaptics.light()
         return true
@@ -146,6 +157,17 @@ struct GlassChatComposer: View {
         let canSend = hasText || hasAttachments
 
         let autocompleteTrigger = activeAutocompleteTrigger
+        let autocompleteOptionsCount = autocompleteTrigger.map {
+            ComposerAutocompleteOverlay.choices(trigger: $0, store: store, scene: scene).count
+        } ?? 0
+        let showsAutocompleteOverlay = ComposerAutocompletePolicy.rendersOverlay(
+            trigger: autocompleteTrigger,
+            optionsCount: autocompleteOptionsCount
+        )
+        let canNavigateAutocomplete = ComposerAutocompletePolicy.canNavigateChoices(
+            trigger: autocompleteTrigger,
+            optionsCount: autocompleteOptionsCount
+        )
         #if canImport(UIKit)
         let isDesktop = UIDevice.current.userInterfaceIdiom != .phone
         #else
@@ -249,7 +271,7 @@ struct GlassChatComposer: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            if let autocompleteTrigger {
+            if showsAutocompleteOverlay, let autocompleteTrigger {
                 ComposerAutocompleteOverlay(
                     trigger: autocompleteTrigger,
                     selection: autocompleteSelection,
@@ -331,7 +353,8 @@ struct GlassChatComposer: View {
                         textColor: palette.textPrimary,
                         placeholderColor: palette.textSecondary,
                         returnKeySends: HCComposerLayoutPolicy.touchReturnKeySends,
-                        completionActive: autocompleteTrigger != nil,
+                        completionNavigationActive: canNavigateAutocomplete,
+                        completionDismissActive: showsAutocompleteOverlay,
                         onReturn: {
                             if applyCompletion() { return true }
                             guard HCComposerLayoutPolicy.touchReturnKeySends else { return false }
@@ -348,15 +371,6 @@ struct GlassChatComposer: View {
                         onImagePaste: { pasteComposerImages() },
                         compositionCommitter: compositionCommitter
                     )
-                    .onChange(of: scene.composerText) { _, newValue in
-                        autocompleteSelection = 0
-                        if ComposerAutocompleteTrigger.detect(in: newValue)?.dismissKey != dismissedAutocompleteKey {
-                            dismissedAutocompleteKey = nil
-                        }
-                    }
-                    .onChange(of: isComposerActive) { _, active in
-                        if !active { dismissedAutocompleteKey = nil }
-                    }
                     .overlay(alignment: .topTrailing) {
                         if !isCapsule, HCComposerPagePolicy.offersPage(scene.composerText) {
                             expandToPageButton
@@ -384,15 +398,13 @@ struct GlassChatComposer: View {
                     .submitLabel(scene.environment.preferences.appearance.returnKeySendsMessage ? .send : .return)
                     .onKeyPress(.downArrow) { moveCompletion(1) }
                     .onKeyPress(.upArrow) { moveCompletion(-1) }
-                    .onKeyPress(.escape) { dismissCompletion() ? .handled : .ignored }
-                    .onChange(of: scene.composerText) { _, newValue in
-                        autocompleteSelection = 0
-                        if ComposerAutocompleteTrigger.detect(in: newValue)?.dismissKey != dismissedAutocompleteKey {
-                            dismissedAutocompleteKey = nil
-                        }
-                    }
-                    .onChange(of: isComposerActive) { _, active in
-                        if !active { dismissedAutocompleteKey = nil }
+                    .onKeyPress(.escape) {
+                        #if canImport(AppKit)
+                        let hasMarkedText = (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+                        #else
+                        let hasMarkedText = false
+                        #endif
+                        return dismissCompletion(hasMarkedText: hasMarkedText) ? .handled : .ignored
                     }
                     .onSubmit {
                         if applyCompletion() { return }
@@ -434,6 +446,15 @@ struct GlassChatComposer: View {
                     }
                     #endif
                     #endif
+                    }
+                    .onChange(of: scene.composerText) { _, newValue in
+                        autocompleteSelection = 0
+                        if ComposerAutocompleteTrigger.detect(in: newValue)?.dismissKey != dismissedAutocompleteKey {
+                            dismissedAutocompleteKey = nil
+                        }
+                    }
+                    .onChange(of: isComposerFocused.wrappedValue) { _, focused in
+                        if !focused { dismissedAutocompleteKey = nil }
                     }
                         // The UIKit field carries its own insets (composerTextInsets); the SwiftUI
                         // TextField (Mac) keeps the outer padding.

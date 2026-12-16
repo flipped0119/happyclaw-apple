@@ -34,10 +34,11 @@ struct HCComposerTextMeasurement {
         return fitting
     }
 
-    /// Quantizes proposed widths to half-point increments to avoid subpixel layout cache churn
-    /// during keyboard and spring animations.
+    /// Quantizes finite positive widths to half-point increments to avoid subpixel layout cache churn
+    /// during keyboard and spring animations without overflowing near `CGFloat.greatestFiniteMagnitude`.
     static func quantizedWidth(_ width: CGFloat) -> CGFloat {
-        (width * 2).rounded(.toNearestOrAwayFromZero) / 2
+        guard width.isFinite, width > 0, width < 1_000_000 else { return width }
+        return (width * 2).rounded(.toNearestOrAwayFromZero) / 2
     }
 
     /// Returns `true` when `text` is guaranteed to exceed `lineLimit` visual lines at `width`,
@@ -49,13 +50,19 @@ struct HCComposerTextMeasurement {
         lineLimit: Int,
         pointSize: CGFloat = 17
     ) -> Bool {
-        let safeLimit = max(1, lineLimit)
+        guard width.isFinite, width > 0, width < 100_000, lineLimit > 0, lineLimit <= 10_000 else {
+            return false
+        }
+        let safePointSize: CGFloat = (pointSize.isFinite && pointSize > 0) ? pointSize : 17
         let effectiveWidth = max(40, width)
-        // Conservative lower bound on glyph advance (~0.28× pointSize covers narrow Latin punctuation)
-        // plus a 2-line safety margin so short/medium drafts always take exact TextKit measurement.
-        let minCharAdvance = max(4.0, pointSize * 0.28)
+        // Conservative lower bound on glyph advance (~0.22× pointSize covers narrowest Latin glyphs
+        // even at xSmall Dynamic Type) plus a 2-line safety margin so short/medium drafts always
+        // take exact TextKit measurement.
+        let minCharAdvance = max(1.0, safePointSize * 0.22)
         let maxCharsPerLine = max(16.0, ceil(effectiveWidth / minCharAdvance))
-        let charBudget = Int(ceil(maxCharsPerLine * Double(safeLimit + 2)))
+        let rawBudget = ceil(maxCharsPerLine * Double(lineLimit + 2))
+        guard rawBudget.isFinite, rawBudget < Double(Int.max / 4) else { return false }
+        let charBudget = Int(rawBudget)
 
         var newlines = 0
         var weightedUnits = 0
@@ -64,22 +71,53 @@ struct HCComposerTextMeasurement {
             if scalar == "\r" {
                 newlines += 1
                 previousWasCR = true
-                if newlines >= safeLimit { return true }
+                if newlines >= lineLimit { return true }
                 continue
             }
             if scalar == "\n" {
                 if !previousWasCR {
                     newlines += 1
-                    if newlines >= safeLimit { return true }
+                    if newlines >= lineLimit { return true }
                 }
                 previousWasCR = false
                 continue
             }
             previousWasCR = false
-            weightedUnits += scalar.value >= 0x2E80 ? 3 : 1
+            // Skip zero-width/combining/emoji-modifier scalars so ZWJ sequences and variation selectors
+            // never inflate width estimates.
+            if Self.isZeroWidthOrCombining(scalar) { continue }
+            weightedUnits += Self.isWideEastAsian(scalar) ? 3 : 1
             if weightedUnits > charBudget { return true }
         }
         return false
+    }
+
+    private static func isZeroWidthOrCombining(_ scalar: Unicode.Scalar) -> Bool {
+        let v = scalar.value
+        if (0x1F3FB...0x1F3FF).contains(v) { return true } // Emoji skin-tone modifiers
+        if scalar.properties.isDefaultIgnorableCodePoint { return true }
+        switch scalar.properties.generalCategory {
+        case .nonspacingMark, .enclosingMark, .format:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// True only for East Asian wide/full-width ideographs and full-width punctuation
+    /// (excludes half-width katakana `U+FF61...U+FF9F` and Emoji combining sequences).
+    private static func isWideEastAsian(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x2E80...0x9FFF,
+             0xAC00...0xD7AF,
+             0xF900...0xFAFF,
+             0xFF01...0xFF60,
+             0xFFE0...0xFFE6,
+             0x20000...0x323AF:
+            return true
+        default:
+            return false
+        }
     }
 
     /// Top and bottom text inset that centres one line of text inside `minHeight`.
@@ -110,7 +148,13 @@ struct HCComposerTextMeasurement {
         let qWidth = Self.quantizedWidth(width)
         let maxHeight = ceil(lineHeight * CGFloat(max(lineLimit, 1)) + verticalInset * 2)
         if Self.isGuaranteedToOverflow(text, width: qWidth, lineLimit: lineLimit, pointSize: pointSize > 0 ? pointSize : 17) {
-            return (max(maxHeight, minHeight, lineHeight), true)
+            return Self.resolve(
+                fitting: maxHeight + 1,
+                lineHeight: lineHeight,
+                minHeight: minHeight,
+                lineLimit: lineLimit,
+                verticalInset: verticalInset
+            )
         }
         let key = Key(width: qWidth, text: text, lineHeight: lineHeight, font: font, pointSize: pointSize, insets: insets)
         let fitting = fittingHeight(for: key, measure: measure)

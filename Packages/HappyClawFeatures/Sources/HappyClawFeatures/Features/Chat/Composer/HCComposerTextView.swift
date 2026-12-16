@@ -23,7 +23,8 @@ struct HCComposerTextView: UIViewRepresentable {
     var textColor: Color
     var placeholderColor: Color
     var returnKeySends: Bool
-    var completionActive: Bool
+    var completionNavigationActive: Bool
+    var completionDismissActive: Bool = false
     /// Return pressed with no IME composition. Return true when handled (completion applied or sent).
     var onReturn: () -> Bool
     var onMoveCompletion: (Int) -> Void
@@ -131,8 +132,10 @@ struct HCComposerTextView: UIViewRepresentable {
         var lastSyncedText = ""
         var isApplyingExternalText = false
         /// Prevents synchronous redraws during `resignFirstResponder()` from bouncing focus back
-        /// before the deferred `isFocused = false` binding update lands.
+        /// before the deferred `isFocused = false` binding update lands. Auto-clears on the next
+        /// main-queue turn so same-frame `true → false → true` re-focus requests can never deadlock.
         var pendingEndEditingSync = false
+        private var endEditingGeneration: UInt64 = 0
 
         /// Set by `sizeThatFits`; applied outside layout because UIKit forbids it mid-pass.
         var desiredScrollEnabled: Bool?
@@ -175,6 +178,7 @@ struct HCComposerTextView: UIViewRepresentable {
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
+            endEditingGeneration &+= 1
             pendingEndEditingSync = false
             if !parent.isFocused { parent.isFocused = true }
         }
@@ -182,7 +186,16 @@ struct HCComposerTextView: UIViewRepresentable {
         func textViewDidEndEditing(_ textView: UITextView) {
             if parent.isFocused {
                 pendingEndEditingSync = true
+                endEditingGeneration &+= 1
+                let generation = endEditingGeneration
                 parent.isFocused = false
+                DispatchQueue.main.async { [weak self, weak textView] in
+                    guard let self, self.endEditingGeneration == generation, self.pendingEndEditingSync else { return }
+                    self.pendingEndEditingSync = false
+                    if let composerView = textView as? HCComposerUITextView {
+                        self.requestSync(composerView)
+                    }
+                }
             } else {
                 pendingEndEditingSync = false
             }
@@ -266,14 +279,18 @@ final class HCComposerUITextView: UITextView {
 
     override var keyCommands: [UIKeyCommand]? {
         var commands = super.keyCommands ?? []
-        if coordinator?.parent.completionActive == true {
+        if coordinator?.parent.completionNavigationActive == true {
             for (input, selector) in [(UIKeyCommand.inputUpArrow, #selector(completionUp)),
-                                      (UIKeyCommand.inputDownArrow, #selector(completionDown)),
-                                      (UIKeyCommand.inputEscape, #selector(completionDismiss))] {
+                                      (UIKeyCommand.inputDownArrow, #selector(completionDown))] {
                 let command = UIKeyCommand(input: input, modifierFlags: [], action: selector)
                 command.wantsPriorityOverSystemBehavior = true
                 commands.append(command)
             }
+        }
+        if coordinator?.parent.completionDismissActive == true, markedTextRange == nil {
+            let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(completionDismiss))
+            escape.wantsPriorityOverSystemBehavior = true
+            commands.append(escape)
         }
         if coordinator?.parent.returnKeySends == true {
             let newline = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(insertNewlineCommand))
@@ -285,7 +302,10 @@ final class HCComposerUITextView: UITextView {
 
     @objc private func completionUp() { coordinator?.parent.onMoveCompletion(-1) }
     @objc private func completionDown() { coordinator?.parent.onMoveCompletion(1) }
-    @objc private func completionDismiss() { coordinator?.parent.onDismissCompletion() }
+    @objc private func completionDismiss() {
+        guard markedTextRange == nil else { return }
+        coordinator?.parent.onDismissCompletion()
+    }
 
     @objc private func insertNewlineCommand() {
         guard markedTextRange == nil else { return }
