@@ -162,8 +162,52 @@ if [ "$swift_failed" -ne 0 ]; then
   exit 1
 fi
 
+# SwiftPM on macOS skips every `#if canImport(UIKit)` test, so HappyClawFeatures also runs on an
+# iOS simulator: UIKit-only tests and iOS-only crash paths (e.g. UNUserNotificationCenter in a
+# hostless runner) are otherwise never compiled or run before release. HC_SKIP_IOS_TESTS=1 skips it.
 echo ""
-echo "All guards, CI self-tests, and SwiftPM test suites passed."
+echo "=== 4. HappyClawFeatures on iOS Simulator ==="
+IOS_SKIPPED=1
+if [ "${HC_SKIP_IOS_TESTS:-0}" = "1" ]; then
+  echo "Skipped (HC_SKIP_IOS_TESTS=1)."
+elif ! command -v xcodebuild >/dev/null 2>&1; then
+  echo "Skipped: xcodebuild not found."
+else
+  # Reuse a booted iPhone simulator, else the first available one; never creates devices.
+  IOS_SIM=$(xcrun simctl list devices available -j 2>/dev/null | python3 -I -c '
+import json, sys
+devs = [d for rt, ds in json.load(sys.stdin).get("devices", {}).items() if "iOS" in rt for d in ds if d.get("name", "").startswith("iPhone")]
+devs.sort(key=lambda d: d.get("state") != "Booted")
+print(devs[0]["udid"] if devs else "")
+' || true)
+  if [ -z "$IOS_SIM" ]; then
+    echo "Skipped: no available iPhone simulator."
+  else
+    IOS_LOG=$(mktemp)
+    # Per-run build directory, deleted afterwards (test DerivedData must not pile up on the Mac).
+    IOS_DD=$(mktemp -d)
+    if (cd Packages/HappyClawFeatures && nice -n 10 xcodebuild test -scheme HappyClawFeatures \
+          -destination "platform=iOS Simulator,id=$IOS_SIM" -derivedDataPath "$IOS_DD") > "$IOS_LOG" 2>&1; then
+      # Summary only; under pipefail a grep with no match must not end the script.
+      { grep -E "Test run with" "$IOS_LOG" || echo "iOS tests passed."; } | tail -1
+      rm -rf "$IOS_LOG" "$IOS_DD"
+      IOS_SKIPPED=0
+    else
+      { grep -E "error:|✘|Terminating app|Test run with|TEST FAILED" "$IOS_LOG" || tail -40 "$IOS_LOG"; } | sort -u | head -40 >&2
+      rm -rf "$IOS_DD"
+      echo "iOS HappyClawFeatures tests failed (full log kept for inspection: $IOS_LOG)." >&2
+      exit 1
+    fi
+  fi
+fi
+
+echo ""
+if [ "$IOS_SKIPPED" = 1 ]; then
+  echo "All guards, CI self-tests, and SwiftPM test suites passed; iOS tests were SKIPPED."
+  echo "No local CI record: the iOS lane did not run (it must pass before the remote job can be skipped)."
+  exit 0
+fi
+echo "All guards, CI self-tests, SwiftPM and iOS test suites passed."
 
 # Evidence for the PR (CONTRIBUTING.md): paste this into the PR description and the remote
 # "SwiftPM Unit Tests" job is skipped for this exact diff instead of running the same suites again.
