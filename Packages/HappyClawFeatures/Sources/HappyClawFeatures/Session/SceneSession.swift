@@ -102,7 +102,7 @@ public final class SceneSession: Identifiable {
     public var isSwitchingSessionDraft = false
     /// Window-local synchronous submission guard covering `triggerSendDraft`, auto-session creation,
     /// and outbox staging before `sendingSessionKeys` takes over per session.
-    private var submittingDraftToken: UUID?
+    var submittingDraftToken: UUID?
     var isSubmittingDraft: Bool { submittingDraftToken != nil }
 
     func beginDraftSubmission() -> UUID? {

@@ -566,4 +566,172 @@ struct ComposerSendStagingTests {
             #expect(sentSessionIds.value.contains("s2"))
         }
     }
+
+    @Test("Review regressions: nil draftUpdatedAt ACK never wipes new draft; mid-createSession edits survive; stale token after rebind is ignored; legacy ACK and failed edit discard are safe")
+    func reviewRegressionsNilDraftAckMidCreateEditsRebindTokenAndDeallocatedOriginScene() async throws {
+        let clock = LockedBox<Date>(Date(timeIntervalSince1970: 1_800_001_000))
+        try await withHarness(now: { clock.value }) { h in
+            let key = try #require(h.scene.activeSessionKey)
+            let scopedKey = h.store.draftKey(key)
+
+            // 1. Pasted-block-only send (composerText == "" -> submittedDraftUpdatedAt == nil):
+            //    typing identical text while first send is in-flight must NOT be cleared on ACK.
+            let gate1 = StagingTestGate()
+            transport.responseHandler = { req in
+                await gate1.arriveAndWait()
+                return stagingJSONResponse(url: req.url!, body: #"{"success":true,"message_id":"m-paste","disposition":"started"}"#)
+            }
+            let pastedText = "纯粘贴块发送文本"
+            h.scene.composerText = ""
+            h.scene.composerPastedBlocks = [HCPastedTextBlock(text: pastedText)]
+            let pasteTask = Task { await h.scene.sendCurrentDraft() }
+            await gate1.waitForArrival()
+            #expect(h.scene.composerPastedBlocks.isEmpty)
+
+            // User types the exact same text while the first message is still in flight.
+            h.scene.composerText = pastedText
+            h.store.saveLocalDrafts()
+            await gate1.release()
+            #expect(await pasteTask.value)
+            #expect(h.scene.composerText == pastedText)
+            #expect(h.store.draftsBySessionKey[scopedKey]?.text == pastedText)
+
+            // 2. Pre-upgrade legacy restored outbox entry (originWindow == nil, draftUpdatedAt == nil,
+            //    draft.updatedAt < pending.createdAt) cleans up its legacy draft on ACK, while a newer
+            //    draft with identical text (updatedAt >= pending.createdAt) is preserved.
+            let legacyOlder = SyncedDraft(text: "升级前旧草稿", updatedAt: clock.value.timeIntervalSince1970 - 60)
+            h.store.draftsBySessionKey[scopedKey] = legacyOlder
+            h.scene.isSwitchingSessionDraft = true
+            h.scene.composerText = legacyOlder.text
+            h.scene.isSwitchingSessionDraft = false
+            let legacyPending = PendingOutgoingMessage(
+                id: "legacy-ack-1", sessionKey: key, content: legacyOlder.text, attachments: [], mode: .queue,
+                timestamp: "2026-12-06T00:00:00Z", createdAt: clock.value, isSending: false,
+                draftText: legacyOlder.text, draftUpdatedAt: nil, originWindow: nil
+            )
+            h.store.pendingOutgoing[legacyPending.id] = legacyPending
+            h.store.acknowledgePendingMessage(legacyPending.id)
+            #expect(h.store.draftsBySessionKey[scopedKey] == nil)
+            #expect(h.scene.composerText.isEmpty)
+
+            let newerSameText = SyncedDraft(text: "升级前旧草稿", updatedAt: clock.value.timeIntervalSince1970 + 10)
+            h.store.draftsBySessionKey[scopedKey] = newerSameText
+            h.scene.isSwitchingSessionDraft = true
+            h.scene.composerText = newerSameText.text
+            h.scene.isSwitchingSessionDraft = false
+            let legacyPending2 = PendingOutgoingMessage(
+                id: "legacy-ack-2", sessionKey: key, content: newerSameText.text, attachments: [], mode: .queue,
+                timestamp: "2026-12-06T00:00:00Z", createdAt: clock.value, isSending: false,
+                draftText: newerSameText.text, draftUpdatedAt: nil, originWindow: nil
+            )
+            h.store.pendingOutgoing[legacyPending2.id] = legacyPending2
+            h.store.acknowledgePendingMessage(legacyPending2.id)
+            #expect(h.store.draftsBySessionKey[scopedKey]?.text == newerSameText.text)
+            #expect(h.scene.composerText == newerSameText.text)
+            h.scene.composerText = ""
+
+            // 3. Auto-create session in flight: user edits text, appends an image, and pastes a second chip
+            //    while `createSession` awaits network -> live additions MUST survive both createSession and onPersisted.
+            let createGate = StagingTestGate()
+            let createScene = h.env.makeSceneSession()
+            h.store.workspaces.append(WorkspaceGroup(jid: "web:auto", name: "Auto", folder: "auto"))
+            createScene.selectedWorkspaceJid = "web:auto"
+            let chip1 = HCPastedTextBlock(text: "首粘贴块")
+            let chip2 = HCPastedTextBlock(text: "等待建会话时追加粘贴块")
+            let img1 = OutgoingImageAttachment(id: "img-1", data: "QUFB")
+            let img2 = OutgoingImageAttachment(id: "img-2", data: "QkJC")
+            createScene.composerText = "hello"
+            createScene.composerPastedBlocks = [chip1]
+            createScene.composerAttachments = [img1]
+
+            transport.responseHandler = { req in
+                if req.url?.path.hasSuffix("/sessions") == true {
+                    await createGate.arriveAndWait()
+                    return stagingJSONResponse(
+                        url: req.url!,
+                        body: #"{"session":{"id":"auto-live","name":"自动建","status":"idle","created_at":"2026-12-06T03:00:00Z"}}"#
+                    )
+                }
+                return stagingJSONResponse(url: req.url!, body: #"{"success":true,"message_id":"m-auto-live","disposition":"started"}"#)
+            }
+            let autoTask = Task { await createScene.sendCurrentDraft() }
+            await createGate.waitForArrival()
+
+            // User continues editing while createSession is suspended.
+            createScene.composerText = "hello world"
+            createScene.composerPastedBlocks.append(chip2)
+            createScene.composerAttachments.append(img2)
+
+            await createGate.release()
+            #expect(await autoTask.value)
+            #expect(createScene.selectedSessionId == "auto-live")
+            #expect(createScene.composerText == "hello world")
+            #expect(createScene.composerPastedBlocks == [chip2])
+            #expect(createScene.composerAttachments == [img2])
+
+            // 4. Stale submissionToken after account rebind must be rejected and never send new account's draft.
+            let rebindScene = h.env.makeSceneSession()
+            await rebindScene.selectSession(workspaceJid: "web:ios", sessionId: "s1", loadContent: false)
+            let staleToken = try #require(rebindScene.beginDraftSubmission())
+            let (_, nextSession) = h.env.replaceSession(
+                reason: .switchAccount,
+                state: .live,
+                serverURL: "https://other.example.com",
+                username: "bob"
+            )
+            rebindScene.rebind(to: nextSession)
+            nextSession.store.workspaces = [WorkspaceGroup(jid: "web:bob", name: "Bob", folder: "bob")]
+            nextSession.store.sessionsByWorkspace["web:bob"] = [SessionInfo(id: "b1", name: "Bob S1", status: "idle", createdAt: "2026-12-06T01:00:00Z")]
+            await rebindScene.selectSession(workspaceJid: "web:bob", sessionId: "b1", loadContent: false)
+            rebindScene.composerText = "Bob 的新草稿"
+            #expect(await rebindScene.sendCurrentDraft(submissionToken: staleToken) == false)
+            #expect(rebindScene.composerText == "Bob 的新草稿")
+            #expect(nextSession.store.pendingOutgoing.isEmpty)
+
+            // 5. editPendingMessage when discard's outbox persist fails leaves pending entry intact and does not pollute composer.
+            //    Include a second pending entry so `persistPendingOutbox()` must write `outbox.json` (which fails on a directory).
+            nextSession.store.activateIdentity(serverURL: "https://other.example.com", username: "bob")
+            let bobKey = try #require(rebindScene.activeSessionKey)
+            let bobDir = try #require(nextSession.store.outboxDirectory)
+            let failedItem = PendingOutgoingMessage(
+                id: "fail-discard-1", sessionKey: bobKey, content: "无法删除的失败消息", attachments: [], mode: .queue,
+                timestamp: "2026-12-06T00:00:00Z", createdAt: clock.value, isSending: false, draftText: "无法删除的失败消息"
+            )
+            let siblingPending = PendingOutgoingMessage(
+                id: "fail-discard-2", sessionKey: bobKey, content: "队列中第二条", attachments: [], mode: .queue,
+                timestamp: "2026-12-06T00:00:01Z", createdAt: clock.value.addingTimeInterval(1), isSending: false
+            )
+            nextSession.store.pendingOutgoing[failedItem.id] = failedItem
+            nextSession.store.pendingOutgoing[siblingPending.id] = siblingPending
+            rebindScene.composerText = ""
+            try FileManager.default.createDirectory(at: bobDir.appendingPathComponent("outbox.json"), withIntermediateDirectories: true)
+            rebindScene.editPendingMessage(failedItem.id)
+            #expect(nextSession.store.pendingOutgoing[failedItem.id] != nil)
+            #expect(rebindScene.composerText.isEmpty)
+            try FileManager.default.removeItem(at: bobDir.appendingPathComponent("outbox.json"))
+            nextSession.store.pendingOutgoing.removeAll()
+
+            // 6. Sibling scene clearing draft during in-flight stageAttachments still lets originating scene clear its matching text.
+            let siblingA = h.env.makeSceneSession()
+            let siblingB = h.env.makeSceneSession()
+            await siblingA.selectSession(workspaceJid: "web:bob", sessionId: "b1", loadContent: false)
+            await siblingB.selectSession(workspaceJid: "web:bob", sessionId: "b1", loadContent: false)
+            siblingA.composerText = "双窗口同步清空"
+            siblingB.composerText = "双窗口同步清空"
+            // Simulate sibling B clearing shared draft right before sibling A commits.
+            nextSession.store.deleteDraft(for: bobKey)
+            let clearedOnCommit = nextSession.store.draftsBySessionKey[nextSession.store.draftKey(bobKey)] == nil
+            #expect(clearedOnCommit)
+            transport.responseHandler = { req in
+                stagingJSONResponse(url: req.url!, body: #"{"success":true,"message_id":"m-sib","disposition":"started"}"#)
+            }
+            nextSession.store.apiClient = nextSession.store.makeAPIClient(
+                baseURL: URL(string: "https://other.example.com")!,
+                sessionToken: "tok"
+            )
+            nextSession.store.connectionState = .connected(demo: false)
+            #expect(await siblingA.sendCurrentDraft())
+            #expect(siblingA.composerText.isEmpty)
+        }
+    }
 }

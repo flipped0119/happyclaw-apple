@@ -251,6 +251,8 @@ public struct CloudSyncEngine: Sendable {
     public static let maxBookmarks = 12
     public static let maxDrafts = 20
     public static let maxDraftCharacters = 4_000
+    public static let maxLocalDrafts = 100
+    public static let maxLocalDraftsTotalUTF8Bytes = 1_500_000
     public static let deletionRetention: TimeInterval = 30 * 24 * 60 * 60
 
     private let store: any KeyValueCloudStoring
@@ -340,16 +342,47 @@ public struct CloudSyncEngine: Sendable {
         )
     }
 
-    /// Normalizes local drafts without applying iCloud KVS size or count caps so long local drafts
-    /// are never truncated or evicted by local persistence.
+    /// Normalizes local drafts without applying iCloud KVS 4,000-character or 20-entry caps so long
+    /// local drafts are preserved intact, while still enforcing generous local safety bounds well below
+    /// iOS's 4 MB CFPreferences limit (evicting oldest drafts first if exceeded).
     public static func normalizeLocalDrafts(
         drafts: [String: SyncedDraft],
         draftDeletions: [String: TimeInterval],
         now: TimeInterval = Date().timeIntervalSince1970
     ) -> (drafts: [String: SyncedDraft], draftDeletions: [String: TimeInterval]) {
-        let keptDrafts = drafts.filter {
-            !$0.value.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && $0.value.updatedAt > (draftDeletions[$0.key] ?? -.infinity)
+        let sorted = drafts
+            .filter {
+                !$0.value.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && $0.value.updatedAt > (draftDeletions[$0.key] ?? -.infinity)
+            }
+            .sorted {
+                if $0.value.updatedAt != $1.value.updatedAt {
+                    return $0.value.updatedAt > $1.value.updatedAt
+                }
+                return $0.key < $1.key
+            }
+            .prefix(maxLocalDrafts)
+
+        var keptDrafts: [String: SyncedDraft] = [:]
+        var usedBytes = 0
+        for (key, draft) in sorted {
+            let entryBytes = key.utf8.count + draft.text.utf8.count
+            if !keptDrafts.isEmpty && usedBytes + entryBytes > maxLocalDraftsTotalUTF8Bytes {
+                continue
+            }
+            if entryBytes > maxLocalDraftsTotalUTF8Bytes {
+                let budget = max(0, maxLocalDraftsTotalUTF8Bytes - key.utf8.count)
+                var end = draft.text.utf8.index(draft.text.startIndex, offsetBy: budget, limitedBy: draft.text.endIndex) ?? draft.text.endIndex
+                while end > draft.text.startIndex && end.samePosition(in: draft.text) == nil {
+                    end = draft.text.utf8.index(before: end)
+                }
+                let boundedText = String(draft.text[..<end])
+                keptDrafts[key] = SyncedDraft(text: boundedText, updatedAt: draft.updatedAt)
+                usedBytes += key.utf8.count + boundedText.utf8.count
+            } else {
+                keptDrafts[key] = draft
+                usedBytes += entryBytes
+            }
         }
         let keptDeletions = draftDeletions.filter { $0.value >= now - deletionRetention }
         return (keptDrafts, keptDeletions)

@@ -616,7 +616,7 @@ extension SceneSession {
             sceneSelectedWorkspaceJid: selectedWorkspaceJid, sceneSelectedSessionId: selectedSessionId,
             sceneExpandedWorkspaces: expandedWorkspaces, hasProvisionalCacheSeed: hasProvisionalCacheSeed,
             hasActiveNewSessionSheet: newSessionWorkspaceJid != nil, hasComposerDraftText: hasComposerDraft,
-            hasComposerAttachments: !composerAttachments.isEmpty, selectedTab: selectedTab,
+            hasComposerAttachments: !composerAttachments.isEmpty || !composerPastedBlocks.isEmpty, selectedTab: selectedTab,
             chatInboxPresented: chatInboxPresented
         )
 

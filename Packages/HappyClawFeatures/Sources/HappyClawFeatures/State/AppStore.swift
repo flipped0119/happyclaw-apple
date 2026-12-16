@@ -923,17 +923,27 @@ public final class AppStore {
         }
     }
 
-    func pushCloudSnapshotIfEnabled() {
-        guard taskScope.isActive, persistsSessionState, sharedData.preferences.iCloudSyncEnabled,
-              cloudSyncEngine.isAvailable, !isInitializing, !isApplyingCloudSnapshot else { return }
-        let ts = now().timeIntervalSince1970
+    private func mergeCloudSnapshotPreservingLocalDrafts(now ts: TimeInterval) -> (merged: CloudSyncSnapshot, savedRemote: CloudSyncSnapshot) {
         let local = currentLocalSnapshot()
         var merged = cloudSyncEngine.loadRemoteSnapshot().map { CloudSyncEngine.mergePreservingLocalDrafts(local: local, remote: $0, now: ts) } ?? local
         merged.drafts = migratingLegacyDrafts(merged.drafts)
-        let savedRemote = cloudSyncEngine.saveSnapshot(merged, now: ts)
+        let norm = CloudSyncEngine.normalizeLocalDrafts(drafts: merged.drafts, draftDeletions: merged.draftDeletions ?? [:], now: ts)
+        merged.drafts = norm.drafts
+        merged.draftDeletions = norm.draftDeletions
+        return (merged, cloudSyncEngine.saveSnapshot(merged, now: ts))
+    }
+
+    func pushCloudSnapshotIfEnabled() {
+        guard taskScope.isActive, persistsSessionState, sharedData.preferences.iCloudSyncEnabled,
+              cloudSyncEngine.isAvailable, !isInitializing, !isApplyingCloudSnapshot else { return }
+        let (merged, savedRemote) = mergeCloudSnapshotPreservingLocalDrafts(now: now().timeIntervalSince1970)
+        isApplyingCloudSnapshot = true
         draftDeletions = merged.draftDeletions ?? [:]
         sharedData.preferences.applySyncedBookmarks(savedRemote.bookmarks, deletions: savedRemote.bookmarkDeletions ?? [:])
         draftsBySessionKey = merged.drafts
+        if let key = activeSessionKey { composerText = draftsBySessionKey[draftKey(key)]?.text ?? "" }
+        appEnvironment?.syncComposerDraftsFromStore(self)
+        isApplyingCloudSnapshot = false
         saveLocalDrafts()
         sharedData.preferences.markCloudSync(at: now())
     }
@@ -944,26 +954,19 @@ public final class AppStore {
             if showFeedback && !cloudSyncEngine.isAvailable { showToast("当前构建未启用 iCloud 同步权限") }
             return
         }
-        let ts = now().timeIntervalSince1970
-        let local = currentLocalSnapshot()
-        var merged = cloudSyncEngine.loadRemoteSnapshot().map { CloudSyncEngine.mergePreservingLocalDrafts(local: local, remote: $0, now: ts) } ?? local
-        merged.drafts = migratingLegacyDrafts(merged.drafts)
-        let localNormalized = CloudSyncEngine.normalizeLocalDrafts(drafts: merged.drafts, draftDeletions: merged.draftDeletions ?? [:], now: ts)
-        merged.drafts = localNormalized.drafts
-        merged.draftDeletions = localNormalized.draftDeletions
+        let (merged, savedRemote) = mergeCloudSnapshotPreservingLocalDrafts(now: now().timeIntervalSince1970)
         isApplyingCloudSnapshot = true
         if let mergedAppearance = merged.appearance {
             sharedData.preferences.applySyncedAppearance(mergedAppearance, updatedAt: merged.appearanceUpdatedAt)
         }
-        draftDeletions = localNormalized.draftDeletions
-        sharedData.preferences.applySyncedBookmarks(merged.bookmarks, deletions: merged.bookmarkDeletions ?? [:])
-        draftsBySessionKey = localNormalized.drafts
+        draftDeletions = merged.draftDeletions ?? [:]
+        sharedData.preferences.applySyncedBookmarks(savedRemote.bookmarks, deletions: savedRemote.bookmarkDeletions ?? [:])
+        draftsBySessionKey = merged.drafts
         selectionUpdatedAt = merged.selectionUpdatedAt
         if let key = activeSessionKey { composerText = draftsBySessionKey[draftKey(key)]?.text ?? "" }
         appEnvironment?.syncComposerDraftsFromStore(self)
         isApplyingCloudSnapshot = false
         saveLocalDrafts()
-        _ = cloudSyncEngine.saveSnapshot(merged, now: ts)
         sharedData.preferences.markCloudSync(at: now())
         if showFeedback { showToast("已完成 iCloud 同步") }
     }

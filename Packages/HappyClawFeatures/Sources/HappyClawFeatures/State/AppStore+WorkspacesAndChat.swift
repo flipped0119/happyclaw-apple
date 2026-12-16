@@ -1238,7 +1238,7 @@ extension AppStore {
                 self.replyingToMessageBySessionKey[key] = nil
             }
             let draft = self.draftsBySessionKey[self.draftKey(key)]
-            let sameRevision = submittedDraftUpdatedAt == nil || submittedDraftUpdatedAt == draft?.updatedAt
+            let sameRevision = submittedDraftUpdatedAt == nil || draft == nil || submittedDraftUpdatedAt == draft?.updatedAt
             if self.activeSessionKey == key {
                 if sameRevision && self.composerText == submitted {
                     self.isSwitchingSessionDraft = true
@@ -1726,11 +1726,12 @@ extension AppStore {
         guard let pending = pendingOutgoing.removeValue(forKey: id) else { return }
         persistPendingOutbox()
         mirrorOutboxRemovalToEventRouter(clientMessageId: id)
-        // Clean up any pre-upgrade legacy draft whose exact revision was still retained on disk.
+        // Clean up any pre-upgrade legacy draft whose revision predates this pending entry.
         guard let submitted = pending.draftText, !submitted.isEmpty else { return }
         let key = pending.sessionKey
         guard let draft = draftsBySessionKey[draftKey(key)], draft.text == submitted,
-              pending.draftUpdatedAt == nil || pending.draftUpdatedAt == draft.updatedAt else { return }
+              pending.draftUpdatedAt.map({ $0 == draft.updatedAt }) ?? (draft.updatedAt < pending.createdAt.timeIntervalSince1970)
+        else { return }
         if activeSessionKey == key && composerText == submitted {
             isSwitchingSessionDraft = true
             composerText = ""

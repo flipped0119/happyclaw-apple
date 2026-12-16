@@ -232,5 +232,21 @@ extension CloudSyncTests {
         #expect(merged.drafts["long"]?.text == longText)
         #expect(merged.drafts["s-0"]?.text == "peer-newer")
         #expect(merged.drafts.count == 26)
+
+        // Remote newer deletion tombstone removes the local >4,000-char draft.
+        let remoteDeletedLong = CloudSyncSnapshot(draftDeletions: ["long": now + 20])
+        let afterDelete = CloudSyncEngine.mergePreservingLocalDrafts(local: localSnapshot, remote: remoteDeletedLong, now: now + 20)
+        #expect(afterDelete.drafts["long"] == nil)
+        #expect(afterDelete.draftDeletions?["long"] == now + 20)
+
+        // Local normalization enforces generous count and UTF-8 byte safety bounds (evicting oldest first).
+        var oversized: [String: SyncedDraft] = [:]
+        for idx in 0 ..< (CloudSyncEngine.maxLocalDrafts + 15) {
+            oversized["k-\(idx)"] = SyncedDraft(text: "d-\(idx)", updatedAt: now + Double(idx))
+        }
+        let cappedCount = CloudSyncEngine.normalizeLocalDrafts(drafts: oversized, draftDeletions: [:], now: now)
+        #expect(cappedCount.drafts.count == CloudSyncEngine.maxLocalDrafts)
+        #expect(cappedCount.drafts["k-0"] == nil)
+        #expect(cappedCount.drafts["k-\(CloudSyncEngine.maxLocalDrafts + 14)"] != nil)
     }
 }
