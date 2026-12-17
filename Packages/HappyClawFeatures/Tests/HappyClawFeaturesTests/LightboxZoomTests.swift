@@ -195,6 +195,33 @@ struct LightboxZoomScrollViewTests {
         #expect(view.accessibilityValue == "缩放 150%")
     }
 
+    /// Review: the clamped offset in landscape used to overwrite the centre, so rotating back
+    /// to portrait no longer returned to the spot the user had zoomed into.
+    @Test func rotatingThereAndBackReturnsToTheSameSpot() throws {
+        let view = try makeView()
+        view.toggleZoom(at: CGPoint(x: 360, y: 50))
+        let before = view.contentOffset
+        view.frame = CGRect(x: 0, y: 0, width: 800, height: 400)
+        view.layoutIfNeeded()
+        view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        view.layoutIfNeeded()
+        #expect(abs(view.contentOffset.x - before.x) < 1)
+        #expect(abs(view.zoomScale - 2.5) < 0.01)
+    }
+
+    @Test func twoSwapsMidPinchResetWhenEitherWasAnotherPicture() throws {
+        let view = try makeView()
+        view.toggleZoom(at: CGPoint(x: 200, y: 100))
+        view.userZoomingOverride = true
+        view.update(cgImage: try makeImage(width: 100, height: 400), reduceMotion: true) // another picture
+        view.update(cgImage: try makeImage(width: 200, height: 800), reduceMotion: true) // its sharper copy
+        view.userZoomingOverride = false
+        view.scrollViewDidEndZooming(view, with: nil, atScale: view.zoomScale)
+        view.layoutIfNeeded()
+        #expect(view.zoomScale == 1)
+        #expect(view.contentFrame.size == CGSize(width: 200, height: 800))
+    }
+
     @Test func voiceOverAdjustsTheZoomWithoutDirectTouch() throws {
         let view = try makeView()
         #expect(view.accessibilityTraits.contains(.adjustable))

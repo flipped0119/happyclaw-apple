@@ -91,6 +91,7 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
     /// An animated double-tap zoom is running; cleared when it ends (or by a fallback timer if
     /// UIKit reports no end because nothing changed).
     private var isAnimatingZoom = false
+    private var zoomAnimationGeneration = 0
 
     init(cgImage: CGImage, reduceMotion: Bool) {
         self.cgImage = cgImage
@@ -136,7 +137,8 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
     func update(cgImage newImage: CGImage, reduceMotion: Bool) {
         self.reduceMotion = reduceMotion
         guard newImage !== cgImage else { return }
-        let oldImage = cgImage
+        // Compared with the picture on screen, not one still waiting to be laid out.
+        let oldImage = imageView.image?.cgImage ?? cgImage
         cgImage = newImage
         let viewport = bounds.size
         // Another picture starts at 1×; the same picture in a higher resolution keeps the zoom.
@@ -149,7 +151,7 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
         guard Geometry.isUsable(viewport), !isZoomInFlight else {
             // A pending decision marks the refit for the next layout. The image view keeps the
             // old picture until `apply` lays the new one out, so it is never drawn stretched.
-            pendingKeepZoom = keep
+            pendingKeepZoom = (pendingKeepZoom ?? true) && keep
             setNeedsLayout()
             return
         }
@@ -160,7 +162,9 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
     /// would fight it, so layout waits for `scrollViewDidEndZooming`.
     private var isZoomInFlight: Bool {
         if let userZoomingOverride { return userZoomingOverride }
-        if isZooming || isZoomBouncing || isAnimatingZoom { return true }
+        // Also while the user pans or the pan decelerates: setting `contentOffset` would stop the
+        // fling and snap an edge bounce back.
+        if isZooming || isZoomBouncing || isAnimatingZoom || isDragging || isDecelerating { return true }
         switch pinchGestureRecognizer?.state {
         case .began?, .changed?: return true
         default: return false
@@ -188,6 +192,14 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) { recordStableCenter() }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate, needsRefit { setNeedsLayout() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        if needsRefit { setNeedsLayout() }
+    }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         isAnimatingZoom = false
@@ -233,7 +245,9 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
                                      bottom: contentInset.bottom, right: contentInset.right)
         contentOffset = Geometry.contentOffset(centering: center, content: contentSize, viewport: viewport, insets: insets)
         accessibilityValue = HCZoomAccessibility.value(scale: zoomScale)
-        recordStableCenter()
+        // Keep what the user aimed at, not the offset the new viewport clamped it to: rotating
+        // there and back returns to the same spot. Their own scroll or zoom updates it.
+        stableCenter = center
     }
 
     private func updateCenteringInsets() {
@@ -258,22 +272,27 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
 
     private func zoom(to target: CGFloat, around point: CGPoint, animated requested: Bool = true) {
         let animated = requested && !reduceMotion
-        if animated, abs(target - zoomScale) > Geometry.zoomedEpsilon { markZoomAnimation() }
+        let moves = abs(target - zoomScale) > Geometry.zoomedEpsilon
         guard target > minimumZoomScale else {
+            if animated, moves { markZoomAnimation() }
             setZoomScale(minimumZoomScale, animated: animated)
             return
         }
         let rect = Geometry.zoomRect(centeredAt: point, targetScale: target,
                                      viewport: bounds.size, content: imageView.bounds.size)
         guard !rect.isEmpty else { return }
+        if animated, moves { markZoomAnimation() }
         zoom(to: rect, animated: animated)
     }
 
     private func markZoomAnimation() {
         isAnimatingZoom = true
+        zoomAnimationGeneration += 1
+        let generation = zoomAnimationGeneration
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(800))
-            guard let self, self.isAnimatingZoom else { return }
+            // Only this animation's own fallback: a later double tap has its own.
+            guard let self, self.isAnimatingZoom, self.zoomAnimationGeneration == generation else { return }
             self.isAnimatingZoom = false
             if self.needsRefit { self.setNeedsLayout() }
         }
@@ -395,7 +414,7 @@ final class HCMagnifyingScrollView: NSScrollView {
     func update(cgImage newImage: CGImage, reduceMotion: Bool) {
         self.reduceMotion = reduceMotion
         guard newImage !== cgImage else { return }
-        let oldImage = cgImage
+        let oldImage = shownImage
         cgImage = newImage
         let viewport = bounds.size
         // Both fitted to one viewport (see the iOS view).
@@ -404,7 +423,7 @@ final class HCMagnifyingScrollView: NSScrollView {
             && !Geometry.shouldResetZoom(previousFitted: Geometry.fittedSize(image: oldImage.naturalSize, in: reference),
                                          newFitted: Geometry.fittedSize(image: newImage.naturalSize, in: reference))
         guard Geometry.isUsable(viewport), !isLiveMagnifying else {
-            pendingKeepZoom = keep // marks the refit for the next layout (see the iOS view)
+            pendingKeepZoom = (pendingKeepZoom ?? true) && keep // marks the refit (see the iOS view)
             needsLayout = true
             return
         }
@@ -516,7 +535,7 @@ final class HCMagnifyingScrollView: NSScrollView {
     /// Handles ⌘+ / ⌘- / ⌘0 while the viewer's window is key, before the menu bar sees them. No menu
     /// item uses these today; a future app-wide zoom command would be shadowed while a viewer is open.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.shift, .numericPad, .function])
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.shift, .numericPad, .function, .capsLock])
         guard flags == .command, window?.isKeyWindow == true, !isHiddenOrHasHiddenAncestor,
               let key = event.charactersIgnoringModifiers else { return super.performKeyEquivalent(with: event) }
         switch key {
