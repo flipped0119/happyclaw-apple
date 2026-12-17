@@ -104,12 +104,13 @@ public final class SessionFeedModel {
     /// Revision and store instance of `cachedWorkItemIndex`: an account switch brings a new store
     /// whose revisions start over.
     @ObservationIgnored var cachedWorkItemIndexRevision: UInt64?
-    @ObservationIgnored var cachedWorkItemsStoreID: ObjectIdentifier?
+    @ObservationIgnored weak var cachedWorkItemsStore: WorkItemsStore?
     /// Runtime keys of every folded child; a live change to one rebuilds instead of patching.
     @ObservationIgnored var cachedFoldRuntimeKeys: Set<String> = []
     @ObservationIgnored var loadedWorkItemFoldNamespace: String?
-    /// Workspaces whose work items this list asked for once because a worker had no known item.
-    @ObservationIgnored var requestedWorkItemWorkspaces: Set<String> = []
+    /// Work-item requests this list made because a listed worker had no known item: when, and
+    /// whether the load was answered (`nil` while in flight). See `requestMissingWorkItems`.
+    @ObservationIgnored var workItemRequests: [String: WorkItemRequest] = [:]
     /// Loads one workspace's work items and says whether the load went through; `nil` uses the
     /// scene's account session. A load that did not go through is asked again on a later rebuild.
     @ObservationIgnored var workItemsLoader: (@MainActor (String) async -> Bool)?
@@ -372,8 +373,8 @@ public final class SessionFeedModel {
         )
         let filter = statusFilter
         // Search and status filters stay flat; the plain list folds workers under their parent.
-        // Only rows inside the paged cut can be parents: a worker whose parent is cut off stays
-        // a tagged row instead of vanishing under a row nobody sees.
+        // Workers fold under drawn parents; one whose parent is loaded but past the cut waits for
+        // it (unless it waits on you), and one whose work item is unknown stays out until it is.
         var fold = WorkItemSessionFolding.Result()
         let prefixRows: [SessionFeed.Row]
         if filter != .all {
@@ -382,9 +383,10 @@ public final class SessionFeedModel {
             prefixRows = snap.rows
         } else {
             let cut = SessionFeed.prefix(snap.rows, lines: limit)
-            let cutIds = Set(cut.map(\.id))
-            fold = WorkItemSessionFolding.fold(snap.rows, index: workItemIndex, eligibleParents: cutIds)
-            prefixRows = fold.rows.filter { cutIds.contains($0.id) }
+            fold = WorkItemSessionFolding.fold(
+                snap.rows, index: workItemIndex, drawn: Set(cut.map(\.id)), hidingUnknownWorkers: true
+            )
+            prefixRows = fold.rows
         }
         var grouped = SessionFeedGrouping.sections(
             prefixRows,
@@ -434,7 +436,7 @@ public final class SessionFeedModel {
         cachedFoldRuntimeKeys = Set(fold.children.values.flatMap { children in
             children.map { SessionAddress.runtimeJid(workspaceJid: $0.row.workspaceJid, sessionId: $0.row.session.id) }
         })
-        requestMissingWorkItems(in: snap.rows, index: workItemIndex)
+        requestMissingWorkItems(in: snap.rows, index: workItemIndex, now: now)
         setStatusCounts(liveInput.statusCounts(for: snap.rows))
         displayedConversationCount = snap.counts.conversations
         hasUnloadedConversations = snap.counts.hasUnloaded

@@ -381,8 +381,6 @@ struct SessionsListContentView: View {
                 minimalConversationSections
             }
             .accessibilityIdentifier("sidebar-list")
-            // Background-task fold lines are compact; the default 44 pt floor would space them out.
-            .environment(\.defaultMinListRowHeight, WorkItemFoldMetrics.minListRowHeight)
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(palette.canvas)
@@ -411,8 +409,6 @@ struct SessionsListContentView: View {
             }
         }
         .accessibilityIdentifier("sidebar-list")
-        // Background-task fold lines are compact; the directory rows keep the system floor.
-        .environment(\.defaultMinListRowHeight, showWorkspaceDirectoryMode ? 44 : WorkItemFoldMetrics.minListRowHeight)
         // Grouped canvas with inset cards: each section (置顶 / 今天 / a workspace) is one
         // rounded card whose rows are split by inset separators.
         .listStyle(.insetGrouped)

@@ -109,11 +109,12 @@ public enum WorkItemSessionFolding {
     }
 
     public struct Result: Equatable, Sendable {
-        /// Rows that take a place of their own, in the input order, folded children removed.
+        /// Rows drawn with a place of their own, in the input order: conversations and the
+        /// workers shown on their own. Folded children are not in it.
         public var rows: [SessionFeed.Row] = []
         /// Folded children by parent row id, ordered by `orderedChildren`.
         public var children: [String: [Child]] = [:]
-        /// Worker rows shown on their own, with their work item when it is known.
+        /// Worker rows drawn on their own, with their work item when it is known.
         public var standalone: [String: WorkItem?] = [:]
 
         public init() {}
@@ -121,35 +122,59 @@ public enum WorkItemSessionFolding {
         public var isEmpty: Bool { children.isEmpty }
     }
 
-    /// Splits `rows` (display order) into top-level rows and folded children.
+    /// Splits `rows` (display order) into drawn top-level rows and folded children.
     ///
     /// A parent must take a line of its own and must not be a worker itself (one level, like
     /// persona's flattened nesting): a run folded into an automation group, or a worker that
     /// delegated again, would hide its children.
     ///
-    /// `eligibleParents` limits parents to rows the list draws (the paged cut): a worker whose
-    /// parent is cut off stays a row of its own instead of folding under a row nobody sees.
-    /// `nil` lets every row be a parent.
-    public static func fold(_ rows: [SessionFeed.Row], index: Index, eligibleParents: Set<String>? = nil) -> Result {
+    /// - `drawn`: the rows the list draws (the paged cut); `nil` draws every row. A worker whose
+    ///   parent is loaded but not drawn yet waits to fold under it, so it does not jump from a row
+    ///   of its own into the fold while the list pages; only a worker waiting on you is drawn on
+    ///   its own meanwhile, because a question must not hide.
+    /// - `hidingUnknownWorkers`: a worker whose work item is unknown stays out of the list (as it
+    ///   did before folding): its task cannot be shown or stopped, and it folds once the item
+    ///   arrives. Search lists it.
+    public static func fold(
+        _ rows: [SessionFeed.Row],
+        index: Index,
+        drawn: Set<String>? = nil,
+        hidingUnknownWorkers: Bool = false
+    ) -> Result {
+        func isDrawn(_ row: SessionFeed.Row) -> Bool { drawn.map { $0.contains(row.id) } ?? true }
         var result = Result()
         var parentRowIdByKey: [String: String] = [:]
-        for row in rows where row.takesOwnLine && !SessionFeedVisibility.isWorkItem(row.session)
-            && eligibleParents.map({ $0.contains(row.id) }) ?? true {
+        for row in rows where row.takesOwnLine && !SessionFeedVisibility.isWorkItem(row.session) {
             parentRowIdByKey["\(row.workspaceJid)::\(row.session.id)"] = row.id
         }
+        let drawnParents = Set(rows.lazy.filter(isDrawn).map(\.id))
         var collected: [String: [Child]] = [:]
         for row in rows {
             guard SessionFeedVisibility.isWorkItem(row.session) else {
-                result.rows.append(row)
+                if isDrawn(row) { result.rows.append(row) }
                 continue
             }
             let item = index.item(workspaceJid: row.workspaceJid, sessionId: row.session.id)
-            if let item,
-               let origin = item.originAgentId?.trimmingCharacters(in: .whitespacesAndNewlines), !origin.isEmpty,
+            guard let item else {
+                if !hidingUnknownWorkers, isDrawn(row) {
+                    result.rows.append(row)
+                    result.standalone[row.id] = .some(nil)
+                }
+                continue
+            }
+            if let origin = item.originAgentId?.trimmingCharacters(in: .whitespacesAndNewlines), !origin.isEmpty,
                origin != row.session.id,
                let parentId = parentRowIdByKey["\(row.workspaceJid)::\(origin)"] {
-                collected[parentId, default: []].append(Child(row: row, item: item))
-            } else {
+                let child = Child(row: row, item: item)
+                if drawnParents.contains(parentId) {
+                    collected[parentId, default: []].append(child)
+                } else if child.phase == .needsYou, isDrawn(row) {
+                    result.rows.append(row)
+                    result.standalone[row.id] = .some(item)
+                }
+                continue
+            }
+            if isDrawn(row) {
                 result.rows.append(row)
                 result.standalone[row.id] = .some(item)
             }

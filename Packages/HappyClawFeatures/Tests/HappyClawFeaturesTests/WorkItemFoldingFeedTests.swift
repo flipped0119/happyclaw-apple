@@ -220,7 +220,7 @@ struct WorkItemFoldingFeedTests {
         #expect(!labels(model).contains("child:w-done"))
     }
 
-    @Test("A worker without a known work item asks for its workspace once and shows on its own")
+    @Test("A worker without a known work item stays out of the list, asks once, and folds when its item arrives")
     func missingWorkItemLoadsOnce() async throws {
         let (store, defaults) = try makeStore()
         store.sessionsByWorkspace[Self.jid, default: []].append(Self.session("w-new", minutesAgo: 8, worker: true))
@@ -233,15 +233,19 @@ struct WorkItemFoldingFeedTests {
         var iterator = calls.stream.makeAsyncIterator()
         model.sync(now: Self.fixedNow, calendar: Self.utc)
         #expect(await iterator.next() == Self.jid)
-        model.query = "x"
-        model.query = ""
+        // A later rebuild (a new minute) within the refresh window asks nothing more.
         model.sync(now: Self.fixedNow.addingTimeInterval(120), calendar: Self.utc)
         // A second request would have been enqueued by now; none was.
         for _ in 0..<20 { await Task.yield() }
         calls.continuation.finish()
         #expect(await iterator.next() == nil)
+        // Hidden like before folding (nothing to show or stop), but search finds it.
+        #expect(rowState(model, "w-new") == nil)
+        model.query = "w-new"
+        model.sync(now: Self.fixedNow.addingTimeInterval(120), calendar: Self.utc)
         #expect(rowState(model, "w-new")?.workItemTag == "后台任务")
         #expect(rowState(model, "w-new")?.worker?.canStop == false)
+        model.query = ""
         // Once the item arrives it folds.
         store.handleSocketEvent(.workItemUpdated(
             Self.item("new", worker: "w-new", origin: "p", stage: "working", seq: 9, minutesAgo: 8)
@@ -251,7 +255,7 @@ struct WorkItemFoldingFeedTests {
         #expect(disclosure(model)?.total == 5)
     }
 
-    @Test("A load that did not go through is asked again on a later rebuild")
+    @Test("A failed load is retried after a minute, an answered one after ten")
     func failedLoadRetries() async throws {
         let (store, defaults) = try makeStore()
         store.sessionsByWorkspace[Self.jid, default: []].append(Self.session("w-new", minutesAgo: 8, worker: true))
@@ -263,30 +267,51 @@ struct WorkItemFoldingFeedTests {
             return answers.isEmpty ? true : answers.removeFirst()
         }
         var iterator = calls.stream.makeAsyncIterator()
+        func settle() async {
+            for _ in 0..<100 where model.workItemRequests[Self.jid]?.answered == nil { await Task.yield() }
+        }
         model.sync(now: Self.fixedNow, calendar: Self.utc)
         #expect(await iterator.next() == Self.jid)
-        // The failed answer releases the workspace once its task resumes on the main actor.
-        for _ in 0..<100 where model.requestedWorkItemWorkspaces.contains(Self.jid) { await Task.yield() }
-        #expect(!model.requestedWorkItemWorkspaces.contains(Self.jid))
-        model.query = "x"
-        model.query = ""
+        await settle()
+        #expect(model.workItemRequests[Self.jid]?.answered == false)
+        // Within the backoff a rebuild (a new minute) asks nothing.
+        model.sync(now: Self.fixedNow.addingTimeInterval(30), calendar: Self.utc)
+        #expect(model.workItemRequests[Self.jid]?.answered == false)
+        // After it, the workspace is asked again and answers.
+        model.sync(now: Self.fixedNow.addingTimeInterval(61), calendar: Self.utc)
         #expect(await iterator.next() == Self.jid)
-        #expect(model.requestedWorkItemWorkspaces.contains(Self.jid))
+        await settle()
+        #expect(model.workItemRequests[Self.jid]?.answered == true)
+        // The worker is still unknown (its item is older than the newest page): ask again only
+        // after ten minutes.
+        model.sync(now: Self.fixedNow.addingTimeInterval(61 + 300), calendar: Self.utc)
+        #expect(model.workItemRequests[Self.jid]?.answered == true)
+        model.sync(now: Self.fixedNow.addingTimeInterval(61 + 601), calendar: Self.utc)
+        #expect(await iterator.next() == Self.jid)
+        #expect(WorkItemRequest(at: Self.fixedNow, answered: nil).allowsRetry(at: .distantFuture) == false)
     }
 
-    @Test("A worker whose parent is past the paged cut stays a tagged row, not a hidden child")
+    @Test("Past the paged cut: a waiting worker shows on its own, a busy one waits for its parent")
     func parentPastCut() throws {
         let (store, defaults) = try makeStore()
         // 30 newer conversations push p past the first screenful (25 lines).
         let newer = (0..<30).map { Self.session("c\($0)", minutesAgo: -100 + $0) }
         let worker = Self.session("w-late", minutesAgo: -200, worker: true)
-        store.sessionsByWorkspace[Self.jid] = [worker] + newer + (store.sessionsByWorkspace[Self.jid] ?? [])
+        let quiet = Self.session("w-quiet", minutesAgo: -199, worker: true)
+        store.sessionsByWorkspace[Self.jid] = [worker, quiet] + newer + (store.sessionsByWorkspace[Self.jid] ?? [])
         store.handleSocketEvent(.workItemUpdated(
             Self.item("late", worker: "w-late", origin: "p", stage: "answer", seq: 11, minutesAgo: -200)
+        ))
+        store.handleSocketEvent(.workItemUpdated(
+            Self.item("quiet", worker: "w-quiet", origin: "p", stage: "working", seq: 12, minutesAgo: -199)
         ))
         let model = makeModel(store, defaults: defaults)
         #expect(!labels(model).contains("row:p"))
         #expect(rowState(model, "w-late")?.workItemTag == "#11 后台任务")
+        // A worker that does not wait on you waits for its parent instead of jumping into the
+        // fold later.
+        #expect(rowState(model, "w-quiet") == nil)
+        #expect(!labels(model).contains("child:w-quiet"))
         // Its question still rises into 等你回复 on its own.
         let lifted = SessionFeedRenderedSection.liftingWaiting(model.renderedSections)
         #expect(lifted.first?.bucket == .needsYou)
@@ -358,8 +383,12 @@ struct WorkItemFoldingFeedTests {
         }
         #expect(store.sharedData.workItemsStore.allItemsRevision == revision)
         model.sync(now: Self.fixedNow, calendar: Self.utc)
+        // The new account's items, not the old index: no fold, the orphan carries the new number,
+        // and workers this store does not know stay out.
         #expect(disclosure(model) == nil)
-        #expect(rowState(model, "w-ask")?.workItemTag == "后台任务")
+        #expect(rowState(model, "w-orphan")?.workItemTag?.hasSuffix("后台任务") == true)
+        #expect(rowState(model, "w-orphan")?.workItemTag != "#8 后台任务")
+        #expect(rowState(model, "w-ask") == nil)
     }
 
     @Test("Another account reads its own expansion")

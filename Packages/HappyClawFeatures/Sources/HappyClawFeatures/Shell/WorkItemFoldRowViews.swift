@@ -17,11 +17,8 @@ struct WorkItemFoldCallbacks {
 }
 
 enum WorkItemFoldMetrics {
-    /// Row floor of the conversation list, so fold lines stay compact (the rows set their own
-    /// tap height: 30 pt or more on iPhone / iPad).
-    static let minListRowHeight: CGFloat = 28
     static let cardInsets = EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 16)
-    /// Tap height of the fold and 已结束 lines on iPhone / iPad (with `cardInsets`: 44 pt).
+    /// Height of every fold line on iPhone / iPad (with `cardInsets`: the 44 pt tap target).
     static let cardLineHeight: CGFloat = 40
 }
 
@@ -140,7 +137,6 @@ struct WorkItemDisclosureLine: View {
         .accessibilityLabel(state.accessibilityLabel)
         .accessibilityValue(state.accessibilityValue)
         .accessibilityHint(state.isExpanded ? "收起后台任务" : "展开后台任务")
-        .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier(state.accessibilityId)
         .workItemFoldCell(palette: palette)
     }
@@ -185,7 +181,6 @@ struct WorkItemEndedToggleLine: View {
         .accessibilityLabel("已结束的后台任务 \(state.count) 个")
         .accessibilityValue(state.accessibilityValue)
         .accessibilityHint(state.isExpanded ? "收起已结束的任务" : "展开已结束的任务")
-        .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier(state.accessibilityId)
         .workItemFoldCell(palette: palette)
     }
@@ -218,7 +213,7 @@ struct WorkItemChildRow: View {
         .accessibilityLabel(state.accessibilityLabel)
         .accessibilityValue(state.detail ?? "")
         .accessibilityHint(state.accessibilityHint)
-        .accessibilityAddTraits(state.isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAddTraits(state.isSelected ? .isSelected : [])
         .accessibilityIdentifier(state.accessibilityId)
         .workItemFoldCell(palette: palette)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -292,10 +287,25 @@ struct WorkItemChildRow: View {
     /// summary` below, an ended one puts its quiet status word before the time.
     private var cardLabel: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            FoldLeadColumn(isCompactDesktop: false) { Color.clear.frame(height: 1) }
+            FoldLeadColumn(isCompactDesktop: false) { unreadDot }
             cardContent
         }
+        .frame(minHeight: WorkItemFoldMetrics.cardLineHeight)
     }
+
+    /// The unread cue in the parent's status-dot column (the title stays aligned).
+    @ViewBuilder
+    private var unreadDot: some View {
+        if state.isUnread {
+            Circle().fill(palette.accent).frame(width: 6, height: 6)
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 3 }
+        } else {
+            Color.clear.frame(height: 1)
+        }
+    }
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    private var lineLimit: Int { dynamicTypeSize.isAccessibilitySize ? 2 : 1 }
 
     private var cardContent: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -311,9 +321,9 @@ struct WorkItemChildRow: View {
                             .foregroundStyle(palette.textMuted)
                     }
                     Text(state.title)
-                        .font(.subheadline.weight(.medium))
+                        .font(.subheadline.weight(state.isUnread ? .semibold : .medium))
                         .foregroundStyle(titleColor)
-                        .lineLimit(1)
+                        .lineLimit(lineLimit)
                         .truncationMode(.tail)
                     Spacer(minLength: 6)
                     if state.isEnded {
@@ -334,7 +344,7 @@ struct WorkItemChildRow: View {
                 if !state.isEnded {
                     (Text(state.stageLabel).font(.footnote.weight(.semibold)).foregroundStyle(statusColor)
                         + Text(state.detail.map { " · \($0)" } ?? "").font(.footnote).foregroundStyle(palette.textSecondary))
-                        .lineLimit(1)
+                        .lineLimit(lineLimit)
                         .truncationMode(.tail)
                 }
             }
@@ -346,7 +356,7 @@ struct WorkItemChildRow: View {
     /// Mac sidebar: the dense single line; the status word replaces the time while unfinished.
     private var compactLabel: some View {
         HStack(alignment: .center, spacing: 5) {
-            FoldLeadColumn(isCompactDesktop: true) { Color.clear.frame(height: 1) }
+            FoldLeadColumn(isCompactDesktop: true) { unreadDot }
             Image(systemName: state.symbolName)
                 .font(Font.hc(.micro, weight: .medium))
                 .foregroundStyle(state.isEnded ? palette.textMuted : toneColor)

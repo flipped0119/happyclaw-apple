@@ -30,16 +30,17 @@ extension SessionFeedModel {
 
     /// The work-item index, rebuilt only when the store's items changed.
     func workItemIndex(revision: UInt64, store workItemsStore: WorkItemsStore) -> WorkItemSessionFolding.Index {
-        let storeID = ObjectIdentifier(workItemsStore)
-        if cachedWorkItemsStoreID == storeID, cachedWorkItemIndexRevision == revision { return cachedWorkItemIndex }
-        if cachedWorkItemsStoreID != storeID {
+        // Compared by reference (weak, so a freed store never matches a new one at its address).
+        let sameStore = cachedWorkItemsStore === workItemsStore
+        if sameStore, cachedWorkItemIndexRevision == revision { return cachedWorkItemIndex }
+        if !sameStore {
             // Another account's store: its workspaces are asked afresh.
-            requestedWorkItemWorkspaces = []
+            workItemRequests = [:]
         }
         let index = WorkItemSessionFolding.Index(workItemsStore.allItems)
         cachedWorkItemIndex = index
         cachedWorkItemIndexRevision = revision
-        cachedWorkItemsStoreID = storeID
+        cachedWorkItemsStore = workItemsStore
         return index
     }
 
@@ -52,7 +53,7 @@ extension SessionFeedModel {
         let namespace = store.sharedData.identityNamespace
         guard loadedWorkItemFoldNamespace != namespace else { return }
         loadedWorkItemFoldNamespace = namespace
-        requestedWorkItemWorkspaces = []
+        workItemRequests = [:]
         workItemFold = WorkItemFoldExpansion(storedValue: userDefaults.object(forKey: workItemFoldDefaultsKey))
     }
 
@@ -105,15 +106,19 @@ extension SessionFeedModel {
         return [.row(rowState)] + lines.map(SessionFeedRenderedEntry.workItem)
     }
 
-    /// Asks once per workspace for its work items when a listed worker has none known, so the
-    /// worker can fold under its parent (a fresh launch, or a workspace the queue never loaded).
-    /// A load that did not go through (offline, no account yet, a server error) is asked again on
-    /// a later rebuild; a 403 / 404 counts as answered.
-    func requestMissingWorkItems(in rows: [SessionFeed.Row], index: WorkItemSessionFolding.Index) {
+    /// Asks a workspace for its work items when a listed worker has none known, so the worker can
+    /// fold under its parent (a fresh launch, a workspace the queue never loaded, a missed frame).
+    ///
+    /// One request at a time per list, workspaces one after another. A load that did not go
+    /// through (offline, no account yet, a server error) is asked again after
+    /// `WorkItemRequest.retryAfterFailure`; an answered one (a 403 / 404 included) after
+    /// `WorkItemRequest.refreshAfterAnswer`, since a worker can stay unknown when its item is older
+    /// than the newest page.
+    func requestMissingWorkItems(in rows: [SessionFeed.Row], index: WorkItemSessionFolding.Index, now: Date) {
         var missing: [String] = []
         for row in rows where SessionFeedVisibility.isWorkItem(row.session) {
             let jid = row.workspaceJid
-            guard !requestedWorkItemWorkspaces.contains(jid), !missing.contains(jid),
+            guard !missing.contains(jid), workItemRequests[jid]?.allowsRetry(at: now) ?? true,
                   index.item(workspaceJid: jid, sessionId: row.session.id) == nil else { continue }
             missing.append(jid)
         }
@@ -128,14 +133,31 @@ extension SessionFeedModel {
         } else {
             return
         }
+        for jid in missing { workItemRequests[jid] = WorkItemRequest(at: now, answered: nil) }
         let namespace = loadedWorkItemFoldNamespace
-        for jid in missing {
-            requestedWorkItemWorkspaces.insert(jid)
-            Task { @MainActor [weak self] in
+        Task { @MainActor [weak self] in
+            for jid in missing {
                 let answered = await load(jid)
-                guard let self, !answered, self.loadedWorkItemFoldNamespace == namespace else { return }
-                self.requestedWorkItemWorkspaces.remove(jid)
+                guard let self, self.loadedWorkItemFoldNamespace == namespace,
+                      let request = self.workItemRequests[jid], request.answered == nil else { return }
+                self.workItemRequests[jid] = WorkItemRequest(at: request.at, answered: answered)
             }
         }
+    }
+}
+
+/// One work-item request of `SessionFeedModel.requestMissingWorkItems`.
+struct WorkItemRequest: Equatable {
+    static let retryAfterFailure: TimeInterval = 60
+    static let refreshAfterAnswer: TimeInterval = 600
+
+    let at: Date
+    /// `nil` while in flight.
+    let answered: Bool?
+
+    func allowsRetry(at now: Date) -> Bool {
+        guard let answered else { return false }
+        let wait = answered ? Self.refreshAfterAnswer : Self.retryAfterFailure
+        return now.timeIntervalSince(at) >= wait
     }
 }

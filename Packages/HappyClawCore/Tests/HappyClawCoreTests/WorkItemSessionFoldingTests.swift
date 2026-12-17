@@ -75,15 +75,32 @@ struct WorkItemSessionFoldingTests {
         #expect(!result.isEmpty)
     }
 
-    @Test("A worker whose parent is outside the drawn cut stays on its own")
-    func ineligibleParent() {
-        let rows = [Self.worker("w", minute: 30), Self.row("visible", minute: 20), Self.row("cut", minute: 10)]
-        let index = WorkItemSessionFolding.Index([Self.item("i", worker: "w", origin: "cut", stage: "answer", seq: 6)])
-        let limited = WorkItemSessionFolding.fold(rows, index: index, eligibleParents: [rows[0].id, rows[1].id])
+    @Test("A worker whose parent is loaded but not drawn waits to fold; a waiting one shows on its own")
+    func parentNotDrawn() {
+        let rows = [Self.worker("ask", minute: 40), Self.worker("run", minute: 30),
+                    Self.row("visible", minute: 20), Self.row("cut", minute: 10)]
+        let index = WorkItemSessionFolding.Index([
+            Self.item("ask", worker: "ask", origin: "cut", stage: "answer", seq: 6),
+            Self.item("run", worker: "run", origin: "cut", stage: "working", seq: 5),
+        ])
+        let drawn: Set<String> = [rows[0].id, rows[1].id, rows[2].id]
+        let limited = WorkItemSessionFolding.fold(rows, index: index, drawn: drawn)
         #expect(limited.children.isEmpty)
+        #expect(limited.rows.map(\.session.id) == ["ask", "visible"])
         #expect(limited.standalone[rows[0].id]??.seq == 6)
-        let unlimited = WorkItemSessionFolding.fold(rows, index: index)
-        #expect(unlimited.children[rows[2].id]?.count == 1)
+        // Once the parent is drawn, both fold under it.
+        let all = WorkItemSessionFolding.fold(rows, index: index, drawn: Set(rows.map(\.id)))
+        #expect(all.rows.map(\.session.id) == ["visible", "cut"])
+        #expect(all.children[rows[3].id]?.map(\.item.id) == ["ask", "run"])
+    }
+
+    @Test("Workers with an unknown work item stay hidden when asked to")
+    func hidesUnknownWorkers() {
+        let rows = [Self.worker("unknown", minute: 30), Self.row("p", minute: 20), Self.worker("gone", minute: 10)]
+        let index = WorkItemSessionFolding.Index([Self.item("gone", worker: "gone", origin: "deleted", stage: "working", seq: 3)])
+        let result = WorkItemSessionFolding.fold(rows, index: index, hidingUnknownWorkers: true)
+        #expect(result.rows.map(\.session.id) == ["p", "gone"])
+        #expect(result.standalone.keys.sorted() == [rows[2].id])
     }
 
     @Test("Workers stay on their own when the parent cannot hold them")

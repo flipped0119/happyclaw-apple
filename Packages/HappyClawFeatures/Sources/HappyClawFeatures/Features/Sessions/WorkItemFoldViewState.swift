@@ -122,13 +122,14 @@ public struct WorkItemChildRowViewState: Identifiable, Equatable, Sendable {
     public let isLastInGroup: Bool
     /// The conversation that delegated the task, read by VoiceOver.
     public let parentTitle: String
+    public let isUnread: Bool
 
     public var seqLabel: String? { seq > 0 ? "#\(seq)" : nil }
     public var isEnded: Bool { phase == .ended }
     public var canStop: Bool { !isEnded }
 
     public var accessibilityLabel: String {
-        [seqLabel.map { "后台任务 \($0)" } ?? "后台任务", title, stageLabel, timeLabel]
+        [seqLabel.map { "后台任务 \($0)" } ?? "后台任务", title, stageLabel, timeLabel, isUnread ? "未读" : nil]
             .compactMap { $0 }
             .joined(separator: "，")
     }
@@ -137,7 +138,10 @@ public struct WorkItemChildRowViewState: Identifiable, Equatable, Sendable {
         UnifiedFeedOrdering.accessibilityIdentifier(workspaceJid: workspaceJid, sessionId: sessionId)
     }
 
-    public var accessibilityHint: String { "由「\(parentTitle)」派出，轻点两下打开任务会话" }
+    public var accessibilityHint: String {
+        let parent = parentTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "由「\(parent.isEmpty ? "对话" : parent)」派出，轻点两下打开任务会话"
+    }
 }
 
 /// "已结束 2": hides finished workers in an expanded group that still has unfinished ones.
@@ -253,7 +257,8 @@ extension SessionRowLiveInput {
             isSelected: selectedKey == runtimeKey,
             isBusy: isBusy,
             isLastInGroup: isLast,
-            parentTitle: parentTitle
+            parentTitle: parentTitle,
+            isUnread: unreadKeys.contains(runtimeKey)
         )
     }
 }
