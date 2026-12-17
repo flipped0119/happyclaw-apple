@@ -173,6 +173,7 @@ extension SessionRowLiveInput {
         children: [WorkItemSessionFolding.Child],
         expansion: WorkItemFoldExpansion,
         busyItemIds: Set<String>,
+        keepsSelectedVisible: Bool = true,
         boundaries: SessionTimeDisplay.Boundaries,
         calendar: Calendar
     ) -> [WorkItemFoldEntryViewState] {
@@ -181,7 +182,7 @@ extension SessionRowLiveInput {
         // item says so (live state, like the conversation rows' 等你回答).
         let children = WorkItemSessionFolding.orderedChildren(children.map { child in
             let key = SessionAddress.runtimeJid(workspaceJid: child.row.workspaceJid, sessionId: child.row.session.id)
-            if key == selectedKey { alwaysVisible.insert(child.id) }
+            if keepsSelectedVisible, key == selectedKey { alwaysVisible.insert(child.id) }
             return waitingAnswerKeys.contains(key) ? child.waitingOnYou() : child
         })
         let lines = WorkItemSessionFolding.lines(

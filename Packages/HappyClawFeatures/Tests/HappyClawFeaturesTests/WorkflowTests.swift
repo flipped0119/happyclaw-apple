@@ -153,6 +153,10 @@ struct WorkflowTests {
         transport.statusBodyHandler = { _ in (200, #"{"items":[{"id":"i","title":"任务","status":"open","agentId":"wk","workspaceJid":"web:w"}]}"#) }
         #expect(await account.loadWorkItemsForListedWorkers(workspaceJid: "web:w"))
         #expect(account.workItemsStore.itemsByWorkspace["web:w"]?.map(\.id) == ["i"])
+        // Throttled: the call only schedules a later load, so it is not answered.
+        account.workItemsStore.throttleInterval = 600
+        #expect(await account.loadWorkItemsForListedWorkers(workspaceJid: "web:w") == false)
+        account.workItemsStore.throttleInterval = 0
         store.apiClient = nil
         #expect(await account.loadWorkItemsForListedWorkers(workspaceJid: "web:w") == false)
         transport.statusBodyHandler = nil

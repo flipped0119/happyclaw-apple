@@ -51,6 +51,16 @@ public final class SessionFeedModel {
     /// Parent rows whose background-task fold (and its 已结束 part) the user expanded. Unlike
     /// automation groups these are per session, so they persist per account and survive restarts.
     public internal(set) var workItemFold = WorkItemFoldExpansion()
+    /// The selected worker stays drawn (in a folded group, or on its own while its parent is not
+    /// drawn). Only meaningful beside a detail column: the iPhone list sets `false`, so a worker
+    /// opened and closed again does not linger in its folded group.
+    public var keepsSelectedWorkerVisible = true {
+        didSet {
+            guard keepsSelectedWorkerVisible != oldValue else { return }
+            cachedSourceKey = nil
+            if hasRendered { sync() }
+        }
+    }
 
     /// Precomputed, Equatable render sections consumed directly by SwiftUI `List` / `LazyVStack`.
     public internal(set) var renderedSections: [SessionFeedRenderedSection] = []
@@ -362,15 +372,24 @@ public final class SessionFeedModel {
         }
 
         // Full rebuild path (source data, scope, query, expanded groups, or minute boundary changed).
-        let snap = SessionFeed.snapshot(
-            workspaces: workspaces,
-            sessions: sessionsByWorkspace,
-            states: pageStates,
-            scope: scope,
-            query: query,
-            promotePinned: promotePinned,
-            titleOnlySearch: true
-        )
+        // A change of work items, fold expansion or busy items alone reuses the snapshot: only the
+        // folding and the rows are rebuilt, not the feed's sort.
+        let snap: SessionFeed.Snapshot
+        if let cached = cachedSnapshot, let previous = cachedSourceKey,
+           previous.sessionsRevision == revision, previous.scope == scope, previous.query == query,
+           previous.promotePinned == promotePinned {
+            snap = cached
+        } else {
+            snap = SessionFeed.snapshot(
+                workspaces: workspaces,
+                sessions: sessionsByWorkspace,
+                states: pageStates,
+                scope: scope,
+                query: query,
+                promotePinned: promotePinned,
+                titleOnlySearch: true
+            )
+        }
         let filter = statusFilter
         // Search and status filters stay flat; the plain list folds workers under their parent.
         // Workers fold under drawn parents; one whose parent is loaded but past the cut waits for
@@ -383,8 +402,13 @@ public final class SessionFeedModel {
             prefixRows = snap.rows
         } else {
             let cut = SessionFeed.prefix(snap.rows, lines: limit)
+            let keepsSelected = keepsSelectedWorkerVisible
             fold = WorkItemSessionFolding.fold(
-                snap.rows, index: workItemIndex, drawn: Set(cut.map(\.id)), hidingUnknownWorkers: true
+                snap.rows, index: workItemIndex, drawn: Set(cut.map(\.id)), hidingUnknownWorkers: true,
+                alwaysDrawn: { row in
+                    let key = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
+                    return liveInput.waitingAnswerKeys.contains(key) || (keepsSelected && liveInput.selectedKey == key)
+                }
             )
             prefixRows = fold.rows
         }
@@ -433,8 +457,9 @@ public final class SessionFeedModel {
         cachedLimit = limit
         cachedLiveInput = liveInput
         cachedHasWorkerRows = snap.counts.workItems > 0
-        cachedFoldRuntimeKeys = Set(fold.children.values.flatMap { children in
-            children.map { SessionAddress.runtimeJid(workspaceJid: $0.row.workspaceJid, sessionId: $0.row.session.id) }
+        // Every listed worker: a live change to one can fold, unfold or draw it, so it rebuilds.
+        cachedFoldRuntimeKeys = Set(snap.rows.lazy.filter { SessionFeedVisibility.isWorkItem($0.session) }.map {
+            SessionAddress.runtimeJid(workspaceJid: $0.workspaceJid, sessionId: $0.session.id)
         })
         requestMissingWorkItems(in: snap.rows, index: workItemIndex, now: now)
         setStatusCounts(liveInput.statusCounts(for: snap.rows))

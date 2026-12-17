@@ -72,7 +72,7 @@ struct WorkItemSessionFoldingTests {
         #expect(children.map(\.row.session.id) == ["w-ask", "w-run"])
         #expect(children.map(\.phase) == [.needsYou, .active])
         #expect(result.standalone.isEmpty)
-        #expect(!result.isEmpty)
+        #expect(result.hasFolds)
     }
 
     @Test("A worker whose parent is loaded but not drawn waits to fold; a waiting one shows on its own")
@@ -88,6 +88,9 @@ struct WorkItemSessionFoldingTests {
         #expect(limited.children.isEmpty)
         #expect(limited.rows.map(\.session.id) == ["ask", "visible"])
         #expect(limited.standalone[rows[0].id]??.seq == 6)
+        // A row the caller always draws (a session waiting on an answer) shows on its own too.
+        let pinned = WorkItemSessionFolding.fold(rows, index: index, drawn: drawn, alwaysDrawn: { $0.session.id == "run" })
+        #expect(pinned.rows.map(\.session.id) == ["ask", "run", "visible"])
         // Once the parent is drawn, both fold under it.
         let all = WorkItemSessionFolding.fold(rows, index: index, drawn: Set(rows.map(\.id)))
         #expect(all.rows.map(\.session.id) == ["visible", "cut"])

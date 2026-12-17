@@ -119,7 +119,8 @@ public enum WorkItemSessionFolding {
 
         public init() {}
 
-        public var isEmpty: Bool { children.isEmpty }
+        /// Some parent carries folded children.
+        public var hasFolds: Bool { !children.isEmpty }
     }
 
     /// Splits `rows` (display order) into drawn top-level rows and folded children.
@@ -131,7 +132,8 @@ public enum WorkItemSessionFolding {
     /// - `drawn`: the rows the list draws (the paged cut); `nil` draws every row. A worker whose
     ///   parent is loaded but not drawn yet waits to fold under it, so it does not jump from a row
     ///   of its own into the fold while the list pages; only a worker waiting on you is drawn on
-    ///   its own meanwhile, because a question must not hide.
+    ///   its own meanwhile, because a question must not hide; so is a row `alwaysDrawn` names (the
+    ///   worker session itself waiting on an answer, or the selected one).
     /// - `hidingUnknownWorkers`: a worker whose work item is unknown stays out of the list (as it
     ///   did before folding): its task cannot be shown or stopped, and it folds once the item
     ///   arrives. Search lists it.
@@ -139,7 +141,8 @@ public enum WorkItemSessionFolding {
         _ rows: [SessionFeed.Row],
         index: Index,
         drawn: Set<String>? = nil,
-        hidingUnknownWorkers: Bool = false
+        hidingUnknownWorkers: Bool = false,
+        alwaysDrawn: (SessionFeed.Row) -> Bool = { _ in false }
     ) -> Result {
         func isDrawn(_ row: SessionFeed.Row) -> Bool { drawn.map { $0.contains(row.id) } ?? true }
         var result = Result()
@@ -168,7 +171,7 @@ public enum WorkItemSessionFolding {
                 let child = Child(row: row, item: item)
                 if drawnParents.contains(parentId) {
                     collected[parentId, default: []].append(child)
-                } else if child.phase == .needsYou, isDrawn(row) {
+                } else if child.phase == .needsYou || alwaysDrawn(row), isDrawn(row) {
                     result.rows.append(row)
                     result.standalone[row.id] = .some(item)
                 }

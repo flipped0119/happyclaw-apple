@@ -531,6 +531,10 @@ struct SessionsListContentView: View {
         } message: {
             Text("会话名称最多 \(SessionNameLimit.maxLength) 字，输入到上限后不能再继续输入。")
         }
+        // The selected worker only stays drawn beside a detail column (iPad, not iPhone).
+        .onChange(of: horizontalSizeClass, initial: true) { _, size in
+            feedModel.keepsSelectedWorkerVisible = size != .compact
+        }
         .sheet(item: $workspaceForFiles) { ws in
             WorkspaceFilesBrowserSheet(workspace: ws, sessionId: nil)
         }

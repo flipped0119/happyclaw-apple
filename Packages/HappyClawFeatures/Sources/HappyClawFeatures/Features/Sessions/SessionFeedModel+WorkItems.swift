@@ -100,6 +100,7 @@ extension SessionFeedModel {
             children: children,
             expansion: foldInput.expansion,
             busyItemIds: foldInput.busyItemIds,
+            keepsSelectedVisible: keepsSelectedWorkerVisible,
             boundaries: boundaries,
             calendar: calendar
         )
@@ -133,14 +134,15 @@ extension SessionFeedModel {
         } else {
             return
         }
-        for jid in missing { workItemRequests[jid] = WorkItemRequest(at: now, answered: nil) }
-        let namespace = loadedWorkItemFoldNamespace
+        let token = UUID()
+        for jid in missing { workItemRequests[jid] = WorkItemRequest(at: now, answered: nil, token: token) }
         Task { @MainActor [weak self] in
             for jid in missing {
                 let answered = await load(jid)
-                guard let self, self.loadedWorkItemFoldNamespace == namespace,
-                      let request = self.workItemRequests[jid], request.answered == nil else { return }
-                self.workItemRequests[jid] = WorkItemRequest(at: request.at, answered: answered)
+                guard let self else { return }
+                // A reset (another account or store) replaced the entry: leave the new one alone.
+                guard let request = self.workItemRequests[jid], request.token == token else { continue }
+                self.workItemRequests[jid] = WorkItemRequest(at: request.at, answered: answered, token: token)
             }
         }
     }
@@ -154,6 +156,8 @@ struct WorkItemRequest: Equatable {
     let at: Date
     /// `nil` while in flight.
     let answered: Bool?
+    /// The batch that made the request, so a stale batch cannot settle a newer one.
+    var token = UUID()
 
     func allowsRetry(at now: Date) -> Bool {
         guard let answered else { return false }

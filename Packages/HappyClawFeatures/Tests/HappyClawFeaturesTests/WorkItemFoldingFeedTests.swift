@@ -214,6 +214,11 @@ struct WorkItemFoldingFeedTests {
         store.selectedSessionId = "w-done"
         let model = makeModel(store, defaults: defaults)
         #expect(labels(model).prefix(4) == ["row:p", "fold▸", "child:w-ask", "child:w-done"])
+        // The iPhone list (no detail column) does not keep it.
+        model.keepsSelectedWorkerVisible = false
+        #expect(!labels(model).contains("child:w-done"))
+        model.keepsSelectedWorkerVisible = true
+        #expect(labels(model).contains("child:w-done"))
         // Moving the selection back to a conversation folds the ended child away again.
         store.selectedSessionId = "other"
         model.sync(now: Self.fixedNow, calendar: Self.utc)
@@ -291,6 +296,40 @@ struct WorkItemFoldingFeedTests {
         #expect(WorkItemRequest(at: Self.fixedNow, answered: nil).allowsRetry(at: .distantFuture) == false)
     }
 
+    @Test("A batch started before a reset cannot settle the request that replaced it")
+    func staleBatchLeavesNewRequestAlone() async throws {
+        let (store, defaults) = try makeStore()
+        store.sessionsByWorkspace[Self.jid, default: []].append(Self.session("w-new", minutesAgo: 8, worker: true))
+        let model = SessionFeedModel(store: store, userDefaults: defaults)
+        let release = AsyncStream.makeStream(of: Void.self)
+        let calls = AsyncStream.makeStream(of: Int.self)
+        var callCount = 0
+        model.workItemsLoader = { _ in
+            callCount += 1
+            let call = callCount
+            calls.continuation.yield(call)
+            if call == 1 { for await _ in release.stream { break } }
+            return true
+        }
+        var iterator = calls.stream.makeAsyncIterator()
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(await iterator.next() == 1)
+        // Another store (account) replaces the requests while the first load hangs.
+        let workspaces = store.workspaces, sessions = store.sessionsByWorkspace
+        store.sharedData = HCSharedAppData(preferences: store.sharedData.preferences)
+        store.workspaces = workspaces
+        store.sessionsByWorkspace = sessions
+        model.sync(now: Self.fixedNow.addingTimeInterval(1), calendar: Self.utc)
+        #expect(await iterator.next() == 2)
+        for _ in 0..<100 where model.workItemRequests[Self.jid]?.answered == nil { await Task.yield() }
+        let settled = model.workItemRequests[Self.jid]
+        #expect(settled?.answered == true)
+        // The stale first batch finishes late and leaves the newer entry as it is.
+        release.continuation.yield(())
+        for _ in 0..<50 { await Task.yield() }
+        #expect(model.workItemRequests[Self.jid] == settled)
+    }
+
     @Test("Past the paged cut: a waiting worker shows on its own, a busy one waits for its parent")
     func parentPastCut() throws {
         let (store, defaults) = try makeStore()
@@ -312,6 +351,19 @@ struct WorkItemFoldingFeedTests {
         // fold later.
         #expect(rowState(model, "w-quiet") == nil)
         #expect(!labels(model).contains("child:w-quiet"))
+        // The worker session itself asking a question draws it on its own and lifts it.
+        let quietKey = SessionAddress.runtimeJid(workspaceJid: Self.jid, sessionId: "w-quiet")
+        store.sharedData.waitingQuestionSessionKeys.insert(quietKey)
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(rowState(model, "w-quiet")?.trailingStatus == .waitingAnswer)
+        #expect(SessionFeedRenderedSection.liftingWaiting(model.renderedSections).first?.entries
+            .contains { $0.id == "\(Self.jid)::w-quiet" } == true)
+        // So does selecting it (opened from a notification).
+        store.sharedData.waitingQuestionSessionKeys.remove(quietKey)
+        store.selectedWorkspaceJid = Self.jid
+        store.selectedSessionId = "w-quiet"
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(rowState(model, "w-quiet")?.isSelected == true)
         // Its question still rises into 等你回复 on its own.
         let lifted = SessionFeedRenderedSection.liftingWaiting(model.renderedSections)
         #expect(lifted.first?.bucket == .needsYou)
@@ -413,7 +465,7 @@ struct WorkItemFoldingFeedTests {
         let rebuilds = model.fullRebuildCount
         let parentKey = SessionAddress.runtimeJid(workspaceJid: Self.jid, sessionId: "p")
         let orphanKey = SessionAddress.runtimeJid(workspaceJid: Self.jid, sessionId: "w-orphan")
-        store.sharedData.streamingSessionKeys.formUnion([parentKey, orphanKey])
+        store.sharedData.streamingSessionKeys.insert(parentKey)
         store.selectedWorkspaceJid = Self.jid
         store.selectedSessionId = "p"
         model.sync(now: Self.fixedNow, calendar: Self.utc)
@@ -424,11 +476,15 @@ struct WorkItemFoldingFeedTests {
         #expect(rowState(model, "p")?.hasWorkItemFold == true)
         #expect(rowState(model, "w-orphan")?.workItemTag == "#8 后台任务")
         #expect(labels(model).prefix(3) == ["row:p", "fold▸", "child:w-ask"])
-        // A change touching a folded child rebuilds.
+        // A change touching any listed worker (folded or on its own) rebuilds, and keeps its tag.
+        store.sharedData.streamingSessionKeys.insert(orphanKey)
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(model.fullRebuildCount == rebuilds + 1)
+        #expect(rowState(model, "w-orphan")?.workItemTag == "#8 后台任务")
         let childKey = SessionAddress.runtimeJid(workspaceJid: Self.jid, sessionId: "w-ask")
         store.sharedData.stoppingSessionKeys.insert(childKey)
         model.sync(now: Self.fixedNow, calendar: Self.utc)
-        #expect(model.fullRebuildCount == rebuilds + 1)
+        #expect(model.fullRebuildCount == rebuilds + 2)
         #expect(labels(model).prefix(3) == ["row:p", "fold▸", "child:w-ask"])
     }
 

@@ -97,6 +97,9 @@ final class WorkItemsStore {
         return detailsByID.values.contains(where: { $0.workspaceJid == workspaceJid })
     }
 
+    /// When the workspace's work items last finished loading (a 403 / 404 included).
+    func lastLoaded(_ workspaceJid: String) -> Date? { lastLoadedAt[workspaceJid] }
+
     func activeWaiterCount(for workspaceJid: String) -> Int {
         reads[workspaceJid]?.waiters.count ?? 0
     }

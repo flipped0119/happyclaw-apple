@@ -101,6 +101,7 @@ struct WorkItemDisclosureLine: View {
     let palette: HappyClawPalette
     let isCompactDesktop: Bool
     let onToggle: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Button {
@@ -123,11 +124,11 @@ struct WorkItemDisclosureLine: View {
                         .font(isCompactDesktop ? Font.hc(.caption, weight: .medium) : .footnote.weight(.semibold))
                         .foregroundStyle(emphasisColor)
                         .monospacedDigit()
-                        .lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
-            .lineLimit(1)
+            // Accessibility sizes wrap "后台任务 3 · 1 个待你处理" instead of cutting the rollup.
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
             .frame(minHeight: isCompactDesktop ? 24 : WorkItemFoldMetrics.cardLineHeight)
             .padding(.horizontal, isCompactDesktop ? 8 : 0)
             .contentShape(Rectangle())

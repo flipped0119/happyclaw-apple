@@ -1,3 +1,4 @@
+import Foundation
 import HappyClawCore
 import HappyClawKit
 import HappyClawSession
@@ -147,8 +148,13 @@ extension AccountSession {
     /// be sent (closed, not connected) or the load failed, so the list asks again later.
     func loadWorkItemsForListedWorkers(workspaceJid: String) async -> Bool {
         guard !isClosed, apiClient != nil else { return false }
+        let start = Date()
         await loadWorkspaceWorkItems(workspaceJid: workspaceJid, ignoreNotFoundOrForbidden: true)
-        return !isClosed && workItemsStore.workspaceErrors[workspaceJid] == nil
+        // Answered only when a load finished after this request: a throttled call that merely
+        // scheduled a later load did not answer it.
+        guard !isClosed, workItemsStore.workspaceErrors[workspaceJid] == nil,
+              let loaded = workItemsStore.lastLoaded(workspaceJid) else { return false }
+        return loaded >= start
     }
 
     /// Stops a work item known to the store (a folded row in the conversation list).
