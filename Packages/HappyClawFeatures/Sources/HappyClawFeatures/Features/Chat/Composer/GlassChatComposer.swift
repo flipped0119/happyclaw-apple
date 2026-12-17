@@ -53,6 +53,7 @@ struct GlassChatComposer: View {
     #endif
 
     private func triggerSendDraft(mode: FollowUpMode? = nil) {
+        guard let submissionToken = scene.beginDraftSubmission() else { return }
         #if canImport(UIKit)
         compositionCommitter.commit()
         #endif
@@ -62,7 +63,7 @@ struct GlassChatComposer: View {
         let priorFollowUpCount = scene.activeFollowUps.count
         let timingToken = HCInteractionTiming.begin(.messageSend, scope: scope)
         Task {
-            let didSend = await scene.sendCurrentDraft(mode: mode)
+            let didSend = await scene.sendCurrentDraft(mode: mode, submissionToken: submissionToken)
             let latestTail = scene.activeMessages.last
             if HCInteractionTimingPolicy.shouldCancelMessageSendAfterCompletion(
                 didSend: didSend,
@@ -501,7 +502,7 @@ struct GlassChatComposer: View {
             ComposerPageEditor(
                 text: Binding(get: { scene.composerText }, set: { scene.composerText = $0 }),
                 placeholder: HCComposerPlaceholder.text(streaming: runState.running, steer: scene.composerFollowUpMode == .steer),
-                canSend: !scene.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !scene.isSending,
+                canSend: canSend && !scene.isSending,
                 send: {
                     showPageEditor = false
                     triggerSendDraft()

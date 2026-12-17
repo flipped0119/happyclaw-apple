@@ -597,12 +597,13 @@ struct AppStoreTests {
         store.composerText = "不要丢失这段草稿"
 
         await store.sendCurrentDraft()
-        #expect(store.composerText == "不要丢失这段草稿")
+        #expect(store.composerText.isEmpty)
         let pending = try #require(store.pendingOutgoing.values.first)
         #expect(pending.content == "不要丢失这段草稿")
         #expect(!pending.isSending)
         store.editPendingMessage(pending.id)
         #expect(store.composerText == "不要丢失这段草稿")
+        #expect(store.pendingOutgoing.isEmpty)
         #expect(store.chatError != nil)
     }
 
@@ -2925,6 +2926,12 @@ struct AppStoreTests {
         store.composerText = "我的追问"
         await store.sendCurrentDraft()
 
+        #expect(store.composerText.isEmpty)
+        #expect(store.replyingToMessage == nil)
+        let pending = try #require(store.pendingOutgoing.values.first)
+        #expect(pending.draftText == "我的追问")
+        #expect(pending.quotedReply?.id == "q-err-1")
+        store.editPendingMessage(pending.id)
         #expect(store.composerText == "我的追问")
         #expect(store.replyingToMessage?.id == "q-err-1")
     }
@@ -3078,10 +3085,18 @@ struct AppStoreTests {
         sendGate.release()
         await sendTask.value
 
-        // Session B MUST remain clean, while Session A retains its restored quote banner.
+        // Session B MUST remain clean, while Session A's composer is cleared after outbox staging
+        // and editing the failed bubble restores the quote banner only to Session A.
         #expect(store.replyingToMessage == nil)
         store.selectedSessionId = "sA"
+        #expect(store.replyingToMessage == nil)
+        let pending = try #require(store.pendingOutgoing.values.first)
+        #expect(pending.quotedReply?.id == "quote-A")
+        store.editPendingMessage(pending.id)
         #expect(store.replyingToMessage?.id == "quote-A")
+        #expect(store.composerText == "追问 A")
+        store.selectedSessionId = "sB"
+        #expect(store.replyingToMessage == nil)
     }
 
     @Test("Reconciling >100 sessions skips unpinned defaults, preserves pinned entries, and does not thrash KVS on repeat refreshes")
@@ -3466,6 +3481,9 @@ struct AppStoreTests {
         #expect(store.messagesBySessionKey["web:home#agent:s1"]?.count == 2)
         #expect(store.pendingOutgoing.values.count == 1)
         #expect(store.pendingOutgoing.values.first?.error != nil)
+        #expect(store.composerText.isEmpty)
+        let failedId = try #require(store.pendingOutgoing.values.first?.id)
+        store.editPendingMessage(failedId)
         #expect(store.composerText == "失败回滚验证")
     }
 
@@ -3798,7 +3816,9 @@ extension AppStoreTests {
         store.replyingToMessage = ChatMessage(id: "q", chatJid: key, sender: "a", senderName: "AI", content: "original", timestamp: "2026-12-06T00:00:00Z", isFromMe: true)
         #expect(await store.sendCurrentDraft() == false)
         let pending = try #require(store.pendingOutgoing.values.first)
-        #expect(store.replyingToMessage?.id == "q")
+        #expect(store.replyingToMessage == nil)
+        #expect(store.composerText.isEmpty)
+        #expect(pending.quotedReply?.id == "q")
         #expect(pending.content == "> **助手**：original\n\nfollow up")
         await store.retryPendingMessage(pending.id)
         #expect(store.pendingOutgoing.isEmpty)

@@ -193,4 +193,89 @@ extension CloudSyncTests {
             bundleIdentifier: bundleID
         ))
     }
+
+    @Test("本地草稿归一化与合并保留超 4000 字和超 20 条，写入 iCloud KVS 仍按上限裁剪")
+    func localDraftNormalizationAndMergePreserveOverFourThousandCharsWhileKVSBoundsApply() throws {
+        let now: TimeInterval = 2_000
+        let longText = String(repeating: "长", count: 6_500)
+        var drafts: [String: SyncedDraft] = [:]
+        for idx in 0 ..< 25 {
+            drafts["s-\(idx)"] = SyncedDraft(text: "draft-\(idx)", updatedAt: now - Double(30 - idx))
+        }
+        drafts["long"] = SyncedDraft(text: longText, updatedAt: now)
+        drafts["blank"] = SyncedDraft(text: "  \n\t ", updatedAt: now)
+        drafts["deleted"] = SyncedDraft(text: "stale", updatedAt: now - 10)
+        let deletions = ["deleted": now - 5, "expired": now - CloudSyncEngine.deletionRetention - 1]
+
+        let normalized = CloudSyncEngine.normalizeLocalDrafts(drafts: drafts, draftDeletions: deletions, now: now)
+        #expect(normalized.drafts.count == 26)
+        #expect(normalized.drafts["long"]?.text.count == 6_500)
+        #expect(normalized.drafts["blank"] == nil)
+        #expect(normalized.drafts["deleted"] == nil)
+        #expect(normalized.draftDeletions["deleted"] == now - 5)
+        #expect(normalized.draftDeletions["expired"] == nil)
+
+        // KVS saveSnapshot still caps to 20 drafts and 4,000 characters, while mergePreservingLocalDrafts
+        // keeps the full local 6,500-char text when remote only carries the same-timestamp KVS copy.
+        let backing = InMemoryKeyValueCloudStore()
+        let engine = CloudSyncEngine(store: backing)
+        let localSnapshot = CloudSyncSnapshot(drafts: normalized.drafts, draftDeletions: normalized.draftDeletions)
+        let savedRemote = engine.saveSnapshot(localSnapshot, now: now)
+        #expect(savedRemote.drafts.count == CloudSyncEngine.maxDrafts)
+        #expect(savedRemote.drafts["long"]?.text.count == CloudSyncEngine.maxDraftCharacters)
+
+        let remoteWithNewerPeer = CloudSyncSnapshot(
+            drafts: savedRemote.drafts.merging(["s-0": SyncedDraft(text: "peer-newer", updatedAt: now + 10)]) { _, r in r },
+            draftDeletions: savedRemote.draftDeletions
+        )
+        let merged = CloudSyncEngine.mergePreservingLocalDrafts(local: localSnapshot, remote: remoteWithNewerPeer, now: now + 10)
+        #expect(merged.drafts["long"]?.text == longText)
+        #expect(merged.drafts["s-0"]?.text == "peer-newer")
+        #expect(merged.drafts.count == 26)
+
+        // Remote newer deletion tombstone removes the local >4,000-char draft.
+        let remoteDeletedLong = CloudSyncSnapshot(draftDeletions: ["long": now + 20])
+        let afterDelete = CloudSyncEngine.mergePreservingLocalDrafts(local: localSnapshot, remote: remoteDeletedLong, now: now + 20)
+        #expect(afterDelete.drafts["long"] == nil)
+        #expect(afterDelete.draftDeletions?["long"] == now + 20)
+
+        // Local normalization enforces generous count and UTF-8 byte safety bounds (evicting oldest first).
+        var oversized: [String: SyncedDraft] = [:]
+        for idx in 0 ..< (CloudSyncEngine.maxLocalDrafts + 15) {
+            oversized["k-\(idx)"] = SyncedDraft(text: "d-\(idx)", updatedAt: now + Double(idx))
+        }
+        let cappedCount = CloudSyncEngine.normalizeLocalDrafts(drafts: oversized, draftDeletions: [:], now: now)
+        #expect(cappedCount.drafts.count == CloudSyncEngine.maxLocalDrafts)
+        #expect(cappedCount.drafts["k-0"] == nil)
+        #expect(cappedCount.drafts["k-\(CloudSyncEngine.maxLocalDrafts + 14)"] != nil)
+
+        // Multi-draft UTF-8 byte budget stops strictly newest-first (never skips a newer draft to keep an older tiny one).
+        let byteBudgetDrafts: [String: SyncedDraft] = [
+            "newest": SyncedDraft(text: String(repeating: "a", count: 350_000), updatedAt: now + 30),
+            "middle": SyncedDraft(text: String(repeating: "b", count: 250_000), updatedAt: now + 20),
+            "oldest": SyncedDraft(text: "tiny", updatedAt: now + 10),
+        ]
+        let byteCapped = CloudSyncEngine.normalizeLocalDrafts(drafts: byteBudgetDrafts, draftDeletions: [:], now: now)
+        #expect(byteCapped.drafts.keys.sorted() == ["newest"])
+
+        // Single oversized multi-byte CJK draft truncates cleanly at a UTF-8 character boundary within budget.
+        let hugeCJK = String(repeating: "汉", count: 200_000) // 600 KB UTF-8 > 512 KB cap
+        let truncatedCJK = CloudSyncEngine.normalizeLocalDrafts(
+            drafts: ["cjk": SyncedDraft(text: hugeCJK, updatedAt: now)],
+            draftDeletions: [:],
+            now: now
+        )
+        let keptCJK = try #require(truncatedCJK.drafts["cjk"]?.text)
+        #expect(keptCJK.utf8.count <= CloudSyncEngine.maxLocalDraftsTotalUTF8Bytes)
+        #expect(keptCJK.count > 160_000)
+
+        // Single oversized draft whose bounded prefix is all whitespace is dropped instead of emitting a blank entry.
+        let whitespacePrefixed = String(repeating: " ", count: CloudSyncEngine.maxLocalDraftsTotalUTF8Bytes + 10) + "tail"
+        let blankFiltered = CloudSyncEngine.normalizeLocalDrafts(
+            drafts: ["ws": SyncedDraft(text: whitespacePrefixed, updatedAt: now)],
+            draftDeletions: [:],
+            now: now
+        )
+        #expect(blankFiltered.drafts["ws"] == nil)
+    }
 }

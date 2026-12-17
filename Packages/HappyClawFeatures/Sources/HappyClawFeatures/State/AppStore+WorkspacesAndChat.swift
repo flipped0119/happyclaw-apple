@@ -408,15 +408,8 @@ extension AppStore {
         }
         isSwitchingSessionDraft = true
         composerText = draftsBySessionKey[draftKey(key)]?.text ?? ""
-        let pending = pendingDraft(for: key)
-        if attachmentsBySessionKey[key] == nil, let pending, pending.originWindow == nil {
-            if !pending.attachments.isEmpty {
-                attachmentsBySessionKey[key] = pending.attachments
-            }
-            if replyingToMessage == nil { replyingToMessage = pending.quotedReply }
-        }
         composerAttachments = attachmentsBySessionKey[key] ?? []
-        composerFollowUpMode = pending?.mode ?? .queue
+        composerFollowUpMode = .queue
         isSwitchingSessionDraft = false
         scheduleHydrateCachedMessages(for: key)
         // Show "loading" from the first frame instead of the empty-conversation hero; the load
@@ -430,34 +423,22 @@ extension AppStore {
         return key
     }
 
-    /// Brings back the attachments of an unsent message whose images the outbox keeps only on disk.
-    ///
-    /// The composer is usable while the file is read, so attachments can appear for this session in
-    /// the meantime (the user adds a photo, or another restore path fills them): the read-back ones
-    /// are merged in front of those instead of replacing them. Only the open session's composer is
-    /// touched; for a session the user has already left, the attachments wait in
-    /// `attachmentsBySessionKey` until it is opened again.
+    /// Hydrates lazy disk attachments onto restored outbox items for `key` so pending message
+    /// bubbles can render thumbnails after a cold restart without injecting them back into the composer.
     func restoreOutboxAttachmentsForSelection(key: String, generation: UUID? = nil) async {
         let scope = taskScope
         let expectedGen = generation ?? scope.id
-        guard attachmentsBySessionKey[key] == nil,
-              let pending = pendingDraft(for: key), pending.originWindow == nil,
-              pending.attachments.isEmpty, !pending.persistedAttachmentRefs.isEmpty,
-              let loaded = try? await loadOutboxAttachmentsForSelection(pending.persistedAttachmentRefs, outboxDirectory),
-              scope.isActive, scope.id == expectedGen,
-              pendingOutgoing[pending.id] != nil,
-              pendingDraft(for: key)?.id == pending.id else { return }
-        pendingOutgoing[pending.id]?.attachments = loaded
-        let current = attachmentsBySessionKey[key] ?? []
-        let currentIds = Set(current.map(\.id))
-        let merged = loaded.filter { !currentIds.contains($0.id) } + current
-        attachmentsBySessionKey[key] = merged
-        if activeSessionKey == key {
-            isSwitchingSessionDraft = true
-            composerAttachments = merged
-            isSwitchingSessionDraft = false
+        let targets = pendingOutgoing.values.filter {
+            $0.sessionKey == key && $0.attachments.isEmpty && !$0.persistedAttachmentRefs.isEmpty
         }
-        appEnvironment?.applyRestoredOutboxAttachments(loaded, for: key)
+        for pending in targets {
+            guard scope.isActive, scope.id == expectedGen else { return }
+            guard let current = pendingOutgoing[pending.id], current.attachments.isEmpty else { continue }
+            guard let loaded = try? await loadOutboxAttachmentsForSelection(current.persistedAttachmentRefs, outboxDirectory) else { continue }
+            guard scope.isActive, scope.id == expectedGen else { return }
+            guard pendingOutgoing[pending.id] != nil else { continue }
+            pendingOutgoing[pending.id]?.attachments = loaded
+        }
     }
 
     /// The asynchronous half of a session switch: outbox attachments kept on disk, then the
@@ -1161,6 +1142,7 @@ extension AppStore {
     @discardableResult
     public func sendCurrentDraft(overrideText: String? = nil, mode: FollowUpMode? = nil) async -> Bool {
         let scope = taskScope
+        let submittedDraftText = overrideText == nil ? composerText : nil
         let rawText = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingAttachments = overrideText == nil ? composerAttachments : []
         guard !rawText.isEmpty || !pendingAttachments.isEmpty else { return false }
@@ -1197,66 +1179,90 @@ extension AppStore {
         // Resolve target session: reuse selected session, pick existing first session,
         // or transparently create a fresh session so tapping Send never fails silently.
         let resolvedSessionId: String
-        if let currentSid = selectedSessionId {
-            resolvedSessionId = currentSid
-        } else if let existingSid = sessionsByWorkspace[resolvedWorkspaceJid]?.first?.id {
-            selectedSessionId = existingSid
+        var ownsTargetSessionDraft = true
+        var deferredSelectExistingSession = false
+        if let currentSid = selectedSessionId { resolvedSessionId = currentSid }
+        else if let existingSid = sessionsByWorkspace[resolvedWorkspaceJid]?.first?.id {
             resolvedSessionId = existingSid
+            if draftsBySessionKey[draftKey(SessionAddress.runtimeJid(workspaceJid: resolvedWorkspaceJid, sessionId: existingSid))] != nil {
+                ownsTargetSessionDraft = false; deferredSelectExistingSession = true
+            } else { selectedSessionId = existingSid }
         } else {
             let preservedText = overrideText == nil ? composerText : nil
             let preservedAttachments = overrideText == nil ? composerAttachments : []
             guard let created = await createSession(in: resolvedWorkspaceJid) else {
-                guard scope.isActive else { return false }
-                let reason = chatError ?? "无法自动创建新会话，请稍后重试"
-                showToast("发送失败：\(reason)")
+                if scope.isActive { showToast("发送失败：\(chatError ?? "无法自动创建新会话，请稍后重试")") }
                 return false
             }
             guard scope.isActive else { return false }
-            if let preservedText {
-                isSwitchingSessionDraft = true
-                composerText = preservedText
-                composerAttachments = preservedAttachments
-                isSwitchingSessionDraft = false
+            if selectedWorkspaceJid == resolvedWorkspaceJid && selectedSessionId == created.id {
+                if let preservedText, composerText.isEmpty { composerText = preservedText } else if composerText != submittedDraftText { ownsTargetSessionDraft = false }
+                let existingAttIds = Set(composerAttachments.map(\.id))
+                composerAttachments += preservedAttachments.filter { !existingAttIds.contains($0.id) }
             }
             resolvedSessionId = created.id
         }
-
-        let wsJid = resolvedWorkspaceJid
-        let sid = resolvedSessionId
+        let wsJid = resolvedWorkspaceJid, sid = resolvedSessionId
         let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
-        let restored = overrideText == nil ? pendingDraft(for: key) : nil
-        let matchingMode = restored.flatMap { item in
-            item.content == text && item.matchesAttachments(pendingAttachments) ? item.mode : nil
-        }
-        let effectiveFollowUpMode = mode ?? matchingMode ?? (activeReducer.isStreaming ? composerFollowUpMode : .queue)
-        if text == "/clear", pendingAttachments.isEmpty {
-            contextResetTarget = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
-            return false
-        }
+        let effectiveFollowUpMode = mode ?? (activeReducer.isStreaming ? composerFollowUpMode : .queue)
+        if text == "/clear", pendingAttachments.isEmpty { contextResetTarget = key; return false }
         guard !sendingSessionKeys.contains(key), !stagingSessionKeys.contains(key) else {
-            showToast("此会话正在发送消息，请稍后重试")
-            return false
+            showToast("此会话正在发送消息，请稍后重试"); return false
         }
-        // Never stay sticky on `.steer` after one send — default always resets to `.queue`.
-        composerFollowUpMode = .queue
-        let previous = pendingOutgoing.values.first { item in
-            item.sessionKey == key && item.content == text && item.mode == effectiveFollowUpMode &&
-            item.matchesAttachments(pendingAttachments) && !item.isSending
-        }
-        if let existing = matchingMode == effectiveFollowUpMode ? restored : previous {
-            return await retryOutboxHead(existing)
-        }
-        saveLocalDrafts()
-        pushCloudSnapshotIfEnabled()
+        if overrideText != nil, let existing = pendingOutgoing.values.first(where: {
+            $0.sessionKey == key && $0.draftText == nil && $0.content == text && $0.mode == effectiveFollowUpMode
+                && $0.matchesAttachments(pendingAttachments) && !$0.isSending
+        }) { return await retryOutboxHead(existing) }
 
+        let submittedDraftUpdatedAt = (overrideText == nil && ownsTargetSessionDraft) ? draftsBySessionKey[draftKey(key)]?.updatedAt : nil
+        let submittedAttachmentIds = Set(pendingAttachments.map(\.id)), submittedQuoteId = quotedReply?.id
         let currentTime = now()
-        let pending = PendingOutgoingMessage(id: UUID().uuidString.lowercased(), sessionKey: key,
-            content: text, attachments: pendingAttachments, mode: effectiveFollowUpMode,
-            timestamp: HCISO8601.plain.string(from: currentTime), createdAt: currentTime, isSending: false,
-            quotedReply: quotedReply, draftText: overrideText == nil ? composerText : nil,
-            draftUpdatedAt: overrideText == nil ? draftsBySessionKey[draftKey(key)]?.updatedAt : nil,
-            originWindow: windowID)
-        return await enqueueOutgoing(pending)
+        let pending = PendingOutgoingMessage(
+            id: UUID().uuidString.lowercased(), sessionKey: key, content: text, attachments: pendingAttachments,
+            mode: effectiveFollowUpMode, timestamp: HCISO8601.plain.string(from: currentTime), createdAt: currentTime,
+            isSending: false, quotedReply: quotedReply, draftText: submittedDraftText,
+            draftUpdatedAt: submittedDraftUpdatedAt, originWindow: windowID, draftClearedOnPersist: true
+        )
+        return await enqueueOutgoing(pending) { [weak self] in
+            guard let self else { return }
+            let draft = self.draftsBySessionKey[self.draftKey(key)]
+            let safeToSelect = submittedDraftText.map { self.composerText == $0 } ?? self.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if deferredSelectExistingSession && safeToSelect && self.selectedWorkspaceJid == wsJid && self.selectedSessionId == nil {
+                self.selectedSessionId = sid
+                let existingAtts = self.attachmentsBySessionKey[key] ?? []
+                let existingIds = Set(existingAtts.map(\.id))
+                let merged = existingAtts + self.composerAttachments.filter { !submittedAttachmentIds.contains($0.id) && !existingIds.contains($0.id) }
+                if !merged.isEmpty { self.attachmentsBySessionKey[key] = merged }
+                self.isSwitchingSessionDraft = true
+                self.composerAttachments = merged
+                if submittedDraftText == nil, let preserved = draft?.text, !preserved.isEmpty { self.composerText = preserved }
+                self.isSwitchingSessionDraft = false
+            }
+            if self.activeSessionKey == key { self.composerFollowUpMode = .queue }
+            guard let submitted = submittedDraftText else { return }
+            if let quoteId = submittedQuoteId, self.replyingToMessageBySessionKey[key]?.id == quoteId { self.replyingToMessageBySessionKey[key] = nil }
+            let sameRevision = !ownsTargetSessionDraft || draft == nil || submittedDraftUpdatedAt == draft?.updatedAt
+            if self.activeSessionKey == key {
+                if self.composerText == submitted && (sameRevision || (ownsTargetSessionDraft && !submitted.isEmpty)) {
+                    self.isSwitchingSessionDraft = true
+                    self.composerText = ((!ownsTargetSessionDraft || !sameRevision) ? draft?.text : nil) ?? ""
+                    self.isSwitchingSessionDraft = false
+                }
+                if !submittedAttachmentIds.isEmpty { self.composerAttachments.removeAll { submittedAttachmentIds.contains($0.id) } }
+            } else if !submittedAttachmentIds.isEmpty {
+                self.attachmentsBySessionKey[key]?.removeAll { submittedAttachmentIds.contains($0.id) }
+            }
+            self.appEnvironment?.clearCommittedDraftInScenes(
+                store: self, sessionKey: key, submittedText: submitted, submittedAttachmentIds: submittedAttachmentIds,
+                submittedQuoteId: submittedQuoteId, sameRevision: ownsTargetSessionDraft && sameRevision
+            )
+            let scopedKey = self.draftKey(key)
+            let oversized = submitted.utf8.count > CloudSyncEngine.maxLocalDraftsTotalUTF8Bytes - scopedKey.utf8.count
+            if ownsTargetSessionDraft, sameRevision, let draft,
+               draft.text == submitted || (oversized && submittedDraftUpdatedAt != nil && submitted.hasPrefix(draft.text)) {
+                self.deleteDraft(for: key); self.saveLocalDrafts(); self.pushCloudSnapshotIfEnabled()
+            }
+        }
     }
 
     private func outboxHead(for key: String) -> PendingOutgoingMessage? {
@@ -1275,7 +1281,7 @@ extension AppStore {
         return !head.isSending && !head.canAutoRetry && !head.isWaitingAutoRetry
     }
 
-    func enqueueOutgoing(_ message: PendingOutgoingMessage) async -> Bool {
+    func enqueueOutgoing(_ message: PendingOutgoingMessage, onPersisted: (() -> Void)? = nil) async -> Bool {
         let scope = taskScope
         let key = message.sessionKey
         guard !stagingSessionKeys.contains(key) else {
@@ -1310,11 +1316,7 @@ extension AppStore {
         }
         if !pending.attachments.isEmpty && pending.persistedAttachmentRefs.isEmpty, let dir = stagingDir {
             do {
-                let refs = try await HCMessageOutboxStore.stageAttachments(
-                    for: pending.id,
-                    attachments: pending.attachments,
-                    in: dir
-                )
+                let refs = try await sharedData.stageOutboxAttachments(pending.id, pending.attachments, dir)
                 stagedRefs = refs
                 guard scope.isActive else { return false }
                 pending.persistedAttachmentRefs = refs
@@ -1338,7 +1340,7 @@ extension AppStore {
             pendingOutgoing[pending.id] = nil
             return false
         }
-        if pending.quotedReply != nil { replyingToMessageBySessionKey[key] = nil }
+        onPersisted?()
         requestScrollToBottom()
         appEnvironment?.requestScrollToBottom(for: key)
         if pending.isWaitingAutoRetry {
@@ -1358,15 +1360,6 @@ extension AppStore {
             advanceOutbox(for: key)
         }
         return delivered
-    }
-
-    // A draft revision distinguishes a recovered send from a later edit with identical text.
-    func pendingDraft(for key: String) -> PendingOutgoingMessage? {
-        let draft = draftsBySessionKey[draftKey(key)]
-        return pendingOutgoing.values.filter { item in
-            item.sessionKey == key && item.draftText == (draft?.text ?? "") &&
-            (item.draftUpdatedAt == nil || item.draftUpdatedAt == draft?.updatedAt)
-        }.max { $0.createdAt < $1.createdAt }
     }
 
     func cancelOutboxRetryTask(for sessionKey: String) {
@@ -1522,14 +1515,6 @@ extension AppStore {
             pendingOutgoing[id]?.canAutoRetry = false
             pendingOutgoing[id]?.error = chatError
             return false
-        }
-        // The pending record owns quote recovery, including retries and session switches.
-        defer {
-            if scope.isActive, pendingOutgoing[id] != nil, let quote = pending.quotedReply {
-                if replyingToMessageBySessionKey[key] == nil {
-                    replyingToMessageBySessionKey[key] = quote
-                }
-            }
         }
         guard let client = apiClient else {
             let msg = "尚未连接到 HappyClaw 服务器"
@@ -1739,29 +1724,24 @@ extension AppStore {
         guard let pending = pendingOutgoing.removeValue(forKey: id) else { return }
         persistPendingOutbox()
         mirrorOutboxRemovalToEventRouter(clientMessageId: id)
-        guard let submitted = pending.draftText else { return }
+        // Clean up any pre-upgrade legacy draft whose revision predates this pending entry.
+        guard !pending.draftClearedOnPersist, let submitted = pending.draftText, !submitted.isEmpty else { return }
         let key = pending.sessionKey
-        let draft = draftsBySessionKey[draftKey(key)]
-        let sameRevision = pending.draftUpdatedAt == nil || pending.draftUpdatedAt == draft?.updatedAt
-        if let quote = pending.quotedReply, replyingToMessageBySessionKey[key]?.id == quote.id {
-            replyingToMessageBySessionKey[key] = nil
+        guard let draft = draftsBySessionKey[draftKey(key)], draft.text == submitted,
+              pending.draftUpdatedAt.map({ $0 == draft.updatedAt }) ?? (draft.updatedAt < pending.createdAt.timeIntervalSince1970)
+        else { return }
+        if activeSessionKey == key && composerText == submitted {
+            isSwitchingSessionDraft = true
+            composerText = ""
+            isSwitchingSessionDraft = false
         }
-        if activeSessionKey == key {
-            if sameRevision && composerText == submitted {
-                isSwitchingSessionDraft = true
-                composerText = ""
-                isSwitchingSessionDraft = false
-            }
-            if composerAttachments == pending.attachments { composerAttachments = [] }
-        } else if attachmentsBySessionKey[key] == pending.attachments {
-            attachmentsBySessionKey[key] = []
-        }
-        appEnvironment?.acknowledgePendingMessageInScenes(pending, sameRevision: sameRevision)
-        if sameRevision && draft?.text == submitted {
-            deleteDraft(for: key)
-            saveLocalDrafts()
-            pushCloudSnapshotIfEnabled()
-        }
+        appEnvironment?.clearCommittedDraftInScenes(
+            store: self, sessionKey: key, submittedText: submitted, submittedAttachmentIds: [],
+            submittedQuoteId: pending.quotedReply?.id, sameRevision: true
+        )
+        deleteDraft(for: key)
+        saveLocalDrafts()
+        pushCloudSnapshotIfEnabled()
     }
 
     func reconcilePendingEcho(_ message: ChatMessage) {
@@ -1792,11 +1772,6 @@ extension AppStore {
     public func editPendingMessage(_ id: String) {
         guard let pending = pendingOutgoing[id], !pending.isSending,
               pending.sessionKey == activeSessionKey else { return }
-        if let quote = pending.quotedReply, replyingToMessage == nil { replyingToMessage = quote }
-        if composerText != pending.draftText {
-            composerText = [composerText, pending.draftText ?? pending.content]
-                .filter { !$0.isEmpty }.joined(separator: "\n\n")
-        }
         let restoredAttachments: [OutgoingImageAttachment]
         if !pending.attachments.isEmpty {
             restoredAttachments = pending.attachments
@@ -1805,9 +1780,15 @@ extension AppStore {
         } else {
             restoredAttachments = []
         }
+        discardPendingMessage(id)
+        guard pendingOutgoing[id] == nil else { return }
+        if let quote = pending.quotedReply, replyingToMessage == nil { replyingToMessage = quote }
+        if composerText != pending.draftText {
+            composerText = [composerText, pending.draftText ?? pending.content]
+                .filter { !$0.isEmpty }.joined(separator: "\n\n")
+        }
         let existing = Set(composerAttachments.map(\.id))
         composerAttachments += restoredAttachments.filter { !existing.contains($0.id) }
-        discardPendingMessage(id)
     }
 
     public func discardPendingMessage(_ id: String) {

@@ -251,6 +251,10 @@ public struct CloudSyncEngine: Sendable {
     public static let maxBookmarks = 12
     public static let maxDrafts = 20
     public static let maxDraftCharacters = 4_000
+    public static let maxLocalDrafts = 100
+    /// Raw UTF-8 safety ceiling (512 KB) keeping JSON-encoded local drafts well under iOS's 4 MB CFPreferences limit
+    /// even under worst-case JSON escaping expansion.
+    public static let maxLocalDraftsTotalUTF8Bytes = 512_000
     public static let deletionRetention: TimeInterval = 30 * 24 * 60 * 60
 
     private let store: any KeyValueCloudStoring
@@ -270,8 +274,8 @@ public struct CloudSyncEngine: Sendable {
     }
 
     @discardableResult
-    public func saveSnapshot(_ snapshot: CloudSyncSnapshot) -> CloudSyncSnapshot {
-        let normalized = Self.normalize(snapshot)
+    public func saveSnapshot(_ snapshot: CloudSyncSnapshot, now: TimeInterval = Date().timeIntervalSince1970) -> CloudSyncSnapshot {
+        let normalized = Self.normalize(snapshot, now: now)
         if let data = try? JSONEncoder().encode(normalized) {
             store.set(data, forKey: Self.snapshotKey)
             _ = store.synchronize()
@@ -337,6 +341,88 @@ public struct CloudSyncEngine: Sendable {
                 selectionUpdatedAt: max(local.selectionUpdatedAt, remote.selectionUpdatedAt)
             ),
             now: now
+        )
+    }
+
+    /// Normalizes local drafts without applying iCloud KVS 4,000-character or 20-entry caps so long
+    /// local drafts are preserved intact, while still enforcing generous local safety bounds well below
+    /// iOS's 4 MB CFPreferences limit (evicting oldest drafts first if exceeded).
+    public static func normalizeLocalDrafts(
+        drafts: [String: SyncedDraft],
+        draftDeletions: [String: TimeInterval],
+        now: TimeInterval = Date().timeIntervalSince1970
+    ) -> (drafts: [String: SyncedDraft], draftDeletions: [String: TimeInterval]) {
+        let sorted = drafts
+            .filter {
+                !$0.value.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && $0.value.updatedAt > (draftDeletions[$0.key] ?? -.infinity)
+            }
+            .sorted {
+                if $0.value.updatedAt != $1.value.updatedAt {
+                    return $0.value.updatedAt > $1.value.updatedAt
+                }
+                return $0.key < $1.key
+            }
+            .prefix(maxLocalDrafts)
+
+        var keptDrafts: [String: SyncedDraft] = [:]
+        var usedBytes = 0
+        for (key, draft) in sorted {
+            let entryBytes = key.utf8.count + draft.text.utf8.count
+            if !keptDrafts.isEmpty && usedBytes + entryBytes > maxLocalDraftsTotalUTF8Bytes {
+                break
+            }
+            if entryBytes > maxLocalDraftsTotalUTF8Bytes {
+                let budget = max(0, maxLocalDraftsTotalUTF8Bytes - key.utf8.count)
+                var end = draft.text.utf8.index(draft.text.startIndex, offsetBy: budget, limitedBy: draft.text.endIndex) ?? draft.text.endIndex
+                while end > draft.text.startIndex && end.samePosition(in: draft.text) == nil {
+                    end = draft.text.utf8.index(before: end)
+                }
+                let boundedText = String(draft.text[..<end])
+                guard !boundedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                keptDrafts[key] = SyncedDraft(text: boundedText, updatedAt: draft.updatedAt)
+                usedBytes += key.utf8.count + boundedText.utf8.count
+            } else {
+                keptDrafts[key] = draft
+                usedBytes += entryBytes
+            }
+        }
+        let keptDeletions = draftDeletions.filter { $0.value >= now - deletionRetention }
+        return (keptDrafts, keptDeletions)
+    }
+
+    /// Merges local and remote snapshots with LWW semantics while preserving full (untruncated)
+    /// local draft text whenever the local draft is at least as recent as the remote copy.
+    /// Callers writing back to iCloud KVS still pass the result through `saveSnapshot` (which runs
+    /// `normalize` for KVS size bounds).
+    public static func mergePreservingLocalDrafts(
+        local: CloudSyncSnapshot,
+        remote: CloudSyncSnapshot,
+        now: TimeInterval = Date().timeIntervalSince1970
+    ) -> CloudSyncSnapshot {
+        let base = merge(local: local, remote: remote, now: now)
+        let allDeletions = (local.draftDeletions ?? [:]).merging(remote.draftDeletions ?? [:], uniquingKeysWith: max)
+        var mergedDrafts = local.drafts
+        for (sessionKey, remoteDraft) in remote.drafts {
+            if let localDraft = mergedDrafts[sessionKey] {
+                if remoteDraft.updatedAt > localDraft.updatedAt {
+                    mergedDrafts[sessionKey] = remoteDraft
+                }
+            } else {
+                mergedDrafts[sessionKey] = remoteDraft
+            }
+        }
+        let localNormalized = normalizeLocalDrafts(drafts: mergedDrafts, draftDeletions: allDeletions, now: now)
+        return CloudSyncSnapshot(
+            appearance: base.appearance,
+            appearanceUpdatedAt: base.appearanceUpdatedAt,
+            bookmarks: base.bookmarks,
+            drafts: localNormalized.drafts,
+            draftDeletions: localNormalized.draftDeletions,
+            bookmarkDeletions: base.bookmarkDeletions,
+            lastWorkspaceJid: base.lastWorkspaceJid,
+            lastSessionId: base.lastSessionId,
+            selectionUpdatedAt: base.selectionUpdatedAt
         )
     }
 

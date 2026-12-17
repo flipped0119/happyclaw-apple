@@ -196,11 +196,10 @@ public final class AppStore {
     public var composerText: String = "" {
         didSet {
             guard !isApplyingCloudSnapshot, !isSwitchingSessionDraft, let key = activeSessionKey else { return }
-            let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
-                deleteDraft(for: key)
-            } else {
-                draftsBySessionKey[draftKey(key)] = SyncedDraft(text: composerText, updatedAt: Date().timeIntervalSince1970)
+            if composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { deleteDraft(for: key) } else {
+                let scoped = draftKey(key)
+                let ts = HCDraftPersistencePolicy.nextMonotonicTimestamp(now: now().timeIntervalSince1970, existingUpdatedAt: draftsBySessionKey[scoped]?.updatedAt, deletionTimestamp: draftDeletions[scoped])
+                draftsBySessionKey[scoped] = SyncedDraft(text: composerText, updatedAt: ts)
             }
             scheduleDebouncedDraftPersistence()
         }
@@ -221,7 +220,7 @@ public final class AppStore {
     public var showQuickSwitcher: Bool = false
     public var pendingOpenChatDetail: Bool = false
     public var isSending: Bool {
-        activeSessionKey.map { sendingSessionKeys.contains($0) } ?? false
+        activeSessionKey.map { sendingSessionKeys.contains($0) || stagingSessionKeys.contains($0) } ?? false
     }
     public var isLoadingSessions: Bool = false
     public var isLoadingModelSelection: Bool = false
@@ -360,6 +359,10 @@ public final class AppStore {
     var sendingSessionKeys: Set<String> {
         get { sharedData.sendingSessionKeys }
         set { sharedData.sendingSessionKeys = newValue }
+    }
+    var stagingSessionKeys: Set<String> {
+        get { sharedData.stagingSessionKeys }
+        set { sharedData.stagingSessionKeys = newValue }
     }
     var draftDeletions: [String: TimeInterval] {
         get { sharedData.draftDeletions }
@@ -529,8 +532,6 @@ public final class AppStore {
     @ObservationIgnored var needsLiveBootstrapAfterCacheHydration: Bool = false
     /// Single-flight task completing deferred live bootstrap after offline cold-start cache hydration.
     @ObservationIgnored var pendingLiveBootstrapTask: Task<Bool, Never>?
-    /// Sessions currently staging outgoing attachments to disk before committing the outbox manifest.
-    @ObservationIgnored var stagingSessionKeys: Set<String> = []
     static let iCloudSyncEnabledKey = PreferencesStore.iCloudSyncEnabledKey
     static let iCloudKeychainEnabledKey = PreferencesStore.iCloudKeychainEnabledKey
     static let bookmarksDefaultsKey = PreferencesStore.bookmarksDefaultsKey
@@ -922,56 +923,52 @@ public final class AppStore {
         }
     }
 
+    private func applyCloudMerge(applyAppearanceAndSelection: Bool) {
+        let ts = now().timeIntervalSince1970
+        let local = currentLocalSnapshot(), remote = cloudSyncEngine.loadRemoteSnapshot()
+        let remoteChanged = remote.map {
+            HCDraftPersistencePolicy.remoteChangedDraftKeys(
+                localDrafts: migratingLegacyDrafts(local.drafts), localDeletions: local.draftDeletions ?? [:],
+                remoteDrafts: migratingLegacyDrafts($0.drafts), remoteDeletions: $0.draftDeletions ?? [:]
+            )
+        } ?? []
+        var merged = remote.map { CloudSyncEngine.mergePreservingLocalDrafts(local: local, remote: $0, now: ts) } ?? local
+        merged.drafts = migratingLegacyDrafts(merged.drafts)
+        let norm = CloudSyncEngine.normalizeLocalDrafts(drafts: merged.drafts, draftDeletions: merged.draftDeletions ?? [:], now: ts)
+        merged.drafts = norm.drafts; merged.draftDeletions = norm.draftDeletions
+        let savedRemote = cloudSyncEngine.saveSnapshot(merged, now: ts)
+        isApplyingCloudSnapshot = true
+        if applyAppearanceAndSelection {
+            if let a = merged.appearance { sharedData.preferences.applySyncedAppearance(a, updatedAt: merged.appearanceUpdatedAt) }
+            selectionUpdatedAt = merged.selectionUpdatedAt
+        }
+        draftDeletions = norm.draftDeletions
+        sharedData.preferences.applySyncedBookmarks(savedRemote.bookmarks, deletions: savedRemote.bookmarkDeletions ?? [:])
+        draftsBySessionKey = norm.drafts
+        if let key = activeSessionKey, remoteChanged.contains(draftKey(key)) {
+            let next = draftsBySessionKey[draftKey(key)]?.text ?? ""
+            if !(next.isEmpty && composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) { composerText = next }
+        }
+        if !remoteChanged.isEmpty { appEnvironment?.syncComposerDraftsFromStore(self, onlyScopedKeys: remoteChanged) }
+        isApplyingCloudSnapshot = false
+        saveLocalDrafts()
+        sharedData.preferences.markCloudSync(at: now())
+    }
+
     func pushCloudSnapshotIfEnabled() {
         guard taskScope.isActive, persistsSessionState, sharedData.preferences.iCloudSyncEnabled,
               cloudSyncEngine.isAvailable, !isInitializing, !isApplyingCloudSnapshot else { return }
-        let local = currentLocalSnapshot()
-        var merged = cloudSyncEngine.loadRemoteSnapshot().map { CloudSyncEngine.merge(local: local, remote: $0) } ?? local
-        merged.drafts = migratingLegacyDrafts(merged.drafts)
-        let normalized = cloudSyncEngine.saveSnapshot(merged)
-        draftDeletions = normalized.draftDeletions ?? [:]
-        sharedData.preferences.applySyncedBookmarks(normalized.bookmarks, deletions: normalized.bookmarkDeletions ?? [:])
-        draftsBySessionKey = normalized.drafts
-        saveLocalDrafts()
-        sharedData.preferences.markCloudSync(at: now())
+        applyCloudMerge(applyAppearanceAndSelection: false)
     }
 
     public func syncWithCloudNow(showFeedback: Bool = true) {
         guard taskScope.isActive, persistsSessionState else { return }
         guard sharedData.preferences.iCloudSyncEnabled, cloudSyncEngine.isAvailable else {
-            if showFeedback && !cloudSyncEngine.isAvailable {
-                showToast("当前构建未启用 iCloud 同步权限")
-            }
+            if showFeedback && !cloudSyncEngine.isAvailable { showToast("当前构建未启用 iCloud 同步权限") }
             return
         }
-        let local = currentLocalSnapshot()
-        var merged: CloudSyncSnapshot
-        if let remote = cloudSyncEngine.loadRemoteSnapshot() {
-            merged = CloudSyncEngine.merge(local: local, remote: remote)
-        } else {
-            merged = CloudSyncEngine.normalize(local)
-        }
-
-        merged.drafts = migratingLegacyDrafts(merged.drafts)
-        isApplyingCloudSnapshot = true
-        if let mergedAppearance = merged.appearance {
-            sharedData.preferences.applySyncedAppearance(mergedAppearance, updatedAt: merged.appearanceUpdatedAt)
-        }
-        draftDeletions = merged.draftDeletions ?? [:]
-        sharedData.preferences.applySyncedBookmarks(merged.bookmarks, deletions: merged.bookmarkDeletions ?? [:])
-        draftsBySessionKey = merged.drafts
-        selectionUpdatedAt = merged.selectionUpdatedAt
-        if let key = activeSessionKey {
-            composerText = draftsBySessionKey[draftKey(key)]?.text ?? ""
-        }
-        isApplyingCloudSnapshot = false
-        saveLocalDrafts()
-
-        _ = cloudSyncEngine.saveSnapshot(merged)
-        sharedData.preferences.markCloudSync(at: now())
-        if showFeedback {
-            showToast("已完成 iCloud 同步")
-        }
+        applyCloudMerge(applyAppearanceAndSelection: true)
+        if showFeedback { showToast("已完成 iCloud 同步") }
     }
 
     static func loadLocalDrafts(from defaults: UserDefaults) -> [String: SyncedDraft] {
@@ -1003,15 +1000,15 @@ public final class AppStore {
 
     func deleteDraft(for sessionKey: String) {
         let key = draftKey(sessionKey)
-        draftDeletions[key] = Date().timeIntervalSince1970
+        draftDeletions[key] = HCDraftPersistencePolicy.nextMonotonicTimestamp(now: now().timeIntervalSince1970, existingUpdatedAt: draftsBySessionKey[key]?.updatedAt, deletionTimestamp: draftDeletions[key])
         draftsBySessionKey.removeValue(forKey: key)
     }
 
     func saveLocalDrafts() {
         guard persistsSessionState else { return }
         localDraftWrite.cancel()
-        let normalized = CloudSyncEngine.normalize(CloudSyncSnapshot(drafts: draftsBySessionKey, draftDeletions: draftDeletions))
-        if draftDeletions != (normalized.draftDeletions ?? [:]) { draftDeletions = normalized.draftDeletions ?? [:] }
+        let normalized = CloudSyncEngine.normalizeLocalDrafts(drafts: draftsBySessionKey, draftDeletions: draftDeletions, now: now().timeIntervalSince1970)
+        if draftDeletions != normalized.draftDeletions { draftDeletions = normalized.draftDeletions }
         userDefaults.set(draftDeletions, forKey: PersistenceDefaultsKeys.draftDeletions)
         if draftsBySessionKey != normalized.drafts { draftsBySessionKey = normalized.drafts }
         if let data = try? JSONEncoder().encode(normalized.drafts) { userDefaults.set(data, forKey: Self.localDraftsDefaultsKey) }

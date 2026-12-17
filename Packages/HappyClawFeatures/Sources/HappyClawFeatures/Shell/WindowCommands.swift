@@ -163,12 +163,9 @@ struct CommandPaletteView: View {
                             await scene.selectSession(workspaceJid: ws.jid, sessionId: first.id, switchToChat: true)
                         }
                     } else {
-                        scene.isSwitchingSessionDraft = true
                         scene.selectedWorkspaceJid = ws.jid
                         scene.selectedSessionId = nil
-                        scene.composerText = ""
-                        scene.composerAttachments = []
-                        scene.isSwitchingSessionDraft = false
+                        scene.clearSelectedSessionComposerState()
                     }
                 })
             }

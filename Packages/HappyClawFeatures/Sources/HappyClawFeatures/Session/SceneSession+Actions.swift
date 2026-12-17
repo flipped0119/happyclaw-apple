@@ -17,202 +17,7 @@ extension SceneSession {
         await selectSession(workspaceJid: jid, sessionId: sid, switchToChat: true)
     }
 
-    // MARK: - Composer, Send & Outbox
-
-    @discardableResult
-    public func sendCurrentDraft(overrideText: String? = nil, mode: FollowUpMode? = nil) async -> Bool {
-        let backing = store
-        voiceDictation.cancel()
-        if overrideText == nil, !composerPastedBlocks.isEmpty, !isSending {
-            // Fold chips into the draft so the existing draft-preservation path owns them.
-            composerText = HCComposerPastePolicy.merge(text: composerText, blocks: composerPastedBlocks.map(\.text))
-            composerPastedBlocks = []
-        }
-        let scope = backing.taskScope
-        let submittedDraftText = overrideText == nil ? composerText : nil
-        let rawText = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
-        let pendingAttachments = overrideText == nil ? composerAttachments : []
-        guard !rawText.isEmpty || !pendingAttachments.isEmpty else { return false }
-        guard !isSending else { return false }
-
-        let quoteKey = activeSessionKey
-        let quotedReply = overrideText == nil ? quoteKey.flatMap { replyingToMessageBySessionKey[$0] } : nil
-        let text: String = {
-            guard let quotedReply else { return rawText }
-            let excerpt = quotedReply.content
-                .replacingOccurrences(of: "\n", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let clipped = excerpt.count > 160 ? String(excerpt.prefix(160)) + "…" : excerpt
-            let author = quotedReply.isFromMe ? "助手" : "我"
-            return rawText.isEmpty
-                ? "> **\(author)**：\(clipped)"
-                : "> **\(author)**：\(clipped)\n\n\(rawText)"
-        }()
-
-        let resolvedWorkspaceJid: String
-        if let currentWs = selectedWorkspaceJid {
-            resolvedWorkspaceJid = currentWs
-        } else if let firstWs = backing.workspaces.first?.jid {
-            selectedWorkspaceJid = firstWs
-            resolvedWorkspaceJid = firstWs
-        } else {
-            let msg = "尚无可用工作区，请创建工作区或点击刷新"
-            backing.chatError = msg
-            backing.showToast("发送失败：\(msg)")
-            return false
-        }
-
-        let resolvedSessionId: String
-        if let currentSid = selectedSessionId {
-            resolvedSessionId = currentSid
-        } else if let existingSid = backing.sessionsByWorkspace[resolvedWorkspaceJid]?.first?.id {
-            selectedSessionId = existingSid
-            resolvedSessionId = existingSid
-        } else {
-            let originWorkspace = selectedWorkspaceJid
-            let originSession = selectedSessionId
-            let preservedText = submittedDraftText
-            let preservedAttachments = pendingAttachments
-            guard let created = await backing.createSession(in: resolvedWorkspaceJid) else {
-                guard scope.isActive else { return false }
-                let reason = backing.chatError ?? "无法自动创建新会话，请稍后重试"
-                backing.showToast("发送失败：\(reason)")
-                return false
-            }
-            guard scope.isActive else { return false }
-            if selectedWorkspaceJid == originWorkspace && selectedSessionId == originSession {
-                selectedWorkspaceJid = resolvedWorkspaceJid
-                selectedSessionId = created.id
-                expandedWorkspaces.insert(resolvedWorkspaceJid)
-                if let preservedText {
-                    isSwitchingSessionDraft = true
-                    composerText = preservedText
-                    composerAttachments = preservedAttachments
-                    isSwitchingSessionDraft = false
-                }
-            }
-            resolvedSessionId = created.id
-        }
-
-        let wsJid = resolvedWorkspaceJid
-        let sid = resolvedSessionId
-        let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
-        let restored = overrideText == nil ? backing.pendingDraft(for: key) : nil
-        let matchingMode = restored.flatMap { item in
-            item.content == text && item.matchesAttachments(pendingAttachments) ? item.mode : nil
-        }
-        let targetIsStreaming = backing.reducerBySessionKey[key]?.isStreaming == true
-        let effectiveFollowUpMode = mode ?? matchingMode ?? (targetIsStreaming ? composerFollowUpMode : .queue)
-        if text == "/clear", pendingAttachments.isEmpty {
-            contextResetTarget = key
-            return false
-        }
-        guard !backing.sendingSessionKeys.contains(key), !backing.stagingSessionKeys.contains(key) else {
-            backing.showToast("此会话正在发送消息，请稍后重试")
-            return false
-        }
-
-        if activeSessionKey == key {
-            composerFollowUpMode = .queue
-        }
-        let previous = backing.pendingOutgoing.values.first { item in
-            item.sessionKey == key && item.content == text && item.mode == effectiveFollowUpMode
-                && item.matchesAttachments(pendingAttachments) && !item.isSending
-        }
-        if let existing = matchingMode == effectiveFollowUpMode ? restored : previous {
-            return await backing.retryOutboxHead(existing)
-        }
-        backing.saveLocalDrafts()
-        backing.pushCloudSnapshotIfEnabled()
-
-        let currentTime = environment.now()
-        let pending = PendingOutgoingMessage(
-            id: UUID().uuidString.lowercased(),
-            sessionKey: key,
-            content: text,
-            attachments: pendingAttachments,
-            mode: effectiveFollowUpMode,
-            timestamp: HCISO8601.plain.string(from: currentTime),
-            createdAt: currentTime,
-            isSending: false,
-            quotedReply: quotedReply,
-            draftText: submittedDraftText,
-            draftUpdatedAt: overrideText == nil ? backing.draftsBySessionKey[backing.draftKey(key)]?.updatedAt : nil,
-            originWindow: id.rawValue
-        )
-        lastSubmittedClientMessageId = pending.id
-        return await backing.enqueueOutgoing(pending)
-    }
-
-    public func retryPendingMessage(_ id: String) async {
-        voiceDictation.cancel()
-        await store.retryPendingMessage(id)
-    }
-
-    public func retryInterruptedReply(_ message: ChatMessage) async {
-        voiceDictation.cancel()
-        await store.retryInterruptedReply(message)
-    }
-
-    public func editPendingMessage(_ id: String) {
-        let backing = store
-        guard let pending = backing.pendingOutgoing[id], !pending.isSending,
-              pending.sessionKey == activeSessionKey else { return }
-        if let quote = pending.quotedReply, replyingToMessage == nil {
-            replyingToMessage = quote
-        }
-        if composerText != pending.draftText {
-            composerText = [composerText, pending.draftText ?? pending.content]
-                .filter { !$0.isEmpty }
-                .joined(separator: "\n\n")
-        }
-        let restoredAttachments: [OutgoingImageAttachment]
-        if !pending.attachments.isEmpty {
-            restoredAttachments = pending.attachments
-        } else if !pending.persistedAttachmentRefs.isEmpty {
-            restoredAttachments = (try? HCMessageOutboxStore.loadAttachmentsSync(
-                pending.persistedAttachmentRefs,
-                in: backing.outboxDirectory
-            )) ?? []
-        } else {
-            restoredAttachments = []
-        }
-        let existing = Set(composerAttachments.map(\.id))
-        composerAttachments += restoredAttachments.filter { !existing.contains($0.id) }
-        backing.discardPendingMessage(id)
-    }
-
-    func applyRestoredOutboxAttachments(_ loaded: [OutgoingImageAttachment], for key: String) {
-        let current = attachmentsBySessionKey[key] ?? []
-        let currentIds = Set(current.map(\.id))
-        let merged = loaded.filter { !currentIds.contains($0.id) } + current
-        attachmentsBySessionKey[key] = merged
-        if activeSessionKey == key {
-            isSwitchingSessionDraft = true
-            composerAttachments = merged
-            isSwitchingSessionDraft = false
-        }
-    }
-
-    func acknowledgePendingMessage(_ pending: PendingOutgoingMessage, sameRevision: Bool) {
-        let key = pending.sessionKey
-        if let quote = pending.quotedReply, replyingToMessageBySessionKey[key]?.id == quote.id {
-            replyingToMessageBySessionKey.removeValue(forKey: key)
-        }
-        guard let submitted = pending.draftText else { return }
-        if activeSessionKey == key {
-            if sameRevision && composerText == submitted {
-                isSwitchingSessionDraft = true
-                composerText = ""
-                isSwitchingSessionDraft = false
-            }
-            if composerAttachments == pending.attachments {
-                composerAttachments = []
-            }
-        } else if attachmentsBySessionKey[key] == pending.attachments {
-            attachmentsBySessionKey[key] = []
-        }
-    }
+    // MARK: - Composer References & Attachments
 
     public func insertFileReferenceToComposer(_ path: String) {
         let token = "@\"\(path)\""
@@ -553,7 +358,7 @@ extension SceneSession {
             openWorkspaceFiles()
             return true
         case let .newTask(_, prompt, newSession), let .ask(prompt, _, newSession):
-            if !composerText.isEmpty || !composerAttachments.isEmpty {
+            if !composerText.isEmpty || !composerAttachments.isEmpty || !composerPastedBlocks.isEmpty {
                 backing.showToast("请先发送或清空当前草稿，再发起快捷任务")
                 return false
             }
@@ -562,6 +367,7 @@ extension SceneSession {
                 isSwitchingSessionDraft = true
                 selectedWorkspaceJid = ws.jid
                 selectedSessionId = nil
+                unkeyedPastedBlocks = []
                 composerText = prompt
                 isSwitchingSessionDraft = false
                 newSessionWorkspaceJid = ws.jid
@@ -584,7 +390,7 @@ extension SceneSession {
             }
             await selectSession(workspaceJid: ws.jid, sessionId: targetSession.id, switchToChat: true, loadContent: true)
             guard scope.isActive, !lock.isLocked else { return false }
-            guard composerText.isEmpty, composerAttachments.isEmpty else {
+            guard composerText.isEmpty, composerAttachments.isEmpty, composerPastedBlocks.isEmpty else {
                 backing.showToast("目标会话已有草稿，请处理后重试")
                 return false
             }

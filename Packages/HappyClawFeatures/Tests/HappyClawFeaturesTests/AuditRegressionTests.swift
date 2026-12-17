@@ -185,8 +185,8 @@ struct AuditRegressionTests {
         #expect(store.composerText == "draft B")
         #expect(store.composerAttachments.isEmpty)
         await store.selectSession(workspaceJid: "web:same", sessionId: "same")
-        #expect(store.composerText == "draft A")
-        #expect(store.composerAttachments.count == 1)
+        #expect(store.composerText.isEmpty)
+        #expect(store.composerAttachments.isEmpty)
         let pending = store.pendingOutgoing.values.first
         #expect(pending?.content == "draft A")
         #expect(pending?.attachments.count == 1)
@@ -814,7 +814,7 @@ struct AuditRegressionTests {
         return (store, key, photo, gate)
     }
 
-    @Test("Opening a session puts the outbox photo of its unsent message back into the composer, reading it once")
+    @Test("Opening a session hydrates disk outbox photo onto the pending bubble without injecting into composer")
     func outboxAttachmentsRestoreOnSelection() async {
         let (store, key, photo, gate) = makeStoreWithDiskOnlyOutboxPhoto()
         store.applySessionSelection(workspaceJid: "web:other", sessionId: "next", switchToChat: false)
@@ -826,13 +826,15 @@ struct AuditRegressionTests {
         gate.release()
         await load.value
         #expect(gate.readCount == 1)
-        #expect(store.composerAttachments == [photo])
-        #expect(store.attachmentsBySessionKey[key] == [photo])
+        #expect(store.composerAttachments.isEmpty)
+        #expect(store.attachmentsBySessionKey[key] == nil)
         #expect(store.pendingOutgoing["pending-1"]?.attachments == [photo])
         #expect(store.sessionContentLoadsInFlight.isEmpty)
+        store.editPendingMessage("pending-1")
+        #expect(store.composerAttachments == [photo])
     }
 
-    @Test("An outbox photo read back after the user left the session stays with that session, not the open composer")
+    @Test("An outbox photo read back after the user left the session hydrates only the pending bubble, not the open composer")
     func outboxAttachmentsRestoreAfterSwitchingAway() async {
         let (store, key, photo, gate) = makeStoreWithDiskOnlyOutboxPhoto()
         store.applySessionSelection(workspaceJid: "web:other", sessionId: "next", switchToChat: false)
@@ -844,13 +846,16 @@ struct AuditRegressionTests {
         gate.release()
         await load.value
         #expect(store.composerAttachments == [elsewhere])
-        #expect(store.attachmentsBySessionKey[key] == [photo])
+        #expect(store.attachmentsBySessionKey[key] == nil)
+        #expect(store.pendingOutgoing["pending-1"]?.attachments == [photo])
 
         store.applySessionSelection(workspaceJid: "web:other", sessionId: "next", switchToChat: false)
+        #expect(store.composerAttachments.isEmpty)
+        store.editPendingMessage("pending-1")
         #expect(store.composerAttachments == [photo])
     }
 
-    @Test("A photo the user adds while the outbox photo is being read is kept next to it")
+    @Test("A photo the user adds while the outbox photo is being read stays untouched until Edit merges both")
     func outboxAttachmentsRestoreKeepsUserAdditions() async {
         let (store, key, photo, gate) = makeStoreWithDiskOnlyOutboxPhoto()
         store.applySessionSelection(workspaceJid: "web:other", sessionId: "next", switchToChat: false)
@@ -860,8 +865,11 @@ struct AuditRegressionTests {
         store.addComposerAttachment(added)
         gate.release()
         await load.value
-        #expect(store.composerAttachments == [photo, added])
-        #expect(store.attachmentsBySessionKey[key] == [photo, added])
+        #expect(store.composerAttachments == [added])
+        #expect(store.attachmentsBySessionKey[key] == [added])
+        #expect(store.pendingOutgoing["pending-1"]?.attachments == [photo])
+        store.editPendingMessage("pending-1")
+        #expect(store.composerAttachments == [added, photo])
     }
 
     @Test("MFA server switch keeps the old identity and challenge after failure, then commits the validated new session")

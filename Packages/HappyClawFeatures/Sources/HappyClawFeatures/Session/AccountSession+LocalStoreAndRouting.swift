@@ -481,7 +481,8 @@ extension PendingOutgoingMessage {
             },
             quotedReply: quotedReply,
             draftText: draftText,
-            draftUpdatedAt: draftUpdatedAt
+            draftUpdatedAt: draftUpdatedAt,
+            draftClearedOnPersist: draftClearedOnPersist ? true : nil
         )
     }
 }
@@ -518,7 +519,8 @@ extension LocalOutboxEntry {
             quotedReply: quotedReply,
             draftText: draftText,
             draftUpdatedAt: draftUpdatedAt,
-            originWindow: nil
+            originWindow: nil,
+            draftClearedOnPersist: draftClearedOnPersist ?? false
         )
     }
 }
@@ -734,9 +736,18 @@ extension AppStore: EventRouterProjectionSink {
         do {
             let report = try HCMessageOutboxStore.loadReport(in: dir, now: overrideNow ?? now())
             if mergeIntoExisting {
-                for item in report.items where pendingOutgoing[item.id] == nil {
-                    pendingOutgoing[item.id] = item
-                    mirrorOutboxUpsertToEventRouter(item)
+                for item in report.items {
+                    if let existing = pendingOutgoing[item.id] {
+                        if item.draftClearedOnPersist && !existing.draftClearedOnPersist {
+                            var promoted = existing
+                            promoted.draftClearedOnPersist = true
+                            pendingOutgoing[item.id] = promoted
+                            mirrorOutboxUpsertToEventRouter(promoted)
+                        }
+                    } else {
+                        pendingOutgoing[item.id] = item
+                        mirrorOutboxUpsertToEventRouter(item)
+                    }
                 }
             } else {
                 pendingOutgoing = Dictionary(report.items.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })

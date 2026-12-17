@@ -596,7 +596,7 @@ struct MessageOutboxTests {
         #expect(sentIds.value.isEmpty)
         #expect(store.pendingOutgoing[expiredId]?.canAutoRetry == false)
 
-        // Now test fresh persisted entry where user taps Send manually on the restored draft text.
+        // Now test fresh persisted entry where user taps Retry on the restored outbox bubble.
         let freshId = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
         let fresh = PendingOutgoingMessage(
             id: freshId,
@@ -613,10 +613,8 @@ struct MessageOutboxTests {
         store.loadPersistedOutbox()
         store.selectedWorkspaceJid = "web:ios"
         store.selectedSessionId = "s1"
-        store.composerText = "手动重发草稿"
 
-        let ok = await store.sendCurrentDraft()
-        #expect(ok)
+        await store.retryPendingMessage(freshId)
         #expect(sentIds.value == [freshId])
         #expect(store.pendingOutgoing.isEmpty)
         #expect(store.composerText.isEmpty)
@@ -1006,9 +1004,13 @@ struct MessageOutboxTests {
             next.loadPersistedOutbox()
             let scene = nextEnv.makeSceneSession()
             await scene.selectSession(workspaceJid: "web:ios", sessionId: "s1")
-            #expect(scene.composerAttachments == store.composerAttachments)
-            #expect(scene.replyingToMessage?.id == "q")
-            #expect(await scene.sendCurrentDraft())
+            #expect(scene.composerText.isEmpty)
+            #expect(scene.composerAttachments.isEmpty)
+            #expect(scene.replyingToMessage == nil)
+            let restored = try #require(next.pendingOutgoing.values.first)
+            #expect(restored.quotedReply?.id == "q")
+            #expect(restored.attachments.count == 1)
+            await scene.retryPendingMessage(restored.id)
             let sent = bodies.value
             #expect(sent.count == 2)
             #expect(sent.first == sent.last)

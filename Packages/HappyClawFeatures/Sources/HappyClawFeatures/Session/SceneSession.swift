@@ -78,10 +78,13 @@ public final class SceneSession: Identifiable {
             if trimmed.isEmpty {
                 store.deleteDraft(for: key)
             } else {
-                store.draftsBySessionKey[store.draftKey(key)] = SyncedDraft(
-                    text: composerText,
-                    updatedAt: environment.now().timeIntervalSince1970
+                let scoped = store.draftKey(key)
+                let ts = HCDraftPersistencePolicy.nextMonotonicTimestamp(
+                    now: environment.now().timeIntervalSince1970,
+                    existingUpdatedAt: store.draftsBySessionKey[scoped]?.updatedAt,
+                    deletionTimestamp: store.draftDeletions[scoped]
                 )
+                store.draftsBySessionKey[scoped] = SyncedDraft(text: composerText, updatedAt: ts)
             }
             store.scheduleDebouncedDraftPersistence()
         }
@@ -97,19 +100,43 @@ public final class SceneSession: Identifiable {
 
     public var composerFollowUpMode: FollowUpMode = .queue
     public var isSwitchingSessionDraft = false
+    /// Window-local synchronous submission guard covering `triggerSendDraft`, auto-session creation,
+    /// and outbox staging before `sendingSessionKeys` takes over per session.
+    var submittingDraftToken: UUID?
+    var isSubmittingDraft: Bool { submittingDraftToken != nil }
+
+    func beginDraftSubmission() -> UUID? {
+        guard !isSending else { return nil }
+        let token = UUID()
+        submittingDraftToken = token
+        return token
+    }
+
+    func endDraftSubmission(_ token: UUID) {
+        if submittingDraftToken == token {
+            submittingDraftToken = nil
+        }
+    }
     public var isLoadingOlderMessages = false
     public var isLoadingFiles = false
 
     var attachmentsBySessionKey: [String: [OutgoingImageAttachment]] = [:]
 
-    /// Large pastes shown as chips above the composer, per session, in memory only.
+    /// Large pastes shown as chips above the composer, per session (or unkeyed before a session exists), in memory only.
     var pastedBlocksBySessionKey: [String: [HCPastedTextBlock]] = [:]
+    var unkeyedPastedBlocks: [HCPastedTextBlock] = []
 
     public var composerPastedBlocks: [HCPastedTextBlock] {
-        get { activeSessionKey.flatMap { pastedBlocksBySessionKey[$0] } ?? [] }
+        get {
+            if let key = activeSessionKey { return pastedBlocksBySessionKey[key] ?? [] }
+            return unkeyedPastedBlocks
+        }
         set {
-            guard let key = activeSessionKey else { return }
-            pastedBlocksBySessionKey[key] = newValue.isEmpty ? nil : newValue
+            if let key = activeSessionKey {
+                pastedBlocksBySessionKey[key] = newValue.isEmpty ? nil : newValue
+            } else {
+                unkeyedPastedBlocks = newValue
+            }
         }
     }
     var replyingToMessageBySessionKey: [String: ChatMessage] = [:]
@@ -278,7 +305,7 @@ public final class SceneSession: Identifiable {
     }
 
     public var isSending: Bool {
-        activeSessionKey.map { store.sendingSessionKeys.contains($0) } ?? false
+        isSubmittingDraft || (activeSessionKey.map { store.sendingSessionKeys.contains($0) || store.stagingSessionKeys.contains($0) } ?? false)
     }
 
     public var canInterruptActiveWorkspaceRun: Bool {
@@ -320,8 +347,10 @@ public final class SceneSession: Identifiable {
         composerAttachments = []
         attachmentsBySessionKey = [:]
         pastedBlocksBySessionKey = [:]
+        unkeyedPastedBlocks = []
         replyingToMessageBySessionKey = [:]
         isSwitchingSessionDraft = false
+        submittingDraftToken = nil
         composerFollowUpMode = .queue
         selectedTab = .chat
         inspectorPresented = false
