@@ -201,9 +201,11 @@ final class HappyClawSceneRebuildUITests: XCTestCase {
             scroll.staticTexts.allElementsBoundByIndex.contains { onScreen($0, in: app) }
                 || rows.allElementsBoundByIndex.contains { onScreen($0, in: app) }
                 || onScreen(mainWindow(app).tabBars.firstMatch, in: app)
+                // Regular-width iPad has no tab bar; its section switcher plays that role (#300).
+                || onScreen(mainWindow(app).buttons["section-bar-chat"], in: app)
         }
         if !visible { attachScreenshot("\(moment): blank") }
-        XCTAssertTrue(visible, "\(moment): a message, a session row or the tab bar must be on screen")
+        XCTAssertTrue(visible, "\(moment): a message, a session row or the tab bar / section bar must be on screen")
     }
 
     /// The accessibility tree can list a laid-out message while nothing is drawn, so the checks

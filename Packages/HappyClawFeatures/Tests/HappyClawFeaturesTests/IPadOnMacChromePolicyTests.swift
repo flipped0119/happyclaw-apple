@@ -11,29 +11,10 @@ struct IPadOnMacChromePolicyTests {
         #expect(!HCiPadOnMacChromePolicy.resolve(isiOSAppOnMac: false, arguments: ["app", "--open-chat"]))
     }
 
-    @Test func sectionShellReplacesTabViewOnlyInRegularWidthOnMac() {
-        #expect(HCiPadOnMacChromePolicy.usesSectionShell(isActive: true, isRegularWidth: true))
-        #expect(!HCiPadOnMacChromePolicy.usesSectionShell(isActive: true, isRegularWidth: false))
-        #expect(!HCiPadOnMacChromePolicy.usesSectionShell(isActive: false, isRegularWidth: true))
-    }
-
-    @Test func sectionBarCoversEveryVisibleTab() {
-        #expect(HCiPadOnMacChromePolicy.sectionTabs == [.chat, .agents, .automations, .platform])
-        #expect(HCiPadOnMacChromePolicy.section(for: .workspaces) == .chat)
-        #expect(HCiPadOnMacChromePolicy.section(for: .platform) == .platform)
-    }
-
-    @Test func sidebarIsWiderWithASlimmerGutterOnMac() {
-        let mac = HCiPadOnMacChromePolicy.sidebarColumnWidth(isActive: true)
-        let pad = HCiPadOnMacChromePolicy.sidebarColumnWidth(isActive: false)
-        #expect(pad == .init(min: 240, ideal: 280, max: 360))
-        #expect(mac.ideal > pad.ideal && mac.min >= pad.min && mac.max >= mac.ideal)
+    @Test func macCardListKeepsASlimmerGutter() {
         #expect(HCiPadOnMacChromePolicy.cardListSideMargin(isActive: true, listWidth: 340) == 10)
         #expect(HCiPadOnMacChromePolicy.cardListSideMargin(isActive: false, listWidth: 340)
             == SessionCardMetrics.sideMargin(forListWidth: 340))
-        #expect(HCiPadOnMacChromePolicy.scopeTitleMaxWidth(isActive: false, isRegularWidth: true) == 84)
-        #expect(HCiPadOnMacChromePolicy.scopeTitleMaxWidth(isActive: true, isRegularWidth: true) > 84)
-        #expect(HCiPadOnMacChromePolicy.scopeTitleMaxWidth(isActive: true, isRegularWidth: false) == 130)
     }
 
     @Test func macRowsShowStatusOnceInTheTimeSlot() {

@@ -92,7 +92,7 @@ public final class SessionFeedModel {
     @ObservationIgnored private var fillTask: Task<Void, Never>?
     @ObservationIgnored private var fillGeneration = 0
     @ObservationIgnored private var didRestoreSavedScope = false
-    @ObservationIgnored private var isObserving = false
+    @ObservationIgnored private(set) var isObserving = false
     @ObservationIgnored private var observationGeneration: UInt64 = 0
     @ObservationIgnored private var dayChangeTask: Task<Void, Never>?
     @ObservationIgnored private var cachedIdentityNamespace: String = ""
@@ -511,6 +511,27 @@ public final class SessionFeedModel {
                 self.sync()
             }
         }
+    }
+
+    /// Views showing this model, by token. One model can outlive its list (the window keeps it
+    /// across section switches), and a rebuilt list may appear before the old one disappears, so
+    /// observation stops only when the last of them is gone.
+    @ObservationIgnored private var observers: Set<UUID> = []
+
+    func beginObserving(_ token: UUID) {
+        observers.insert(token)
+        startObserving()
+    }
+
+    /// The window drops this model (account rebind): no view will end its claim.
+    func invalidate() {
+        observers.removeAll()
+        stopObserving()
+    }
+
+    func endObserving(_ token: UUID) {
+        observers.remove(token)
+        if observers.isEmpty { stopObserving() }
     }
 
     public func stopObserving() {

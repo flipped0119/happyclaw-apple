@@ -29,13 +29,16 @@ struct SessionsListContentView: View {
     let scene: SceneSession
     @Environment(\.hcPalette) var palette
     @Environment(\.accessibilityReduceMotion) var reduceMotion
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Binding var preferredCompactColumn: NavigationSplitViewColumn
     var onOpenCompactSession: ((String, String) -> Void)?
 
     @State var feedModel: SessionFeedModel
     /// Alternate view (B): sessions grouped under their workspace. The flat inbox (A) is the default.
-    @State var showWorkspaceDirectoryMode = false
+    /// Kept in `SceneSession`: the section shell remounts this list on every section switch (#300).
+    var showWorkspaceDirectoryMode: Bool {
+        get { scene.conversationListGroupedByWorkspace }
+        nonmutating set { scene.conversationListGroupedByWorkspace = newValue }
+    }
     @State var workspacePendingDelete: WorkspaceGroup?
     @State var workspacePendingRename: WorkspaceGroup?
     @State var workspaceRenameDraft = ""
@@ -47,6 +50,8 @@ struct SessionsListContentView: View {
     @State var sessionPendingDelete: (workspaceJid: String, session: SessionInfo)?
     @State var sessionPendingRename: (workspaceJid: String, session: SessionInfo)?
     @State var sessionRenameDraft = ""
+    /// This list's claim on the (possibly shared) feed model's observation.
+    @State private var observationToken = UUID()
 
     init(
         store: AppStore,
@@ -58,7 +63,16 @@ struct SessionsListContentView: View {
         self.scene = scene
         self._preferredCompactColumn = preferredCompactColumn
         self.onOpenCompactSession = onOpenCompactSession
-        self._feedModel = State(initialValue: SessionFeedModel(store: store, sceneSession: scene, promotePinned: Self.promotesPinned))
+        self._feedModel = State(initialValue: Self.feedModel(store: store, scene: scene))
+    }
+
+    /// The window's feed model, reused across remounts (section switches, size-class changes) so
+    /// the list comes back as it was left; a new one for another account's store.
+    static func feedModel(store: AppStore, scene: SceneSession) -> SessionFeedModel {
+        if let kept = scene.conversationFeedModel, kept.store === store { return kept }
+        let model = SessionFeedModel(store: store, sceneSession: scene, promotePinned: promotesPinned)
+        scene.conversationFeedModel = model
+        return model
     }
 
     /// Search covers session names, workspace names and each session's latest message preview.
@@ -86,7 +100,7 @@ struct SessionsListContentView: View {
         }
     }
 
-    private var activeTargetWorkspaceForNewSession: WorkspaceGroup? {
+    var activeTargetWorkspaceForNewSession: WorkspaceGroup? {
         feedModel.activeTargetWorkspace
     }
 
@@ -137,226 +151,6 @@ struct SessionsListContentView: View {
             },
             onOpenQueue: { scene.openPlatformDestination(.workItems) }
         )
-    }
-
-    /// Single-line top bar (#121 Plan A v2):
-    /// - Leading/principal: scope title menu (All + each workspace with conversation count + secondary actions)
-    /// - Trailing (`primaryAction`): inbox (only when `pendingInboxCount > 0`) + new conversation
-    @ToolbarContentBuilder
-    private var conversationListToolbar: some ToolbarContent {
-        let layout = HCConversationListToolbarLayout(pendingInboxCount: store.pendingInboxBadgeCount)
-        if usesCardFeed {
-            ToolbarItem(placement: .navigation) {
-                accountAvatarButton
-            }
-        }
-        ToolbarItem(placement: .principal) {
-            scopeTitleMenu(layout)
-        }
-        ToolbarItemGroup(placement: .primaryAction) {
-            if usesCardFeed {
-                moreActionsMenu(layout)
-            }
-            ForEach(layout.barItems, id: \.self) { item in
-                switch item {
-                case let .action(action):
-                    conversationListActionButton(action, inBar: true)
-                }
-            }
-        }
-    }
-
-    /// Leading account avatar (iPhone / iPad card feed): opens 设置, where the account lives.
-    private var accountAvatarButton: some View {
-        let user = store.currentUser
-        let name = user?.displayName ?? user?.username ?? ""
-        return Button {
-            HCHaptics.selection()
-            scene.selectedTab = .platform
-        } label: {
-            ZStack {
-                Circle().fill(palette.accent.opacity(0.18))
-                if let emoji = user?.avatarEmoji, !emoji.isEmpty {
-                    Text(emoji).font(.body)
-                } else {
-                    Text(String(name.prefix(1)).uppercased())
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.accent)
-                }
-            }
-            .frame(width: 32, height: 32)
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .accessibilityLabel(name.isEmpty ? "账号与设置" : "账号与设置，\(name)")
-        .accessibilityIdentifier("chat-list-account-avatar")
-    }
-
-    /// Round "更多" bar button holding the secondary actions (card feed only; the Mac sidebar keeps
-    /// them inside the title menu).
-    private func moreActionsMenu(_ layout: HCConversationListToolbarLayout) -> some View {
-        Menu {
-            ForEach(Array(layout.menuSections.enumerated()), id: \.offset) { index, section in
-                if index > 0 { Divider() }
-                ForEach(section, id: \.self) { action in
-                    conversationListActionButton(action, inBar: false)
-                }
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-                .frame(minWidth: 44, minHeight: 44)
-        }
-        .accessibilityLabel("更多操作")
-        .accessibilityIdentifier("chat-list-more-menu")
-    }
-
-    /// Regular width means the iPad split-view sidebar, whose bar is only about 280pt wide.
-    private var scopeTitleMaxWidth: CGFloat {
-        HCiPadOnMacChromePolicy.scopeTitleMaxWidth(
-            isActive: HCiPadOnMacChromePolicy.isActive,
-            isRegularWidth: horizontalSizeClass == .regular
-        )
-    }
-
-    private func scopeTitleMenu(_ layout: HCConversationListToolbarLayout) -> some View {
-        Menu {
-            Section("工作区") {
-                Button {
-                    HCHaptics.selection()
-                    showWorkspaceDirectoryMode = false
-                    feedModel.setScope(.all)
-                } label: {
-                    if feedModel.scope == .all && !showWorkspaceDirectoryMode {
-                        Label("全部", systemImage: "checkmark")
-                    } else {
-                        Text("全部")
-                    }
-                }
-                .accessibilityIdentifier("chat-list-scope-all")
-
-                ForEach(store.workspaces) { ws in
-                    let count = feedModel.conversationCount(in: ws.jid)
-                    let label = count > 0 ? "\(ws.name)（\(count)）" : ws.name
-                    let isCurrent = feedModel.scope == .workspace(ws.jid) && !showWorkspaceDirectoryMode
-                    Button {
-                        HCHaptics.selection()
-                        showWorkspaceDirectoryMode = false
-                        feedModel.setScope(.workspace(ws.jid))
-                    } label: {
-                        if isCurrent {
-                            Label(label, systemImage: "checkmark")
-                        } else if let emoji = ws.agentProfileAvatarEmoji, !emoji.isEmpty {
-                            Text("\(emoji) \(label)")
-                        } else {
-                            Text(label)
-                        }
-                    }
-                    .accessibilityIdentifier("chat-list-scope-\(ws.jid)")
-                }
-            }
-
-            ForEach(Array((usesCardFeed ? [] : layout.menuSections).enumerated()), id: \.offset) { _, section in
-                Divider()
-                ForEach(section, id: \.self) { action in
-                    conversationListActionButton(action, inBar: false)
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(showWorkspaceDirectoryMode ? "工作区" : feedModel.scopeTitle)
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Image(systemName: "chevron.down")
-                    .hcFont(.micro, weight: .semibold)
-                    .foregroundStyle(palette.textSecondary)
-            }
-            // The bar drops a principal item that does not fit. In the narrow iPad sidebar a long
-            // workspace name would push the menu out, leaving no way back to 全部, so cap its width.
-            .frame(maxWidth: scopeTitleMaxWidth, minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .accessibilityLabel("切换工作区或更多操作，当前：\(feedModel.scopeTitle)")
-        .accessibilityIdentifier("chat-list-scope-menu")
-    }
-
-    @ViewBuilder
-    private func conversationListActionButton(_ action: HCConversationListToolbarLayout.Action, inBar: Bool) -> some View {
-        switch action {
-        case .inbox:
-            if inBar {
-                Button { HCHaptics.light(); scene.openInbox() } label: {
-                    Image(systemName: "tray")
-                        .overlay(alignment: .topTrailing) {
-                            HCToolbarBadge(count: store.pendingInboxBadgeCount, palette: palette)
-                                .offset(x: 9, y: -7)
-                        }
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .accessibilityLabel("收件箱，\(store.pendingInboxBadgeCount) 项待处理")
-                .accessibilityIdentifier("chat-inbox-button")
-            } else {
-                Button { HCHaptics.light(); scene.openInbox() } label: {
-                    Label("收件箱", systemImage: "tray")
-                }
-                .accessibilityLabel("收件箱")
-                .accessibilityIdentifier("chat-inbox-button")
-            }
-        case .commandPalette:
-            Button { scene.commandPaletteSearchOnly = false; scene.commandPalettePresented = true } label: {
-                Label("命令面板", systemImage: "command")
-            }
-            .accessibilityLabel("打开命令面板")
-        case .workspaceFiles:
-            if let targetWs = activeTargetWorkspaceForNewSession {
-                Button {
-                    HCHaptics.light()
-                    workspaceForFiles = targetWs
-                } label: {
-                    Label("浏览工作区文件", systemImage: "folder")
-                }
-            }
-        case .layoutToggle:
-            Button {
-                HCHaptics.selection()
-                // Toggle synchronously without `withAnimation` so swapping the section set inside
-                // the persistent List never desyncs UISearchController / UIRefreshControl insets.
-                showWorkspaceDirectoryMode.toggle()
-            } label: {
-                Label(
-                    showWorkspaceDirectoryMode ? "平铺显示对话" : "按工作区分组",
-                    systemImage: showWorkspaceDirectoryMode ? "list.bullet" : "list.bullet.indent"
-                )
-            }
-        case .newWorkspace:
-            Button {
-                HCHaptics.light()
-                scene.showCreateWorkspace = true
-            } label: {
-                Label("新建工作区", systemImage: "folder.badge.plus")
-            }
-        case .newSession:
-            Button {
-                if let wsJid = activeTargetWorkspaceForNewSession?.jid {
-                    HCHaptics.light()
-                    scene.newSessionWorkspaceJid = wsJid
-                }
-            } label: {
-                Group {
-                    if store.isCreatingSession {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Label("新建会话", systemImage: "square.and.pencil")
-                    }
-                }
-                .frame(minWidth: 44, minHeight: 44)
-            }
-            .disabled(store.isCreatingSession || activeTargetWorkspaceForNewSession == nil)
-            .accessibilityLabel("新建会话")
-            .accessibilityIdentifier("chat-list-new-session")
-        }
     }
 
     #if os(macOS)
@@ -436,6 +230,12 @@ struct SessionsListContentView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .navigationTitle(showWorkspaceDirectoryMode ? "工作区" : feedModel.scopeTitle)
+        // Sidebar column: the title has its own row (`scopeHeader`), not the narrow bar.
+        .toolbar(removing: showsScopeHeader ? .title : nil)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            // Hidden while searching: results span every scope and the field needs the room.
+            if showsScopeHeader && !feedModel.isSearching { scopeHeader }
+        }
         .refreshable {
             await store.refreshWorkspaces()
             feedModel.restart()
@@ -444,10 +244,10 @@ struct SessionsListContentView: View {
         .toolbar { conversationListToolbar }
         .onAppear {
             feedModel.start()
-            feedModel.startObserving()
+            feedModel.beginObserving(observationToken)
         }
         .onDisappear {
-            feedModel.stopObserving()
+            feedModel.endObserving(observationToken)
         }
         .confirmationDialog(
             "删除工作区「\(workspacePendingDelete?.name ?? "")」？",
@@ -531,10 +331,9 @@ struct SessionsListContentView: View {
         } message: {
             Text("会话名称最多 \(SessionNameLimit.maxLength) 字，输入到上限后不能再继续输入。")
         }
-        // The selected worker only stays drawn beside a detail column (iPad, not iPhone).
-        .onChange(of: horizontalSizeClass, initial: true) { _, size in
-            feedModel.keepsSelectedWorkerVisible = size != .compact
-        }
+        // The selected worker only stays drawn beside a detail column. Not the size class: the
+        // split view's sidebar column reports compact on an iPad too.
+        .onAppear { feedModel.keepsSelectedWorkerVisible = hasDetailColumn }
         .sheet(item: $workspaceForFiles) { ws in
             WorkspaceFilesBrowserSheet(workspace: ws, sessionId: nil)
         }
@@ -726,7 +525,7 @@ struct SessionsListContentView: View {
                     // Tint on top of the card colour so a selected row stays part of its card.
                     ZStack {
                         feedRowBackground
-                        if rowState.isSelected && horizontalSizeClass == .regular {
+                        if rowState.isSelected && hasDetailColumn {
                             palette.accentSoft.opacity(0.45)
                         }
                     }
@@ -742,7 +541,7 @@ struct SessionsListContentView: View {
                 WorkItemFoldEntryView(
                     state: line, palette: palette,
                     // Like the rows: the selection tint only means something beside the detail column.
-                    showsSelection: horizontalSizeClass == .regular, callbacks: foldCallbacks
+                    showsSelection: hasDetailColumn, callbacks: foldCallbacks
                 )
                     .equatable()
                     .listRowInsets(WorkItemFoldMetrics.cardInsets)
