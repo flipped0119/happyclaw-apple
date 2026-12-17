@@ -30,10 +30,16 @@ extension SessionFeedModel {
 
     /// The work-item index, rebuilt only when the store's items changed.
     func workItemIndex(revision: UInt64, store workItemsStore: WorkItemsStore) -> WorkItemSessionFolding.Index {
-        if cachedWorkItemIndexRevision == revision { return cachedWorkItemIndex }
+        let storeID = ObjectIdentifier(workItemsStore)
+        if cachedWorkItemsStoreID == storeID, cachedWorkItemIndexRevision == revision { return cachedWorkItemIndex }
+        if cachedWorkItemsStoreID != storeID {
+            // Another account's store: its workspaces are asked afresh.
+            requestedWorkItemWorkspaces = []
+        }
         let index = WorkItemSessionFolding.Index(workItemsStore.allItems)
         cachedWorkItemIndex = index
         cachedWorkItemIndexRevision = revision
+        cachedWorkItemsStoreID = storeID
         return index
     }
 

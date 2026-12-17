@@ -21,7 +21,8 @@ enum WorkItemFoldMetrics {
     /// tap height: 30 pt or more on iPhone / iPad).
     static let minListRowHeight: CGFloat = 28
     static let cardInsets = EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 16)
-    static let compactInsets = EdgeInsets(top: 1, leading: 16, bottom: 1, trailing: 16)
+    /// Tap height of the fold and 已结束 lines on iPhone / iPad (with `cardInsets`: 44 pt).
+    static let cardLineHeight: CGFloat = 40
 }
 
 /// One fold line: the "后台任务 N" disclosure, a worker child row, or "已结束 N".
@@ -130,7 +131,7 @@ struct WorkItemDisclosureLine: View {
                 Spacer(minLength: 0)
             }
             .lineLimit(1)
-            .frame(minHeight: isCompactDesktop ? 24 : 30)
+            .frame(minHeight: isCompactDesktop ? 24 : WorkItemFoldMetrics.cardLineHeight)
             .padding(.horizontal, isCompactDesktop ? 8 : 0)
             .contentShape(Rectangle())
         }
@@ -175,7 +176,7 @@ struct WorkItemEndedToggleLine: View {
                     .monospacedDigit()
                 Spacer(minLength: 0)
             }
-            .frame(minHeight: isCompactDesktop ? 22 : 28)
+            .frame(minHeight: isCompactDesktop ? 22 : WorkItemFoldMetrics.cardLineHeight)
             .padding(.horizontal, isCompactDesktop ? 8 : 0)
             .contentShape(Rectangle())
         }

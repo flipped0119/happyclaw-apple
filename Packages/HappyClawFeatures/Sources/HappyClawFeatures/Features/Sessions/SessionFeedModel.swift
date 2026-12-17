@@ -97,13 +97,14 @@ public final class SessionFeedModel {
     @ObservationIgnored private var cachedBoundaries: SessionTimeDisplay.Boundaries?
     @ObservationIgnored private var cachedMinuteBucket: Int = -1
     @ObservationIgnored private var cachedCalendar: Calendar = .current
-    /// Background-task folding of the last full rebuild (empty while searching or filtering).
-    @ObservationIgnored var cachedFold = WorkItemSessionFolding.Result()
     /// The last full rebuild listed worker rows (folded or tagged), so the tail-append path,
     /// which knows neither, must not run.
     @ObservationIgnored var cachedHasWorkerRows = false
     @ObservationIgnored var cachedWorkItemIndex = WorkItemSessionFolding.Index()
+    /// Revision and store instance of `cachedWorkItemIndex`: an account switch brings a new store
+    /// whose revisions start over.
     @ObservationIgnored var cachedWorkItemIndexRevision: UInt64?
+    @ObservationIgnored var cachedWorkItemsStoreID: ObjectIdentifier?
     /// Runtime keys of every folded child; a live change to one rebuilds instead of patching.
     @ObservationIgnored var cachedFoldRuntimeKeys: Set<String> = []
     @ObservationIgnored var loadedWorkItemFoldNamespace: String?
@@ -429,7 +430,6 @@ public final class SessionFeedModel {
         cachedSourceKey = sourceKey
         cachedLimit = limit
         cachedLiveInput = liveInput
-        cachedFold = fold
         cachedHasWorkerRows = snap.counts.workItems > 0
         cachedFoldRuntimeKeys = Set(fold.children.values.flatMap { children in
             children.map { SessionAddress.runtimeJid(workspaceJid: $0.row.workspaceJid, sessionId: $0.row.session.id) }

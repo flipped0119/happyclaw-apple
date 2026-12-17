@@ -24,6 +24,17 @@ struct SessionRowActions: ViewModifier {
     private func workerActions(_ content: Content, worker: SessionRowWorkerInfo) -> some View {
         let canStop = worker.canStop && worker.itemId != nil && callbacks.onStopWorkItem != nil
         return content
+            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                // A worker pinned before it was folded can still be unpinned; none is pinned anew.
+                if state.isPinned {
+                    Button {
+                        callbacks.onTogglePin(state)
+                    } label: {
+                        Label("取消置顶", systemImage: "pin.slash.fill")
+                    }
+                    .tint(.orange)
+                }
+            }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if canStop {
                     Button {
@@ -43,6 +54,13 @@ struct SessionRowActions: ViewModifier {
                         Label(worker.isBusy ? "处理中…" : "停止任务", systemImage: "stop.circle")
                     }
                     .disabled(worker.isBusy)
+                }
+                if state.isPinned {
+                    Button {
+                        callbacks.onTogglePin(state)
+                    } label: {
+                        Label("取消置顶", systemImage: "pin.slash")
+                    }
                 }
                 Button {
                     callbacks.onToggleUnread(state)

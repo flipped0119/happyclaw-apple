@@ -323,6 +323,45 @@ struct WorkItemFoldingFeedTests {
         #expect(Set(ids).count == ids.count)
     }
 
+    @Test("A worker session asking a question counts as waiting on you before its work item says so")
+    func workerQuestionCountsAsWaiting() throws {
+        let (store, defaults) = try makeStore()
+        store.sharedData.waitingQuestionSessionKeys.insert(SessionAddress.runtimeJid(workspaceJid: Self.jid, sessionId: "w-run"))
+        let model = makeModel(store, defaults: defaults)
+        #expect(labels(model).prefix(4) == ["row:p", "fold▸", "child:w-ask", "child:w-run"])
+        #expect(disclosure(model)?.rollupText == "2 个待你处理")
+        guard case .workItem(.child(let child))? = model.renderedSections.flatMap(\.entries).first(where: { $0.id == "\(Self.jid)::w-run" }) else {
+            Issue.record("missing waiting worker")
+            return
+        }
+        #expect(child.stageLabel == "等你回答")
+        #expect(child.phase == .needsYou)
+    }
+
+    @Test("A new account's store rebuilds the index even when its revision matches the old one")
+    func replacedStoreRebuildsIndex() throws {
+        let (store, defaults) = try makeStore()
+        let model = makeModel(store, defaults: defaults)
+        #expect(disclosure(model)?.total == 4)
+        let revision = store.sharedData.workItemsStore.allItemsRevision
+        let workspaces = store.workspaces, sessions = store.sessionsByWorkspace
+        store.sharedData = HCSharedAppData(preferences: store.sharedData.preferences)
+        store.workspaces = workspaces
+        store.sessionsByWorkspace = sessions
+        // Bring the fresh store to the same revision number with different items.
+        var bumps: UInt64 = 0
+        while store.sharedData.workItemsStore.allItemsRevision < revision, bumps < 1_000 {
+            bumps += 1
+            store.sharedData.workItemsStore.merge(
+                Self.item("x\(bumps)", worker: "w-orphan", origin: "deleted", stage: "working", seq: 30, minutesAgo: Int(bumps))
+            )
+        }
+        #expect(store.sharedData.workItemsStore.allItemsRevision == revision)
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(disclosure(model) == nil)
+        #expect(rowState(model, "w-ask")?.workItemTag == "后台任务")
+    }
+
     @Test("Another account reads its own expansion")
     func expansionPerAccount() throws {
         let (store, defaults) = try makeStore()

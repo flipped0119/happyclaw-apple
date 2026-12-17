@@ -64,6 +64,19 @@ public enum WorkItemSessionFolding {
             self.phase = Phase(item)
         }
 
+        /// The worker session itself waits on an answer (a question it asked) although its work
+        /// item does not say so yet; it counts as waiting on you.
+        public func waitingOnYou() -> Child {
+            guard phase == .active else { return self }
+            return Child(row: row, item: item, phase: .needsYou)
+        }
+
+        private init(row: SessionFeed.Row, item: WorkItem, phase: Phase) {
+            self.row = row
+            self.item = item
+            self.phase = phase
+        }
+
         public var id: String { row.id }
     }
 

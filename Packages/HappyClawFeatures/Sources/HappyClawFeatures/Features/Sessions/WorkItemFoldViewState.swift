@@ -173,12 +173,13 @@ extension SessionRowLiveInput {
         calendar: Calendar
     ) -> [WorkItemFoldEntryViewState] {
         var alwaysVisible: Set<String> = []
-        if let selectedKey {
-            for child in children
-            where SessionAddress.runtimeJid(workspaceJid: child.row.workspaceJid, sessionId: child.row.session.id) == selectedKey {
-                alwaysVisible.insert(child.id)
-            }
-        }
+        // A worker session waiting on an answer counts as waiting on you even before its work
+        // item says so (live state, like the conversation rows' 等你回答).
+        let children = WorkItemSessionFolding.orderedChildren(children.map { child in
+            let key = SessionAddress.runtimeJid(workspaceJid: child.row.workspaceJid, sessionId: child.row.session.id)
+            if key == selectedKey { alwaysVisible.insert(child.id) }
+            return waitingAnswerKeys.contains(key) ? child.waitingOnYou() : child
+        })
         let lines = WorkItemSessionFolding.lines(
             for: children,
             expanded: expansion.isExpanded(parentRowId),
@@ -217,7 +218,14 @@ extension SessionRowLiveInput {
     ) -> WorkItemChildRowViewState {
         let row = child.row
         let runtimeKey = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
-        let presentation = WorkItemPolicy.presentation(for: child.item)
+        var presentation = WorkItemPolicy.presentation(for: child.item)
+        if child.phase == .needsYou, presentation.visualState != .needsHuman {
+            // The session asked a question its work item does not show yet.
+            presentation = WorkItemPresentation(
+                visualState: .needsHuman, symbolName: "questionmark.bubble.fill", stageLabel: "等你回答",
+                tone: .warning, showsActivityDot: true, previewText: presentation.previewText
+            )
+        }
         // The time the children are ordered by (the task's last change), else the session's.
         let itemTime = WorkItemSessionFolding.updatedTime(child.item)
         let timestamp = itemTime > 0
