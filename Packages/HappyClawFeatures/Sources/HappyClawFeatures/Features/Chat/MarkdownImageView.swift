@@ -392,7 +392,7 @@ struct MarkdownImageLightboxView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            HCZoomableLightboxImage(image: bitmap.image)
+            HCZoomableLightboxImage(bitmap: bitmap)
         }
         .hcLightboxChrome(status: alt.isEmpty ? nil : .caption(alt), dismiss: { HCHaptics.light(); dismiss() }) {
             Button {
