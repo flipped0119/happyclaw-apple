@@ -128,6 +128,48 @@ struct LightboxZoomScrollViewTests {
         #expect(view.zoomScale == 1)
     }
 
+    /// Review: UIKit clamps `contentOffset` when the frame changes, before `layoutSubviews`;
+    /// reading the clamped offset made a rotation jump from the right edge to the middle.
+    @Test func rotationKeepsTheCenterEvenWhenUIKitClampsTheOffset() throws {
+        let view = try makeView()
+        view.toggleZoom(at: CGPoint(x: 400, y: 50))
+        let before = view.visibleImageCenter.x / view.contentFrame.width * view.zoomScale
+        view.frame = CGRect(x: 0, y: 0, width: 800, height: 400)
+        view.layoutIfNeeded()
+        let after = view.visibleImageCenter.x / view.contentFrame.width * view.zoomScale
+        #expect(abs(view.zoomScale - 2.5) < 0.01)
+        #expect(abs(before - 0.8) < 0.01)
+        #expect(abs(after - 0.8) < 0.01)
+    }
+
+    @Test func aDecisionFromAHiddenSwapDoesNotLinger() throws {
+        let view = try makeView()
+        view.frame = .zero
+        view.layoutIfNeeded()
+        view.update(cgImage: try makeImage(width: 100, height: 400), reduceMotion: true)
+        view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        view.update(cgImage: try makeImage(width: 200, height: 800), reduceMotion: true) // same picture, sharper
+        view.layoutIfNeeded()
+        view.toggleZoom(at: CGPoint(x: 100, y: 400))
+        view.frame = CGRect(x: 0, y: 0, width: 800, height: 400)
+        view.layoutIfNeeded()
+        #expect(abs(view.zoomScale - 2.5) < 0.01, "旋转不应被残留的「重置」决定打回 1×")
+    }
+
+    @Test func midPinchChangesWaitForThePinchToEnd() throws {
+        let view = try makeView()
+        view.userZoomingOverride = true
+        view.frame = CGRect(x: 0, y: 0, width: 800, height: 400)
+        view.update(cgImage: try makeImage(width: 100, height: 400), reduceMotion: true)
+        view.layoutIfNeeded()
+        #expect(view.contentFrame.size == CGSize(width: 400, height: 200), "捏合中不重排")
+        view.userZoomingOverride = false
+        view.scrollViewDidEndZooming(view, with: nil, atScale: 1)
+        view.layoutIfNeeded()
+        #expect(view.contentFrame.size == CGSize(width: 100, height: 400), "捏合结束后按新图和新视口适配")
+        #expect(view.zoomScale == 1)
+    }
+
     @Test func voiceOverAdjustsTheZoomWithoutDirectTouch() throws {
         let view = try makeView()
         #expect(view.accessibilityTraits.contains(.adjustable))
@@ -197,6 +239,18 @@ struct LightboxZoomMagnifyingViewTests {
         #expect(abs(view.magnification - 2.5) < 0.01)
         #expect(view.contentFrame.size == CGSize(width: 800, height: 400))
         #expect(abs(view.visibleDocumentRect.midX / view.contentFrame.width - before) < 0.02)
+    }
+
+    @Test func hidingAndShowingLeavesNoStaleCenter() throws {
+        let view = try makeView()
+        view.toggleZoom(at: CGPoint(x: 300, y: 100))
+        view.frame = .zero
+        view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        view.layoutSubtreeIfNeeded()
+        view.contentView.scroll(to: CGPoint(x: 20, y: view.visibleDocumentRect.minY))
+        view.reflectScrolledClipView(view.contentView)
+        view.update(cgImage: try makeImage(width: 400, height: 200), reduceMotion: true) // same picture, sharper
+        #expect(abs(view.visibleDocumentRect.minX - 20) < 1)
     }
 
     @Test func imageSwappedWhileHiddenIsFittedWhenShownAgain() throws {
