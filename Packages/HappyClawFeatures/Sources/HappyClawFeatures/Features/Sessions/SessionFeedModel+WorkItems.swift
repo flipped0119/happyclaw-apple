@@ -28,11 +28,13 @@ extension SessionFeedModel {
         if hasRendered { sync() }
     }
 
-    /// The work item of a folded child or tagged worker row (stop, open queue).
-    func workItem(forRowId rowId: String) -> WorkItem? {
-        guard let row = cachedRowById[rowId] else { return nil }
-        return WorkItemSessionFolding.Index(store.sharedData.workItemsStore.allItems)
-            .item(workspaceJid: row.workspaceJid, sessionId: row.session.id)
+    /// The work-item index, rebuilt only when the store's items changed.
+    func workItemIndex(revision: UInt64, store workItemsStore: WorkItemsStore) -> WorkItemSessionFolding.Index {
+        if cachedWorkItemIndexRevision == revision { return cachedWorkItemIndex }
+        let index = WorkItemSessionFolding.Index(workItemsStore.allItems)
+        cachedWorkItemIndex = index
+        cachedWorkItemIndexRevision = revision
+        return index
     }
 
     var workItemFoldDefaultsKey: String {
@@ -66,22 +68,28 @@ extension SessionFeedModel {
         calendar: Calendar
     ) -> [SessionFeedRenderedEntry] {
         let children = foldInput.fold.children[row.id] ?? []
-        let tag = SessionFeedVisibility.isWorkItem(row.session)
-            ? WorkItemSessionFolding.standaloneTag(
-                for: foldInput.index.item(workspaceJid: row.workspaceJid, sessionId: row.session.id)
+        var worker: SessionRowWorkerInfo?
+        if SessionFeedVisibility.isWorkItem(row.session) {
+            let item = foldInput.index.item(workspaceJid: row.workspaceJid, sessionId: row.session.id)
+            worker = SessionRowWorkerInfo(
+                tag: WorkItemSessionFolding.standaloneTag(for: item),
+                itemId: item?.id,
+                canStop: item.map { !WorkItemPolicy.isEnded($0) } ?? false,
+                isBusy: item.map { foldInput.busyItemIds.contains($0.id) } ?? false
             )
-            : nil
+        }
         let rowState = liveInput.makeRowViewState(
             for: row,
             showWorkspaceTag: showWorkspaceTag,
             boundaries: boundaries,
             calendar: calendar,
-            workItemTag: tag,
+            worker: worker,
             hasWorkItemFold: !children.isEmpty
         )
         guard !children.isEmpty else { return [.row(rowState)] }
         let lines = liveInput.makeWorkItemFoldEntries(
             parentRowId: row.id,
+            parentTitle: row.session.name,
             children: children,
             expansion: foldInput.expansion,
             busyItemIds: foldInput.busyItemIds,
@@ -93,24 +101,34 @@ extension SessionFeedModel {
 
     /// Asks once per workspace for its work items when a listed worker has none known, so the
     /// worker can fold under its parent (a fresh launch, or a workspace the queue never loaded).
+    /// A load that did not go through (offline, no account yet, a server error) is asked again on
+    /// a later rebuild; a 403 / 404 counts as answered.
     func requestMissingWorkItems(in rows: [SessionFeed.Row], index: WorkItemSessionFolding.Index) {
         var missing: [String] = []
         for row in rows where SessionFeedVisibility.isWorkItem(row.session) {
             let jid = row.workspaceJid
-            guard !requestedWorkItemWorkspaces.contains(jid),
+            guard !requestedWorkItemWorkspaces.contains(jid), !missing.contains(jid),
                   index.item(workspaceJid: jid, sessionId: row.session.id) == nil else { continue }
-            requestedWorkItemWorkspaces.insert(jid)
             missing.append(jid)
         }
         guard !missing.isEmpty else { return }
+        let load: @MainActor (String) async -> Bool
         if let workItemsLoader {
-            for jid in missing { workItemsLoader(jid) }
+            load = workItemsLoader
+        } else if let account = sceneSession?.accountSession {
+            load = { [weak account] jid in
+                await account?.loadWorkItemsForListedWorkers(workspaceJid: jid) ?? false
+            }
+        } else {
             return
         }
-        guard let account = sceneSession?.accountSession else { return }
+        let namespace = loadedWorkItemFoldNamespace
         for jid in missing {
-            Task { [weak account] in
-                await account?.loadWorkspaceWorkItems(workspaceJid: jid, ignoreNotFoundOrForbidden: true)
+            requestedWorkItemWorkspaces.insert(jid)
+            Task { @MainActor [weak self] in
+                let answered = await load(jid)
+                guard let self, !answered, self.loadedWorkItemFoldNamespace == namespace else { return }
+                self.requestedWorkItemWorkspaces.remove(jid)
             }
         }
     }

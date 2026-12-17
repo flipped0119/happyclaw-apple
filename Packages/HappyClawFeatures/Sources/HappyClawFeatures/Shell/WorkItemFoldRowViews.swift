@@ -76,7 +76,7 @@ private struct FoldLeadColumn<Content: View>: View {
 private extension View {
     /// Separator tint of the fold lines. Insets are set where the line enters the `List`
     /// (`WorkItemFoldMetrics.cardInsets`): set here, behind the entry's `switch`, they are lost.
-    func workItemFoldCell(_ isCompactDesktop: Bool, palette: HappyClawPalette) -> some View {
+    func workItemFoldCell(palette: HappyClawPalette) -> some View {
         listRowSeparatorTint(palette.border.opacity(0.6))
     }
 }
@@ -141,7 +141,7 @@ struct WorkItemDisclosureLine: View {
         .accessibilityHint(state.isExpanded ? "收起后台任务" : "展开后台任务")
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier(state.accessibilityId)
-        .workItemFoldCell(isCompactDesktop, palette: palette)
+        .workItemFoldCell(palette: palette)
     }
 
     private var emphasisColor: Color? {
@@ -183,9 +183,10 @@ struct WorkItemEndedToggleLine: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("已结束的后台任务 \(state.count) 个")
         .accessibilityValue(state.accessibilityValue)
+        .accessibilityHint(state.isExpanded ? "收起已结束的任务" : "展开已结束的任务")
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier(state.accessibilityId)
-        .workItemFoldCell(isCompactDesktop, palette: palette)
+        .workItemFoldCell(palette: palette)
     }
 }
 
@@ -215,15 +216,16 @@ struct WorkItemChildRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(state.accessibilityLabel)
         .accessibilityValue(state.detail ?? "")
+        .accessibilityHint(state.accessibilityHint)
         .accessibilityAddTraits(state.isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityIdentifier(state.accessibilityId)
-        .workItemFoldCell(isCompactDesktop, palette: palette)
+        .workItemFoldCell(palette: palette)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if state.canStop {
                 Button {
                     isConfirmingStop = true
                 } label: {
-                    Label(state.isBusy ? "停止中" : "停止", systemImage: "stop.circle.fill")
+                    Label(state.isBusy ? "处理中" : "停止", systemImage: "stop.circle.fill")
                 }
                 .tint(.red)
                 .disabled(state.isBusy)
@@ -239,7 +241,7 @@ struct WorkItemChildRow: View {
                 Button(role: .destructive) {
                     isConfirmingStop = true
                 } label: {
-                    Label(state.isBusy ? "正在停止…" : "停止任务", systemImage: "stop.circle")
+                    Label(state.isBusy ? "处理中…" : "停止任务", systemImage: "stop.circle")
                 }
                 .disabled(state.isBusy)
             }

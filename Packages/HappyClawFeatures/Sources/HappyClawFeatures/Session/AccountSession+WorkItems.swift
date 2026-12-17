@@ -142,6 +142,15 @@ extension AccountSession {
         await requestWorkItem(id: id) { try await $0.fetchWorkItem(id: id) }
     }
 
+    /// Loads a workspace's work items because the conversation list shows workers it has no item
+    /// for. Returns whether the load was answered (a 403 / 404 counts); `false` when nothing could
+    /// be sent (closed, not connected) or the load failed, so the list asks again later.
+    func loadWorkItemsForListedWorkers(workspaceJid: String) async -> Bool {
+        guard !isClosed, apiClient != nil else { return false }
+        await loadWorkspaceWorkItems(workspaceJid: workspaceJid, ignoreNotFoundOrForbidden: true)
+        return !isClosed && workItemsStore.workspaceErrors[workspaceJid] == nil
+    }
+
     /// Stops a work item known to the store (a folded row in the conversation list).
     /// Returns `false` when the item is unknown, so nothing was sent.
     @discardableResult

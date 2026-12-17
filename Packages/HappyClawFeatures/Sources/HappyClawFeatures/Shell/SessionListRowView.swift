@@ -14,6 +14,9 @@ struct SessionListRowCallbacks {
     let onInterrupt: (SessionRowViewState) -> Void
     let onDelete: (SessionRowViewState) -> Void
     var onBindIm: ((SessionRowViewState) -> Void)? = nil
+    /// Stops the task of a worker row (work item id), after the row confirmed.
+    var onStopWorkItem: ((String) -> Void)? = nil
+    var onOpenWorkItemQueue: (() -> Void)? = nil
 }
 
 /// Minimal single-line conversation row (#121 Plan A v2 & #50 render budget).
@@ -26,6 +29,7 @@ struct SessionListRowView: View, Equatable {
     let palette: HappyClawPalette
     let isCompactDesktop: Bool
     let callbacks: SessionListRowCallbacks
+    @State private var isConfirmingStopTask = false
 
     #if DEBUG
     @Environment(\.renderProbeScope) private var renderProbeScope
@@ -73,85 +77,7 @@ struct SessionListRowView: View, Equatable {
         )
         .listRowSeparatorTint(palette.border.opacity(0.6))
         .listRowBackground(rowBackground)
-        .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            Button {
-                callbacks.onTogglePin(state)
-            } label: {
-                Label(
-                    state.isPinned ? "取消置顶" : "置顶",
-                    systemImage: state.isPinned ? "pin.slash.fill" : "pin.fill"
-                )
-            }
-            .tint(.orange)
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if state.isActiveOrStopping {
-                Button {
-                    callbacks.onInterrupt(state)
-                } label: {
-                    Label(state.isStopping ? "停止中" : "中断", systemImage: "stop.circle.fill")
-                }
-                .tint(.red)
-                .disabled(state.isStopping)
-            }
-            Button(role: .destructive) {
-                callbacks.onDelete(state)
-            } label: {
-                Label("删除", systemImage: "trash")
-            }
-            Button {
-                callbacks.onRename(state)
-            } label: {
-                Label("重命名", systemImage: "pencil")
-            }
-            .tint(.indigo)
-        }
-        .contextMenu {
-            if state.isActiveOrStopping {
-                Button {
-                    callbacks.onInterrupt(state)
-                } label: {
-                    Label(state.isStopping ? "正在停止…" : "中断当前生成", systemImage: "stop.circle")
-                }
-                .disabled(state.isStopping)
-                Divider()
-            }
-            Button {
-                callbacks.onTogglePin(state)
-            } label: {
-                Label(state.isPinned ? "取消置顶" : "置顶", systemImage: state.isPinned ? "pin.slash" : "pin")
-            }
-            Button {
-                callbacks.onRename(state)
-            } label: {
-                Label("重命名", systemImage: "pencil")
-            }
-            Button {
-                callbacks.onToggleUnread(state)
-            } label: {
-                Label(state.isUnread ? "标为已读" : "标为未读", systemImage: state.isUnread ? "envelope.open" : "envelope.badge")
-            }
-            if state.workspaceTag != nil {
-                Button {
-                    callbacks.onOpenWorkspace(state)
-                } label: {
-                    Label("打开所在工作区", systemImage: "folder")
-                }
-            }
-            if !state.isWorkspaceReadOnly, state.isImBindable, let onBindIm = callbacks.onBindIm {
-                Button {
-                    onBindIm(state)
-                } label: {
-                    Label("飞书 / IM 绑定", systemImage: "paperplane")
-                }
-            }
-            Divider()
-            Button(role: .destructive) {
-                callbacks.onDelete(state)
-            } label: {
-                Label("删除", systemImage: "trash")
-            }
-        }
+        .modifier(SessionRowActions(state: state, callbacks: callbacks, isConfirmingStopTask: $isConfirmingStopTask))
     }
 
     /// Keeps a readable slice of the preview in narrow columns (iPad sidebar); the tag truncates instead.

@@ -66,7 +66,11 @@ struct MacMinimalSessionFeedView: View {
                     sessionId: row.sessionId,
                     sessionName: row.title
                 )
-            }
+            },
+            onStopWorkItem: { itemId in
+                Task { [account = scene.accountSession] in await account?.stopWorkItem(id: itemId) }
+            },
+            onOpenWorkItemQueue: { scene.openPlatformDestination(.workItems) }
         )
     }
 

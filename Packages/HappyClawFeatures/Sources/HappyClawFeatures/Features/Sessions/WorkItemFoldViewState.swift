@@ -120,6 +120,8 @@ public struct WorkItemChildRowViewState: Identifiable, Equatable, Sendable {
     /// A stop request is in flight.
     public let isBusy: Bool
     public let isLastInGroup: Bool
+    /// The conversation that delegated the task, read by VoiceOver.
+    public let parentTitle: String
 
     public var seqLabel: String? { seq > 0 ? "#\(seq)" : nil }
     public var isEnded: Bool { phase == .ended }
@@ -134,6 +136,8 @@ public struct WorkItemChildRowViewState: Identifiable, Equatable, Sendable {
     public var accessibilityId: String {
         UnifiedFeedOrdering.accessibilityIdentifier(workspaceJid: workspaceJid, sessionId: sessionId)
     }
+
+    public var accessibilityHint: String { "由「\(parentTitle)」派出，轻点两下打开任务会话" }
 }
 
 /// "已结束 2": hides finished workers in an expanded group that still has unfinished ones.
@@ -161,6 +165,7 @@ extension SessionRowLiveInput {
     /// Lines under `parentRowId` for its folded children (`WorkItemSessionFolding.lines`).
     func makeWorkItemFoldEntries(
         parentRowId: String,
+        parentTitle: String,
         children: [WorkItemSessionFolding.Child],
         expansion: WorkItemFoldExpansion,
         busyItemIds: Set<String>,
@@ -193,7 +198,8 @@ extension SessionRowLiveInput {
                 ))
             case .child(let child):
                 return .child(makeWorkItemChildState(
-                    child, parentRowId: parentRowId, isBusy: busyItemIds.contains(child.item.id),
+                    child, parentRowId: parentRowId, parentTitle: parentTitle,
+                    isBusy: busyItemIds.contains(child.item.id),
                     isLast: isLast, boundaries: boundaries, calendar: calendar
                 ))
             }
@@ -203,6 +209,7 @@ extension SessionRowLiveInput {
     private func makeWorkItemChildState(
         _ child: WorkItemSessionFolding.Child,
         parentRowId: String,
+        parentTitle: String,
         isBusy: Bool,
         isLast: Bool,
         boundaries: SessionTimeDisplay.Boundaries,
@@ -211,7 +218,11 @@ extension SessionRowLiveInput {
         let row = child.row
         let runtimeKey = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
         let presentation = WorkItemPolicy.presentation(for: child.item)
-        let timestamp = row.activityTimestamp > 0 ? row.activityTimestamp : SessionTimestampCache.shared.time(of: row.session)
+        // The time the children are ordered by (the task's last change), else the session's.
+        let itemTime = WorkItemSessionFolding.updatedTime(child.item)
+        let timestamp = itemTime > 0
+            ? itemTime
+            : (row.activityTimestamp > 0 ? row.activityTimestamp : SessionTimestampCache.shared.time(of: row.session))
         let title = child.item.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let detail = child.phase == .ended ? nil : SessionPreviewText.plain(presentation.previewText)
         return WorkItemChildRowViewState(
@@ -223,7 +234,8 @@ extension SessionRowLiveInput {
             itemId: child.item.id,
             seq: child.item.seq,
             title: title.isEmpty ? row.session.name : title,
-            stageLabel: isBusy && child.phase != .ended ? "停止中" : presentation.stageLabel,
+            // Any request in flight (stop, approve) shows as 处理中 until the item updates.
+            stageLabel: isBusy && child.phase != .ended ? "处理中" : presentation.stageLabel,
             symbolName: presentation.symbolName,
             tone: presentation.tone,
             showsActivityDot: presentation.showsActivityDot,
@@ -232,7 +244,8 @@ extension SessionRowLiveInput {
             phase: child.phase,
             isSelected: selectedKey == runtimeKey,
             isBusy: isBusy,
-            isLastInGroup: isLast
+            isLastInGroup: isLast,
+            parentTitle: parentTitle
         )
     }
 }

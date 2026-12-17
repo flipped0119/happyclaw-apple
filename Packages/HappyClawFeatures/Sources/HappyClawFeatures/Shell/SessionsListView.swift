@@ -119,7 +119,11 @@ struct SessionsListContentView: View {
             onDelete: { row in
                 guard let full = feedModel.session(for: row.id) else { return }
                 sessionPendingDelete = (full.workspaceJid, full.session)
-            }
+            },
+            onStopWorkItem: { itemId in
+                Task { [account = scene.accountSession] in await account?.stopWorkItem(id: itemId) }
+            },
+            onOpenWorkItemQueue: { scene.openPlatformDestination(.workItems) }
         )
     }
 

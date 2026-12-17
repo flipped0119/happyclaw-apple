@@ -144,7 +144,7 @@ public enum SessionFeed {
         public var conversations = 0
         public var automationRuns = 0
         public var spawns = 0
-        /// Work-item worker rows (listed; the list folds most under their parent).
+        /// Work-item worker rows (listed, folded under their parent; not part of `listed`).
         public var workItems = 0
         /// Some workspace in scope still has server pages.
         public var hasUnloaded = false
@@ -152,7 +152,7 @@ public enum SessionFeed {
         public init() {}
 
         /// Rows the list shows when nothing is held back by paging.
-        public var listed: Int { conversations + automationRuns + spawns + workItems }
+        public var listed: Int { conversations + automationRuns + spawns }
     }
 
     public struct Snapshot: Equatable, Sendable {

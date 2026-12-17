@@ -142,6 +142,21 @@ struct WorkflowTests {
         #expect(account.workItemsStore.busyItemIDs.isEmpty)
         transport.statusBodyHandler = nil
     }
+    @Test func listedWorkerLoadReportsWhetherItWasAnswered() async {
+        let store = makeStore()
+        let account = AccountSession(transports: store.transports, store: store)
+        account.workItemsStore.throttleInterval = 0
+        transport.statusBodyHandler = { _ in (500, #"{"error":"busy"}"#) }
+        #expect(await account.loadWorkItemsForListedWorkers(workspaceJid: "web:w") == false)
+        transport.statusBodyHandler = { _ in (404, #"{"error":"not found"}"#) }
+        #expect(await account.loadWorkItemsForListedWorkers(workspaceJid: "web:w"))
+        transport.statusBodyHandler = { _ in (200, #"{"items":[{"id":"i","title":"任务","status":"open","agentId":"wk","workspaceJid":"web:w"}]}"#) }
+        #expect(await account.loadWorkItemsForListedWorkers(workspaceJid: "web:w"))
+        #expect(account.workItemsStore.itemsByWorkspace["web:w"]?.map(\.id) == ["i"])
+        store.apiClient = nil
+        #expect(await account.loadWorkItemsForListedWorkers(workspaceJid: "web:w") == false)
+        transport.statusBodyHandler = nil
+    }
     @Test func liveRunStatusWinsOverInFlightLedgerFetch() async {
         let store = makeStore()
         store.sharedData.automationsStore.replaceItems([AutomationItem(id: "a", name: "任务")])

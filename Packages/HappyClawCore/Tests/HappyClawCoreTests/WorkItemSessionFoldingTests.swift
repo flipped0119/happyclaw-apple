@@ -72,8 +72,18 @@ struct WorkItemSessionFoldingTests {
         #expect(children.map(\.row.session.id) == ["w-ask", "w-run"])
         #expect(children.map(\.phase) == [.needsYou, .active])
         #expect(result.standalone.isEmpty)
-        #expect(result.foldedRowIds == [rows[0].id, rows[2].id])
         #expect(!result.isEmpty)
+    }
+
+    @Test("A worker whose parent is outside the drawn cut stays on its own")
+    func ineligibleParent() {
+        let rows = [Self.worker("w", minute: 30), Self.row("visible", minute: 20), Self.row("cut", minute: 10)]
+        let index = WorkItemSessionFolding.Index([Self.item("i", worker: "w", origin: "cut", stage: "answer", seq: 6)])
+        let limited = WorkItemSessionFolding.fold(rows, index: index, eligibleParents: [rows[0].id, rows[1].id])
+        #expect(limited.children.isEmpty)
+        #expect(limited.standalone[rows[0].id]??.seq == 6)
+        let unlimited = WorkItemSessionFolding.fold(rows, index: index)
+        #expect(unlimited.children[rows[2].id]?.count == 1)
     }
 
     @Test("Workers stay on their own when the parent cannot hold them")

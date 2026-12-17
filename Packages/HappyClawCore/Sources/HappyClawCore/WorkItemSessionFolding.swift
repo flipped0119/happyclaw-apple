@@ -106,11 +106,6 @@ public enum WorkItemSessionFolding {
         public init() {}
 
         public var isEmpty: Bool { children.isEmpty }
-
-        /// Every folded child row id.
-        public var foldedRowIds: Set<String> {
-            Set(children.values.flatMap { $0.map(\.id) })
-        }
     }
 
     /// Splits `rows` (display order) into top-level rows and folded children.
@@ -118,10 +113,15 @@ public enum WorkItemSessionFolding {
     /// A parent must take a line of its own and must not be a worker itself (one level, like
     /// persona's flattened nesting): a run folded into an automation group, or a worker that
     /// delegated again, would hide its children.
-    public static func fold(_ rows: [SessionFeed.Row], index: Index) -> Result {
+    ///
+    /// `eligibleParents` limits parents to rows the list draws (the paged cut): a worker whose
+    /// parent is cut off stays a row of its own instead of folding under a row nobody sees.
+    /// `nil` lets every row be a parent.
+    public static func fold(_ rows: [SessionFeed.Row], index: Index, eligibleParents: Set<String>? = nil) -> Result {
         var result = Result()
         var parentRowIdByKey: [String: String] = [:]
-        for row in rows where row.takesOwnLine && !SessionFeedVisibility.isWorkItem(row.session) {
+        for row in rows where row.takesOwnLine && !SessionFeedVisibility.isWorkItem(row.session)
+            && eligibleParents.map({ $0.contains(row.id) }) ?? true {
             parentRowIdByKey["\(row.workspaceJid)::\(row.session.id)"] = row.id
         }
         var collected: [String: [Child]] = [:]
@@ -157,7 +157,9 @@ public enum WorkItemSessionFolding {
         }
     }
 
-    private static func updatedTime(_ item: WorkItem) -> TimeInterval {
+    /// When the item last changed (its update, else its end); `0` when neither parses. Children
+    /// are ordered and labelled by this time.
+    public static func updatedTime(_ item: WorkItem) -> TimeInterval {
         let raw = item.updatedAt ?? item.endedAt
         return WorkItemPolicy.parseTimestamp(raw)?.timeIntervalSince1970 ?? 0
     }

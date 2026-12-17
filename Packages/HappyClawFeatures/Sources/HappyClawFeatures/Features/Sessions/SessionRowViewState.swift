@@ -21,6 +21,23 @@ public enum SessionRowTrailingStatus: Equatable, Hashable, Sendable {
     }
 }
 
+/// What a worker row outside a fold shows and offers: its "#N 后台任务" tag, and stopping its task
+/// in place of the conversation actions (pin, rename, delete, interrupt) that do not fit a worker.
+public struct SessionRowWorkerInfo: Equatable, Hashable, Sendable {
+    public let tag: String
+    /// The work item, when known.
+    public let itemId: String?
+    public let canStop: Bool
+    public let isBusy: Bool
+
+    public init(tag: String, itemId: String?, canStop: Bool, isBusy: Bool) {
+        self.tag = tag
+        self.itemId = itemId
+        self.canStop = canStop
+        self.isBusy = isBusy
+    }
+}
+
 /// Precomputed, pure-value render state for a single minimal conversation row.
 ///
 /// Row views take only this value (`Equatable`) and callbacks; they never touch `AppStore`,
@@ -47,8 +64,10 @@ public struct SessionRowViewState: Identifiable, Equatable, Sendable {
     public let isImBindable: Bool
     public let isWorkspaceReadOnly: Bool
     public let accessibilityId: String
-    /// "#12 后台任务" on a worker row shown outside a fold (orphan, search, status filter).
-    public var workItemTag: String? = nil
+    /// A worker row shown outside a fold (orphan, search, status filter): its tag and actions.
+    public var worker: SessionRowWorkerInfo? = nil
+    /// "#12 后台任务" on a worker row shown outside a fold.
+    public var workItemTag: String? { worker?.tag }
     /// Fold lines for background-task workers follow this row in the same group.
     public var hasWorkItemFold = false
 
@@ -196,7 +215,7 @@ struct SessionRowLiveInput: Equatable, Sendable {
         showWorkspaceTag: Bool,
         boundaries: SessionTimeDisplay.Boundaries,
         calendar: Calendar,
-        workItemTag: String? = nil,
+        worker: SessionRowWorkerInfo? = nil,
         hasWorkItemFold: Bool = false
     ) -> SessionRowViewState {
         let runtimeKey = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
@@ -227,7 +246,7 @@ struct SessionRowLiveInput: Equatable, Sendable {
                 workspaceJid: row.workspaceJid,
                 sessionId: row.session.id
             ),
-            workItemTag: workItemTag,
+            worker: worker,
             hasWorkItemFold: hasWorkItemFold
         )
     }

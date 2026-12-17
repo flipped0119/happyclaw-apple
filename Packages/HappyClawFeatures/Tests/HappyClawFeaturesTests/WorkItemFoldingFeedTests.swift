@@ -73,7 +73,7 @@ struct WorkItemFoldingFeedTests {
 
     private func makeModel(_ store: AppStore, defaults: UserDefaults) -> SessionFeedModel {
         let model = SessionFeedModel(store: store, userDefaults: defaults)
-        model.workItemsLoader = { _ in }
+        model.workItemsLoader = { _ in true }
         model.sync(now: Self.fixedNow, calendar: Self.utc)
         return model
     }
@@ -115,6 +115,7 @@ struct WorkItemFoldingFeedTests {
         #expect(rowState(model, "p")?.hasWorkItemFold == true)
         #expect(rowState(model, "p")?.workItemTag == nil)
         #expect(rowState(model, "w-orphan")?.workItemTag == "#8 后台任务")
+        #expect(rowState(model, "w-orphan")?.worker == SessionRowWorkerInfo(tag: "#8 后台任务", itemId: "orphan", canStop: true, isBusy: false))
         let line = try #require(disclosure(model))
         #expect(line.title == "后台任务 4")
         #expect(line.emphasis == .needsYou)
@@ -220,18 +221,27 @@ struct WorkItemFoldingFeedTests {
     }
 
     @Test("A worker without a known work item asks for its workspace once and shows on its own")
-    func missingWorkItemLoadsOnce() throws {
+    func missingWorkItemLoadsOnce() async throws {
         let (store, defaults) = try makeStore()
         store.sessionsByWorkspace[Self.jid, default: []].append(Self.session("w-new", minutesAgo: 8, worker: true))
         let model = SessionFeedModel(store: store, userDefaults: defaults)
-        var requested: [String] = []
-        model.workItemsLoader = { requested.append($0) }
+        let calls = AsyncStream.makeStream(of: String.self)
+        model.workItemsLoader = { jid in
+            calls.continuation.yield(jid)
+            return true
+        }
+        var iterator = calls.stream.makeAsyncIterator()
         model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(await iterator.next() == Self.jid)
         model.query = "x"
         model.query = ""
         model.sync(now: Self.fixedNow.addingTimeInterval(120), calendar: Self.utc)
-        #expect(requested == [Self.jid])
+        // A second request would have been enqueued by now; none was.
+        for _ in 0..<20 { await Task.yield() }
+        calls.continuation.finish()
+        #expect(await iterator.next() == nil)
         #expect(rowState(model, "w-new")?.workItemTag == "后台任务")
+        #expect(rowState(model, "w-new")?.worker?.canStop == false)
         // Once the item arrives it folds.
         store.handleSocketEvent(.workItemUpdated(
             Self.item("new", worker: "w-new", origin: "p", stage: "working", seq: 9, minutesAgo: 8)
@@ -239,6 +249,48 @@ struct WorkItemFoldingFeedTests {
         model.sync(now: Self.fixedNow.addingTimeInterval(120), calendar: Self.utc)
         #expect(rowState(model, "w-new") == nil)
         #expect(disclosure(model)?.total == 5)
+    }
+
+    @Test("A load that did not go through is asked again on a later rebuild")
+    func failedLoadRetries() async throws {
+        let (store, defaults) = try makeStore()
+        store.sessionsByWorkspace[Self.jid, default: []].append(Self.session("w-new", minutesAgo: 8, worker: true))
+        let model = SessionFeedModel(store: store, userDefaults: defaults)
+        let calls = AsyncStream.makeStream(of: String.self)
+        var answers = [false, true]
+        model.workItemsLoader = { jid in
+            calls.continuation.yield(jid)
+            return answers.isEmpty ? true : answers.removeFirst()
+        }
+        var iterator = calls.stream.makeAsyncIterator()
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(await iterator.next() == Self.jid)
+        // The failed answer releases the workspace once its task resumes on the main actor.
+        for _ in 0..<100 where model.requestedWorkItemWorkspaces.contains(Self.jid) { await Task.yield() }
+        #expect(!model.requestedWorkItemWorkspaces.contains(Self.jid))
+        model.query = "x"
+        model.query = ""
+        #expect(await iterator.next() == Self.jid)
+        #expect(model.requestedWorkItemWorkspaces.contains(Self.jid))
+    }
+
+    @Test("A worker whose parent is past the paged cut stays a tagged row, not a hidden child")
+    func parentPastCut() throws {
+        let (store, defaults) = try makeStore()
+        // 30 newer conversations push p past the first screenful (25 lines).
+        let newer = (0..<30).map { Self.session("c\($0)", minutesAgo: -100 + $0) }
+        let worker = Self.session("w-late", minutesAgo: -200, worker: true)
+        store.sessionsByWorkspace[Self.jid] = [worker] + newer + (store.sessionsByWorkspace[Self.jid] ?? [])
+        store.handleSocketEvent(.workItemUpdated(
+            Self.item("late", worker: "w-late", origin: "p", stage: "answer", seq: 11, minutesAgo: -200)
+        ))
+        let model = makeModel(store, defaults: defaults)
+        #expect(!labels(model).contains("row:p"))
+        #expect(rowState(model, "w-late")?.workItemTag == "#11 后台任务")
+        // Its question still rises into 等你回复 on its own.
+        let lifted = SessionFeedRenderedSection.liftingWaiting(model.renderedSections)
+        #expect(lifted.first?.bucket == .needsYou)
+        #expect(lifted.first?.entries.map(\.id).contains("\(Self.jid)::w-late") == true)
     }
 
     @Test("A waiting child lifts its whole group into 等你回复, kept together")
@@ -260,20 +312,74 @@ struct WorkItemFoldingFeedTests {
         #expect(SessionFeedRenderedSection.liftingWaiting(model.renderedSections).first?.bucket != .needsYou)
     }
 
-    @Test("A live change of the parent patches in place; one of a child rebuilds the fold")
+    @Test("A waiting parent with a waiting child lifts once, with its fold lines")
+    func waitingParentAndChildLiftOnce() throws {
+        let (store, defaults) = try makeStore()
+        store.sharedData.waitingQuestionSessionKeys.insert(SessionAddress.runtimeJid(workspaceJid: Self.jid, sessionId: "p"))
+        let model = makeModel(store, defaults: defaults)
+        let lifted = SessionFeedRenderedSection.liftingWaiting(model.renderedSections)
+        #expect(lifted.first?.entries.map(\.id) == [parentRowId, "\(parentRowId)::work-items", "\(Self.jid)::w-ask"])
+        let ids = lifted.flatMap(\.entries).map(\.id)
+        #expect(Set(ids).count == ids.count)
+    }
+
+    @Test("Another account reads its own expansion")
+    func expansionPerAccount() throws {
+        let (store, defaults) = try makeStore()
+        store.sharedData.identityNamespace = "account-a"
+        let model = makeModel(store, defaults: defaults)
+        model.toggleWorkItemFold(parentRowId)
+        #expect(labels(model).contains("fold▾"))
+        store.sharedData.identityNamespace = "account-b"
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(labels(model).contains("fold▸"))
+        store.sharedData.identityNamespace = "account-a"
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(labels(model).contains("fold▾"))
+    }
+
+    @Test("A live patch keeps the fold fields of the parent and the worker tag")
     func liveChangesKeepFoldConsistent() throws {
         let (store, defaults) = try makeStore()
         let model = makeModel(store, defaults: defaults)
+        let rebuilds = model.fullRebuildCount
         let parentKey = SessionAddress.runtimeJid(workspaceJid: Self.jid, sessionId: "p")
-        store.sharedData.streamingSessionKeys.insert(parentKey)
+        let orphanKey = SessionAddress.runtimeJid(workspaceJid: Self.jid, sessionId: "w-orphan")
+        store.sharedData.streamingSessionKeys.formUnion([parentKey, orphanKey])
+        store.selectedWorkspaceJid = Self.jid
+        store.selectedSessionId = "p"
         model.sync(now: Self.fixedNow, calendar: Self.utc)
+        // Patched in place (no rebuild), fold fields carried over.
+        #expect(model.fullRebuildCount == rebuilds)
         #expect(rowState(model, "p")?.trailingStatus == .running)
+        #expect(rowState(model, "p")?.isSelected == true)
+        #expect(rowState(model, "p")?.hasWorkItemFold == true)
+        #expect(rowState(model, "w-orphan")?.workItemTag == "#8 后台任务")
         #expect(labels(model).prefix(3) == ["row:p", "fold▸", "child:w-ask"])
-        // Stopping a child marks it busy and rebuilds its line.
+        // A change touching a folded child rebuilds.
         let childKey = SessionAddress.runtimeJid(workspaceJid: Self.jid, sessionId: "w-ask")
         store.sharedData.stoppingSessionKeys.insert(childKey)
         model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(model.fullRebuildCount == rebuilds + 1)
         #expect(labels(model).prefix(3) == ["row:p", "fold▸", "child:w-ask"])
+    }
+
+    @Test("Load more takes the full rebuild while workers are listed, so new workers fold or get tagged")
+    func loadMoreWithWorkers() throws {
+        let (store, defaults) = try makeStore()
+        let older = (0..<40).map { Self.session("old\($0)", minutesAgo: 100 + $0) }
+        let lateWorker = Self.session("w-older", minutesAgo: 200, worker: true)
+        store.sessionsByWorkspace[Self.jid, default: []].append(contentsOf: older + [lateWorker])
+        store.handleSocketEvent(.workItemUpdated(
+            Self.item("older", worker: "w-older", origin: "gone", stage: "working", seq: 12, minutesAgo: 200)
+        ))
+        let model = makeModel(store, defaults: defaults)
+        #expect(rowState(model, "w-older") == nil)
+        let appends = model.incrementalAppendCount
+        model.needMore()
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(model.incrementalAppendCount == appends)
+        #expect(rowState(model, "w-older")?.workItemTag == "#12 后台任务")
     }
 }
 #endif

@@ -177,7 +177,8 @@ struct SessionFeedTests {
         #expect(counts.workItems == 95)
         #expect(counts.automationRuns == 100)
         #expect(counts.conversations == 55)
-        #expect(counts.listed == 250)
+        // "仅搜索已加载的 N 个对话" counts conversations, runs and spawns, not workers.
+        #expect(counts.listed == 155)
         #expect(!counts.hasUnloaded)
         // 55 conversations and the pinned-less automation runs never count; workers do not either.
         #expect(snapshot.lineCount == 55)

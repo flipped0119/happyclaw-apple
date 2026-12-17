@@ -99,13 +99,19 @@ public final class SessionFeedModel {
     @ObservationIgnored private var cachedCalendar: Calendar = .current
     /// Background-task folding of the last full rebuild (empty while searching or filtering).
     @ObservationIgnored var cachedFold = WorkItemSessionFolding.Result()
+    /// The last full rebuild listed worker rows (folded or tagged), so the tail-append path,
+    /// which knows neither, must not run.
+    @ObservationIgnored var cachedHasWorkerRows = false
+    @ObservationIgnored var cachedWorkItemIndex = WorkItemSessionFolding.Index()
+    @ObservationIgnored var cachedWorkItemIndexRevision: UInt64?
     /// Runtime keys of every folded child; a live change to one rebuilds instead of patching.
     @ObservationIgnored var cachedFoldRuntimeKeys: Set<String> = []
     @ObservationIgnored var loadedWorkItemFoldNamespace: String?
     /// Workspaces whose work items this list asked for once because a worker had no known item.
     @ObservationIgnored var requestedWorkItemWorkspaces: Set<String> = []
-    /// Loads one workspace's work items; `nil` uses the scene's account session.
-    @ObservationIgnored var workItemsLoader: (@MainActor (String) -> Void)?
+    /// Loads one workspace's work items and says whether the load went through; `nil` uses the
+    /// scene's account session. A load that did not go through is asked again on a later rebuild.
+    @ObservationIgnored var workItemsLoader: (@MainActor (String) async -> Bool)?
 
     private struct SourceKey: Equatable {
         let sessionsRevision: UInt64
@@ -114,7 +120,7 @@ public final class SessionFeedModel {
         let promotePinned: Bool
         let expandedGroupIds: Set<String>
         let statusFilter: SessionStatusFilter
-        let workItems: WorkItemSessionFolding.Index
+        let workItemsRevision: UInt64
         let workItemFold: WorkItemFoldExpansion
         let busyWorkItemIds: Set<String>
     }
@@ -263,7 +269,8 @@ public final class SessionFeedModel {
         let liveInput = captureLiveInput()
         let revision = store.sharedData.sessionsRevision
         let workItemsStore = store.sharedData.workItemsStore
-        let workItemIndex = WorkItemSessionFolding.Index(workItemsStore.allItems)
+        let workItemsRevision = workItemsStore.allItemsRevision
+        let workItemIndex = workItemIndex(revision: workItemsRevision, store: workItemsStore)
         let busyWorkItemIds = workItemsStore.busyItemIDs
 
         let sourceKey = SourceKey(
@@ -273,7 +280,7 @@ public final class SessionFeedModel {
             promotePinned: promotePinned,
             expandedGroupIds: expandedGroupIds,
             statusFilter: statusFilter,
-            workItems: workItemIndex,
+            workItemsRevision: workItemsRevision,
             workItemFold: workItemFold,
             busyWorkItemIds: busyWorkItemIds
         )
@@ -307,7 +314,7 @@ public final class SessionFeedModel {
            limit > cachedLimit,
            !isSearching,
            statusFilter == .all,
-           cachedFold.isEmpty,
+           !cachedHasWorkerRows,
            let snap = cachedSnapshot {
             let newPrefix = SessionFeed.prefix(snap.rows, lines: limit)
             if newPrefix.count > cachedPrefixRows.count {
@@ -364,14 +371,19 @@ public final class SessionFeedModel {
         )
         let filter = statusFilter
         // Search and status filters stay flat; the plain list folds workers under their parent.
-        let fold = filter == .all && !isSearching
-            ? WorkItemSessionFolding.fold(snap.rows, index: workItemIndex)
-            : WorkItemSessionFolding.Result()
+        // Only rows inside the paged cut can be parents: a worker whose parent is cut off stays
+        // a tagged row instead of vanishing under a row nobody sees.
+        var fold = WorkItemSessionFolding.Result()
         let prefixRows: [SessionFeed.Row]
         if filter != .all {
             prefixRows = snap.rows.filter { liveInput.statusCategory(for: $0) == filter }
+        } else if isSearching {
+            prefixRows = snap.rows
         } else {
-            prefixRows = isSearching ? snap.rows : SessionFeed.prefix(fold.rows, lines: limit)
+            let cut = SessionFeed.prefix(snap.rows, lines: limit)
+            let cutIds = Set(cut.map(\.id))
+            fold = WorkItemSessionFolding.fold(snap.rows, index: workItemIndex, eligibleParents: cutIds)
+            prefixRows = fold.rows.filter { cutIds.contains($0.id) }
         }
         var grouped = SessionFeedGrouping.sections(
             prefixRows,
@@ -418,6 +430,7 @@ public final class SessionFeedModel {
         cachedLimit = limit
         cachedLiveInput = liveInput
         cachedFold = fold
+        cachedHasWorkerRows = snap.counts.workItems > 0
         cachedFoldRuntimeKeys = Set(fold.children.values.flatMap { children in
             children.map { SessionAddress.runtimeJid(workspaceJid: $0.row.workspaceJid, sessionId: $0.row.session.id) }
         })

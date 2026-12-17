@@ -59,6 +59,8 @@ final class WorkItemsStore {
     private(set) var isLoadingAllWorkspaces: Bool = false
     /// Cached cross-workspace deduplicated view of all known work items, sorted by `updatedAt` descending.
     private(set) var allItems: [WorkItem] = []
+    /// Bumps whenever `allItems` changes, so readers can cache derived indexes cheaply.
+    private(set) var allItemsRevision: UInt64 = 0
 
     @ObservationIgnored private var reads: [String: Read] = [:]
     @ObservationIgnored private(set) var trailingTasks: [String: Task<Void, Never>] = [:]
@@ -202,6 +204,7 @@ final class WorkItemsStore {
         itemsByWorkspace = [:]
         ungroupedItemsByID = [:]
         allItems = []
+        allItemsRevision &+= 1
         workspaceErrors = [:]
         detailErrors = [:]
         busyItemIDs = []
@@ -416,7 +419,10 @@ final class WorkItemsStore {
             ungroupedItems: Array(ungroupedItemsByID.values),
             latestByID: detailsByID
         )
-        if next != allItems { allItems = next }
+        if next != allItems {
+            allItems = next
+            allItemsRevision &+= 1
+        }
     }
 
     private func updateWaitingAnswerKeys() {
