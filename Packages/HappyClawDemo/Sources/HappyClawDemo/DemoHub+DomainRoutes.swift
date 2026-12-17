@@ -158,29 +158,36 @@ extension DemoHub {
         }
         if tail.count == 1, (tail[0] == "approve" || tail[0] == "stop"), method == "POST" {
             let approve = tail[0] == "approve"
+            let now = isoNow()
             let updated: WorkItem? = lock.withLock {
                 guard let idx = state.workItems.firstIndex(where: { $0.id == id }) else { return nil }
                 let old = state.workItems[idx]
                 let next = WorkItem(
                     id: old.id,
                     title: old.title,
-                    status: approve ? "running" : "ended",
+                    status: approve ? "open" : "ended",
                     workspaceName: old.workspaceName,
                     summary: approve ? "已批准执行（DemoHub）" : "已拒绝并停止（DemoHub）",
-                    updatedAt: isoNow(),
+                    updatedAt: now,
                     workspaceJid: old.workspaceJid,
                     agentId: old.agentId,
-                    stage: approve ? "working" : "cancelled",
+                    stage: approve ? "working" : "stopped",
                     attention: nil,
                     origin: old.origin,
                     originAgentId: old.originAgentId,
-                    endedAt: approve ? nil : isoNow(),
+                    endedAt: approve ? nil : now,
                     seq: old.seq
                 )
                 state.workItems[idx] = next
                 return next
             }
             guard let updated else { return jsonError(url, status: 404, message: "Work item not found") }
+            if let data = try? JSONEncoder().encode(updated),
+               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                var frame: [String: Any] = ["type": "work_item_updated", "item": dict]
+                if let jid = updated.workspaceJid { frame["workspaceJid"] = jid }
+                broadcastWSFrame(frame)
+            }
             return encodableOK(url, WorkItemEnvelope(item: updated))
         }
         return jsonError(url, status: 404, message: "Unsupported work item route")

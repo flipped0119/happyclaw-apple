@@ -38,7 +38,7 @@ extension AccountSession {
     }
 
     func loadAutomationTab(force: Bool = false) async {
-        await store.loadAutomationsAndWorkItemsIfNeeded(force: force)
+        await loadWorkItemsQueue(force: force)
     }
 
     func loadAutomationRuns(id: String) async {

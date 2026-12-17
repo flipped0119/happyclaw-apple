@@ -235,7 +235,7 @@ struct PlatformHubView: View {
         case .workItems:
             guard let account = scene.accountSession, !account.isClosed,
                   store.loadedPlatformCounts.contains(destination) else { return "—" }
-            return "\(account.workItemsStore.items.count)"
+            return "\(account.workItemsStore.needsMeItems.count)"
         case .appearance:
             let appearance = scene.environment.preferences.appearance
             return appearance.separateLightDarkThemes ? "日夜独立" : appearance.colorScheme.displayName

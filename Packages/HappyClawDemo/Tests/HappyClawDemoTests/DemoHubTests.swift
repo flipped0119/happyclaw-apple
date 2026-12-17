@@ -176,7 +176,8 @@ struct DemoHubTests {
         let workItems = try await client.fetchWorkItems()
         #expect(!workItems.isEmpty)
         let approved = try await client.actOnWorkItem(id: workItems[0].id, approve: true)
-        #expect(approved.status == "running")
+        #expect(approved.status == "open")
+        #expect(approved.stage == "working")
 
         let memories = try await client.fetchMemoryItems(workspaceJid: homeJid)
         #expect(!memories.isEmpty)
@@ -460,5 +461,55 @@ struct DemoHubTests {
         }
         #expect(sawAck)
         #expect(hub.recordedWebSocketRequests.count == 1)
+    }
+
+    @Test("DemoHub work-items 路由语义与真实服务端对齐（needs=me 过滤、工作区全量查询、状态筛选与审批/停止流转）", .timeLimit(.minutes(1)))
+    func demoHubWorkItemsRoutesMatchServerContract() async throws {
+        let hub = DemoHub(configuration: DemoHub.Configuration(replyStepDelayMs: 0))
+        let client = hub.makeAPIClient()
+
+        // GET /api/work-items without needs=me rejects with 400 like real server
+        let badReq = URLRequest(url: URL(string: DemoHub.baseURL.absoluteString + "/api/work-items")!)
+        let (_, badHTTP) = try await hub.send(badReq)
+        #expect(badHTTP.statusCode == 400)
+
+        // GET /api/work-items?needs=me returns only needs-person items (approval + answer)
+        let needsMe = try await client.fetchWorkItems()
+        #expect(Set(needsMe.map(\.id)) == ["wi-1", "wi-4"])
+        #expect(needsMe.allSatisfy { WorkItemPolicy.needsPerson($0) })
+
+        // GET /api/workspaces/:jid/work-items returns running + ended items in updatedAt desc order
+        let homeItems = try await client.fetchWorkspaceWorkItems(workspaceJid: "web:home", limit: 50)
+        #expect(homeItems.map(\.id) == ["wi-2", "wi-3"])
+
+        let homeOpen = try await client.fetchWorkspaceWorkItems(workspaceJid: "web:home", status: "open", limit: 50)
+        #expect(homeOpen.map(\.id) == ["wi-2"])
+        let homeEnded = try await client.fetchWorkspaceWorkItems(workspaceJid: "web:home", status: "ended", limit: 50)
+        #expect(homeEnded.map(\.id) == ["wi-3"])
+        let homeLimited = try await client.fetchWorkspaceWorkItems(workspaceJid: "web:home", limit: 1)
+        #expect(homeLimited.map(\.id) == ["wi-2"])
+
+        // Invalid status query returns 400; non-web workspace returns 404
+        let invalidStatusReq = URLRequest(url: URL(string: DemoHub.baseURL.absoluteString + "/api/workspaces/web:home/work-items?status=bogus")!)
+        let (_, invalidStatusHTTP) = try await hub.send(invalidStatusReq)
+        #expect(invalidStatusHTTP.statusCode == 400)
+
+        let nonWebReq = URLRequest(url: URL(string: DemoHub.baseURL.absoluteString + "/api/workspaces/feishu:oc_ops_daily/work-items")!)
+        let (_, nonWebHTTP) = try await hub.send(nonWebReq)
+        #expect(nonWebHTTP.statusCode == 404)
+
+        // Approving wi-1 transitions to open/working: leaves needs=me, stays in workspace list
+        let approved = try await client.actOnWorkItem(id: "wi-1", approve: true)
+        #expect(approved.status == "open" && approved.stage == "working")
+        #expect(try await client.fetchWorkItems().map(\.id) == ["wi-4"])
+        let iosItems = try await client.fetchWorkspaceWorkItems(workspaceJid: "web:ios-redesign", limit: 50)
+        #expect(iosItems.first(where: { $0.id == "wi-1" })?.stage == "working")
+
+        // Stopping wi-2 transitions to ended/stopped with consistent timestamps
+        let stopped = try await client.actOnWorkItem(id: "wi-2", approve: false)
+        #expect(stopped.status == "ended" && stopped.stage == "stopped")
+        #expect(stopped.updatedAt == stopped.endedAt)
+        let homeEndedAfterStop = try await client.fetchWorkspaceWorkItems(workspaceJid: "web:home", status: "ended", limit: 50)
+        #expect(Set(homeEndedAfterStop.map(\.id)) == ["wi-2", "wi-3"])
     }
 }

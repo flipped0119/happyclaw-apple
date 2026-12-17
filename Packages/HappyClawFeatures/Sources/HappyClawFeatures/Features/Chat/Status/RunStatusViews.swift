@@ -20,34 +20,51 @@ struct DelegatedTasksStripView: View {
         let items = scene.activeSessionDelegations
         let loadError = scene.workspaceWorkItemsError
         if !items.isEmpty || loadError != nil {
-            let openCount = items.filter(\.isOpen).count
+            let openCount = items.filter { !WorkItemPolicy.isEnded($0) }.count
             VStack(alignment: .leading, spacing: 6) {
-                Button {
-                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                        isExpanded.toggle()
+                HStack(spacing: 6) {
+                    Button {
+                        withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                            isExpanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "square.stack.3d.up.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(palette.accent)
+                            Text("后台任务")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.textSecondary)
+                            if openCount > 0 {
+                                Text("· \(openCount) 个进行中")
+                                    .font(.caption2.monospacedDigit().weight(.medium))
+                                    .foregroundStyle(palette.accent)
+                            }
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .hcFont(.micro, weight: .semibold)
+                                .foregroundStyle(palette.textMuted)
+                                .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        }
+                        .contentShape(Rectangle())
                     }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "square.stack.3d.up.fill")
+                    .buttonStyle(.plain)
+
+                    Button {
+                        HCHaptics.light()
+                        scene.openPlatformDestination(.workItems)
+                    } label: {
+                        Text("全部")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(palette.accent)
-                        Text("后台任务")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.textSecondary)
-                        if openCount > 0 {
-                            Text("· \(openCount) 个进行中")
-                                .font(.caption2.monospacedDigit().weight(.medium))
-                                .foregroundStyle(palette.accent)
-                        }
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.right")
-                            .hcFont(.micro, weight: .semibold)
-                            .foregroundStyle(palette.textMuted)
-                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
                     }
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .accessibilityLabel("打开全部工作项队列")
                 }
-                .buttonStyle(.plain)
 
                 if let loadError {
                     HStack(spacing: 8) {
@@ -110,15 +127,9 @@ struct DelegatedTasksStripView: View {
     }
 
     private func delegationRow(_ item: WorkItem) -> some View {
-        let tone: HCStatusTone = {
-            switch item.stage ?? item.status {
-            case "failed": return .danger
-            case "blocked", "answer", "approval", "waiting_human": return .warning
-            case "ready", "ended", "completed": return .success
-            default: return .accent
-            }
-        }()
-        let desc = item.summary ?? item.attention
+        let presentation = WorkItemPolicy.presentation(for: item)
+        let tone = WorkflowTaskCard.badgeTone(for: presentation.tone)
+        let desc = presentation.previewText
 
         // Title, status and actions share one row so 查看 / 停止 sit next to the title; the
         // summary wraps to two lines with the full text in a tooltip (#189).
@@ -130,7 +141,7 @@ struct DelegatedTasksStripView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .help(item.title)
-                HCStatusBadge(item.stageLabel, tone: tone)
+                HCStatusBadge(presentation.stageLabel, tone: tone, showDot: presentation.showsActivityDot)
                     .fixedSize()
                 if let workerSessionId = item.agentId,
                    let wsJid = item.workspaceJid ?? scene.selectedWorkspaceJid {
@@ -150,7 +161,7 @@ struct DelegatedTasksStripView: View {
                     .fixedSize()
                 }
 
-                if item.isOpen {
+                if !WorkItemPolicy.isEnded(item) {
                     Button("停止") {
                         HCHaptics.medium()
                         itemPendingStop = item

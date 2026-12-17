@@ -1,18 +1,141 @@
+import HappyClawCore
 import HappyClawKit
 import HappyClawSession
 
 @MainActor
 extension AccountSession {
-    func loadWorkspaceWorkItems(workspaceJid: String, force: Bool = false) async {
+    static let maxWorkspaceWorkItemsConcurrency = 3
+
+    /// Eligible workspaces for cross-workspace work-item queries:
+    /// multi-task workspaces plus any workspace that already owns known work items.
+    func eligibleWorkItemWorkspaceJids() -> [String] {
+        guard !isClosed, store.currentUser?.role != "guest" else { return [] }
+        var ordered: [String] = []
+        var seen = Set<String>()
+        for ws in store.workspaces where ws.workMode == "multi" && !ws.jid.isEmpty {
+            if seen.insert(ws.jid).inserted {
+                ordered.append(ws.jid)
+            }
+        }
+        var extraJids = Set<String>()
+        for item in workItemsStore.needsMeItems {
+            if let jid = item.workspaceJid, !jid.isEmpty { extraJids.insert(jid) }
+        }
+        for (jid, items) in workItemsStore.itemsByWorkspace where !jid.isEmpty && !items.isEmpty {
+            extraJids.insert(jid)
+        }
+        for item in workItemsStore.detailsByID.values {
+            if let jid = item.workspaceJid, !jid.isEmpty { extraJids.insert(jid) }
+        }
+        for jid in extraJids.sorted() where seen.insert(jid).inserted {
+            ordered.append(jid)
+        }
+        return ordered
+    }
+
+    func loadWorkspaceWorkItems(
+        workspaceJid: String,
+        force: Bool = false,
+        ignoreNotFoundOrForbidden: Bool = false
+    ) async {
         let client = apiClient
-        await workItemsStore.loadWorkspace(workspaceJid, force: force, scope: taskScope, client: client,
+        await workItemsStore.loadWorkspace(
+            workspaceJid,
+            force: force,
+            ignoreNotFoundOrForbidden: ignoreNotFoundOrForbidden,
+            scope: taskScope,
+            client: client,
             canLoad: { [weak self] in
                 guard let self, !self.isClosed else { return false }
-                return self.apiClient === client && self.store.currentUser?.role != "guest"
-                    && self.store.workspaces.first(where: { $0.jid == workspaceJid })?.workMode == "multi"
-            }, onUnauthorized: { [weak self] in
+                guard self.apiClient === client, self.store.currentUser?.role != "guest" else { return false }
+                if ignoreNotFoundOrForbidden {
+                    return true
+                }
+                if self.store.workspaces.first(where: { $0.jid == workspaceJid })?.workMode == "multi" {
+                    return true
+                }
+                return self.workItemsStore.hasKnownItems(in: workspaceJid)
+            },
+            onUnauthorized: { [weak self] in
                 _ = self?.store.closeAccountSession(reason: .expired, authError: "登录已失效，请重新登录。")
-            })
+            }
+        )
+    }
+
+    /// Concurrently loads work items across all eligible workspaces with bounded concurrency (<= 3).
+    /// Individual workspace 403/404 responses are silently skipped without interrupting sibling workspaces.
+    func loadAllWorkspaceWorkItems(force: Bool = false) async {
+        guard taskScope.isActive, !isClosed, apiClient != nil, store.currentUser?.role != "guest" else { return }
+        let targets = eligibleWorkItemWorkspaceJids()
+        guard !targets.isEmpty else { return }
+        await loadWorkspaceWorkItems(workspaceJids: targets, force: force, ignoreNotFoundOrForbidden: true)
+    }
+
+    /// Refreshes both `GET /api/work-items?needs=me` (via overview) and all eligible workspaces'
+    /// full work-item lists, plus any additional workspace discovered by `needs=me`.
+    func loadWorkItemsQueue(force: Bool = false) async {
+        guard taskScope.isActive, !isClosed else { return }
+        if store.workspaces.isEmpty {
+            await store.refreshWorkspaces()
+            guard taskScope.isActive, !isClosed, !Task.isCancelled else { return }
+        }
+        let initialTargets = Set(eligibleWorkItemWorkspaceJids())
+        async let overview: Void = store.loadAutomationsAndWorkItemsIfNeeded(force: force)
+        async let workspaces: Void = loadAllWorkspaceWorkItems(force: force)
+        _ = await (overview, workspaces)
+        guard taskScope.isActive, !isClosed, !Task.isCancelled, store.currentUser?.role != "guest" else { return }
+        let newlyDiscovered = Set(workItemsStore.needsMeItems.compactMap(\.workspaceJid).filter { !$0.isEmpty })
+            .subtracting(initialTargets)
+            .sorted()
+        if !newlyDiscovered.isEmpty {
+            await loadWorkspaceWorkItems(
+                workspaceJids: newlyDiscovered,
+                force: force,
+                ignoreNotFoundOrForbidden: true
+            )
+        }
+    }
+
+    private func loadWorkspaceWorkItems(
+        workspaceJids: [String],
+        force: Bool,
+        ignoreNotFoundOrForbidden: Bool
+    ) async {
+        guard !workspaceJids.isEmpty, taskScope.isActive, !isClosed, !Task.isCancelled else { return }
+        workItemsStore.beginBatchLoad()
+        defer { workItemsStore.endBatchLoad() }
+
+        let limit = Self.maxWorkspaceWorkItemsConcurrency
+        await withTaskGroup(of: Void.self) { group in
+            var iterator = workspaceJids.makeIterator()
+            for _ in 0..<min(limit, workspaceJids.count) {
+                guard !Task.isCancelled, !isClosed, let jid = iterator.next() else { break }
+                group.addTask { [weak self] in
+                    guard let self else { return }
+                    await self.loadWorkspaceWorkItems(
+                        workspaceJid: jid,
+                        force: force,
+                        ignoreNotFoundOrForbidden: ignoreNotFoundOrForbidden
+                    )
+                }
+            }
+            while await group.next() != nil {
+                if Task.isCancelled || isClosed {
+                    group.cancelAll()
+                    break
+                }
+                if let nextJid = iterator.next() {
+                    group.addTask { [weak self] in
+                        guard let self else { return }
+                        await self.loadWorkspaceWorkItems(
+                            workspaceJid: nextJid,
+                            force: force,
+                            ignoreNotFoundOrForbidden: ignoreNotFoundOrForbidden
+                        )
+                    }
+                }
+            }
+        }
     }
 
     func loadWorkItem(id: String) async {

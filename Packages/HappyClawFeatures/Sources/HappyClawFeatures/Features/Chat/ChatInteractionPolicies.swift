@@ -185,7 +185,7 @@ public enum HCMultiTaskDelegationPolicy {
         var shown: [WorkItem] = []
         for item in items {
             guard item.isDelegated, item.originAgentId == sessionId else { continue }
-            if item.isEnded {
+            if WorkItemPolicy.isEnded(item) {
                 guard let endedDate = parseISO8601(item.endedAt ?? item.updatedAt) else { continue }
                 if let personWroteAt, endedDate <= personWroteAt {
                     continue

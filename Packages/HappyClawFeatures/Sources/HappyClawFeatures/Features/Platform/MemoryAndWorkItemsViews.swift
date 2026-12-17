@@ -126,69 +126,340 @@ struct MemoryFeatureView: View {
 struct WorkItemsStandaloneView: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var selectedFilter: WorkItemFilter = .all
+    @State private var selectedWorkspaceJid: String? = nil
     @State private var searchText = ""
 
-    private var filtered: [WorkItem] {
-        let items = scene.accountSession?.workItemsStore.items ?? []
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return items }
-        return items.filter {
-            $0.title.lowercased().contains(q)
-                || ($0.summary?.lowercased().contains(q) ?? false)
-                || ($0.workspaceName?.lowercased().contains(q) ?? false)
-        }
+    private var account: AccountSession? {
+        guard let account = scene.accountSession, !account.isClosed else { return nil }
+        return account
+    }
+
+    private var multiWorkspaceJids: [String] {
+        store.workspaces
+            .filter { $0.workMode == "multi" }
+            .map(\.jid)
+            .sorted()
     }
 
     var body: some View {
-        List {
-            DomainLoadErrorRow(keys: ["workItems"])
-            if filtered.isEmpty {
-                if !searchText.isEmpty {
-                    ContentUnavailableView.search(text: searchText)
-                        .listRowBackground(Color.clear)
-                } else {
-                    ContentUnavailableView(
-                        "暂无工作项",
-                        systemImage: "checklist",
-                        description: Text("所有等待审批或后台执行中的工作项会在这里统一呈现。")
-                    )
-                    .listRowBackground(Color.clear)
-                }
-            } else {
-                Section("工作项队列（\(filtered.count)）") {
-                    ForEach(Array(filtered.enumerated()), id: \.element.id) { index, item in
-                        NavigationLink { WorkItemDetailView(original: item) } label: { WorkflowTaskCard(item: item, step: index + 1) }
-                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                            .listRowBackground(Color.clear)
-                    }
+        let activeAccount = account
+        let isLoading = activeAccount?.workItemsStore.isLoadingAllWorkspaces ?? false
+        let wsErrors = (activeAccount?.workItemsStore.workspaceErrors ?? [:]).sorted { $0.key < $1.key }
+        let wsNames = Dictionary(store.workspaces.map { ($0.jid, $0.name) }, uniquingKeysWith: { _, latest in latest })
+        let items = activeAccount?.workItemsStore.allItems ?? []
+        let availableWorkspaces = WorkItemPolicy.availableWorkspaceJids(in: items, knownWorkspaces: store.workspaces)
+        let filterCounts = WorkItemPolicy.counts(in: items, workspaceJid: selectedWorkspaceJid)
+        let filtered = WorkItemPolicy.filter(
+            items,
+            by: selectedFilter,
+            workspaceJid: selectedWorkspaceJid,
+            query: searchText,
+            workspaceNamesByJid: wsNames
+        )
 
+        List {
+            DomainLoadErrorRow(keys: [PlatformDomainKey.workItems])
+            ForEach(wsErrors, id: \.key) { jid, message in
+                Label("\(wsNames[jid] ?? jid)：\(message)", systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section {
+                if dynamicTypeSize.isAccessibilitySize {
+                    WorkItemFilterPicker(selection: $selectedFilter, counts: filterCounts)
+                } else {
+                    WorkItemFilterPicker(selection: $selectedFilter, counts: filterCounts)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                }
+            }
+
+            if isLoading && items.isEmpty {
+                ProgressView("正在加载后台任务…")
+            } else if filtered.isEmpty {
+                WorkItemsEmptyStateView(
+                    filter: selectedFilter,
+                    searchText: searchText,
+                    workspaceName: selectedWorkspaceJid.flatMap { wsNames[$0] }
+                )
+                .listRowBackground(Color.clear)
+            } else {
+                Section(sectionTitle(count: filtered.count, workspaceNamesByJid: wsNames)) {
+                    ForEach(filtered) { item in
+                        NavigationLink {
+                            WorkItemDetailView(original: item)
+                        } label: {
+                            WorkflowTaskCard(
+                                item: item,
+                                resolvedWorkspaceName: item.workspaceName ?? item.workspaceJid.flatMap { wsNames[$0] }
+                            )
+                        }
+                        .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                        .listRowBackground(Color.clear)
+                    }
                 }
             }
         }
         .hcGroupedListStyle()
-        .searchable(text: $searchText, prompt: "搜索工作项")
+        .searchable(text: $searchText, prompt: "搜索工作项标题、摘要或工作区")
         .navigationTitle("工作项队列")
-        .task { await store.loadAutomationsAndWorkItemsIfNeeded() }
-        .refreshable { await store.refreshPlatformOverview() }
+        .toolbar {
+            if availableWorkspaces.count > 1 || selectedWorkspaceJid != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    WorkItemsWorkspaceFilterMenu(
+                        selectedWorkspaceJid: $selectedWorkspaceJid,
+                        workspaceJids: availableWorkspaces,
+                        workspaceNamesByJid: wsNames
+                    )
+                }
+            }
+        }
+        .task(id: activeAccount?.id) {
+            await activeAccount?.loadWorkItemsQueue()
+        }
+        .onChange(of: multiWorkspaceJids) { oldJids, newJids in
+            guard !newJids.isEmpty, oldJids != newJids, let activeAccount else { return }
+            Task { await activeAccount.loadAllWorkspaceWorkItems() }
+        }
+        .refreshable {
+            await activeAccount?.loadWorkItemsQueue(force: true)
+        }
+        .onChange(of: selectedFilter) { _, _ in HCHaptics.selection() }
+        .onChange(of: selectedWorkspaceJid) { _, _ in HCHaptics.selection() }
+    }
+
+    private func sectionTitle(count: Int, workspaceNamesByJid: [String: String]) -> String {
+        let base = selectedFilter == .all ? "全部工作项" : selectedFilter.title
+        if let jid = selectedWorkspaceJid {
+            let wsName = workspaceNamesByJid[jid] ?? jid
+            return "\(wsName) · \(base)（\(count)）"
+        }
+        return "\(base)（\(count)）"
     }
 }
 
-/// Native task cards shared by the automation queue and standalone work-item list.
-struct WorkflowTaskCard: View {
-    let item: WorkItem
-    var step: Int = 1
+struct WorkItemFilterPicker: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Binding var selection: WorkItemFilter
+    let counts: WorkItemFilterCounts
+
     var body: some View {
-        let status: HCTaskItem.Status = switch item.status {
-        case "running": .running(step: step)
-        case "completed": .completed
-        case "failed": .failed
-        default: .pending(step: step)
+        if dynamicTypeSize.isAccessibilitySize {
+            Picker("状态筛选", selection: $selection) {
+                ForEach(WorkItemFilter.allCases) { filter in
+                    let count = counts.count(for: filter)
+                    Text("\(filter.title)（\(count)）").tag(filter)
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityLabel("按工作项状态筛选")
+        } else {
+            Picker("状态筛选", selection: $selection) {
+                ForEach(WorkItemFilter.allCases) { filter in
+                    let count = counts.count(for: filter)
+                    Text(count > 0 && filter != .all ? "\(filter.title) \(count)" : filter.title)
+                        .tag(filter)
+                }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityLabel("按工作项状态筛选")
         }
-        let details: [HCTaskItem.Detail] = [
-            item.workspaceName.map { .init("所属工作区", meta: $0) },
-            item.updatedAt.map { .init("更新时间", meta: LocalDateTimeFormatter.string(from: $0)) }
-        ].compactMap { $0 }
-        HCTaskRows([HCTaskItem(id: item.id, title: item.title, subtitle: item.summary,
-            badge: item.status == "waiting_human" ? "等待确认" : nil, status: status, details: details)])
+    }
+}
+
+struct WorkItemsWorkspaceFilterMenu: View {
+    @Binding var selectedWorkspaceJid: String?
+    let workspaceJids: [String]
+    let workspaceNamesByJid: [String: String]
+
+    var body: some View {
+        Menu {
+            Button {
+                selectedWorkspaceJid = nil
+            } label: {
+                Label("全部工作区", systemImage: selectedWorkspaceJid == nil ? "checkmark" : "square.stack.3d.up")
+            }
+            Divider()
+            ForEach(workspaceJids, id: \.self) { jid in
+                Button {
+                    selectedWorkspaceJid = jid
+                } label: {
+                    Label(
+                        workspaceNamesByJid[jid] ?? jid,
+                        systemImage: selectedWorkspaceJid == jid ? "checkmark" : "folder"
+                    )
+                }
+            }
+        } label: {
+            Image(systemName: selectedWorkspaceJid == nil ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+        }
+        .accessibilityLabel("按工作区筛选工作项")
+    }
+}
+
+struct WorkItemsEmptyStateView: View {
+    let filter: WorkItemFilter
+    let searchText: String
+    let workspaceName: String?
+
+    var body: some View {
+        if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            ContentUnavailableView.search(text: searchText)
+        } else {
+            let title: String = {
+                switch filter {
+                case .all: return "暂无工作项"
+                case .inProgress: return "暂无进行中的后台任务"
+                case .needsMe: return "暂无待你处理的工作项"
+                case .ended: return "暂无已结束的工作项"
+                }
+            }()
+            let descriptionText: String = {
+                let scopePrefix = workspaceName.map { "工作区「\($0)」中" } ?? ""
+                switch filter {
+                case .all:
+                    return "\(scopePrefix)所有委派后台任务与需要人工确认的工作项会在这里统一呈现。"
+                case .inProgress:
+                    return "\(scopePrefix)当前没有正在运行或等待中的后台任务。"
+                case .needsMe:
+                    return "\(scopePrefix)目前没有等待批准、回答或受阻需要介入的任务。"
+                case .ended:
+                    return "\(scopePrefix)已完成、已停止或已结束的后台任务会保留在这里方便回看。"
+                }
+            }()
+            ContentUnavailableView(
+                title,
+                systemImage: "checklist",
+                description: Text(descriptionText)
+            )
+        }
+    }
+}
+
+/// Native task card shared by the automation queue and standalone work-item list.
+struct WorkflowTaskCard: View {
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.hcScenePhase) private var scenePhase
+    @ScaledMetric(relativeTo: .body) private var iconBoxSize: CGFloat = 22
+
+    let item: WorkItem
+    var resolvedWorkspaceName: String? = nil
+
+    static func badgeTone(for tone: WorkItemPresentation.Tone) -> HCStatusTone {
+        switch tone {
+        case .accent: return .accent
+        case .warning: return .warning
+        case .success: return .success
+        case .danger: return .danger
+        case .neutral: return .neutral
+        }
+    }
+
+    private func iconColor(for tone: WorkItemPresentation.Tone) -> Color {
+        switch tone {
+        case .accent: return palette.accent
+        case .warning: return palette.warning
+        case .success: return palette.success
+        case .danger: return palette.danger
+        case .neutral: return palette.textMuted
+        }
+    }
+
+    var body: some View {
+        let presentation = WorkItemPolicy.presentation(for: item)
+        let rawWorkspaceName = (resolvedWorkspaceName ?? item.workspaceName)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let workspaceName = rawWorkspaceName?.isEmpty == false ? rawWorkspaceName : nil
+        let rawUpdatedAt = item.updatedAt?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let updatedAt = rawUpdatedAt?.isEmpty == false ? rawUpdatedAt : nil
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        let headerLayout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+
+        HStack(alignment: .top, spacing: 10) {
+            statusIcon(presentation)
+                .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 5) {
+                headerLayout {
+                    Text(item.title)
+                        .hcFont(.meta, weight: .semibold)
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(stacked ? 3 : 2)
+                        .multilineTextAlignment(.leading)
+                    if !stacked { Spacer(minLength: 4) }
+                    HCStatusBadge(
+                        presentation.stageLabel,
+                        tone: Self.badgeTone(for: presentation.tone),
+                        showDot: presentation.showsActivityDot
+                    )
+                    .fixedSize()
+                }
+
+                if let preview = presentation.previewText, !preview.isEmpty {
+                    Text(preview)
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+
+                if workspaceName != nil || updatedAt != nil || item.seq > 0 {
+                    Group {
+                        if stacked {
+                            Text(Self.accessibilityMetaLine(workspaceName: workspaceName, seq: item.seq, updatedAt: updatedAt))
+                                .multilineTextAlignment(.leading)
+                        } else {
+                            HStack(spacing: 8) {
+                                if let workspaceName {
+                                    Label(workspaceName, systemImage: "square.stack.3d.up")
+                                        .lineLimit(1)
+                                }
+                                if item.seq > 0 {
+                                    Text("#\(item.seq)")
+                                        .monospacedDigit()
+                                }
+                                Spacer(minLength: 4)
+                                if let updatedAt {
+                                    Text(LocalDateTimeFormatter.string(from: updatedAt))
+                                        .monospacedDigit()
+                                }
+                            }
+                        }
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(palette.textMuted)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hcPaperCard(cornerRadius: 14)
+    }
+
+    private static func accessibilityMetaLine(workspaceName: String?, seq: Int, updatedAt: String?) -> String {
+        var parts: [String] = []
+        if let workspaceName { parts.append(workspaceName) }
+        if seq > 0 { parts.append("#\(seq)") }
+        if let updatedAt { parts.append(LocalDateTimeFormatter.string(from: updatedAt)) }
+        return parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private func statusIcon(_ presentation: WorkItemPresentation) -> some View {
+        let color = iconColor(for: presentation.tone)
+        let animates = presentation.visualState == .working
+            && HCAmbientAnimationGate.shouldAnimate(isActive: true, reduceMotion: reduceMotion, scenePhase: scenePhase)
+        Image(systemName: presentation.symbolName)
+            .hcFont(.body, weight: .semibold)
+            .foregroundStyle(color)
+            .symbolEffect(.rotate, isActive: animates)
+            .frame(width: iconBoxSize, height: iconBoxSize)
     }
 }
