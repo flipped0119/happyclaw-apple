@@ -214,7 +214,7 @@ struct WorkItemChildRow: View {
         .accessibilityLabel(state.accessibilityLabel)
         .accessibilityValue(state.detail ?? "")
         .accessibilityHint(state.accessibilityHint)
-        .accessibilityAddTraits(state.isSelected ? .isSelected : [])
+        .accessibilityAddTraits(showsSelection ? .isSelected : [])
         .accessibilityIdentifier(state.accessibilityId)
         .workItemFoldCell(palette: palette)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {

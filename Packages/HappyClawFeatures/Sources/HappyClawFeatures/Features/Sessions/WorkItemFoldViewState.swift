@@ -247,7 +247,8 @@ extension SessionRowLiveInput {
             itemId: child.item.id,
             seq: child.item.seq,
             title: title.isEmpty ? row.session.name : title,
-            // Any request in flight (stop, approve) shows as 处理中 until the item updates.
+            // Any request in flight for the item (stop, approve, or loading its detail) shows as
+            // 处理中 and holds the stop until it answers.
             stageLabel: isBusy && child.phase != .ended ? "处理中" : presentation.stageLabel,
             symbolName: presentation.symbolName,
             tone: presentation.tone,

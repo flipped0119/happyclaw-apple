@@ -137,7 +137,8 @@ public enum WorkItemSessionFolding {
     /// - `hidingUnknownWorkers`: a worker whose work item is unknown stays out of the list (as it
     ///   did before folding): its task cannot be shown or stopped, and it folds once the item
     ///   arrives. Search lists it, and so does `alwaysDrawn` (the selected worker, or one asking
-    ///   you a question), as a row of its own that offers no stop.
+    ///   you a question), as a row of its own that offers no stop. In the same mode a worker with
+    ///   no loaded parent whose task ended stays out too, unless pinned or `alwaysDrawn`.
     public static func fold(
         _ rows: [SessionFeed.Row],
         index: Index,
@@ -178,7 +179,11 @@ public enum WorkItemSessionFolding {
                 }
                 continue
             }
-            if isDrawn(row) {
+            // No loaded parent: a finished task's worker leaves the plain list (it would pile up
+            // with no way to remove it once its conversation is deleted); search still finds it.
+            let hidesEnded = hidingUnknownWorkers && WorkItemPolicy.isEnded(item)
+                && !row.session.isPinned && !alwaysDrawn(row)
+            if isDrawn(row), !hidesEnded {
                 result.rows.append(row)
                 result.standalone[row.id] = .some(item)
             }

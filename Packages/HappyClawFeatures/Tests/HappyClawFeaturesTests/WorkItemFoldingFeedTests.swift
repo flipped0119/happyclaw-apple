@@ -183,6 +183,32 @@ struct WorkItemFoldingFeedTests {
         #expect(labels(model).contains("row:w-run"))
         #expect(!labels(model).contains { $0.hasPrefix("fold") || $0.hasPrefix("child") })
         #expect(rowState(model, "w-run")?.workItemTag == "#3 后台任务")
+        // A chip counts what tapping it lists: the filtered list is flat and includes workers.
+        #expect(model.statusCounts[.running] == labels(model).count)
+    }
+
+    @Test("A worker with no loaded parent leaves the plain list once its task ends; search still finds it")
+    func endedOrphanLeavesList() throws {
+        let (store, defaults) = try makeStore()
+        store.handleSocketEvent(.workItemUpdated(
+            Self.item("orphan", worker: "w-orphan", origin: "deleted", stage: "stopped", status: "ended", seq: 8, minutesAgo: 0)
+        ))
+        let model = makeModel(store, defaults: defaults)
+        #expect(rowState(model, "w-orphan") == nil)
+        model.query = "w-orphan"
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(rowState(model, "w-orphan")?.workItemTag == "#8 后台任务")
+        model.query = ""
+        // A pinned one stays, so it can still be unpinned.
+        store.sessionsByWorkspace[Self.jid] = store.sessionsByWorkspace[Self.jid]?.map { session in
+            guard session.id == "w-orphan" else { return session }
+            return SessionInfo(id: session.id, name: session.name, status: session.status,
+                               createdAt: session.createdAt, lastActiveAt: session.lastActiveAt,
+                               pinnedAt: Self.iso(minutesAgo: 1), lastMessagePreview: session.lastMessagePreview,
+                               sourceKind: session.sourceKind)
+        }
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(rowState(model, "w-orphan")?.isPinned == true)
     }
 
     @Test("A work_item_updated frame moves the child and updates the rollup")
@@ -426,7 +452,7 @@ struct WorkItemFoldingFeedTests {
         #expect(Set(ids).count == ids.count)
     }
 
-    @Test("A working or ended orphan worker stays in its time section")
+    @Test("A working orphan worker stays in its time section; an ended one leaves without rising")
     func quietOrphanStaysPut() throws {
         let (store, defaults) = try makeStore()
         // No waiting child either, so nothing should rise.
@@ -441,7 +467,7 @@ struct WorkItemFoldingFeedTests {
             Self.item("orphan", worker: "w-orphan", origin: "deleted", stage: "ended", status: "ended", seq: 8, minutesAgo: 0)
         ))
         model.sync(now: Self.fixedNow, calendar: Self.utc)
-        #expect(rowState(model, "w-orphan")?.worker?.needsYou == false)
+        #expect(rowState(model, "w-orphan") == nil)
         #expect(SessionFeedRenderedSection.liftingWaiting(model.renderedSections).first?.bucket != .needsYou)
     }
 

@@ -6,6 +6,11 @@ import Testing
 import os
 @testable import HappyClawFeatures
 
+@MainActor
+private final class WorkItemHold {
+    var release: CheckedContinuation<Void, Never>?
+}
+
 private final class WorkflowCredentials: CredentialStoring, @unchecked Sendable {
     func save(_ credentials: ServerCredentials) throws {}
     func load() -> ServerCredentials? { nil }
@@ -179,35 +184,43 @@ struct WorkflowTests {
         let store = makeStore()
         let account = AccountSession(transports: store.transports, store: store)
         let posts = OSAllocatedUnfairLock(initialState: 0)
-        // Holds the detail load until the stop has been tried.
-        let gate = AsyncStream.makeStream(of: Void.self)
         transport.statusBodyHandler = { request in
-            if request.httpMethod == "POST" {
-                posts.withLock { $0 += 1 }
-                return (200, #"{"item":{"id":"work","title":"任务","status":"ended","stage":"stopped"}}"#)
-            }
-            if request.url?.path.contains("work") == true {
-                var release = gate.stream.makeAsyncIterator()
-                _ = await release.next()
-                return (200, #"{"item":{"id":"work","title":"任务","status":"open","stage":"working"}}"#)
-            }
+            if request.httpMethod == "POST" { posts.withLock { $0 += 1 } }
             return (200, #"{"items":[]}"#)
         }
         var known = WorkItem(id: "work", title: "任务", status: "open")
         known.stage = "working"
         account.workItemsStore.merge(known)
-        let loading = Task { await account.loadWorkItem(id: "work") }
-        for _ in 0..<1_000 where !account.workItemsStore.busyItemIDs.contains("work") { await Task.yield() }
+        // Another request (a detail load) holds the item until released.
+        let hold = WorkItemHold()
+        let holding = Task { @MainActor in
+            await account.workItemsStore.requestItem(id: "work", scope: account.taskScope) {
+                await withCheckedContinuation { hold.release = $0 }
+                return known
+            }
+        }
+        for _ in 0..<100 where hold.release == nil { await Task.yield() }
         #expect(account.workItemsStore.busyItemIDs.contains("work"))
         #expect(await account.stopWorkItem(id: "work") == .busy)
         await account.stopWorkItemFromList(id: "work")
         #expect(store.platformToast?.hasPrefix("停止任务失败") == true)
-        gate.continuation.finish()
-        await loading.value
-        // Nothing was sent while the detail load held the item.
+        hold.release?.resume()
+        #expect(await holding.value == .succeeded)
+        // Nothing was sent while the other request held the item.
         #expect(posts.withLock { $0 } == 0)
         #expect(account.workItemsStore.item(id: "work")?.stage == "working")
         transport.statusBodyHandler = nil
+    }
+    @Test func listStopAfterTheAccountClosedStaysQuiet() async {
+        let store = makeStore()
+        let account = AccountSession(transports: store.transports, store: store)
+        var known = WorkItem(id: "work", title: "任务", status: "open")
+        known.stage = "working"
+        account.workItemsStore.merge(known)
+        account.taskScope.cancelAll()
+        #expect(await account.stopWorkItem(id: "work") == .notSent)
+        await account.stopWorkItemFromList(id: "work")
+        #expect(store.platformToast == nil)
     }
     @Test func stopOutcomeMessages() {
         #expect(WorkItemStopOutcome.stopped.failureMessage == nil)

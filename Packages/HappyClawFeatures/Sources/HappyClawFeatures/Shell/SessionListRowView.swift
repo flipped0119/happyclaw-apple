@@ -127,7 +127,9 @@ struct SessionListRowView: View, Equatable {
                     .hcFont(.micro, weight: .medium)
                     .foregroundStyle(palette.textMuted)
                     .lineLimit(1)
-                    .fixedSize()
+                    .truncationMode(.tail)
+                    // Below the title, so a narrow sidebar shortens the tag before the title.
+                    .layoutPriority(-0.5)
             }
             if let workspaceTag = state.workspaceTag,
                HCSessionRowTagPolicy.showsInlineWorkspaceTag(isCompactDesktop: isCompactDesktop) {

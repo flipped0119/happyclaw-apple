@@ -470,7 +470,8 @@ public final class SessionFeedModel {
         setStatusCounts(liveInput.statusCounts(for: snap.rows))
         displayedConversationCount = snap.counts.conversations
         hasUnloadedConversations = snap.counts.hasUnloaded
-        loadedRowCountInScope = snap.counts.listed
+        // Search also looks through the loaded background-task workers.
+        loadedRowCountInScope = snap.counts.listed + snap.counts.workItems
         if !isSearching, fillTask == nil, case .idle = loadState {
             loadState = SessionFeed.settledState(snap, wanted: limit)
         }
