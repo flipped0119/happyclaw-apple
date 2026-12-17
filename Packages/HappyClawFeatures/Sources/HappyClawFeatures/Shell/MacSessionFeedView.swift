@@ -68,7 +68,7 @@ struct MacMinimalSessionFeedView: View {
                 )
             },
             onStopWorkItem: { itemId in
-                Task { [account = scene.accountSession] in await account?.stopWorkItem(id: itemId) }
+                Task { [account = scene.accountSession] in await account?.stopWorkItemFromList(id: itemId) }
             },
             onOpenWorkItemQueue: { scene.openPlatformDestination(.workItems) }
         )
@@ -80,7 +80,7 @@ struct MacMinimalSessionFeedView: View {
             onToggleEnded: { feedModel.toggleWorkItemEndedFold($0) },
             onOpenChild: { scene.openSessionFromUserAction(workspaceJid: $0.workspaceJid, sessionId: $0.sessionId) },
             onStopChild: { child in
-                Task { [account = scene.accountSession] in await account?.stopWorkItem(id: child.itemId) }
+                Task { [account = scene.accountSession] in await account?.stopWorkItemFromList(id: child.itemId) }
             },
             onOpenQueue: { scene.openPlatformDestination(.workItems) }
         )

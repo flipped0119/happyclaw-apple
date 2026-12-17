@@ -29,12 +29,16 @@ public struct SessionRowWorkerInfo: Equatable, Hashable, Sendable {
     public let itemId: String?
     public let canStop: Bool
     public let isBusy: Bool
+    /// The task waits on you (approval, blocked, a question): the row rises into 等你回复 like a
+    /// parent whose folded task waits on you.
+    public let needsYou: Bool
 
-    public init(tag: String, itemId: String?, canStop: Bool, isBusy: Bool) {
+    public init(tag: String, itemId: String?, canStop: Bool, isBusy: Bool, needsYou: Bool = false) {
         self.tag = tag
         self.itemId = itemId
         self.canStop = canStop
         self.isBusy = isBusy
+        self.needsYou = needsYou
     }
 }
 
@@ -274,7 +278,7 @@ extension SessionFeedRenderedSection {
         }
         func waits(_ unit: [SessionFeedRenderedEntry]) -> Bool {
             guard case let .row(state)? = unit.first else { return false }
-            if state.trailingStatus == .waitingAnswer { return true }
+            if state.trailingStatus == .waitingAnswer || state.worker?.needsYou == true { return true }
             return unit.contains { entry in
                 if case let .workItem(line) = entry { return line.needsYou }
                 return false

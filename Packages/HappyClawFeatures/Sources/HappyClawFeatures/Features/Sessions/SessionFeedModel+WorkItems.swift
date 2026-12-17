@@ -82,7 +82,8 @@ extension SessionFeedModel {
                 tag: WorkItemSessionFolding.standaloneTag(for: item),
                 itemId: item?.id,
                 canStop: item.map { !WorkItemPolicy.isEnded($0) } ?? false,
-                isBusy: item.map { foldInput.busyItemIds.contains($0.id) } ?? false
+                isBusy: item.map { foldInput.busyItemIds.contains($0.id) } ?? false,
+                needsYou: item.map { WorkItemSessionFolding.Phase($0) == .needsYou } ?? false
             )
         }
         let rowState = liveInput.makeRowViewState(

@@ -3,6 +3,7 @@ import HappyClawCore
 import HappyClawDemo
 import HappyClawKit
 import Testing
+import os
 @testable import HappyClawFeatures
 
 private final class WorkflowCredentials: CredentialStoring, @unchecked Sendable {
@@ -133,14 +134,54 @@ struct WorkflowTests {
             return (200, #"{"item":{"id":"work","title":"任务","status":"ended","stage":"stopped"}}"#)
         }
         // Unknown to the store (a stale row): nothing is sent.
-        #expect(await account.stopWorkItem(id: "missing") == false)
+        #expect(await account.stopWorkItem(id: "missing") == .unknown)
         var known = WorkItem(id: "work", title: "任务", status: "open")
         known.stage = "working"
         account.workItemsStore.merge(known)
-        #expect(await account.stopWorkItem(id: "work"))
+        #expect(await account.stopWorkItem(id: "work") == .stopped)
         #expect(account.workItemsStore.item(id: "work")?.stage == "stopped")
         #expect(account.workItemsStore.busyItemIDs.isEmpty)
+        #expect(store.platformToast == nil)
         transport.statusBodyHandler = nil
+    }
+    @Test func listStopFailureShowsToastAndKeepsTheTask() async {
+        let store = makeStore()
+        let account = AccountSession(transports: store.transports, store: store)
+        let posts = OSAllocatedUnfairLock(initialState: 0)
+        transport.statusBodyHandler = { request in
+            guard request.httpMethod == "POST" else { return (200, #"{"items":[]}"#) }
+            posts.withLock { $0 += 1 }
+            return (500, #"{"error":"worker busy"}"#)
+        }
+        var known = WorkItem(id: "work", title: "任务", status: "open")
+        known.stage = "working"
+        account.workItemsStore.merge(known)
+        let outcome = await account.stopWorkItem(id: "work")
+        guard case .failed = outcome else {
+            Issue.record("expected a failed stop, got \(outcome)")
+            return
+        }
+        #expect(posts.withLock { $0 } == 1)
+        // Nothing was changed before the answer, so the task still reads as running.
+        #expect(account.workItemsStore.item(id: "work")?.stage == "working")
+        #expect(account.workItemsStore.busyItemIDs.isEmpty)
+        await account.stopWorkItemFromList(id: "work")
+        #expect(store.platformToast?.hasPrefix("停止任务失败") == true)
+        #expect(account.workItemsStore.item(id: "work")?.stage == "working")
+        // A stale row (item unknown) also tells the person instead of failing silently.
+        store.platformToast = nil
+        await account.stopWorkItemFromList(id: "missing")
+        #expect(store.platformToast?.hasPrefix("停止任务失败") == true)
+        #expect(posts.withLock { $0 } == 2)
+        transport.statusBodyHandler = nil
+    }
+    @Test func stopOutcomeMessages() {
+        #expect(WorkItemStopOutcome.stopped.failureMessage == nil)
+        #expect(WorkItemStopOutcome.notSent.failureMessage == nil)
+        #expect(WorkItemStopOutcome.alreadyInFlight.failureMessage == nil)
+        #expect(WorkItemStopOutcome.failed("  ").failureMessage == "停止任务失败，请稍后重试")
+        #expect(WorkItemStopOutcome.failed("网络断开").failureMessage == "停止任务失败：网络断开")
+        #expect(WorkItemStopOutcome.unknown.failureMessage?.contains("失败") == true)
     }
     @Test func listedWorkerLoadReportsWhetherItWasAnswered() async {
         let store = makeStore()

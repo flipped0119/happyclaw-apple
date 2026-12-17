@@ -157,13 +157,26 @@ extension AccountSession {
         return loaded >= start
     }
 
-    /// Stops a work item known to the store (a folded row in the conversation list).
-    /// Returns `false` when the item is unknown, so nothing was sent.
+    /// Stops a work item known to the store (a folded row in the conversation list). Nothing is
+    /// changed before the server answers, so a failure has no optimistic state to roll back.
     @discardableResult
-    func stopWorkItem(id: String) async -> Bool {
-        guard let item = workItemsStore.item(id: id) else { return false }
+    func stopWorkItem(id: String) async -> WorkItemStopOutcome {
+        guard let item = workItemsStore.item(id: id) else { return .unknown }
+        guard taskScope.isActive, !isClosed else { return .notSent }
+        // A stop already in flight answers for this one; its outcome is reported there.
+        guard !workItemsStore.busyItemIDs.contains(id) else { return .alreadyInFlight }
         await actOnWorkItem(item, approve: false)
-        return true
+        guard taskScope.isActive, !isClosed else { return .notSent }
+        if let message = workItemsStore.detailErrors[id] { return .failed(message) }
+        return .stopped
+    }
+
+    /// The conversation list's stop (fold line, orphan worker row): reports a failure in a toast,
+    /// since the list shows no task detail where the error would otherwise appear.
+    func stopWorkItemFromList(id: String) async {
+        let outcome = await stopWorkItem(id: id)
+        guard let message = outcome.failureMessage, !isClosed else { return }
+        store.showToast(message)
     }
 
     func actOnWorkItem(_ item: WorkItem, approve: Bool) async {
@@ -178,6 +191,31 @@ extension AccountSession {
         await workItemsStore.requestItem(id: id, scope: taskScope) {
             guard apiClient != nil else { throw WorkItemsStore.RequestError.disconnected }
             return try await withManagementClient(fetch)
+        }
+    }
+}
+
+/// What a stop request from the conversation list came to.
+enum WorkItemStopOutcome: Equatable {
+    case stopped
+    /// The store does not know the item (a stale row): nothing was sent.
+    case unknown
+    /// The account closed or its tasks stopped: nothing to report.
+    case notSent
+    /// Another stop of the same item is still waiting on the server.
+    case alreadyInFlight
+    case failed(String)
+
+    /// The toast for a stop that did not happen, `nil` when there is nothing to tell.
+    var failureMessage: String? {
+        switch self {
+        case .stopped, .notSent, .alreadyInFlight:
+            return nil
+        case .unknown:
+            return "停止任务失败：任务信息还没加载，请刷新后重试"
+        case let .failed(message):
+            let detail = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            return detail.isEmpty ? "停止任务失败，请稍后重试" : "停止任务失败：\(detail)"
         }
     }
 }

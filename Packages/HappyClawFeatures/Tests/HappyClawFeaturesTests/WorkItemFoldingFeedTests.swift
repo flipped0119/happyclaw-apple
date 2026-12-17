@@ -389,6 +389,40 @@ struct WorkItemFoldingFeedTests {
         #expect(SessionFeedRenderedSection.liftingWaiting(model.renderedSections).first?.bucket != .needsYou)
     }
 
+    @Test("An orphan worker in approval or blocked lifts into 等你回复 like a waiting child", arguments: ["approval", "blocked"])
+    func waitingOrphanLifts(stage: String) throws {
+        let (store, defaults) = try makeStore()
+        store.handleSocketEvent(.workItemUpdated(
+            Self.item("orphan", worker: "w-orphan", origin: "deleted", stage: stage, seq: 8, minutesAgo: 0)
+        ))
+        let model = makeModel(store, defaults: defaults)
+        #expect(rowState(model, "w-orphan")?.worker?.needsYou == true)
+        let lifted = SessionFeedRenderedSection.liftingWaiting(model.renderedSections)
+        let first = try #require(lifted.first)
+        #expect(first.bucket == .needsYou)
+        #expect(first.entries.map(\.id).contains("\(Self.jid)::w-orphan"))
+        let ids = lifted.flatMap(\.entries).map(\.id)
+        #expect(Set(ids).count == ids.count)
+    }
+
+    @Test("A working or ended orphan worker stays in its time section")
+    func quietOrphanStaysPut() throws {
+        let (store, defaults) = try makeStore()
+        // No waiting child either, so nothing should rise.
+        store.handleSocketEvent(.workItemUpdated(
+            Self.item("ask", worker: "w-ask", origin: "p", stage: "working", seq: 4, minutesAgo: 0)
+        ))
+        let model = makeModel(store, defaults: defaults)
+        #expect(rowState(model, "w-orphan")?.worker?.needsYou == false)
+        #expect(SessionFeedRenderedSection.liftingWaiting(model.renderedSections).first?.bucket != .needsYou)
+        store.handleSocketEvent(.workItemUpdated(
+            Self.item("orphan", worker: "w-orphan", origin: "deleted", stage: "ended", status: "ended", seq: 8, minutesAgo: 0)
+        ))
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(rowState(model, "w-orphan")?.worker?.needsYou == false)
+        #expect(SessionFeedRenderedSection.liftingWaiting(model.renderedSections).first?.bucket != .needsYou)
+    }
+
     @Test("A waiting parent with a waiting child lifts once, with its fold lines")
     func waitingParentAndChildLiftOnce() throws {
         let (store, defaults) = try makeStore()
