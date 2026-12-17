@@ -78,12 +78,14 @@ extension SessionFeedModel {
         var worker: SessionRowWorkerInfo?
         if SessionFeedVisibility.isWorkItem(row.session) {
             let item = foldInput.index.item(workspaceJid: row.workspaceJid, sessionId: row.session.id)
+            let needsYou = item.map { WorkItemSessionFolding.Phase($0) == .needsYou } ?? false
             worker = SessionRowWorkerInfo(
                 tag: WorkItemSessionFolding.standaloneTag(for: item),
                 itemId: item?.id,
                 canStop: item.map { !WorkItemPolicy.isEnded($0) } ?? false,
                 isBusy: item.map { foldInput.busyItemIds.contains($0.id) } ?? false,
-                needsYou: item.map { WorkItemSessionFolding.Phase($0) == .needsYou } ?? false
+                needsYou: needsYou,
+                stageLabel: needsYou ? item.map { WorkItemPolicy.presentation(for: $0).stageLabel } : nil
             )
         }
         let rowState = liveInput.makeRowViewState(

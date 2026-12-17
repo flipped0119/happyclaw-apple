@@ -175,10 +175,44 @@ struct WorkflowTests {
         #expect(posts.withLock { $0 } == 2)
         transport.statusBodyHandler = nil
     }
+    @Test func listStopWhileAnotherRequestIsInFlightSaysSo() async {
+        let store = makeStore()
+        let account = AccountSession(transports: store.transports, store: store)
+        let posts = OSAllocatedUnfairLock(initialState: 0)
+        // Holds the detail load until the stop has been tried.
+        let gate = AsyncStream.makeStream(of: Void.self)
+        transport.statusBodyHandler = { request in
+            if request.httpMethod == "POST" {
+                posts.withLock { $0 += 1 }
+                return (200, #"{"item":{"id":"work","title":"任务","status":"ended","stage":"stopped"}}"#)
+            }
+            if request.url?.path.contains("work") == true {
+                var release = gate.stream.makeAsyncIterator()
+                _ = await release.next()
+                return (200, #"{"item":{"id":"work","title":"任务","status":"open","stage":"working"}}"#)
+            }
+            return (200, #"{"items":[]}"#)
+        }
+        var known = WorkItem(id: "work", title: "任务", status: "open")
+        known.stage = "working"
+        account.workItemsStore.merge(known)
+        let loading = Task { await account.loadWorkItem(id: "work") }
+        for _ in 0..<1_000 where !account.workItemsStore.busyItemIDs.contains("work") { await Task.yield() }
+        #expect(account.workItemsStore.busyItemIDs.contains("work"))
+        #expect(await account.stopWorkItem(id: "work") == .busy)
+        await account.stopWorkItemFromList(id: "work")
+        #expect(store.platformToast?.hasPrefix("停止任务失败") == true)
+        gate.continuation.finish()
+        await loading.value
+        // Nothing was sent while the detail load held the item.
+        #expect(posts.withLock { $0 } == 0)
+        #expect(account.workItemsStore.item(id: "work")?.stage == "working")
+        transport.statusBodyHandler = nil
+    }
     @Test func stopOutcomeMessages() {
         #expect(WorkItemStopOutcome.stopped.failureMessage == nil)
         #expect(WorkItemStopOutcome.notSent.failureMessage == nil)
-        #expect(WorkItemStopOutcome.alreadyInFlight.failureMessage == nil)
+        #expect(WorkItemStopOutcome.busy.failureMessage?.hasPrefix("停止任务失败") == true)
         #expect(WorkItemStopOutcome.failed("  ").failureMessage == "停止任务失败，请稍后重试")
         #expect(WorkItemStopOutcome.failed("网络断开").failureMessage == "停止任务失败：网络断开")
         #expect(WorkItemStopOutcome.unknown.failureMessage?.contains("失败") == true)

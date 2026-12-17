@@ -214,23 +214,39 @@ final class WorkItemsStore {
         waitingAnswerKeys = []
     }
 
-    func requestItem(id: String, scope: AccountTaskScope, fetch: @MainActor () async throws -> WorkItem) async {
-        guard scope.isActive, busyItemIDs.insert(id).inserted else { return }
+    /// What one item request came to, so a caller need not infer it from shared state.
+    enum RequestOutcome: Equatable {
+        case succeeded
+        /// Another request for the item (a read or an action) is still in flight: nothing was sent.
+        case busy
+        /// The account closed or the request was cancelled before an answer.
+        case notSent
+        case failed(String)
+    }
+
+    @discardableResult
+    func requestItem(id: String, scope: AccountTaskScope, fetch: @MainActor () async throws -> WorkItem) async -> RequestOutcome {
+        guard scope.isActive else { return .notSent }
+        guard busyItemIDs.insert(id).inserted else { return .busy }
         detailErrors[id] = nil
         defer { if !scope.isClosed { busyItemIDs.remove(id) } }
         do {
             let item = try await fetch()
-            guard scope.isActive else { return }
+            guard scope.isActive else { return .notSent }
             merge(item)
+            return .succeeded
         } catch is CancellationError {
-            return
+            return .notSent
         } catch {
-            guard scope.isActive else { return }
+            guard scope.isActive else { return .notSent }
+            let message: String
             if let apiError = error as? HappyClawAPIError, apiError.knownCode == .conflict || apiError.statusCode == 409 {
-                detailErrors[id] = "内容已被其他会话修改。请重新加载最新版本后再编辑。"
+                message = "内容已被其他会话修改。请重新加载最新版本后再编辑。"
             } else {
-                detailErrors[id] = error.localizedDescription
+                message = error.localizedDescription
             }
+            detailErrors[id] = message
+            return .failed(message)
         }
     }
 

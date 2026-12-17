@@ -162,13 +162,12 @@ extension AccountSession {
     @discardableResult
     func stopWorkItem(id: String) async -> WorkItemStopOutcome {
         guard let item = workItemsStore.item(id: id) else { return .unknown }
-        guard taskScope.isActive, !isClosed else { return .notSent }
-        // A stop already in flight answers for this one; its outcome is reported there.
-        guard !workItemsStore.busyItemIDs.contains(id) else { return .alreadyInFlight }
-        await actOnWorkItem(item, approve: false)
-        guard taskScope.isActive, !isClosed else { return .notSent }
-        if let message = workItemsStore.detailErrors[id] { return .failed(message) }
-        return .stopped
+        switch await actOnWorkItem(item, approve: false) {
+        case .succeeded: return .stopped
+        case .busy: return .busy
+        case .notSent: return .notSent
+        case let .failed(message): return .failed(message)
+        }
     }
 
     /// The conversation list's stop (fold line, orphan worker row): reports a failure in a toast,
@@ -179,15 +178,25 @@ extension AccountSession {
         store.showToast(message)
     }
 
-    func actOnWorkItem(_ item: WorkItem, approve: Bool) async {
-        guard taskScope.isActive, !isClosed else { return }
+    @discardableResult
+    func actOnWorkItem(_ item: WorkItem, approve: Bool) async -> WorkItemsStore.RequestOutcome {
+        guard taskScope.isActive, !isClosed else { return .notSent }
+        let outcome = WorkItemRequestOutcomeBox()
         let action = taskScope.spawn { [weak self] in
-            await self?.requestWorkItem(id: item.id) { try await $0.actOnWorkItem(id: item.id, approve: approve) }
+            guard let self else { return }
+            outcome.value = await self.requestWorkItem(id: item.id) {
+                try await $0.actOnWorkItem(id: item.id, approve: approve)
+            }
         }
         await action.value
+        return outcome.value
     }
 
-    private func requestWorkItem(id: String, _ fetch: @MainActor (HappyClawAPIClient) async throws -> WorkItem) async {
+    @discardableResult
+    private func requestWorkItem(
+        id: String,
+        _ fetch: @MainActor (HappyClawAPIClient) async throws -> WorkItem
+    ) async -> WorkItemsStore.RequestOutcome {
         await workItemsStore.requestItem(id: id, scope: taskScope) {
             guard apiClient != nil else { throw WorkItemsStore.RequestError.disconnected }
             return try await withManagementClient(fetch)
@@ -195,22 +204,31 @@ extension AccountSession {
     }
 }
 
+/// Carries a request's outcome out of the scope's `Void` task.
+@MainActor
+private final class WorkItemRequestOutcomeBox {
+    var value: WorkItemsStore.RequestOutcome = .notSent
+}
+
 /// What a stop request from the conversation list came to.
 enum WorkItemStopOutcome: Equatable {
     case stopped
     /// The store does not know the item (a stale row): nothing was sent.
     case unknown
-    /// The account closed or its tasks stopped: nothing to report.
+    /// The account closed or the request was cancelled: nothing to report.
     case notSent
-    /// Another stop of the same item is still waiting on the server.
-    case alreadyInFlight
+    /// Another request for the item (loading its detail, approving it, stopping it) is still in
+    /// flight, so this stop was not sent.
+    case busy
     case failed(String)
 
     /// The toast for a stop that did not happen, `nil` when there is nothing to tell.
     var failureMessage: String? {
         switch self {
-        case .stopped, .notSent, .alreadyInFlight:
+        case .stopped, .notSent:
             return nil
+        case .busy:
+            return "停止任务失败：该任务正在处理其他请求，请稍后再试"
         case .unknown:
             return "停止任务失败：任务信息还没加载，请刷新后重试"
         case let .failed(message):

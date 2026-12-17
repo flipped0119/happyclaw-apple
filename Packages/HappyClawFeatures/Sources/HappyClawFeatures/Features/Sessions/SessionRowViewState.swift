@@ -32,13 +32,16 @@ public struct SessionRowWorkerInfo: Equatable, Hashable, Sendable {
     /// The task waits on you (approval, blocked, a question): the row rises into 等你回复 like a
     /// parent whose folded task waits on you.
     public let needsYou: Bool
+    /// Why it waits on you ("待审批", "受阻"…), shown beside the tag; `nil` otherwise.
+    public let stageLabel: String?
 
-    public init(tag: String, itemId: String?, canStop: Bool, isBusy: Bool, needsYou: Bool = false) {
+    public init(tag: String, itemId: String?, canStop: Bool, isBusy: Bool, needsYou: Bool = false, stageLabel: String? = nil) {
         self.tag = tag
         self.itemId = itemId
         self.canStop = canStop
         self.isBusy = isBusy
         self.needsYou = needsYou
+        self.stageLabel = stageLabel
     }
 }
 
@@ -72,6 +75,13 @@ public struct SessionRowViewState: Identifiable, Equatable, Sendable {
     public var worker: SessionRowWorkerInfo? = nil
     /// "#12 后台任务" on a worker row shown outside a fold.
     public var workItemTag: String? { worker?.tag }
+    /// The tag plus why the task waits on you ("#12 后台任务 · 待审批"); the stage is left out when
+    /// the live status already reads 等你回答.
+    public var workItemLead: String? {
+        guard let worker else { return nil }
+        guard let stage = worker.stageLabel, !stage.isEmpty, trailingStatus != .waitingAnswer else { return worker.tag }
+        return "\(worker.tag) · \(stage)"
+    }
     /// Fold lines for background-task workers follow this row in the same group.
     public var hasWorkItemFold = false
 

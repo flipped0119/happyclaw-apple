@@ -122,8 +122,8 @@ struct SessionListRowView: View, Equatable {
                 .foregroundStyle(state.isAutomationRun ? palette.textSecondary : palette.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            if let workItemTag = state.workItemTag {
-                Text(workItemTag)
+            if let workItemLead = state.workItemLead {
+                Text(workItemLead)
                     .hcFont(.micro, weight: .medium)
                     .foregroundStyle(palette.textMuted)
                     .lineLimit(1)
@@ -140,7 +140,7 @@ struct SessionListRowView: View, Equatable {
             Spacer(minLength: 6)
             trailingView
         }
-        .help([state.title, state.workItemTag, state.workspaceTag].compactMap { $0 }.joined(separator: " · "))
+        .help([state.title, state.workItemLead, state.workspaceTag].compactMap { $0 }.joined(separator: " · "))
         .frame(minHeight: 30)
         .padding(.horizontal, 8)
         .padding(.vertical, 2)
@@ -256,9 +256,9 @@ struct SessionListRowView: View, Equatable {
         .accessibilityLabel(SessionRowSecondLine.accessibilityLabel(tag: state.workspaceTag, preview: secondLinePreview))
     }
 
-    /// The preview, led by "#12 后台任务" on a worker row shown outside a fold.
+    /// The preview, led by "#12 后台任务" (and why it waits on you) on a worker row outside a fold.
     private var secondLinePreview: String? {
-        guard let tag = state.workItemTag else { return state.preview }
+        guard let tag = state.workItemLead else { return state.preview }
         guard let preview = state.preview, !preview.isEmpty else { return tag }
         return "\(tag) · \(preview)"
     }

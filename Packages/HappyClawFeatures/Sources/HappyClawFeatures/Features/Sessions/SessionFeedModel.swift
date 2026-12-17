@@ -132,6 +132,9 @@ public final class SessionFeedModel {
         let promotePinned: Bool
         let expandedGroupIds: Set<String>
         let statusFilter: SessionStatusFilter
+        /// The shared data instance: a new account's starts its revisions over, so equal numbers
+        /// from two instances must not reuse the old snapshot.
+        let sharedData: ObjectIdentifier
         let workItemsRevision: UInt64
         let workItemFold: WorkItemFoldExpansion
         let busyWorkItemIds: Set<String>
@@ -292,6 +295,7 @@ public final class SessionFeedModel {
             promotePinned: promotePinned,
             expandedGroupIds: expandedGroupIds,
             statusFilter: statusFilter,
+            sharedData: ObjectIdentifier(store.sharedData),
             workItemsRevision: workItemsRevision,
             workItemFold: workItemFold,
             busyWorkItemIds: busyWorkItemIds
@@ -376,7 +380,8 @@ public final class SessionFeedModel {
         // folding and the rows are rebuilt, not the feed's sort.
         let snap: SessionFeed.Snapshot
         if let cached = cachedSnapshot, let previous = cachedSourceKey,
-           previous.sessionsRevision == revision, previous.scope == scope, previous.query == query,
+           previous.sessionsRevision == revision, previous.sharedData == sourceKey.sharedData,
+           previous.scope == scope, previous.query == query,
            previous.promotePinned == promotePinned {
             snap = cached
         } else {

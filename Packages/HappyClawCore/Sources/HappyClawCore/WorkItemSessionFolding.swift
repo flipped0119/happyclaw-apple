@@ -136,7 +136,8 @@ public enum WorkItemSessionFolding {
     ///   worker session itself waiting on an answer, or the selected one).
     /// - `hidingUnknownWorkers`: a worker whose work item is unknown stays out of the list (as it
     ///   did before folding): its task cannot be shown or stopped, and it folds once the item
-    ///   arrives. Search lists it.
+    ///   arrives. Search lists it, and so does `alwaysDrawn` (the selected worker, or one asking
+    ///   you a question), as a row of its own that offers no stop.
     public static func fold(
         _ rows: [SessionFeed.Row],
         index: Index,
@@ -159,7 +160,7 @@ public enum WorkItemSessionFolding {
             }
             let item = index.item(workspaceJid: row.workspaceJid, sessionId: row.session.id)
             guard let item else {
-                if !hidingUnknownWorkers, isDrawn(row) {
+                if !hidingUnknownWorkers || alwaysDrawn(row), isDrawn(row) {
                     result.rows.append(row)
                     result.standalone[row.id] = .some(nil)
                 }

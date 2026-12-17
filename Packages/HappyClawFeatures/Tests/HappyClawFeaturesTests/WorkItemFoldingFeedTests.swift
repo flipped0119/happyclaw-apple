@@ -225,6 +225,25 @@ struct WorkItemFoldingFeedTests {
         #expect(!labels(model).contains("child:w-done"))
     }
 
+    @Test("The selected worker stays drawn while its work item is unknown, without a stop")
+    func selectedUnknownWorkerStaysDrawn() throws {
+        let (store, defaults) = try makeStore()
+        store.sessionsByWorkspace[Self.jid, default: []].append(Self.session("w-new", minutesAgo: 8, worker: true))
+        store.selectedWorkspaceJid = Self.jid
+        store.selectedSessionId = "w-new"
+        let model = makeModel(store, defaults: defaults)
+        #expect(rowState(model, "w-new")?.workItemTag == "后台任务")
+        #expect(rowState(model, "w-new")?.worker?.canStop == false)
+        // The iPhone list (no detail column) keeps it hidden like before.
+        model.keepsSelectedWorkerVisible = false
+        #expect(rowState(model, "w-new") == nil)
+        // Selecting something else hides it again.
+        model.keepsSelectedWorkerVisible = true
+        store.selectedSessionId = "other"
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(rowState(model, "w-new") == nil)
+    }
+
     @Test("A worker without a known work item stays out of the list, asks once, and folds when its item arrives")
     func missingWorkItemLoadsOnce() async throws {
         let (store, defaults) = try makeStore()
@@ -389,14 +408,16 @@ struct WorkItemFoldingFeedTests {
         #expect(SessionFeedRenderedSection.liftingWaiting(model.renderedSections).first?.bucket != .needsYou)
     }
 
-    @Test("An orphan worker in approval or blocked lifts into 等你回复 like a waiting child", arguments: ["approval", "blocked"])
-    func waitingOrphanLifts(stage: String) throws {
+    @Test("An orphan worker in approval, blocked or failed lifts into 等你回复 and says why",
+          arguments: [("approval", "待批准"), ("blocked", "受阻"), ("failed", "失败")])
+    func waitingOrphanLifts(stage: String, label: String) throws {
         let (store, defaults) = try makeStore()
         store.handleSocketEvent(.workItemUpdated(
             Self.item("orphan", worker: "w-orphan", origin: "deleted", stage: stage, seq: 8, minutesAgo: 0)
         ))
         let model = makeModel(store, defaults: defaults)
         #expect(rowState(model, "w-orphan")?.worker?.needsYou == true)
+        #expect(rowState(model, "w-orphan")?.workItemLead == "#8 后台任务 · \(label)")
         let lifted = SessionFeedRenderedSection.liftingWaiting(model.renderedSections)
         let first = try #require(lifted.first)
         #expect(first.bucket == .needsYou)
@@ -414,6 +435,7 @@ struct WorkItemFoldingFeedTests {
         ))
         let model = makeModel(store, defaults: defaults)
         #expect(rowState(model, "w-orphan")?.worker?.needsYou == false)
+        #expect(rowState(model, "w-orphan")?.workItemLead == "#8 后台任务")
         #expect(SessionFeedRenderedSection.liftingWaiting(model.renderedSections).first?.bucket != .needsYou)
         store.handleSocketEvent(.workItemUpdated(
             Self.item("orphan", worker: "w-orphan", origin: "deleted", stage: "ended", status: "ended", seq: 8, minutesAgo: 0)
