@@ -83,7 +83,7 @@ extension AccountSession {
         async let overview: Void = store.loadAutomationsAndWorkItemsIfNeeded(force: force)
         async let workspaces: Void = loadAllWorkspaceWorkItems(force: force)
         _ = await (overview, workspaces)
-        guard taskScope.isActive, !isClosed, !Task.isCancelled else { return }
+        guard taskScope.isActive, !isClosed, !Task.isCancelled, store.currentUser?.role != "guest" else { return }
         let newlyDiscovered = Set(workItemsStore.needsMeItems.compactMap(\.workspaceJid).filter { !$0.isEmpty })
             .subtracting(initialTargets)
             .sorted()

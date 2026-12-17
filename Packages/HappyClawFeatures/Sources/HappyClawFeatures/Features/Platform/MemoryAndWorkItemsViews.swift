@@ -126,6 +126,7 @@ struct MemoryFeatureView: View {
 struct WorkItemsStandaloneView: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var selectedFilter: WorkItemFilter = .all
     @State private var selectedWorkspaceJid: String? = nil
     @State private var searchText = ""
@@ -133,32 +134,6 @@ struct WorkItemsStandaloneView: View {
     private var account: AccountSession? {
         guard let account = scene.accountSession, !account.isClosed else { return nil }
         return account
-    }
-
-    private var workspaceNamesByJid: [String: String] {
-        Dictionary(store.workspaces.map { ($0.jid, $0.name) }, uniquingKeysWith: { _, latest in latest })
-    }
-
-    private var allItems: [WorkItem] {
-        account?.workItemsStore.allItems ?? []
-    }
-
-    private var availableWorkspaces: [String] {
-        WorkItemPolicy.availableWorkspaceJids(in: allItems, knownWorkspaces: store.workspaces)
-    }
-
-    private var filterCounts: WorkItemFilterCounts {
-        WorkItemPolicy.counts(in: allItems, workspaceJid: selectedWorkspaceJid)
-    }
-
-    private var filtered: [WorkItem] {
-        WorkItemPolicy.filter(
-            allItems,
-            by: selectedFilter,
-            workspaceJid: selectedWorkspaceJid,
-            query: searchText,
-            workspaceNamesByJid: workspaceNamesByJid
-        )
     }
 
     private var queueLoadTaskID: String {
@@ -175,39 +150,54 @@ struct WorkItemsStandaloneView: View {
         let activeAccount = account
         let isLoading = activeAccount?.workItemsStore.isLoadingAllWorkspaces ?? false
         let wsErrors = (activeAccount?.workItemsStore.workspaceErrors ?? [:]).sorted { $0.key < $1.key }
+        let wsNames = Dictionary(store.workspaces.map { ($0.jid, $0.name) }, uniquingKeysWith: { _, latest in latest })
+        let items = activeAccount?.workItemsStore.allItems ?? []
+        let availableWorkspaces = WorkItemPolicy.availableWorkspaceJids(in: items, knownWorkspaces: store.workspaces)
+        let filterCounts = WorkItemPolicy.counts(in: items, workspaceJid: selectedWorkspaceJid)
+        let filtered = WorkItemPolicy.filter(
+            items,
+            by: selectedFilter,
+            workspaceJid: selectedWorkspaceJid,
+            query: searchText,
+            workspaceNamesByJid: wsNames
+        )
 
         List {
             DomainLoadErrorRow(keys: [PlatformDomainKey.workItems])
             ForEach(wsErrors, id: \.key) { jid, message in
-                Label("\(workspaceNamesByJid[jid] ?? jid)：\(message)", systemImage: "exclamationmark.triangle")
+                Label("\(wsNames[jid] ?? jid)：\(message)", systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Section {
-                WorkItemFilterPicker(selection: $selectedFilter, counts: filterCounts)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                if dynamicTypeSize.isAccessibilitySize {
+                    WorkItemFilterPicker(selection: $selectedFilter, counts: filterCounts)
+                } else {
+                    WorkItemFilterPicker(selection: $selectedFilter, counts: filterCounts)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                }
             }
 
-            if isLoading && allItems.isEmpty {
+            if isLoading && items.isEmpty {
                 ProgressView("正在加载后台任务…")
             } else if filtered.isEmpty {
                 WorkItemsEmptyStateView(
                     filter: selectedFilter,
                     searchText: searchText,
-                    workspaceName: selectedWorkspaceJid.flatMap { workspaceNamesByJid[$0] }
+                    workspaceName: selectedWorkspaceJid.flatMap { wsNames[$0] }
                 )
                 .listRowBackground(Color.clear)
             } else {
-                Section(workItemsSectionTitle) {
+                Section(sectionTitle(count: filtered.count, workspaceNamesByJid: wsNames)) {
                     ForEach(filtered) { item in
                         NavigationLink {
                             WorkItemDetailView(original: item)
                         } label: {
                             WorkflowTaskCard(
                                 item: item,
-                                resolvedWorkspaceName: item.workspaceName ?? item.workspaceJid.flatMap { workspaceNamesByJid[$0] }
+                                resolvedWorkspaceName: item.workspaceName ?? item.workspaceJid.flatMap { wsNames[$0] }
                             )
                         }
                         .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
@@ -225,7 +215,7 @@ struct WorkItemsStandaloneView: View {
                     WorkItemsWorkspaceFilterMenu(
                         selectedWorkspaceJid: $selectedWorkspaceJid,
                         workspaceJids: availableWorkspaces,
-                        workspaceNamesByJid: workspaceNamesByJid
+                        workspaceNamesByJid: wsNames
                     )
                 }
             }
@@ -240,13 +230,13 @@ struct WorkItemsStandaloneView: View {
         .onChange(of: selectedWorkspaceJid) { _, _ in HCHaptics.selection() }
     }
 
-    private var workItemsSectionTitle: String {
+    private func sectionTitle(count: Int, workspaceNamesByJid: [String: String]) -> String {
         let base = selectedFilter == .all ? "全部工作项" : selectedFilter.title
         if let jid = selectedWorkspaceJid {
             let wsName = workspaceNamesByJid[jid] ?? jid
-            return "\(wsName) · \(base)（\(filtered.count)）"
+            return "\(wsName) · \(base)（\(count)）"
         }
-        return "\(base)（\(filtered.count)）"
+        return "\(base)（\(count)）"
     }
 }
 
@@ -353,6 +343,8 @@ struct WorkflowTaskCard: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.hcScenePhase) private var scenePhase
+    @ScaledMetric(relativeTo: .body) private var iconBoxSize: CGFloat = 22
 
     let item: WorkItem
     var step: Int = 1
@@ -462,17 +454,12 @@ struct WorkflowTaskCard: View {
     @ViewBuilder
     private func statusIcon(_ presentation: WorkItemPresentation) -> some View {
         let color = iconColor(for: presentation.tone)
-        if presentation.visualState == .working {
-            Image(systemName: presentation.symbolName)
-                .hcFont(.body, weight: .semibold)
-                .foregroundStyle(color)
-                .symbolEffect(.rotate, isActive: !reduceMotion)
-                .frame(width: 22, height: 22)
-        } else {
-            Image(systemName: presentation.symbolName)
-                .hcScaledFont(size: 18, weight: .semibold)
-                .foregroundStyle(color)
-                .frame(width: 22, height: 22)
-        }
+        let animates = presentation.visualState == .working
+            && HCAmbientAnimationGate.shouldAnimate(isActive: true, reduceMotion: reduceMotion, scenePhase: scenePhase)
+        Image(systemName: presentation.symbolName)
+            .hcFont(.body, weight: .semibold)
+            .foregroundStyle(color)
+            .symbolEffect(.rotate, isActive: animates)
+            .frame(width: iconBoxSize, height: iconBoxSize)
     }
 }

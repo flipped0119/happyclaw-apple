@@ -15,7 +15,8 @@ struct WorkItemDetailView: View {
         let presentation = WorkItemPolicy.presentation(for: item)
         let workspaceJid = item.workspaceJid?.trimmingCharacters(in: .whitespacesAndNewlines)
         let validWorkspaceJid = workspaceJid?.isEmpty == false ? workspaceJid : nil
-        let workspaceName = item.workspaceName
+        let rawWorkspaceName = item.workspaceName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let workspaceName = (rawWorkspaceName?.isEmpty == false ? rawWorkspaceName : nil)
             ?? validWorkspaceJid.flatMap { jid in store.workspaces.first(where: { $0.jid == jid })?.name }
         let executionSessionId = item.agentId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let originSessionId = item.originAgentId?.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -24,10 +24,6 @@ struct AutomationsFeatureView: View {
         return account
     }
 
-    private var workspaceNamesByJid: [String: String] {
-        Dictionary(store.workspaces.map { ($0.jid, $0.name) }, uniquingKeysWith: { _, latest in latest })
-    }
-
     private var filteredAutomations: [AutomationItem] {
         let items = account?.automationsStore.items ?? []
         guard !trimmedQuery.isEmpty else { return items }
@@ -35,26 +31,6 @@ struct AutomationsFeatureView: View {
             $0.name.lowercased().contains(trimmedQuery)
                 || ($0.prompt?.lowercased().contains(trimmedQuery) ?? false)
         }
-    }
-
-    private var workItems: [WorkItem] { account?.workItemsStore.allItems ?? [] }
-
-    private var availableWorkItemWorkspaces: [String] {
-        WorkItemPolicy.availableWorkspaceJids(in: workItems, knownWorkspaces: store.workspaces)
-    }
-
-    private var workItemFilterCounts: WorkItemFilterCounts {
-        WorkItemPolicy.counts(in: workItems, workspaceJid: selectedWorkspaceJid)
-    }
-
-    private var filteredWorkItems: [WorkItem] {
-        WorkItemPolicy.filter(
-            workItems,
-            by: workItemFilter,
-            workspaceJid: selectedWorkspaceJid,
-            query: searchText,
-            workspaceNamesByJid: workspaceNamesByJid
-        )
     }
 
     private var automationTabLoadTaskID: String {
@@ -72,13 +48,24 @@ struct AutomationsFeatureView: View {
         let automations = activeAccount?.automationsStore
         let wsErrors = (activeAccount?.workItemsStore.workspaceErrors ?? [:]).sorted { $0.key < $1.key }
         let isLoadingWorkItems = activeAccount?.workItemsStore.isLoadingAllWorkspaces ?? false
+        let wsNames = Dictionary(store.workspaces.map { ($0.jid, $0.name) }, uniquingKeysWith: { _, latest in latest })
+        let workItems = activeAccount?.workItemsStore.allItems ?? []
+        let availableWorkItemWorkspaces = WorkItemPolicy.availableWorkspaceJids(in: workItems, knownWorkspaces: store.workspaces)
+        let workItemFilterCounts = WorkItemPolicy.counts(in: workItems, workspaceJid: selectedWorkspaceJid)
+        let filteredWorkItems = WorkItemPolicy.filter(
+            workItems,
+            by: workItemFilter,
+            workspaceJid: selectedWorkspaceJid,
+            query: searchText,
+            workspaceNamesByJid: wsNames
+        )
         NavigationStack {
             List {
                 AutomationErrorRows(messages: [automations?.overviewError, automations?.actionError].compactMap { $0 })
                 DomainLoadErrorRow(keys: [PlatformDomainKey.workItems])
                 if segment == 1 {
                     ForEach(wsErrors, id: \.key) { jid, message in
-                        Label("\(workspaceNamesByJid[jid] ?? jid)：\(message)", systemImage: "exclamationmark.triangle")
+                        Label("\(wsNames[jid] ?? jid)：\(message)", systemImage: "exclamationmark.triangle")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -121,9 +108,13 @@ struct AutomationsFeatureView: View {
                     }
                 } else {
                     Section {
-                        WorkItemFilterPicker(selection: $workItemFilter, counts: workItemFilterCounts)
-                            .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
+                        if dynamicTypeSize.isAccessibilitySize {
+                            WorkItemFilterPicker(selection: $workItemFilter, counts: workItemFilterCounts)
+                        } else {
+                            WorkItemFilterPicker(selection: $workItemFilter, counts: workItemFilterCounts)
+                                .listRowBackground(Color.clear)
+                                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
+                        }
                     }
 
                     if isLoadingWorkItems && workItems.isEmpty {
@@ -132,18 +123,18 @@ struct AutomationsFeatureView: View {
                         WorkItemsEmptyStateView(
                             filter: workItemFilter,
                             searchText: searchText,
-                            workspaceName: selectedWorkspaceJid.flatMap { workspaceNamesByJid[$0] }
+                            workspaceName: selectedWorkspaceJid.flatMap { wsNames[$0] }
                         )
                         .listRowBackground(Color.clear)
                     } else {
-                        Section(workItemsSectionTitle) {
+                        Section(workItemsSectionTitle(count: filteredWorkItems.count, workspaceNamesByJid: wsNames)) {
                             ForEach(filteredWorkItems) { item in
                                 NavigationLink {
                                     WorkItemDetailView(original: item)
                                 } label: {
                                     WorkflowTaskCard(
                                         item: item,
-                                        resolvedWorkspaceName: item.workspaceName ?? item.workspaceJid.flatMap { workspaceNamesByJid[$0] }
+                                        resolvedWorkspaceName: item.workspaceName ?? item.workspaceJid.flatMap { wsNames[$0] }
                                     )
                                 }
                                 .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
@@ -162,7 +153,7 @@ struct AutomationsFeatureView: View {
                         WorkItemsWorkspaceFilterMenu(
                             selectedWorkspaceJid: $selectedWorkspaceJid,
                             workspaceJids: availableWorkItemWorkspaces,
-                            workspaceNamesByJid: workspaceNamesByJid
+                            workspaceNamesByJid: wsNames
                         )
                     }
                     OpenInWebButton(title: "新建定时自动化", route: .automations, systemImage: "plus")
@@ -176,13 +167,13 @@ struct AutomationsFeatureView: View {
         }
     }
 
-    private var workItemsSectionTitle: String {
+    private func workItemsSectionTitle(count: Int, workspaceNamesByJid: [String: String]) -> String {
         let base = workItemFilter == .all ? "全部后台与待确认工作项" : workItemFilter.title
         if let jid = selectedWorkspaceJid {
             let wsName = workspaceNamesByJid[jid] ?? jid
-            return "\(wsName) · \(base)（\(filteredWorkItems.count)）"
+            return "\(wsName) · \(base)（\(count)）"
         }
-        return "\(base)（\(filteredWorkItems.count)）"
+        return "\(base)（\(count)）"
     }
 
     /// "运行中" read as "executing right now"; an enabled schedule is waiting for its next run.

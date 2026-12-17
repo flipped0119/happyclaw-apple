@@ -505,9 +505,10 @@ struct DemoHubTests {
         let iosItems = try await client.fetchWorkspaceWorkItems(workspaceJid: "web:ios-redesign", limit: 50)
         #expect(iosItems.first(where: { $0.id == "wi-1" })?.stage == "working")
 
-        // Stopping wi-2 transitions to ended/stopped
+        // Stopping wi-2 transitions to ended/stopped with consistent timestamps
         let stopped = try await client.actOnWorkItem(id: "wi-2", approve: false)
         #expect(stopped.status == "ended" && stopped.stage == "stopped")
+        #expect(stopped.updatedAt == stopped.endedAt)
         let homeEndedAfterStop = try await client.fetchWorkspaceWorkItems(workspaceJid: "web:home", status: "ended", limit: 50)
         #expect(Set(homeEndedAfterStop.map(\.id)) == ["wi-2", "wi-3"])
     }

@@ -57,22 +57,14 @@ final class WorkItemsStore {
     private(set) var busyItemIDs: Set<String> = []
     private(set) var waitingAnswerKeys: Set<String> = []
     private(set) var isLoadingAllWorkspaces: Bool = false
+    /// Cached cross-workspace deduplicated view of all known work items, sorted by `updatedAt` descending.
+    private(set) var allItems: [WorkItem] = []
 
     @ObservationIgnored private var reads: [String: Read] = [:]
     @ObservationIgnored private(set) var trailingTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var lastLoadedAt: [String: Date] = [:]
     @ObservationIgnored private var activeBatchLoads: Int = 0
     @ObservationIgnored var throttleInterval: TimeInterval = 1.5
-
-    /// Cross-workspace deduplicated view of all known work items, sorted by `updatedAt` descending.
-    var allItems: [WorkItem] {
-        WorkItemPolicy.aggregate(
-            workspaceItems: Array(itemsByWorkspace.values),
-            needsMeItems: needsMeItems,
-            ungroupedItems: Array(ungroupedItemsByID.values),
-            latestByID: detailsByID
-        )
-    }
 
     func filteredItems(
         by filter: WorkItemFilter,
@@ -157,6 +149,7 @@ final class WorkItemsStore {
         }
         needsMeItems = nextNeedsMe
         updateWaitingAnswerKeys()
+        rebuildAllItems()
     }
 
     /// Merges a single live update (WS `work_item_updated`, detail fetch, approve/stop response).
@@ -180,6 +173,7 @@ final class WorkItemsStore {
             ungroupedItemsByID[item.id] = item
         }
         updateWaitingAnswerKeys()
+        rebuildAllItems()
     }
 
     func reset() {
@@ -197,6 +191,7 @@ final class WorkItemsStore {
         detailsByID = [:]
         itemsByWorkspace = [:]
         ungroupedItemsByID = [:]
+        allItems = []
         workspaceErrors = [:]
         detailErrors = [:]
         busyItemIDs = []
@@ -278,13 +273,15 @@ final class WorkItemsStore {
         }
         let id = UUID()
         let read = Read(id: id, workspaceJid: workspaceJid)
-        let task = scope.spawn { [weak self] in
-            defer {
+        let task = scope.spawnKeyed(
+            "work-items-ws-\(workspaceJid)",
+            onFinish: { [weak self] in
                 if let self, self.reads[workspaceJid]?.id == id {
                     self.reads[workspaceJid] = nil
                 }
                 read.finish()
             }
+        ) { [weak self] in
             guard let self else { return }
             do {
                 // WorkItemsStore owns per-workspace coalescing and waiter cancellation, so pass
@@ -298,6 +295,7 @@ final class WorkItemsStore {
                     self.ungroupedItemsByID.removeValue(forKey: item.id)
                 }
                 self.reconcileNeedsMe(withWorkspaceItems: resolved)
+                self.rebuildAllItems()
                 self.workspaceErrors[workspaceJid] = nil
                 self.lastLoadedAt[workspaceJid] = Date()
             } catch is CancellationError {
@@ -399,6 +397,16 @@ final class WorkItemsStore {
         }
         detailsByID[item.id] = item
         return item
+    }
+
+    private func rebuildAllItems() {
+        let next = WorkItemPolicy.aggregate(
+            workspaceItems: Array(itemsByWorkspace.values),
+            needsMeItems: needsMeItems,
+            ungroupedItems: Array(ungroupedItemsByID.values),
+            latestByID: detailsByID
+        )
+        if next != allItems { allItems = next }
     }
 
     private func updateWaitingAnswerKeys() {

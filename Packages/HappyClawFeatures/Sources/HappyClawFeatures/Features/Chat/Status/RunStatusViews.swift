@@ -57,6 +57,9 @@ struct DelegatedTasksStripView: View {
                         Text("全部")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(palette.accent)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .fixedSize()
