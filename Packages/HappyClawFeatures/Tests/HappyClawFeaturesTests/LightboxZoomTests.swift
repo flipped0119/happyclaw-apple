@@ -82,13 +82,54 @@ struct LightboxZoomScrollViewTests {
         #expect(view.contentInset.left == 100)
     }
 
-    @Test func viewportChangeRefitsAtOneX() throws {
+    @Test func doubleTapPutsTheTappedPointInTheMiddle() throws {
+        let view = try makeView()
+        view.toggleZoom(at: CGPoint(x: 100, y: 100))
+        #expect(abs(view.visibleImageCenter.x - 100) < 0.5)
+        #expect(abs(view.visibleImageCenter.y - 100) < 0.5)
+    }
+
+    @Test func letterboxTapStillZoomsTheImage() throws {
+        let view = try makeView()
+        view.toggleZoom(at: CGPoint(x: -50, y: 900))
+        #expect(abs(view.zoomScale - 2.5) < 0.01)
+        #expect(view.contentOffset.x >= -view.contentInset.left)
+    }
+
+    /// Review blocker: the original-image status pill fading out shortens the viewport ~40pt a few
+    /// seconds after opening; that used to snap a zoomed image back to 1×.
+    @Test func viewportHeightChangeKeepsZoomAndCenter() throws {
+        let view = try makeView()
+        view.toggleZoom(at: CGPoint(x: 300, y: 100))
+        let before = view.visibleImageCenter
+        view.frame = CGRect(x: 0, y: 0, width: 400, height: 760)
+        view.layoutIfNeeded()
+        #expect(abs(view.zoomScale - 2.5) < 0.01)
+        #expect(abs(view.visibleImageCenter.x - before.x) < 1)
+        #expect(abs(view.visibleImageCenter.y - before.y) < 1)
+    }
+
+    @Test func rotationRefitsAndKeepsZoom() throws {
         let view = try makeView()
         view.toggleZoom(at: CGPoint(x: 200, y: 100))
         view.frame = CGRect(x: 0, y: 0, width: 800, height: 400) // rotation / split-view resize
         view.layoutIfNeeded()
-        #expect(view.zoomScale == 1)
+        #expect(abs(view.zoomScale - 2.5) < 0.01)
+        #expect(view.contentFrame.width > 800)
+        view.toggleZoom(at: .zero)
         #expect(view.contentFrame.size == CGSize(width: 800, height: 400))
+    }
+
+    @Test func voiceOverAdjustsTheZoomWithoutDirectTouch() throws {
+        let view = try makeView()
+        #expect(view.accessibilityTraits.contains(.adjustable))
+        #expect(!view.accessibilityTraits.contains(.allowsDirectInteraction))
+        view.accessibilityIncrement()
+        #expect(abs(view.zoomScale - 1.5) < 0.01)
+        view.accessibilityDecrement()
+        #expect(view.zoomScale == 1)
+        #expect(view.accessibilityActivate())
+        #expect(abs(view.zoomScale - 2.5) < 0.01)
     }
 
     @Test func zeroSizedViewportDoesNotLayOut() throws {
@@ -97,7 +138,7 @@ struct LightboxZoomScrollViewTests {
         #expect(view.contentFrame.size == .zero)
         #expect(view.bouncesZoom)
         view.update(cgImage: try makeImage(width: 10, height: 10), reduceMotion: true)
-        #expect(!view.bouncesZoom)
+        #expect(view.bouncesZoom, "回弹跟手，减弱动态效果时也保留")
     }
 }
 
@@ -131,6 +172,20 @@ struct LightboxZoomMagnifyingViewTests {
         #expect(abs(view.magnification - 2.5) < 0.01)
         view.toggleZoom(at: .zero)
         #expect(view.magnification == 1)
+    }
+
+    @Test func smallDocumentIsCentred() throws {
+        let view = try makeView()
+        #expect(view.visibleDocumentRect.origin.y == -300)
+        #expect(view.visibleDocumentRect.origin.x == 0)
+    }
+
+    @Test func resizeKeepsMagnification() throws {
+        let view = try makeView()
+        view.toggleZoom(at: CGPoint(x: 200, y: 100))
+        view.frame = CGRect(x: 0, y: 0, width: 400, height: 760)
+        view.layoutSubtreeIfNeeded()
+        #expect(abs(view.magnification - 2.5) < 0.01)
     }
 
     @Test func differentImageResetsMagnification() throws {

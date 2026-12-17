@@ -109,6 +109,31 @@ public enum HCImageZoomGeometry {
         return Insets(top: vertical, left: horizontal, bottom: vertical, right: horizontal)
     }
 
+    /// Where the middle of the viewport sits in the content, as a fraction (0...1) of each axis.
+    /// Used to keep the same spot in view when the viewport resizes while zoomed. Content that
+    /// fits on an axis (or an unusable size) reports the middle, 0.5.
+    public static func normalizedVisibleCenter(contentOffset: CGPoint, content: CGSize, viewport: CGSize) -> CGPoint {
+        func axis(_ offset: CGFloat, _ length: CGFloat, _ visible: CGFloat) -> CGFloat {
+            guard offset.isFinite, length.isFinite, visible.isFinite, length > visible, length > 0 else { return 0.5 }
+            return min(max((offset + visible / 2) / length, 0), 1)
+        }
+        return CGPoint(x: axis(contentOffset.x, content.width, viewport.width),
+                       y: axis(contentOffset.y, content.height, viewport.height))
+    }
+
+    /// Content offset that puts the fraction `center` of the content in the middle of the
+    /// viewport, limited to the scrollable range `-inset ... content - viewport + inset`.
+    public static func contentOffset(centering center: CGPoint, content: CGSize, viewport: CGSize, insets: Insets) -> CGPoint {
+        func axis(_ fraction: CGFloat, _ length: CGFloat, _ visible: CGFloat, _ lead: CGFloat, _ trail: CGFloat) -> CGFloat {
+            let low = -lead
+            guard fraction.isFinite, length.isFinite, visible.isFinite, lead.isFinite, trail.isFinite else { return low }
+            let high = max(low, length - visible + trail)
+            return min(max(fraction * length - visible / 2, low), high)
+        }
+        return CGPoint(x: axis(center.x, content.width, viewport.width, insets.left, insets.right),
+                       y: axis(center.y, content.height, viewport.height, insets.top, insets.bottom))
+    }
+
     /// Whether a new fitted size means another picture (reset the zoom) rather than the same picture
     /// at a higher resolution (keep the zoom).
     public static func shouldResetZoom(previousFitted: CGSize, newFitted: CGSize) -> Bool {

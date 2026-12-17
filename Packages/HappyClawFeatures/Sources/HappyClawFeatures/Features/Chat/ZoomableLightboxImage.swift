@@ -68,8 +68,9 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
     private let imageView = UIImageView()
     private var cgImage: CGImage
     private var fittedSize: CGSize = .zero
-    /// Viewport the content was last fitted to; a new one (rotation, split view, Stage Manager
-    /// resize) re-fits the image at 1×.
+    /// Viewport the content was last fitted to. A new one (rotation, split view, Stage Manager
+    /// resize, the viewer's status pill appearing or fading) re-fits the image and keeps the zoom
+    /// and the spot in the middle of the view.
     private var fittedViewport: CGSize = .zero
     private var reduceMotion: Bool
 
@@ -80,7 +81,9 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
         delegate = self
         minimumZoomScale = Geometry.minimumScale
         maximumZoomScale = Geometry.maximumScale
-        bouncesZoom = !reduceMotion
+        // The rubber band follows the fingers, so it stays on with Reduce Motion; only the
+        // double-tap / VoiceOver zoom animations are dropped.
+        bouncesZoom = true
         showsHorizontalScrollIndicator = false
         showsVerticalScrollIndicator = false
         contentInsetAdjustmentBehavior = .never
@@ -97,11 +100,13 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
         doubleTap.numberOfTapsRequired = 2
         addGestureRecognizer(doubleTap)
 
+        // Adjustable, not direct interaction: a full-screen direct-touch element would trap
+        // VoiceOver swipes. Swipe up / down steps the zoom, double tap toggles it.
         isAccessibilityElement = true
         accessibilityIdentifier = HCZoomAccessibility.identifier
         accessibilityLabel = HCZoomAccessibility.label
         accessibilityHint = HCZoomAccessibility.hint
-        accessibilityTraits = [.image, .allowsDirectInteraction]
+        accessibilityTraits = [.image, .adjustable]
         accessibilityValue = HCZoomAccessibility.value(scale: zoomScale)
     }
 
@@ -111,19 +116,25 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
     var contentFrame: CGRect { imageView.frame }
 
     func update(cgImage newImage: CGImage, reduceMotion: Bool) {
-        if self.reduceMotion != reduceMotion {
-            self.reduceMotion = reduceMotion
-            bouncesZoom = !reduceMotion
-        }
+        self.reduceMotion = reduceMotion
         guard newImage !== cgImage else { return }
         cgImage = newImage
         imageView.image = UIImage(cgImage: newImage)
-        refit(forceReset: false)
+        let viewport = bounds.size
+        guard Geometry.isUsable(viewport) else { return }
+        let newFitted = Geometry.fittedSize(image: HCZoomAccessibility.naturalSize(of: newImage), in: viewport)
+        // Another picture starts at 1×; the same picture in a higher resolution keeps the zoom.
+        apply(fitted: newFitted, in: viewport,
+              keepingZoom: !Geometry.shouldResetZoom(previousFitted: fittedSize, newFitted: newFitted))
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if bounds.size != fittedViewport { refit(forceReset: true) }
+        let viewport = bounds.size
+        if viewport != fittedViewport, Geometry.isUsable(viewport) {
+            let newFitted = Geometry.fittedSize(image: HCZoomAccessibility.naturalSize(of: cgImage), in: viewport)
+            apply(fitted: newFitted, in: viewport, keepingZoom: Geometry.isUsable(fittedSize))
+        }
         updateCenteringInsets()
     }
 
@@ -138,27 +149,26 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
 
     // MARK: Layout
 
-    private func refit(forceReset: Bool) {
-        let viewport = bounds.size
-        guard Geometry.isUsable(viewport) else { return }
+    /// Lays the image out at `fitted` (its 1× size in `viewport`), then restores the zoom and the
+    /// visible centre when `keepingZoom`, else shows it whole at 1×.
+    private func apply(fitted: CGSize, in viewport: CGSize, keepingZoom: Bool) {
+        let scale = keepingZoom ? zoomScale : minimumZoomScale
+        let center = keepingZoom
+            ? Geometry.normalizedVisibleCenter(contentOffset: contentOffset, content: contentSize, viewport: fittedViewport)
+            : CGPoint(x: 0.5, y: 0.5)
         fittedViewport = viewport
-        let newFitted = Geometry.fittedSize(image: HCZoomAccessibility.naturalSize(of: cgImage), in: viewport)
-        let reset = forceReset || Geometry.shouldResetZoom(previousFitted: fittedSize, newFitted: newFitted)
-        fittedSize = newFitted
-        if reset {
-            zoomScale = minimumZoomScale
-            imageView.frame = CGRect(origin: .zero, size: newFitted)
-            contentSize = newFitted
-            updateCenteringInsets()
-            contentOffset = CGPoint(x: -contentInset.left, y: -contentInset.top)
-            accessibilityValue = HCZoomAccessibility.value(scale: zoomScale)
-        } else if imageView.bounds.size != newFitted {
-            // Same picture at another resolution: keep the zoom, adopt the exact fitted size.
-            imageView.bounds = CGRect(origin: .zero, size: newFitted)
-            imageView.frame.origin = .zero
-            contentSize = imageView.frame.size
-            updateCenteringInsets()
-        }
+        fittedSize = fitted
+        // Back to the identity transform before touching the frame (undefined under a transform).
+        zoomScale = minimumZoomScale
+        imageView.transform = .identity
+        imageView.frame = CGRect(origin: .zero, size: fitted)
+        contentSize = fitted
+        zoomScale = Geometry.clampedScale(scale, minimum: minimumZoomScale, maximum: maximumZoomScale)
+        updateCenteringInsets()
+        let insets = Geometry.Insets(top: contentInset.top, left: contentInset.left,
+                                     bottom: contentInset.bottom, right: contentInset.right)
+        contentOffset = Geometry.contentOffset(centering: center, content: contentSize, viewport: viewport, insets: insets)
+        accessibilityValue = HCZoomAccessibility.value(scale: zoomScale)
     }
 
     private func updateCenteringInsets() {
@@ -174,9 +184,14 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
         toggleZoom(at: recognizer.location(in: imageView))
     }
 
-    /// Zooms to `HCImageZoomGeometry.doubleTapScale` around `point` (content coordinates), or back to 1×.
+    /// Zooms to `HCImageZoomGeometry.doubleTapScale` around `point` (unscaled image coordinates),
+    /// or back to 1×.
     func toggleZoom(at point: CGPoint) {
         let target = Geometry.doubleTapTargetScale(current: zoomScale, minimum: minimumZoomScale, maximum: maximumZoomScale)
+        zoom(to: target, around: point)
+    }
+
+    private func zoom(to target: CGFloat, around point: CGPoint) {
         let animated = !reduceMotion
         guard target > minimumZoomScale else {
             setZoomScale(minimumZoomScale, animated: animated)
@@ -188,12 +203,28 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
         zoom(to: rect, animated: animated)
     }
 
+    /// The image point in the middle of the viewport (unscaled image coordinates).
+    var visibleImageCenter: CGPoint {
+        let scale = max(zoomScale, .leastNonzeroMagnitude)
+        return CGPoint(x: (contentOffset.x + bounds.width / 2) / scale, y: (contentOffset.y + bounds.height / 2) / scale)
+    }
+
+    /// One VoiceOver adjust step around the middle of the view.
+    func step(zoomIn: Bool) {
+        zoom(to: Geometry.steppedScale(current: zoomScale, zoomIn: zoomIn, minimum: minimumZoomScale, maximum: maximumZoomScale),
+             around: visibleImageCenter)
+    }
+
     // MARK: Accessibility
 
     override func accessibilityActivate() -> Bool {
-        toggleZoom(at: CGPoint(x: imageView.bounds.midX, y: imageView.bounds.midY))
+        toggleZoom(at: visibleImageCenter)
         return true
     }
+
+    override func accessibilityIncrement() { step(zoomIn: true) }
+
+    override func accessibilityDecrement() { step(zoomIn: false) }
 }
 
 #elseif canImport(AppKit)
@@ -274,28 +305,45 @@ final class HCMagnifyingScrollView: NSScrollView {
         guard newImage !== cgImage else { return }
         cgImage = newImage
         imageView.image = NSImage(cgImage: newImage, size: HCZoomAccessibility.naturalSize(of: newImage))
-        refit(forceReset: false)
+        let viewport = bounds.size
+        guard Geometry.isUsable(viewport) else { return }
+        let newFitted = Geometry.fittedSize(image: HCZoomAccessibility.naturalSize(of: newImage), in: viewport)
+        apply(fitted: newFitted, in: viewport,
+              keepingZoom: !Geometry.shouldResetZoom(previousFitted: fittedSize, newFitted: newFitted))
     }
 
+    /// The scroll view's own size, not `contentSize`: legacy scrollers appearing on zoom shrink
+    /// `contentSize`, which would otherwise read as a resize and fight the zoom.
     override func layout() {
         super.layout()
-        if contentSize != fittedViewport { refit(forceReset: true) }
+        let viewport = bounds.size
+        guard viewport != fittedViewport, Geometry.isUsable(viewport) else { return }
+        let newFitted = Geometry.fittedSize(image: HCZoomAccessibility.naturalSize(of: cgImage), in: viewport)
+        apply(fitted: newFitted, in: viewport, keepingZoom: Geometry.isUsable(fittedSize))
     }
 
-    private func refit(forceReset: Bool) {
-        let viewport = contentSize
-        guard Geometry.isUsable(viewport) else { return }
+    /// Lays the image out at `fitted` (1× in `viewport`); keeps the magnification and the spot in
+    /// the middle of the view when `keepingZoom`, else shows it whole at 1×.
+    private func apply(fitted: CGSize, in viewport: CGSize, keepingZoom: Bool) {
+        let visible = contentView.bounds
+        let center = keepingZoom
+            ? Geometry.normalizedVisibleCenter(contentOffset: visible.origin, content: imageView.frame.size, viewport: visible.size)
+            : CGPoint(x: 0.5, y: 0.5)
         fittedViewport = viewport
-        let newFitted = Geometry.fittedSize(image: HCZoomAccessibility.naturalSize(of: cgImage), in: viewport)
-        let reset = forceReset || Geometry.shouldResetZoom(previousFitted: fittedSize, newFitted: newFitted)
-        fittedSize = newFitted
-        if reset { magnification = minMagnification }
-        if imageView.frame.size != newFitted {
-            imageView.frame = CGRect(origin: .zero, size: newFitted)
+        fittedSize = fitted
+        if !keepingZoom { magnification = minMagnification }
+        if imageView.frame.size != fitted {
+            imageView.frame = CGRect(origin: .zero, size: fitted)
         }
-        contentView.bounds = contentView.constrainBoundsRect(contentView.bounds)
+        let size = contentView.bounds.size
+        let insets = Geometry.centeringInsets(content: fitted, viewport: size)
+        let origin = Geometry.contentOffset(centering: center, content: fitted, viewport: size, insets: insets)
+        contentView.bounds = contentView.constrainBoundsRect(NSRect(origin: origin, size: size))
         reflectScrolledClipView(contentView)
     }
+
+    /// Visible part of the document (clip view bounds, in document coordinates).
+    var visibleDocumentRect: CGRect { contentView.bounds }
 
     private func setScale(_ scale: CGFloat, centeredAt point: CGPoint) {
         let target = Geometry.clampedScale(scale, minimum: minMagnification, maximum: maxMagnification)
@@ -333,6 +381,8 @@ final class HCMagnifyingScrollView: NSScrollView {
                  centeredAt: visibleCenter)
     }
 
+    /// Handles ⌘+ / ⌘- / ⌘0 while the viewer's window is key, before the menu bar sees them. No menu
+    /// item uses these today; a future app-wide zoom command would be shadowed while a viewer is open.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.shift, .numericPad, .function])
         guard flags == .command, window?.isKeyWindow == true, !isHiddenOrHasHiddenAncestor,

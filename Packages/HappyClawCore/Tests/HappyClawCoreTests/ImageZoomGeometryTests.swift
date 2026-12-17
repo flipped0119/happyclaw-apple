@@ -83,4 +83,35 @@ struct ImageZoomGeometryTests {
         #expect(G.shouldResetZoom(previousFitted: fitted, newFitted: CGSize(width: 400, height: 200)))
         #expect(G.shouldResetZoom(previousFitted: .zero, newFitted: fitted))
     }
+
+    @Test func visibleCenterRoundTripsThroughTheContentOffset() {
+        let viewport = CGSize(width: 400, height: 800)
+        let content = CGSize(width: 1000, height: 2000)
+        let center = G.normalizedVisibleCenter(contentOffset: CGPoint(x: 300, y: 600), content: content, viewport: viewport)
+        #expect(center == CGPoint(x: 0.5, y: 0.5))
+        #expect(G.contentOffset(centering: center, content: content, viewport: viewport, insets: .zero) == CGPoint(x: 300, y: 600))
+        // A shorter viewport (status pill shown) keeps the same spot in the middle.
+        let shorter = CGSize(width: 400, height: 760)
+        #expect(G.contentOffset(centering: center, content: content, viewport: shorter, insets: .zero) == CGPoint(x: 300, y: 620))
+    }
+
+    @Test func contentOffsetStaysInTheScrollableRange() {
+        let viewport = CGSize(width: 400, height: 800)
+        let content = CGSize(width: 1000, height: 500)
+        let insets = G.centeringInsets(content: content, viewport: viewport)
+        // Past the trailing edge clamps to the end; the short axis stays centred by its inset.
+        let end = G.contentOffset(centering: CGPoint(x: 1, y: 1), content: content, viewport: viewport, insets: insets)
+        #expect(end == CGPoint(x: 600, y: -150))
+        let start = G.contentOffset(centering: .zero, content: content, viewport: viewport, insets: insets)
+        #expect(start == CGPoint(x: 0, y: -150))
+        #expect(G.contentOffset(centering: CGPoint(x: CGFloat.nan, y: 0.5), content: content, viewport: viewport, insets: insets).x == 0)
+    }
+
+    @Test func fittingAxesReportTheMiddle() {
+        let center = G.normalizedVisibleCenter(contentOffset: CGPoint(x: -10, y: 900),
+                                               content: CGSize(width: 300, height: 1000), viewport: CGSize(width: 400, height: 200))
+        #expect(center.x == 0.5)
+        #expect(center.y == 1)
+        #expect(G.normalizedVisibleCenter(contentOffset: .zero, content: .zero, viewport: .zero) == CGPoint(x: 0.5, y: 0.5))
+    }
 }
