@@ -1,3 +1,4 @@
+import Foundation
 import HappyClawCore
 import HappyClawKit
 import HappyClawSession
@@ -142,18 +143,97 @@ extension AccountSession {
         await requestWorkItem(id: id) { try await $0.fetchWorkItem(id: id) }
     }
 
-    func actOnWorkItem(_ item: WorkItem, approve: Bool) async {
-        guard taskScope.isActive, !isClosed else { return }
-        let action = taskScope.spawn { [weak self] in
-            await self?.requestWorkItem(id: item.id) { try await $0.actOnWorkItem(id: item.id, approve: approve) }
-        }
-        await action.value
+    /// Loads a workspace's work items because the conversation list shows workers it has no item
+    /// for. Returns whether the load was answered (a 403 / 404 counts); `false` when nothing could
+    /// be sent (closed, not connected) or the load failed, so the list asks again later.
+    func loadWorkItemsForListedWorkers(workspaceJid: String) async -> Bool {
+        guard !isClosed, apiClient != nil else { return false }
+        let start = Date()
+        await loadWorkspaceWorkItems(workspaceJid: workspaceJid, ignoreNotFoundOrForbidden: true)
+        // Answered only when a load finished after this request: a throttled call that merely
+        // scheduled a later load did not answer it.
+        guard !isClosed, workItemsStore.workspaceErrors[workspaceJid] == nil,
+              let loaded = workItemsStore.lastLoaded(workspaceJid) else { return false }
+        return loaded >= start
     }
 
-    private func requestWorkItem(id: String, _ fetch: @MainActor (HappyClawAPIClient) async throws -> WorkItem) async {
+    /// Stops a work item known to the store (a folded row in the conversation list). Nothing is
+    /// changed before the server answers, so a failure has no optimistic state to roll back.
+    @discardableResult
+    func stopWorkItem(id: String) async -> WorkItemStopOutcome {
+        guard let item = workItemsStore.item(id: id) else { return .unknown }
+        switch await actOnWorkItem(item, approve: false) {
+        case .succeeded: return .stopped
+        case .busy: return .busy
+        case .notSent: return .notSent
+        case let .failed(message): return .failed(message)
+        }
+    }
+
+    /// The conversation list's stop (fold line, orphan worker row): reports a failure in a toast,
+    /// since the list shows no task detail where the error would otherwise appear.
+    func stopWorkItemFromList(id: String) async {
+        let outcome = await stopWorkItem(id: id)
+        guard let message = outcome.failureMessage, !isClosed else { return }
+        store.showToast(message)
+    }
+
+    @discardableResult
+    func actOnWorkItem(_ item: WorkItem, approve: Bool) async -> WorkItemsStore.RequestOutcome {
+        guard taskScope.isActive, !isClosed else { return .notSent }
+        let outcome = WorkItemRequestOutcomeBox()
+        let action = taskScope.spawn { [weak self] in
+            guard let self else { return }
+            outcome.value = await self.requestWorkItem(id: item.id) {
+                try await $0.actOnWorkItem(id: item.id, approve: approve)
+            }
+        }
+        await action.value
+        return outcome.value
+    }
+
+    @discardableResult
+    private func requestWorkItem(
+        id: String,
+        _ fetch: @MainActor (HappyClawAPIClient) async throws -> WorkItem
+    ) async -> WorkItemsStore.RequestOutcome {
         await workItemsStore.requestItem(id: id, scope: taskScope) {
             guard apiClient != nil else { throw WorkItemsStore.RequestError.disconnected }
             return try await withManagementClient(fetch)
+        }
+    }
+}
+
+/// Carries a request's outcome out of the scope's `Void` task.
+@MainActor
+private final class WorkItemRequestOutcomeBox {
+    var value: WorkItemsStore.RequestOutcome = .notSent
+}
+
+/// What a stop request from the conversation list came to.
+enum WorkItemStopOutcome: Equatable {
+    case stopped
+    /// The store does not know the item (a stale row): nothing was sent.
+    case unknown
+    /// The account closed or the request was cancelled: nothing to report.
+    case notSent
+    /// Another request for the item (loading its detail, approving it, stopping it) is still in
+    /// flight, so this stop was not sent.
+    case busy
+    case failed(String)
+
+    /// The toast for a stop that did not happen, `nil` when there is nothing to tell.
+    var failureMessage: String? {
+        switch self {
+        case .stopped, .notSent:
+            return nil
+        case .busy:
+            return "停止任务失败：该任务正在处理其他请求，请稍后再试"
+        case .unknown:
+            return "停止任务失败：任务信息还没加载，请刷新后重试"
+        case let .failed(message):
+            let detail = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            return detail.isEmpty ? "停止任务失败，请稍后重试" : "停止任务失败：\(detail)"
         }
     }
 }

@@ -166,11 +166,14 @@ extension SessionFeedModel {
                 case .row(let existing):
                     if changedRuntimeKeys.contains(existing.runtimeKey),
                        let rawRow = cachedRowById[existing.id] {
+                        // Fold fields come from the last full rebuild; live input does not change them.
                         let updated = liveInput.makeRowViewState(
                             for: rawRow,
                             showWorkspaceTag: showTag,
                             boundaries: boundaries,
-                            calendar: calendar
+                            calendar: calendar,
+                            worker: existing.worker,
+                            hasWorkItemFold: existing.hasWorkItemFold
                         )
                         if updated != existing {
                             sections[sIdx].entries[eIdx] = .row(updated)
@@ -189,6 +192,9 @@ extension SessionFeedModel {
                             mutated = true
                         }
                     }
+                case .workItem:
+                    // Fold lines change only through a full rebuild (`cachedFoldRuntimeKeys`).
+                    break
                 }
             }
         }

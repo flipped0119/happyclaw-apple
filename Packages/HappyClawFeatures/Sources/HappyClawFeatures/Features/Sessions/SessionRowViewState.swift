@@ -21,6 +21,30 @@ public enum SessionRowTrailingStatus: Equatable, Hashable, Sendable {
     }
 }
 
+/// What a worker row outside a fold shows and offers: its "#N 后台任务" tag, and stopping its task
+/// in place of the conversation actions (pin, rename, delete, interrupt) that do not fit a worker.
+public struct SessionRowWorkerInfo: Equatable, Hashable, Sendable {
+    public let tag: String
+    /// The work item, when known.
+    public let itemId: String?
+    public let canStop: Bool
+    public let isBusy: Bool
+    /// The task waits on you (approval, blocked, a question): the row rises into 等你回复 like a
+    /// parent whose folded task waits on you.
+    public let needsYou: Bool
+    /// Why it waits on you ("待审批", "受阻"…), shown beside the tag; `nil` otherwise.
+    public let stageLabel: String?
+
+    public init(tag: String, itemId: String?, canStop: Bool, isBusy: Bool, needsYou: Bool = false, stageLabel: String? = nil) {
+        self.tag = tag
+        self.itemId = itemId
+        self.canStop = canStop
+        self.isBusy = isBusy
+        self.needsYou = needsYou
+        self.stageLabel = stageLabel
+    }
+}
+
 /// Precomputed, pure-value render state for a single minimal conversation row.
 ///
 /// Row views take only this value (`Equatable`) and callbacks; they never touch `AppStore`,
@@ -47,6 +71,19 @@ public struct SessionRowViewState: Identifiable, Equatable, Sendable {
     public let isImBindable: Bool
     public let isWorkspaceReadOnly: Bool
     public let accessibilityId: String
+    /// A worker row shown outside a fold (orphan, search, status filter): its tag and actions.
+    public var worker: SessionRowWorkerInfo? = nil
+    /// "#12 后台任务" on a worker row shown outside a fold.
+    public var workItemTag: String? { worker?.tag }
+    /// The tag plus why the task waits on you ("#12 后台任务 · 待审批"); the stage is left out when
+    /// the live status already reads 等你回答.
+    public var workItemLead: String? {
+        guard let worker else { return nil }
+        guard let stage = worker.stageLabel, !stage.isEmpty, trailingStatus != .waitingAnswer else { return worker.tag }
+        return "\(worker.tag) · \(stage)"
+    }
+    /// Fold lines for background-task workers follow this row in the same group.
+    public var hasWorkItemFold = false
 
     public var isActiveOrStopping: Bool {
         trailingStatus == .running || trailingStatus == .stopping
@@ -95,11 +132,14 @@ public struct AutomationGroupViewState: Identifiable, Equatable, Sendable {
 public enum SessionFeedRenderedEntry: Identifiable, Equatable, Sendable {
     case row(SessionRowViewState)
     case automationGroup(AutomationGroupViewState)
+    /// A line of a parent row's folded background tasks; always follows that row.
+    case workItem(WorkItemFoldEntryViewState)
 
     public var id: String {
         switch self {
         case .row(let state): return state.id
         case .automationGroup(let group): return group.id
+        case .workItem(let state): return state.id
         }
     }
 }
@@ -188,7 +228,9 @@ struct SessionRowLiveInput: Equatable, Sendable {
         for row: SessionFeed.Row,
         showWorkspaceTag: Bool,
         boundaries: SessionTimeDisplay.Boundaries,
-        calendar: Calendar
+        calendar: Calendar,
+        worker: SessionRowWorkerInfo? = nil,
+        hasWorkItemFold: Bool = false
     ) -> SessionRowViewState {
         let runtimeKey = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
         let status = trailingStatus(for: row, runtimeKey: runtimeKey)
@@ -217,7 +259,9 @@ struct SessionRowLiveInput: Equatable, Sendable {
             accessibilityId: UnifiedFeedOrdering.accessibilityIdentifier(
                 workspaceJid: row.workspaceJid,
                 sessionId: row.session.id
-            )
+            ),
+            worker: worker,
+            hasWorkItemFold: hasWorkItemFold
         )
     }
 }
@@ -226,17 +270,40 @@ extension SessionFeedRenderedSection {
     /// Rows waiting on your answer move into a leading 等你回复 section (Hermex: "sessions waiting
     /// for you rise to the top"). A view-level reshuffle over already-rendered sections, so the
     /// feed's incremental paths are untouched; rows keep their ids and appear exactly once.
+    ///
+    /// A row moves together with its folded background-task lines, and a parent whose folded
+    /// task waits on you rises too (persona: a waiting subagent elevates its parent to Needs you).
     public static func liftingWaiting(_ sections: [SessionFeedRenderedSection]) -> [SessionFeedRenderedSection] {
-        func waits(_ e: SessionFeedRenderedEntry) -> Bool {
-            if case let .row(state) = e { return state.trailingStatus == .waitingAnswer }
-            return false
+        /// Entries split into units: a row (or automation group) and the fold lines after it.
+        func units(_ entries: [SessionFeedRenderedEntry]) -> [[SessionFeedRenderedEntry]] {
+            var result: [[SessionFeedRenderedEntry]] = []
+            for entry in entries {
+                if case .workItem = entry, !result.isEmpty {
+                    result[result.count - 1].append(entry)
+                } else {
+                    result.append([entry])
+                }
+            }
+            return result
         }
-        let lifted = sections.flatMap { $0.entries.filter(waits) }
+        func waits(_ unit: [SessionFeedRenderedEntry]) -> Bool {
+            guard case let .row(state)? = unit.first else { return false }
+            if state.trailingStatus == .waitingAnswer || state.worker?.needsYou == true { return true }
+            return unit.contains { entry in
+                if case let .workItem(line) = entry { return line.needsYou }
+                return false
+            }
+        }
+        var lifted: [SessionFeedRenderedEntry] = []
+        var rest: [SessionFeedRenderedSection] = []
+        for section in sections {
+            var kept: [SessionFeedRenderedEntry] = []
+            for unit in units(section.entries) {
+                if waits(unit) { lifted += unit } else { kept += unit }
+            }
+            if !kept.isEmpty { rest.append(SessionFeedRenderedSection(bucket: section.bucket, entries: kept)) }
+        }
         guard !lifted.isEmpty else { return sections }
-        let rest = sections.compactMap { section -> SessionFeedRenderedSection? in
-            let kept = section.entries.filter { !waits($0) }
-            return kept.isEmpty ? nil : SessionFeedRenderedSection(bucket: section.bucket, entries: kept)
-        }
         return [SessionFeedRenderedSection(bucket: .needsYou, entries: lifted)] + rest
     }
 }

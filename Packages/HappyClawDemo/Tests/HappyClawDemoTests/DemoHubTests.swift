@@ -513,3 +513,29 @@ struct DemoHubTests {
         #expect(Set(homeEndedAfterStop.map(\.id)) == ["wi-2", "wi-3"])
     }
 }
+
+@Suite("HappyClawDemo · background-task folding fixtures")
+struct WorkItemFoldingFixturesTests {
+    @Test("--demo-work-items seeds workers that fold under their parents, plus one orphan")
+    func foldingFixtures() throws {
+        let hub = DemoHub(configuration: DemoHub.Configuration(replyStepDelayMs: 0, workItemFolding: true))
+        let bootstrap = try hub.decodeInitialBootstrap()
+        let jid = WorkItemFoldingFixtures.workspaceJid
+        let workspace = try #require(bootstrap.workspaces.first { $0.jid == jid })
+        let sessions = bootstrap.sessionsByWorkspace[jid] ?? []
+        #expect(sessions.count(where: { $0.sourceKind == "work_item" }) == WorkItemFoldingFixtures.sessions.count)
+        // Only the waiting item is in the needs=me bootstrap; the list folds with every item.
+        #expect(bootstrap.workItems.contains { $0.id == "wif-5" })
+        let rows = SessionFeed.snapshot(workspaces: [workspace], sessions: [jid: sessions], states: [:], scope: .all).rows
+        let folded = WorkItemSessionFolding.fold(rows, index: WorkItemSessionFolding.Index(WorkItemFoldingFixtures.workItems))
+        #expect(folded.children["\(jid)::main"]?.count == 5)
+        #expect(folded.children["\(jid)::sess-design"]?.count == 1)
+        #expect(folded.standalone.keys.sorted() == ["\(jid)::wk-orphan"])
+    }
+
+    @Test("The default demo has no workers")
+    func defaultDemoUnchanged() throws {
+        let bootstrap = try DemoHub(configuration: DemoHub.Configuration(replyStepDelayMs: 0)).decodeInitialBootstrap()
+        #expect(bootstrap.sessionsByWorkspace.values.joined().allSatisfy { $0.sourceKind != "work_item" })
+    }
+}

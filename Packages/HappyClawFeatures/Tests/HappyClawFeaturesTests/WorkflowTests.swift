@@ -3,7 +3,13 @@ import HappyClawCore
 import HappyClawDemo
 import HappyClawKit
 import Testing
+import os
 @testable import HappyClawFeatures
+
+@MainActor
+private final class WorkItemHold {
+    var release: CheckedContinuation<Void, Never>?
+}
 
 private final class WorkflowCredentials: CredentialStoring, @unchecked Sendable {
     func save(_ credentials: ServerCredentials) throws {}
@@ -123,6 +129,124 @@ struct WorkflowTests {
         transport.statusBodyHandler = { _ in (200, #"{"success":true}"#) }
         await store.deleteMessage(message)
         #expect(store.messagesBySessionKey[key]?.isEmpty == true)
+        transport.statusBodyHandler = nil
+    }
+    @Test func listStopReachesKnownWorkItemsOnly() async {
+        let store = makeStore()
+        let account = AccountSession(transports: store.transports, store: store)
+        transport.statusBodyHandler = { request in
+            guard request.httpMethod == "POST" else { return (200, #"{"items":[]}"#) }
+            return (200, #"{"item":{"id":"work","title":"任务","status":"ended","stage":"stopped"}}"#)
+        }
+        // Unknown to the store (a stale row): nothing is sent.
+        #expect(await account.stopWorkItem(id: "missing") == .unknown)
+        var known = WorkItem(id: "work", title: "任务", status: "open")
+        known.stage = "working"
+        account.workItemsStore.merge(known)
+        #expect(await account.stopWorkItem(id: "work") == .stopped)
+        #expect(account.workItemsStore.item(id: "work")?.stage == "stopped")
+        #expect(account.workItemsStore.busyItemIDs.isEmpty)
+        #expect(store.platformToast == nil)
+        transport.statusBodyHandler = nil
+    }
+    @Test func listStopFailureShowsToastAndKeepsTheTask() async {
+        let store = makeStore()
+        let account = AccountSession(transports: store.transports, store: store)
+        let posts = OSAllocatedUnfairLock(initialState: 0)
+        transport.statusBodyHandler = { request in
+            guard request.httpMethod == "POST" else { return (200, #"{"items":[]}"#) }
+            posts.withLock { $0 += 1 }
+            return (500, #"{"error":"worker busy"}"#)
+        }
+        var known = WorkItem(id: "work", title: "任务", status: "open")
+        known.stage = "working"
+        account.workItemsStore.merge(known)
+        let outcome = await account.stopWorkItem(id: "work")
+        guard case .failed = outcome else {
+            Issue.record("expected a failed stop, got \(outcome)")
+            return
+        }
+        #expect(posts.withLock { $0 } == 1)
+        // Nothing was changed before the answer, so the task still reads as running.
+        #expect(account.workItemsStore.item(id: "work")?.stage == "working")
+        #expect(account.workItemsStore.busyItemIDs.isEmpty)
+        await account.stopWorkItemFromList(id: "work")
+        #expect(store.platformToast?.hasPrefix("停止任务失败") == true)
+        #expect(account.workItemsStore.item(id: "work")?.stage == "working")
+        // A stale row (item unknown) also tells the person instead of failing silently.
+        store.platformToast = nil
+        await account.stopWorkItemFromList(id: "missing")
+        #expect(store.platformToast?.hasPrefix("停止任务失败") == true)
+        #expect(posts.withLock { $0 } == 2)
+        transport.statusBodyHandler = nil
+    }
+    @Test func listStopWhileAnotherRequestIsInFlightSaysSo() async {
+        let store = makeStore()
+        let account = AccountSession(transports: store.transports, store: store)
+        let posts = OSAllocatedUnfairLock(initialState: 0)
+        transport.statusBodyHandler = { request in
+            if request.httpMethod == "POST" { posts.withLock { $0 += 1 } }
+            return (200, #"{"items":[]}"#)
+        }
+        var known = WorkItem(id: "work", title: "任务", status: "open")
+        known.stage = "working"
+        account.workItemsStore.merge(known)
+        // Another request (a detail load) holds the item until released.
+        let hold = WorkItemHold()
+        let holding = Task { @MainActor in
+            await account.workItemsStore.requestItem(id: "work", scope: account.taskScope) {
+                await withCheckedContinuation { hold.release = $0 }
+                return known
+            }
+        }
+        for _ in 0..<100 where hold.release == nil { await Task.yield() }
+        #expect(account.workItemsStore.busyItemIDs.contains("work"))
+        #expect(await account.stopWorkItem(id: "work") == .busy)
+        await account.stopWorkItemFromList(id: "work")
+        #expect(store.platformToast?.hasPrefix("停止任务失败") == true)
+        hold.release?.resume()
+        #expect(await holding.value == .succeeded)
+        // Nothing was sent while the other request held the item.
+        #expect(posts.withLock { $0 } == 0)
+        #expect(account.workItemsStore.item(id: "work")?.stage == "working")
+        transport.statusBodyHandler = nil
+    }
+    @Test func listStopAfterTheAccountClosedStaysQuiet() async {
+        let store = makeStore()
+        let account = AccountSession(transports: store.transports, store: store)
+        var known = WorkItem(id: "work", title: "任务", status: "open")
+        known.stage = "working"
+        account.workItemsStore.merge(known)
+        account.taskScope.cancelAll()
+        #expect(await account.stopWorkItem(id: "work") == .notSent)
+        await account.stopWorkItemFromList(id: "work")
+        #expect(store.platformToast == nil)
+    }
+    @Test func stopOutcomeMessages() {
+        #expect(WorkItemStopOutcome.stopped.failureMessage == nil)
+        #expect(WorkItemStopOutcome.notSent.failureMessage == nil)
+        #expect(WorkItemStopOutcome.busy.failureMessage?.hasPrefix("停止任务失败") == true)
+        #expect(WorkItemStopOutcome.failed("  ").failureMessage == "停止任务失败，请稍后重试")
+        #expect(WorkItemStopOutcome.failed("网络断开").failureMessage == "停止任务失败：网络断开")
+        #expect(WorkItemStopOutcome.unknown.failureMessage?.contains("失败") == true)
+    }
+    @Test func listedWorkerLoadReportsWhetherItWasAnswered() async {
+        let store = makeStore()
+        let account = AccountSession(transports: store.transports, store: store)
+        account.workItemsStore.throttleInterval = 0
+        transport.statusBodyHandler = { _ in (500, #"{"error":"busy"}"#) }
+        #expect(await account.loadWorkItemsForListedWorkers(workspaceJid: "web:w") == false)
+        transport.statusBodyHandler = { _ in (404, #"{"error":"not found"}"#) }
+        #expect(await account.loadWorkItemsForListedWorkers(workspaceJid: "web:w"))
+        transport.statusBodyHandler = { _ in (200, #"{"items":[{"id":"i","title":"任务","status":"open","agentId":"wk","workspaceJid":"web:w"}]}"#) }
+        #expect(await account.loadWorkItemsForListedWorkers(workspaceJid: "web:w"))
+        #expect(account.workItemsStore.itemsByWorkspace["web:w"]?.map(\.id) == ["i"])
+        // Throttled: the call only schedules a later load, so it is not answered.
+        account.workItemsStore.throttleInterval = 600
+        #expect(await account.loadWorkItemsForListedWorkers(workspaceJid: "web:w") == false)
+        account.workItemsStore.throttleInterval = 0
+        store.apiClient = nil
+        #expect(await account.loadWorkItemsForListedWorkers(workspaceJid: "web:w") == false)
         transport.statusBodyHandler = nil
     }
     @Test func liveRunStatusWinsOverInFlightLedgerFetch() async {

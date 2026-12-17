@@ -14,6 +14,9 @@ struct SessionListRowCallbacks {
     let onInterrupt: (SessionRowViewState) -> Void
     let onDelete: (SessionRowViewState) -> Void
     var onBindIm: ((SessionRowViewState) -> Void)? = nil
+    /// Stops the task of a worker row (work item id), after the row confirmed.
+    var onStopWorkItem: ((String) -> Void)? = nil
+    var onOpenWorkItemQueue: (() -> Void)? = nil
 }
 
 /// Minimal single-line conversation row (#121 Plan A v2 & #50 render budget).
@@ -26,6 +29,7 @@ struct SessionListRowView: View, Equatable {
     let palette: HappyClawPalette
     let isCompactDesktop: Bool
     let callbacks: SessionListRowCallbacks
+    @State private var isConfirmingStopTask = false
 
     #if DEBUG
     @Environment(\.renderProbeScope) private var renderProbeScope
@@ -73,85 +77,7 @@ struct SessionListRowView: View, Equatable {
         )
         .listRowSeparatorTint(palette.border.opacity(0.6))
         .listRowBackground(rowBackground)
-        .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            Button {
-                callbacks.onTogglePin(state)
-            } label: {
-                Label(
-                    state.isPinned ? "取消置顶" : "置顶",
-                    systemImage: state.isPinned ? "pin.slash.fill" : "pin.fill"
-                )
-            }
-            .tint(.orange)
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if state.isActiveOrStopping {
-                Button {
-                    callbacks.onInterrupt(state)
-                } label: {
-                    Label(state.isStopping ? "停止中" : "中断", systemImage: "stop.circle.fill")
-                }
-                .tint(.red)
-                .disabled(state.isStopping)
-            }
-            Button(role: .destructive) {
-                callbacks.onDelete(state)
-            } label: {
-                Label("删除", systemImage: "trash")
-            }
-            Button {
-                callbacks.onRename(state)
-            } label: {
-                Label("重命名", systemImage: "pencil")
-            }
-            .tint(.indigo)
-        }
-        .contextMenu {
-            if state.isActiveOrStopping {
-                Button {
-                    callbacks.onInterrupt(state)
-                } label: {
-                    Label(state.isStopping ? "正在停止…" : "中断当前生成", systemImage: "stop.circle")
-                }
-                .disabled(state.isStopping)
-                Divider()
-            }
-            Button {
-                callbacks.onTogglePin(state)
-            } label: {
-                Label(state.isPinned ? "取消置顶" : "置顶", systemImage: state.isPinned ? "pin.slash" : "pin")
-            }
-            Button {
-                callbacks.onRename(state)
-            } label: {
-                Label("重命名", systemImage: "pencil")
-            }
-            Button {
-                callbacks.onToggleUnread(state)
-            } label: {
-                Label(state.isUnread ? "标为已读" : "标为未读", systemImage: state.isUnread ? "envelope.open" : "envelope.badge")
-            }
-            if state.workspaceTag != nil {
-                Button {
-                    callbacks.onOpenWorkspace(state)
-                } label: {
-                    Label("打开所在工作区", systemImage: "folder")
-                }
-            }
-            if !state.isWorkspaceReadOnly, state.isImBindable, let onBindIm = callbacks.onBindIm {
-                Button {
-                    onBindIm(state)
-                } label: {
-                    Label("飞书 / IM 绑定", systemImage: "paperplane")
-                }
-            }
-            Divider()
-            Button(role: .destructive) {
-                callbacks.onDelete(state)
-            } label: {
-                Label("删除", systemImage: "trash")
-            }
-        }
+        .modifier(SessionRowActions(state: state, callbacks: callbacks, isConfirmingStopTask: $isConfirmingStopTask))
     }
 
     /// Keeps a readable slice of the preview in narrow columns (iPad sidebar); the tag truncates instead.
@@ -185,11 +111,26 @@ struct SessionListRowView: View, Equatable {
                     .hcFont(.micro, weight: .medium)
                     .foregroundStyle(palette.textMuted)
             }
+            if state.workItemTag != nil {
+                Image(systemName: "square.stack.3d.up")
+                    .hcFont(.micro, weight: .medium)
+                    .foregroundStyle(palette.textMuted)
+                    .accessibilityHidden(true)
+            }
             Text(state.title)
                 .hcFont(.section, weight: state.isUnread ? .semibold : .regular)
                 .foregroundStyle(state.isAutomationRun ? palette.textSecondary : palette.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.tail)
+            if let workItemLead = state.workItemLead {
+                Text(workItemLead)
+                    .hcFont(.micro, weight: .medium)
+                    .foregroundStyle(palette.textMuted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    // Below the title, so a narrow sidebar shortens the tag before the title.
+                    .layoutPriority(-0.5)
+            }
             if let workspaceTag = state.workspaceTag,
                HCSessionRowTagPolicy.showsInlineWorkspaceTag(isCompactDesktop: isCompactDesktop) {
                 Text(workspaceTag)
@@ -201,7 +142,7 @@ struct SessionListRowView: View, Equatable {
             Spacer(minLength: 6)
             trailingView
         }
-        .help(state.workspaceTag.map { "\(state.title) · \($0)" } ?? state.title)
+        .help([state.title, state.workItemLead, state.workspaceTag].compactMap { $0 }.joined(separator: " · "))
         .frame(minHeight: 30)
         .padding(.horizontal, 8)
         .padding(.vertical, 2)
@@ -237,6 +178,12 @@ struct SessionListRowView: View, Equatable {
                             .foregroundStyle(palette.textMuted)
                             .accessibilityLabel("自动化运行")
                     }
+                    if state.workItemTag != nil {
+                        Image(systemName: "square.stack.3d.up")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.textMuted)
+                            .accessibilityHidden(true)
+                    }
                     Text(state.title)
                         .font(.body.weight(.semibold))
                         .foregroundStyle(state.isAutomationRun ? palette.textSecondary : palette.textPrimary)
@@ -264,7 +211,7 @@ struct SessionListRowView: View, Equatable {
                             .layoutPriority(1)
                     }
                 }
-                let hasSecondLine = state.workspaceTag != nil || state.preview?.isEmpty == false
+                let hasSecondLine = state.workspaceTag != nil || secondLinePreview?.isEmpty == false
                 if dynamicTypeSize >= .xxLarge {
                     if hasSecondLine { secondLine }
                     if let status = pillStatus { statusPill(status) }
@@ -300,7 +247,7 @@ struct SessionListRowView: View, Equatable {
     private var secondLine: some View {
         Text(SessionRowSecondLine.attributed(
             tag: state.workspaceTag,
-            preview: state.preview,
+            preview: secondLinePreview,
             tagColor: palette.workspaceColor(for: state.workspaceJid),
             separatorColor: palette.textMuted,
             previewColor: palette.textSecondary
@@ -308,7 +255,14 @@ struct SessionListRowView: View, Equatable {
         .font(.subheadline)
         .lineLimit(SessionRowTypography.titleLineLimit(dynamicTypeSize))
         .truncationMode(.tail)
-        .accessibilityLabel(SessionRowSecondLine.accessibilityLabel(tag: state.workspaceTag, preview: state.preview))
+        .accessibilityLabel(SessionRowSecondLine.accessibilityLabel(tag: state.workspaceTag, preview: secondLinePreview))
+    }
+
+    /// The preview, led by "#12 后台任务" (and why it waits on you) on a worker row outside a fold.
+    private var secondLinePreview: String? {
+        guard let tag = state.workItemLead else { return state.preview }
+        guard let preview = state.preview, !preview.isEmpty else { return tag }
+        return "\(tag) · \(preview)"
     }
 
     @ViewBuilder

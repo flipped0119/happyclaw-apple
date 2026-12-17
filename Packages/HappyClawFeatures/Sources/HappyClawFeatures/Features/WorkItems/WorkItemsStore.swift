@@ -59,6 +59,8 @@ final class WorkItemsStore {
     private(set) var isLoadingAllWorkspaces: Bool = false
     /// Cached cross-workspace deduplicated view of all known work items, sorted by `updatedAt` descending.
     private(set) var allItems: [WorkItem] = []
+    /// Bumps whenever `allItems` changes, so readers can cache derived indexes cheaply.
+    private(set) var allItemsRevision: UInt64 = 0
 
     @ObservationIgnored private var reads: [String: Read] = [:]
     @ObservationIgnored private(set) var trailingTasks: [String: Task<Void, Never>] = [:]
@@ -94,6 +96,9 @@ final class WorkItemsStore {
         }
         return detailsByID.values.contains(where: { $0.workspaceJid == workspaceJid })
     }
+
+    /// When the workspace's work items last finished loading (a 403 / 404 included).
+    func lastLoaded(_ workspaceJid: String) -> Date? { lastLoadedAt[workspaceJid] }
 
     func activeWaiterCount(for workspaceJid: String) -> Int {
         reads[workspaceJid]?.waiters.count ?? 0
@@ -202,29 +207,46 @@ final class WorkItemsStore {
         itemsByWorkspace = [:]
         ungroupedItemsByID = [:]
         allItems = []
+        allItemsRevision &+= 1
         workspaceErrors = [:]
         detailErrors = [:]
         busyItemIDs = []
         waitingAnswerKeys = []
     }
 
-    func requestItem(id: String, scope: AccountTaskScope, fetch: @MainActor () async throws -> WorkItem) async {
-        guard scope.isActive, busyItemIDs.insert(id).inserted else { return }
+    /// What one item request came to, so a caller need not infer it from shared state.
+    enum RequestOutcome: Equatable {
+        case succeeded
+        /// Another request for the item (a read or an action) is still in flight: nothing was sent.
+        case busy
+        /// The account closed or the request was cancelled before an answer.
+        case notSent
+        case failed(String)
+    }
+
+    @discardableResult
+    func requestItem(id: String, scope: AccountTaskScope, fetch: @MainActor () async throws -> WorkItem) async -> RequestOutcome {
+        guard scope.isActive else { return .notSent }
+        guard busyItemIDs.insert(id).inserted else { return .busy }
         detailErrors[id] = nil
         defer { if !scope.isClosed { busyItemIDs.remove(id) } }
         do {
             let item = try await fetch()
-            guard scope.isActive else { return }
+            guard scope.isActive else { return .notSent }
             merge(item)
+            return .succeeded
         } catch is CancellationError {
-            return
+            return .notSent
         } catch {
-            guard scope.isActive else { return }
+            guard scope.isActive else { return .notSent }
+            let message: String
             if let apiError = error as? HappyClawAPIError, apiError.knownCode == .conflict || apiError.statusCode == 409 {
-                detailErrors[id] = "内容已被其他会话修改。请重新加载最新版本后再编辑。"
+                message = "内容已被其他会话修改。请重新加载最新版本后再编辑。"
             } else {
-                detailErrors[id] = error.localizedDescription
+                message = error.localizedDescription
             }
+            detailErrors[id] = message
+            return .failed(message)
         }
     }
 
@@ -416,7 +438,10 @@ final class WorkItemsStore {
             ungroupedItems: Array(ungroupedItemsByID.values),
             latestByID: detailsByID
         )
-        if next != allItems { allItems = next }
+        if next != allItems {
+            allItems = next
+            allItemsRevision &+= 1
+        }
     }
 
     private func updateWaitingAnswerKeys() {

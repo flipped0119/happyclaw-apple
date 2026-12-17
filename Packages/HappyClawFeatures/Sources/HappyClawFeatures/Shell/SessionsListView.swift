@@ -119,7 +119,23 @@ struct SessionsListContentView: View {
             onDelete: { row in
                 guard let full = feedModel.session(for: row.id) else { return }
                 sessionPendingDelete = (full.workspaceJid, full.session)
-            }
+            },
+            onStopWorkItem: { itemId in
+                Task { [account = scene.accountSession] in await account?.stopWorkItemFromList(id: itemId) }
+            },
+            onOpenWorkItemQueue: { scene.openPlatformDestination(.workItems) }
+        )
+    }
+
+    private var workItemFoldCallbacks: WorkItemFoldCallbacks {
+        WorkItemFoldCallbacks(
+            onToggleFold: { feedModel.toggleWorkItemFold($0) },
+            onToggleEnded: { feedModel.toggleWorkItemEndedFold($0) },
+            onOpenChild: { openSession(workspaceJid: $0.workspaceJid, sessionId: $0.sessionId) },
+            onStopChild: { child in
+                Task { [account = scene.accountSession] in await account?.stopWorkItemFromList(id: child.itemId) }
+            },
+            onOpenQueue: { scene.openPlatformDestination(.workItems) }
         )
     }
 
@@ -515,6 +531,10 @@ struct SessionsListContentView: View {
         } message: {
             Text("会话名称最多 \(SessionNameLimit.maxLength) 字，输入到上限后不能再继续输入。")
         }
+        // The selected worker only stays drawn beside a detail column (iPad, not iPhone).
+        .onChange(of: horizontalSizeClass, initial: true) { _, size in
+            feedModel.keepsSelectedWorkerVisible = size != .compact
+        }
         .sheet(item: $workspaceForFiles) { ws in
             WorkspaceFilesBrowserSheet(workspace: ws, sessionId: nil)
         }
@@ -529,6 +549,7 @@ struct SessionsListContentView: View {
             ? SessionFeedRenderedSection.liftingWaiting(feedModel.renderedSections)
             : feedModel.renderedSections
         let callbacks = rowCallbacks
+        let foldCallbacks = workItemFoldCallbacks
         let triggerId = feedModel.prefetchTriggerId
 
         if usesCardFeed, !feedModel.isSearching {
@@ -644,7 +665,7 @@ struct SessionsListContentView: View {
             ForEach(sections) { section in
                 if usesCardFeed {
                     Section {
-                        sectionEntries(section, callbacks: callbacks, triggerId: triggerId)
+                        sectionEntries(section, callbacks: callbacks, foldCallbacks: foldCallbacks, triggerId: triggerId)
                     } header: {
                         sectionHeader(section)
                             .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
@@ -659,7 +680,7 @@ struct SessionsListContentView: View {
                             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                             .listRowBackground(palette.canvas)
                             .listRowSeparator(.hidden)
-                        sectionEntries(section, callbacks: callbacks, triggerId: triggerId)
+                        sectionEntries(section, callbacks: callbacks, foldCallbacks: foldCallbacks, triggerId: triggerId)
                     }
                 }
             }
@@ -686,6 +707,7 @@ struct SessionsListContentView: View {
     private func sectionEntries(
         _ section: SessionFeedRenderedSection,
         callbacks: SessionListRowCallbacks,
+        foldCallbacks: WorkItemFoldCallbacks,
         triggerId: String?
     ) -> some View {
         ForEach(section.entries, id: \.id) { entry in
@@ -709,11 +731,23 @@ struct SessionsListContentView: View {
                         }
                     }
                 )
+                // A parent and its fold lines read as one group: no separator inside it.
+                .listRowSeparator(rowState.hasWorkItemFold ? .hidden : .automatic, edges: .bottom)
                 .onAppear {
                     if rowState.id == triggerId {
                         feedModel.handleRowAppear(rowState.id)
                     }
                 }
+            case .workItem(let line):
+                WorkItemFoldEntryView(
+                    state: line, palette: palette,
+                    // Like the rows: the selection tint only means something beside the detail column.
+                    showsSelection: horizontalSizeClass == .regular, callbacks: foldCallbacks
+                )
+                    .equatable()
+                    .listRowInsets(WorkItemFoldMetrics.cardInsets)
+                    .listRowSeparator(.hidden, edges: line.isLastInGroup ? .top : .all)
+                    .listRowBackground(feedRowBackground)
             case .automationGroup(let groupState):
                 AutomationGroupRowView(
                     state: groupState,
