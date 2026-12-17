@@ -25,10 +25,6 @@ struct LightboxZoomAccessibilityTests {
         #expect(HCZoomAccessibility.value(scale: 2.5) == "缩放 250%")
         #expect(HCZoomAccessibility.value(scale: .nan) == "缩放 100%")
     }
-
-    @Test func naturalSizeIsThePixelSize() throws {
-        #expect(HCZoomAccessibility.naturalSize(of: try makeImage(width: 30, height: 20)) == CGSize(width: 30, height: 20))
-    }
 }
 
 #if canImport(UIKit)
@@ -120,6 +116,18 @@ struct LightboxZoomScrollViewTests {
         #expect(view.contentFrame.size == CGSize(width: 800, height: 400))
     }
 
+    /// Review: an image swapped in while the view had no size was drawn stretched to the old fit.
+    @Test func imageSwappedWhileHiddenIsFittedWhenShownAgain() throws {
+        let view = try makeView()
+        view.frame = .zero
+        view.layoutIfNeeded()
+        view.update(cgImage: try makeImage(width: 100, height: 400), reduceMotion: true)
+        view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        view.layoutIfNeeded()
+        #expect(view.contentFrame.size == CGSize(width: 200, height: 800))
+        #expect(view.zoomScale == 1)
+    }
+
     @Test func voiceOverAdjustsTheZoomWithoutDirectTouch() throws {
         let view = try makeView()
         #expect(view.accessibilityTraits.contains(.adjustable))
@@ -180,12 +188,34 @@ struct LightboxZoomMagnifyingViewTests {
         #expect(view.visibleDocumentRect.origin.x == 0)
     }
 
-    @Test func resizeKeepsMagnification() throws {
+    @Test func resizeKeepsMagnificationAndCenter() throws {
         let view = try makeView()
-        view.toggleZoom(at: CGPoint(x: 200, y: 100))
-        view.frame = CGRect(x: 0, y: 0, width: 400, height: 760)
+        view.toggleZoom(at: CGPoint(x: 300, y: 150))
+        let before = view.visibleDocumentRect.midX / view.contentFrame.width
+        view.frame = CGRect(x: 0, y: 0, width: 800, height: 400)
         view.layoutSubtreeIfNeeded()
         #expect(abs(view.magnification - 2.5) < 0.01)
+        #expect(view.contentFrame.size == CGSize(width: 800, height: 400))
+        #expect(abs(view.visibleDocumentRect.midX / view.contentFrame.width - before) < 0.02)
+    }
+
+    @Test func imageSwappedWhileHiddenIsFittedWhenShownAgain() throws {
+        let view = try makeView()
+        view.frame = .zero
+        view.update(cgImage: try makeImage(width: 100, height: 400), reduceMotion: true)
+        view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        view.layoutSubtreeIfNeeded()
+        #expect(view.contentFrame.size == CGSize(width: 200, height: 800))
+    }
+
+    @Test func zoomShortcutsNeedTheKeyWindow() throws {
+        let view = try makeView()
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                                  timestamp: 0, windowNumber: 0, context: nil,
+                                                  characters: "=", charactersIgnoringModifiers: "=",
+                                                  isARepeat: false, keyCode: 24))
+        #expect(!view.performKeyEquivalent(with: event))
+        #expect(view.magnification == 1)
     }
 
     @Test func differentImageResetsMagnification() throws {
