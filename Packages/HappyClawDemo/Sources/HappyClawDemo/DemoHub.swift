@@ -54,6 +54,9 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         public var wideContent: Bool
         /// Appends a rich Markdown + image verification turn (`--demo-rich-verify`).
         public var richVerify: Bool
+        /// Adds background-task workers folded under their parent conversation in the home
+        /// workspace (`--demo-work-items`, see `WorkItemFoldingFixtures`).
+        public var workItemFolding: Bool
 
         public init(
             replyStepDelayMs: Int = 180,
@@ -72,7 +75,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             streamTokenIntervalMs: Int = 35,
             hugeCodeBlocks: Bool = false,
             wideContent: Bool = false,
-            richVerify: Bool = false
+            richVerify: Bool = false,
+            workItemFolding: Bool = false
         ) {
             self.replyStepDelayMs = max(0, replyStepDelayMs)
             self.longHistoryCount = longHistoryCount
@@ -91,6 +95,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
             self.hugeCodeBlocks = hugeCodeBlocks
             self.wideContent = wideContent
             self.richVerify = richVerify
+            self.workItemFolding = workItemFolding
         }
 
         public static let standard = Configuration()
@@ -138,7 +143,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                 streamTokenIntervalMs: intValue("--demo-token-ms=") ?? 35,
                 hugeCodeBlocks: arguments.contains("--demo-stress-code"),
                 wideContent: arguments.contains("--demo-wide-content"),
-                richVerify: arguments.contains("--demo-rich-verify")
+                richVerify: arguments.contains("--demo-rich-verify"),
+                workItemFolding: arguments.contains("--demo-work-items")
             )
         }
         #endif
@@ -281,7 +287,13 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                         )
                     }
                 }
+                if config.workItemFolding, ws.jid == WorkItemFoldingFixtures.workspaceJid {
+                    list += WorkItemFoldingFixtures.sessions
+                }
                 sessionsByWorkspace[ws.jid] = list
+            }
+            if config.workItemFolding {
+                workItems += WorkItemFoldingFixtures.workItems
             }
 
             if let primaryWs = workspaces.first?.jid,

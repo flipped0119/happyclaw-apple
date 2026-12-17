@@ -70,9 +70,22 @@ struct MacMinimalSessionFeedView: View {
         )
     }
 
+    private var workItemFoldCallbacks: WorkItemFoldCallbacks {
+        WorkItemFoldCallbacks(
+            onToggleFold: { feedModel.toggleWorkItemFold($0) },
+            onToggleEnded: { feedModel.toggleWorkItemEndedFold($0) },
+            onOpenChild: { scene.openSessionFromUserAction(workspaceJid: $0.workspaceJid, sessionId: $0.sessionId) },
+            onStopChild: { child in
+                Task { [account = scene.accountSession] in await account?.stopWorkItem(id: child.itemId) }
+            },
+            onOpenQueue: { scene.openPlatformDestination(.workItems) }
+        )
+    }
+
     var body: some View {
         let sections = feedModel.renderedSections
         let callbacks = rowCallbacks
+        let foldCallbacks = workItemFoldCallbacks
         let triggerId = feedModel.prefetchTriggerId
 
         VStack(spacing: 0) {
@@ -124,6 +137,14 @@ struct MacMinimalSessionFeedView: View {
                                             feedModel.handleRowAppear(rowState.id)
                                         }
                                     }
+                                case .workItem(let line):
+                                    WorkItemFoldEntryView(
+                                        state: line,
+                                        palette: palette,
+                                        isCompactDesktop: true,
+                                        callbacks: foldCallbacks
+                                    )
+                                    .equatable()
                                 case .automationGroup(let groupState):
                                     AutomationGroupRowView(
                                         state: groupState,

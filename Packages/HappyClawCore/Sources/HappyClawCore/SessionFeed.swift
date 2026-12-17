@@ -1,16 +1,12 @@
 import Foundation
 import HappyClawKit
 
-/// Which loaded sessions the conversation list shows.
+/// Which loaded sessions the conversation list shows and how they count.
 public enum SessionFeedVisibility {
-    /// Worker sessions of delegated work items stay out of the list; search still finds them.
-    public static func isListed(_ session: SessionInfo, isSearching: Bool) -> Bool {
-        isSearching || session.sourceKind != "work_item"
-    }
-
-    /// Loaded rows the list shows outside search (hidden work items are not counted).
-    public static func listedCount(_ sessions: [SessionInfo]) -> Int {
-        sessions.count(where: { isListed($0, isSearching: false) })
+    /// Worker session of a delegated background task (team or multi-task mode). The feed lists it;
+    /// the list folds it under the conversation that delegated it (`WorkItemSessionFolding`).
+    public static func isWorkItem(_ session: SessionInfo) -> Bool {
+        session.sourceKind == "work_item"
     }
 
     /// Runs of an automation. They are listed but the list folds them (`SessionFeedGrouping`).
@@ -18,10 +14,10 @@ public enum SessionFeedVisibility {
         session.sourceKind == "automation"
     }
 
-    /// A conversation the user talks in: not a spawn session, an automation run or a hidden work item.
+    /// A conversation the user talks in: not a spawn session, an automation run or a work-item worker.
     /// "共 N 个对话" and the workspace menu counts count only these.
     public static func isConversation(_ session: SessionInfo) -> Bool {
-        session.kind != "spawn" && isListed(session, isSearching: false) && !isAutomationRun(session)
+        session.kind != "spawn" && !isWorkItem(session) && !isAutomationRun(session)
     }
 
     /// Loaded conversations (see `isConversation`).
@@ -33,6 +29,12 @@ public enum SessionFeedVisibility {
     /// per time section (`SessionFeedGrouping`), so paging does not count them toward a screenful.
     public static func takesOwnLine(_ session: SessionInfo) -> Bool {
         !isAutomationRun(session) || (session.isPinned && session.kind != "spawn")
+    }
+
+    /// Rows paging counts toward a screenful. Work-item workers do not: most fold under the
+    /// conversation that delegated them, and the few shown on their own only lengthen a screen.
+    public static func countsTowardScreenful(_ session: SessionInfo) -> Bool {
+        takesOwnLine(session) && !isWorkItem(session)
     }
 }
 
@@ -61,15 +63,15 @@ public enum SessionFeedLoadState: Equatable, Sendable {
 /// Each workspace pages its own list in the server order (`SessionOrdering`). A merged feed can only
 /// show rows that no unloaded row of any partially loaded workspace could precede; `snapshot` cuts
 /// there and names the workspace whose next page moves the cut furthest. `fill` keeps loading that
-/// workspace's pages until a screenful of rows is visible, so pages of hidden rows (work items) do
-/// not stall the list.
+/// workspace's pages until a screenful of rows is visible, so pages of folded rows (work-item
+/// workers, automation runs) do not stall the list.
 public enum SessionFeed {
-    /// The first `lines` lines of `rows`: every row before the (`lines` + 1)-th row that takes a line
-    /// of its own. Folded automation runs in that span are kept (they add at most one group line per
-    /// time section), so a complete list never hides trailing runs.
+    /// The first `lines` lines of `rows`: every row before the (`lines` + 1)-th row that counts
+    /// toward a screenful. Folded automation runs and work-item workers in that span are kept, so a
+    /// complete list never hides trailing rows.
     public static func prefix(_ rows: [Row], lines: Int) -> [Row] {
         var seen = 0
-        for (index, row) in rows.enumerated() where row.takesOwnLine {
+        for (index, row) in rows.enumerated() where row.countsTowardScreenful {
             if seen == lines { return Array(rows[..<index]) }
             seen += 1
         }
@@ -115,6 +117,8 @@ public enum SessionFeed {
         public var serverStatus: ServerStatus? { ServerStatus(session.status) }
         /// Takes a line of its own (`SessionFeedVisibility.takesOwnLine`).
         public var takesOwnLine: Bool { SessionFeedVisibility.takesOwnLine(session) }
+        /// Counts toward a screenful when paging (`SessionFeedVisibility.countsTowardScreenful`).
+        public var countsTowardScreenful: Bool { SessionFeedVisibility.countsTowardScreenful(session) }
     }
 
     /// Server-side session status shown at the trailing edge of a row; `nil` for idle or unknown.
@@ -140,22 +144,22 @@ public enum SessionFeed {
         public var conversations = 0
         public var automationRuns = 0
         public var spawns = 0
-        /// Work-item rows kept out of the list.
-        public var hidden = 0
+        /// Work-item worker rows (listed; the list folds most under their parent).
+        public var workItems = 0
         /// Some workspace in scope still has server pages.
         public var hasUnloaded = false
 
         public init() {}
 
         /// Rows the list shows when nothing is held back by paging.
-        public var listed: Int { conversations + automationRuns + spawns }
+        public var listed: Int { conversations + automationRuns + spawns + workItems }
     }
 
     public struct Snapshot: Equatable, Sendable {
         /// Listed rows in display order, cut at the paging frontier.
         public var rows: [Row]
-        /// Rows of `rows` that take a line of their own (folded automation runs do not).
-        public var lineCount: Int { rows.count(where: \.takesOwnLine) }
+        /// Rows of `rows` that count toward a screenful (folded automation runs and workers do not).
+        public var lineCount: Int { rows.count(where: \.countsTowardScreenful) }
         /// Listed loaded rows after the frontier (shown once more pages arrive).
         public var heldBackCount: Int
         /// Workspace whose next page moves the frontier furthest; `nil` when the scope is complete.
@@ -221,12 +225,10 @@ public enum SessionFeed {
             let isHome = workspace.isHome == true || workspace.isMyHome == true
             for session in list {
                 if scope == .pinned, !(session.isPinned && session.kind != "spawn") { continue }
-                guard SessionFeedVisibility.isListed(session, isSearching: isSearching) else {
-                    counts.hidden += 1
-                    continue
-                }
                 if isSearching, !matches(session, workspace: workspace, needle: needle, titleOnly: titleOnlySearch) { continue }
-                if SessionFeedVisibility.isAutomationRun(session) {
+                if SessionFeedVisibility.isWorkItem(session) {
+                    counts.workItems += 1
+                } else if SessionFeedVisibility.isAutomationRun(session) {
                     counts.automationRuns += 1
                 } else if session.kind == "spawn" {
                     counts.spawns += 1
@@ -254,7 +256,7 @@ public enum SessionFeed {
         )
     }
 
-    /// What to do to show `wanted` lines (rows that take a line of their own).
+    /// What to do to show `wanted` lines (rows that count toward a screenful).
     public static func nextStep(_ snapshot: Snapshot, wanted: Int) -> Step {
         if snapshot.lineCount >= wanted { return .satisfied }
         if let jid = snapshot.nextPageWorkspaceJid { return .fetch(jid) }

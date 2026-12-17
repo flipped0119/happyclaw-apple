@@ -123,6 +123,18 @@ struct SessionsListContentView: View {
         )
     }
 
+    private var workItemFoldCallbacks: WorkItemFoldCallbacks {
+        WorkItemFoldCallbacks(
+            onToggleFold: { feedModel.toggleWorkItemFold($0) },
+            onToggleEnded: { feedModel.toggleWorkItemEndedFold($0) },
+            onOpenChild: { openSession(workspaceJid: $0.workspaceJid, sessionId: $0.sessionId) },
+            onStopChild: { child in
+                Task { [account = scene.accountSession] in await account?.stopWorkItem(id: child.itemId) }
+            },
+            onOpenQueue: { scene.openPlatformDestination(.workItems) }
+        )
+    }
+
     /// Single-line top bar (#121 Plan A v2):
     /// - Leading/principal: scope title menu (All + each workspace with conversation count + secondary actions)
     /// - Trailing (`primaryAction`): inbox (only when `pendingInboxCount > 0`) + new conversation
@@ -365,6 +377,8 @@ struct SessionsListContentView: View {
                 minimalConversationSections
             }
             .accessibilityIdentifier("sidebar-list")
+            // Background-task fold lines are compact; the default 44 pt floor would space them out.
+            .environment(\.defaultMinListRowHeight, WorkItemFoldMetrics.minListRowHeight)
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(palette.canvas)
@@ -393,6 +407,8 @@ struct SessionsListContentView: View {
             }
         }
         .accessibilityIdentifier("sidebar-list")
+        // Background-task fold lines are compact; the directory rows keep the system floor.
+        .environment(\.defaultMinListRowHeight, showWorkspaceDirectoryMode ? 44 : WorkItemFoldMetrics.minListRowHeight)
         // Grouped canvas with inset cards: each section (置顶 / 今天 / a workspace) is one
         // rounded card whose rows are split by inset separators.
         .listStyle(.insetGrouped)
@@ -529,6 +545,7 @@ struct SessionsListContentView: View {
             ? SessionFeedRenderedSection.liftingWaiting(feedModel.renderedSections)
             : feedModel.renderedSections
         let callbacks = rowCallbacks
+        let foldCallbacks = workItemFoldCallbacks
         let triggerId = feedModel.prefetchTriggerId
 
         if usesCardFeed, !feedModel.isSearching {
@@ -644,7 +661,7 @@ struct SessionsListContentView: View {
             ForEach(sections) { section in
                 if usesCardFeed {
                     Section {
-                        sectionEntries(section, callbacks: callbacks, triggerId: triggerId)
+                        sectionEntries(section, callbacks: callbacks, foldCallbacks: foldCallbacks, triggerId: triggerId)
                     } header: {
                         sectionHeader(section)
                             .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
@@ -659,7 +676,7 @@ struct SessionsListContentView: View {
                             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                             .listRowBackground(palette.canvas)
                             .listRowSeparator(.hidden)
-                        sectionEntries(section, callbacks: callbacks, triggerId: triggerId)
+                        sectionEntries(section, callbacks: callbacks, foldCallbacks: foldCallbacks, triggerId: triggerId)
                     }
                 }
             }
@@ -686,6 +703,7 @@ struct SessionsListContentView: View {
     private func sectionEntries(
         _ section: SessionFeedRenderedSection,
         callbacks: SessionListRowCallbacks,
+        foldCallbacks: WorkItemFoldCallbacks,
         triggerId: String?
     ) -> some View {
         ForEach(section.entries, id: \.id) { entry in
@@ -709,11 +727,23 @@ struct SessionsListContentView: View {
                         }
                     }
                 )
+                // A parent and its fold lines read as one group: no separator inside it.
+                .listRowSeparator(rowState.hasWorkItemFold ? .hidden : .automatic, edges: .bottom)
                 .onAppear {
                     if rowState.id == triggerId {
                         feedModel.handleRowAppear(rowState.id)
                     }
                 }
+            case .workItem(let line):
+                WorkItemFoldEntryView(
+                    state: line, palette: palette,
+                    // Like the rows: the selection tint only means something beside the detail column.
+                    showsSelection: horizontalSizeClass == .regular, callbacks: foldCallbacks
+                )
+                    .equatable()
+                    .listRowInsets(WorkItemFoldMetrics.cardInsets)
+                    .listRowSeparator(.hidden, edges: line.isLastInGroup ? .top : .all)
+                    .listRowBackground(feedRowBackground)
             case .automationGroup(let groupState):
                 AutomationGroupRowView(
                     state: groupState,

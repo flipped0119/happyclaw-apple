@@ -48,6 +48,9 @@ public final class SessionFeedModel {
     /// Automation groups the user expanded. Group ids are per time section, not per scope, so
     /// switching scope (or restarting) folds them again instead of expanding another scope's runs.
     public private(set) var expandedGroupIds: Set<String> = []
+    /// Parent rows whose background-task fold (and its 已结束 part) the user expanded. Unlike
+    /// automation groups these are per session, so they persist per account and survive restarts.
+    public internal(set) var workItemFold = WorkItemFoldExpansion()
 
     /// Precomputed, Equatable render sections consumed directly by SwiftUI `List` / `LazyVStack`.
     public internal(set) var renderedSections: [SessionFeedRenderedSection] = []
@@ -73,9 +76,9 @@ public final class SessionFeedModel {
     @ObservationIgnored public private(set) var syncCallCount = 0
     #endif
 
-    @ObservationIgnored private let store: AppStore
-    @ObservationIgnored private weak var sceneSession: SceneSession?
-    @ObservationIgnored private let userDefaults: UserDefaults
+    @ObservationIgnored let store: AppStore
+    @ObservationIgnored weak var sceneSession: SceneSession?
+    @ObservationIgnored let userDefaults: UserDefaults
     @ObservationIgnored private var fillTask: Task<Void, Never>?
     @ObservationIgnored private var fillGeneration = 0
     @ObservationIgnored private var didRestoreSavedScope = false
@@ -94,6 +97,15 @@ public final class SessionFeedModel {
     @ObservationIgnored private var cachedBoundaries: SessionTimeDisplay.Boundaries?
     @ObservationIgnored private var cachedMinuteBucket: Int = -1
     @ObservationIgnored private var cachedCalendar: Calendar = .current
+    /// Background-task folding of the last full rebuild (empty while searching or filtering).
+    @ObservationIgnored var cachedFold = WorkItemSessionFolding.Result()
+    /// Runtime keys of every folded child; a live change to one rebuilds instead of patching.
+    @ObservationIgnored var cachedFoldRuntimeKeys: Set<String> = []
+    @ObservationIgnored var loadedWorkItemFoldNamespace: String?
+    /// Workspaces whose work items this list asked for once because a worker had no known item.
+    @ObservationIgnored var requestedWorkItemWorkspaces: Set<String> = []
+    /// Loads one workspace's work items; `nil` uses the scene's account session.
+    @ObservationIgnored var workItemsLoader: (@MainActor (String) -> Void)?
 
     private struct SourceKey: Equatable {
         let sessionsRevision: UInt64
@@ -102,6 +114,9 @@ public final class SessionFeedModel {
         let promotePinned: Bool
         let expandedGroupIds: Set<String>
         let statusFilter: SessionStatusFilter
+        let workItems: WorkItemSessionFolding.Index
+        let workItemFold: WorkItemFoldExpansion
+        let busyWorkItemIds: Set<String>
     }
 
     public init(
@@ -119,6 +134,9 @@ public final class SessionFeedModel {
     deinit {
         dayChangeTask?.cancel()
     }
+
+    /// The list has been built or is being observed, so a state change should rebuild it.
+    var hasRendered: Bool { cachedSnapshot != nil || isObserving }
 
     /// The list as loaded now. Kept for tests and compatibility; production views read
     /// `renderedSections` via `sync()` to stay incremental.
@@ -235,6 +253,7 @@ public final class SessionFeedModel {
         syncCallCount += 1
         #endif
         reconcileScopeWithWorkspaces()
+        reloadWorkItemFoldIfNeeded()
 
         // Explicitly read coarse-grained observable properties so SwiftUI tracks only these,
         // never `reducerBySessionKey` or `messagesBySessionKey`.
@@ -243,6 +262,9 @@ public final class SessionFeedModel {
         let pageStates = store.sessionPageStateByWorkspace
         let liveInput = captureLiveInput()
         let revision = store.sharedData.sessionsRevision
+        let workItemsStore = store.sharedData.workItemsStore
+        let workItemIndex = WorkItemSessionFolding.Index(workItemsStore.allItems)
+        let busyWorkItemIds = workItemsStore.busyItemIDs
 
         let sourceKey = SourceKey(
             sessionsRevision: revision,
@@ -250,7 +272,10 @@ public final class SessionFeedModel {
             query: query,
             promotePinned: promotePinned,
             expandedGroupIds: expandedGroupIds,
-            statusFilter: statusFilter
+            statusFilter: statusFilter,
+            workItems: workItemIndex,
+            workItemFold: workItemFold,
+            busyWorkItemIds: busyWorkItemIds
         )
         let minuteBucket = Int(now.timeIntervalSince1970 / 60)
         let timeBucketChanged = minuteBucket != cachedMinuteBucket || calendar != cachedCalendar || cachedBoundaries == nil
@@ -282,6 +307,7 @@ public final class SessionFeedModel {
            limit > cachedLimit,
            !isSearching,
            statusFilter == .all,
+           cachedFold.isEmpty,
            let snap = cachedSnapshot {
             let newPrefix = SessionFeed.prefix(snap.rows, lines: limit)
             if newPrefix.count > cachedPrefixRows.count {
@@ -308,7 +334,9 @@ public final class SessionFeedModel {
            statusFilter == .all,
            let snap = cachedSnapshot {
             let changedRuntimeKeys = liveInput.changedRuntimeKeys(from: cachedLiveInput)
-            if !changedRuntimeKeys.isEmpty {
+            // A folded child's lines depend on selection (a selected child stays visible), so
+            // changes touching one take the full rebuild below.
+            if !changedRuntimeKeys.isEmpty, changedRuntimeKeys.isDisjoint(with: cachedFoldRuntimeKeys) {
                 patchLiveStatusInPlace(
                     changedRuntimeKeys: changedRuntimeKeys,
                     liveInput: liveInput,
@@ -335,11 +363,15 @@ public final class SessionFeedModel {
             titleOnlySearch: true
         )
         let filter = statusFilter
+        // Search and status filters stay flat; the plain list folds workers under their parent.
+        let fold = filter == .all && !isSearching
+            ? WorkItemSessionFolding.fold(snap.rows, index: workItemIndex)
+            : WorkItemSessionFolding.Result()
         let prefixRows: [SessionFeed.Row]
         if filter != .all {
             prefixRows = snap.rows.filter { liveInput.statusCategory(for: $0) == filter }
         } else {
-            prefixRows = isSearching ? snap.rows : SessionFeed.prefix(snap.rows, lines: limit)
+            prefixRows = isSearching ? snap.rows : SessionFeed.prefix(fold.rows, lines: limit)
         }
         var grouped = SessionFeedGrouping.sections(
             prefixRows,
@@ -358,20 +390,22 @@ public final class SessionFeedModel {
         for row in prefixRows {
             nextRowById[row.id] = row
         }
+        for children in fold.children.values {
+            for child in children { nextRowById[child.id] = child.row }
+        }
+        let foldInput = WorkItemFoldRenderInput(
+            fold: fold, index: workItemIndex, expansion: workItemFold, busyItemIds: busyWorkItemIds
+        )
         renderedSections = grouped.map { section in
-            let entries: [SessionFeedRenderedEntry] = section.entries.map { entry in
+            let entries: [SessionFeedRenderedEntry] = section.entries.flatMap { entry -> [SessionFeedRenderedEntry] in
                 switch entry {
                 case .row(let row):
-                    return .row(
-                        liveInput.makeRowViewState(
-                            for: row,
-                            showWorkspaceTag: showTag,
-                            boundaries: boundaries,
-                            calendar: calendar
-                        )
+                    return renderedEntries(
+                        for: row, foldInput: foldInput, liveInput: liveInput,
+                        showWorkspaceTag: showTag, boundaries: boundaries, calendar: calendar
                     )
                 case .automationGroup(let group, let expanded):
-                    return .automationGroup(makeAutomationGroupViewState(group: group, isExpanded: expanded, liveInput: liveInput))
+                    return [.automationGroup(makeAutomationGroupViewState(group: group, isExpanded: expanded, liveInput: liveInput))]
                 }
             }
             return SessionFeedRenderedSection(bucket: section.bucket, entries: entries)
@@ -383,6 +417,11 @@ public final class SessionFeedModel {
         cachedSourceKey = sourceKey
         cachedLimit = limit
         cachedLiveInput = liveInput
+        cachedFold = fold
+        cachedFoldRuntimeKeys = Set(fold.children.values.flatMap { children in
+            children.map { SessionAddress.runtimeJid(workspaceJid: $0.row.workspaceJid, sessionId: $0.row.session.id) }
+        })
+        requestMissingWorkItems(in: snap.rows, index: workItemIndex)
         setStatusCounts(liveInput.statusCounts(for: snap.rows))
         displayedConversationCount = snap.counts.conversations
         hasUnloadedConversations = snap.counts.hasUnloaded
@@ -452,6 +491,8 @@ public final class SessionFeedModel {
             _ = shared.streamingSessionKeys
             _ = shared.waitingQuestionSessionKeys
             _ = shared.workItemsStore.waitingAnswerKeys
+            _ = shared.workItemsStore.allItems
+            _ = shared.workItemsStore.busyItemIDs
             _ = shared.runnerStates
             _ = shared.stoppingSessionKeys
             _ = shared.usageLimitWaits

@@ -125,6 +125,23 @@ struct WorkflowTests {
         #expect(store.messagesBySessionKey[key]?.isEmpty == true)
         transport.statusBodyHandler = nil
     }
+    @Test func listStopReachesKnownWorkItemsOnly() async {
+        let store = makeStore()
+        let account = AccountSession(transports: store.transports, store: store)
+        transport.statusBodyHandler = { request in
+            guard request.httpMethod == "POST" else { return (200, #"{"items":[]}"#) }
+            return (200, #"{"item":{"id":"work","title":"任务","status":"ended","stage":"stopped"}}"#)
+        }
+        // Unknown to the store (a stale row): nothing is sent.
+        #expect(await account.stopWorkItem(id: "missing") == false)
+        var known = WorkItem(id: "work", title: "任务", status: "open")
+        known.stage = "working"
+        account.workItemsStore.merge(known)
+        #expect(await account.stopWorkItem(id: "work"))
+        #expect(account.workItemsStore.item(id: "work")?.stage == "stopped")
+        #expect(account.workItemsStore.busyItemIDs.isEmpty)
+        transport.statusBodyHandler = nil
+    }
     @Test func liveRunStatusWinsOverInFlightLedgerFetch() async {
         let store = makeStore()
         store.sharedData.automationsStore.replaceItems([AutomationItem(id: "a", name: "任务")])

@@ -144,7 +144,8 @@ public enum HCSwipeToQuotePolicy {
 /// Mirrors `web/src/lib/multitask.ts`:
 /// - Open delegated work items always appear in their originating session's bottom strip.
 /// - Ended delegated work items remain visible until the person sends a newer message in that session.
-/// - Background `work_item` sessions are filtered from main conversation feeds unless searching.
+/// - Background `work_item` sessions fold under their parent in the conversation feed
+///   (`WorkItemSessionFolding`); the workspace directory view still hides them unless searching.
 public enum HCMultiTaskDelegationPolicy {
     private static let syntheticSourceKinds: Set<String> = [
         "work_item_input",
@@ -199,9 +200,10 @@ public enum HCMultiTaskDelegationPolicy {
         }
     }
 
-    /// Hides background `work_item` worker sessions from home conversation feeds unless actively searching.
+    /// The workspace directory view hides background `work_item` worker sessions unless searching.
+    /// (The conversation feed lists them, folded under their parent: `WorkItemSessionFolding`.)
     public static func shouldShowSessionInFeed(_ session: SessionInfo, isSearching: Bool) -> Bool {
-        SessionFeedVisibility.isListed(session, isSearching: isSearching)
+        isSearching || !SessionFeedVisibility.isWorkItem(session)
     }
 }
 

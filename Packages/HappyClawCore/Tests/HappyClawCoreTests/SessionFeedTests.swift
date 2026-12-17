@@ -78,7 +78,7 @@ struct SessionFeedTests {
         WorkspaceGroup(jid: jid, name: jid, folder: jid, isHome: home)
     }
 
-    /// One 220-session workspace whose newest 100 rows are almost all hidden work items
+    /// One 220-session workspace whose newest 100 rows are almost all work-item workers
     /// (rows 50–99 are only work items, so that page adds nothing visible), plus three small ones
     /// that are older than every row of the big one.
     private static func fixture() -> [(WorkspaceGroup, [SessionInfo])] {
@@ -104,7 +104,7 @@ struct SessionFeedTests {
     private static func expectedOrder(_ lists: [(WorkspaceGroup, [SessionInfo])]) -> [String] {
         let order = SessionOrdering.Order()
         let rows = lists.flatMap { workspace, sessions in
-            sessions.filter { $0.sourceKind != "work_item" }.map { (workspace.jid, $0) }
+            sessions.map { (workspace.jid, $0) }
         }
         return rows.sorted { lhs, rhs in
             let lt = order.time(of: lhs.1), rt = order.time(of: rhs.1)
@@ -118,8 +118,10 @@ struct SessionFeedTests {
     func firstScreen() async {
         let server = FakeFeedServer(Self.fixture())
         let initial = server.snapshot()
-        // Only 5 visible rows on the first page; the small workspaces are held back by the frontier.
-        #expect(initial.rows.count == 5)
+        // The first page lists 5 conversations and 45 workers; only the conversations count as
+        // lines, and the small workspaces are held back by the frontier.
+        #expect(initial.rows.count == 50)
+        #expect(initial.rows.count(where: { $0.session.sourceKind == "work_item" }) == 45)
         #expect(initial.lineCount == 5)
         #expect(initial.heldBackCount == 30)
         #expect(initial.nextPageWorkspaceJid == "web:big")
@@ -127,14 +129,14 @@ struct SessionFeedTests {
         let state = await server.fill(25)
         let after = server.snapshot()
         #expect(state == .idle)
-        // 25 lines: the page at offset 48 added only work items and the next ones mostly folded
+        // 25 lines: the page at offset 48 added only workers and the next ones mostly folded
         // automation runs; neither stopped the loop.
         #expect(after.lineCount >= 25)
         #expect(server.requests.first?.offset == 48)
         #expect(server.requests.count >= 3)
-        #expect(after.rows.allSatisfy { $0.session.sourceKind != "work_item" })
+        #expect(after.rows.count(where: { $0.session.sourceKind == "work_item" }) == 95)
         let screen = SessionFeed.prefix(after.rows, lines: 25)
-        #expect(screen.count(where: \.takesOwnLine) == 25)
+        #expect(screen.count(where: \.countsTowardScreenful) == 25)
         #expect(screen.count(where: { !$0.takesOwnLine }) == 100)
     }
 
@@ -156,27 +158,29 @@ struct SessionFeedTests {
         #expect(final.isComplete)
         #expect(Set(ids).count == ids.count)
         #expect(ids == Self.expectedOrder(lists))
-        #expect(ids.count == 155)
+        #expect(ids.count == 250)
         // Each workspace's rows keep the server order.
         for (workspace, sessions) in lists {
             let mine = final.rows.filter { $0.workspaceJid == workspace.jid }.map(\.session.id)
-            let server = SessionOrdering.sort(sessions).filter { $0.sourceKind != "work_item" }.map(\.id)
+            let server = SessionOrdering.sort(sessions).map(\.id)
             #expect(mine == server)
         }
     }
 
-    @Test("Hidden work items are not counted")
-    func hiddenNotCounted() async {
+    @Test("Work-item workers are listed but are neither conversations nor screenful lines")
+    func workItemsListedNotConversations() async {
         let lists = Self.fixture()
         let server = FakeFeedServer(lists)
         for _ in 0..<10 { _ = await server.fill(1_000) }
-        let counts = server.snapshot().counts
-        #expect(counts.hidden == 95)
+        let snapshot = server.snapshot()
+        let counts = snapshot.counts
+        #expect(counts.workItems == 95)
         #expect(counts.automationRuns == 100)
         #expect(counts.conversations == 55)
-        #expect(counts.listed == 155)
+        #expect(counts.listed == 250)
         #expect(!counts.hasUnloaded)
-        #expect(SessionFeedVisibility.listedCount(lists[0].1) == 125)
+        // 55 conversations and the pinned-less automation runs never count; workers do not either.
+        #expect(snapshot.lineCount == 55)
         // "共 N 个对话" counts conversations only: no automation runs, spawns or work items.
         #expect(SessionFeedVisibility.conversationCount(lists[0].1) == 25)
         let spawn = Self.session("spawn", minutesAgo: 0, kind: "spawn")
@@ -187,8 +191,11 @@ struct SessionFeedTests {
         #expect(withSpawn.counts.conversations == 1)
         #expect(withSpawn.counts.spawns == 1)
         #expect(withSpawn.counts.listed == 2)
-        #expect(SessionFeedVisibility.isListed(lists[0].1[10], isSearching: true))
-        #expect(!SessionFeedVisibility.isListed(lists[0].1[10], isSearching: false))
+        let worker = lists[0].1[10]
+        #expect(SessionFeedVisibility.isWorkItem(worker))
+        #expect(SessionFeedVisibility.takesOwnLine(worker))
+        #expect(!SessionFeedVisibility.countsTowardScreenful(worker))
+        #expect(!SessionFeedVisibility.isConversation(worker))
     }
 
     @Test("A failed page reports failure and a retry continues where it stopped")

@@ -189,6 +189,9 @@ extension SessionFeedModel {
                             mutated = true
                         }
                     }
+                case .workItem:
+                    // Fold lines change only through a full rebuild (`cachedFoldRuntimeKeys`).
+                    break
                 }
             }
         }

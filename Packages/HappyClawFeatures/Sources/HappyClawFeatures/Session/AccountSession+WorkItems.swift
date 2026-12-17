@@ -142,6 +142,15 @@ extension AccountSession {
         await requestWorkItem(id: id) { try await $0.fetchWorkItem(id: id) }
     }
 
+    /// Stops a work item known to the store (a folded row in the conversation list).
+    /// Returns `false` when the item is unknown, so nothing was sent.
+    @discardableResult
+    func stopWorkItem(id: String) async -> Bool {
+        guard let item = workItemsStore.item(id: id) else { return false }
+        await actOnWorkItem(item, approve: false)
+        return true
+    }
+
     func actOnWorkItem(_ item: WorkItem, approve: Bool) async {
         guard taskScope.isActive, !isClosed else { return }
         let action = taskScope.spawn { [weak self] in

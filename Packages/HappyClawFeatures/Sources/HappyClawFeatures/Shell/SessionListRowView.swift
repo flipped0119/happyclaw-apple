@@ -185,11 +185,24 @@ struct SessionListRowView: View, Equatable {
                     .hcFont(.micro, weight: .medium)
                     .foregroundStyle(palette.textMuted)
             }
+            if state.workItemTag != nil {
+                Image(systemName: "square.stack.3d.up")
+                    .hcFont(.micro, weight: .medium)
+                    .foregroundStyle(palette.textMuted)
+                    .accessibilityHidden(true)
+            }
             Text(state.title)
                 .hcFont(.section, weight: state.isUnread ? .semibold : .regular)
                 .foregroundStyle(state.isAutomationRun ? palette.textSecondary : palette.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.tail)
+            if let workItemTag = state.workItemTag {
+                Text(workItemTag)
+                    .hcFont(.micro, weight: .medium)
+                    .foregroundStyle(palette.textMuted)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
             if let workspaceTag = state.workspaceTag,
                HCSessionRowTagPolicy.showsInlineWorkspaceTag(isCompactDesktop: isCompactDesktop) {
                 Text(workspaceTag)
@@ -201,7 +214,7 @@ struct SessionListRowView: View, Equatable {
             Spacer(minLength: 6)
             trailingView
         }
-        .help(state.workspaceTag.map { "\(state.title) · \($0)" } ?? state.title)
+        .help([state.title, state.workItemTag, state.workspaceTag].compactMap { $0 }.joined(separator: " · "))
         .frame(minHeight: 30)
         .padding(.horizontal, 8)
         .padding(.vertical, 2)
@@ -237,6 +250,12 @@ struct SessionListRowView: View, Equatable {
                             .foregroundStyle(palette.textMuted)
                             .accessibilityLabel("自动化运行")
                     }
+                    if state.workItemTag != nil {
+                        Image(systemName: "square.stack.3d.up")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.textMuted)
+                            .accessibilityHidden(true)
+                    }
                     Text(state.title)
                         .font(.body.weight(.semibold))
                         .foregroundStyle(state.isAutomationRun ? palette.textSecondary : palette.textPrimary)
@@ -264,7 +283,7 @@ struct SessionListRowView: View, Equatable {
                             .layoutPriority(1)
                     }
                 }
-                let hasSecondLine = state.workspaceTag != nil || state.preview?.isEmpty == false
+                let hasSecondLine = state.workspaceTag != nil || secondLinePreview?.isEmpty == false
                 if dynamicTypeSize >= .xxLarge {
                     if hasSecondLine { secondLine }
                     if let status = pillStatus { statusPill(status) }
@@ -300,7 +319,7 @@ struct SessionListRowView: View, Equatable {
     private var secondLine: some View {
         Text(SessionRowSecondLine.attributed(
             tag: state.workspaceTag,
-            preview: state.preview,
+            preview: secondLinePreview,
             tagColor: palette.workspaceColor(for: state.workspaceJid),
             separatorColor: palette.textMuted,
             previewColor: palette.textSecondary
@@ -308,7 +327,14 @@ struct SessionListRowView: View, Equatable {
         .font(.subheadline)
         .lineLimit(SessionRowTypography.titleLineLimit(dynamicTypeSize))
         .truncationMode(.tail)
-        .accessibilityLabel(SessionRowSecondLine.accessibilityLabel(tag: state.workspaceTag, preview: state.preview))
+        .accessibilityLabel(SessionRowSecondLine.accessibilityLabel(tag: state.workspaceTag, preview: secondLinePreview))
+    }
+
+    /// The preview, led by "#12 后台任务" on a worker row shown outside a fold.
+    private var secondLinePreview: String? {
+        guard let tag = state.workItemTag else { return state.preview }
+        guard let preview = state.preview, !preview.isEmpty else { return tag }
+        return "\(tag) · \(preview)"
     }
 
     @ViewBuilder
