@@ -138,8 +138,10 @@ public enum HCImageZoomGeometry {
     /// at a higher resolution (keep the zoom).
     public static func shouldResetZoom(previousFitted: CGSize, newFitted: CGSize) -> Bool {
         guard isUsable(previousFitted), isUsable(newFitted) else { return true }
-        let dw = abs(previousFitted.width - newFitted.width) / previousFitted.width
-        let dh = abs(previousFitted.height - newFitted.height) / previousFitted.height
-        return dw > sameImageTolerance || dh > sameImageTolerance
+        // Relative tolerance with a 1pt floor: a thin panorama's short side rounds by a point.
+        func differs(_ old: CGFloat, _ new: CGFloat) -> Bool {
+            abs(old - new) > max(old * sameImageTolerance, 1)
+        }
+        return differs(previousFitted.width, newFitted.width) || differs(previousFitted.height, newFitted.height)
     }
 }

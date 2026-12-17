@@ -170,6 +170,31 @@ struct LightboxZoomScrollViewTests {
         #expect(view.zoomScale == 1)
     }
 
+    /// Review: the original arriving mid-pinch used to restore the spot from before the swap
+    /// instead of where the fingers had moved the image.
+    @Test func midPinchSharperImageKeepsTheSpotThePinchMovedTo() throws {
+        let view = try makeView()
+        view.toggleZoom(at: CGPoint(x: 200, y: 100))
+        view.userZoomingOverride = true
+        view.update(cgImage: try makeImage(width: 400, height: 200), reduceMotion: true) // same picture, sharper
+        view.contentOffset = CGPoint(x: view.contentSize.width - view.bounds.width, y: view.contentOffset.y)
+        view.userZoomingOverride = false
+        view.scrollViewDidEndZooming(view, with: nil, atScale: view.zoomScale)
+        view.layoutIfNeeded()
+        #expect(abs(view.zoomScale - 2.5) < 0.01)
+        let center = view.visibleImageCenter.x / view.contentFrame.width * view.zoomScale
+        #expect(abs(center - 0.8) < 0.01)
+    }
+
+    @Test func voiceOverReadsTheNewZoomEvenWithAnimationsOn() throws {
+        let view = HCZoomingScrollView(cgImage: try makeImage(width: 200, height: 100), reduceMotion: false)
+        view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        view.layoutIfNeeded()
+        view.accessibilityIncrement()
+        #expect(abs(view.zoomScale - 1.5) < 0.01)
+        #expect(view.accessibilityValue == "缩放 150%")
+    }
+
     @Test func voiceOverAdjustsTheZoomWithoutDirectTouch() throws {
         let view = try makeView()
         #expect(view.accessibilityTraits.contains(.adjustable))
@@ -239,6 +264,18 @@ struct LightboxZoomMagnifyingViewTests {
         #expect(abs(view.magnification - 2.5) < 0.01)
         #expect(view.contentFrame.size == CGSize(width: 800, height: 400))
         #expect(abs(view.visibleDocumentRect.midX / view.contentFrame.width - before) < 0.02)
+    }
+
+    @Test func livePinchDefersTheRefitUntilItEnds() throws {
+        let view = try makeView()
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveMagnifyNotification, object: view)
+        #expect(view.isLiveMagnifying)
+        view.update(cgImage: try makeImage(width: 100, height: 400), reduceMotion: true)
+        view.layoutSubtreeIfNeeded()
+        #expect(view.contentFrame.size == CGSize(width: 400, height: 200), "捏合中不重排")
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveMagnifyNotification, object: view)
+        view.layoutSubtreeIfNeeded()
+        #expect(view.contentFrame.size == CGSize(width: 200, height: 800))
     }
 
     @Test func hidingAndShowingLeavesNoStaleCenter() throws {

@@ -82,6 +82,9 @@ struct ImageZoomGeometryTests {
         #expect(!G.shouldResetZoom(previousFitted: fitted, newFitted: CGSize(width: 400, height: 301)))
         #expect(G.shouldResetZoom(previousFitted: fitted, newFitted: CGSize(width: 400, height: 200)))
         #expect(G.shouldResetZoom(previousFitted: .zero, newFitted: fitted))
+        // A 1600×40 thumbnail of a 4000×100 panorama: the short side differs by a rounding point.
+        #expect(!G.shouldResetZoom(previousFitted: CGSize(width: 400, height: 10), newFitted: CGSize(width: 400, height: 10.8)))
+        #expect(G.shouldResetZoom(previousFitted: CGSize(width: 400, height: 10), newFitted: CGSize(width: 400, height: 12)))
     }
 
     @Test func visibleCenterRoundTripsThroughTheContentOffset() {

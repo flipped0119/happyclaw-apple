@@ -88,6 +88,9 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
     private var stableCenter = CGPoint(x: 0.5, y: 0.5)
     /// Tests stand in for a pinch in progress (XCTest cannot drive `isZooming`).
     var userZoomingOverride: Bool?
+    /// An animated double-tap zoom is running; cleared when it ends (or by a fallback timer if
+    /// UIKit reports no end because nothing changed).
+    private var isAnimatingZoom = false
 
     init(cgImage: CGImage, reduceMotion: Bool) {
         self.cgImage = cgImage
@@ -137,27 +140,27 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
         cgImage = newImage
         let viewport = bounds.size
         // Another picture starts at 1×; the same picture in a higher resolution keeps the zoom.
-        // Both are fitted to the current viewport, so a resize not laid out yet does not count.
-        let keep = Geometry.isUsable(viewport)
-            && !Geometry.shouldResetZoom(previousFitted: Geometry.fittedSize(image: oldImage.naturalSize, in: viewport),
-                                         newFitted: Geometry.fittedSize(image: newImage.naturalSize, in: viewport))
-        guard Geometry.isUsable(viewport), !isUserZooming else {
-            // The image view keeps the old picture until `apply` lays the new one out, so it is
-            // never drawn stretched to the old fit; forgetting the fitted viewport makes the
-            // next layout do that.
+        // Both are fitted to one viewport (the current one, else the last fitted one while
+        // hidden), so a resize not laid out yet does not count.
+        let reference = Geometry.isUsable(viewport) ? viewport : fittedViewport
+        let keep = Geometry.isUsable(reference)
+            && !Geometry.shouldResetZoom(previousFitted: Geometry.fittedSize(image: oldImage.naturalSize, in: reference),
+                                         newFitted: Geometry.fittedSize(image: newImage.naturalSize, in: reference))
+        guard Geometry.isUsable(viewport), !isZoomInFlight else {
+            // A pending decision marks the refit for the next layout. The image view keeps the
+            // old picture until `apply` lays the new one out, so it is never drawn stretched.
             pendingKeepZoom = keep
-            fittedViewport = .zero
             setNeedsLayout()
             return
         }
         apply(fitted: Geometry.fittedSize(image: newImage.naturalSize, in: viewport), in: viewport, keepingZoom: keep)
     }
 
-    /// A pinch or its rubber band is in progress; re-fitting now would yank the image away
-    /// from the fingers, so layout waits for `scrollViewDidEndZooming`.
-    private var isUserZooming: Bool {
+    /// A pinch, its rubber band or an animated double-tap zoom is in progress; re-fitting now
+    /// would fight it, so layout waits for `scrollViewDidEndZooming`.
+    private var isZoomInFlight: Bool {
         if let userZoomingOverride { return userZoomingOverride }
-        if isZooming || isZoomBouncing { return true }
+        if isZooming || isZoomBouncing || isAnimatingZoom { return true }
         switch pinchGestureRecognizer?.state {
         case .began?, .changed?: return true
         default: return false
@@ -167,7 +170,7 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
     override func layoutSubviews() {
         super.layoutSubviews()
         let viewport = bounds.size
-        if viewport != fittedViewport, Geometry.isUsable(viewport), !isUserZooming {
+        if needsRefit, Geometry.isUsable(viewport), !isZoomInFlight {
             let newFitted = Geometry.fittedSize(image: cgImage.naturalSize, in: viewport)
             apply(fitted: newFitted, in: viewport, keepingZoom: pendingKeepZoom ?? Geometry.isUsable(fittedSize))
         }
@@ -187,18 +190,24 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
     func scrollViewDidScroll(_ scrollView: UIScrollView) { recordStableCenter() }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-        // A resize or image swap that arrived mid-pinch is applied now, and once more on the next
+        isAnimatingZoom = false
+        // A resize or image swap that arrived mid-zoom is applied now, and once more on the next
         // turn in case the bounce flags were still set during this layout pass.
-        guard bounds.size != fittedViewport else { return }
+        guard needsRefit else { return }
         setNeedsLayout()
         Task { @MainActor [weak self] in
-            guard let self, self.bounds.size != self.fittedViewport else { return }
+            guard let self, self.needsRefit else { return }
             self.setNeedsLayout()
         }
     }
 
+    /// The viewport changed, or an image swap is waiting, since the last `apply`.
+    private var needsRefit: Bool { bounds.size != fittedViewport || pendingKeepZoom != nil }
+
+    /// While the viewport is the fitted one, or during a zoom (UIKit does not clamp the offset
+    /// then and the fraction does not depend on the viewport), remember the visible centre.
     private func recordStableCenter() {
-        guard bounds.size == fittedViewport, Geometry.isUsable(fittedViewport) else { return }
+        guard Geometry.isUsable(bounds.size), bounds.size == fittedViewport || isZoomInFlight else { return }
         stableCenter = Geometry.normalizedVisibleCenter(contentOffset: contentOffset, content: contentSize, viewport: bounds.size)
     }
 
@@ -247,8 +256,9 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
         zoom(to: target, around: point)
     }
 
-    private func zoom(to target: CGFloat, around point: CGPoint) {
-        let animated = !reduceMotion
+    private func zoom(to target: CGFloat, around point: CGPoint, animated requested: Bool = true) {
+        let animated = requested && !reduceMotion
+        if animated, abs(target - zoomScale) > Geometry.zoomedEpsilon { markZoomAnimation() }
         guard target > minimumZoomScale else {
             setZoomScale(minimumZoomScale, animated: animated)
             return
@@ -259,22 +269,34 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
         zoom(to: rect, animated: animated)
     }
 
+    private func markZoomAnimation() {
+        isAnimatingZoom = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(800))
+            guard let self, self.isAnimatingZoom else { return }
+            self.isAnimatingZoom = false
+            if self.needsRefit { self.setNeedsLayout() }
+        }
+    }
+
     /// The image point in the middle of the viewport (unscaled image coordinates).
     var visibleImageCenter: CGPoint {
         let scale = max(zoomScale, .leastNonzeroMagnitude)
         return CGPoint(x: (contentOffset.x + bounds.width / 2) / scale, y: (contentOffset.y + bounds.height / 2) / scale)
     }
 
-    /// One VoiceOver adjust step around the middle of the view.
+    /// One VoiceOver adjust step around the middle of the view. Not animated, so the value
+    /// VoiceOver reads right after the step is the new zoom.
     func step(zoomIn: Bool) {
         zoom(to: Geometry.steppedScale(current: zoomScale, zoomIn: zoomIn, minimum: minimumZoomScale, maximum: maximumZoomScale),
-             around: visibleImageCenter)
+             around: visibleImageCenter, animated: false)
     }
 
     // MARK: Accessibility
 
     override func accessibilityActivate() -> Bool {
-        toggleZoom(at: visibleImageCenter)
+        zoom(to: Geometry.doubleTapTargetScale(current: zoomScale, minimum: minimumZoomScale, maximum: maximumZoomScale),
+             around: visibleImageCenter, animated: false)
         return true
     }
 
@@ -376,31 +398,36 @@ final class HCMagnifyingScrollView: NSScrollView {
         let oldImage = cgImage
         cgImage = newImage
         let viewport = bounds.size
-        // Both fitted to the current viewport (see the iOS view).
-        let keep = Geometry.isUsable(viewport)
-            && !Geometry.shouldResetZoom(previousFitted: Geometry.fittedSize(image: oldImage.naturalSize, in: viewport),
-                                         newFitted: Geometry.fittedSize(image: newImage.naturalSize, in: viewport))
+        // Both fitted to one viewport (see the iOS view).
+        let reference = Geometry.isUsable(viewport) ? viewport : fittedViewport
+        let keep = Geometry.isUsable(reference)
+            && !Geometry.shouldResetZoom(previousFitted: Geometry.fittedSize(image: oldImage.naturalSize, in: reference),
+                                         newFitted: Geometry.fittedSize(image: newImage.naturalSize, in: reference))
         guard Geometry.isUsable(viewport), !isLiveMagnifying else {
-            // Forget the fitted viewport so the next layout fits this image (see the iOS view).
-            pendingKeepZoom = keep
-            fittedViewport = .zero
+            pendingKeepZoom = keep // marks the refit for the next layout (see the iOS view)
             needsLayout = true
             return
         }
         apply(fitted: Geometry.fittedSize(image: newImage.naturalSize, in: viewport), in: viewport, keepingZoom: keep)
     }
 
-    @objc private func liveMagnifyWillStart(_ note: Notification) { isLiveMagnifying = true }
+    @objc private func liveMagnifyWillStart(_ note: Notification) {
+        isLiveMagnifying = true
+        centerBeforeResize = nil // once the pinch ends, the spot it left in view is the one to keep
+    }
 
     @objc private func liveMagnifyDidEnd(_ note: Notification) {
         isLiveMagnifying = false
-        if bounds.size != fittedViewport { needsLayout = true }
+        if needsRefit { needsLayout = true }
     }
+
+    /// The viewport changed, or an image swap is waiting, since the last `apply`.
+    private var needsRefit: Bool { bounds.size != fittedViewport || pendingKeepZoom != nil }
 
     override func setFrameSize(_ newSize: NSSize) {
         // Only the first resize since the last fit records it: a later step (e.g. hidden at zero
         // size, then shown) would read a clip view AppKit has already re-constrained.
-        if newSize != frame.size, Geometry.isUsable(fittedViewport), centerBeforeResize == nil {
+        if newSize != frame.size, Geometry.isUsable(fittedViewport), centerBeforeResize == nil, !isLiveMagnifying {
             centerBeforeResize = Geometry.normalizedVisibleCenter(contentOffset: contentView.bounds.origin,
                                                                   content: imageView.frame.size,
                                                                   viewport: contentView.bounds.size)
@@ -413,7 +440,7 @@ final class HCMagnifyingScrollView: NSScrollView {
     override func layout() {
         super.layout()
         let viewport = bounds.size
-        guard viewport != fittedViewport else {
+        guard needsRefit else {
             centerBeforeResize = nil // back to the fitted size: nothing to restore
             return
         }
