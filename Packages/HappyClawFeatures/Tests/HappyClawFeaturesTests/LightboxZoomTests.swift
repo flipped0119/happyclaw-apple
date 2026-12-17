@@ -222,6 +222,38 @@ struct LightboxZoomScrollViewTests {
         #expect(view.contentFrame.size == CGSize(width: 200, height: 800))
     }
 
+    @Test func statusBarTapDoesNotJumpTheImage() throws {
+        #expect(!(try makeView()).scrollsToTop)
+    }
+
+    /// The end of a drag (or its fling) applies a refit that waited for it.
+    @Test func refitDeferredByAPanRunsWhenThePanEnds() throws {
+        let view = try makeView()
+        view.userZoomingOverride = true // stands in for isDragging / isDecelerating
+        view.frame = CGRect(x: 0, y: 0, width: 800, height: 400)
+        view.layoutIfNeeded()
+        #expect(view.contentFrame.size == CGSize(width: 400, height: 200))
+        view.userZoomingOverride = false
+        view.scrollViewDidEndDecelerating(view)
+        view.layoutIfNeeded()
+        #expect(view.contentFrame.size == CGSize(width: 800, height: 400))
+    }
+
+    /// An animated double tap holds refits until UIKit reports its end.
+    @Test func animatedDoubleTapHoldsRefitsUntilItEnds() throws {
+        let view = HCZoomingScrollView(cgImage: try makeImage(width: 200, height: 100), reduceMotion: false)
+        view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        view.layoutIfNeeded()
+        view.toggleZoom(at: CGPoint(x: 100, y: 50))
+        view.update(cgImage: try makeImage(width: 100, height: 400), reduceMotion: false)
+        view.layoutIfNeeded()
+        #expect(view.contentFrame.width > 300, "动画进行中不重排")
+        view.scrollViewDidEndZooming(view, with: nil, atScale: view.zoomScale)
+        view.layoutIfNeeded()
+        #expect(view.contentFrame.size == CGSize(width: 200, height: 800))
+        #expect(view.zoomScale == 1)
+    }
+
     @Test func voiceOverAdjustsTheZoomWithoutDirectTouch() throws {
         let view = try makeView()
         #expect(view.accessibilityTraits.contains(.adjustable))
@@ -303,6 +335,25 @@ struct LightboxZoomMagnifyingViewTests {
         NotificationCenter.default.post(name: NSScrollView.didEndLiveMagnifyNotification, object: view)
         view.layoutSubtreeIfNeeded()
         #expect(view.contentFrame.size == CGSize(width: 200, height: 800))
+    }
+
+    /// Review: each resize re-read the clamped position, so widening and narrowing back drifted.
+    @Test func resizingThereAndBackReturnsToTheSameSpot() throws {
+        let view = HCMagnifyingScrollView(cgImage: try makeImage(width: 100, height: 400), reduceMotion: true)
+        view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        view.layoutSubtreeIfNeeded()
+        view.toggleZoom(at: CGPoint(x: 200, y: 400)) // right edge of the 200×800 image
+        view.contentView.scroll(to: CGPoint(x: view.contentFrame.width - view.visibleDocumentRect.width,
+                                            y: view.visibleDocumentRect.minY))
+        view.reflectScrolledClipView(view.contentView)
+        view.frame = CGRect(x: 0, y: 0, width: 400, height: 760) // nudge: records the user's spot
+        view.layoutSubtreeIfNeeded()
+        let before = view.visibleDocumentRect.midX / view.contentFrame.width
+        view.frame = CGRect(x: 0, y: 0, width: 2000, height: 760) // wide enough to fit across
+        view.layoutSubtreeIfNeeded()
+        view.frame = CGRect(x: 0, y: 0, width: 400, height: 760)
+        view.layoutSubtreeIfNeeded()
+        #expect(abs(view.visibleDocumentRect.midX / view.contentFrame.width - before) < 0.02)
     }
 
     @Test func hidingAndShowingLeavesNoStaleCenter() throws {

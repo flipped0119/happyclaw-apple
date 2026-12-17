@@ -103,6 +103,9 @@ final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
         // The rubber band follows the fingers, so it stays on with Reduce Motion; only the
         // double-tap / VoiceOver zoom animations are dropped.
         bouncesZoom = true
+        // A tap on the status bar (right above the viewer's buttons) must not jump a zoomed image
+        // to its top edge, as Photos does.
+        scrollsToTop = false
         showsHorizontalScrollIndicator = false
         showsVerticalScrollIndicator = false
         contentInsetAdjustmentBehavior = .never
@@ -364,6 +367,10 @@ final class HCMagnifyingScrollView: NSScrollView {
     /// Visible-centre fraction captured just before a resize: AppKit re-constrains the clip
     /// view's origin while resizing, so it is gone by the time `layout()` runs.
     private var centerBeforeResize: CGPoint?
+    /// Centre the last `apply` aimed at, with the clip origin and magnification it produced: while
+    /// the user has not moved since, a resize restores the aim, not the clamped position, so
+    /// resizing there and back returns to the same spot (as on iOS).
+    private var intendedCenter: (center: CGPoint, origin: CGPoint, magnification: CGFloat)?
     /// A trackpad pinch is in progress; re-fitting waits for it to end (like the iOS view).
     private(set) var isLiveMagnifying = false
     /// The bitmap the image view draws; a swap waits for `apply` so it is never drawn stretched.
@@ -447,7 +454,10 @@ final class HCMagnifyingScrollView: NSScrollView {
         // Only the first resize since the last fit records it: a later step (e.g. hidden at zero
         // size, then shown) would read a clip view AppKit has already re-constrained.
         if newSize != frame.size, Geometry.isUsable(fittedViewport), centerBeforeResize == nil, !isLiveMagnifying {
-            centerBeforeResize = Geometry.normalizedVisibleCenter(contentOffset: contentView.bounds.origin,
+            let untouched = intendedCenter.map {
+                $0.origin == contentView.bounds.origin && $0.magnification == magnification
+            } ?? false
+            centerBeforeResize = untouched ? intendedCenter?.center : Geometry.normalizedVisibleCenter(contentOffset: contentView.bounds.origin,
                                                                   content: imageView.frame.size,
                                                                   viewport: contentView.bounds.size)
         }
@@ -491,6 +501,7 @@ final class HCMagnifyingScrollView: NSScrollView {
         let origin = Geometry.contentOffset(centering: center, content: fitted, viewport: size, insets: insets)
         contentView.scroll(to: contentView.constrainBoundsRect(NSRect(origin: origin, size: size)).origin)
         reflectScrolledClipView(contentView)
+        intendedCenter = (center, contentView.bounds.origin, magnification)
     }
 
     /// Visible part of the document (clip view bounds, in document coordinates).
