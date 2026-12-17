@@ -5,12 +5,15 @@ import HappyClawDesignTokens
 import HappyClawKit
 
 /// Native `.insetGrouped` Automations & Work Items manager with `.searchable`,
-/// native segmented `Picker`, `.swipeActions` (Run Now / Pause-Resume), and `HCTaskRows`.
+/// native segmented `Picker`, `.swipeActions` (Run Now / Pause-Resume), and `WorkflowTaskCard`.
 struct AutomationsFeatureView: View {
+    @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var segment: Int = 0
+    @State private var workItemFilter: WorkItemFilter = .all
+    @State private var selectedWorkspaceJid: String? = nil
     @State private var searchText = ""
     private var trimmedQuery: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -19,6 +22,10 @@ struct AutomationsFeatureView: View {
     private var account: AccountSession? {
         guard let account = scene.accountSession, !account.isClosed else { return nil }
         return account
+    }
+
+    private var workspaceNamesByJid: [String: String] {
+        Dictionary(store.workspaces.map { ($0.jid, $0.name) }, uniquingKeysWith: { _, latest in latest })
     }
 
     private var filteredAutomations: [AutomationItem] {
@@ -30,24 +37,42 @@ struct AutomationsFeatureView: View {
         }
     }
 
-    private var workItems: [WorkItem] { scene.accountSession?.workItemsStore.items ?? [] }
+    private var workItems: [WorkItem] { account?.workItemsStore.allItems ?? [] }
+
+    private var availableWorkItemWorkspaces: [String] {
+        WorkItemPolicy.availableWorkspaceJids(in: workItems, knownWorkspaces: store.workspaces)
+    }
+
+    private var workItemFilterCounts: WorkItemFilterCounts {
+        WorkItemPolicy.counts(in: workItems, workspaceJid: selectedWorkspaceJid)
+    }
 
     private var filteredWorkItems: [WorkItem] {
-        guard !trimmedQuery.isEmpty else { return workItems }
-        return workItems.filter {
-            $0.title.lowercased().contains(trimmedQuery)
-                || ($0.summary?.lowercased().contains(trimmedQuery) ?? false)
-                || ($0.workspaceName?.lowercased().contains(trimmedQuery) ?? false)
-        }
+        WorkItemPolicy.filter(
+            workItems,
+            by: workItemFilter,
+            workspaceJid: selectedWorkspaceJid,
+            query: searchText,
+            workspaceNamesByJid: workspaceNamesByJid
+        )
     }
 
     var body: some View {
         let activeAccount = account
         let automations = activeAccount?.automationsStore
+        let wsErrors = (activeAccount?.workItemsStore.workspaceErrors ?? [:]).sorted { $0.key < $1.key }
+        let isLoadingWorkItems = activeAccount?.workItemsStore.isLoadingAllWorkspaces ?? false
         NavigationStack {
             List {
                 AutomationErrorRows(messages: [automations?.overviewError, automations?.actionError].compactMap { $0 })
-                DomainLoadErrorRow(keys: ["workItems"])
+                DomainLoadErrorRow(keys: [PlatformDomainKey.workItems])
+                if segment == 1 {
+                    ForEach(wsErrors, id: \.key) { jid, message in
+                        Label("\(workspaceNamesByJid[jid] ?? jid)：\(message)", systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Section {
                     Picker("视图", selection: $segment) {
                         Text("定时自动化 (\(automations?.items.count ?? 0))").tag(0)
@@ -85,42 +110,69 @@ struct AutomationsFeatureView: View {
                         }
                     }
                 } else {
-                    if filteredWorkItems.isEmpty {
-                        if !trimmedQuery.isEmpty {
-                            ContentUnavailableView.search(text: searchText)
-                                .listRowBackground(Color.clear)
-                        } else {
-                            ContentUnavailableView(
-                                "暂无待处理工作项",
-                                systemImage: "checklist",
-                                description: Text("需要人工确认或正在后台运行的跨会话工作项会在这里汇总。")
-                            )
+                    Section {
+                        WorkItemFilterPicker(selection: $workItemFilter, counts: workItemFilterCounts)
                             .listRowBackground(Color.clear)
-                        }
-                    } else {
-                        Section("后台与待确认工作项") {
-                            ForEach(Array(filteredWorkItems.enumerated()), id: \.element.id) { index, item in
-                                NavigationLink { WorkItemDetailView(original: item) } label: { WorkflowTaskCard(item: item, step: index + 1) }
-                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                            .listRowBackground(Color.clear)
-                            }
+                            .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
+                    }
 
+                    if isLoadingWorkItems && workItems.isEmpty {
+                        ProgressView("正在加载后台任务…")
+                    } else if filteredWorkItems.isEmpty {
+                        WorkItemsEmptyStateView(
+                            filter: workItemFilter,
+                            searchText: searchText,
+                            workspaceName: selectedWorkspaceJid.flatMap { workspaceNamesByJid[$0] }
+                        )
+                        .listRowBackground(Color.clear)
+                    } else {
+                        Section(workItemsSectionTitle) {
+                            ForEach(filteredWorkItems) { item in
+                                NavigationLink {
+                                    WorkItemDetailView(original: item)
+                                } label: {
+                                    WorkflowTaskCard(
+                                        item: item,
+                                        resolvedWorkspaceName: item.workspaceName ?? item.workspaceJid.flatMap { workspaceNamesByJid[$0] }
+                                    )
+                                }
+                                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                                .listRowBackground(Color.clear)
+                            }
                         }
                     }
                 }
             }
             .hcGroupedListStyle()
-            .searchable(text: $searchText, prompt: segment == 0 ? "搜索自动化名称或指令" : "搜索工作项标题或工作区")
+            .searchable(text: $searchText, prompt: segment == 0 ? "搜索自动化名称或指令" : "搜索工作项标题、摘要或工作区")
             .navigationTitle("自动化")
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if segment == 1 && (availableWorkItemWorkspaces.count > 1 || selectedWorkspaceJid != nil) {
+                        WorkItemsWorkspaceFilterMenu(
+                            selectedWorkspaceJid: $selectedWorkspaceJid,
+                            workspaceJids: availableWorkItemWorkspaces,
+                            workspaceNamesByJid: workspaceNamesByJid
+                        )
+                    }
                     OpenInWebButton(title: "新建定时自动化", route: .automations, systemImage: "plus")
                 }
             }
             .task(id: activeAccount?.id) { await activeAccount?.loadAutomationTab() }
             .refreshable { await activeAccount?.loadAutomationTab(force: true) }
             .onChange(of: segment) { _, _ in HCHaptics.selection() }
+            .onChange(of: workItemFilter) { _, _ in HCHaptics.selection() }
+            .onChange(of: selectedWorkspaceJid) { _, _ in HCHaptics.selection() }
         }
+    }
+
+    private var workItemsSectionTitle: String {
+        let base = workItemFilter == .all ? "全部后台与待确认工作项" : workItemFilter.title
+        if let jid = selectedWorkspaceJid {
+            let wsName = workspaceNamesByJid[jid] ?? jid
+            return "\(wsName) · \(base)（\(filteredWorkItems.count)）"
+        }
+        return "\(base)（\(filteredWorkItems.count)）"
     }
 
     /// "运行中" read as "executing right now"; an enabled schedule is waiting for its next run.
@@ -213,47 +265,6 @@ struct AutomationsFeatureView: View {
                 Label(item.isActive ? "暂停自动化" : "恢复自动化", systemImage: item.isActive ? "pause.circle" : "play.circle")
             }
         }
-    }
-
-    private func workItemRow(_ item: WorkItem) -> some View {
-        let (label, tone): (String, HCStatusTone) = {
-            switch item.status {
-            case "waiting_human": return ("等待确认", .warning)
-            case "running": return ("执行中", .accent)
-            case "completed": return ("已完成", .success)
-            case "failed": return ("异常", .danger)
-            default: return (item.status, .neutral)
-            }
-        }()
-
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(item.title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Spacer()
-                HCStatusBadge(label, tone: tone, showDot: true)
-            }
-            if let summary = item.summary, !summary.isEmpty {
-                Text(summary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            HStack {
-                if let ws = item.workspaceName {
-                    Label(ws, systemImage: "square.stack.3d.up")
-                }
-                Spacer()
-                if let updated = item.updatedAt {
-                    Text(LocalDateTimeFormatter.string(from: updated))
-                        .monospacedDigit()
-                }
-            }
-            .font(.caption2)
-            .foregroundStyle(.tertiary)
-        }
-        .padding(.vertical, 2)
     }
 }
 

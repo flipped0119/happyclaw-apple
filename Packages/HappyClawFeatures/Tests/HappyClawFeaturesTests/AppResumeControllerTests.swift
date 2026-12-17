@@ -449,6 +449,113 @@ struct AppResumeControllerTests {
         #expect(messageFetchCount() == 2)
         #expect(store.messagesBySessionKey["web:w1#agent:s1"]?.map(\.id) == ["m1"])
     }
+
+    @Test("前台恢复/重连为可见多任务工作区按 workspaceJid 去重刷新工作项并忽略单任务工作区")
+    func resyncRefreshesVisibleMultiTaskWorkspacesDeduplicated() async throws {
+        let (store, defaults, suite, host) = try makeStoreWithHost()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        store.currentUser = UserPublic(id: "u1", username: "alice", role: "member")
+        store.workspaces = [
+            WorkspaceGroup(jid: "web:m1", name: "多任务一", folder: "m1", workMode: "multi"),
+            WorkspaceGroup(jid: "web:m2", name: "多任务二", folder: "m2", workMode: "multi"),
+            WorkspaceGroup(jid: "web:s1", name: "单任务", folder: "s1", workMode: "single"),
+        ]
+        // Seed stale working item that finished while offline
+        store.sharedData.workItemsStore.merge(
+            WorkItem(
+                id: "wi-stale", title: "后台分析", status: "open", updatedAt: "2026-12-09T09:00:00Z",
+                workspaceJid: "web:m1", agentId: "worker-1", stage: "working", origin: "delegated", originAgentId: "a"
+            )
+        )
+
+        let workItemRequests = LockedBox<[String]>([])
+        transport.handler = { req in
+            let path = req.url?.path ?? ""
+            if req.url?.host == host, path.hasSuffix("/work-items"), path.hasPrefix("/api/workspaces/") {
+                workItemRequests.withLock { $0.append(path) }
+                if path.contains("web:m1") {
+                    return StubHTTPTransport.response(
+                        for: req, status: 200,
+                        body: #"{"items":[{"id":"wi-stale","title":"后台分析","status":"ended","stage":"ended","workspace_jid":"web:m1","agent_id":"worker-1","origin":"delegated","origin_agent_id":"a","updated_at":"2026-12-09T10:00:00Z","ended_at":"2026-12-09T10:00:00Z"}]}"#
+                    )
+                }
+                if path.contains("web:m2") {
+                    return StubHTTPTransport.response(
+                        for: req, status: 200,
+                        body: #"{"items":[{"id":"wi-m2","title":"并发扫描","status":"open","stage":"working","workspace_jid":"web:m2","agent_id":"worker-2","origin":"delegated","origin_agent_id":"c","updated_at":"2026-12-09T10:05:00Z"}]}"#
+                    )
+                }
+            }
+            if path == "/api/groups" {
+                return StubHTTPTransport.response(
+                    for: req, status: 200,
+                    body: #"{"groups":{"web:m1":{"name":"多任务一","folder":"m1","work_mode":"multi"},"web:m2":{"name":"多任务二","folder":"m2","work_mode":"multi"},"web:s1":{"name":"单任务","folder":"s1","work_mode":"single"}}}"#
+                )
+            }
+            return StubHTTPTransport.response(for: req, status: 200, body: #"{"items":[],"automations":[],"messages":[]}"#)
+        }
+
+        let executor = AppStoreSyncExecutor(store: store)
+        await executor.resync(
+            domains: HCSyncDomain.all,
+            visibleSessionKeys: ["web:m1#agent:a", "web:m1#agent:b", "web:m2#agent:c", "web:s1#agent:d"],
+            resumeID: UUID()
+        )
+
+        #expect(workItemRequests.value.filter { $0.contains("web:m1") }.count == 1)
+        #expect(workItemRequests.value.filter { $0.contains("web:m2") }.count == 1)
+        #expect(workItemRequests.value.filter { $0.contains("web:s1") }.isEmpty)
+        #expect(store.sharedData.workItemsStore.itemsByWorkspace["web:m1"]?.first?.status == "ended")
+        #expect(store.sharedData.workItemsStore.itemsByWorkspace["web:m2"]?.map(\.id) == ["wi-m2"])
+    }
+
+    @Test("前台恢复刷新工作区工作项尊重调用方取消且不回写陈旧状态")
+    func resyncWorkspaceWorkItemsRespectsCancellation() async throws {
+        let (store, defaults, suite, host) = try makeStoreWithHost()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        store.currentUser = UserPublic(id: "u1", username: "alice", role: "member")
+        store.workspaces = [
+            WorkspaceGroup(jid: "web:m1", name: "多任务一", folder: "m1", workMode: "multi"),
+        ]
+        let started = AsyncStream.makeStream(of: Void.self)
+        let cancelledObserved = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            cancelledObserved.continuation.finish()
+        }
+
+        transport.handler = { req in
+            let path = req.url?.path ?? ""
+            if req.url?.host == host, path == "/api/workspaces/web:m1/work-items" {
+                started.continuation.yield(())
+                while !Task.isCancelled {
+                    await Task.yield()
+                }
+                cancelledObserved.continuation.yield(())
+                throw CancellationError()
+            }
+            return StubHTTPTransport.response(for: req, status: 200, body: #"{"items":[],"automations":[],"messages":[]}"#)
+        }
+
+        let executor = AppStoreSyncExecutor(store: store)
+        let resyncTask = Task {
+            await executor.resync(
+                domains: [.messages],
+                visibleSessionKeys: ["web:m1#agent:s1"],
+                resumeID: UUID()
+            )
+        }
+        var starts = started.stream.makeAsyncIterator()
+        try #require(await starts.next() != nil)
+
+        resyncTask.cancel()
+        await resyncTask.value
+
+        var cancels = cancelledObserved.stream.makeAsyncIterator()
+        try #require(await cancels.next() != nil)
+        #expect(store.sharedData.workItemsStore.itemsByWorkspace["web:m1"] == nil)
+        #expect(store.sharedData.workItemsStore.workspaceErrors["web:m1"] == nil)
+    }
 }
 
 /// Records sleep durations and returns immediately (the ack timer fires at once).

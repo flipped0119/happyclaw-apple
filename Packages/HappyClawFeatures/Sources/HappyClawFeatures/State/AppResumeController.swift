@@ -286,24 +286,86 @@ final class AppStoreSyncExecutor: SyncExecuting {
         await withTaskGroup(of: Void.self) { group in
             let refreshDirectory = domains.contains(.workspaces) || domains.contains(.sessions)
             let refreshInbox = domains.contains(.inbox)
-            if refreshDirectory || refreshInbox {
-                // Coalesced 1-RTT directory refresh (audit S6) followed by inbox sweep that skips
-                // both `/api/groups` and already-resynced visible sessions (eliminates P0-4).
+            let refreshVisibleWorkItems = refreshDirectory || refreshInbox || domains.contains(.messages)
+            if refreshDirectory || refreshInbox || refreshVisibleWorkItems {
+                // Coalesced 1-RTT directory refresh (audit S6) followed by inbox sweep (which skips
+                // both `/api/groups` and already-resynced visible sessions, eliminating P0-4) and
+                // deduplicated work-item refresh for visible multi-task workspaces.
                 group.addTask {
                     if refreshDirectory {
                         await resyncWorkspacesAndSessions(keys: keys, store: store, client: client)
                     }
-                    if refreshInbox, !Task.isCancelled {
-                        await store.refreshInbox(
-                            skipWorkspacesRefresh: refreshDirectory,
-                            skipMessageSessionKeys: domains.contains(.messages) ? keys : []
-                        )
+                    guard !Task.isCancelled else { return }
+                    await withTaskGroup(of: Void.self) { followUp in
+                        if refreshInbox {
+                            followUp.addTask {
+                                await store.refreshInbox(
+                                    skipWorkspacesRefresh: refreshDirectory,
+                                    skipMessageSessionKeys: domains.contains(.messages) ? keys : []
+                                )
+                            }
+                        }
+                        if refreshVisibleWorkItems {
+                            followUp.addTask {
+                                await resyncVisibleWorkspaceWorkItems(keys: keys, store: store, client: client)
+                            }
+                        }
                     }
                 }
             }
             for key in keys {
                 group.addTask { await resyncSession(key: key, domains: domains, store: store, client: client, clock: clock) }
             }
+        }
+    }
+
+    private static func resyncVisibleWorkspaceWorkItems(
+        keys: Set<String>,
+        store: AppStore,
+        client: HappyClawAPIClient
+    ) async {
+        guard !Task.isCancelled,
+              store.apiClient === client,
+              store.currentUser?.role != "guest" else { return }
+        let visibleMultiWorkspaces = Set(keys.map { SessionAddress.split($0).workspaceJid })
+            .filter { jid in
+                !jid.isEmpty && store.workspaces.first(where: { $0.jid == jid })?.workMode == "multi"
+            }
+            .sorted()
+        guard !visibleMultiWorkspaces.isEmpty else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for jid in visibleMultiWorkspaces {
+                group.addTask {
+                    await resyncWorkspaceWorkItems(workspaceJid: jid, store: store, client: client)
+                }
+            }
+        }
+    }
+
+    private static func resyncWorkspaceWorkItems(
+        workspaceJid jid: String,
+        store: AppStore,
+        client: HappyClawAPIClient
+    ) async {
+        guard !Task.isCancelled else { return }
+        if let account = store.accountSession, !account.isClosed {
+            await account.loadWorkspaceWorkItems(workspaceJid: jid, force: true)
+        } else {
+            await store.sharedData.workItemsStore.loadWorkspace(
+                jid,
+                force: true,
+                scope: store.taskScope,
+                client: client,
+                canLoad: { [weak store] in
+                    guard let store, store.taskScope.isActive else { return false }
+                    return store.apiClient === client
+                        && store.currentUser?.role != "guest"
+                        && store.workspaces.first(where: { $0.jid == jid })?.workMode == "multi"
+                },
+                onUnauthorized: { [weak store] in
+                    _ = store?.closeAccountSession(reason: .expired, authError: "登录已失效，请重新登录。")
+                }
+            )
         }
     }
 

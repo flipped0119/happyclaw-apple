@@ -77,7 +77,14 @@ extension DemoHub {
             return handleAutomationRoute(method: method, id: rawSegments[2], tail: Array(rawSegments.dropFirst(3)), url: url, body: bodyDict)
         }
         if rawSegments == ["api", "work-items"], method == "GET" {
-            let items = lock.withLock { state.workItems }
+            guard query["needs"] == "me" else {
+                return jsonError(url, status: 400, message: "请求格式不正确")
+            }
+            let items = lock.withLock {
+                WorkItemPolicy.sortByUpdatedAtDescending(
+                    state.workItems.filter { WorkItemPolicy.needsPerson($0) }
+                )
+            }
             return encodableOK(url, WorkItemsEnvelope(items: items))
         }
         if rawSegments.count >= 3, rawSegments[0] == "api", rawSegments[1] == "work-items" {
@@ -85,9 +92,33 @@ extension DemoHub {
         }
         if rawSegments.count == 4, rawSegments[0] == "api", rawSegments[1] == "workspaces", rawSegments[3] == "work-items", method == "GET" {
             let wsJid = rawSegments[2]
-            let items = lock.withLock {
-                let wsName = state.workspaces.first(where: { $0.jid == wsJid })?.name
-                return state.workItems.filter { $0.workspaceJid == wsJid || ($0.workspaceName != nil && $0.workspaceName == wsName) }
+            let statusFilter = query["status"]
+            if let statusFilter, !statusFilter.isEmpty, statusFilter != "open", statusFilter != "ended" {
+                return jsonError(url, status: 400, message: "请求格式不正确")
+            }
+            let limitValue = query["limit"].flatMap(Int.init)
+            let result: [WorkItem]? = lock.withLock {
+                guard wsJid.hasPrefix("web:"),
+                      let ws = state.workspaces.first(where: { $0.jid == wsJid }) else {
+                    return nil
+                }
+                let wsName = ws.name
+                var matched = state.workItems.filter {
+                    $0.workspaceJid == wsJid || ($0.workspaceJid == nil && $0.workspaceName == wsName)
+                }
+                if statusFilter == "open" {
+                    matched = matched.filter { !WorkItemPolicy.isEnded($0) }
+                } else if statusFilter == "ended" {
+                    matched = matched.filter { WorkItemPolicy.isEnded($0) }
+                }
+                let sorted = WorkItemPolicy.sortByUpdatedAtDescending(matched)
+                if let limitValue, limitValue > 0 {
+                    return Array(sorted.prefix(limitValue))
+                }
+                return sorted
+            }
+            guard let items = result else {
+                return jsonError(url, status: 404, message: "工作区不存在")
             }
             return encodableOK(url, WorkItemsEnvelope(items: items))
         }

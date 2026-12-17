@@ -164,13 +164,13 @@ extension DemoHub {
                 let next = WorkItem(
                     id: old.id,
                     title: old.title,
-                    status: approve ? "running" : "ended",
+                    status: approve ? "open" : "ended",
                     workspaceName: old.workspaceName,
                     summary: approve ? "已批准执行（DemoHub）" : "已拒绝并停止（DemoHub）",
                     updatedAt: isoNow(),
                     workspaceJid: old.workspaceJid,
                     agentId: old.agentId,
-                    stage: approve ? "working" : "cancelled",
+                    stage: approve ? "working" : "stopped",
                     attention: nil,
                     origin: old.origin,
                     originAgentId: old.originAgentId,
@@ -181,6 +181,10 @@ extension DemoHub {
                 return next
             }
             guard let updated else { return jsonError(url, status: 404, message: "Work item not found") }
+            if let data = try? JSONEncoder().encode(updated),
+               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                broadcastWSFrame(["type": "work_item_updated", "item": dict])
+            }
             return encodableOK(url, WorkItemEnvelope(item: updated))
         }
         return jsonError(url, status: 404, message: "Unsupported work item route")

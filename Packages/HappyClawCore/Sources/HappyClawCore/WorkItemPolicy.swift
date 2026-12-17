@@ -1,0 +1,374 @@
+import Foundation
+import HappyClawKit
+
+/// Status filter buckets for the cross-workspace Work Items queue.
+public enum WorkItemFilter: String, CaseIterable, Identifiable, Sendable, Equatable {
+    case all
+    case inProgress
+    case needsMe
+    case ended
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .all: return "全部"
+        case .inProgress: return "进行中"
+        case .needsMe: return "待我处理"
+        case .ended: return "已结束"
+        }
+    }
+}
+
+public struct WorkItemFilterCounts: Sendable, Equatable {
+    public let all: Int
+    public let inProgress: Int
+    public let needsMe: Int
+    public let ended: Int
+
+    public init(all: Int, inProgress: Int, needsMe: Int, ended: Int) {
+        self.all = all
+        self.inProgress = inProgress
+        self.needsMe = needsMe
+        self.ended = ended
+    }
+
+    public func count(for filter: WorkItemFilter) -> Int {
+        switch filter {
+        case .all: return all
+        case .inProgress: return inProgress
+        case .needsMe: return needsMe
+        case .ended: return ended
+        }
+    }
+}
+
+/// Platform-independent visual presentation derived from `WorkItem.stage ?? WorkItem.status`.
+public struct WorkItemPresentation: Sendable, Equatable {
+    public enum VisualState: String, Sendable, Equatable {
+        case working
+        case idle
+        case needsHuman
+        case completed
+        case stopped
+        case failed
+    }
+
+    public enum Tone: String, Sendable, Equatable {
+        case accent
+        case warning
+        case success
+        case danger
+        case neutral
+    }
+
+    public let visualState: VisualState
+    public let symbolName: String
+    public let stageLabel: String
+    public let tone: Tone
+    public let showsActivityDot: Bool
+    public let previewText: String?
+
+    public init(
+        visualState: VisualState,
+        symbolName: String,
+        stageLabel: String,
+        tone: Tone,
+        showsActivityDot: Bool,
+        previewText: String?
+    ) {
+        self.visualState = visualState
+        self.symbolName = symbolName
+        self.stageLabel = stageLabel
+        self.tone = tone
+        self.showsActivityDot = showsActivityDot
+        self.previewText = previewText
+    }
+}
+
+/// Pure aggregation, filtering, sorting, and presentation policy for Work Items.
+public enum WorkItemPolicy {
+    private static let fractionalISOStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let standardISOStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
+    public static func effectiveStage(_ item: WorkItem) -> String {
+        if let stage = item.stage?.trimmingCharacters(in: .whitespacesAndNewlines), !stage.isEmpty {
+            return stage
+        }
+        return item.status.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func isEnded(_ item: WorkItem) -> Bool {
+        if item.isEnded { return true }
+        let stage = effectiveStage(item)
+        if stage == "ready" || stage == "completed" || stage == "ended"
+            || stage == "stopped" || stage == "cancelled" {
+            return true
+        }
+        // Legacy status-only failure (`status == "failed"`) is terminal; server open failure
+        // (`status == "open", stage == "failed"`) remains open and waits for human triage.
+        return item.status == "failed"
+    }
+
+    /// Mirrors HappyClaw server `stageNeedsPerson(stage)` while preserving legacy `waiting_human`.
+    public static func needsPerson(_ item: WorkItem) -> Bool {
+        guard !isEnded(item) else { return false }
+        switch effectiveStage(item) {
+        case "approval", "answer", "blocked", "waiting_human", "failed":
+            return true
+        default:
+            return false
+        }
+    }
+
+    public static func isInProgress(_ item: WorkItem) -> Bool {
+        !isEnded(item) && !needsPerson(item)
+    }
+
+    public static func presentation(for item: WorkItem) -> WorkItemPresentation {
+        let rawStage = effectiveStage(item)
+        let resolvedKey: String
+        if item.status == "ended"
+            && !["ended", "completed", "ready", "stopped", "cancelled", "failed"].contains(rawStage) {
+            resolvedKey = "ended"
+        } else {
+            resolvedKey = rawStage
+        }
+
+        let attentionText = item.attention?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let summaryText = item.summary?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let previewText: String? = {
+            if let attentionText, !attentionText.isEmpty { return attentionText }
+            if let summaryText, !summaryText.isEmpty { return summaryText }
+            return nil
+        }()
+
+        switch resolvedKey {
+        case "working", "running", "open":
+            return WorkItemPresentation(
+                visualState: .working,
+                symbolName: "circle.dotted",
+                stageLabel: "工作中",
+                tone: .accent,
+                showsActivityDot: true,
+                previewText: previewText
+            )
+        case "idle":
+            return WorkItemPresentation(
+                visualState: .idle,
+                symbolName: "clock",
+                stageLabel: "等待中",
+                tone: .neutral,
+                showsActivityDot: false,
+                previewText: previewText
+            )
+        case "approval", "waiting_human":
+            return WorkItemPresentation(
+                visualState: .needsHuman,
+                symbolName: "checkmark.seal.fill",
+                stageLabel: "待批准",
+                tone: .warning,
+                showsActivityDot: true,
+                previewText: previewText
+            )
+        case "answer":
+            return WorkItemPresentation(
+                visualState: .needsHuman,
+                symbolName: "questionmark.bubble.fill",
+                stageLabel: "等你回答",
+                tone: .warning,
+                showsActivityDot: true,
+                previewText: previewText
+            )
+        case "blocked":
+            return WorkItemPresentation(
+                visualState: .needsHuman,
+                symbolName: "exclamationmark.triangle.fill",
+                stageLabel: "受阻",
+                tone: .warning,
+                showsActivityDot: true,
+                previewText: previewText
+            )
+        case "ready":
+            return WorkItemPresentation(
+                visualState: .completed,
+                symbolName: "checkmark.circle.fill",
+                stageLabel: "已完成",
+                tone: .success,
+                showsActivityDot: false,
+                previewText: previewText
+            )
+        case "completed", "ended":
+            return WorkItemPresentation(
+                visualState: .completed,
+                symbolName: "checkmark.circle.fill",
+                stageLabel: resolvedKey == "completed" ? "已完成" : "已结束",
+                tone: .success,
+                showsActivityDot: false,
+                previewText: previewText
+            )
+        case "stopped", "cancelled":
+            return WorkItemPresentation(
+                visualState: .stopped,
+                symbolName: "stop.circle.fill",
+                stageLabel: "已停止",
+                tone: .neutral,
+                showsActivityDot: false,
+                previewText: previewText
+            )
+        case "failed":
+            return WorkItemPresentation(
+                visualState: .failed,
+                symbolName: "exclamationmark.circle.fill",
+                stageLabel: "失败",
+                tone: .danger,
+                showsActivityDot: false,
+                previewText: previewText
+            )
+        default:
+            let fallbackEnded = isEnded(item)
+            return WorkItemPresentation(
+                visualState: fallbackEnded ? .completed : .idle,
+                symbolName: fallbackEnded ? "checkmark.circle.fill" : "circle.dashed",
+                stageLabel: item.stageLabel,
+                tone: .neutral,
+                showsActivityDot: false,
+                previewText: previewText
+            )
+        }
+    }
+
+    public static func parseTimestamp(_ raw: String?) -> Date? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let date = try? fractionalISOStyle.parse(trimmed) { return date }
+        return try? standardISOStyle.parse(trimmed)
+    }
+
+    /// Returns `true` iff `lhs` has a strictly newer timestamp than `rhs`.
+    public static func isStrictlyNewer(_ lhs: WorkItem, than rhs: WorkItem) -> Bool {
+        let lhsRaw = lhs.updatedAt ?? lhs.endedAt
+        let rhsRaw = rhs.updatedAt ?? rhs.endedAt
+        if let lhsDate = parseTimestamp(lhsRaw), let rhsDate = parseTimestamp(rhsRaw) {
+            return lhsDate > rhsDate
+        }
+        return (lhsRaw ?? "") > (rhsRaw ?? "")
+    }
+
+    public static func sortByUpdatedAtDescending(_ items: [WorkItem]) -> [WorkItem] {
+        items.sorted { lhs, rhs in
+            if isStrictlyNewer(lhs, than: rhs) { return true }
+            if isStrictlyNewer(rhs, than: lhs) { return false }
+            if lhs.seq != rhs.seq { return lhs.seq > rhs.seq }
+            return lhs.id < rhs.id
+        }
+    }
+
+    /// Aggregates per-workspace items, `needs=me` items, and ungrouped detail/WS items,
+    /// deduplicating by `id` (keeping newest detail) and sorting by `updatedAt` descending.
+    public static func aggregate(
+        workspaceItems: [[WorkItem]],
+        needsMeItems: [WorkItem],
+        ungroupedItems: [WorkItem] = [],
+        latestByID: [String: WorkItem] = [:]
+    ) -> [WorkItem] {
+        var mergedByID: [String: WorkItem] = [:]
+        func accept(_ item: WorkItem) {
+            let candidate = latestByID[item.id] ?? item
+            if let existing = mergedByID[candidate.id] {
+                if !isStrictlyNewer(existing, than: candidate) {
+                    mergedByID[candidate.id] = candidate
+                }
+            } else {
+                mergedByID[candidate.id] = candidate
+            }
+        }
+        for batch in workspaceItems {
+            for item in batch { accept(item) }
+        }
+        for item in needsMeItems { accept(item) }
+        for item in ungroupedItems { accept(item) }
+        return sortByUpdatedAtDescending(Array(mergedByID.values))
+    }
+
+    public static func filter(
+        _ items: [WorkItem],
+        by filter: WorkItemFilter,
+        workspaceJid: String? = nil,
+        query: String = "",
+        workspaceNamesByJid: [String: String] = [:]
+    ) -> [WorkItem] {
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let selectedWorkspace = workspaceJid?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return items.filter { item in
+            switch filter {
+            case .all:
+                break
+            case .inProgress:
+                guard isInProgress(item) else { return false }
+            case .needsMe:
+                guard needsPerson(item) else { return false }
+            case .ended:
+                guard isEnded(item) else { return false }
+            }
+
+            if let selectedWorkspace, !selectedWorkspace.isEmpty {
+                guard item.workspaceJid == selectedWorkspace else { return false }
+            }
+
+            if !trimmedQuery.isEmpty {
+                let resolvedWorkspaceName = item.workspaceName
+                    ?? item.workspaceJid.flatMap { workspaceNamesByJid[$0] }
+                let matches = item.title.lowercased().contains(trimmedQuery)
+                    || (item.summary?.lowercased().contains(trimmedQuery) ?? false)
+                    || (item.attention?.lowercased().contains(trimmedQuery) ?? false)
+                    || (resolvedWorkspaceName?.lowercased().contains(trimmedQuery) ?? false)
+                guard matches else { return false }
+            }
+            return true
+        }
+    }
+
+    public static func counts(in items: [WorkItem], workspaceJid: String? = nil) -> WorkItemFilterCounts {
+        let selectedWorkspace = workspaceJid?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var all = 0
+        var inProgress = 0
+        var needsMe = 0
+        var ended = 0
+        for item in items {
+            if let selectedWorkspace, !selectedWorkspace.isEmpty, item.workspaceJid != selectedWorkspace {
+                continue
+            }
+            all += 1
+            if isEnded(item) {
+                ended += 1
+            } else if needsPerson(item) {
+                needsMe += 1
+            } else {
+                inProgress += 1
+            }
+        }
+        return WorkItemFilterCounts(all: all, inProgress: inProgress, needsMe: needsMe, ended: ended)
+    }
+
+    /// Returns unique workspace JIDs that appear in `items`, ordered by `knownWorkspaces` first then sorted.
+    public static func availableWorkspaceJids(
+        in items: [WorkItem],
+        knownWorkspaces: [WorkspaceGroup]
+    ) -> [String] {
+        let present = Set(items.compactMap(\.workspaceJid).filter { !$0.isEmpty })
+        guard !present.isEmpty else { return [] }
+        var ordered: [String] = []
+        var seen = Set<String>()
+        for ws in knownWorkspaces where present.contains(ws.jid) {
+            if seen.insert(ws.jid).inserted {
+                ordered.append(ws.jid)
+            }
+        }
+        for jid in present.sorted() where seen.insert(jid).inserted {
+            ordered.append(jid)
+        }
+        return ordered
+    }
+}

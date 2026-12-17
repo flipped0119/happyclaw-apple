@@ -14,6 +14,7 @@ struct WorkItemSummaryRow: View {
     }
 }
 struct WorkItemDetailView: View {
+    @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     let original: WorkItem
     @State private var action: Bool?
@@ -21,18 +22,70 @@ struct WorkItemDetailView: View {
     var body: some View {
         let account = scene.accountSession
         let item = account?.workItemsStore.detailsByID[original.id] ?? original
+        let presentation = WorkItemPolicy.presentation(for: item)
+        let workspaceName = item.workspaceName
+            ?? item.workspaceJid.flatMap { jid in store.workspaces.first(where: { $0.jid == jid })?.name }
+        let executionSessionId = item.agentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let originSessionId = item.originAgentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasExecutionSession = item.workspaceJid != nil && executionSessionId?.isEmpty == false
+        let hasOriginSession = item.workspaceJid != nil
+            && originSessionId?.isEmpty == false
+            && originSessionId != executionSessionId
+
         List {
             if let error = account?.workItemsStore.detailErrors[item.id] {
                 Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
             }
-            LabeledContent("状态", value: item.stageLabel)
-            if let workspace = item.workspaceName { LabeledContent("工作区", value: workspace) }
-            if let question = item.attention { Section("等待你回答") { Text(question).textSelection(.enabled) } }
-            Section("结果摘要") { Text(item.summary ?? "暂无摘要").textSelection(.enabled) }
-            if let jid = item.workspaceJid, let sid = item.agentId {
-                Button("打开会话并回答", systemImage: "bubble.left") { Task { await scene.selectSession(workspaceJid: jid, sessionId: sid, switchToChat: true) } }.frame(minHeight: 44)
+            Section("状态与归属") {
+                LabeledContent("状态") {
+                    HCStatusBadge(
+                        presentation.stageLabel,
+                        tone: WorkflowTaskCard.badgeTone(for: presentation.tone),
+                        showDot: presentation.showsActivityDot
+                    )
+                }
+                if let workspaceName, !workspaceName.isEmpty {
+                    LabeledContent("工作区", value: workspaceName)
+                }
+                if let origin = item.origin, !origin.isEmpty {
+                    LabeledContent("来源", value: origin == "delegated" ? "委派后台任务" : (origin == "team" ? "团队协作任务" : origin))
+                }
+                if item.seq > 0 {
+                    LabeledContent("编号", value: "#\(item.seq)")
+                }
+                if let updatedAt = item.updatedAt, !updatedAt.isEmpty {
+                    LabeledContent("更新时间", value: LocalDateTimeFormatter.string(from: updatedAt))
+                }
+                if let endedAt = item.endedAt, !endedAt.isEmpty {
+                    LabeledContent("结束时间", value: LocalDateTimeFormatter.string(from: endedAt))
+                }
             }
-            if !item.isEnded {
+            if let question = item.attention, !question.isEmpty {
+                Section("等待你回答") { Text(question).textSelection(.enabled) }
+            }
+            Section("结果摘要") { Text(item.summary ?? "暂无摘要").textSelection(.enabled) }
+            if let jid = item.workspaceJid, hasExecutionSession || hasOriginSession {
+                Section("关联会话") {
+                    if let sid = executionSessionId, !sid.isEmpty {
+                        Button(
+                            item.stage == "answer" && !WorkItemPolicy.isEnded(item) ? "查看执行会话并回答" : "查看执行会话",
+                            systemImage: "bubble.left"
+                        ) {
+                            HCHaptics.light()
+                            Task { await scene.selectSession(workspaceJid: jid, sessionId: sid, switchToChat: true) }
+                        }
+                        .frame(minHeight: 44)
+                    }
+                    if let originSid = originSessionId, !originSid.isEmpty, originSid != executionSessionId {
+                        Button("回到发起会话", systemImage: "arrow.uturn.backward.circle") {
+                            HCHaptics.light()
+                            Task { await scene.selectSession(workspaceJid: jid, sessionId: originSid, switchToChat: true) }
+                        }
+                        .frame(minHeight: 44)
+                    }
+                }
+            }
+            if !WorkItemPolicy.isEnded(item) {
                 Section("操作") {
                     if item.needsApproval { Button("批准", systemImage: "checkmark.circle") { action = true }.frame(minHeight: 44) }
                     Button("停止工作项", systemImage: "stop.circle", role: .destructive) { action = false }.frame(minHeight: 44)
@@ -152,7 +205,7 @@ struct PendingInboxView: View {
                         }
                     }
                 case let .workItem(id):
-                    if let work = scene.accountSession?.workItemsStore.items.first(where: { $0.id == id }) {
+                    if let work = scene.accountSession?.workItemsStore.item(id: id) {
                         NavigationLink { WorkItemDetailView(original: work) } label: { row(item) }
                     }
                 case let .automation(id):

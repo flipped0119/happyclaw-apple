@@ -272,6 +272,16 @@ struct ChatFeatureView: View {
                         }
                     }
 
+                    if let ws = scene.selectedWorkspace,
+                       ws.workMode == "multi" || (scene.accountSession?.workItemsStore.hasKnownItems(in: ws.jid) ?? false) {
+                        Button {
+                            HCHaptics.light()
+                            scene.openPlatformDestination(.workItems)
+                        } label: {
+                            Label("后台任务队列", systemImage: "checklist")
+                        }
+                    }
+
                     Button(role: .destructive) {
                         HCHaptics.medium()
                         guard let key = scene.activeSessionKey else { return }
