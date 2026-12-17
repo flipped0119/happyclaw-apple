@@ -331,7 +331,12 @@ struct WorkItemsStoreTests {
             }
             if seq == 2 {
                 secondStarted.continuation.yield(())
-                while !Task.isCancelled { await Task.yield() }
+                let park = AsyncStream.makeStream(of: Void.self)
+                await withTaskCancellationHandler {
+                    for await _ in park.stream { break }
+                } onCancel: {
+                    park.continuation.finish()
+                }
                 secondCancelled.continuation.yield(())
                 throw CancellationError()
             }
@@ -351,9 +356,11 @@ struct WorkItemsStoreTests {
         try #require(await firstStarts.next() != nil)
 
         let waiterB = Task { await account.loadWorkspaceWorkItems(workspaceJid: "web:q", force: false) }
-        // Let waiterB register before cancelling waiterA
-        await Task.yield()
-        await Task.yield()
+        // Wait deterministically until waiterB has registered onto the shared in-flight read
+        for _ in 0..<2000 where account.workItemsStore.activeWaiterCount(for: "web:q") < 2 {
+            await Task.yield()
+        }
+        #expect(account.workItemsStore.activeWaiterCount(for: "web:q") == 2)
         waiterA.cancel()
         await waiterA.value // Must exit immediately even while firstRelease is still parked!
         #expect(account.workItemsStore.itemsByWorkspace["web:q"] == nil)

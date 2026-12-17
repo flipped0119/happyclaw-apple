@@ -528,8 +528,11 @@ struct AppResumeControllerTests {
             let path = req.url?.path ?? ""
             if req.url?.host == host, path == "/api/workspaces/web:m1/work-items" {
                 started.continuation.yield(())
-                while !Task.isCancelled {
-                    await Task.yield()
+                let park = AsyncStream.makeStream(of: Void.self)
+                await withTaskCancellationHandler {
+                    for await _ in park.stream { break }
+                } onCancel: {
+                    park.continuation.finish()
                 }
                 cancelledObserved.continuation.yield(())
                 throw CancellationError()

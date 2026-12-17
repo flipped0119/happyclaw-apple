@@ -53,7 +53,7 @@ struct WorkItemDetailView: View {
                     LabeledContent("结束时间", value: LocalDateTimeFormatter.string(from: endedAt))
                 }
             }
-            if let question = item.attention, !question.isEmpty {
+            if let question = item.attention?.trimmingCharacters(in: .whitespacesAndNewlines), !question.isEmpty {
                 Section("等待你回答") { Text(question).textSelection(.enabled) }
             }
             Section("结果摘要") { Text(item.summary ?? "暂无摘要").textSelection(.enabled) }

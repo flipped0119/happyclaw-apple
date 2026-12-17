@@ -107,7 +107,7 @@ public enum WorkItemPolicy {
         }
         // Legacy status-only failure (`status == "failed"`) is terminal; server open failure
         // (`status == "open", stage == "failed"`) remains open and waits for human triage.
-        return item.status == "failed"
+        return item.status.trimmingCharacters(in: .whitespacesAndNewlines) == "failed"
     }
 
     /// Mirrors HappyClaw server `stageNeedsPerson(stage)` while preserving legacy `waiting_human`.
@@ -127,11 +127,12 @@ public enum WorkItemPolicy {
 
     public static func presentation(for item: WorkItem) -> WorkItemPresentation {
         let rawStage = effectiveStage(item)
+        let trimmedStatus = item.status.trimmingCharacters(in: .whitespacesAndNewlines)
         let terminalStages: Set<String> = ["ended", "completed", "ready", "stopped", "cancelled", "failed"]
         let resolvedKey: String
-        if (item.status == "ended" || item.status == "completed" || item.status == "failed")
+        if (trimmedStatus == "ended" || trimmedStatus == "completed" || trimmedStatus == "failed")
             && !terminalStages.contains(rawStage) {
-            resolvedKey = item.status
+            resolvedKey = trimmedStatus
         } else {
             resolvedKey = rawStage
         }
@@ -244,7 +245,9 @@ public enum WorkItemPolicy {
         let raw: String
 
         init(_ item: WorkItem) {
-            let trimmed = (item.updatedAt ?? item.endedAt)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let updated = item.updatedAt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let ended = item.endedAt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let trimmed = updated.isEmpty ? ended : updated
             self.raw = trimmed
             self.parsed = WorkItemPolicy.parseTimestamp(trimmed)
         }

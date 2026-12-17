@@ -136,14 +136,11 @@ struct WorkItemsStandaloneView: View {
         return account
     }
 
-    private var queueLoadTaskID: String {
-        let accountID = account.map { "\($0.id)" } ?? "none"
-        let multiJids = store.workspaces
+    private var multiWorkspaceJids: [String] {
+        store.workspaces
             .filter { $0.workMode == "multi" }
             .map(\.jid)
             .sorted()
-            .joined(separator: ",")
-        return "\(accountID)::\(multiJids)"
     }
 
     var body: some View {
@@ -220,8 +217,12 @@ struct WorkItemsStandaloneView: View {
                 }
             }
         }
-        .task(id: queueLoadTaskID) {
+        .task(id: activeAccount?.id) {
             await activeAccount?.loadWorkItemsQueue()
+        }
+        .onChange(of: multiWorkspaceJids) { oldJids, newJids in
+            guard !newJids.isEmpty, oldJids != newJids, let activeAccount else { return }
+            Task { await activeAccount.loadAllWorkspaceWorkItems() }
         }
         .refreshable {
             await activeAccount?.loadWorkItemsQueue(force: true)
@@ -347,7 +348,6 @@ struct WorkflowTaskCard: View {
     @ScaledMetric(relativeTo: .body) private var iconBoxSize: CGFloat = 22
 
     let item: WorkItem
-    var step: Int = 1
     var resolvedWorkspaceName: String? = nil
 
     static func badgeTone(for tone: WorkItemPresentation.Tone) -> HCStatusTone {

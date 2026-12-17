@@ -95,6 +95,10 @@ final class WorkItemsStore {
         return detailsByID.values.contains(where: { $0.workspaceJid == workspaceJid })
     }
 
+    func activeWaiterCount(for workspaceJid: String) -> Int {
+        reads[workspaceJid]?.waiters.count ?? 0
+    }
+
     func beginBatchLoad() {
         activeBatchLoads += 1
         isLoadingAllWorkspaces = true
@@ -147,7 +151,9 @@ final class WorkItemsStore {
             }
             nextNeedsMe.append(resolved)
         }
-        needsMeItems = nextNeedsMe
+        if nextNeedsMe != needsMeItems {
+            needsMeItems = nextNeedsMe
+        }
         updateWaitingAnswerKeys()
         rebuildAllItems()
     }
@@ -157,10 +163,14 @@ final class WorkItemsStore {
     /// `detailsByID` and `itemsByWorkspace` without polluting the pending inbox.
     func merge(_ incoming: WorkItem) {
         let item = keepNewestDetail(incoming)
-        needsMeItems.removeAll { $0.id == item.id }
+        var nextNeedsMe = needsMeItems
+        nextNeedsMe.removeAll { $0.id == item.id }
         if WorkItemPolicy.needsPerson(item) {
-            needsMeItems.insert(item, at: 0)
-            needsMeItems = WorkItemPolicy.sortByUpdatedAtDescending(needsMeItems)
+            nextNeedsMe.insert(item, at: 0)
+            nextNeedsMe = WorkItemPolicy.sortByUpdatedAtDescending(nextNeedsMe)
+        }
+        if nextNeedsMe != needsMeItems {
+            needsMeItems = nextNeedsMe
         }
 
         if let jid = item.workspaceJid, !jid.isEmpty {

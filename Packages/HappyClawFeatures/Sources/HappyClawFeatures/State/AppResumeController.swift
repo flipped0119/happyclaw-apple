@@ -287,7 +287,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
             let refreshDirectory = domains.contains(.workspaces) || domains.contains(.sessions)
             let refreshInbox = domains.contains(.inbox)
             let refreshVisibleWorkItems = refreshDirectory || refreshInbox || domains.contains(.messages)
-            if refreshDirectory || refreshInbox || refreshVisibleWorkItems {
+            if refreshVisibleWorkItems {
                 // Coalesced 1-RTT directory refresh (audit S6) followed by inbox sweep (which skips
                 // both `/api/groups` and already-resynced visible sessions, eliminating P0-4) and
                 // deduplicated work-item refresh for visible multi-task workspaces.
