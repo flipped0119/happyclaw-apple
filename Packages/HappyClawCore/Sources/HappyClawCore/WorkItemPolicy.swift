@@ -127,10 +127,11 @@ public enum WorkItemPolicy {
 
     public static func presentation(for item: WorkItem) -> WorkItemPresentation {
         let rawStage = effectiveStage(item)
+        let terminalStages: Set<String> = ["ended", "completed", "ready", "stopped", "cancelled", "failed"]
         let resolvedKey: String
-        if item.status == "ended"
-            && !["ended", "completed", "ready", "stopped", "cancelled", "failed"].contains(rawStage) {
-            resolvedKey = "ended"
+        if (item.status == "ended" || item.status == "completed" || item.status == "failed")
+            && !terminalStages.contains(rawStage) {
+            resolvedKey = item.status
         } else {
             resolvedKey = rawStage
         }
@@ -238,6 +239,32 @@ public enum WorkItemPolicy {
         }
     }
 
+    private struct TimestampSortKey: Equatable {
+        let parsed: Date?
+        let raw: String
+
+        init(_ item: WorkItem) {
+            let trimmed = (item.updatedAt ?? item.endedAt)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            self.raw = trimmed
+            self.parsed = WorkItemPolicy.parseTimestamp(trimmed)
+        }
+
+        /// Strict total order on equivalence classes: parsed ISO8601 timestamps strictly precede
+        /// unparsed/missing strings, guaranteeing strict weak ordering for `Array.sorted(by:)`.
+        static func isStrictlyNewer(_ lhs: TimestampSortKey, than rhs: TimestampSortKey) -> Bool {
+            switch (lhs.parsed, rhs.parsed) {
+            case let (l?, r?):
+                return l > r
+            case (.some, .none):
+                return true
+            case (.none, .some):
+                return false
+            case (.none, .none):
+                return lhs.raw > rhs.raw
+            }
+        }
+    }
+
     public static func parseTimestamp(_ raw: String?) -> Date? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -246,23 +273,19 @@ public enum WorkItemPolicy {
         return try? standardISOStyle.parse(trimmed)
     }
 
-    /// Returns `true` iff `lhs` has a strictly newer timestamp than `rhs`.
+    /// Returns `true` iff `lhs` has a strictly newer timestamp than `rhs` under a strict weak order.
     public static func isStrictlyNewer(_ lhs: WorkItem, than rhs: WorkItem) -> Bool {
-        let lhsRaw = lhs.updatedAt ?? lhs.endedAt
-        let rhsRaw = rhs.updatedAt ?? rhs.endedAt
-        if let lhsDate = parseTimestamp(lhsRaw), let rhsDate = parseTimestamp(rhsRaw) {
-            return lhsDate > rhsDate
-        }
-        return (lhsRaw ?? "") > (rhsRaw ?? "")
+        TimestampSortKey.isStrictlyNewer(TimestampSortKey(lhs), than: TimestampSortKey(rhs))
     }
 
     public static func sortByUpdatedAtDescending(_ items: [WorkItem]) -> [WorkItem] {
-        items.sorted { lhs, rhs in
-            if isStrictlyNewer(lhs, than: rhs) { return true }
-            if isStrictlyNewer(rhs, than: lhs) { return false }
-            if lhs.seq != rhs.seq { return lhs.seq > rhs.seq }
-            return lhs.id < rhs.id
-        }
+        let keyed = items.map { ($0, TimestampSortKey($0)) }
+        return keyed.sorted { lhs, rhs in
+            if TimestampSortKey.isStrictlyNewer(lhs.1, than: rhs.1) { return true }
+            if TimestampSortKey.isStrictlyNewer(rhs.1, than: lhs.1) { return false }
+            if lhs.0.seq != rhs.0.seq { return lhs.0.seq > rhs.0.seq }
+            return lhs.0.id < rhs.0.id
+        }.map(\.0)
     }
 
     /// Aggregates per-workspace items, `needs=me` items, and ungrouped detail/WS items,
@@ -273,15 +296,31 @@ public enum WorkItemPolicy {
         ungroupedItems: [WorkItem] = [],
         latestByID: [String: WorkItem] = [:]
     ) -> [WorkItem] {
-        var mergedByID: [String: WorkItem] = [:]
+        var mergedByID: [String: (item: WorkItem, key: TimestampSortKey)] = [:]
         func accept(_ item: WorkItem) {
-            let candidate = latestByID[item.id] ?? item
-            if let existing = mergedByID[candidate.id] {
-                if !isStrictlyNewer(existing, than: candidate) {
-                    mergedByID[candidate.id] = candidate
+            let itemKey = TimestampSortKey(item)
+            let candidate: WorkItem
+            let candidateKey: TimestampSortKey
+            if let latest = latestByID[item.id] {
+                let latestKey = TimestampSortKey(latest)
+                if TimestampSortKey.isStrictlyNewer(itemKey, than: latestKey) {
+                    candidate = item
+                    candidateKey = itemKey
+                } else {
+                    candidate = latest
+                    candidateKey = latestKey
                 }
             } else {
-                mergedByID[candidate.id] = candidate
+                candidate = item
+                candidateKey = itemKey
+            }
+
+            if let existing = mergedByID[candidate.id] {
+                if !TimestampSortKey.isStrictlyNewer(existing.key, than: candidateKey) {
+                    mergedByID[candidate.id] = (candidate, candidateKey)
+                }
+            } else {
+                mergedByID[candidate.id] = (candidate, candidateKey)
             }
         }
         for batch in workspaceItems {
@@ -289,7 +328,12 @@ public enum WorkItemPolicy {
         }
         for item in needsMeItems { accept(item) }
         for item in ungroupedItems { accept(item) }
-        return sortByUpdatedAtDescending(Array(mergedByID.values))
+        return mergedByID.values.sorted { lhs, rhs in
+            if TimestampSortKey.isStrictlyNewer(lhs.key, than: rhs.key) { return true }
+            if TimestampSortKey.isStrictlyNewer(rhs.key, than: lhs.key) { return false }
+            if lhs.item.seq != rhs.item.seq { return lhs.item.seq > rhs.item.seq }
+            return lhs.item.id < rhs.item.id
+        }.map(\.item)
     }
 
     public static func filter(

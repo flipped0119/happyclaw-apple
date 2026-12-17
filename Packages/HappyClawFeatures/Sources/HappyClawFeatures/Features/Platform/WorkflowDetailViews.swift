@@ -3,16 +3,6 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawKit
 
-struct WorkItemSummaryRow: View {
-    let item: WorkItem
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack { Text(item.title).font(.headline); Spacer(); Text(item.stageLabel).font(.caption).foregroundStyle(.secondary) }
-            if let summary = item.attention ?? item.summary { Text(summary).font(.caption).lineLimit(2).foregroundStyle(.secondary) }
-            if let workspace = item.workspaceName { Text(workspace).font(.caption2).foregroundStyle(.secondary) }
-        }.padding(.vertical, 4)
-    }
-}
 struct WorkItemDetailView: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
@@ -23,12 +13,14 @@ struct WorkItemDetailView: View {
         let account = scene.accountSession
         let item = account?.workItemsStore.detailsByID[original.id] ?? original
         let presentation = WorkItemPolicy.presentation(for: item)
+        let workspaceJid = item.workspaceJid?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validWorkspaceJid = workspaceJid?.isEmpty == false ? workspaceJid : nil
         let workspaceName = item.workspaceName
-            ?? item.workspaceJid.flatMap { jid in store.workspaces.first(where: { $0.jid == jid })?.name }
+            ?? validWorkspaceJid.flatMap { jid in store.workspaces.first(where: { $0.jid == jid })?.name }
         let executionSessionId = item.agentId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let originSessionId = item.originAgentId?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasExecutionSession = item.workspaceJid != nil && executionSessionId?.isEmpty == false
-        let hasOriginSession = item.workspaceJid != nil
+        let hasExecutionSession = validWorkspaceJid != nil && executionSessionId?.isEmpty == false
+        let hasOriginSession = validWorkspaceJid != nil
             && originSessionId?.isEmpty == false
             && originSessionId != executionSessionId
 
@@ -64,7 +56,7 @@ struct WorkItemDetailView: View {
                 Section("等待你回答") { Text(question).textSelection(.enabled) }
             }
             Section("结果摘要") { Text(item.summary ?? "暂无摘要").textSelection(.enabled) }
-            if let jid = item.workspaceJid, hasExecutionSession || hasOriginSession {
+            if let jid = validWorkspaceJid, hasExecutionSession || hasOriginSession {
                 Section("关联会话") {
                     if let sid = executionSessionId, !sid.isEmpty {
                         Button(

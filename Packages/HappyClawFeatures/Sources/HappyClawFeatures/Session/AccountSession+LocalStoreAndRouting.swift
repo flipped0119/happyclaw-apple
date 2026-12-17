@@ -692,7 +692,7 @@ extension AppStore: EventRouterProjectionSink {
             sharedData.automationsStore.replaceItems(cachedAutomations)
         }
         if let cachedWorkItems = HCStateCache.load("work_items", as: [WorkItem].self, in: cacheDir) {
-            sharedData.workItemsStore.applyOverview(cachedWorkItems)
+            sharedData.workItemsStore.seedCachedOverview(cachedWorkItems)
         }
         loadPersistedOutbox(mergeIntoExisting: accountSession?.localStoreReader != nil)
         if selectedWorkspaceJid == nil,

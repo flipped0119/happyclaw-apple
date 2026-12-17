@@ -136,5 +136,51 @@ struct WorkItemPolicyTests {
             WorkspaceGroup(jid: "web:1", name: "一号", folder: "1"),
         ]
         #expect(WorkItemPolicy.availableWorkspaceJids(in: aggregated, knownWorkspaces: knownWorkspaces) == ["web:2", "web:1", "web:3"])
+
+        // Stale latestByID entry must NOT overwrite a newer workspace item
+        let newerWorkspaceA = WorkItem(id: "a", title: "任务 A", status: "ended", updatedAt: "2026-12-05T12:00:00Z", workspaceJid: "web:1", stage: "ended")
+        let aggregatedWithStaleLatest = WorkItemPolicy.aggregate(
+            workspaceItems: [[newerWorkspaceA]],
+            needsMeItems: [],
+            latestByID: ["a": staleA]
+        )
+        #expect(aggregatedWithStaleLatest.first?.status == "ended")
+    }
+
+    @Test("混合 ISO8601 与不可解析/缺失时间戳满足严格弱序，且终态 status 覆盖滞后 stage")
+    func workItemTimestampOrderingIsStrictWeakOrderAndTerminalStatusOverridesStaleStage() {
+        // Exact triple that broke strict weak ordering before TimestampSortKey:
+        let itemA = WorkItem(id: "A", title: "A", status: "open", updatedAt: "2026-12-05T01:00:00Z", stage: "working")
+        let itemB = WorkItem(id: "B", title: "B", status: "open", updatedAt: "2026-12-05T01:00:00.500Z", stage: "working")
+        let itemC = WorkItem(id: "C", title: "C", status: "open", updatedAt: "2026-12-05T01:00:00.900", stage: "working")
+        let itemD = WorkItem(id: "D", title: "D", status: "open", updatedAt: "昨天", stage: "working")
+        let itemE = WorkItem(id: "E", title: "E", status: "open", updatedAt: nil, stage: "working")
+        let itemF = WorkItem(id: "F", title: "F", status: "open", updatedAt: "2026-12-05T09:00:00+08:00", stage: "working")
+
+        let all = [itemC, itemE, itemA, itemD, itemB, itemF]
+        // Verify irreflexivity, asymmetry, and transitivity across every pair and triple
+        for x in all {
+            #expect(!WorkItemPolicy.isStrictlyNewer(x, than: x))
+            for y in all where WorkItemPolicy.isStrictlyNewer(x, than: y) {
+                #expect(!WorkItemPolicy.isStrictlyNewer(y, than: x))
+                for z in all where WorkItemPolicy.isStrictlyNewer(y, than: z) {
+                    #expect(WorkItemPolicy.isStrictlyNewer(x, than: z))
+                }
+            }
+        }
+        // Parsed ISO8601 timestamps strictly precede unparseable strings and nil
+        let sorted = WorkItemPolicy.sortByUpdatedAtDescending(all)
+        #expect(sorted.map(\.id) == ["B", "A", "F", "D", "C", "E"])
+
+        // Terminal status overrides stale non-terminal stage
+        let completedStale = WorkItem(id: "cs", title: "完成", status: "completed", stage: "working")
+        #expect(WorkItemPolicy.isEnded(completedStale))
+        #expect(WorkItemPolicy.presentation(for: completedStale).visualState == .completed)
+        #expect(WorkItemPolicy.presentation(for: completedStale).stageLabel == "已完成")
+
+        let failedStale = WorkItem(id: "fs", title: "失败", status: "failed", stage: "working")
+        #expect(WorkItemPolicy.isEnded(failedStale))
+        #expect(WorkItemPolicy.presentation(for: failedStale).visualState == .failed)
+        #expect(WorkItemPolicy.presentation(for: failedStale).stageLabel == "失败")
     }
 }

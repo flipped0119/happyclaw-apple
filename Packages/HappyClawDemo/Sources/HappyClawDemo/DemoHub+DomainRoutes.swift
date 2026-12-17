@@ -183,7 +183,9 @@ extension DemoHub {
             guard let updated else { return jsonError(url, status: 404, message: "Work item not found") }
             if let data = try? JSONEncoder().encode(updated),
                let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                broadcastWSFrame(["type": "work_item_updated", "item": dict])
+                var frame: [String: Any] = ["type": "work_item_updated", "item": dict]
+                if let jid = updated.workspaceJid { frame["workspaceJid"] = jid }
+                broadcastWSFrame(frame)
             }
             return encodableOK(url, WorkItemEnvelope(item: updated))
         }

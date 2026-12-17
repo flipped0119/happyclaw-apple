@@ -161,6 +161,16 @@ struct WorkItemsStandaloneView: View {
         )
     }
 
+    private var queueLoadTaskID: String {
+        let accountID = account.map { "\($0.id)" } ?? "none"
+        let multiJids = store.workspaces
+            .filter { $0.workMode == "multi" }
+            .map(\.jid)
+            .sorted()
+            .joined(separator: ",")
+        return "\(accountID)::\(multiJids)"
+    }
+
     var body: some View {
         let activeAccount = account
         let isLoading = activeAccount?.workItemsStore.isLoadingAllWorkspaces ?? false
@@ -220,7 +230,7 @@ struct WorkItemsStandaloneView: View {
                 }
             }
         }
-        .task(id: activeAccount?.id) {
+        .task(id: queueLoadTaskID) {
             await activeAccount?.loadWorkItemsQueue()
         }
         .refreshable {
@@ -241,19 +251,31 @@ struct WorkItemsStandaloneView: View {
 }
 
 struct WorkItemFilterPicker: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Binding var selection: WorkItemFilter
     let counts: WorkItemFilterCounts
 
     var body: some View {
-        Picker("状态筛选", selection: $selection) {
-            ForEach(WorkItemFilter.allCases) { filter in
-                let count = counts.count(for: filter)
-                Text(count > 0 && filter != .all ? "\(filter.title) \(count)" : filter.title)
-                    .tag(filter)
+        if dynamicTypeSize.isAccessibilitySize {
+            Picker("状态筛选", selection: $selection) {
+                ForEach(WorkItemFilter.allCases) { filter in
+                    let count = counts.count(for: filter)
+                    Text("\(filter.title)（\(count)）").tag(filter)
+                }
             }
+            .pickerStyle(.menu)
+            .accessibilityLabel("按工作项状态筛选")
+        } else {
+            Picker("状态筛选", selection: $selection) {
+                ForEach(WorkItemFilter.allCases) { filter in
+                    let count = counts.count(for: filter)
+                    Text(count > 0 && filter != .all ? "\(filter.title) \(count)" : filter.title)
+                        .tag(filter)
+                }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityLabel("按工作项状态筛选")
         }
-        .pickerStyle(.segmented)
-        .accessibilityLabel("按工作项状态筛选")
     }
 }
 
@@ -358,7 +380,10 @@ struct WorkflowTaskCard: View {
 
     var body: some View {
         let presentation = WorkItemPolicy.presentation(for: item)
-        let workspaceName = resolvedWorkspaceName ?? item.workspaceName
+        let rawWorkspaceName = (resolvedWorkspaceName ?? item.workspaceName)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let workspaceName = rawWorkspaceName?.isEmpty == false ? rawWorkspaceName : nil
+        let rawUpdatedAt = item.updatedAt?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let updatedAt = rawUpdatedAt?.isEmpty == false ? rawUpdatedAt : nil
         let stacked = dynamicTypeSize.isAccessibilitySize
         let headerLayout = stacked
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
@@ -392,20 +417,27 @@ struct WorkflowTaskCard: View {
                         .multilineTextAlignment(.leading)
                 }
 
-                if workspaceName != nil || item.updatedAt != nil || item.seq > 0 {
-                    HStack(spacing: 8) {
-                        if let workspaceName, !workspaceName.isEmpty {
-                            Label(workspaceName, systemImage: "square.stack.3d.up")
-                                .lineLimit(1)
-                        }
-                        if item.seq > 0 {
-                            Text("#\(item.seq)")
-                                .monospacedDigit()
-                        }
-                        Spacer(minLength: 4)
-                        if let updatedAt = item.updatedAt, !updatedAt.isEmpty {
-                            Text(LocalDateTimeFormatter.string(from: updatedAt))
-                                .monospacedDigit()
+                if workspaceName != nil || updatedAt != nil || item.seq > 0 {
+                    Group {
+                        if stacked {
+                            Text(Self.accessibilityMetaLine(workspaceName: workspaceName, seq: item.seq, updatedAt: updatedAt))
+                                .multilineTextAlignment(.leading)
+                        } else {
+                            HStack(spacing: 8) {
+                                if let workspaceName {
+                                    Label(workspaceName, systemImage: "square.stack.3d.up")
+                                        .lineLimit(1)
+                                }
+                                if item.seq > 0 {
+                                    Text("#\(item.seq)")
+                                        .monospacedDigit()
+                                }
+                                Spacer(minLength: 4)
+                                if let updatedAt {
+                                    Text(LocalDateTimeFormatter.string(from: updatedAt))
+                                        .monospacedDigit()
+                                }
+                            }
                         }
                     }
                     .font(.caption2)
@@ -417,6 +449,14 @@ struct WorkflowTaskCard: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .hcPaperCard(cornerRadius: 14)
+    }
+
+    private static func accessibilityMetaLine(workspaceName: String?, seq: Int, updatedAt: String?) -> String {
+        var parts: [String] = []
+        if let workspaceName { parts.append(workspaceName) }
+        if seq > 0 { parts.append("#\(seq)") }
+        if let updatedAt { parts.append(LocalDateTimeFormatter.string(from: updatedAt)) }
+        return parts.joined(separator: " · ")
     }
 
     @ViewBuilder

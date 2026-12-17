@@ -57,6 +57,16 @@ struct AutomationsFeatureView: View {
         )
     }
 
+    private var automationTabLoadTaskID: String {
+        let accountID = account.map { "\($0.id)" } ?? "none"
+        let multiJids = store.workspaces
+            .filter { $0.workMode == "multi" }
+            .map(\.jid)
+            .sorted()
+            .joined(separator: ",")
+        return "\(accountID)::\(multiJids)"
+    }
+
     var body: some View {
         let activeAccount = account
         let automations = activeAccount?.automationsStore
@@ -158,7 +168,7 @@ struct AutomationsFeatureView: View {
                     OpenInWebButton(title: "新建定时自动化", route: .automations, systemImage: "plus")
                 }
             }
-            .task(id: activeAccount?.id) { await activeAccount?.loadAutomationTab() }
+            .task(id: automationTabLoadTaskID) { await activeAccount?.loadAutomationTab() }
             .refreshable { await activeAccount?.loadAutomationTab(force: true) }
             .onChange(of: segment) { _, _ in HCHaptics.selection() }
             .onChange(of: workItemFilter) { _, _ in HCHaptics.selection() }

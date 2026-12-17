@@ -12,12 +12,24 @@ final class WorkItemsStore {
     @MainActor
     private final class Read {
         let id: UUID
-        let task: Task<Void, Never>
-        var waiters: Set<UUID> = []
+        let workspaceJid: String
+        var task: Task<Void, Never>?
+        var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+        var isFinished = false
 
-        init(id: UUID, task: Task<Void, Never>) {
+        init(id: UUID, workspaceJid: String) {
             self.id = id
-            self.task = task
+            self.workspaceJid = workspaceJid
+        }
+
+        func finish() {
+            guard !isFinished else { return }
+            isFinished = true
+            let pending = waiters
+            waiters.removeAll()
+            for continuation in pending.values {
+                continuation.resume()
+            }
         }
     }
 
@@ -85,7 +97,10 @@ final class WorkItemsStore {
         if let list = itemsByWorkspace[workspaceJid], !list.isEmpty {
             return true
         }
-        return needsMeItems.contains(where: { $0.workspaceJid == workspaceJid })
+        if needsMeItems.contains(where: { $0.workspaceJid == workspaceJid }) {
+            return true
+        }
+        return detailsByID.values.contains(where: { $0.workspaceJid == workspaceJid })
     }
 
     func beginBatchLoad() {
@@ -96,6 +111,27 @@ final class WorkItemsStore {
     func endBatchLoad() {
         activeBatchLoads = max(0, activeBatchLoads - 1)
         isLoadingAllWorkspaces = activeBatchLoads > 0
+    }
+
+    /// Hydrates legacy or current disk cache (`HCStateCache("work_items")`):
+    /// items needing human attention enter `needsMeItems`, while legacy cached running/ended items
+    /// are preserved under their workspace/ungrouped bucket without polluting `PendingInbox`.
+    func seedCachedOverview(_ cached: [WorkItem]) {
+        var needsMe: [WorkItem] = []
+        for raw in cached {
+            let resolved = keepNewestDetail(raw)
+            if WorkItemPolicy.needsPerson(resolved) {
+                needsMe.append(resolved)
+            } else if let jid = resolved.workspaceJid, !jid.isEmpty {
+                var wsItems = itemsByWorkspace[jid] ?? []
+                wsItems.removeAll { $0.id == resolved.id }
+                wsItems.append(resolved)
+                itemsByWorkspace[jid] = wsItems
+            } else {
+                ungroupedItemsByID[resolved.id] = resolved
+            }
+        }
+        applyOverview(needsMe)
     }
 
     /// Applies a `GET /api/work-items?needs=me` snapshot without wiping `itemsByWorkspace`.
@@ -110,6 +146,7 @@ final class WorkItemsStore {
                 itemsByWorkspace[jid] = existingWs
             }
             guard seen.insert(resolved.id).inserted else { continue }
+            guard !WorkItemPolicy.isEnded(resolved) else { continue }
             // If a newer live update already superseded a stale `needs=me` row and moved it out
             // of a human-attention stage (e.g. approved -> working or ended), do not resurrect it.
             let supersededByLive = resolved != incoming
@@ -146,7 +183,10 @@ final class WorkItemsStore {
     }
 
     func reset() {
-        for read in reads.values { read.task.cancel() }
+        for read in reads.values {
+            read.task?.cancel()
+            read.finish()
+        }
         for trailing in trailingTasks.values { trailing.cancel() }
         reads = [:]
         trailingTasks = [:]
@@ -195,13 +235,16 @@ final class WorkItemsStore {
     ) async {
         guard scope.isActive, !Task.isCancelled else { return }
         guard canLoad() else {
-            reads.removeValue(forKey: workspaceJid)?.task.cancel()
+            if let existing = reads.removeValue(forKey: workspaceJid) {
+                existing.task?.cancel()
+                existing.finish()
+            }
             trailingTasks.removeValue(forKey: workspaceJid)?.cancel()
             workspaceErrors[workspaceJid] = nil
             return
         }
         guard let client else { return }
-        if !force, let read = reads[workspaceJid] {
+        if !force, let read = reads[workspaceJid], !read.isFinished, read.task?.isCancelled != true {
             await awaitRead(read)
             return
         }
@@ -229,16 +272,31 @@ final class WorkItemsStore {
         }
 
         trailingTasks.removeValue(forKey: workspaceJid)?.cancel()
-        reads.removeValue(forKey: workspaceJid)?.task.cancel()
+        if let superseded = reads.removeValue(forKey: workspaceJid) {
+            superseded.task?.cancel()
+            superseded.finish()
+        }
         let id = UUID()
+        let read = Read(id: id, workspaceJid: workspaceJid)
         let task = scope.spawn { [weak self] in
+            defer {
+                if let self, self.reads[workspaceJid]?.id == id {
+                    self.reads[workspaceJid] = nil
+                }
+                read.finish()
+            }
             guard let self else { return }
-            defer { if self.reads[workspaceJid]?.id == id { self.reads[workspaceJid] = nil } }
             do {
-                let fetched = try await client.fetchWorkspaceWorkItems(workspaceJid: workspaceJid, limit: 50, forceFresh: force)
+                // WorkItemsStore owns per-workspace coalescing and waiter cancellation, so pass
+                // `forceFresh: true` to bypass HappyClawAPIClient's un-cancellable `inFlightGets`
+                // wrapper and propagate cancellation directly to the transport.
+                let fetched = try await client.fetchWorkspaceWorkItems(workspaceJid: workspaceJid, limit: 50, forceFresh: true)
                 guard scope.isActive, self.reads[workspaceJid]?.id == id, canLoad() else { return }
                 let resolved = self.keepNewestDetails(in: fetched)
                 self.itemsByWorkspace[workspaceJid] = resolved
+                for item in resolved {
+                    self.ungroupedItemsByID.removeValue(forKey: item.id)
+                }
                 self.reconcileNeedsMe(withWorkspaceItems: resolved)
                 self.workspaceErrors[workspaceJid] = nil
                 self.lastLoadedAt[workspaceJid] = Date()
@@ -260,26 +318,46 @@ final class WorkItemsStore {
                 self.workspaceErrors[workspaceJid] = "后台任务状态加载失败：\(error.localizedDescription)"
             }
         }
-        let read = Read(id: id, task: task)
+        read.task = task
         reads[workspaceJid] = read
         await awaitRead(read)
     }
 
+    /// Awaits `read` while allowing each caller to exit immediately on cancellation without
+    /// aborting a shared read that still has other active waiters. Once the last waiter leaves,
+    /// the read is evicted from `reads` immediately and its underlying task is cancelled.
     private func awaitRead(_ read: Read) async {
+        guard !read.isFinished else { return }
+        if Task.isCancelled {
+            cancelReadIfOrphaned(read)
+            return
+        }
         let waiterID = UUID()
-        let task = read.task
-        read.waiters.insert(waiterID)
         await withTaskCancellationHandler {
-            await task.value
-            read.waiters.remove(waiterID)
-        } onCancel: {
-            Task { @MainActor in
-                read.waiters.remove(waiterID)
-                if read.waiters.isEmpty {
-                    task.cancel()
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                if read.isFinished || Task.isCancelled {
+                    continuation.resume()
+                    cancelReadIfOrphaned(read)
+                    return
                 }
+                read.waiters[waiterID] = continuation
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let continuation = read.waiters.removeValue(forKey: waiterID) else { return }
+                continuation.resume()
+                self?.cancelReadIfOrphaned(read)
             }
         }
+    }
+
+    private func cancelReadIfOrphaned(_ read: Read) {
+        guard !read.isFinished, read.waiters.isEmpty else { return }
+        if reads[read.workspaceJid]?.id == read.id {
+            reads[read.workspaceJid] = nil
+        }
+        read.task?.cancel()
+        read.finish()
     }
 
     private func reconcileNeedsMe(withWorkspaceItems workspaceItems: [WorkItem]) {
@@ -301,7 +379,7 @@ final class WorkItemsStore {
             }
         }
         if mutated {
-            needsMeItems = updated
+            needsMeItems = WorkItemPolicy.sortByUpdatedAtDescending(updated)
             updateWaitingAnswerKeys()
         }
     }
@@ -325,7 +403,7 @@ final class WorkItemsStore {
 
     private func updateWaitingAnswerKeys() {
         let next = Set(needsMeItems.compactMap { item -> String? in
-            guard !item.isEnded, item.stage == "answer", let jid = item.workspaceJid, let sid = item.agentId else { return nil }
+            guard !WorkItemPolicy.isEnded(item), item.stage == "answer", let jid = item.workspaceJid, let sid = item.agentId else { return nil }
             return SessionAddress.runtimeJid(workspaceJid: jid, sessionId: sid)
         })
         if next != waitingAnswerKeys { waitingAnswerKeys = next }

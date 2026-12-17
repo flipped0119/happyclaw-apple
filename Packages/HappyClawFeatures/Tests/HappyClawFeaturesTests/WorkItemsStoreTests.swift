@@ -298,4 +298,133 @@ struct WorkItemsStoreTests {
 
         await env.closeCurrentSession(reason: .cancelled)?.value
     }
+
+    @Test("共享读取中单调用方取消立即返回不取消底层请求；最后等待者取消后后续非强制调用发起新请求")
+    func sharedReadCancellationExitsImmediatelyAndEvictsOrphanedRead() async throws {
+        let suite = "hc-work-items-cancel-read-\(UUID())"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        let firstStarted = AsyncStream.makeStream(of: Void.self)
+        let firstRelease = AsyncStream.makeStream(of: Void.self)
+        let secondStarted = AsyncStream.makeStream(of: Void.self)
+        let secondCancelled = AsyncStream.makeStream(of: Void.self)
+        defer {
+            firstStarted.continuation.finish()
+            firstRelease.continuation.finish()
+            secondStarted.continuation.finish()
+            secondCancelled.continuation.finish()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let requestCount = LockedBox(0)
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { _ in
+            let seq = requestCount.withLock { c -> Int in
+                c += 1
+                return c
+            }
+            if seq == 1 {
+                firstStarted.continuation.yield(())
+                for await _ in firstRelease.stream { break }
+                return (200, #"{"items":[{"id":"shared-ok","title":"共享成功","status":"open","stage":"working","workspace_jid":"web:q"}]}"#)
+            }
+            if seq == 2 {
+                secondStarted.continuation.yield(())
+                while !Task.isCancelled { await Task.yield() }
+                secondCancelled.continuation.yield(())
+                throw CancellationError()
+            }
+            return (200, #"{"items":[{"id":"fresh-after-cancel","title":"取消后重拉","status":"open","stage":"working","workspace_jid":"web:q"}]}"#)
+        }
+
+        let env = makeEnvironment(defaults: defaults, transport: transport, directory: directory)
+        let url = try #require(URL(string: "https://claw.example"))
+        let (_, account) = env.replaceSession(serverURL: url.absoluteString, username: "fixture")
+        account.store.apiClient = account.store.makeAPIClient(baseURL: url, sessionToken: "fixture", enableResponseCache: false)
+        account.store.workspaces = [WorkspaceGroup(jid: "web:q", name: "队列", folder: "q", workMode: "multi")]
+        account.workItemsStore.throttleInterval = 0
+
+        // Part 1: Two waiters share request #1; cancelling waiter A exits immediately while waiter B finishes cleanly
+        let waiterA = Task { await account.loadWorkspaceWorkItems(workspaceJid: "web:q", force: false) }
+        var firstStarts = firstStarted.stream.makeAsyncIterator()
+        try #require(await firstStarts.next() != nil)
+
+        let waiterB = Task { await account.loadWorkspaceWorkItems(workspaceJid: "web:q", force: false) }
+        // Let waiterB register before cancelling waiterA
+        await Task.yield()
+        await Task.yield()
+        waiterA.cancel()
+        await waiterA.value // Must exit immediately even while firstRelease is still parked!
+        #expect(account.workItemsStore.itemsByWorkspace["web:q"] == nil)
+
+        firstRelease.continuation.finish()
+        await waiterB.value
+        #expect(requestCount.value == 1)
+        #expect(account.workItemsStore.itemsByWorkspace["web:q"]?.map(\.id) == ["shared-ok"])
+
+        // Part 2: Sole waiter cancels request #2 -> read is evicted immediately, so next force:false issues request #3
+        let soleWaiter = Task { await account.loadWorkspaceWorkItems(workspaceJid: "web:q", force: false) }
+        var secondStarts = secondStarted.stream.makeAsyncIterator()
+        try #require(await secondStarts.next() != nil)
+        soleWaiter.cancel()
+        await soleWaiter.value
+        var secondCancels = secondCancelled.stream.makeAsyncIterator()
+        try #require(await secondCancels.next() != nil)
+
+        await account.loadWorkspaceWorkItems(workspaceJid: "web:q", force: false)
+        #expect(requestCount.value == 3)
+        #expect(account.workItemsStore.itemsByWorkspace["web:q"]?.map(\.id) == ["fresh-after-cancel"])
+
+        await env.closeCurrentSession(reason: .cancelled)?.value
+    }
+
+    @Test("loadWorkItemsQueue 并发刷新时，团队单任务工作区已流转任务不会因 overview 先清空而消失，且旧缓存安全隔离")
+    func loadWorkItemsQueuePreservesTransitionedTeamItemAndSeedsLegacyCacheSafely() async throws {
+        let suite = "hc-work-items-queue-race-\(UUID())"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { request in
+            let path = request.url?.path ?? ""
+            if path == "/api/automations" {
+                return (200, #"{"automations":[]}"#)
+            }
+            if path == "/api/work-items" {
+                // Item was approved on Web so needs=me now returns empty immediately
+                return (200, #"{"items":[]}"#)
+            }
+            if path == "/api/workspaces/web:team-single/work-items" {
+                return (200, #"{"items":[{"id":"wi-team","title":"团队任务","status":"open","stage":"working","workspace_jid":"web:team-single","updated_at":"2026-12-05T12:00:00Z"}]}"#)
+            }
+            return (200, #"{"items":[]}"#)
+        }
+
+        let env = makeEnvironment(defaults: defaults, transport: transport, directory: directory)
+        let url = try #require(URL(string: "https://claw.example"))
+        let (_, account) = env.replaceSession(serverURL: url.absoluteString, username: "fixture")
+        account.store.currentUser = UserPublic(id: "u1", username: "fixture", role: "member")
+        account.store.apiClient = account.store.makeAPIClient(baseURL: url, sessionToken: "fixture", enableResponseCache: false)
+        account.store.workspaces = [
+            WorkspaceGroup(jid: "web:team-single", name: "团队工作区", folder: "team", workMode: "single"),
+        ]
+
+        // Legacy TestFlight cache contained ended + working + approval items mixed together
+        account.workItemsStore.seedCachedOverview([
+            WorkItem(id: "wi-team", title: "团队任务", status: "open", updatedAt: "2026-12-05T11:00:00Z", workspaceJid: "web:team-single", stage: "approval"),
+            WorkItem(id: "legacy-ended", title: "旧缓存已结束", status: "ended", updatedAt: "2026-12-05T08:00:00Z", workspaceJid: "web:team-single", stage: "ended"),
+        ])
+        #expect(account.workItemsStore.needsMeItems.map(\.id) == ["wi-team"])
+
+        await account.loadWorkItemsQueue(force: true)
+        #expect(account.workItemsStore.needsMeItems.isEmpty)
+        #expect(account.workItemsStore.filteredItems(by: .inProgress).map(\.id) == ["wi-team"])
+
+        await env.closeCurrentSession(reason: .cancelled)?.value
+    }
 }

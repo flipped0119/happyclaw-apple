@@ -24,6 +24,9 @@ extension AccountSession {
         for (jid, items) in workItemsStore.itemsByWorkspace where !jid.isEmpty && !items.isEmpty {
             extraJids.insert(jid)
         }
+        for item in workItemsStore.detailsByID.values {
+            if let jid = item.workspaceJid, !jid.isEmpty { extraJids.insert(jid) }
+        }
         for jid in extraJids.sorted() where seen.insert(jid).inserted {
             ordered.append(jid)
         }
@@ -45,6 +48,9 @@ extension AccountSession {
             canLoad: { [weak self] in
                 guard let self, !self.isClosed else { return false }
                 guard self.apiClient === client, self.store.currentUser?.role != "guest" else { return false }
+                if ignoreNotFoundOrForbidden {
+                    return true
+                }
                 if self.store.workspaces.first(where: { $0.jid == workspaceJid })?.workMode == "multi" {
                     return true
                 }
@@ -69,6 +75,10 @@ extension AccountSession {
     /// full work-item lists, plus any additional workspace discovered by `needs=me`.
     func loadWorkItemsQueue(force: Bool = false) async {
         guard taskScope.isActive, !isClosed else { return }
+        if store.workspaces.isEmpty {
+            await store.refreshWorkspaces()
+            guard taskScope.isActive, !isClosed, !Task.isCancelled else { return }
+        }
         let initialTargets = Set(eligibleWorkItemWorkspaceJids())
         async let overview: Void = store.loadAutomationsAndWorkItemsIfNeeded(force: force)
         async let workspaces: Void = loadAllWorkspaceWorkItems(force: force)

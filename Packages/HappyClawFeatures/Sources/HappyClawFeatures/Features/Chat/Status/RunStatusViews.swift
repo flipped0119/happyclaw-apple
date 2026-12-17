@@ -20,7 +20,7 @@ struct DelegatedTasksStripView: View {
         let items = scene.activeSessionDelegations
         let loadError = scene.workspaceWorkItemsError
         if !items.isEmpty || loadError != nil {
-            let openCount = items.filter(\.isOpen).count
+            let openCount = items.filter { !WorkItemPolicy.isEnded($0) }.count
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Button {
@@ -158,7 +158,7 @@ struct DelegatedTasksStripView: View {
                     .fixedSize()
                 }
 
-                if item.isOpen {
+                if !WorkItemPolicy.isEnded(item) {
                     Button("停止") {
                         HCHaptics.medium()
                         itemPendingStop = item
