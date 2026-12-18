@@ -319,8 +319,8 @@ struct ImageAttachmentLightboxView: View {
     let attachmentIndex: Int
     let attachment: MessageAttachment
 
-    @State private var originalImage: Image?
-    @State private var thumbnailImage: Image?
+    @State private var originalImage: ChatBitmap?
+    @State private var thumbnailImage: ChatBitmap?
     @State private var originalRawData: Data?
     @State private var isLoadingOriginal = false
     @State private var hasAttemptedLoad = false
@@ -330,7 +330,7 @@ struct ImageAttachmentLightboxView: View {
         self.messageId = messageId
         self.attachmentIndex = attachmentIndex
         self.attachment = attachment
-        _thumbnailImage = State(initialValue: ChatImageCodec.cachedAttachmentBitmap(attachment)?.image)
+        _thumbnailImage = State(initialValue: ChatImageCodec.cachedAttachmentBitmap(attachment))
     }
 
     private var activeShareTransfer: HCShareableImageTransfer {
@@ -348,7 +348,7 @@ struct ImageAttachmentLightboxView: View {
         return HCShareableImageTransfer(base64: attachment.data, mimeType: attachment.mimeType, suggestedName: scoped)
     }
 
-    private var displayedImage: Image? {
+    private var displayedImage: ChatBitmap? {
         originalImage ?? thumbnailImage
     }
 
@@ -376,7 +376,7 @@ struct ImageAttachmentLightboxView: View {
             Color.black.ignoresSafeArea()
 
             if let image = displayedImage {
-                HCZoomableLightboxImage(image: image)
+                HCZoomableLightboxImage(bitmap: image)
             } else if !hasAttemptedLoad || isLoadingOriginal {
                 ProgressView()
                     .controlSize(.large)
@@ -428,7 +428,7 @@ struct ImageAttachmentLightboxView: View {
         .task(id: "\(chatJid)#\(messageId)#\(attachmentIndex)") {
             originalImage = nil
             originalRawData = nil
-            thumbnailImage = ChatImageCodec.cachedAttachmentBitmap(attachment)?.image
+            thumbnailImage = ChatImageCodec.cachedAttachmentBitmap(attachment)
             isLoadingOriginal = false
             hasAttemptedLoad = false
             let scope = store.taskScope
@@ -437,14 +437,14 @@ struct ImageAttachmentLightboxView: View {
                 hasAttemptedLoad = true
                 return
             }
-            if let thumbnail { thumbnailImage = thumbnail.image }
+            if let thumbnail { thumbnailImage = thumbnail }
             guard attachment.hasOriginal == true else {
                 hasAttemptedLoad = true
                 return
             }
             let originalKey = "original:" + store.identityNamespace + ":" + chatJid + ":" + messageId + ":" + String(attachmentIndex)
             if let hit = ChatImageMemoryCache.shared.image(forKey: originalKey) {
-                originalImage = ChatBitmap(cgImage: hit).image
+                originalImage = ChatBitmap(cgImage: hit)
             }
             isLoadingOriginal = true
             defer {
@@ -465,7 +465,7 @@ struct ImageAttachmentLightboxView: View {
                 guard !Task.isCancelled, scope.isActive else { return }
                 if let bitmap {
                     ChatImageMemoryCache.shared.store(bitmap.cgImage, forKey: originalKey, byteCost: bitmap.cgImage.bytesPerRow * bitmap.cgImage.height)
-                    originalImage = bitmap.image
+                    originalImage = bitmap
                 }
                 originalRawData = data
             }
@@ -474,36 +474,6 @@ struct ImageAttachmentLightboxView: View {
 }
 
 // MARK: - Shared Lightbox Pieces
-
-/// Pinch / double-tap zoomable full-screen image used by every image lightbox.
-struct HCZoomableLightboxImage: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let image: Image
-    @State private var zoomScale: CGFloat = 1.0
-    @State private var steadyScale: CGFloat = 1.0
-
-    var body: some View {
-        GeometryReader { geo in
-            ScrollView([.horizontal, .vertical], showsIndicators: false) {
-                image
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: geo.size.width * zoomScale, height: geo.size.height * zoomScale)
-                    .frame(minWidth: geo.size.width, minHeight: geo.size.height)
-            }
-        }
-        .gesture(
-            MagnifyGesture()
-                .onChanged { value in zoomScale = min(5.0, max(1.0, steadyScale * value.magnification)) }
-                .onEnded { _ in steadyScale = zoomScale }
-        )
-        .onTapGesture(count: 2) {
-            withAnimation(HCMotion.resolve(HCMotion.zoom, reduceMotion: reduceMotion)) {
-                if zoomScale > 1.05 { zoomScale = 1.0; steadyScale = 1.0 } else { zoomScale = 2.4; steadyScale = 2.4 }
-            }
-        }
-    }
-}
 
 /// 44pt glass icon used by the lightbox top bar.
 struct HCLightboxIconLabel: View {

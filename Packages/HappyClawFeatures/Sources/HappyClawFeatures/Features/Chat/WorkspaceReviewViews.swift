@@ -203,7 +203,7 @@ struct WorkspaceFilePreview: View {
 
     @ViewBuilder private func imagePreview(_ url: URL) -> some View {
         if let previewBitmap {
-            HCZoomableLightboxImage(image: previewBitmap.image)
+            HCZoomableLightboxImage(bitmap: previewBitmap)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if loading {
             ProgressView("正在解码图片…")
