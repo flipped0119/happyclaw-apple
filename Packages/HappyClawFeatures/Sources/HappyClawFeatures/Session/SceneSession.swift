@@ -68,6 +68,21 @@ public final class SceneSession: Identifiable {
     public var profileBindingWorkspaceJid: String?
     public var imBindingTarget: HCImBindingTarget?
     public var expandedWorkspaces: Set<String> = []
+    /// Selections inside the 智能体 / 自动化 sections. The regular-width section shell mounts only
+    /// the selected section (#300), so they live here instead of in the views to survive a switch.
+    public var agentsSelectedProfileId: String?
+    public var automationsSegment = 0
+    public var automationsWorkItemFilter: WorkItemFilter = .all
+    public var automationsWorkspaceJid: String?
+    /// The conversation list's 按工作区分组 toggle (directory mode).
+    public var conversationListGroupedByWorkspace = false
+    /// The conversation list's feed (scope, status filter, search, loaded screens, expanded
+    /// groups). The section shell remounts the list on every section switch; reusing the model
+    /// keeps all of that. Not observed: only the list reads it, once when it is built.
+    @ObservationIgnored var conversationFeedModel: SessionFeedModel?
+    /// Whether the chat split view shows its sidebar; a collapsed sidebar stays collapsed after a
+    /// trip through another section.
+    public var chatSplitVisibility: NavigationSplitViewVisibility = .automatic
 
     // MARK: - Window-Local Composer & Loading State
 
@@ -357,6 +372,14 @@ public final class SceneSession: Identifiable {
         chatInboxPresented = false
         platformPath = []
         selectedPlatformDestination = .appearance
+        agentsSelectedProfileId = nil
+        automationsSegment = 0
+        automationsWorkItemFilter = .all
+        automationsWorkspaceJid = nil
+        conversationListGroupedByWorkspace = false
+        conversationFeedModel?.invalidate()
+        conversationFeedModel = nil
+        chatSplitVisibility = .automatic
         commandPalettePresented = false
         commandPaletteSearchOnly = false
         showQuickSwitcher = false

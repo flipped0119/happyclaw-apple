@@ -159,16 +159,19 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(closeInspectorMenuBtn.waitForExistence(timeout: 5), "Inspector close toggle must exist in chat overflow menu")
         closeInspectorMenuBtn.tap()
 
-        // 4. Switch across all 4 adaptive tabs on iPad (Agents, Automations, Platform, back to Chat).
-        let agentsTab = app.buttons["智能体"].firstMatch
+        // 4. Switch across all 4 sections on iPad (Agents, Automations, Platform, back to Chat). Regular width
+        //    has no tab bar (#300): the section bar in the chat sidebar footer / other sections' bottom bar switches.
+        XCTAssertFalse(app.tabBars.firstMatch.exists && app.tabBars.firstMatch.isHittable, "iPad must not stack a tab bar on the split view")
+        revealSidebarIfNeeded(app)
+        let agentsTab = app.buttons["section-bar-agents"].firstMatch
         XCTAssertTrue(agentsTab.waitForExistence(timeout: 5), "Agents tab must exist on iPad")
         agentsTab.tap()
 
-        let automationsTab = app.buttons["自动化"].firstMatch
+        let automationsTab = app.buttons["section-bar-automations"].firstMatch
         XCTAssertTrue(automationsTab.waitForExistence(timeout: 5), "Automations tab must exist on iPad")
         automationsTab.tap()
 
-        let platformTab = app.buttons["设置"].firstMatch
+        let platformTab = app.buttons["section-bar-platform"].firstMatch
         XCTAssertTrue(platformTab.waitForExistence(timeout: 5), "Platform tab must exist on iPad")
         platformTab.tap()
 
@@ -186,11 +189,19 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(neutralSwatch.isHittable, "Neutral palette swatch '极简石墨' must be hittable on iPad")
         neutralSwatch.tap()
 
-        let chatTab = app.buttons["对话"].firstMatch
+        let chatTab = app.buttons["section-bar-chat"].firstMatch
         XCTAssertTrue(chatTab.waitForExistence(timeout: 5), "Chat tab must exist on iPad")
         chatTab.tap()
         XCTAssertTrue(filesBtn.waitForExistence(timeout: 6), "Returning to Chat tab on iPad must render cleanly")
         XCTAssertEqual(app.state, .runningForeground, "iPad app must remain alive in foreground after full smoke flow")
+    }
+
+    /// Portrait iPad collapses the split view to the chat; the section bar lives in the sidebar footer.
+    @MainActor
+    private func revealSidebarIfNeeded(_ app: XCUIApplication) {
+        guard !app.buttons["section-bar-agents"].waitForExistence(timeout: 2) else { return }
+        let show = app.buttons.matching(NSPredicate(format: "label IN %@", ["显示边栏", "显示侧边栏", "Show Sidebar"])).firstMatch
+        if show.waitForExistence(timeout: 4) { show.tap() }
     }
 
     @MainActor

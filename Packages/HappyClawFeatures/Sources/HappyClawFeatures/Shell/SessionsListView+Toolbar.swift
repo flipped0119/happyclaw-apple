@@ -1,0 +1,292 @@
+import SwiftUI
+import HappyClawCore
+import HappyClawDesignSystem
+import HappyClawDesignTokens
+import HappyClawKit
+
+/// Conversation list top bar.
+///
+/// - iPhone: avatar on the left, the scope title menu centred, 更多 / inbox / new conversation on the right.
+/// - iPad sidebar column (#300): the bar keeps only the avatar, 更多 (inbox inside, badged while it
+///   has pending items) and new conversation beside the split view's own sidebar toggle; the scope
+///   title moves to a full-width leading row under the bar (`scopeHeader`). In the ~300pt bar iOS
+///   otherwise moved the title and new conversation into its own overflow "•••".
+///
+/// `HCConversationListToolbarLayout` decides what goes where.
+extension SessionsListContentView {
+    /// The list fills a split view's sidebar column on an iPad (or the iPad build on a Mac). Decided
+    /// by the container, not `horizontalSizeClass`: SwiftUI reports the sidebar column itself as
+    /// compact. Only the compact `NavigationStack` passes `onOpenCompactSession`. An iPhone in
+    /// landscape (regular width) also shows the split view but keeps its own bar layout. The native
+    /// Mac app has its own shell and never shows this list.
+    var isSidebarColumn: Bool {
+        HCShellChromePolicy.isSidebarColumn(inCompactStack: onOpenCompactSession != nil, isPadIdiom: HCShellChromePolicy.isPadIdiom)
+    }
+
+    /// A detail column sits beside the list (iPad and iPhone landscape split view).
+    var hasDetailColumn: Bool { HCShellChromePolicy.hasDetailColumn(inCompactStack: onOpenCompactSession != nil) }
+
+    var toolbarLayout: HCConversationListToolbarLayout {
+        HCConversationListToolbarLayout(pendingInboxCount: store.pendingInboxBadgeCount, isSidebarColumn: isSidebarColumn)
+    }
+
+    var showsScopeHeader: Bool { toolbarLayout.scopeTitlePlacement == .sidebarHeader }
+
+    @ToolbarContentBuilder
+    var conversationListToolbar: some ToolbarContent {
+        let layout = toolbarLayout
+        if usesCardFeed {
+            ToolbarItem(placement: .navigation) {
+                accountAvatarButton
+            }
+        }
+        if layout.scopeTitlePlacement == .principal {
+            ToolbarItem(placement: .principal) {
+                scopeTitleMenu(layout, style: .bar)
+            }
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
+            if usesCardFeed {
+                moreActionsMenu(layout)
+            }
+            ForEach(layout.barItems, id: \.self) { item in
+                switch item {
+                case let .action(action):
+                    conversationListActionButton(action, inBar: true)
+                }
+            }
+        }
+    }
+
+    /// Full-width scope row under the sidebar bar: title and ▾, leading aligned. No count: the
+    /// filter chips right below already show one (with background workers counted).
+    var scopeHeader: some View {
+        scopeTitleMenu(toolbarLayout, style: .header)
+            .padding(.horizontal, 20)
+            .padding(.top, 2)
+            .padding(.bottom, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.groupedBackground)
+    }
+
+    /// Leading account avatar (iPhone / iPad card feed): opens 设置, where the account lives.
+    /// Draws the user's emoji, or their initial on the account colour (`HCAccountAvatarContent`).
+    var accountAvatarButton: some View {
+        let user = store.currentUser
+        let name = user?.displayName ?? user?.username ?? ""
+        let content = HCAccountAvatarContent(emoji: user?.avatarEmoji, displayName: user?.displayName, username: user?.username)
+        let fill = HCAccountAvatarContent.normalizedHexColor(user?.avatarColor).map { RGBColorToken(hex: $0) }
+        return Button {
+            HCHaptics.selection()
+            scene.selectedTab = .platform
+        } label: {
+            ZStack {
+                if let fill {
+                    Circle().fill(Color(red: fill.red, green: fill.green, blue: fill.blue))
+                } else {
+                    Circle().fill(palette.accent.opacity(0.18))
+                }
+                switch content {
+                case .emoji(let emoji):
+                    Text(emoji).font(.body)
+                case .initial(let initial):
+                    Text(initial)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(fill.map { HCAccountAvatarContent.prefersDarkText(on: $0.relativeLuminance) ? Color.black : Color.white }
+                            ?? palette.accent)
+                }
+            }
+            .frame(width: 32, height: 32)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(name.isEmpty ? "账号与设置" : "账号与设置，\(name)")
+        .accessibilityIdentifier("chat-list-account-avatar")
+    }
+
+    /// Round "更多" bar button holding the secondary actions (card feed only; the Mac sidebar keeps
+    /// them inside the title menu).
+    func moreActionsMenu(_ layout: HCConversationListToolbarLayout) -> some View {
+        Menu {
+            ForEach(Array(layout.menuSections.enumerated()), id: \.offset) { index, section in
+                if index > 0 { Divider() }
+                ForEach(section, id: \.self) { action in
+                    conversationListActionButton(action, inBar: false)
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .overlay(alignment: .topTrailing) {
+                    if layout.badgesOverflowButton {
+                        HCToolbarBadge(count: store.pendingInboxBadgeCount, palette: palette)
+                            .offset(x: 9, y: -7)
+                    }
+                }
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel(layout.badgesOverflowButton ? "更多操作，收件箱 \(store.pendingInboxBadgeCount) 项待处理" : "更多操作")
+        .accessibilityIdentifier("chat-list-more-menu")
+    }
+
+    enum ScopeTitleStyle { case bar, header }
+
+    func scopeTitleMenu(_ layout: HCConversationListToolbarLayout, style: ScopeTitleStyle) -> some View {
+        let title = showWorkspaceDirectoryMode ? "工作区" : feedModel.scopeTitle
+        return Menu {
+            Section("工作区") {
+                Button {
+                    HCHaptics.selection()
+                    showWorkspaceDirectoryMode = false
+                    feedModel.setScope(.all)
+                } label: {
+                    if feedModel.scope == .all && !showWorkspaceDirectoryMode {
+                        Label("全部", systemImage: "checkmark")
+                    } else {
+                        Text("全部")
+                    }
+                }
+                .accessibilityIdentifier("chat-list-scope-all")
+
+                ForEach(store.workspaces) { ws in
+                    let count = feedModel.conversationCount(in: ws.jid)
+                    let label = count > 0 ? "\(ws.name)（\(count)）" : ws.name
+                    let isCurrent = feedModel.scope == .workspace(ws.jid) && !showWorkspaceDirectoryMode
+                    Button {
+                        HCHaptics.selection()
+                        showWorkspaceDirectoryMode = false
+                        feedModel.setScope(.workspace(ws.jid))
+                    } label: {
+                        if isCurrent {
+                            Label(label, systemImage: "checkmark")
+                        } else if let emoji = ws.agentProfileAvatarEmoji, !emoji.isEmpty {
+                            Text("\(emoji) \(label)")
+                        } else {
+                            Text(label)
+                        }
+                    }
+                    .accessibilityIdentifier("chat-list-scope-\(ws.jid)")
+                }
+            }
+
+            ForEach(Array((usesCardFeed ? [] : layout.menuSections).enumerated()), id: \.offset) { _, section in
+                Divider()
+                ForEach(section, id: \.self) { action in
+                    conversationListActionButton(action, inBar: false)
+                }
+            }
+        } label: {
+            switch style {
+            case .bar:
+                HStack(spacing: 4) {
+                    Text(title)
+                        .font(.headline.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Image(systemName: "chevron.down")
+                        .hcFont(.micro, weight: .semibold)
+                        .foregroundStyle(palette.textSecondary)
+                }
+                // The bar drops a principal item that does not fit; cap it so a long workspace
+                // name never pushes the menu (the only way back to 全部) out of the bar.
+                .frame(maxWidth: HCShellChromePolicy.compactScopeTitleMaxWidth, minHeight: 44)
+                .contentShape(Rectangle())
+            case .header:
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(title)
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .truncationMode(.middle)
+                        .layoutPriority(1)
+                    Image(systemName: "chevron.down")
+                        .hcFont(.caption, weight: .semibold)
+                        .foregroundStyle(palette.textSecondary)
+                }
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
+            }
+        }
+        .accessibilityLabel("切换工作区或更多操作，当前：\(feedModel.scopeTitle)")
+        .accessibilityIdentifier("chat-list-scope-menu")
+    }
+
+    @ViewBuilder
+    func conversationListActionButton(_ action: HCConversationListToolbarLayout.Action, inBar: Bool) -> some View {
+        switch action {
+        case .inbox:
+            if inBar {
+                Button { HCHaptics.light(); scene.openInbox() } label: {
+                    Image(systemName: "tray")
+                        .overlay(alignment: .topTrailing) {
+                            HCToolbarBadge(count: store.pendingInboxBadgeCount, palette: palette)
+                                .offset(x: 9, y: -7)
+                        }
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("收件箱，\(store.pendingInboxBadgeCount) 项待处理")
+                .accessibilityIdentifier("chat-inbox-button")
+            } else {
+                Button { HCHaptics.light(); scene.openInbox() } label: {
+                    Label("收件箱", systemImage: "tray")
+                }
+                .accessibilityLabel("收件箱")
+                .accessibilityIdentifier("chat-inbox-button")
+            }
+        case .commandPalette:
+            Button { scene.commandPaletteSearchOnly = false; scene.commandPalettePresented = true } label: {
+                Label("命令面板", systemImage: "command")
+            }
+            .accessibilityLabel("打开命令面板")
+        case .workspaceFiles:
+            if let targetWs = activeTargetWorkspaceForNewSession {
+                Button {
+                    HCHaptics.light()
+                    workspaceForFiles = targetWs
+                } label: {
+                    Label("浏览工作区文件", systemImage: "folder")
+                }
+            }
+        case .layoutToggle:
+            Button {
+                HCHaptics.selection()
+                // Toggle synchronously without `withAnimation` so swapping the section set inside
+                // the persistent List never desyncs UISearchController / UIRefreshControl insets.
+                showWorkspaceDirectoryMode.toggle()
+            } label: {
+                Label(
+                    showWorkspaceDirectoryMode ? "平铺显示对话" : "按工作区分组",
+                    systemImage: showWorkspaceDirectoryMode ? "list.bullet" : "list.bullet.indent"
+                )
+            }
+        case .newWorkspace:
+            Button {
+                HCHaptics.light()
+                scene.showCreateWorkspace = true
+            } label: {
+                Label("新建工作区", systemImage: "folder.badge.plus")
+            }
+        case .newSession:
+            Button {
+                if let wsJid = activeTargetWorkspaceForNewSession?.jid {
+                    HCHaptics.light()
+                    scene.newSessionWorkspaceJid = wsJid
+                }
+            } label: {
+                Group {
+                    if store.isCreatingSession {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Label("新建会话", systemImage: "square.and.pencil")
+                    }
+                }
+                .frame(minWidth: 44, minHeight: 44)
+            }
+            .disabled(store.isCreatingSession || activeTargetWorkspaceForNewSession == nil)
+            .accessibilityLabel("新建会话")
+            .accessibilityIdentifier("chat-list-new-session")
+        }
+    }
+}

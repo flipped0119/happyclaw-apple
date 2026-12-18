@@ -237,17 +237,16 @@ private struct HCSystemSnapshotObserver: View {
     }
 }
 
-/// Native adaptive TabView shell.
-/// Lets iOS 26 / iOS 27.1 natively render Liquid Glass bottom tabs on compact iPhone,
-/// relocate to a vertical side bar on outer landscape displays (e.g. iPhone Duo 5.4"),
-/// and adapt to top/sidebar navigation on unfolded regular-width displays (e.g. iPhone Duo 7.6" / iPad).
+/// Window shell: the system TabView (Liquid Glass bottom tabs) in a compact-width window, the
+/// section shell (one `NavigationSplitView`, section switcher in the sidebar footer) in a
+/// regular-width one. See `HCShellChromePolicy` for why the iPad does not use the
+/// sidebar-adaptable tab bar on top of the split view.
 private struct MainShellView: View {
-    @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
 
     var body: some View {
-        IPadOnMacSectionShell(content: tabContent, fallback: tabView)
+        HCSectionShell(content: tabContent, fallback: tabView)
             .tint(palette.accent)
             .onChange(of: scene.selectedTab) { _, newTab in
                 if newTab == .workspaces {
@@ -271,47 +270,12 @@ private struct MainShellView: View {
         @Bindable var bindableScene = scene
 
         return TabView(selection: $bindableScene.selectedTab) {
-            ForEach(HCiPadOnMacChromePolicy.sectionTabs) { tab in
+            ForEach(HCShellChromePolicy.sectionTabs) { tab in
                 Tab(tab.title, systemImage: tab.systemImage, value: tab) { tabContent(tab) }
             }
         }
         .tabViewStyle(.sidebarAdaptable)
         .hcTabBarMinimizesOnScrollDown()
-        .tabViewSidebarHeader {
-            HStack(spacing: 10) {
-                HCBrandMark(size: 28)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("HappyClaw")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(palette.textPrimary)
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(store.wsConnected ? palette.success : palette.warning)
-                            .frame(width: 6, height: 6)
-                        Text(store.wsConnected ? "已连接" : "重连中")
-                            .font(.caption2)
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                }
-                Spacer(minLength: 4)
-            }
-            .padding(.vertical, 4)
-        }
-        .tabViewSidebarFooter {
-            Button {
-                HCHaptics.light()
-                if let wsJid = scene.selectedWorkspaceJid ?? store.workspaces.first?.jid {
-                    scene.newSessionWorkspaceJid = wsJid
-                }
-            } label: {
-                Label("新建对话", systemImage: "square.and.pencil")
-                    .font(.subheadline.weight(.medium))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .buttonStyle(.bordered)
-            .tint(palette.accent)
-            .disabled(store.isCreatingSession || store.workspaces.isEmpty)
-        }
     }
 }
 
@@ -330,11 +294,12 @@ private struct ChatWorkbenchView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
-    @State private var splitVisibility: NavigationSplitViewVisibility = .automatic
     @State private var preferredCompactColumn: NavigationSplitViewColumn = .detail
     @State private var compactPath: [CompactChatRoute] = []
     @State private var didSeedInitialCompactRoute = false
-    @State private var didApplyLaunchArgs = false
+    /// Launch arguments apply once per process: the section shell remounts this view on every
+    /// switch back to 对话.
+    @MainActor private static var didApplyLaunchArgs = false
 
     private var isCompactPhone: Bool {
         #if os(iOS)
@@ -344,17 +309,15 @@ private struct ChatWorkbenchView: View {
         #endif
     }
 
-    /// iPad build on a Mac: `IPadOnMacSectionShell` replaces the TabView, so the chat sidebar
-    /// footer carries the section switcher.
+    /// Regular width: `HCSectionShell` replaces the TabView, so the chat sidebar footer carries
+    /// the section switcher.
     private var usesSectionShell: Bool {
-        HCiPadOnMacChromePolicy.usesSectionShell(
-            isActive: HCiPadOnMacChromePolicy.isActive,
-            isRegularWidth: !isCompactPhone
-        )
+        HCShellChromePolicy.usesSectionShell(isRegularWidth: !isCompactPhone, isPadIdiom: HCShellChromePolicy.isPadIdiom)
     }
 
-    private var sidebarWidth: HCiPadOnMacChromePolicy.ColumnWidth {
-        HCiPadOnMacChromePolicy.sidebarColumnWidth(isActive: HCiPadOnMacChromePolicy.isActive)
+    private var sidebarWidth: HCShellChromePolicy.ColumnWidth {
+        HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: HCiPadOnMacChromePolicy.isActive,
+                                               isPadIdiom: HCShellChromePolicy.isPadIdiom)
     }
 
     var body: some View {
@@ -415,7 +378,7 @@ private struct ChatWorkbenchView: View {
                 }
             } else {
                 NavigationSplitView(
-                    columnVisibility: $splitVisibility,
+                    columnVisibility: $bindableScene.chatSplitVisibility,
                     preferredCompactColumn: $preferredCompactColumn
                 ) {
                     WorkspaceSessionSidebarView(
@@ -423,7 +386,7 @@ private struct ChatWorkbenchView: View {
                         onOpenCompactSession: nil
                     )
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if usesSectionShell { IPadOnMacSectionBar() }
+                        if usesSectionShell { HCSectionBar() }
                     }
                     .navigationSplitViewColumnWidth(
                         min: sidebarWidth.min, ideal: sidebarWidth.ideal, max: sidebarWidth.max
@@ -515,8 +478,8 @@ private struct ChatWorkbenchView: View {
         }
         #endif
         .task {
-            guard !didApplyLaunchArgs else { return }
-            didApplyLaunchArgs = true
+            guard !Self.didApplyLaunchArgs else { return }
+            Self.didApplyLaunchArgs = true
             let args = ProcessInfo.processInfo.arguments
             if args.contains("--open-chat") {
                 preferredCompactColumn = .detail

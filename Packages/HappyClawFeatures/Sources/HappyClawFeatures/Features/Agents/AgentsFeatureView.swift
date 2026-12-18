@@ -19,7 +19,14 @@ struct AgentsFeatureView: View {
     #endif
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var searchText = ""
-    @State private var selectedProfileId: String?
+    /// Kept in `SceneSession` so switching sections keeps the selection (#300).
+    private var selectedProfileId: String? {
+        get { scene.agentsSelectedProfileId }
+        nonmutating set { scene.agentsSelectedProfileId = newValue }
+    }
+    private var selectedProfileBinding: Binding<String?> {
+        Binding(get: { scene.agentsSelectedProfileId }, set: { scene.agentsSelectedProfileId = $0 })
+    }
 
     private var isCompact: Bool {
         #if os(iOS)
@@ -77,9 +84,12 @@ struct AgentsFeatureView: View {
             let requestedAccount = account
             await requestedAccount?.loadAgentProfiles()
             guard !Task.isCancelled, account === requestedAccount else { return }
-            if selectedProfileId == nil {
-                selectedProfileId = requestedAccount?.agentProfiles.first?.id
-            }
+            // Also when the remembered agent was deleted since (the id now outlives the view).
+            let resolved = HCShellChromePolicy.resolvedAgentSelection(
+                remembered: selectedProfileId,
+                available: (requestedAccount?.agentProfiles ?? []).map(\.id)
+            )
+            if resolved != selectedProfileId { selectedProfileId = resolved }
         }
     }
 
@@ -95,7 +105,7 @@ struct AgentsFeatureView: View {
     @ViewBuilder
     private func agentListContent(isSplitView: Bool) -> some View {
         if isSplitView {
-            List(selection: $selectedProfileId) {
+            List(selection: selectedProfileBinding) {
                 agentListSections(isSplitView: true)
             }
             .hcSidebarListStyle()

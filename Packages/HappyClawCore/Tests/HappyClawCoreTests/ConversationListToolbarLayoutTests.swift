@@ -49,4 +49,20 @@ final class ConversationListToolbarLayoutTests: XCTestCase {
             )
         }
     }
+
+    func testScopeTitleLeavesTheNarrowSidebarBar() {
+        XCTAssertEqual(HCConversationListToolbarLayout(pendingInboxCount: 0).scopeTitlePlacement, .principal,
+                       "iPhone 顶栏横跨全屏，标题仍居中")
+        for count in [0, 4] {
+            let sidebar = HCConversationListToolbarLayout(pendingInboxCount: count, isSidebarColumn: true)
+            XCTAssertEqual(sidebar.scopeTitlePlacement, .sidebarHeader, "iPad 侧栏里标题放到栏下面的整行")
+            XCTAssertEqual(sidebar.barActions, [.newSession], "侧栏顶栏只留新建对话，不被挤进系统溢出菜单")
+            XCTAssertEqual(sidebar.overflowActions.first, .inbox, "收件箱在「更多」里")
+            XCTAssertEqual(sidebar.badgesOverflowButton, count > 0, "有待处理项时「更多」带角标")
+            let all = sidebar.barActions + sidebar.overflowActions
+            XCTAssertEqual(Set(all), Set(HCConversationListToolbarLayout.Action.allCases))
+            XCTAssertEqual(all.count, Set(all).count)
+        }
+        XCTAssertFalse(HCConversationListToolbarLayout(pendingInboxCount: 3).badgesOverflowButton, "iPhone 收件箱带角标留在顶栏")
+    }
 }
