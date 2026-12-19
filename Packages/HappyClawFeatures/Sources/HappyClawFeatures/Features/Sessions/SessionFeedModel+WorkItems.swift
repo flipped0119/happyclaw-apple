@@ -33,8 +33,8 @@ extension SessionFeedModel {
         // Compared by reference (weak, so a freed store never matches a new one at its address).
         let sameStore = cachedWorkItemsStore === workItemsStore
         if sameStore, cachedWorkItemIndexRevision == revision { return cachedWorkItemIndex }
-        if !sameStore {
-            // Another account's store: its workspaces are asked afresh.
+        if !sameStore || (cachedWorkItemIndexRevision ?? 0) < workItemsStore.lastResetRevision {
+            // A replacement or reset invalidates both answered and in-flight requests.
             workItemRequests = [:]
         }
         let index = WorkItemSessionFolding.Index(workItemsStore.allItems)

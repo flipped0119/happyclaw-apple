@@ -83,6 +83,8 @@ final class WorkItemsStore {
     }
     /// Bumps whenever `allItems` changes, so readers can cache derived indexes cheaply.
     private(set) var allItemsRevision: UInt64 = 0
+    /// A list may outlive a reset of this store, even when the same account signs back in.
+    private(set) var lastResetRevision: UInt64 = 0
 
     @ObservationIgnored private var reads: [String: Read] = [:]
     @ObservationIgnored private(set) var trailingTasks: [String: Task<Void, Never>] = [:]
@@ -258,6 +260,7 @@ final class WorkItemsStore {
         allItems = []
         cachedPresentations = [:]
         allItemsRevision &+= 1
+        lastResetRevision = allItemsRevision
         workspaceErrors = [:]
         detailErrors = [:]
         busyItemIDs = []
