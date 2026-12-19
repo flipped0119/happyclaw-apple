@@ -134,24 +134,21 @@ public enum WorkItemSessionFolding {
     ///   of its own into the fold while the list pages; only a worker waiting on you is drawn on
     ///   its own meanwhile, because a question must not hide; so is a row `alwaysDrawn` names (the
     ///   worker session itself waiting on an answer, or the selected one).
-    /// - `hidingUnknownWorkers`: a worker whose work item is unknown stays out of the list (as it
-    ///   did before folding): its task cannot be shown or stopped, and it folds once the item
-    ///   arrives. Search lists it, and so does `alwaysDrawn` (the selected worker, or one asking
-    ///   you a question), as a row of its own that offers no stop. In the same mode a worker with
-    ///   no loaded parent whose task ended stays out too, unless pinned or `alwaysDrawn`.
+    /// - `heldBackParentIDs`: parents already loaded but absent from `rows` while another workspace pages.
+    /// - `hidingUnknownWorkers`: hide workers with no known item until it arrives, except pinned
+    ///   and `alwaysDrawn` rows. Those stay visible without a stop action. The same exceptions
+    ///   keep an ended worker visible when its parent is missing.
     public static func fold(
         _ rows: [SessionFeed.Row],
         index: Index,
         drawn: Set<String>? = nil,
+        heldBackParentIDs: Set<String> = [],
         hidingUnknownWorkers: Bool = false,
         alwaysDrawn: (SessionFeed.Row) -> Bool = { _ in false }
     ) -> Result {
         func isDrawn(_ row: SessionFeed.Row) -> Bool { drawn.map { $0.contains(row.id) } ?? true }
         var result = Result()
-        var parentRowIdByKey: [String: String] = [:]
-        for row in rows where row.takesOwnLine && !SessionFeedVisibility.isWorkItem(row.session) {
-            parentRowIdByKey["\(row.workspaceJid)::\(row.session.id)"] = row.id
-        }
+        let parentIDs = Set(rows.lazy.filter(\.countsTowardScreenful).map(\.id))
         let drawnParents = Set(rows.lazy.filter(isDrawn).map(\.id))
         var collected: [String: [Child]] = [:]
         for row in rows {
@@ -161,15 +158,16 @@ public enum WorkItemSessionFolding {
             }
             let item = index.item(workspaceJid: row.workspaceJid, sessionId: row.session.id)
             guard let item else {
-                if !hidingUnknownWorkers || alwaysDrawn(row), isDrawn(row) {
+                if isDrawn(row), !hidingUnknownWorkers || row.session.isPinned || alwaysDrawn(row) {
                     result.rows.append(row)
                     result.standalone[row.id] = .some(nil)
                 }
                 continue
             }
-            if let origin = item.originAgentId?.trimmingCharacters(in: .whitespacesAndNewlines), !origin.isEmpty,
-               origin != row.session.id,
-               let parentId = parentRowIdByKey["\(row.workspaceJid)::\(origin)"] {
+            let origin = item.originAgentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let parentId = "\(row.workspaceJid)::\(origin)"
+            if !origin.isEmpty, origin != row.session.id,
+               parentIDs.contains(parentId) || heldBackParentIDs.contains(parentId) {
                 let child = Child(row: row, item: item)
                 if drawnParents.contains(parentId) {
                     collected[parentId, default: []].append(child)

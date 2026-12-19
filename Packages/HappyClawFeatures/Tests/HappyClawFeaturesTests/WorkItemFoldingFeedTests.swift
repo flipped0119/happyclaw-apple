@@ -293,6 +293,7 @@ struct WorkItemFoldingFeedTests {
         #expect(rowState(model, "w-new")?.isPinned == true)
         #expect(rowState(model, "w-new")?.worker?.canStop == false)
         model.setScope(.pinned)
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
         #expect(rowState(model, "w-new")?.workItemTag == "后台任务")
         model.setScope(.all)
         store.sessionsByWorkspace[Self.jid] = [Self.session("w-new", minutesAgo: 1, worker: true)]
