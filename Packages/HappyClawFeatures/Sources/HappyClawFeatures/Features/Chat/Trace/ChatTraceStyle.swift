@@ -15,6 +15,8 @@ enum ChatTraceStyle {
     static var caption2: Font { HCPlatform.isMac ? .subheadline : .caption2 }
     /// Lines of thinking shown while the block is collapsed.
     static var collapsedThinkingLines: Int { HCPlatform.isMac ? 2 : 4 }
+    /// Character ceiling for the collapsed live thinking preview so later deltas stay byte-identical.
+    static var collapsedThinkingMaxCharacters: Int { HCPlatform.isMac ? 360 : 600 }
 
     static func usesFlatContainer(isMac: Bool) -> Bool { isMac }
 }

@@ -82,21 +82,48 @@ final class HCSharedAppData {
     /// Sessions whose reducer was interrupted; with `streamingSessionKeys` this answers
     /// `AppStore.isSessionRunning` without reading the per-token reducers.
     var interruptedSessionKeys: Set<String> = []
-    var reducerBySessionKey: [String: StreamTurnReducer] = [:] {
-        didSet {
+    /// Per-session observable live-turn slots isolating observers from background-session deltas
+    /// and unrelated reducer fields (e.g. `thinking_delta` never invalidates `todos` or `status`).
+    @ObservationIgnored private var liveTurnCellsBySessionKey: [String: LiveTurnCell] = [:]
+    /// Backing storage for `reducerBySessionKey` (single strong dictionary reference so background
+    /// sessions keep unique ownership for in-place appends, and lazy `LiveTurnCell` creation never
+    /// registers an `@Observable` dependency on the whole dictionary).
+    @ObservationIgnored private var _reducerBySessionKey: [String: StreamTurnReducer] = [:]
+
+    func liveTurnCell(for key: String) -> LiveTurnCell {
+        if let existing = liveTurnCellsBySessionKey[key] {
+            return existing
+        }
+        let cell = LiveTurnCell(reducer: _reducerBySessionKey[key] ?? StreamTurnReducer())
+        liveTurnCellsBySessionKey[key] = cell
+        return cell
+    }
+
+    var reducerBySessionKey: [String: StreamTurnReducer] {
+        get {
+            access(keyPath: \.reducerBySessionKey)
+            return _reducerBySessionKey
+        }
+        set {
+            let oldValue = _reducerBySessionKey
+            withMutation(keyPath: \.reducerBySessionKey) {
+                _reducerBySessionKey = newValue
+            }
             var nextStreaming = streamingSessionKeys
             var nextWaiting = waitingQuestionSessionKeys
             var nextInterrupted = interruptedSessionKeys
 
             // Handle removed keys.
-            for key in oldValue.keys where reducerBySessionKey[key] == nil {
+            for key in oldValue.keys where _reducerBySessionKey[key] == nil {
                 nextStreaming.remove(key)
                 nextWaiting.remove(key)
                 nextInterrupted.remove(key)
+                liveTurnCellsBySessionKey[key]?.update(with: StreamTurnReducer())
             }
             // Handle added or mutated keys only.
-            for (key, reducer) in reducerBySessionKey {
+            for (key, reducer) in _reducerBySessionKey {
                 let prev = oldValue[key]
+                liveTurnCellsBySessionKey[key]?.update(with: reducer)
                 if reducer.isInterrupted { nextInterrupted.insert(key) } else { nextInterrupted.remove(key) }
                 let isNowStreaming = !reducer.isInterrupted && reducer.isStreaming
                 let wasStreaming = prev.map { !$0.isInterrupted && $0.isStreaming } ?? false

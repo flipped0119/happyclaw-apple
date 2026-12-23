@@ -76,6 +76,130 @@ struct StreamingObservationBudgetTests {
         store.reducerBySessionKey[key] = nil
         #expect(store.isSessionRunning(workspaceJid: "web:home", sessionId: "s1"))
     }
+
+    private func makeScene() throws -> (AppStore, SceneSession, UserDefaults, String) {
+        let suite = "streaming-observation-\(UUID().uuidString)"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        let env = AppEnvironment(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let scene = env.makeSceneSession()
+        scene.selectedWorkspaceJid = "web:home"
+        scene.selectedSessionId = "s1"
+        return (env.activeStore, scene, defaults, suite)
+    }
+
+    @Test("Active thinking_delta does not invalidate turn state, delta, status bar, or todos")
+    func activeThinkingDeltaDoesNotInvalidateUnrelatedSlices() throws {
+        let (store, scene, defaults, suite) = try makeScene()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-1"))
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "thinking_start", runId: "run-1")))
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "thinking_delta", text: "第一段思考", runId: "run-1")))
+        store.flushAllPendingStreamDeltas()
+
+        func emitThinking(_ text: String) {
+            store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "thinking_delta", text: text, runId: "run-1")))
+            store.flushAllPendingStreamDeltas()
+        }
+
+        #expect(!invalidates({ _ = scene.activeLiveTurnState }, by: { emitThinking("\n第二段思考") }))
+        #expect(!invalidates({ _ = scene.activeLiveTurnDelta }, by: { emitThinking("\n第三段思考") }))
+        #expect(!invalidates({ _ = scene.activeLiveRunStatus }, by: { emitThinking("\n第四段思考") }))
+        #expect(!invalidates({ _ = scene.activeTodos }, by: { emitThinking("\n第五段思考") }))
+        // Expanded thinking consumers still observe live thinking text updates on the active session.
+        #expect(invalidates({ _ = scene.activeReducer }, by: { emitThinking("\n第六段思考") }))
+        #expect(scene.activeReducer.combinedThinkingText.contains("第六段思考"))
+    }
+
+    @Test("Background session thinking_delta does not invalidate any active session slice")
+    func backgroundThinkingDeltaIsIsolatedFromActiveSession() throws {
+        let (store, scene, defaults, suite) = try makeScene()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let bgKey = SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "s2")
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-1"))
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "thinking_start", runId: "run-1")))
+        store.flushAllPendingStreamDeltas()
+
+        func emitBackgroundThinking() {
+            store.handleSocketEvent(.runStarted(chatJid: bgKey, runId: "run-bg"))
+            store.handleSocketEvent(.streamEvent(chatJid: bgKey, payload: StreamEventPayload(eventType: "thinking_start", runId: "run-bg")))
+            store.handleSocketEvent(.streamEvent(chatJid: bgKey, payload: StreamEventPayload(eventType: "thinking_delta", text: "后台思考", runId: "run-bg")))
+            store.flushAllPendingStreamDeltas()
+        }
+
+        #expect(!invalidates({ _ = scene.activeReducer }, by: emitBackgroundThinking))
+        #expect(!invalidates({ _ = scene.activeLiveTurnState }, by: emitBackgroundThinking))
+        #expect(!invalidates({ _ = scene.activeLiveTurnDelta }, by: emitBackgroundThinking))
+        #expect(!invalidates({ _ = scene.activeLiveRunStatus }, by: emitBackgroundThinking))
+        #expect(!invalidates({ _ = scene.activeTodos }, by: emitBackgroundThinking))
+        #expect(store.reducerBySessionKey[bgKey]?.combinedThinkingText.contains("后台思考") == true)
+    }
+
+    @Test("Real transitions still invalidate their matching LiveTurnCell slice")
+    func liveTurnCellTransitionsStillInvalidate() throws {
+        let (store, scene, defaults, suite) = try makeScene()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-1"))
+        #expect(invalidates({ _ = scene.activeLiveRunStatus }, by: {
+            store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "tool_use_start", toolUseId: "t1", toolName: "Read", runId: "run-1")))
+        }))
+        #expect(scene.activeLiveRunStatus.phaseLabel == "调用 Read")
+
+        #expect(invalidates({ _ = scene.activeTodos }, by: {
+            store.handleSocketEvent(.streamEvent(
+                chatJid: key,
+                payload: StreamEventPayload(eventType: "todo_update", todos: [TodoItem(id: "todo-1", content: "验证", status: "in_progress")], runId: "run-1")
+            ))
+        }))
+        #expect(scene.activeTodos.count == 1)
+
+        #expect(invalidates({ _ = scene.activeLiveTurnState }, by: {
+            store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-1"))
+        }))
+        #expect(!scene.activeLiveTurnState.isStreaming)
+
+        // Text deltas and tool starts still invalidate scrollDelta.
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-2"))
+        #expect(invalidates({ _ = scene.activeLiveTurnDelta }, by: {
+            store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "你好", runId: "run-2")))
+            store.flushAllPendingStreamDeltas()
+        }))
+
+        // Interrupt updates status slice.
+        #expect(invalidates({ _ = scene.activeLiveRunStatus }, by: {
+            store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "status", statusText: "interrupted", runId: "run-2")))
+        }))
+        #expect(scene.activeLiveRunStatus.isInterrupted)
+
+        // Clearing reducerBySessionKey[key] resets and notifies the existing LiveTurnCell.
+        #expect(invalidates({ _ = scene.activeReducer }, by: {
+            store.reducerBySessionKey[key] = nil
+        }))
+        #expect(!scene.activeLiveTurnState.isStreaming)
+        #expect(!scene.activeLiveRunStatus.isInterrupted)
+
+        // Switching to a fresh session (lazily creating its LiveTurnCell before runStarted)
+        // isolates updates from the previous session and propagates new run transitions.
+        let s2Key = SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "s2")
+        scene.selectedSessionId = "s2"
+        #expect(!scene.activeLiveTurnState.isStreaming)
+        #expect(!invalidates({ _ = scene.activeLiveTurnState }, by: {
+            store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-s1-bg"))
+        }))
+        #expect(invalidates({ _ = scene.activeLiveTurnState }, by: {
+            store.handleSocketEvent(.runStarted(chatJid: s2Key, runId: "run-s2"))
+        }))
+        #expect(scene.activeLiveTurnState.isStreaming)
+    }
 }
 
 /// Set from `withObservationTracking`'s `@Sendable` change handler.

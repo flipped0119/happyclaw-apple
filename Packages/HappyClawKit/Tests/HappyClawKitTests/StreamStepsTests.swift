@@ -486,4 +486,78 @@ struct StreamStepsTests {
         reducer.apply(StreamEventPayload(eventType: "status", statusText: "后台任务 2/3"), nowMs: 1200)
         #expect(reducer.phaseLabel == "后台任务 2/3")
     }
+
+    @Test("hasThinkingText and collapsedThinkingText stay bounded and stable past the collapsed limit")
+    func thinkingPreviewIsBoundedAndStable() {
+        var reducer = StreamTurnReducer()
+        #expect(!reducer.hasThinkingText)
+        #expect(reducer.collapsedThinkingText(maxLines: 4, maxCharacters: 600) == "")
+
+        reducer.apply(StreamEventPayload(eventType: "thinking_start"), nowMs: 1000)
+        reducer.apply(StreamEventPayload(eventType: "thinking_delta", text: "   \n  "), nowMs: 1010)
+        #expect(!reducer.hasThinkingText)
+        #expect(reducer.collapsedThinkingText(maxLines: 4, maxCharacters: 600) == "")
+
+        reducer.apply(StreamEventPayload(eventType: "thinking_delta", text: "line 1\nline 2"), nowMs: 1020)
+        #expect(reducer.hasThinkingText)
+        #expect(reducer.collapsedThinkingText(maxLines: 4, maxCharacters: 600) == reducer.combinedThinkingText)
+
+        reducer.apply(StreamEventPayload(eventType: "thinking_delta", text: "\nline 3\nline 4\nline 5"), nowMs: 1030)
+        let cappedByLines = reducer.collapsedThinkingText(maxLines: 4, maxCharacters: 600)
+        #expect(cappedByLines == "line 1\nline 2\nline 3\nline 4\nline 5")
+
+        // Appending more lines beyond maxLines + 1 leaves collapsedThinkingText byte-identical.
+        reducer.apply(StreamEventPayload(eventType: "thinking_delta", text: "\nline 6\nline 7\nline 8"), nowMs: 1040)
+        #expect(reducer.collapsedThinkingText(maxLines: 4, maxCharacters: 600) == cappedByLines)
+
+        // Character limit also freezes single-line reasoning bursts cleanly.
+        var longLine = StreamTurnReducer()
+        longLine.apply(StreamEventPayload(eventType: "thinking_delta", text: String(repeating: "a", count: 80)), nowMs: 1000)
+        let cappedByChars = longLine.collapsedThinkingText(maxLines: 4, maxCharacters: 50)
+        #expect(cappedByChars.count == 50)
+        longLine.apply(StreamEventPayload(eventType: "thinking_delta", text: String(repeating: "b", count: 120)), nowMs: 1010)
+        #expect(longLine.collapsedThinkingText(maxLines: 4, maxCharacters: 50) == cappedByChars)
+        #expect(longLine.latestThinkingTitle?.hasSuffix("…") == true)
+        #expect(longLine.latestThinkingTitle?.count == 60)
+
+        // Multi-step thinking preserves separator when within budget and stops cleanly at the budget.
+        var multi = StreamTurnReducer()
+        multi.apply(StreamEventPayload(eventType: "thinking_delta", text: "first"), nowMs: 1000)
+        multi.apply(StreamEventPayload(eventType: "thinking_end"), nowMs: 1010)
+        multi.apply(StreamEventPayload(eventType: "thinking_delta", text: "second"), nowMs: 1020)
+        #expect(multi.collapsedThinkingText(maxLines: 4, maxCharacters: 600) == "first\n\nsecond")
+        #expect(multi.collapsedThinkingText(maxLines: 2, maxCharacters: 600) == "first\n\nsecond")
+        #expect(multi.collapsedThinkingText(maxLines: 1, maxCharacters: 600) == "first")
+    }
+
+    @Test("thinking_delta keeps updating title until first non-empty line finishes, then freezes it")
+    func thinkingTitleFinalization() {
+        var reducer = StreamTurnReducer()
+        reducer.apply(StreamEventPayload(eventType: "thinking_start"), nowMs: 1000)
+        reducer.apply(StreamEventPayload(eventType: "thinking_delta", text: "  \n**标题"), nowMs: 1010)
+        #expect(reducer.latestThinkingTitle == "标题")
+        reducer.apply(StreamEventPayload(eventType: "thinking_delta", text: "补充**\n正文第一行"), nowMs: 1020)
+        #expect(reducer.latestThinkingTitle == "标题补充")
+        #expect(StreamTurnReducer.hasFinalizedThinkingTitle(in: "  \n**标题补充**\n正文第一行"))
+        reducer.apply(StreamEventPayload(eventType: "thinking_delta", text: "\n更多正文"), nowMs: 1030)
+        #expect(reducer.latestThinkingTitle == "标题补充")
+        #expect(!StreamTurnReducer.hasFinalizedThinkingTitle(in: "  \n   **  #  "))
+    }
+
+    @Test("CRLF newlines and long single-line thinking bursts freeze preview and title cleanly")
+    func thinkingPreviewAndTitleHandleCRLFAndLongSingleLines() {
+        var crlf = StreamTurnReducer()
+        crlf.apply(StreamEventPayload(eventType: "thinking_delta", text: "标题行\r\n第二行\r\n第三行\r\n第四行\r\n第五行"), nowMs: 1000)
+        #expect(crlf.latestThinkingTitle == "标题行")
+        #expect(StreamTurnReducer.hasFinalizedThinkingTitle(in: "标题行\r\n第二行"))
+        let capped = crlf.collapsedThinkingText(maxLines: 4, maxCharacters: 600)
+        #expect(capped == "标题行\r\n第二行\r\n第三行\r\n第四行\r\n第五行")
+        crlf.apply(StreamEventPayload(eventType: "thinking_delta", text: "\r\n第六行\r\n第七行"), nowMs: 1010)
+        #expect(crlf.collapsedThinkingText(maxLines: 4, maxCharacters: 600) == capped)
+
+        let over256 = String(repeating: "x", count: 300)
+        #expect(StreamTurnReducer.hasFinalizedThinkingTitle(in: over256))
+        #expect(StreamTurnReducer.extractThinkingTitle(from: String(repeating: " ", count: 300) + "后续标题") == "后续标题")
+        #expect(StreamTurnReducer.extractThinkingTitle(from: "  \r\n  **  #  \r\n  真实标题\r\n正文") == "真实标题")
+    }
 }
