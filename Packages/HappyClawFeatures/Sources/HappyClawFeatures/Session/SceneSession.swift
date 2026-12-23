@@ -231,7 +231,22 @@ public final class SceneSession: Identifiable {
 
     public var activeReducer: StreamTurnReducer {
         guard let key = activeSessionKey else { return StreamTurnReducer() }
-        return store.reducerBySessionKey[key] ?? StreamTurnReducer()
+        return store.sharedData.liveTurnCell(for: key).reducer
+    }
+
+    var activeLiveTurnState: ChatLiveTurnState {
+        guard let key = activeSessionKey else { return ChatLiveTurnState() }
+        return store.sharedData.liveTurnCell(for: key).turnState
+    }
+
+    var activeLiveTurnDelta: ChatLiveTurnDelta {
+        guard let key = activeSessionKey else { return ChatLiveTurnDelta(reducer: StreamTurnReducer()) }
+        return store.sharedData.liveTurnCell(for: key).scrollDelta
+    }
+
+    var activeLiveRunStatus: ChatLiveRunStatusState {
+        guard let key = activeSessionKey else { return ChatLiveRunStatusState() }
+        return store.sharedData.liveTurnCell(for: key).statusState
     }
 
     public var activeFollowUps: [QueuedFollowUp] {
@@ -281,7 +296,8 @@ public final class SceneSession: Identifiable {
     }
 
     public var activeTodos: [TodoItem] {
-        if !activeReducer.todos.isEmpty { return activeReducer.todos }
+        let liveTodos = activeSessionKey.map { store.sharedData.liveTurnCell(for: $0).todos } ?? []
+        if !liveTodos.isEmpty { return liveTodos }
         for message in activeMessages.reversed() {
             if !message.isFromMe { break }
             for step in (message.steps ?? []).reversed() where step.toolName == "TodoWrite" {

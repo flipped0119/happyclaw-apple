@@ -210,18 +210,18 @@ enum HCStreamingElapsedFormatter {
 /// Floating RunStatusBar pill matching Web's live phase + elapsed timer badge above the composer.
 struct RunStatusBar: View {
     @Environment(\.hcPalette) private var palette
-    let reducer: StreamTurnReducer
+    let status: ChatLiveRunStatusState
     var isStopping: Bool = false
 
     private var statusColor: Color {
         if isStopping { return palette.warning }
-        if reducer.isInterrupted { return palette.textMuted }
+        if status.isInterrupted { return palette.textMuted }
         return palette.accent
     }
 
     private var labelText: String {
         if isStopping { return "正在停止…" }
-        return reducer.phaseLabel
+        return status.phaseLabel
     }
 
     var body: some View {
@@ -230,13 +230,13 @@ struct RunStatusBar: View {
                 .fill(statusColor)
                 .frame(width: 7, height: 7)
                 .fixedSize()
-                .accessibilityLabel(isStopping ? "正在停止" : (reducer.isInterrupted ? "已停止" : "运行中"))
+                .accessibilityLabel(isStopping ? "正在停止" : (status.isInterrupted ? "已停止" : "运行中"))
             Text(labelText)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(palette.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            RunStatusElapsedText(startedAt: reducer.runStartedAt, frozenAt: reducer.interruptedAt)
+            RunStatusElapsedText(startedAt: status.runStartedAt, frozenAt: status.interruptedAt)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)

@@ -163,6 +163,14 @@ public struct StreamTurnReducer: Sendable, Equatable {
         steps.filter { $0.kind == .tool && $0.status == .running }
     }
 
+    /// Whether any thinking step in this turn contains non-whitespace text (zero allocation).
+    public var hasThinkingText: Bool {
+        steps.contains { step in
+            guard step.kind == .thinking, let text = step.text else { return false }
+            return text.contains { !$0.isWhitespace }
+        }
+    }
+
     /// Concatenated reasoning text across all thinking steps in this turn.
     public var combinedThinkingText: String {
         steps
@@ -170,6 +178,55 @@ public struct StreamTurnReducer: Sendable, Equatable {
             .compactMap { $0.text?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: "\n\n")
+    }
+
+    /// Bounded prefix of the reasoning text for collapsed live rendering.
+    /// Stops at `maxLines + 1` lines or `maxCharacters` characters (whichever comes first)
+    /// so later `thinking_delta` chunks produce an identical string and avoid re-laying out
+    /// text that `.lineLimit(maxLines)` clips away anyway.
+    public func collapsedThinkingText(maxLines: Int, maxCharacters: Int) -> String {
+        guard maxLines > 0, maxCharacters > 0 else { return "" }
+        let lineBudget = maxLines + 1
+        var result = ""
+        result.reserveCapacity(min(maxCharacters, 256))
+        var lineCount = 0
+        var charCount = 0
+        var stepIndex = 0
+
+        for step in steps where step.kind == .thinking {
+            guard let raw = step.text else { continue }
+            guard let firstNonWS = raw.firstIndex(where: { !$0.isWhitespace }),
+                  let lastNonWS = raw.lastIndex(where: { !$0.isWhitespace }) else { continue }
+            let trimmed = raw[firstNonWS...lastNonWS]
+
+            if stepIndex > 0 {
+                let separator = "\n\n"
+                if charCount + separator.count >= maxCharacters || lineCount + 2 > lineBudget {
+                    return result
+                }
+                result.append(separator)
+                charCount += separator.count
+                lineCount += 2
+            } else {
+                lineCount = 1
+            }
+            stepIndex += 1
+
+            for ch in trimmed {
+                if charCount >= maxCharacters {
+                    return result
+                }
+                if ch.isNewline {
+                    lineCount += 1
+                    if lineCount > lineBudget {
+                        return result
+                    }
+                }
+                result.append(ch)
+                charCount += 1
+            }
+        }
+        return result
     }
 
     /// Latest non-empty reasoning title across thinking steps.
@@ -317,9 +374,13 @@ public struct StreamTurnReducer: Sendable, Equatable {
             awaitingModel = false
             if let idx = lastOpenThinkingIndex() {
                 // Appended in place: rebuilding the whole thinking text per delta made a long burst O(n²).
+                let existingTitle = steps[idx].title
+                let shouldUpdateTitle = existingTitle == nil || !Self.hasFinalizedThinkingTitle(in: steps[idx].text ?? "")
                 if steps[idx].text == nil { steps[idx].text = "" }
                 steps[idx].text?.append(delta)
-                if let text = steps[idx].text { steps[idx].title = Self.extractThinkingTitle(from: text) }
+                if shouldUpdateTitle, let text = steps[idx].text {
+                    steps[idx].title = Self.extractThinkingTitle(from: text)
+                }
             } else {
                 steps.append(
                     StreamingStep(
@@ -650,23 +711,69 @@ public struct StreamTurnReducer: Sendable, Equatable {
         steps[idx].durationMs = durationMs ?? max(0, Int(nowMs - steps[idx].at))
     }
 
-    public static func extractThinkingTitle(from text: String) -> String? {
-        // Lazy: stops at the first non-empty line, so the cost does not grow with the thinking text.
-        var rest = text[...]
-        while !rest.isEmpty {
-            let lineEnd = rest.firstIndex(of: "\n") ?? rest.endIndex
-            let rawLine = rest[..<lineEnd]
-            rest = lineEnd < rest.endIndex ? rest[rest.index(after: lineEnd)...] : rest[rest.endIndex...]
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty else { continue }
-            let cleaned = line
+    /// Upper bound on how many characters of the first non-empty line `extractThinkingTitle` inspects.
+    /// Avoids O(n²) scans when a reasoning burst emits thousands of characters before its first newline.
+    private static let thinkingTitleScanLimit = 256
+
+    /// Scans at most `thinkingTitleScanLimit` characters past leading whitespace/empty lines to find
+    /// the first non-empty title line without ever scanning the tail of a long single-line burst.
+    private static func scanThinkingTitleLine(in text: String) -> (cleaned: String, isFinalized: Bool)? {
+        var idx = text.startIndex
+        var totalScanned = 0
+        let maxTotalScan = thinkingTitleScanLimit * 4
+
+        while idx < text.endIndex && totalScanned < maxTotalScan {
+            // Skip leading whitespace and blank lines.
+            while idx < text.endIndex && totalScanned < maxTotalScan && text[idx].isWhitespace {
+                idx = text.index(after: idx)
+                totalScanned += 1
+            }
+            guard idx < text.endIndex && totalScanned < maxTotalScan else { return nil }
+
+            let lineStart = idx
+            var lineScanned = 0
+            var hitNewline = false
+            while idx < text.endIndex && lineScanned < thinkingTitleScanLimit && totalScanned < maxTotalScan {
+                if text[idx].isNewline {
+                    hitNewline = true
+                    break
+                }
+                idx = text.index(after: idx)
+                lineScanned += 1
+                totalScanned += 1
+            }
+            let lineEnd = idx
+            if hitNewline {
+                idx = text.index(after: idx)
+                totalScanned += 1
+            }
+
+            let cleaned = text[lineStart..<lineEnd]
                 .replacingOccurrences(of: "**", with: "")
                 .replacingOccurrences(of: "#", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !cleaned.isEmpty {
-                return cleaned.count > 60 ? String(cleaned.prefix(59)) + "…" : cleaned
+                let finalized = hitNewline || lineScanned >= thinkingTitleScanLimit
+                return (cleaned, finalized)
+            }
+            // If this line was only markers (`**` / `#`) without a newline, wait for more deltas unless capped.
+            if !hitNewline {
+                return nil
             }
         }
         return nil
+    }
+
+    /// True once the first non-empty title line is complete (terminated by a newline or reaching
+    /// `thinkingTitleScanLimit`), so later `thinking_delta` chunks cannot change the extracted title.
+    static func hasFinalizedThinkingTitle(in text: String) -> Bool {
+        scanThinkingTitleLine(in: text)?.isFinalized ?? false
+    }
+
+    public static func extractThinkingTitle(from text: String) -> String? {
+        guard let cleaned = scanThinkingTitleLine(in: text)?.cleaned, !cleaned.isEmpty else {
+            return nil
+        }
+        return cleaned.count > 60 ? String(cleaned.prefix(59)) + "…" : cleaned
     }
 }

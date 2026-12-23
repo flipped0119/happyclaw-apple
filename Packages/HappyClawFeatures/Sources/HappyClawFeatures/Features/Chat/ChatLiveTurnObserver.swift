@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 import HappyClawKit
 
@@ -5,9 +6,9 @@ import HappyClawKit
 ///
 /// The reducer is a value that changes on every streamed token. Reading it in
 /// `ChatFeatureView.body` re-evaluated the whole page (the message window, the composer dock)
-/// per token. `ChatLiveTurnObserver` reads it in a leaf and republishes only these flags, so
-/// the page re-renders on transitions; the live row and the status bar read the reducer
-/// themselves.
+/// per token. `ChatLiveTurnObserver` reads narrow slices from the active session's `LiveTurnCell`
+/// and republishes only these flags, so background sessions and `thinking_delta` chunks never
+/// invalidate the page or unrelated leaf views.
 struct ChatLiveTurnState: Equatable {
     var isVisible = false
     var isActivelyRunning = false
@@ -33,7 +34,57 @@ struct ChatLiveTurnDelta: Equatable {
     }
 }
 
-/// Invisible leaf that owns the per-token dependency on the active reducer.
+/// Narrow projection consumed by `RunStatusBar` so `thinking_delta` and `text_delta` updates
+/// that leave the phase and timestamps unchanged do not invalidate the floating pill.
+struct ChatLiveRunStatusState: Equatable {
+    var phaseLabel = "思考中"
+    var isInterrupted = false
+    var runStartedAt: Date?
+    var interruptedAt: Date?
+
+    init() {}
+
+    init(reducer: StreamTurnReducer) {
+        phaseLabel = reducer.phaseLabel
+        isInterrupted = reducer.isInterrupted
+        runStartedAt = reducer.runStartedAt
+        interruptedAt = reducer.interruptedAt
+    }
+}
+
+/// Per-session observable live-turn slot so mutations in one session never notify observers
+/// bound to another session, and narrow leaf views subscribe only to the slice they display.
+@MainActor
+@Observable
+final class LiveTurnCell {
+    private(set) var reducer: StreamTurnReducer
+    private(set) var turnState: ChatLiveTurnState
+    private(set) var scrollDelta: ChatLiveTurnDelta
+    private(set) var todos: [TodoItem]
+    private(set) var statusState: ChatLiveRunStatusState
+
+    init(reducer: StreamTurnReducer = StreamTurnReducer()) {
+        self.reducer = reducer
+        self.turnState = ChatLiveTurnState(reducer: reducer)
+        self.scrollDelta = ChatLiveTurnDelta(reducer: reducer)
+        self.todos = reducer.todos
+        self.statusState = ChatLiveRunStatusState(reducer: reducer)
+    }
+
+    func update(with next: StreamTurnReducer) {
+        guard reducer != next else { return }
+        reducer = next
+        let nextTurnState = ChatLiveTurnState(reducer: next)
+        if turnState != nextTurnState { turnState = nextTurnState }
+        let nextDelta = ChatLiveTurnDelta(reducer: next)
+        if scrollDelta != nextDelta { scrollDelta = nextDelta }
+        if todos != next.todos { todos = next.todos }
+        let nextStatus = ChatLiveRunStatusState(reducer: next)
+        if statusState != nextStatus { statusState = nextStatus }
+    }
+}
+
+/// Invisible leaf that owns the narrow dependency on the active session's live turn transitions.
 struct ChatLiveTurnObserver: View {
     @Environment(SceneSession.self) private var scene
     @Binding var state: ChatLiveTurnState
@@ -41,18 +92,19 @@ struct ChatLiveTurnObserver: View {
     var onDelta: () -> Void
 
     var body: some View {
-        let reducer = scene.activeReducer
+        let turnState = scene.activeLiveTurnState
+        let delta = scene.activeLiveTurnDelta
         Color.clear
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
-            .onChange(of: ChatLiveTurnState(reducer: reducer), initial: true) { _, value in
+            .onChange(of: turnState, initial: true) { _, value in
                 if state != value { state = value }
             }
-            .onChange(of: ChatLiveTurnDelta(reducer: reducer)) { _, _ in onDelta() }
+            .onChange(of: delta) { _, _ in onDelta() }
     }
 }
 
-/// The live turn row, reading the reducer in its own body.
+/// The live turn row, reading the active session's reducer in its own body.
 struct ChatLiveStreamingTurnRow: View {
     @Environment(SceneSession.self) private var scene
 
@@ -65,11 +117,11 @@ struct ChatLiveStreamingTurnRow: View {
     }
 }
 
-/// The floating run status, reading the reducer in its own body.
+/// The floating run status, reading only phase/timestamps in its own body.
 struct ChatLiveRunStatusBar: View {
     @Environment(SceneSession.self) private var scene
 
     var body: some View {
-        RunStatusBar(reducer: scene.activeReducer, isStopping: scene.isActiveSessionStopping)
+        RunStatusBar(status: scene.activeLiveRunStatus, isStopping: scene.isActiveSessionStopping)
     }
 }

@@ -15,7 +15,6 @@ struct StreamingTurnRow: View {
     let reducer: StreamTurnReducer
     var isStopping: Bool = false
     var sessionKey: String? = nil
-    @State private var expandFullThinking = false
     @State private var localToolsCollapsed = false
 
     private var liveTurnScope: String? {
@@ -155,9 +154,27 @@ struct StreamingTurnRow: View {
                 }
             }
 
-            // Live Thinking Card (stable across deltas and tool calls; never flickers away)
-            if reducer.isThinkingActive || !reducer.combinedThinkingText.isEmpty {
-                liveThinkingCard
+            // Live Thinking Card (stable across deltas and tool calls; never flickers away).
+            // Equatable leaf skips body re-evaluation when collapsed preview and header metadata are unchanged.
+            let isThinkingActive = reducer.isThinkingActive
+            let hasThinkingText = reducer.hasThinkingText
+            if isThinkingActive || hasThinkingText {
+                let collapsedText = hasThinkingText
+                    ? reducer.collapsedThinkingText(
+                        maxLines: ChatTraceStyle.collapsedThinkingLines,
+                        maxCharacters: ChatTraceStyle.collapsedThinkingMaxCharacters
+                    )
+                    : ""
+                StreamingThinkingCard(
+                    isRunning: isThinkingActive,
+                    totalDurationMs: reducer.totalThinkingDurationMs,
+                    activeThinkingStartedAt: activeThinkingStep.map { Date(timeIntervalSince1970: $0.at / 1000.0) } ?? reducer.runStartedAt,
+                    summaryTitle: reducer.latestThinkingTitle,
+                    collapsedText: collapsedText,
+                    hasText: hasThinkingText,
+                    sessionKey: sessionKey
+                )
+                .equatable()
             }
 
             // Live Tool / Task / Commentary Steps
@@ -200,13 +217,40 @@ struct StreamingTurnRow: View {
                     .opacity(HCPlatform.isMac ? 0 : 1)
             )
     }
+}
 
-    private var liveThinkingCard: some View {
-        let thinkingText = reducer.combinedThinkingText
-        let isRunning = reducer.isThinkingActive
-        let summaryTitle = reducer.latestThinkingTitle
+/// Equatable live thinking card.
+///
+/// While collapsed, only receives a bounded preview (`collapsedThinkingText`), so once the preview
+/// fills `collapsedThinkingLines` later `thinking_delta` chunks produce identical props and skip
+/// `body` (and CoreText re-layout) completely. While expanded, `StreamingThinkingExpandedText`
+/// reads the full text directly from the active session's `LiveTurnCell`.
+private struct StreamingThinkingCard: View, Equatable {
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.chatRowPin) private var rowPin
+    @State private var expandFullThinking = false
 
-        return VStack(alignment: .leading, spacing: 8) {
+    let isRunning: Bool
+    let totalDurationMs: Int?
+    let activeThinkingStartedAt: Date?
+    let summaryTitle: String?
+    let collapsedText: String
+    let hasText: Bool
+    let sessionKey: String?
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.isRunning == rhs.isRunning
+            && lhs.totalDurationMs == rhs.totalDurationMs
+            && lhs.activeThinkingStartedAt == rhs.activeThinkingStartedAt
+            && lhs.summaryTitle == rhs.summaryTitle
+            && lhs.collapsedText == rhs.collapsedText
+            && lhs.hasText == rhs.hasText
+            && lhs.sessionKey == rhs.sessionKey
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
             Button {
                 rowPin?.hold()
                 withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
@@ -218,14 +262,8 @@ struct StreamingTurnRow: View {
                         .font(ChatTraceStyle.caption.weight(.semibold))
                         .foregroundStyle(palette.accent)
                     if isRunning {
-                        let startDate: Date = {
-                            if let atMs = activeThinkingStep?.at {
-                                return Date(timeIntervalSince1970: atMs / 1000.0)
-                            }
-                            return reducer.runStartedAt ?? Date()
-                        }()
-                        HCElapsedTimerLabel(startedAt: startDate, prefix: "思考中")
-                    } else if let ms = reducer.totalThinkingDurationMs, ms > 0 {
+                        HCElapsedTimerLabel(startedAt: activeThinkingStartedAt ?? Date(), prefix: "思考中")
+                    } else if let ms = totalDurationMs, ms > 0 {
                         Text("已思考 \(formatDuration(ms))")
                             .font(ChatTraceStyle.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(palette.textSecondary)
@@ -244,7 +282,7 @@ struct StreamingTurnRow: View {
 
                     Spacer(minLength: 4)
 
-                    if !thinkingText.isEmpty {
+                    if hasText {
                         Text(expandFullThinking ? "收起" : "查看全部")
                             .font(ChatTraceStyle.caption2.weight(.medium))
                             .foregroundStyle(palette.accent)
@@ -256,13 +294,17 @@ struct StreamingTurnRow: View {
             }
             .buttonStyle(.plain)
 
-            if !thinkingText.isEmpty {
-                Text(thinkingText)
-                    .font(ChatTraceStyle.caption)
-                    .foregroundStyle(palette.textSecondary)
-                    .lineSpacing(3.5)
-                    .lineLimit(expandFullThinking ? nil : ChatTraceStyle.collapsedThinkingLines)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if hasText {
+                if expandFullThinking {
+                    StreamingThinkingExpandedText(sessionKey: sessionKey, fallbackText: collapsedText)
+                } else {
+                    Text(collapsedText)
+                        .font(ChatTraceStyle.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .lineSpacing(3.5)
+                        .lineLimit(ChatTraceStyle.collapsedThinkingLines)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
         .chatTraceContainer(highlighted: isRunning, translucent: true)
@@ -277,5 +319,27 @@ struct StreamingTurnRow: View {
         let mins = Int(seconds) / 60
         let rem = Int(seconds) % 60
         return "\(mins)m \(rem)s"
+    }
+}
+
+/// Reads full thinking text from the session's `LiveTurnCell` only while the thinking card is expanded.
+private struct StreamingThinkingExpandedText: View {
+    @Environment(SceneSession.self) private var scene
+    @Environment(\.hcPalette) private var palette
+    let sessionKey: String?
+    let fallbackText: String
+
+    var body: some View {
+        let fullText: String = {
+            if let key = sessionKey {
+                return scene.store.sharedData.liveTurnCell(for: key).reducer.combinedThinkingText
+            }
+            return fallbackText
+        }()
+        Text(fullText)
+            .font(ChatTraceStyle.caption)
+            .foregroundStyle(palette.textSecondary)
+            .lineSpacing(3.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
