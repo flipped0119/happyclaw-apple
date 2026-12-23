@@ -103,6 +103,10 @@ struct CodeBlockChunkTests {
         let mermaidParts = HCAnswerParts.split(mermaid)
         #expect(mermaidParts.allSatisfy { $0.code == nil })
         #expect(mermaidParts.isEmpty || mermaidParts.map(\.markdown).joined(separator: "\n\n") == mermaid)
+        let mermaidWithArgs = [intro, fence(codeLines(100, prefix: "A --> B"), info: "mermaid title=\"arch\""), outro, intro].joined(separator: "\n\n")
+        #expect(HCAnswerParts.split(mermaidWithArgs).allSatisfy { $0.code == nil })
+        let mermaidWithTab = [intro, fence(codeLines(100, prefix: "A --> B"), info: "mermaid\ttitle=arch"), outro, intro].joined(separator: "\n\n")
+        #expect(HCAnswerParts.split(mermaidWithTab).allSatisfy { $0.code == nil })
         #expect(!HCAnswerParts.split(mermaid.replacingOccurrences(of: " Mermaid ", with: "js")).allSatisfy { $0.code == nil })
     }
 

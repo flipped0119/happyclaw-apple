@@ -76,6 +76,7 @@ struct ChatRowActionPresenter: ViewModifier {
     @Environment(SceneSession.self) private var scene: SceneSession?
     @Binding var action: ChatRowAction?
     @State private var presentedImage: ChatImagePreviewRequest?
+    @State private var presentedMermaid: HCMermaidFullscreenRequest?
     @State private var fileCoordinator = ChatFileAttachmentCoordinator()
     @State private var hostWindowBox = HCWindowBox()
 
@@ -105,6 +106,7 @@ struct ChatRowActionPresenter: ViewModifier {
                 }
             })
             .environment(\.chatImagePreviewHandler, ChatImagePreviewHandler { presentedImage = $0 })
+            .environment(\.chatMermaidPreviewHandler, ChatMermaidPreviewHandler { presentedMermaid = $0 })
             .environment(\.chatFileAttachmentCoordinator, fileCoordinator)
             .quickLookPreview($fileCoordinator.quickLookURL)
             .fileExporter(
@@ -143,8 +145,14 @@ struct ChatRowActionPresenter: ViewModifier {
                 fileCoordinator.handleSessionChange()
             }
             .onChange(of: store.loginGeneration) { _, _ in
+                action = nil
                 presentedImage = nil
+                presentedMermaid = nil
                 fileCoordinator.resetAll()
+            }
+            .sheet(item: $presentedMermaid) { request in
+                HCMermaidFullscreenSheet(request: request)
+                    .id(request.id)
             }
             .sheet(item: item { $0.previewTarget != nil }) { item in
                 if let target = item.previewTarget {
@@ -179,7 +187,7 @@ struct ChatRowActionPresenter: ViewModifier {
         let store = self.store
         let scene = self.scene
         let windowBox = self.hostWindowBox
-        let hasLocalModal = { self.action != nil || self.presentedImage != nil }
+        let hasLocalModal = { self.action != nil || self.presentedImage != nil || self.presentedMermaid != nil }
         fileCoordinator.hooks = ChatFileAttachmentCoordinator.Hooks(
             download: { target in await store.downloadReviewFile(target) },
             isTargetCurrent: { target in store.reviewIsCurrent(target) },

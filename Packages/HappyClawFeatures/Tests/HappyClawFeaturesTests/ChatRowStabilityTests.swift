@@ -53,6 +53,8 @@ struct ChatRowStabilityTests {
         #expect(HCMermaidParseMemo.parsed(source).edges.count == first.edges.count)
 
         let huge = "graph TD\n" + String(repeating: "A-->B\n", count: 4_000)
-        #expect(HCMermaidParseMemo.parsed(huge).edges.isEmpty)
+        let hugeParsed = HCMermaidParseMemo.parsed(huge)
+        #expect(hugeParsed.edges.isEmpty)
+        #expect(hugeParsed.isOversized)
     }
 }

@@ -369,7 +369,7 @@ struct HCShareCardCodeBlock: View {
 
     private var label: String {
         let trimmed = language.trimmingCharacters(in: .whitespaces)
-        if trimmed.lowercased() == "mermaid" { return "mermaid · 源码" }
+        if HCMermaidParser.isMermaidLanguage(trimmed) { return "mermaid · 源码" }
         return trimmed.isEmpty ? "code" : trimmed
     }
 
