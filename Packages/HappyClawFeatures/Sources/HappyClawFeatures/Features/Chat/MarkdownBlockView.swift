@@ -114,7 +114,7 @@ struct MarkdownProseText: View {
         case let .codeBlock(_, language, _):
             // Regular code blocks use `HCNativeAttributedText` (which reads `messageMenuProvider`);
             // diff/patch blocks keep text selection without lifting a large multi-line block.
-            return language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "mermaid"
+            return HCMermaidParser.isMermaidLanguage(language)
         default:
             return true
         }
@@ -323,8 +323,8 @@ struct MarkdownBlockView: View, Equatable {
                     Text(language).font(.caption).foregroundStyle(palette.textMuted)
                     HighlightedCodeText(code: code, language: language).font(palette.codeFont)
                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(palette.codeBackground)
-            } else if language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "mermaid" {
-                HCMermaidDiagramCard(source: code)
+            } else if HCMermaidParser.isMermaidLanguage(language) {
+                HCMermaidDiagramCard(source: code, isStreaming: isStreaming && !sealed)
             } else {
                 MarkdownCodeBlockView(
                     language: language, code: code, deferHighlighting: !allowSelection, browserURL: browserURL,
@@ -471,7 +471,7 @@ struct MarkdownCodeBlockView: View {
                 }
             })
 
-            if language.lowercased() == "mermaid" {
+            if HCMermaidParser.isMermaidLanguage(language) {
                 MarkdownSourceFallback(source: code, title: "Mermaid 源码", browserURL: browserURL).padding(12)
             } else if palette.wrapsCodeLines {
                 codeBodyView(collapsed: collapsed)

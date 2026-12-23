@@ -153,7 +153,7 @@ public enum HCAnswerParts {
         guard chunk.kind == .code, chunk.cuttable, n + 1 == chunks.count || chunks[n + 1].cuttable,
               let first = chunk.range.first, let fence = Fence.opening(lines[first]),
               // A Mermaid fence is drawn as one diagram, not as code: it stays whole.
-              fenceLanguage(lines[first]).lowercased() != "mermaid" else { return nil }
+              fenceLanguage(lines[first]).split(whereSeparator: { $0.isWhitespace }).first?.lowercased() != "mermaid" else { return nil }
         let last = chunk.range.upperBound - 1
         let closed = last > first && fence.isClosed(by: lines[last].trimmingCharacters(in: .whitespaces))
         let body = chunk.range.count - 1 - (closed ? 1 : 0)
