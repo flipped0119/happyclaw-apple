@@ -8,7 +8,7 @@
     "slot": true
   },
   "test": {
-    "run": ["bash", "-c", "pkg=\"${1:?usage: dev test <package, e.g. HappyClawKit> [swift test options]}\"; shift; exec swift test --package-path \"Packages/$pkg\" \"$@\"", "test"],
+    "run": ["bash", "-c", "pkg=\"${1#Packages/}\"; if [ ! -f \"Packages/$pkg/Package.swift\" ]; then echo \"error: usage: dev test <package, e.g. HappyClawKit> [swift test options]; add --no-slot when recording snapshots\" >&2; exit 2; fi; shift; exec swift test --package-path \"Packages/$pkg\" \"$@\"", "test"],
     "slot": true
   },
   "check": { "run": ["bash", "ci/run_all_tests.sh"] }
