@@ -241,6 +241,34 @@ struct InteractionAndMultiTaskTests {
         #expect(decoded.seq == 7)
     }
 
+    @Test("Delegated tasks strip collapses by default when empty, ended-only, or over autoExpandItemLimit, and orders open items first")
+    func delegatedStripDefaultCollapseSummaryAndOrder() {
+        let open1 = WorkItem(id: "o1", title: "运行 1", status: "open", origin: "delegated", originAgentId: "s1", seq: 2)
+        let open2 = WorkItem(id: "o2", title: "运行 2", status: "open", origin: "delegated", originAgentId: "s1", seq: 4)
+        let open3 = WorkItem(id: "o3", title: "运行 3", status: "open", origin: "delegated", originAgentId: "s1", seq: 5)
+        let ended1 = WorkItem(id: "e1", title: "结束 1", status: "completed", origin: "delegated", originAgentId: "s1", seq: 1)
+        let ended2 = WorkItem(id: "e2", title: "结束 2", status: "stopped", origin: "delegated", originAgentId: "s1", seq: 3)
+
+        // Default expansion policy
+        #expect(!HCMultiTaskDelegationPolicy.shouldDefaultExpand(items: []))
+        #expect(HCMultiTaskDelegationPolicy.shouldDefaultExpand(items: [open1]))
+        #expect(HCMultiTaskDelegationPolicy.shouldDefaultExpand(items: [ended1, open1]))
+        #expect(!HCMultiTaskDelegationPolicy.shouldDefaultExpand(items: [ended1]))
+        #expect(!HCMultiTaskDelegationPolicy.shouldDefaultExpand(items: [ended1, ended2]))
+        #expect(!HCMultiTaskDelegationPolicy.shouldDefaultExpand(items: [open1, open2, open3]))
+        #expect(!HCMultiTaskDelegationPolicy.shouldDefaultExpand(items: [ended1, open1, ended2]))
+
+        // Header summary text
+        #expect(HCMultiTaskDelegationPolicy.stripSummaryText(items: []) == nil)
+        #expect(HCMultiTaskDelegationPolicy.stripSummaryText(items: [open1, open2]) == "2 个进行中")
+        #expect(HCMultiTaskDelegationPolicy.stripSummaryText(items: [ended1, ended2]) == "2 个已结束")
+        #expect(HCMultiTaskDelegationPolicy.stripSummaryText(items: [ended1, open1, ended2]) == "1 个进行中 · 2 个已结束")
+
+        // Display ordering puts open items first while keeping seq order within each group
+        let ordered = HCMultiTaskDelegationPolicy.orderedForStripDisplay([ended1, open1, ended2, open2])
+        #expect(ordered.map(\.id) == ["o1", "o2", "e1", "e2"])
+    }
+
     @Test("loadWorkspaceWorkItems surfaces non-cancel errors, signs out on 401, and rejects stale out-of-order responses", .timeLimit(.minutes(1)))
     @MainActor
     func loadWorkspaceWorkItemsErrorHandlingAndOutOfOrderGuard() async throws {

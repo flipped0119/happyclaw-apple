@@ -205,6 +205,46 @@ public enum HCMultiTaskDelegationPolicy {
     public static func shouldShowSessionInFeed(_ session: SessionInfo, isSearching: Bool) -> Bool {
         isSearching || !SessionFeedVisibility.isWorkItem(session)
     }
+
+    /// Maximum items for which the bottom delegation strip opens expanded automatically.
+    /// Beyond this count (or when every item has already ended) the strip starts collapsed
+    /// so it never crowds out the conversation transcript.
+    public static let autoExpandItemLimit = 2
+
+    /// Whether the delegation strip should start expanded when entering a session.
+    public static func shouldDefaultExpand(items: [WorkItem]) -> Bool {
+        guard !items.isEmpty, items.count <= autoExpandItemLimit else { return false }
+        return items.contains { !WorkItemPolicy.isEnded($0) }
+    }
+
+    /// Compact summary badge text shown in the strip header regardless of collapse state.
+    public static func stripSummaryText(items: [WorkItem]) -> String? {
+        guard !items.isEmpty else { return nil }
+        let openCount = items.filter { !WorkItemPolicy.isEnded($0) }.count
+        let endedCount = items.count - openCount
+        if openCount > 0 && endedCount > 0 {
+            return "\(openCount) 个进行中 · \(endedCount) 个已结束"
+        }
+        if openCount > 0 {
+            return "\(openCount) 个进行中"
+        }
+        return "\(endedCount) 个已结束"
+    }
+
+    /// Orders open items ahead of ended ones for display inside the bounded scroll strip,
+    /// keeping the original `seq`/`id` order within each group.
+    public static func orderedForStripDisplay(_ items: [WorkItem]) -> [WorkItem] {
+        var open: [WorkItem] = []
+        var ended: [WorkItem] = []
+        for item in items {
+            if WorkItemPolicy.isEnded(item) {
+                ended.append(item)
+            } else {
+                open.append(item)
+            }
+        }
+        return open + ended
+    }
 }
 
 
