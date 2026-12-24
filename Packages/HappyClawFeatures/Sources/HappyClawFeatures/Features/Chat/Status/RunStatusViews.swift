@@ -12,20 +12,27 @@ struct DelegatedTasksStripView: View {
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isExpanded = true
+    /// Manual toggle override scoped to the active session; `nil` follows `HCMultiTaskDelegationPolicy.shouldDefaultExpand`.
+    @State private var expandedOverride: Bool?
     @State private var itemPendingStop: WorkItem?
+
+    private static let maxExpandedListHeight: CGFloat = 220
+    private static let inlineScrollThreshold = 3
 
     var body: some View {
         let account = scene.accountSession
         let items = scene.activeSessionDelegations
         let loadError = scene.workspaceWorkItemsError
         if !items.isEmpty || loadError != nil {
-            let openCount = items.filter { !WorkItemPolicy.isEnded($0) }.count
-            VStack(alignment: .leading, spacing: 6) {
+            let isExpanded = expandedOverride ?? HCMultiTaskDelegationPolicy.shouldDefaultExpand(items: items)
+            let summaryText = HCMultiTaskDelegationPolicy.stripSummaryText(items: items)
+            let hasOpen = items.contains { !WorkItemPolicy.isEnded($0) }
+            let orderedItems = isExpanded ? HCMultiTaskDelegationPolicy.orderedForStripDisplay(items) : []
+            VStack(alignment: .leading, spacing: isExpanded || loadError != nil ? 6 : 0) {
                 HStack(spacing: 6) {
                     Button {
                         withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                            isExpanded.toggle()
+                            expandedOverride = !isExpanded
                         }
                     } label: {
                         HStack(spacing: 6) {
@@ -35,20 +42,28 @@ struct DelegatedTasksStripView: View {
                             Text("后台任务")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(palette.textSecondary)
-                            if openCount > 0 {
-                                Text("· \(openCount) 个进行中")
+                                .fixedSize()
+                            if let summaryText {
+                                Text("· \(summaryText)")
                                     .font(.caption2.monospacedDigit().weight(.medium))
-                                    .foregroundStyle(palette.accent)
+                                    .foregroundStyle(hasOpen ? palette.accent : palette.textMuted)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
                             }
                             Spacer(minLength: 4)
-                            Image(systemName: "chevron.right")
-                                .hcFont(.micro, weight: .semibold)
-                                .foregroundStyle(palette.textMuted)
-                                .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            if !items.isEmpty {
+                                Image(systemName: "chevron.right")
+                                    .hcFont(.micro, weight: .semibold)
+                                    .foregroundStyle(palette.textMuted)
+                                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            }
                         }
+                        .frame(minHeight: 32)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(items.isEmpty)
+                    .accessibilityLabel(isExpanded ? "收起后台任务列表" : "展开后台任务列表")
 
                     Button {
                         HCHaptics.light()
@@ -57,8 +72,8 @@ struct DelegatedTasksStripView: View {
                         Text("全部")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(palette.accent)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 2)
+                            .padding(.horizontal, 6)
+                            .frame(minHeight: 32)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -87,16 +102,28 @@ struct DelegatedTasksStripView: View {
                     }
                 }
 
-                if isExpanded && !items.isEmpty {
-                    VStack(spacing: 6) {
-                        ForEach(items) { item in
-                            delegationRow(item)
+                if isExpanded && !orderedItems.isEmpty {
+                    if orderedItems.count <= Self.inlineScrollThreshold {
+                        VStack(spacing: 6) {
+                            ForEach(orderedItems) { item in
+                                delegationRow(item)
+                            }
                         }
+                    } else {
+                        ScrollView {
+                            LazyVStack(spacing: 6) {
+                                ForEach(orderedItems) { item in
+                                    delegationRow(item)
+                                }
+                            }
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(height: Self.maxExpandedListHeight)
                     }
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+            .padding(.vertical, 6)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(palette.surface)
@@ -105,6 +132,10 @@ struct DelegatedTasksStripView: View {
                             .strokeBorder(palette.border.opacity(0.65), lineWidth: 0.7)
                     )
             )
+            .onChange(of: scene.activeSessionKey) { _, _ in
+                expandedOverride = nil
+                itemPendingStop = nil
+            }
             .confirmationDialog(
                 "停止后台任务「\(itemPendingStop?.title ?? "")」？",
                 isPresented: Binding(
