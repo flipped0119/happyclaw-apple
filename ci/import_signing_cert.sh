@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Imports a reusable Apple Development PKCS#12 certificate into an isolated temporary
-# macOS keychain so `xcodebuild archive -allowProvisioningUpdates` reuses a fixed
-# certificate instead of minting & revoking a new ephemeral "Created via API" cert
-# on every TestFlight run (which triggers Apple "Certificate Revoked" emails).
+# Imports reusable Apple Development and/or Apple Distribution PKCS#12 certificates into an
+# isolated temporary macOS keychain so `xcodebuild archive` and `xcodebuild -exportArchive`
+# reuse fixed identities with non-interactive `codesign` access (avoiding both ephemeral
+# "Created via API" cert churn and `errSecInternalComponent` against a shared login keychain).
 #
 # Usage:
-#   bash ci/import_signing_cert.sh              # Import from APPLE_DEV_CERT_P12_BASE64 + APPLE_DEV_CERT_PASSWORD
+#   bash ci/import_signing_cert.sh              # Import APPLE_DEV_CERT_P12_BASE64 / APPLE_DIST_CERT_P12_BASE64
 #   bash ci/import_signing_cert.sh --cleanup    # Remove only the temporary signing keychain from disk & search list
 #   bash ci/import_signing_cert.sh --self-test  # End-to-end self-test (including failure cleanup & stale-lock recovery)
 
@@ -211,21 +211,36 @@ import_cert() {
   # Run inside a subshell so an EXIT trap reliably cleans up work_dir, lock, and
   # partial keychain state on ANY `set -e` / signal abort without clobbering caller traps.
   (
-    local p12_b64="${APPLE_DEV_CERT_P12_BASE64:-}"
-    local p12_pass="${APPLE_DEV_CERT_PASSWORD:-}"
+    local dev_b64="${APPLE_DEV_CERT_P12_BASE64:-}"
+    local dev_pass="${APPLE_DEV_CERT_PASSWORD:-}"
+    local dist_b64="${APPLE_DIST_CERT_P12_BASE64:-}"
+    local dist_pass="${APPLE_DIST_CERT_PASSWORD:-}"
 
-    if [ -z "$p12_b64" ]; then
+    if [ -z "$dev_b64" ]; then
       echo "APPLE_DEV_CERT_P12_BASE64 is not configured; falling back to ASC API automatic development signing."
       write_env "USING_FIXED_DEV_CERT=false"
+    else
+      # Mark fixed-cert mode immediately so even if a subsequent step fails, downstream
+      # `if: always()` ephemeral-cert cleanup never revokes the fixed reusable certificate.
+      write_env "USING_FIXED_DEV_CERT=true"
+    fi
+
+    if [ -z "$dist_b64" ]; then
+      write_env "USING_FIXED_DIST_CERT=false"
+    else
+      write_env "USING_FIXED_DIST_CERT=true"
+    fi
+
+    if [ -z "$dev_b64" ] && [ -z "$dist_b64" ]; then
       exit 0
     fi
 
-    # Mark fixed-cert mode immediately so even if a subsequent step fails, downstream
-    # `if: always()` ephemeral-cert cleanup never revokes the fixed reusable certificate.
-    write_env "USING_FIXED_DEV_CERT=true"
-
-    if [ -z "$p12_pass" ]; then
+    if [ -n "$dev_b64" ] && [ -z "$dev_pass" ]; then
       echo "ERROR: APPLE_DEV_CERT_P12_BASE64 is set but APPLE_DEV_CERT_PASSWORD is empty." >&2
+      exit 1
+    fi
+    if [ -n "$dist_b64" ] && [ -z "$dist_pass" ]; then
+      echo "ERROR: APPLE_DIST_CERT_P12_BASE64 is set but APPLE_DIST_CERT_PASSWORD is empty." >&2
       exit 1
     fi
 
@@ -252,19 +267,33 @@ import_cert() {
     work_dir="$(mktemp -d "${tmp_root%/}/happyclaw-cert.XXXXXX")"
     chmod 700 "$work_dir"
 
-    local p12_file="${work_dir}/dev-cert.p12"
     local keychain_pass
     keychain_pass="$(openssl rand -hex 24)"
 
-    if ! printf '%s' "$p12_b64" | tr -d '[:space:]' | base64 --decode > "$p12_file"; then
-      echo "ERROR: Failed to base64-decode APPLE_DEV_CERT_P12_BASE64." >&2
-      exit 1
-    fi
-    chmod 600 "$p12_file"
+    decode_p12() {
+      local b64="$1"
+      local out_file="$2"
+      local label="$3"
+      if ! printf '%s' "$b64" | tr -d '[:space:]' | base64 --decode > "$out_file"; then
+        echo "ERROR: Failed to base64-decode ${label}." >&2
+        exit 1
+      fi
+      chmod 600 "$out_file"
+      if [ ! -s "$out_file" ]; then
+        echo "ERROR: Decoded PKCS#12 file for ${label} is empty." >&2
+        exit 1
+      fi
+    }
 
-    if [ ! -s "$p12_file" ]; then
-      echo "ERROR: Decoded PKCS#12 file is empty." >&2
-      exit 1
+    local dev_p12_file=""
+    local dist_p12_file=""
+    if [ -n "$dev_b64" ]; then
+      dev_p12_file="${work_dir}/dev-cert.p12"
+      decode_p12 "$dev_b64" "$dev_p12_file" "APPLE_DEV_CERT_P12_BASE64"
+    fi
+    if [ -n "$dist_b64" ]; then
+      dist_p12_file="${work_dir}/dist-cert.p12"
+      decode_p12 "$dist_b64" "$dist_p12_file" "APPLE_DIST_CERT_P12_BASE64"
     fi
 
     # Remove any stale keychain at the same path before creating fresh.
@@ -282,12 +311,22 @@ import_cert() {
     # Note: macOS security(1) `import` only supports non-interactive PKCS#12 unlock via `-P`
     # (no stdin/file option exists in Apple's security CLI); OpenSSL serial extraction below uses `-passin stdin`.
     # Restrict ACL to Apple signing tools (no `-A`).
-    security import "$p12_file" \
-      -k "$keychain_path" \
-      -P "$p12_pass" \
-      -T /usr/bin/codesign \
-      -T /usr/bin/security \
-      -T /usr/bin/productbuild >/dev/null
+    if [ -n "$dev_p12_file" ]; then
+      security import "$dev_p12_file" \
+        -k "$keychain_path" \
+        -P "$dev_pass" \
+        -T /usr/bin/codesign \
+        -T /usr/bin/security \
+        -T /usr/bin/productbuild >/dev/null
+    fi
+    if [ -n "$dist_p12_file" ]; then
+      security import "$dist_p12_file" \
+        -k "$keychain_path" \
+        -P "$dist_pass" \
+        -T /usr/bin/codesign \
+        -T /usr/bin/security \
+        -T /usr/bin/productbuild >/dev/null
+    fi
 
     security set-key-partition-list \
       -S apple-tool:,apple:,codesign: \
@@ -296,19 +335,31 @@ import_cert() {
 
     local imported_count
     imported_count="$(security find-certificate -a "$keychain_path" | grep -c '^keychain:' || true)"
-    if [ "${imported_count:-0}" -lt 1 ]; then
-      echo "ERROR: No certificate found in temporary keychain after import." >&2
+    local expected_min=0
+    [ -n "$dev_p12_file" ] && expected_min=$((expected_min + 1))
+    [ -n "$dist_p12_file" ] && expected_min=$((expected_min + 1))
+    if [ "${imported_count:-0}" -lt "$expected_min" ]; then
+      echo "ERROR: Expected at least ${expected_min} certificate(s) in temporary keychain after import, found ${imported_count:-0}." >&2
       exit 1
     fi
 
-    local cert_serial
-    cert_serial="$(extract_cert_serial "$p12_file" "$p12_pass")"
-    if [ -n "$cert_serial" ]; then
-      write_env "PRESERVE_DEV_CERT_SERIAL=${cert_serial}"
+    if [ -n "$dev_p12_file" ]; then
+      local dev_serial
+      dev_serial="$(extract_cert_serial "$dev_p12_file" "$dev_pass")"
+      if [ -n "$dev_serial" ]; then
+        write_env "PRESERVE_DEV_CERT_SERIAL=${dev_serial}"
+      fi
+    fi
+    if [ -n "$dist_p12_file" ]; then
+      local dist_serial
+      dist_serial="$(extract_cert_serial "$dist_p12_file" "$dist_pass")"
+      if [ -n "$dist_serial" ]; then
+        write_env "PRESERVE_DIST_CERT_SERIAL=${dist_serial}"
+      fi
     fi
 
     import_succeeded=true
-    echo "Imported reusable signing certificate into temporary keychain (${imported_count} certificate(s) loaded)."
+    echo "Imported reusable signing certificate(s) into temporary keychain (${imported_count} certificate(s) loaded; dev=$([ -n "$dev_p12_file" ] && echo yes || echo no), dist=$([ -n "$dist_p12_file" ] && echo yes || echo no))."
   )
 }
 
@@ -341,18 +392,27 @@ run_self_test() {
     test_kc="${tmp_dir}/selftest.keychain-db"
     test_lock_dir="${tmp_dir}/stale-test.lock"
 
-    # 1. Empty secret falls back gracefully without error.
+    # 1. Empty secrets fall back gracefully without error.
     : > "$test_env"
-    GITHUB_ENV="$test_env" APPLE_DEV_CERT_P12_BASE64="" APPLE_DEV_CERT_PASSWORD="" import_cert
+    GITHUB_ENV="$test_env" APPLE_DEV_CERT_P12_BASE64="" APPLE_DEV_CERT_PASSWORD="" APPLE_DIST_CERT_P12_BASE64="" APPLE_DIST_CERT_PASSWORD="" import_cert
     grep -qx "USING_FIXED_DEV_CERT=false" "$test_env"
+    grep -qx "USING_FIXED_DIST_CERT=false" "$test_env"
 
-    # 2. Missing password with non-empty base64 fails cleanly AND still emits USING_FIXED_DEV_CERT=true.
+    # 2. Missing password with non-empty base64 fails cleanly AND still emits USING_FIXED_*_CERT=true.
     : > "$test_env"
-    if GITHUB_ENV="$test_env" APPLE_DEV_CERT_P12_BASE64="dGVzdA==" APPLE_DEV_CERT_PASSWORD="" import_cert 2>/dev/null; then
-      echo "FAIL: Expected missing password to fail." >&2
+    if GITHUB_ENV="$test_env" APPLE_DEV_CERT_P12_BASE64="dGVzdA==" APPLE_DEV_CERT_PASSWORD="" APPLE_DIST_CERT_P12_BASE64="" APPLE_DIST_CERT_PASSWORD="" import_cert 2>/dev/null; then
+      echo "FAIL: Expected missing dev password to fail." >&2
       exit 1
     fi
     grep -qx "USING_FIXED_DEV_CERT=true" "$test_env"
+
+    : > "$test_env"
+    if GITHUB_ENV="$test_env" APPLE_DEV_CERT_P12_BASE64="" APPLE_DEV_CERT_PASSWORD="" APPLE_DIST_CERT_P12_BASE64="dGVzdA==" APPLE_DIST_CERT_PASSWORD="" import_cert 2>/dev/null; then
+      echo "FAIL: Expected missing dist password to fail." >&2
+      exit 1
+    fi
+    grep -qx "USING_FIXED_DIST_CERT=true" "$test_env"
+    grep -qx "USING_FIXED_DEV_CERT=false" "$test_env"
 
     # 3. Corrupt PKCS#12 fails cleanly, deletes temp keychain, removes it from search list,
     #    AND emits both USING_FIXED_DEV_CERT=true and HAPPYCLAW_SIGNING_KEYCHAIN.
@@ -427,16 +487,49 @@ run_self_test() {
 
     local b64
     b64="$(base64 < "${tmp_dir}/cert.p12" | tr -d '\n')"
+
+    # Second throwaway cert representing Distribution identity imported into the same keychain.
+    local dist_pass="hc-selftest-dist-$(openssl rand -hex 8)"
+    openssl req -x509 -newkey rsa:2048 -nodes \
+      -keyout "${tmp_dir}/dist-key.pem" \
+      -out "${tmp_dir}/dist-cert.pem" \
+      -days 1 \
+      -subj "/CN=HappyClaw SelfTest Dist Cert" >/dev/null 2>&1
+    if ! printf '%s\n' "$dist_pass" | openssl pkcs12 -export -legacy \
+      -inkey "${tmp_dir}/dist-key.pem" \
+      -in "${tmp_dir}/dist-cert.pem" \
+      -out "${tmp_dir}/dist-cert.p12" \
+      -passout stdin >/dev/null 2>&1; then
+      printf '%s\n' "$dist_pass" | openssl pkcs12 -export \
+        -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 \
+        -inkey "${tmp_dir}/dist-key.pem" \
+        -in "${tmp_dir}/dist-cert.pem" \
+        -out "${tmp_dir}/dist-cert.p12" \
+        -passout stdin >/dev/null 2>&1
+    fi
+    local dist_b64
+    dist_b64="$(base64 < "${tmp_dir}/dist-cert.p12" | tr -d '\n')"
+
     : > "$test_env"
     GITHUB_ENV="$test_env" \
     HAPPYCLAW_SIGNING_KEYCHAIN="$test_kc" \
     APPLE_DEV_CERT_P12_BASE64="$b64" \
     APPLE_DEV_CERT_PASSWORD="$pass" \
+    APPLE_DIST_CERT_P12_BASE64="$dist_b64" \
+    APPLE_DIST_CERT_PASSWORD="$dist_pass" \
       import_cert
 
     grep -qx "USING_FIXED_DEV_CERT=true" "$test_env"
+    grep -qx "USING_FIXED_DIST_CERT=true" "$test_env"
     grep -qx "HAPPYCLAW_SIGNING_KEYCHAIN=${test_kc}" "$test_env"
     grep -q "^PRESERVE_DEV_CERT_SERIAL=" "$test_env"
+    grep -q "^PRESERVE_DIST_CERT_SERIAL=" "$test_env"
+    local total_certs
+    total_certs="$(security find-certificate -a "$test_kc" | grep -c '^keychain:' || true)"
+    if [ "${total_certs:-0}" -lt 2 ]; then
+      echo "FAIL: Expected both dev and dist certificates in temporary keychain, got ${total_certs:-0}." >&2
+      exit 1
+    fi
     test -f "$test_kc"
     if ! search_list_contains "$(basename "$test_kc")"; then
       echo "FAIL: Imported temporary keychain missing from user search list." >&2
