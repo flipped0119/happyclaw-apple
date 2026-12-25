@@ -109,7 +109,7 @@ decide() {
   # Busy means wait, not fall back: the queue usually moves in minutes (up to about an hour behind a
   # nightly UI or mutation run), while hosted macOS jobs have been dropped after 15 minutes without ever
   # getting a machine. A backlog of MAX_QUEUE_PER_SLOT jobs per slot means the Mac is stuck: fall back.
-  if [ "$queued" != "unknown" ] && [ "$queued" -ge $((total_slots * MAX_QUEUE_PER_SLOT)) ] && [ "$queued" -gt 0 ]; then
+  if [ "$queued" != "unknown" ] && [ "$queued" -ge $(((total_slots > 0 ? total_slots : 1) * MAX_QUEUE_PER_SLOT)) ]; then
     printf 'hosted\tSelf-hosted runner %s has a backlog of %s job(s) for %s slot(s)\n' "$LABEL" "$queued" "$total_slots"
     return 0
   fi
@@ -139,14 +139,13 @@ api_get() {
 # self-hosted label (the heartbeat can lag by up to a minute).
 count_queued_jobs() {
   local token="$1" repo="$2" current_run="${3:-}"
-  local run_ids="" total=0 status body ids run_id n
+  local run_ids="" total=0 status body ids run_id n deadline=$((SECONDS + 60))
   # Every request must succeed; any failure makes the queue length unknown.
   for status in queued in_progress; do
     body="$(api_get "$token" "/repos/${repo}/actions/runs?status=${status}&per_page=50")" || return 1
     ids="$(jq -r '.workflow_runs[].id' <<< "$body")" || return 1
     run_ids="${run_ids}${ids}"$'\n'
   done
-  local deadline=$((SECONDS + 60))
   for run_id in $(printf '%s' "$run_ids" | sort -u); do
     [ "$SECONDS" -lt "$deadline" ] || return 1
     [ "$run_id" = "$current_run" ] && continue
@@ -244,6 +243,7 @@ self_test() {
   check self-hosted auto "$busy" "$now" 0 1 1
   check self-hosted auto "$busy2" "$now" 7 1 1
   check hosted auto "$busy2" "$now" 8 1 1
+  check self-hosted auto "$busy" "$now" 1 1 1
   check hosted auto "$offline" "$now" 0 1 1
   check hosted auto "$stale" "$now" 0 1 1
   check hosted auto "$future" "$now" 0 1 1
