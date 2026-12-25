@@ -8,9 +8,9 @@ import HappyClawKit
 enum ChatListRowContent: Equatable {
     case loading
     case emptyState(ChatEmptySurface)
-    case message(ChatMessage, ChatMessageRowState)
+    case message(ChatMessage, ChatMessageRowState, rowKey: String? = nil)
     /// One row of a long answer cut into parts (iOS collection list).
-    case messagePart(ChatMessage, ChatMessageRowState, ChatMessageTextPart)
+    case messagePart(ChatMessage, ChatMessageRowState, ChatMessageTextPart, rowKey: String? = nil)
     /// The live turn is running but the socket dropped ("实时输出已中断").
     case liveNotice
     case liveTurn
@@ -27,10 +27,10 @@ extension ChatFeatureView {
             AnyView(ChatLoadingPlaceholder().frame(minHeight: 120))
         case let .emptyState(surface):
             AnyView(emptySurfaceView(surface))
-        case let .message(message, state):
-            AnyView(messageRowView(message, state: state))
-        case let .messagePart(message, state, part):
-            AnyView(messageRowView(message, state: state, part: part))
+        case let .message(message, state, rowKey):
+            AnyView(messageRowView(message, state: state, rowKey: rowKey))
+        case let .messagePart(message, state, part, rowKey):
+            AnyView(messageRowView(message, state: state, part: part, rowKey: rowKey))
         case .liveNotice:
             AnyView(liveConnectionNotice)
         case .liveTurn:
@@ -41,8 +41,8 @@ extension ChatFeatureView {
     }
 
     /// A message row, one accessibility container per message so UI tests can address it by id.
-    func messageRowView(_ message: ChatMessage, state: ChatMessageRowState, part: ChatMessageTextPart? = nil) -> some View {
-        ChatMessageRow(message: message, state: state, part: part).equatable()
+    func messageRowView(_ message: ChatMessage, state: ChatMessageRowState, part: ChatMessageTextPart? = nil, rowKey: String? = nil) -> some View {
+        ChatMessageRow(message: message, state: state, part: part, rowKey: rowKey).equatable()
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(part.map { $0.index == 0 ? "chat-message-\(message.id)" : "chat-message-\(message.id)-part-\($0.index)" }
                 ?? "chat-message-\(message.id)")
@@ -67,7 +67,7 @@ extension ChatTableRow {
     var listContent: ChatListRowContent? {
         switch kind {
         case .topSpacer, .bottomSpacer, .loadOlder: nil
-        case let .message(message, state): .message(message, state)
+        case let .message(message, state): .message(message, state, rowKey: id == message.sendKey ? nil : id)
         case .connectionWarning: .liveNotice
         case .liveTurn: .liveTurn
         case let .error(message): .error(message)
@@ -82,8 +82,8 @@ extension ChatCollectionRowContent {
         case .loadOlder: nil
         case .loading: .loading
         case let .emptyState(surface, _): .emptyState(surface)
-        case let .message(message, state): .message(message, state)
-        case let .messagePart(message, state, part): .messagePart(message, state, part)
+        case let .message(message, state, rowKey): .message(message, state, rowKey: rowKey)
+        case let .messagePart(message, state, part, rowKey): .messagePart(message, state, part, rowKey: rowKey)
         case .liveNotice: .liveNotice
         case .liveTurn: .liveTurn
         case let .errorBanner(message): .error(message)

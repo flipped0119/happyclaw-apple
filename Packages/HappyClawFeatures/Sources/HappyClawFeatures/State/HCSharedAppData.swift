@@ -75,6 +75,10 @@ final class HCSharedAppData {
     var messagesBySessionKey: [String: [ChatMessage]] = [:]
     var hasMoreMessagesBySessionKey: [String: Bool] = [:]
     var authoritativeMessageReconcileGenBySessionKey: [String: Int] = [:]
+    /// Per-session message reconciliation ledger (live-write timestamps, tombstones, fetch tickets).
+    @ObservationIgnored var threadLedger = ThreadStateLedger()
+    /// Timestamp of the latest WS connect handshake, used as `requestedAt` fence for handshake `stream_snapshot` frames.
+    @ObservationIgnored var lastWebSocketConnectedAt: Date?
     /// Coarse-grained session keys derived incrementally on state transitions only (not scanning
     /// every reducer's steps on each 50 ms streaming token).
     var streamingSessionKeys: Set<String> = []

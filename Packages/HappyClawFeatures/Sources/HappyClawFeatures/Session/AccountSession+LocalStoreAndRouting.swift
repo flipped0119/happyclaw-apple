@@ -390,9 +390,13 @@ public extension AccountSession {
                         limit: 100
                     )
                     guard scope.isActive, !isClosed else { return false }
-                    if !tailMessages.isEmpty && store.messagesBySessionKey[targetSessionKey] == nil {
-                        store.cachePlaceholderIdsBySessionKey[targetSessionKey] = Set(tailMessages.map(\.id))
-                        store.messagesBySessionKey[targetSessionKey] = tailMessages
+                    if let seeded = store.sharedData.threadLedger.applyCacheSnapshot(
+                        tailMessages,
+                        for: targetSessionKey,
+                        existing: store.messagesBySessionKey[targetSessionKey]
+                    ) {
+                        store.cachePlaceholderIdsBySessionKey[targetSessionKey] = Set(seeded.map(\.id))
+                        store.messagesBySessionKey[targetSessionKey] = seeded
                         store.requestContentPlacement()
                         store.appEnvironment?.requestContentPlacement(for: targetSessionKey)
                     }

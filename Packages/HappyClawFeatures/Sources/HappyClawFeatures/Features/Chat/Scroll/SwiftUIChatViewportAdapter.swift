@@ -22,6 +22,8 @@ final class SwiftUIChatViewportAdapter: ChatListViewportAdapter {
     @ObservationIgnored var proxy: ScrollViewProxy?
     /// Id of the last message row, kept for adapters that re-aim instead of remounting.
     @ObservationIgnored var tailMessageId: () -> String? = { nil }
+    /// Resolves a message id to its stable `ChatRowKeys` view identifier (`sendKey`).
+    @ObservationIgnored var resolveRowKey: (String) -> String = { $0 }
     /// Live accessibility Reduce Motion preference supplied by the hosting `ChatFeatureView`.
     @ObservationIgnored var reduceMotion: () -> Bool = { false }
 
@@ -39,7 +41,8 @@ final class SwiftUIChatViewportAdapter: ChatListViewportAdapter {
         case .center: .center
         case .bottom: .bottom
         }
-        perform(animated: animated) { $0.scrollTo(messageId, anchor: unitPoint) }
+        let targetId = resolveRowKey(messageId)
+        perform(animated: animated) { $0.scrollTo(targetId, anchor: unitPoint) }
     }
 
     /// Remounts: the view folds `surfaceToken` into the surface `.id` and reports `.mount`.
@@ -55,8 +58,14 @@ final class SwiftUIChatViewportAdapter: ChatListViewportAdapter {
     var measuredContentHeight: Int? { tracker.measuredContentHeight }
     var viewportOverlapsContent: Bool? { tracker.viewportOverlapsContent }
     var hasVisibleRows: Bool { tracker.hasVisibleRows }
-    func isOnScreen(_ messageId: String) -> Bool { tracker.isOnScreen(messageId) }
-    func isAnchorAligned(_ messageId: String) -> Bool { tracker.isAnchorAligned(messageId) }
+    func isOnScreen(_ messageId: String) -> Bool {
+        let rowKey = resolveRowKey(messageId)
+        return tracker.isOnScreen(rowKey) || (rowKey != messageId && tracker.isOnScreen(messageId))
+    }
+    func isAnchorAligned(_ messageId: String) -> Bool {
+        let rowKey = resolveRowKey(messageId)
+        return tracker.isAnchorAligned(rowKey) || (rowKey != messageId && tracker.isAnchorAligned(messageId))
+    }
     func topVisibleId(in messages: [ChatMessage]) -> String? { tracker.topVisibleId(in: messages) }
     func resetMeasurements() { tracker.reset() }
 

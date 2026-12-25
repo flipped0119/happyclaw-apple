@@ -80,9 +80,9 @@ enum ChatCollectionRowContent: Equatable {
     case loading
     case emptyState(ChatEmptySurface, workspaceKey: String?)
     case loadOlder(isLoading: Bool)
-    case message(ChatMessage, ChatMessageRowState)
+    case message(ChatMessage, ChatMessageRowState, rowKey: String? = nil)
     /// One part of a long answer drawn as several rows.
-    case messagePart(ChatMessage, ChatMessageRowState, ChatMessageTextPart)
+    case messagePart(ChatMessage, ChatMessageRowState, ChatMessageTextPart, rowKey: String? = nil)
     case liveNotice
     case liveTurn
     case errorBanner(String)

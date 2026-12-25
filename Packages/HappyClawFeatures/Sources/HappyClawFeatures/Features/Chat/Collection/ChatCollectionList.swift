@@ -52,21 +52,27 @@ final class ChatMessageCollectionView: UICollectionView, ChatCollectionSurface {
 
     /// The later part rows a message shows (`HCAnswerParts`); empty for a whole message.
     var rowPartsOfMessage: (String) -> [Int] = { _ in [] }
+    /// Maps a message id to its stable `ChatRowKeys` diffable identifier (`sendKey`).
+    var resolveRowKey: (String) -> String = { $0 }
+    /// Maps a `ChatRowKeys` diffable identifier back to the current `ChatMessage.id`.
+    var resolveMessageId: (String) -> String = { $0 }
 
     /// A split reply counts as one message whose frame is the union of its visible parts.
     var visibleMessageFrames: [(id: String, frame: CGRect)] {
         ChatCollectionMessageFrames.union(visibleCells.compactMap { cell in
             guard let id = (cell as? ChatCollectionCell)?.itemID else { return nil }
             return (id, cell.frame)
-        })
+        }).map { (resolveMessageId($0.id), $0.frame) }
     }
 
     func frame(ofMessage id: String) -> CGRect? {
-        ChatCollectionMessageFrames.frame(ofMessage: id, parts: rowPartsOfMessage(id)) { frame(of: $0) }
+        let key = resolveRowKey(id)
+        return ChatCollectionMessageFrames.frame(ofMessage: key, parts: rowPartsOfMessage(key)) { frame(of: $0) }
     }
 
     func frame(ofMessage id: String, part: Int) -> CGRect? {
-        frame(of: .row(ofMessage: id, part: part)) ?? frame(ofMessage: id)
+        let key = resolveRowKey(id)
+        return frame(of: .row(ofMessage: key, part: part)) ?? frame(ofMessage: key)
     }
 
     func frame(of item: ChatCollectionItemID) -> CGRect? {
@@ -220,12 +226,19 @@ final class ChatMessageCollectionView: UICollectionView, ChatCollectionSurface {
 /// without resolving index paths that a pending update may have shifted.
 final class ChatCollectionCell: UICollectionViewCell {
     var itemID: ChatCollectionItemID?
+    /// Last content configured into this cell; lets `willDisplay` skip redundant
+    /// `UIHostingConfiguration` rebuilds when UIKit re-displays an unchanged prepared cell.
+    var configuredContent: ChatCollectionRowContent?
     /// `ChatCollectionListCoordinator.hostGeneration` the hosting view was built under.
     var hostGeneration = 0
+    /// `ChatCollectionListCoordinator.appearanceGeneration` the cell was last configured with.
+    var appearanceGeneration = 0
 
     override func prepareForReuse() {
         super.prepareForReuse()
         itemID = nil
+        configuredContent = nil
+        appearanceGeneration = 0
     }
 
     /// Self-sizing: the hosted SwiftUI row lays out here (`HCPerf` lane `list.row_measure`).
@@ -246,6 +259,9 @@ struct ChatCollectionListModel {
     var column: ChatCollectionColumn
     /// The reader's latest code-block fold (`ChatCollectionCodeFold`); applied once per token.
     var foldRequest: ChatCollectionFoldRequest? = nil
+    /// Stable mapping between `ChatMessage.id` and `ChatRowKeys` diffable item keys (`sendKey`).
+    var rowKeyByMessageId: [String: String] = [:]
+    var messageIdByRowKey: [String: String] = [:]
 }
 
 /// What the list reports back to the chat page and asks of it.

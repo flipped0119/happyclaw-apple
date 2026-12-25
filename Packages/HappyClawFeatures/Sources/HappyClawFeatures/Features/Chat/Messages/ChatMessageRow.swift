@@ -24,15 +24,20 @@ struct ChatMessageRow: View {
     let state: ChatMessageRowState
     /// Set when a long reply is drawn as several rows; this row draws only its part.
     var part: ChatMessageTextPart? = nil
+    /// Stable view/state identity across optimistic → server replacement (`ChatRowKeys`).
+    var rowKey: String? = nil
     @Environment(\.chatRowActionHandler) private var actionHandler
     @Environment(\.chatRowUIState) private var rowUI
     @State private var copied = false
     @State private var localUserBubbleExpanded = false
     @State private var isHovered = false
 
-    /// Kept at list scope by message id, so a recycled row comes back at the height it had.
+    private var resolvedRowScope: String { rowKey ?? message.sendKey }
+
+    /// Kept at list scope by stable `rowKey` (`sendKey`), so optimistic → server replacement
+    /// and cell recycling preserve the bubble's fold state and measured height.
     private var userBubbleExpanded: Binding<Bool> {
-        ChatRowUIStateStore.binding(rowUI, scope: message.id, part: "userBubble", fallback: $localUserBubbleExpanded)
+        ChatRowUIStateStore.binding(rowUI, scope: resolvedRowScope, part: "userBubble", fallback: $localUserBubbleExpanded)
     }
 
     private func request(_ kind: ChatRowAction.Kind) {
@@ -90,7 +95,7 @@ struct ChatMessageRow: View {
                 }
             })
             .environment(\.hcWorkspaceLinkRoot, (scene?.selectedWorkspace ?? store.selectedWorkspace)?.customCwd)
-            .environment(\.chatRowStateScope, message.id)
+            .environment(\.chatRowStateScope, resolvedRowScope)
     }
 
     private var moreMenu: some View {
@@ -111,10 +116,12 @@ struct ChatMessageRow: View {
             Button("复制全文", systemImage: "doc.on.doc") { copyMessageText(message.content) }
             Button("自由选择文本", systemImage: "selection.pin.in.out") { request(.selectText) }
             Button("引用并追问", systemImage: "quote.bubble") { quoteMessageIntoComposer(message.content) }
-            let links = HCLinkPolicy.webLinks(in: message.content)
-            if !links.isEmpty {
+            let menuMeta = ChatMessageMenuMetadataCache.shared.metadata(for: message.content) {
+                Self.menuFileReferences(in: $0)
+            }
+            if !menuMeta.webLinks.isEmpty {
                 Section("链接") {
-                    ForEach(links, id: \.absoluteString) { url in
+                    ForEach(menuMeta.webLinks, id: \.absoluteString) { url in
                         Menu(HCLinkPolicy.shortTitle(url)) {
                             Button("打开", systemImage: "safari") { openLinkFromMenu(url) }
                             Button("在浏览器中打开", systemImage: "arrow.up.forward.app") { openURLOutside(url) }
@@ -124,10 +131,9 @@ struct ChatMessageRow: View {
                     }
                 }
             }
-            let fileRefs = Self.menuFileReferences(in: message.content)
-            if !fileRefs.isEmpty {
+            if !menuMeta.fileRefs.isEmpty {
                 Section("文件") {
-                    ForEach(fileRefs, id: \.self) { path in
+                    ForEach(menuMeta.fileRefs, id: \.self) { path in
                         Button {
                             preview(scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path))
                         } label: {

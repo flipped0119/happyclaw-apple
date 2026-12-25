@@ -126,27 +126,36 @@ final class ChatVisibleRowTracker {
     /// and the visit lands on its start.
     func topVisibleId(in ordered: [ChatMessage]) -> String? {
         guard !visibleIds.isEmpty else { return nil }
-        let visible = ordered.lazy.map(\.id).filter { self.visibleIds.contains($0) }
-        guard let viewport else { return visible.first }
+        let keyed = ChatRowKeys.keyed(ordered)
+        var visibleEntries: [(messageId: String, trackingId: String)] = []
+        visibleEntries.reserveCapacity(min(keyed.count, visibleIds.count))
+        for row in keyed {
+            if visibleIds.contains(row.id) {
+                visibleEntries.append((row.message.id, row.id))
+            } else if visibleIds.contains(row.message.id) {
+                visibleEntries.append((row.message.id, row.message.id))
+            }
+        }
+        guard let viewport else { return visibleEntries.first?.messageId }
 
         let tolerance: CGFloat = 2
         var cutOff: String?
         var firstUnmeasured: String?
-        for id in visible {
-            guard let extent = rowExtents[id] else {
-                if firstUnmeasured == nil { firstUnmeasured = id }
+        for entry in visibleEntries {
+            guard let extent = rowExtents[entry.trackingId] else {
+                if firstUnmeasured == nil { firstUnmeasured = entry.messageId }
                 continue
             }
             // Entirely above or below the visible area (e.g. under a bar or stale off-screen id).
             if extent.upperBound <= viewport.lowerBound + tolerance { continue }
             if extent.lowerBound >= viewport.upperBound - tolerance { continue }
             if extent.lowerBound >= viewport.lowerBound - tolerance {
-                guard let cutOff else { return id }
+                guard let cutOff else { return entry.messageId }
                 // The row above was cut off; prefer it when this one starts low on the screen.
                 let half = viewport.lowerBound + (viewport.upperBound - viewport.lowerBound) / 2
-                return extent.lowerBound <= half ? id : cutOff
+                return extent.lowerBound <= half ? entry.messageId : cutOff
             }
-            if cutOff == nil { cutOff = id }
+            if cutOff == nil { cutOff = entry.messageId }
         }
         return cutOff ?? firstUnmeasured
     }

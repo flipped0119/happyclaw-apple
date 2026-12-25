@@ -69,6 +69,7 @@ private struct InboxSessionRead: Sendable {
     let key: String
     let reconcileGen: Int
     let liveGen: UInt64
+    let ticket: ThreadStateLedger.FetchTicket
     let page: (messages: [ChatMessage], hasMore: Bool)?
     let traces: [TurnTraceData]
     let error: String?
@@ -109,6 +110,7 @@ extension AppStore {
                 let key = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: sid)
                 let reconcileGen = authoritativeMessageReconcileGenBySessionKey[key] ?? 0
                 let liveGen = currentLiveMessageGen(for: key)
+                let ticket = sharedData.threadLedger.beginFetch(for: key, at: self.now())
                 let prefix = turnTraceCacheKey(chatJid: key, turnId: "")
                 let freshTurns = Set(turnTracesByKey.keys.filter { $0.hasPrefix(prefix) && questionsStore.isTraceFresh($0, now: now) }
                     .map { String($0.dropFirst(prefix.count)) })
@@ -127,10 +129,10 @@ extension AppStore {
                             }
                         }
                         return InboxSessionRead(workspaceJid: jid, sessionId: sid, key: key, reconcileGen: reconcileGen,
-                            liveGen: liveGen, page: page, traces: traces, error: traceError)
+                            liveGen: liveGen, ticket: ticket, page: page, traces: traces, error: traceError)
                     } catch {
                         return InboxSessionRead(workspaceJid: jid, sessionId: sid, key: key, reconcileGen: reconcileGen,
-                            liveGen: liveGen, page: nil, traces: [], error: error.localizedDescription)
+                            liveGen: liveGen, ticket: ticket, page: nil, traces: [], error: error.localizedDescription)
                     }
                 }
             }
@@ -141,7 +143,7 @@ extension AppStore {
                 let currentReconcileGen = authoritativeMessageReconcileGenBySessionKey[result.key] ?? 0
                 if let page = result.page, sessionStillExists, currentReconcileGen == result.reconcileGen {
                     _ = reconcileLatestMessagesPage(fresh: page.messages, hasMore: page.hasMore, for: result.key,
-                        startedAtLiveGen: result.liveGen)
+                        startedAtLiveGen: result.liveGen, ticket: result.ticket)
                     let fetched = result.traces.map { (turnTraceCacheKey(chatJid: result.key, turnId: $0.turnId), $0) }
                     for (cacheKey, _) in fetched { questionsStore.noteTraceFetched(cacheKey, now: now) }
                     // One assignment per batch: turnTracesByKey's didSet copies and re-orders on each write.

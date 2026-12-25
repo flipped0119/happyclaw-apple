@@ -4128,7 +4128,9 @@ extension AppStoreTests {
         ]
         store.persistCachedMessages(for: key)
         HCStateCache.flush()
+        // Simulate cold relaunch: fresh in-memory timeline + fresh ledger before disk cache hydration.
         store.messagesBySessionKey.removeAll()
+        store.sharedData.threadLedger.reset()
         await store.hydrateCachedMessagesAsync(for: key)
         #expect(store.messagesBySessionKey[key]?.map(\.id) == ["m-300"])
 
@@ -4138,6 +4140,7 @@ extension AppStoreTests {
         #expect(store.messagesBySessionKey[key]?.isEmpty == true)
         HCStateCache.flush()
         store.messagesBySessionKey.removeAll()
+        store.sharedData.threadLedger.reset()
         await store.hydrateCachedMessagesAsync(for: key)
         #expect(store.messagesBySessionKey[key] == nil)
     }
@@ -4636,8 +4639,9 @@ extension AppStoreTests {
         #expect(store.hasMoreMessagesBySessionKey[key] == false)
         #expect(store.messagesBySessionKey[key]?.map(\.id) == ["m-server-200"])
 
-        // Confirm reconciled page was persisted to SWR disk cache.
+        // Confirm reconciled page was persisted to SWR disk cache (cold relaunch simulation).
         store.messagesBySessionKey.removeAll()
+        store.sharedData.threadLedger.reset()
         await store.hydrateCachedMessagesAsync(for: key)
         #expect(store.messagesBySessionKey[key]?.map(\.id) == ["m-server-200"])
     }
