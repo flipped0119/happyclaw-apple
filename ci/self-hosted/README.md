@@ -5,12 +5,12 @@ to the GitHub-hosted `xcode-27` runner. `.github/workflows/pick-runner.yml` make
 
 | Situation | Runner |
 | --- | --- |
-| Heartbeat ≤120 s old says online with an iOS 27 runtime, free disk ≥12 GB, actor trusted | self-hosted (waits in its queue when both slots are busy) |
+| Heartbeat ≤10 min old says online with an iOS 27 runtime, free disk ≥12 GB, actor trusted | self-hosted (waits in its queue when both slots are busy) |
 | Heartbeat says offline or missing iOS 27 runtime | `xcode-27` |
 | At least 4 jobs per slot already queued or running (the Mac is stuck) | `xcode-27` |
 | Pull request from a fork, or without a `run-*` label and not written by the repository owner | `xcode-27` |
 | Free disk on the Mac below 12 GB (the heartbeat then reports offline) | `xcode-27` |
-| Heartbeat missing, unparsable or older than 120 s (Mac or heartbeat down) | `xcode-27` |
+| Heartbeat missing, unparsable or older than 10 min (Mac or heartbeat down) | `xcode-27` |
 | Actor not trusted (fork pull requests, collaborators) | `xcode-27` |
 | Repository variable `RUNNER_PREFERENCE=hosted` | `xcode-27` (kill switch) |
 | Repository variable `RUNNER_PREFERENCE=self-hosted` | self-hosted without a heartbeat check (trusted actors only) |
