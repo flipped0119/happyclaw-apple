@@ -3,8 +3,9 @@
 
 A fresh checkout stamps all files "now", so incremental builds that keep their products between jobs
 (self-hosted runner) recompile everything although nothing changed. With a time that depends only on
-the git blob, an unchanged file looks unchanged and an edited one looks edited; build systems compare
-for "different", not "newer".
+the git blob, an unchanged file looks unchanged and an edited one looks edited: Swift sources are
+compared with the time recorded by the last build for equality. C headers and module maps are compared
+as "newer than the product" instead, so they keep their checkout time and always count as edited.
 
   ci/stable_mtimes.py [REPO]       restamp the files of HEAD that match it
   ci/stable_mtimes.py --self-test
@@ -15,7 +16,8 @@ import subprocess
 import sys
 import tempfile
 
-BASE = 1_000_000_000  # 2001-09-09; the 28-bit offset below stays before 2010
+BASE = 1_000_000_000  # 2001-09-09; the 28-bit offset below ends in March 2010
+NEWER_THAN = (b".h", b".hpp", b".modulemap", b".pch")
 
 
 def git(repo, *args):
@@ -23,20 +25,20 @@ def git(repo, *args):
 
 
 def stamp_of(blob):
-    """Seconds and nanoseconds both come from the hash: about 2^52 distinct times."""
+    """Seconds and nanoseconds both come from the hash: 2^56 distinct times."""
     return (BASE + int(blob[:7], 16)) * 1_000_000_000 + int(blob[7:14], 16)
 
 
 def restamp(repo):
     # Files that differ from HEAD keep their time: their content is not the blob's.
-    dirty = set(git(repo, "diff", "--name-only", "-z", "HEAD").split(b"\0"))
+    dirty = set(git(repo, "diff", "--name-only", "--no-renames", "-z", "HEAD").split(b"\0"))
     count = 0
     for entry in git(repo, "ls-tree", "-r", "-z", "HEAD").split(b"\0"):
         if not entry:
             continue
         meta, path = entry.split(b"\t", 1)
         mode, kind, blob = meta.decode().split()
-        if kind != "blob" or path in dirty:
+        if kind != "blob" or path in dirty or path.endswith(NEWER_THAN):
             continue
         ns = stamp_of(blob)
         full = os.path.join(os.fsencode(repo), path)
@@ -60,6 +62,7 @@ def self_test():
             return os.lstat(os.path.join(repo, name)).st_mtime_ns
         write(a, "one.swift", "1")
         write(a, "中 文.swift", "2")
+        write(a, "c.h", "3")
         os.symlink("missing", os.path.join(a, "link"))
         git(a, "add", "-A")
         git(a, *env_git, "commit", "-qm", "x")
@@ -76,6 +79,9 @@ def self_test():
         restamp(a)
         assert mtime(a, "one.swift") not in (before, dirty), "new content gets a new time"
         assert git(a, "status", "--porcelain") == b"", "restamping must not dirty the tree"
+        assert mtime(a, "c.h") > (BASE + 2**28) * 1_000_000_000, "headers keep their checkout time"
+        git(a, "mv", "one.swift", "moved.swift")
+        assert restamp(a) == 2, "a staged rename is skipped"
     print("stable_mtimes.py self-test passed")
 
 

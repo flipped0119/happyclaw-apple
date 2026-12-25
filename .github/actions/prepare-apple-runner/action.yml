@@ -23,6 +23,12 @@ inputs:
       instead of the SourcePackages cache shared with pull-request jobs.
     required: false
     default: "false"
+  incremental:
+    description: >
+      Self-hosted only. Reuse the build products of earlier jobs for files whose content did not
+      change (ci/stable_mtimes.py). "false" compiles every source again.
+    required: false
+    default: "true"
   min-free-gb:
     description: Self-hosted only. Fail before building when less than this many GB are free.
     required: false
@@ -37,6 +43,7 @@ runs:
         NEED_XCODEGEN: ${{ inputs.xcodegen }}
         RELEASE_BUILD: ${{ inputs.release }}
         MIN_FREE_GB: ${{ inputs.min-free-gb }}
+        INCREMENTAL: ${{ inputs.incremental }}
         HC_RUNNER_ENVIRONMENT: ${{ runner.environment }}
       run: |
         set -euo pipefail
@@ -93,11 +100,11 @@ runs:
           # Test result bundles accumulate in persistent DerivedData; previous runs' results are not needed.
           find "$cache_root" -maxdepth 4 -type d -path '*/Logs/Test' -prune -exec rm -rf {} + 2>/dev/null || true
           # The runner starts from an empty workspace, so every checkout stamps all files "now" and the
-          # incremental builds kept in $cache_root would recompile everything. Release builds keep
-          # the checkout as it is.
-          if [ "$RELEASE_BUILD" != "true" ] && [ -f "$GITHUB_WORKSPACE/ci/stable_mtimes.py" ]; then
+          # incremental builds kept in $cache_root would recompile everything. Release builds
+          # and the test runs that gate them (inputs.incremental) want exactly that.
+          if [ "$RELEASE_BUILD" != "true" ] && [ "$INCREMENTAL" = "true" ] && [ -f "$GITHUB_WORKSPACE/ci/stable_mtimes.py" ]; then
             python3 -I "$GITHUB_WORKSPACE/ci/stable_mtimes.py" "$GITHUB_WORKSPACE" ||
-              echo "::warning::Could not restamp the checkout; this build recompiles everything"
+              echo "::warning::Could not restamp the checkout; this build may compile more than needed"
           fi
           # Each runner instance resolves into its own directory (concurrent xcodebuild runs must not
           # share checkouts); an empty one is seeded from the cache shared by the instances.
