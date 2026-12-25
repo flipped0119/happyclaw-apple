@@ -35,7 +35,7 @@ extension ChatFeatureView {
     /// (`ChatCollectionTimelineWindow`), released a page at a time towards older messages.
     func collectionMessageList(timeline: [ChatMessage]) -> some View {
         ChatCollectionList(
-            model: collectionListModel(window: collectionTimelineWindow(timeline)),
+            model: collectionListModel(window: collectionTimelineWindow(timeline), fullTimeline: timeline),
             adapter: collectionViewport,
             callbacks: collectionCallbacks
         )
@@ -49,29 +49,45 @@ extension ChatFeatureView {
         )
     }
 
-    func collectionListModel(window: ChatCollectionTimelineWindow<ChatMessage>) -> ChatCollectionListModel {
+    func collectionListModel(
+        window: ChatCollectionTimelineWindow<ChatMessage>,
+        fullTimeline: [ChatMessage]? = nil
+    ) -> ChatCollectionListModel {
         let perf = HCPerf.begin(.listModel)
         defer { HCPerf.end(perf) }
-        let timeline = window.rendered
-        let parts = ChatCollectionLayoutInput.answerParts(in: timeline)
+        let keyed = fullTimeline.map { ChatRowKeys.keyedSlice(of: $0, startIndex: window.hiddenCount) }
+            ?? ChatRowKeys.keyed(window.rendered)
+        var rowKeyByMessageId: [String: String] = Dictionary(minimumCapacity: keyed.count)
+        var messageIdByRowKey: [String: String] = Dictionary(minimumCapacity: keyed.count)
+        var messagesByRowKey: [String: ChatMessage] = Dictionary(minimumCapacity: keyed.count)
+        var partsByRowKey: [String: [HCAnswerPart]] = [:]
+        for row in keyed {
+            let msg = row.message
+            if rowKeyByMessageId[msg.id] == nil { rowKeyByMessageId[msg.id] = row.id }
+            messageIdByRowKey[row.id] = msg.id
+            messagesByRowKey[row.id] = msg
+            if ChatCollectionLayoutInput.splitsIntoParts(msg) {
+                let texts = HCAnswerParts.cached(id: msg.id, content: msg.content)
+                if texts.count > 1 { partsByRowKey[row.id] = texts }
+            }
+        }
         // Reading the fold flags here makes a fold re-render the list with the chunk rows added
         // or removed; each flag is observed on its own.
         let rowUI = rowUIState
-        let visible = Dictionary(parts.map { id, messageParts in
-            (id, ChatCollectionCodeFold.visibleParts(messageParts) {
-                rowUI.isCodeExpanded(ChatRowUIStateStore.key(scope: id, part: $0), fingerprint: $1)
+        let visible = Dictionary(partsByRowKey.map { rowKey, messageParts in
+            (rowKey, ChatCollectionCodeFold.visibleParts(messageParts) {
+                rowUI.isCodeExpanded(ChatRowUIStateStore.key(scope: rowKey, part: $0), fingerprint: $1)
             })
         }, uniquingKeysWith: { _, latest in latest })
         let input = ChatCollectionLayoutInput(
             isLoadingPlaceholder: openingPhase == .loading,
-            messageIds: timeline.map(\.id),
+            messageIds: keyed.map(\.id),
             partIndices: visible,
             showsLiveTurn: showsLiveTurn,
             hasOlderMessages: window.hasOlderRows(serverHasMore: scene.activeHasMoreMessages),
             showsLiveNotice: !store.wsConnected && liveTurn.isActivelyRunning,
             chatError: store.chatError
         )
-        let messagesById = Dictionary(timeline.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let rowContext = ChatMessageRowState.Context(store: store, scene: scene)
         let chatError = store.chatError
         let workspaceKey = scene.selectedWorkspace?.jid
@@ -81,18 +97,20 @@ extension ChatFeatureView {
             case .loading: return .loading
             case .emptyState: return .emptyState(ChatEmptySurface.resolve(chatError: chatError), workspaceKey: workspaceKey)
             case .loadOlder: return .loadOlder(isLoading: isLoadingOlder)
-            case let .message(messageId):
-                guard let message = messagesById[messageId] else { return nil }
-                if let messageParts = parts[messageId] {
-                    let part = ChatMessageTextPart(index: 0, parts: messageParts, lastVisible: visible[messageId]?.last)
-                    return .messagePart(message, rowContext.state(for: message), part)
+            case let .message(rowKey):
+                guard let message = messagesByRowKey[rowKey] else { return nil }
+                let explicitKey = rowKey == message.sendKey ? nil : rowKey
+                if let messageParts = partsByRowKey[rowKey] {
+                    let part = ChatMessageTextPart(index: 0, parts: messageParts, lastVisible: visible[rowKey]?.last)
+                    return .messagePart(message, rowContext.state(for: message), part, rowKey: explicitKey)
                 }
-                return .message(message, rowContext.state(for: message))
-            case let .messagePart(messageId, index):
-                guard let message = messagesById[messageId], let messageParts = parts[messageId],
+                return .message(message, rowContext.state(for: message), rowKey: explicitKey)
+            case let .messagePart(rowKey, index):
+                guard let message = messagesByRowKey[rowKey], let messageParts = partsByRowKey[rowKey],
                       messageParts.indices.contains(index) else { return nil }
-                let part = ChatMessageTextPart(index: index, parts: messageParts, lastVisible: visible[messageId]?.last)
-                return .messagePart(message, rowContext.state(for: message), part)
+                let explicitKey = rowKey == message.sendKey ? nil : rowKey
+                let part = ChatMessageTextPart(index: index, parts: messageParts, lastVisible: visible[rowKey]?.last)
+                return .messagePart(message, rowContext.state(for: message), part, rowKey: explicitKey)
             case .liveNotice: return .liveNotice
             case .liveTurn: return .liveTurn
             case .errorBanner: return chatError.map { .errorBanner($0) }
@@ -106,7 +124,9 @@ extension ChatFeatureView {
                 horizontalPadding: horizontalPadding,
                 contentMaxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform)
             ),
-            foldRequest: ChatCollectionCodeFold.request(for: rowUI.lastFold, parts: parts)
+            foldRequest: ChatCollectionCodeFold.request(for: rowUI.lastFold, parts: partsByRowKey),
+            rowKeyByMessageId: rowKeyByMessageId,
+            messageIdByRowKey: messageIdByRowKey
         )
     }
 

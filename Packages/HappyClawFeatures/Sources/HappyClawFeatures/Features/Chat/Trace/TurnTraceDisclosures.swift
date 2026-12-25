@@ -15,12 +15,14 @@ struct MessageTurnTraceDisclosure: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatRowUIState) private var rowUI
+    @Environment(\.chatRowStateScope) private var rowStateScope
     let message: ChatMessage
     @State private var localExpanded = false
 
-    /// Kept at list scope by message id, so a recycled row reopens with the trace as it was.
+    /// Kept at list scope by stable `rowStateScope` (`sendKey`), so synthetic → server replacement
+    /// and cell recycling reopen with the trace fold state intact.
     private var expandedBinding: Binding<Bool> {
-        ChatRowUIStateStore.binding(rowUI, scope: message.id, part: "turnTrace", fallback: $localExpanded)
+        ChatRowUIStateStore.binding(rowUI, scope: rowStateScope ?? message.sendKey, part: "turnTrace", fallback: $localExpanded)
     }
     private var isExpanded: Bool { expandedBinding.wrappedValue }
 

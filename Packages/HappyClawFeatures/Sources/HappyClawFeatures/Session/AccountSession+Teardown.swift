@@ -269,6 +269,7 @@ extension AppStore {
         }
         messagesBySessionKey.removeAll()
         cachePlaceholderIdsBySessionKey.removeAll()
+        sharedData.threadLedger.reset()
         workspaces = []
         sessionsByWorkspace = [:]
         resetSessionPaging()
@@ -742,6 +743,7 @@ extension AppStore {
         loadedPlatformCounts = []
         serverConfirmedSessions.removeAll()
         cachePlaceholderIdsBySessionKey.removeAll()
+        sharedData.threadLedger.reset()
         needsLiveBootstrapAfterCacheHydration = false
         stagingSessionKeys = []
         isCreatingSession = false

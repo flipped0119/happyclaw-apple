@@ -17,6 +17,7 @@ import HappyClawDesignSystem
 struct ChatCodeChunkView: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.chatRowUIState) private var rowUI
+    @Environment(\.chatRowStateScope) private var rowScope
     @Environment(\.chatRowPin) private var rowPin
     let messageId: String
     /// The whole reply: the copy button assembles the block from it on demand.
@@ -27,12 +28,15 @@ struct ChatCodeChunkView: View {
     @State private var localScroll = ChatRowUIStateStore.CodeScroll()
     @AccessibilityFocusState private var toggleFocused: Bool
 
+    /// List-scope UI state key (`sendKey` / `rowKey`), matching `ChatFeatureView+CollectionList`
+    /// and `ChatCollectionCodeFold` across optimistic/synthetic → persisted swaps.
+    private var stateScope: String { rowScope ?? messageId }
     private var foldKey: String { HCCodeFold.stateKey(chunkedBlock: chunk.block) }
-    private var stateKey: String { ChatRowUIStateStore.key(scope: messageId, part: foldKey) }
+    private var stateKey: String { ChatRowUIStateStore.key(scope: stateScope, part: foldKey) }
 
     private var expanded: Binding<Bool> {
-        let (messageId, content, chunk, code) = (messageId, content, chunk, code)
-        return ChatRowUIStateStore.codeBinding(rowUI, scope: messageId, part: foldKey, fingerprint: {
+        let (messageId, stateScope, content, chunk, code) = (messageId, stateScope, content, chunk, code)
+        return ChatRowUIStateStore.codeBinding(rowUI, scope: stateScope, part: foldKey, fingerprint: {
             chunk.isFirst ? HCCodeFold.fingerprint(code)
                 : ChatCollectionCodeFold.fingerprint(ofBlock: chunk.block, in: HCAnswerParts.cached(id: messageId, content: content))
         }, fallback: $localExpanded)
@@ -100,15 +104,15 @@ struct ChatCodeChunkView: View {
             localExpanded = expanding
             return
         }
-        Self.toggleFold(rowUI: rowUI, rowPin: rowPin, messageId: messageId, block: chunk.block, expanding: expanding)
+        Self.toggleFold(rowUI: rowUI, rowPin: rowPin, scope: stateScope, block: chunk.block, expanding: expanding)
     }
 
     /// What pressing a chunked block's fold control does (the button, and the Debug autopilot).
-    static func toggleFold(rowUI: ChatRowUIStateStore, rowPin: ChatRowPin?, messageId: String, block: Int, expanding: Bool) {
+    static func toggleFold(rowUI: ChatRowUIStateStore, rowPin: ChatRowPin?, scope: String, block: Int, expanding: Bool) {
         let part = HCCodeFold.stateKey(chunkedBlock: block)
-        let key = ChatRowUIStateStore.key(scope: messageId, part: part)
+        let key = ChatRowUIStateStore.key(scope: scope, part: part)
         rowPin?.holdForDisclosure()
-        rowUI.noteFold(scope: messageId, part: part, expanding: expanding)
+        rowUI.noteFold(scope: scope, part: part, expanding: expanding)
         rowUI.setCode(key, expanding)
         rowUI.requestFoldFocus(key)
     }

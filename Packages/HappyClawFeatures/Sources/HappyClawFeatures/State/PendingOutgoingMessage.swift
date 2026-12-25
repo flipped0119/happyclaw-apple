@@ -102,6 +102,7 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
         ChatMessage(id: id, chatJid: sessionKey, sender: sender, senderName: senderName,
                     content: content, timestamp: timestamp, isFromMe: false,
                     deliveryStatus: (isSending || isWaitingAutoRetry) ? "sending" : "failed",
+                    clientMessageId: id,
                     attachments: attachments.isEmpty ? nil : attachments.map { $0.asMessageAttachment() })
     }
 }

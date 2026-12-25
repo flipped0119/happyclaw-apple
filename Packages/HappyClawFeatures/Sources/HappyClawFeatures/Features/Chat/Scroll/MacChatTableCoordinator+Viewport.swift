@@ -20,8 +20,9 @@ extension MacChatTableCoordinator: ChatTableViewportHost {
             bottomInset: insets.bottom,
             contentHeight: tableView.rect(ofRow: rows.count - 1).maxY
         )
-        for (index, rect) in rowRects(in: geometry) where rows[index].messageId != nil {
-            geometry.visibleMessageRows.append(ChatTableGeometry.Row(id: rows[index].id, minY: rect.minY, maxY: rect.maxY))
+        for (index, rect) in rowRects(in: geometry) {
+            guard let msgId = rows[index].messageId else { continue }
+            geometry.visibleMessageRows.append(ChatTableGeometry.Row(id: msgId, minY: rect.minY, maxY: rect.maxY))
         }
         return geometry
     }
@@ -98,7 +99,7 @@ extension MacChatTableCoordinator: ChatTableViewportHost {
             guard let geometry = tableGeometry else { return false }
             setOrigin(geometry.bottomOriginY, animated: animated)
         case let .row(id, anchor):
-            guard let index = indexById[id] else { return false }
+            guard let index = indexById[id] ?? indexByMessageId[id] else { return false }
             measureAround(index, anchor: anchor)
             tableView.tile()
             guard let geometry = tableGeometry else { return false }

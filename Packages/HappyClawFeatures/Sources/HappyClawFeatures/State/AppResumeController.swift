@@ -513,6 +513,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
         }
         let live = { !Task.isCancelled && store.apiClient === client }
         let liveGen = store.currentLiveMessageGen(for: key)
+        let fetchTicket = store.sharedData.threadLedger.beginFetch(for: key, at: store.now())
 
         let existing = store.messagesBySessionKey[key] ?? []
         let deltaCursor = Self.allowsDelta(lastFullPageAt: clock.lastApplied(key), now: Date())
@@ -577,7 +578,8 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     fresh: page.messages,
                     hasMore: page.hasMore,
                     for: key,
-                    startedAtLiveGen: liveGen
+                    startedAtLiveGen: liveGen,
+                    ticket: fetchTicket
                 )
             }
             // Only a latest page that was actually applied (not stale, not cancelled) restarts the window.

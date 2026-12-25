@@ -677,11 +677,18 @@ struct CameraImagePickerSheet: UIViewControllerRepresentable {
             _ picker: UIImagePickerController,
             didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
         ) {
-            if let image = info[.originalImage] as? UIImage,
-               let data = image.jpegData(compressionQuality: 0.9) {
-                onCapture(data)
-            }
+            let capturedImage = info[.originalImage] as? UIImage
+            let onCapture = self.onCapture
             dismiss()
+            if let capturedImage {
+                // Alma PM-459: encode camera photos off the main thread so the picker dismissal stays smooth.
+                Task {
+                    let data = await OffMainWork.run(priority: .userInitiated) {
+                        capturedImage.jpegData(compressionQuality: 0.9)
+                    }
+                    if let data { onCapture(data) }
+                }
+            }
         }
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {

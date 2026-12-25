@@ -96,8 +96,17 @@ private final class AttachmentDigest: @unchecked Sendable, Equatable {
     var value: String {
         lock.lock(); defer { lock.unlock() }
         if let cached { return cached }
-        let bytes = Data(base64Encoded: source, options: .ignoreUnknownCharacters) ?? Data(source.utf8)
-        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        // Hash the raw UTF-8 base64 string directly without allocating/decoding the full binary
+        // image on the main thread when scrolling image rows into view.
+        var hasher = SHA256()
+        let hashedContiguous = source.utf8.withContiguousStorageIfAvailable { buf -> Bool in
+            hasher.update(bufferPointer: UnsafeRawBufferPointer(buf))
+            return true
+        } ?? false
+        if !hashedContiguous {
+            hasher.update(data: Data(source.utf8))
+        }
+        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
         cached = digest
         return digest
     }

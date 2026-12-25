@@ -40,6 +40,9 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
     /// See `ChatCollectionHostGeneration`: cells of an older generation drop their hosting view
     /// and build a fresh one.
     private var hostGeneration = 0
+    /// Incremented whenever theme, dynamic type, or column width changes so prepared-cache cells
+    /// returning through `willDisplay` refresh their appearance.
+    private var appearanceGeneration = 0
     private let tapResigner = ChatConversationTapResigner.Coordinator(resignIfNeeded: { false })
     /// Code-block folds this list has landed (`ChatCollectionFoldRequest`).
     private var foldLanding = ChatCollectionFoldLanding()
@@ -57,6 +60,8 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
         }
         collectionView.indexPathForItem = { [weak self] id in self?.dataSource?.indexPath(for: id) }
         collectionView.rowPartsOfMessage = { [weak self] id in self?.rowParts[id] ?? [] }
+        collectionView.resolveRowKey = { [weak self] id in self?.model?.rowKeyByMessageId[id] ?? id }
+        collectionView.resolveMessageId = { [weak self] key in self?.model?.messageIdByRowKey[key] ?? key }
         collectionView.isFollowingBottom = { [weak self] in self?.callbacks.isFollowingBottom() ?? false }
         collectionView.didLayout = { [weak self] view in self?.collectionViewDidLayout(view) }
         collectionView.didEnterWindow = { [weak self] in self?.applyPendingModel() }
@@ -85,7 +90,10 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
         // A fold made before this list existed is not this list's to land.
         foldLanding.prime(environment.chatRowUIState?.lastFold?.token)
         let next = ChatCollectionAppearance(column: model.column, environment: environment)
-        if appearance != nil, appearance != next { needsFullReconfigure = true }
+        if appearance != nil, appearance != next {
+            appearanceGeneration &+= 1
+            needsFullReconfigure = true
+        }
         appearance = next
         let host = ChatCollectionHostGeneration.advance(
             hostGeneration, accessibilityWas: accessibilityEnabled, accessibilityIs: environment.accessibilityEnabled
@@ -174,34 +182,58 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
         let anchor = following ? nil : collectionView.currentAnchor()
         let offsetBefore = collectionView.contentOffset.y
         collectionView.suppressesLayoutCorrections = true
-        // A session opened at its newest rows: lay out only those (see `freshBottomOffset`). The
-        // offset moves before the apply, which already lays out the rows at the offset it finds;
-        // a list without a size yet starts there on its first sized layout.
-        collectionView.pendingFreshBottomRowCount = ChatCollectionSnapshotLanding.pendingFreshBottomRows(
-            current: collectionView.pendingFreshBottomRowCount,
-            isFollowing: following, isFresh: fresh, rowCount: snapshot.numberOfItems
-        )
-        collectionView.startAtFreshBottomIfPending()
-        dataSource.apply(snapshot, animatingDifferences: false)
-        guard collectionView.geometry.isMeasured else {
-            // No size yet (it just entered the window): a layout now would measure the rows at
-            // the top edge for nothing. The first sized layout starts at the bottom and pins.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        UIView.performWithoutAnimation {
+            // A session opened at its newest rows: lay out only those (see `freshBottomOffset`). The
+            // offset moves before the apply, which already lays out the rows at the offset it finds;
+            // a list without a size yet starts there on its first sized layout.
+            collectionView.pendingFreshBottomRowCount = ChatCollectionSnapshotLanding.pendingFreshBottomRows(
+                current: collectionView.pendingFreshBottomRowCount,
+                isFollowing: following, isFresh: fresh, rowCount: snapshot.numberOfItems
+            )
+            collectionView.startAtFreshBottomIfPending()
+            dataSource.apply(snapshot, animatingDifferences: false)
+            guard collectionView.geometry.isMeasured else {
+                // No size yet (it just entered the window): a layout now would measure the rows at
+                // the top edge for nothing. The first sized layout starts at the bottom and pins.
+                collectionView.suppressesLayoutCorrections = false
+                return
+            }
+            if following {
+                // Bounded same-frame settle loop (GH #316): when `.liveTurn` swaps to settled
+                // `.message` / `.messagePart` rows, newly materialized cells measure down from
+                // `estimatedRowHeight` (320 pt) on each pass; converging inside one non-animated
+                // transaction prevents multi-frame bottom bounce.
+                for _ in 0..<3 {
+                    collectionView.layoutNow()
+                    guard let target = ChatCollectionSnapshotLanding.offset(
+                        isFollowing: true,
+                        anchor: nil,
+                        anchorNewMinY: nil,
+                        offsetBefore: offsetBefore,
+                        geometry: collectionView.geometry
+                    ) else { break }
+                    collectionView.setContentOffsetY(target, animated: false)
+                }
+                collectionView.layoutNow()
+            } else {
+                collectionView.layoutNow()
+                if let target = ChatCollectionSnapshotLanding.offset(
+                    isFollowing: false,
+                    anchor: anchor,
+                    anchorNewMinY: anchor.flatMap { collectionView.frame(of: $0.id)?.minY },
+                    offsetBefore: offsetBefore,
+                    geometry: collectionView.geometry
+                ) {
+                    collectionView.setContentOffsetY(target, animated: false)
+                }
+                collectionView.layoutNow()
+            }
             collectionView.suppressesLayoutCorrections = false
-            return
+            collectionView.resetCorrectionBaseline()
         }
-        collectionView.layoutNow()
-        if let target = ChatCollectionSnapshotLanding.offset(
-            isFollowing: following,
-            anchor: anchor,
-            anchorNewMinY: anchor.flatMap { collectionView.frame(of: $0.id)?.minY },
-            offsetBefore: offsetBefore,
-            geometry: collectionView.geometry
-        ) {
-            collectionView.setContentOffsetY(target, animated: false)
-        }
-        collectionView.suppressesLayoutCorrections = false
-        collectionView.layoutNow()
-        collectionView.resetCorrectionBaseline()
+        CATransaction.commit()
     }
 
     private func configure(_ cell: ChatCollectionCell, id: ChatCollectionItemID) {
@@ -211,10 +243,13 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
         cell.backgroundConfiguration = .clear()
         guard let model, let appearance, let content = model.content(id) else {
             configured[id] = nil
+            cell.configuredContent = nil
             cell.contentConfiguration = nil
             return
         }
         configured[id] = content
+        cell.configuredContent = content
+        cell.appearanceGeneration = appearanceGeneration
         if cell.hostGeneration != hostGeneration {
             cell.contentConfiguration = nil
             cell.hostGeneration = hostGeneration
@@ -299,9 +334,24 @@ final class ChatCollectionListCoordinator: NSObject, UICollectionViewDelegate {
     // MARK: UICollectionViewDelegate / UIScrollViewDelegate
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        if (cell as? ChatCollectionCell)?.itemID == .loadOlder {
-            // A cell appears during layout; ask for the page on the next turn.
-            DispatchQueue.main.async { [weak self] in self?.callbacks.loadOlderBecameVisible() }
+        if let chatCell = cell as? ChatCollectionCell, let id = chatCell.itemID {
+            // Re-sync `configured[id]` for cells UIKit kept in its prepared cache after
+            // `didEndDisplaying`: only reconfigure when the cell's own `configuredContent`
+            // actually went stale (e.g. optimistic → server swap while off-screen), never
+            // rebuilding `UIHostingConfiguration` for an unchanged cell on scroll re-entry.
+            if let current = model?.content(id) {
+                if chatCell.configuredContent != current
+                    || chatCell.hostGeneration != hostGeneration
+                    || chatCell.appearanceGeneration != appearanceGeneration {
+                    configure(chatCell, id: id)
+                } else {
+                    configured[id] = current
+                }
+            }
+            if id == .loadOlder {
+                // A cell appears during layout; ask for the page on the next turn.
+                DispatchQueue.main.async { [weak self] in self?.callbacks.loadOlderBecameVisible() }
+            }
         }
     }
 

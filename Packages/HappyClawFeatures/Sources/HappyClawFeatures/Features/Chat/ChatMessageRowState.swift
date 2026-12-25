@@ -112,6 +112,6 @@ struct ChatMessageRowState: Equatable, Sendable {
 
 extension ChatMessageRow: Equatable {
     nonisolated static func == (lhs: ChatMessageRow, rhs: ChatMessageRow) -> Bool {
-        lhs.message == rhs.message && lhs.state == rhs.state && lhs.part == rhs.part
+        lhs.message == rhs.message && lhs.state == rhs.state && lhs.part == rhs.part && lhs.rowKey == rhs.rowKey
     }
 }

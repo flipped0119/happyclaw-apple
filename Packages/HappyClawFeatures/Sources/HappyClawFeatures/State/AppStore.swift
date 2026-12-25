@@ -854,9 +854,10 @@ public final class AppStore {
         sharedData.liveMessageGenBySessionKey[sessionKey] ?? 0
     }
 
-    func recordLiveMessageArrival(id: String, for sessionKey: String) {
+    func recordLiveMessageArrival(id: String, sendKey: String? = nil, for sessionKey: String) {
         let nextGen = (sharedData.liveMessageGenBySessionKey[sessionKey] ?? 0) &+ 1
         sharedData.liveMessageGenBySessionKey[sessionKey] = nextGen
+        sharedData.threadLedger.markLiveWrite(id: id, sendKey: sendKey, for: sessionKey, at: now())
         var arrivals = sharedData.liveMessageArrivalGenBySessionKey[sessionKey] ?? [:]
         arrivals[id] = nextGen
         if arrivals.count > 64 {

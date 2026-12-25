@@ -402,6 +402,7 @@ extension AppStore {
             activeEventRouter.enqueueLastSelectedSessionKeyCommit(key)
         }
         let viewedAt = now()
+        sharedData.threadLedger.markSessionEntered(key, at: viewedAt)
         sharedData.systemUnreadCompletedAt.removeValue(forKey: key)
         if sharedData.systemRunFailures[key] == true {
             sharedData.systemAcknowledgedFailureAt[key] = viewedAt
@@ -471,19 +472,15 @@ extension AppStore {
         guard scope.isActive, scope.id == expectedGen else { return }
         if !skipHydrate {
             let hydrateStartLiveGen = currentLiveMessageGen(for: key)
+            let hydrateTicket = sharedData.threadLedger.beginFetch(for: key, at: now())
             do {
-                let hydrated = try await client.fetchSessionHydration(
-                    workspaceJid: workspaceJid,
-                    sessionId: sessionId
-                )
+                let hydrated = try await client.fetchSessionHydration(workspaceJid: workspaceJid, sessionId: sessionId)
                 guard scope.isActive, scope.id == expectedGen else { return }
                 hydratedViaSingleRTT = true
                 let existing = messagesBySessionKey[key] ?? []
                 let merged = reconcileLatestMessagesPage(
-                    fresh: hydrated.messages,
-                    hasMore: hydrated.hasMore,
-                    for: key,
-                    startedAtLiveGen: hydrateStartLiveGen
+                    fresh: hydrated.messages, hasMore: hydrated.hasMore, for: key,
+                    startedAtLiveGen: hydrateStartLiveGen, ticket: hydrateTicket
                 )
                 if followUpsBySessionKey[key] != hydrated.followUps {
                     followUpsBySessionKey[key] = hydrated.followUps
@@ -513,6 +510,7 @@ extension AppStore {
 
         if !hydratedViaSingleRTT {
             let pageStartLiveGen = currentLiveMessageGen(for: key)
+            let pageTicket = sharedData.threadLedger.beginFetch(for: key, at: now())
             let selectionFetchTask = Task { [weak self] in
                 guard let self, scope.isActive, scope.id == expectedGen,
                       self.activeSessionKey == key || self.appEnvironment?.isSessionVisibleInAnyScene(key) == true else { return }
@@ -527,10 +525,8 @@ extension AppStore {
                 guard scope.isActive, scope.id == expectedGen else { return }
                 let existing = messagesBySessionKey[key] ?? []
                 let merged = reconcileLatestMessagesPage(
-                    fresh: page.messages,
-                    hasMore: page.hasMore,
-                    for: key,
-                    startedAtLiveGen: pageStartLiveGen
+                    fresh: page.messages, hasMore: page.hasMore, for: key,
+                    startedAtLiveGen: pageStartLiveGen, ticket: pageTicket
                 )
                 if (existing.isEmpty || merged.last?.id != existing.last?.id) {
                     if activeSessionKey == key { requestContentPlacement() }
@@ -634,7 +630,9 @@ extension AppStore {
             guard (authoritativeMessageReconcileGenBySessionKey[key] ?? 0) == reconcileGen else { return }
             let existing = messagesBySessionKey[key] ?? []
             let existingIds = Set(existing.map(\.id))
-            let older = page.messages.filter { !existingIds.contains($0.id) }
+            let older = page.messages.filter {
+                !existingIds.contains($0.id) && !sharedData.threadLedger.isTombstoned($0.id, for: key)
+            }
             messagesBySessionKey[key] = older + existing
             hasMoreMessagesBySessionKey[key] = page.hasMore && !older.isEmpty
             activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: page.messages)
@@ -663,6 +661,7 @@ extension AppStore {
 
             let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
             markAuthoritativeMessageReconcile(for: key)
+            sharedData.threadLedger.clearSession(key, at: now())
             messagesBySessionKey[key] = []
             hasMoreMessagesBySessionKey[key] = false
             reducerBySessionKey[key] = StreamTurnReducer()
@@ -717,6 +716,7 @@ extension AppStore {
             guard scope.isActive else { return }
             let deletedKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
             markAuthoritativeMessageReconcile(for: deletedKey)
+            sharedData.threadLedger.clearSession(deletedKey, at: now())
             messagesBySessionKey.removeValue(forKey: deletedKey)
             cachePlaceholderIdsBySessionKey.removeValue(forKey: deletedKey)
             serverConfirmedSessions.insert(deletedKey)
@@ -1120,6 +1120,7 @@ extension AppStore {
             try await client.resetSession(workspaceJid: wsJid, sessionId: sid)
             guard scope.isActive else { return }
             markAuthoritativeMessageReconcile(for: key)
+            sharedData.threadLedger.clearSession(key, at: now())
             if !queued.isEmpty {
                 pendingOutgoing = pendingOutgoing.filter { $0.value.sessionKey != key }
                 persistPendingOutbox()
@@ -1587,6 +1588,7 @@ extension AppStore {
             acknowledgePendingMessage(id)
             if response.cleared == true {
                 markAuthoritativeMessageReconcile(for: key)
+                sharedData.threadLedger.clearSession(key, at: now())
                 messagesBySessionKey[key] = []
                 hasMoreMessagesBySessionKey[key] = false
                 recentWebSocketMessageIdsBySessionKey.removeValue(forKey: key)
@@ -1626,14 +1628,13 @@ extension AppStore {
                 taskScope.spawn { [weak self] in
                     guard let self, scope.isActive else { return }
                     let dedupStartLiveGen = self.currentLiveMessageGen(for: key)
+                    let dedupTicket = self.sharedData.threadLedger.beginFetch(for: key, at: self.now())
                     if self.activeSessionKey == key,
                        let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid) {
                         guard scope.isActive else { return }
                         _ = self.reconcileLatestMessagesPage(
-                            fresh: page.messages,
-                            hasMore: page.hasMore,
-                            for: key,
-                            startedAtLiveGen: dedupStartLiveGen
+                            fresh: page.messages, hasMore: page.hasMore, for: key,
+                            startedAtLiveGen: dedupStartLiveGen, ticket: dedupTicket
                         )
                     }
                     await self.loadFollowUps(for: key)
@@ -1925,13 +1926,11 @@ extension AppStore {
                 let (wsJid, sid) = SessionAddress.split(key)
                 if let sid, let client = self.apiClient {
                     let fallbackStartLiveGen = self.currentLiveMessageGen(for: key)
-                    if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid),
-                       scope.isActive {
+                    let fallbackTicket = self.sharedData.threadLedger.beginFetch(for: key, at: self.now())
+                    if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid), scope.isActive {
                         _ = self.reconcileLatestMessagesPage(
-                            fresh: page.messages,
-                            hasMore: page.hasMore,
-                            for: key,
-                            startedAtLiveGen: fallbackStartLiveGen
+                            fresh: page.messages, hasMore: page.hasMore, for: key,
+                            startedAtLiveGen: fallbackStartLiveGen, ticket: fallbackTicket
                         )
                     }
                 }
