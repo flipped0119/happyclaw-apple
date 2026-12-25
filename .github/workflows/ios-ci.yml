@@ -270,6 +270,7 @@ jobs:
           bash ci/sim_slim.sh --self-test
           python3 -I ci/ui_test_shards.py --self-test
           python3 -I ci/affected_packages.py --self-test
+          python3 -I ci/stable_mtimes.py --self-test
           bash -n ci/mutation_changed_files.sh
           ruby -c ci/mutation_report.rb
           bash ci/mutation_changed_files.sh --self-test
@@ -344,6 +345,7 @@ jobs:
       - name: Select Xcode 27.1+ toolchain for SwiftPM tests
         uses: ./.github/actions/prepare-apple-runner
         with:
+          incremental: ${{ !inputs.full && !contains(github.event.pull_request.labels.*.name, 'run-ui-tests') }}
           xcodegen: "false"
 
       - name: Verify test plan target IDs against XcodeGen (when installed)
@@ -521,6 +523,7 @@ jobs:
       - name: Select and verify Xcode 27.1+ (iPhone Duo SDK)
         uses: ./.github/actions/prepare-apple-runner
         with:
+          incremental: ${{ !inputs.full && !contains(github.event.pull_request.labels.*.name, 'run-ui-tests') }}
           require-sdk: 'iphonesimulator27\.(1|2|[3-9])'
 
       - name: Cache SwiftPM SourcePackages
@@ -620,6 +623,7 @@ jobs:
       - name: Select Xcode 27.1+ toolchain
         uses: ./.github/actions/prepare-apple-runner
         with:
+          incremental: ${{ !inputs.full && !contains(github.event.pull_request.labels.*.name, 'run-ui-tests') }}
           xcodegen: "false"
 
       - name: Mutate the changed files and report
@@ -727,6 +731,7 @@ jobs:
       - name: Select and verify Xcode 27.1+ (iPhone Duo SDK)
         uses: ./.github/actions/prepare-apple-runner
         with:
+          incremental: ${{ !inputs.full && !contains(github.event.pull_request.labels.*.name, 'run-ui-tests') }}
           require-sdk: 'iphonesimulator27\.(1|2|[3-9])'
           min-free-gb: "12"
 

@@ -7,7 +7,8 @@
 #   HC_MINI_RUNNER        Repository variable written every ~60s by the heartbeat on the Mac
 #                         (ci/self-hosted/heartbeat.sh): {"online":bool,"busy":bool,"ts":<unix s>}.
 #                         Missing, unparsable or older than HEARTBEAT_MAX_AGE => hosted.
-#   HEARTBEAT_MAX_AGE     Seconds (default 120).
+#   HEARTBEAT_MAX_AGE     Seconds (default 600). A Mac under heavy load writes its heartbeat minutes
+#                         late (164 s seen at load 700) while its runners keep working.
 #   ACTOR                 github.actor of the run.
 #   TRIGGERING_ACTOR      github.triggering_actor (re-runs); must also be trusted when set.
 #   TRUSTED_ACTORS        Space/comma separated logins allowed on the self-hosted runner
@@ -31,7 +32,7 @@ LABEL="${SELF_HOSTED_LABEL:-hc-apple-mini}"
 HOSTED_RUNNER='"xcode-27"'
 SELF_HOSTED_RUNNER="[\"self-hosted\",\"${LABEL}\"]"
 API="${GITHUB_API_URL:-https://api.github.com}"
-MAX_AGE="${HEARTBEAT_MAX_AGE:-120}"
+MAX_AGE="${HEARTBEAT_MAX_AGE:-600}"
 MAX_QUEUE_PER_SLOT=4
 
 actor_trusted() {
@@ -219,8 +220,8 @@ self_test() {
   local busy="{\"online\":true,\"busy\":true,\"ts\":${fresh}}"
   local busy2="{\"online\":true,\"busy\":true,\"ts\":${fresh},\"idle\":0,\"slots\":2}"
   local offline="{\"online\":false,\"busy\":false,\"ts\":${fresh}}"
-  local stale="{\"online\":true,\"busy\":false,\"ts\":$((now - 121))}"
-  local edge="{\"online\":true,\"busy\":false,\"ts\":$((now - 120))}"
+  local stale="{\"online\":true,\"busy\":false,\"ts\":$((now - 601))}"
+  local edge="{\"online\":true,\"busy\":false,\"ts\":$((now - 600))}"
   local future="{\"online\":true,\"busy\":false,\"ts\":$((now + 600))}"
 
   check self-hosted auto "$idle" "$now" 0 1 1
