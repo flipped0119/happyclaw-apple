@@ -34,13 +34,11 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
 
     @MainActor
     func testSlowLeftDragOnWideTableDoesNotQuote() throws {
-        try skipTableRowPositioningOnPhone()
         try assertLeftDragDoesNotQuote(row: Row.table, zone: .tableBand, velocity: XCUIGestureVelocity(250), name: "table-slow")
     }
 
     @MainActor
     func testFastLeftFlickOnWideTableDoesNotQuote() throws {
-        try skipTableRowPositioningOnPhone()
         try assertLeftDragDoesNotQuote(row: Row.table, zone: .tableBand, velocity: .fast, name: "table-fast")
     }
 
@@ -66,7 +64,6 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
     /// Prose above the table in the same reply still quotes (the table's exclusion must not cover it).
     @MainActor
     func testLeftSwipeOnProseAboveTableQuotes() throws {
-        try skipTableRowPositioningOnPhone()
         let app = launch()
         let row = try visibleRow(app, Row.table, zone: .top)
         swipeLeft(app, on: row, at: .top, dx: -160, velocity: XCUIGestureVelocity(500))
@@ -78,7 +75,6 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
 
     @MainActor
     func testPageScrollsAfterSwipingTheTableSideways() throws {
-        try skipTableRowPositioningOnPhone()
         let app = launch()
         let table = try visibleRow(app, Row.table, zone: .tableBand)
         swipeLeft(app, on: table, at: .tableBand, dx: -220, velocity: XCUIGestureVelocity(300))
@@ -156,17 +152,33 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
         attach(app, "streaming-after-swipes")
     }
 
-    // MARK: - Helpers
+    // MARK: - Scrolling up never skips rows
 
-    /// Bringing the short table reply to a given band is unreliable on the phone's list in the
-    /// simulator (its rows jump past the band); the iPad covers these cases, and the long-reply
-    /// table case runs on both.
+    /// Rows above the viewport replace their estimated height as they scroll in. That shift was
+    /// compensated twice, and one short drag jumped over the table and code replies to messages far
+    /// above. A row on screen before a drag must have moved by about the drag.
     @MainActor
-    private func skipTableRowPositioningOnPhone() throws {
-        #if targetEnvironment(simulator)
-        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .phone, "Table-row positioning is covered on iPad")
-        #endif
+    func testScrollingUpNeverSkipsRows() throws {
+        let app = launch()
+        for step in 1...12 {
+            let band = visibleBand(app)
+            let rows = app.chatMessageList.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH 'chat-message-demo-'"))
+                .allElementsBoundByIndex.map { (id: $0.identifier, minY: $0.frame.minY, maxY: $0.frame.maxY) }
+                .filter { $0.maxY > band.top && $0.minY < band.bottom }
+            let top = try XCTUnwrap(rows.min { $0.minY < $1.minY }, "Rows must be visible before drag \(step)")
+            position(app, by: 220)
+            let row = rowElement(app, top.id)
+            guard row.exists else {
+                attach(app, "row-skipped-\(step)")
+                return XCTFail("Drag \(step) skipped past \(top.id), at \(Int(top.minY)) before it (viewport \(Int(band.top))-\(Int(band.bottom)))")
+            }
+            let moved = row.frame.minY - top.minY
+            XCTAssertTrue((100...340).contains(moved), "Drag \(step) moved \(top.id) by \(Int(moved)) pt instead of about 220")
+        }
     }
+
+    // MARK: - Helpers
 
     enum Zone: CustomStringConvertible {
         case top, middle, tableBand
@@ -237,7 +249,8 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
     @MainActor
     private func visibleRow(_ app: XCUIApplication, _ id: String, zone: Zone = .middle) throws -> XCUIElement {
         let row = rowElement(app, id)
-        for _ in 0..<12 {
+        // The long reply below the table is about twice as tall on a phone as on an iPad.
+        for _ in 0..<24 {
             let band = visibleBand(app)
             if row.exists {
                 let y = zone.point(in: row.frame, screenWidth: screenWidth(app)).y

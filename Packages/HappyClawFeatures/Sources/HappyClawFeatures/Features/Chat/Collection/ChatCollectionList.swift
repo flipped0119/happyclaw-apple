@@ -13,9 +13,9 @@ import UIKit
 ///   bottom after the layout pass, as SwiftUI's `.defaultScrollAnchor(.bottom, for: .sizeChanges)`
 ///   did.
 /// - **Reader's row.** Rows above the viewport that self-size from their estimate while the
-///   reader scrolls up are compensated by the compositional layout itself (it adjusts the content
-///   offset), so the view adds nothing there. Snapshot changes above the reader (older pages) are
-///   compensated by `ChatCollectionListCoordinator`.
+///   reader scrolls up are normally compensated by UIKit (it adjusts the content offset);
+///   `keepReaderRow` adds only what a layout pass left uncompensated. Snapshot changes above the
+///   reader (older pages) are compensated by `ChatCollectionListCoordinator`.
 @MainActor
 final class ChatMessageCollectionView: UICollectionView, ChatCollectionSurface {
     /// Whether the controller currently follows the bottom (bottom pin).
@@ -33,6 +33,8 @@ final class ChatMessageCollectionView: UICollectionView, ChatCollectionSurface {
     var isAnimatingProgrammaticScroll = false
     private var isInLayout = false
     private var lastGeometry: ChatCollectionGeometry?
+    /// Width of the last layout pass.
+    private var lastLayoutWidth: CGFloat?
 
     // MARK: ChatCollectionSurface
 
@@ -137,6 +139,7 @@ final class ChatMessageCollectionView: UICollectionView, ChatCollectionSurface {
             }
         }
         lastGeometry = geometry
+        lastLayoutWidth = bounds.width
         didLayout(self)
         isInLayout = false
     }
@@ -195,11 +198,19 @@ final class ChatMessageCollectionView: UICollectionView, ChatCollectionSurface {
     /// Re-reads the baseline after the offset was set outside a layout pass (snapshot applies).
     func resetCorrectionBaseline() { lastGeometry = geometry }
 
-    /// The row the coordinator keeps in place across a snapshot change.
+    /// The row kept in place across a layout pass or a snapshot change; read it before
+    /// `contentOffset`.
+    ///
+    /// When a row self-sizes between passes, UIKit moves the layout and the offset together, but the
+    /// cells keep their old frames until the next `super.layoutSubviews()`. Pairing an old cell frame
+    /// with the new offset counted that shift twice, and the list jumped past whole rows, so rows are
+    /// read from the layout. After a width change (rotation, window resize) the layout may move
+    /// without the offset: there the cells' frames are what the reader was looking at.
     func currentAnchor() -> ChatCollectionAnchor? {
+        let readsLayout = lastLayoutWidth == bounds.width
         let rows = visibleCells.compactMap { cell -> (id: ChatCollectionItemID, frame: CGRect)? in
             guard let id = (cell as? ChatCollectionCell)?.itemID else { return nil }
-            return (id, cell.frame)
+            return (id, readsLayout ? frame(of: id) ?? cell.frame : cell.frame)
         }
         return ChatCollectionAnchor.pick(rows: rows, geometry: geometry)
     }
