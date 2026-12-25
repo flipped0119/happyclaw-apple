@@ -5,8 +5,10 @@ to the GitHub-hosted `xcode-27` runner. `.github/workflows/pick-runner.yml` make
 
 | Situation | Runner |
 | --- | --- |
-| Heartbeat ≤120 s old says online with an iOS 27 runtime, free disk ≥12 GB, at least 1 idle slot, and `queued + in_progress < slots`, actor trusted | self-hosted |
-| Heartbeat says offline, busy, missing iOS 27 runtime, or `queued + in_progress >= slots` | `xcode-27` |
+| Heartbeat ≤120 s old says online with an iOS 27 runtime, free disk ≥12 GB, actor trusted | self-hosted (waits in its queue when both slots are busy) |
+| Heartbeat says offline or missing iOS 27 runtime | `xcode-27` |
+| At least 4 jobs per slot already queued or running (the Mac is stuck) | `xcode-27` |
+| Pull request from a fork, or without a `run-*` label and not written by the repository owner | `xcode-27` |
 | Free disk on the Mac below 12 GB (the heartbeat then reports offline) | `xcode-27` |
 | Heartbeat missing, unparsable or older than 120 s (Mac or heartbeat down) | `xcode-27` |
 | Actor not trusted (fork pull requests, collaborators) | `xcode-27` |
@@ -23,6 +25,10 @@ one then waits in the runner queue.
 Trusted actors are `HC_MINI_TRUSTED_ACTORS` (repository variable, space or comma separated),
 defaulting to the repository owner.
 
+A job that already chose the Mac does not fall back when the Mac dies afterwards. To recover, set the
+repository variable `RUNNER_PREFERENCE=hosted`, cancel the run and re-run **all** jobs (re-running only
+the failed ones keeps the old choice); delete the variable once the Mac is back.
+
 ## Security boundary
 
 Runner selection in the workflow is not a security control: a fork pull request can rewrite
@@ -34,7 +40,7 @@ repository, started by an actor listed in `HC_TRUSTED_ACTORS` (runner `.env`, de
 Collaborators with write access are refused as well: job code runs as the Mac user, which also
 holds the `gh` login the heartbeat uses, so anyone whose code runs there could read that login.
 The check is on who started the run, not on who wrote the code: a trusted actor who re-runs a
-workflow, reopens a pull request or dispatches a workflow on someone else's branch runs that
+workflow, reopens a pull request, edits its description (this starts a run too) or dispatches a workflow on someone else's branch runs that
 code on the Mac. Trusted actors are therefore the gatekeepers; only do that for code you have
 read. Third-party actions are pinned to commit SHAs for the same reason. To open the Mac to more
 people, run the runner as a separate macOS user without the `gh` login and keep the heartbeat

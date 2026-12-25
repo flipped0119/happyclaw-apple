@@ -1,8 +1,8 @@
 name: Pick Apple runner
 
 # Reusable: prefer the self-hosted Mac runner (label hc-apple-mini) when its heartbeat
-# (repository variable HC_MINI_RUNNER, written by the Mac) says it is online and idle, nothing is
-# queued for it and the actor is trusted; otherwise fall back to the GitHub-hosted `xcode-27`
+# (repository variable HC_MINI_RUNNER, written by the Mac) says it is online and the actor is
+# trusted (a busy Mac queues the job); otherwise fall back to the GitHub-hosted `xcode-27`
 # runner. Uses no secrets; fork pull requests and collaborators always fall back.
 
 on:

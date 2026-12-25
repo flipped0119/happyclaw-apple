@@ -74,7 +74,7 @@ jobs:
           secs = max(0, int((end - start).total_seconds()))
           labels = ui.get("labels") or []
           kind = "self-hosted" if "self-hosted" in labels else "github-hosted"
-          budget = 50 if kind == "self-hosted" else 120
+          budget = 95 if kind == "self-hosted" else 120
           mm, ss = divmod(secs, 60)
           rem = budget * 60 - secs
           note = f"{rem // 60}m {rem % 60:02d}s under {budget}m budget" if rem >= 0 else f"{(-rem) // 60}m {(-rem) % 60:02d}s over {budget}m budget"

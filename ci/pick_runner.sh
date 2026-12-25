@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Chooses where the Apple build jobs run: the self-hosted Mac runner when its heartbeat says it is
-# online and idle, nothing is already queued for it and the actor is trusted; otherwise the
-# GitHub-hosted `xcode-27` runner. Needs no secrets.
+# online and the actor is trusted (a busy Mac queues the job); otherwise the GitHub-hosted
+# `xcode-27` runner. Needs no secrets.
 #
 # Inputs (environment):
 #   HC_MINI_RUNNER        Repository variable written every ~60s by the heartbeat on the Mac
@@ -32,6 +32,7 @@ HOSTED_RUNNER='"xcode-27"'
 SELF_HOSTED_RUNNER="[\"self-hosted\",\"${LABEL}\"]"
 API="${GITHUB_API_URL:-https://api.github.com}"
 MAX_AGE="${HEARTBEAT_MAX_AGE:-120}"
+MAX_QUEUE_PER_SLOT=4
 
 actor_trusted() {
   local actor="$1" list="$2" t
@@ -105,14 +106,21 @@ decide() {
     fi
     return 0
   fi
+  # Busy means wait, not fall back: the queue usually moves in minutes (up to about an hour behind a
+  # nightly UI or mutation run), while hosted macOS jobs have been dropped after 15 minutes without ever
+  # getting a machine. A backlog of MAX_QUEUE_PER_SLOT jobs per slot means the Mac is stuck: fall back.
+  if [ "$queued" != "unknown" ] && [ "$queued" -ge $(((total_slots > 0 ? total_slots : 1) * MAX_QUEUE_PER_SLOT)) ]; then
+    printf 'hosted\tSelf-hosted runner %s has a backlog of %s job(s) for %s slot(s)\n' "$LABEL" "$queued" "$total_slots"
+    return 0
+  fi
   if [ "$busy" != "false" ] || [ "$idle_slots" -lt 1 ]; then
-    printf 'hosted\tSelf-hosted runner %s is busy (heartbeat %ss old)\n' "$LABEL" "$age"
+    printf 'self-hosted\tSelf-hosted runner %s is busy; waiting in its queue (heartbeat %ss old)\n' "$LABEL" "$age"
     return 0
   fi
   if [ "$queued" = "unknown" ]; then
     printf 'self-hosted\tSelf-hosted runner %s is online with %s/%s idle slot(s) (heartbeat %ss old, queue length unknown)\n' "$LABEL" "$idle_slots" "$total_slots" "$age"
   elif [ "$queued" -ge "$total_slots" ]; then
-    printf 'hosted\tSelf-hosted runner %s has %s slot(s) (%s idle) but %s job(s) are already queued or running on it\n' "$LABEL" "$total_slots" "$idle_slots" "$queued"
+    printf 'self-hosted\tSelf-hosted runner %s has %s slot(s) (%s idle) and %s job(s) queued or running; waiting in its queue\n' "$LABEL" "$total_slots" "$idle_slots" "$queued"
   else
     printf 'self-hosted\tSelf-hosted runner %s is online with %s/%s idle slot(s) (%s queued/running, heartbeat %ss old)\n' "$LABEL" "$idle_slots" "$total_slots" "$queued" "$age"
   fi
@@ -131,7 +139,7 @@ api_get() {
 # self-hosted label (the heartbeat can lag by up to a minute).
 count_queued_jobs() {
   local token="$1" repo="$2" current_run="${3:-}"
-  local run_ids="" total=0 status body ids run_id n
+  local run_ids="" total=0 status body ids run_id n deadline=$((SECONDS + 60))
   # Every request must succeed; any failure makes the queue length unknown.
   for status in queued in_progress; do
     body="$(api_get "$token" "/repos/${repo}/actions/runs?status=${status}&per_page=50")" || return 1
@@ -139,6 +147,7 @@ count_queued_jobs() {
     run_ids="${run_ids}${ids}"$'\n'
   done
   for run_id in $(printf '%s' "$run_ids" | sort -u); do
+    [ "$SECONDS" -lt "$deadline" ] || return 1
     [ "$run_id" = "$current_run" ] && continue
     body="$(api_get "$token" "/repos/${repo}/actions/runs/${run_id}/jobs?filter=latest&per_page=100")" || return 1
     n="$(jq --arg label "$LABEL" '[.jobs[] | select((.status == "queued" or .status == "waiting" or .status == "pending" or .status == "in_progress") and any(.labels[]?; . == $label))] | length' <<< "$body")" || return 1
@@ -208,6 +217,7 @@ self_test() {
   local fresh=$((now - 30))
   local idle="{\"online\":true,\"busy\":false,\"ts\":${fresh}}"
   local busy="{\"online\":true,\"busy\":true,\"ts\":${fresh}}"
+  local busy2="{\"online\":true,\"busy\":true,\"ts\":${fresh},\"idle\":0,\"slots\":2}"
   local offline="{\"online\":false,\"busy\":false,\"ts\":${fresh}}"
   local stale="{\"online\":true,\"busy\":false,\"ts\":$((now - 121))}"
   local edge="{\"online\":true,\"busy\":false,\"ts\":$((now - 120))}"
@@ -220,17 +230,20 @@ self_test() {
   check self-hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":2,\"slots\":2,\"sim_ready\":true}" "$now" 1 1 1
   # One of two slots running (idle=1, slots=2) with 1 in_progress job must not double-count.
   check self-hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":1,\"slots\":2,\"sim_ready\":true}" "$now" 1 1 1
-  check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":1,\"slots\":2,\"sim_ready\":true}" "$now" 2 1 1
-  check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":2,\"slots\":2,\"sim_ready\":true}" "$now" 2 1 1
-  check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":0,\"slots\":2,\"sim_ready\":true}" "$now" 0 1 1
+  check self-hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":1,\"slots\":2,\"sim_ready\":true}" "$now" 2 1 1
+  check self-hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":2,\"slots\":2,\"sim_ready\":true}" "$now" 2 1 1
+  check self-hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":0,\"slots\":2,\"sim_ready\":true}" "$now" 0 1 1
   check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":2,\"slots\":2,\"sim_ready\":false}" "$now" 0 1 1
   check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"idle\":-1}" "$now" 0 1 1
   check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"idle\":\"2\"}" "$now" 0 1 1
   check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"slots\":-1}" "$now" 0 1 1
-  check hosted auto "$idle" "$now" 1 1 1
+  check self-hosted auto "$idle" "$now" 1 1 1
   check hosted auto "{\"online\":false,\"busy\":false,\"ts\":${fresh},\"free_gb\":6}" "$now" 0 1 1
-  check hosted auto "$idle" "$now" 2 1 1
-  check hosted auto "$busy" "$now" 0 1 1
+  check self-hosted auto "$idle" "$now" 2 1 1
+  check self-hosted auto "$busy" "$now" 0 1 1
+  check self-hosted auto "$busy2" "$now" 7 1 1
+  check hosted auto "$busy2" "$now" 8 1 1
+  check self-hosted auto "$busy" "$now" 1 1 1
   check hosted auto "$offline" "$now" 0 1 1
   check hosted auto "$stale" "$now" 0 1 1
   check hosted auto "$future" "$now" 0 1 1
