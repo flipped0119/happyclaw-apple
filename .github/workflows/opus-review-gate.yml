@@ -35,7 +35,7 @@ jobs:
     steps:
       # Run the gate script from the base commit, never from the PR: a PR could otherwise rewrite
       # the check it is judged by. The PR head is fetched only as data for the diff.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: ${{ !github.event.pull_request.draft }}
         with:
           ref: ${{ github.event.pull_request.base.sha }}
