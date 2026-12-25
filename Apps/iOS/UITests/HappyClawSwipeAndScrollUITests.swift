@@ -2,9 +2,8 @@ import XCTest
 import UIKit
 
 /// End-to-end regressions for three reports on TestFlight build 0.4.1 (250) (2026-12-14):
-/// 1. The chat page sometimes would not scroll. Slow, diagonal and post-swipe scrolling is
-///    covered here; fast flicks do not move the list in the simulator on any engine, with or
-///    without swipe-to-quote (even `swipeDown(velocity: .fast)`), so they are tracked separately.
+/// 1. The chat page sometimes would not scroll: swipe-to-quote kept vertical drags of about
+///    600 pt/s or faster that started on a reply from the list.
 /// 2. Dragging a wide table to the left (to see its other columns) quoted the whole reply into
 ///    the composer instead of only scrolling the table.
 /// 3. A reply stayed shifted left, both edges cut off, after a swipe.
@@ -83,6 +82,23 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
         let before = scrollPosition(app)
         drag(app, from: Zone.tableBand.point(in: row.frame, screenWidth: screenWidth(app)), by: CGVector(dx: 0, dy: 260), velocity: XCUIGestureVelocity(500))
         XCTAssertGreaterThan(before, scrollPosition(app) + 0.5, "After swiping the table sideways the page must still scroll")
+    }
+
+    /// A quick vertical drag that starts on a reply scrolls the page (swipe-to-quote used to keep it).
+    @MainActor
+    func testQuickVerticalDragsOnAReplyScrollThePage() throws {
+        for speed in [600.0, 1200.0] {
+            let app = launch()
+            let jump = jumpButton(app)
+            XCTAssertFalse(jump.exists, "The conversation must open at the bottom")
+            let start = CGPoint(x: screenWidth(app) * 0.5, y: visibleBand(app).top + 80)
+            let startsOnAReply = app.chatMessageList.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH 'chat-message-demo-'"))
+                .allElementsBoundByIndex.contains { $0.frame.contains(start) }
+            XCTAssertTrue(startsOnAReply, "The drag must start on a reply: the space between rows always scrolled")
+            drag(app, from: start, by: CGVector(dx: 0, dy: 260), velocity: XCUIGestureVelocity(speed))
+            XCTAssertTrue(jump.waitForExistence(timeout: 2), "A \(Int(speed)) pt/s drag on a reply must scroll the page")
+        }
     }
 
     /// While a reply streams, a drag up into the history stays there instead of snapping back.
@@ -174,7 +190,9 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
                 return XCTFail("Drag \(step) skipped past \(top.id), at \(Int(top.minY)) before it (viewport \(Int(band.top))-\(Int(band.bottom)))")
             }
             let moved = row.frame.minY - top.minY
-            XCTAssertTrue((100...340).contains(moved), "Drag \(step) moved \(top.id) by \(Int(moved)) pt instead of about 220")
+            // On a busy machine the hold at the end is lost and the list coasts from 250 pt/s, which
+            // adds 250 x 0.5 = 125 pt. Skipping a tall reply moves it much further, or off the tree.
+            XCTAssertTrue((100...380).contains(moved), "Drag \(step) moved \(top.id) by \(Int(moved)) pt instead of about 220")
         }
     }
 

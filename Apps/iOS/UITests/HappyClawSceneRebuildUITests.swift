@@ -234,7 +234,7 @@ final class HappyClawSceneRebuildUITests: XCTestCase {
         XCTAssertTrue(drawn, "\(moment): the window must draw content, not a blank canvas")
     }
 
-    /// Blank: below the status bar, fewer than 1 % of the pixels of a downscaled copy differ
+    /// Blank: below the status bar, fewer than `minimumDrawnShare` of the pixels of a downscaled copy differ
     /// visibly from the most common colour. Text, bubbles and code blocks clear that easily.
     static func isBlank(_ image: UIImage) -> Bool {
         guard let cg = image.cgImage else { return true }
@@ -262,7 +262,16 @@ final class HappyClawSceneRebuildUITests: XCTestCase {
         for value in luma { counts[value / 8, default: 0] += 1 }
         let background = (counts.max { $0.value < $1.value }?.key ?? 0) * 8 + 4
         let differing = luma.filter { abs($0 - background) > 24 }.count
-        return differing * 100 < luma.count
+        return Double(differing) < Double(luma.count) * minimumDrawnShare(image)
+    }
+
+    /// The share of differing pixels below which a screenshot counts as blank: 1 % of a phone screen
+    /// (402 x 874 pt). The same few lines of text cover a smaller share of an iPad, so the bar shrinks
+    /// with the window's area: on an 11-inch iPad a two-message chat measures 0.63 %, the same chat
+    /// without its messages 0.26 %, and the bar is 0.35 %.
+    static func minimumDrawnShare(_ image: UIImage) -> Double {
+        XCTAssertGreaterThan(image.scale, 1, "Screenshots must be measured in points")
+        return 0.01 * min(1, 402 * 874 / max(image.size.width * image.size.height, 1))
     }
 
     private func waitUntil(timeout: TimeInterval = 8, _ condition: () -> Bool) -> Bool {

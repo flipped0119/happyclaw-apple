@@ -73,7 +73,9 @@ public enum HCToolTraceSummaryPolicy {
 /// and iOS edge-back swipes are never hijacked.
 public enum HCSwipeToQuotePolicy {
     public static let horizontalDominanceRatio: CGFloat = 1.5
-    public static let activationDistance: CGFloat = 10
+    /// The pan recognizer waits for about 10 pt of movement itself; this only rejects a drag that
+    /// has hardly moved sideways.
+    public static let activationDistance: CGFloat = 4
     public static let triggerThreshold: CGFloat = -48
     public static let maxDragOffset: CGFloat = -68
 
@@ -81,16 +83,6 @@ public enum HCSwipeToQuotePolicy {
     /// row (`excluded`, in the row's coordinate space): that drag scrolls it instead.
     public static func shouldEngage(translation: CGSize, startLocation: CGPoint, excluded: [CGRect]) -> Bool {
         !excluded.contains { $0.contains(startLocation) } && shouldEngage(translation: translation)
-    }
-
-    /// The decision for one drag, made once: `nil` while it has not moved past
-    /// `activationDistance` yet, then `true` (this drag swipes the row) or `false` (it belongs to
-    /// the list or to a sideways-scrolling area, for the rest of the drag). Deciding only once
-    /// keeps a vertical scroll whose finger drifts left from turning into a quote halfway.
-    public static func engagement(translation: CGSize, startLocation: CGPoint, excluded: [CGRect]) -> Bool? {
-        if excluded.contains(where: { $0.contains(startLocation) }) { return false }
-        guard max(abs(translation.width), abs(translation.height)) > activationDistance else { return nil }
-        return shouldEngage(translation: translation)
     }
 
     public static func shouldEngage(translation: CGSize) -> Bool {
@@ -124,6 +116,11 @@ public enum HCSwipeToQuotePolicy {
         if didReachTrigger(offset: offset) { return true }
         guard offset <= triggerThreshold / 2 else { return false }
         return didReachTrigger(offset: dampedOffset(for: predictedEndTranslationX))
+    }
+
+    /// Where a finger lifted at this speed would have come to rest.
+    public static func predictedEnd(translationX: CGFloat, velocityX: CGFloat) -> CGFloat {
+        translationX + velocityX * 0.25
     }
 
     /// Normalised initial velocity for the spring that returns the row from
