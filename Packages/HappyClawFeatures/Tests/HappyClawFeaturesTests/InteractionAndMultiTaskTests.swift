@@ -55,7 +55,7 @@ struct InteractionAndMultiTaskTests {
         // Rightward swipe (iOS back gesture) must never engage
         #expect(HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: 50, height: 2)) == false)
         // Small jitter must not engage
-        #expect(HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: -6, height: 0)) == false)
+        #expect(HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: -3, height: 0)) == false)
         // Clear horizontal leftward drag engages
         #expect(HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: -24, height: 4)) == true)
 
@@ -84,23 +84,15 @@ struct InteractionAndMultiTaskTests {
         #expect(HCSwipeToQuotePolicy.shouldEngage(translation: leftDrag, startLocation: CGPoint(x: 336, y: 320), excluded: [table]) == true)
     }
 
-    @Test func swipeToQuoteEngagementIsDecidedOnce() {
-        let table = CGRect(x: 0, y: 900, width: 360, height: 200)
-        let prose = CGPoint(x: 200, y: 40)
-        // Not moved past the activation distance yet: undecided.
-        #expect(HCSwipeToQuotePolicy.engagement(translation: CGSize(width: -6, height: 2), startLocation: prose, excluded: []) == nil)
-        // Clearly left: engages.
-        #expect(HCSwipeToQuotePolicy.engagement(translation: CGSize(width: -30, height: 4), startLocation: prose, excluded: []) == true)
-        // Clearly vertical: belongs to the list for the whole drag.
-        #expect(HCSwipeToQuotePolicy.engagement(translation: CGSize(width: -8, height: 40), startLocation: prose, excluded: []) == false)
-        // Rightward: never a quote.
-        #expect(HCSwipeToQuotePolicy.engagement(translation: CGSize(width: 30, height: 0), startLocation: prose, excluded: []) == false)
-        // Started in a sideways-scrolling table deep in a long reply (row coordinates): never engages,
-        // even before it has moved.
-        #expect(HCSwipeToQuotePolicy.engagement(translation: CGSize(width: -2, height: 0), startLocation: CGPoint(x: 200, y: 950), excluded: [table]) == false)
-        #expect(HCSwipeToQuotePolicy.engagement(translation: CGSize(width: -60, height: 0), startLocation: CGPoint(x: 200, y: 950), excluded: [table]) == false)
-        // Prose just above that table still engages.
-        #expect(HCSwipeToQuotePolicy.engagement(translation: CGSize(width: -60, height: 0), startLocation: CGPoint(x: 200, y: 880), excluded: [table]) == true)
+    /// The pan asks once, after about 10 pt: a slow drag must be accepted from its first points,
+    /// and anything steeper than the dominance ratio belongs to the list.
+    @Test func swipeToQuoteDecidesFromTheFirstPointsOfADrag() {
+        #expect(HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: -10, height: 1)))
+        #expect(!HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: -2, height: 10)))
+        #expect(!HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: -10, height: 8)))
+        #expect(!HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: 0, height: -40)))
+        #expect(HCSwipeToQuotePolicy.predictedEnd(translationX: -30, velocityX: -400) == -130)
+        #expect(HCSwipeToQuotePolicy.predictedEnd(translationX: -30, velocityX: 0) == -30)
     }
 
     @Test func onlyScrollersWithMoreContentThanTheirViewportAreExcluded() {

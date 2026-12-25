@@ -658,7 +658,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
         let background = (counts.max { $0.value < $1.value }?.key ?? 0) * 8 + 4
         let differing = luma.filter { abs($0 - background) > 24 }.count
         return ViewportPixelStats(
-            isBlank: differing * 100 < luma.count,
+            isBlank: Double(differing) < Double(luma.count) * HappyClawSceneRebuildUITests.minimumDrawnShare(image),
             dominantBackgroundLuma: background
         )
     }
