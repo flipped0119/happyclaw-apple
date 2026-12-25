@@ -164,7 +164,11 @@ final class ChatMessageCollectionView: UICollectionView, ChatCollectionSurface {
     /// a programmatic animation owns the offset.
     private func readerHold() -> (anchor: ChatCollectionAnchor, offsetY: CGFloat)? {
         guard !suppressesLayoutCorrections, !isAnimatingProgrammaticScroll, geometry.isMeasured,
-              !isFollowingBottom(), let anchor = currentAnchor() else { return nil }
+              !isFollowingBottom(), var anchor = currentAnchor() else { return nil }
+        // A row that self-sized since the last pass already moved the layout, and UIKit already
+        // moved the offset with it, but the cells keep their old frames until `super.layoutSubviews()`.
+        // Reading the cell's frame counted that shift twice, and the list jumped past whole rows.
+        if let minY = frame(of: anchor.id)?.minY { anchor.minY = minY }
         return (anchor, contentOffset.y)
     }
 

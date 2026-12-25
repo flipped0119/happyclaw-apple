@@ -1919,7 +1919,9 @@ struct AppStoreTests {
         #expect(activations == 0)
     }
 
-    private func waitUntil(timeoutMs: Int = 2_000, condition: () -> Bool) async {
+    /// Returns as soon as `condition` holds. The budget is generous because 1000+ tests share the
+    /// main actor in parallel: on a busy CI machine 2 s was not always enough.
+    private func waitUntil(timeoutMs: Int = 10_000, condition: () -> Bool) async {
         let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1_000.0)
         while !condition() && Date() < deadline {
             await Task.yield()
@@ -3428,7 +3430,7 @@ struct AppStoreTests {
         coldStore.activateIdentity(serverURL: "https://claw.example.com", username: "alice")
         coldStore.scheduleHydrateCachedMessages(for: "web:home#agent:s1")
         // Shared CI runners take >10x longer than a local Mac here; returns as soon as hydration lands.
-        await waitUntil(timeoutMs: 10_000) {
+        await waitUntil {
             coldStore.messagesBySessionKey["web:home#agent:s1"]?.first?.id == "srv-msg-1"
         }
         #expect(coldStore.messagesBySessionKey["web:home#agent:s1"]?.first?.id == "srv-msg-1")
@@ -4457,7 +4459,7 @@ extension AppStoreTests {
             explicitStarted = true
             await store.loadTurnTrace(for: msg)
         }
-        await waitUntil(timeoutMs: 10_000) { explicitStarted }
+        await waitUntil { explicitStarted }
         try #require(explicitStarted)
         successRelease.continuation.finish()
 
@@ -5014,7 +5016,7 @@ extension AppStoreTests {
         #expect(store.activeRunIdBySessionKey[key] == "run-2")
         #expect(store.reducerBySessionKey[key]?.isStreaming == true)
 
-        await waitUntil(timeoutMs: 2_000) {
+        await waitUntil {
             store.messagesBySessionKey[key]?.contains(where: { $0.id == "db-run-1" }) == true
         }
         let assistantAfterRun1 = (store.messagesBySessionKey[key] ?? []).filter(\.isFromMe)
@@ -5039,7 +5041,7 @@ extension AppStoreTests {
         await store.handleSocketEventCommitted(.activeRunSnapshot(runs: [], queuedChatJids: []))
         #expect(store.reducerBySessionKey[key]?.isStreaming == false)
         #expect(store.messagesBySessionKey[key]?.contains(where: { $0.content == "第二轮流式输出" }) == true)
-        await waitUntil(timeoutMs: 2_000) {
+        await waitUntil {
             store.messagesBySessionKey[key]?.contains(where: { $0.id == "db-run-2" }) == true
         }
         let finalAssistantIds = (store.messagesBySessionKey[key] ?? []).filter(\.isFromMe).map(\.id)
@@ -5159,7 +5161,7 @@ extension AppStoreTests {
         await store.handleSocketEventCommitted(.runFinished(chatJid: key, runId: "run-race"))
 
         // Wait until Pass 0 has actually dispatched /follow-ups and /context-usage.
-        await waitUntil(timeoutMs: 2_000) {
+        await waitUntil {
             state.withLock { $0.followUpsInFlight && $0.contextInFlight }
         }
 
@@ -5179,7 +5181,7 @@ extension AppStoreTests {
         releaseFollowUps.continuation.yield(())
         releaseContext.continuation.yield(())
 
-        await waitUntil(timeoutMs: 2_000) {
+        await waitUntil {
             (store.followUpsBySessionKey[key]?.isEmpty ?? false)
                 && store.contextUsageBySessionKey[key]?.usedTokens == 4200
         }
@@ -5387,7 +5389,7 @@ extension AppStoreTests {
         await store.handleSocketEventCommitted(.runStarted(chatJid: key, runId: "run-sync-1"))
         await store.handleSocketEventCommitted(.runFinished(chatJid: key, runId: "run-sync-1"))
 
-        await waitUntil(timeoutMs: 2_000) {
+        await waitUntil {
             store.messagesBySessionKey[key]?.contains(where: { $0.id == "a-settled-1" }) == true
         }
 

@@ -109,7 +109,7 @@ enum ChatCollectionBottomPin {
 /// the unobscured viewport, with its top edge in content coordinates.
 struct ChatCollectionAnchor: Equatable {
     let id: ChatCollectionItemID
-    let minY: CGFloat
+    var minY: CGFloat
 
     static func pick(
         rows: [(id: ChatCollectionItemID, frame: CGRect)],

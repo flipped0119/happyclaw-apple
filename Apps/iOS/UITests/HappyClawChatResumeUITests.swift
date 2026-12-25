@@ -64,7 +64,7 @@ final class HappyClawChatResumeUITests: XCTestCase {
             app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 20),
             "\(context): chat toolbar must be rendered"
         )
-        let scroll = app.scrollViews.firstMatch
+        let scroll = app.chatMessageList
         XCTAssertTrue(scroll.waitForExistence(timeout: 20), "\(context): message list must exist")
 
         // The list re-settles one main-loop hop after resume plus a short retry, so poll.
