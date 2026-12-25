@@ -27,6 +27,9 @@ permissions:
 jobs:
   gate:
     name: Opus Review Gate
+    # Drafts cannot be merged; the check runs when the PR is marked ready, so opening one before its
+    # review is done does not leave a failed run.
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

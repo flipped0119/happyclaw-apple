@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Chooses where the Apple build jobs run: the self-hosted Mac runner when its heartbeat says it is
-# online and idle, nothing is already queued for it and the actor is trusted; otherwise the
-# GitHub-hosted `xcode-27` runner. Needs no secrets.
+# online and the actor is trusted (a busy Mac queues the job); otherwise the GitHub-hosted
+# `xcode-27` runner. Needs no secrets.
 #
 # Inputs (environment):
 #   HC_MINI_RUNNER        Repository variable written every ~60s by the heartbeat on the Mac
@@ -105,14 +105,16 @@ decide() {
     fi
     return 0
   fi
+  # Busy means wait, not fall back: the queue here moves in minutes, while hosted macOS jobs have been
+  # dropped after 15 minutes without ever getting a machine. Only a Mac that cannot run jobs falls back.
   if [ "$busy" != "false" ] || [ "$idle_slots" -lt 1 ]; then
-    printf 'hosted\tSelf-hosted runner %s is busy (heartbeat %ss old)\n' "$LABEL" "$age"
+    printf 'self-hosted\tSelf-hosted runner %s is busy; waiting in its queue (heartbeat %ss old)\n' "$LABEL" "$age"
     return 0
   fi
   if [ "$queued" = "unknown" ]; then
     printf 'self-hosted\tSelf-hosted runner %s is online with %s/%s idle slot(s) (heartbeat %ss old, queue length unknown)\n' "$LABEL" "$idle_slots" "$total_slots" "$age"
   elif [ "$queued" -ge "$total_slots" ]; then
-    printf 'hosted\tSelf-hosted runner %s has %s slot(s) (%s idle) but %s job(s) are already queued or running on it\n' "$LABEL" "$total_slots" "$idle_slots" "$queued"
+    printf 'self-hosted\tSelf-hosted runner %s has %s slot(s) (%s idle) and %s job(s) queued or running; waiting in its queue\n' "$LABEL" "$total_slots" "$idle_slots" "$queued"
   else
     printf 'self-hosted\tSelf-hosted runner %s is online with %s/%s idle slot(s) (%s queued/running, heartbeat %ss old)\n' "$LABEL" "$idle_slots" "$total_slots" "$queued" "$age"
   fi
@@ -220,17 +222,17 @@ self_test() {
   check self-hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":2,\"slots\":2,\"sim_ready\":true}" "$now" 1 1 1
   # One of two slots running (idle=1, slots=2) with 1 in_progress job must not double-count.
   check self-hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":1,\"slots\":2,\"sim_ready\":true}" "$now" 1 1 1
-  check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":1,\"slots\":2,\"sim_ready\":true}" "$now" 2 1 1
-  check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":2,\"slots\":2,\"sim_ready\":true}" "$now" 2 1 1
-  check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":0,\"slots\":2,\"sim_ready\":true}" "$now" 0 1 1
+  check self-hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":1,\"slots\":2,\"sim_ready\":true}" "$now" 2 1 1
+  check self-hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":2,\"slots\":2,\"sim_ready\":true}" "$now" 2 1 1
+  check self-hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":0,\"slots\":2,\"sim_ready\":true}" "$now" 0 1 1
   check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"free_gb\":335,\"idle\":2,\"slots\":2,\"sim_ready\":false}" "$now" 0 1 1
   check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"idle\":-1}" "$now" 0 1 1
   check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"idle\":\"2\"}" "$now" 0 1 1
   check hosted auto "{\"online\":true,\"busy\":false,\"ts\":${fresh},\"slots\":-1}" "$now" 0 1 1
-  check hosted auto "$idle" "$now" 1 1 1
+  check self-hosted auto "$idle" "$now" 1 1 1
   check hosted auto "{\"online\":false,\"busy\":false,\"ts\":${fresh},\"free_gb\":6}" "$now" 0 1 1
-  check hosted auto "$idle" "$now" 2 1 1
-  check hosted auto "$busy" "$now" 0 1 1
+  check self-hosted auto "$idle" "$now" 2 1 1
+  check self-hosted auto "$busy" "$now" 0 1 1
   check hosted auto "$offline" "$now" 0 1 1
   check hosted auto "$stale" "$now" 0 1 1
   check hosted auto "$future" "$now" 0 1 1

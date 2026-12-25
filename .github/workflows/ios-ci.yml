@@ -1,11 +1,11 @@
 name: iOS CI
 
-# Pull requests (refactor-window mode): run Linux "Repository checks" (~25s) and "Secret scan
-# (gitleaks)" (~6s) on every push without occupying a macOS runner. Heavy macOS jobs
-# ("SwiftPM Unit Tests", "Xcode 27 Build", "Mutation Tests (changed files)") are opt-in during the
-# RFC-0001 refactor: apply the `run-macos-ci` label to a pull request (runs on the next push/reopen
-# while the label remains present), trigger `workflow_dispatch` (default `run_macos: true`) for
-# stage-end integrated verification on `main`, or run `release.yml` (`full: true`).
+# Pull requests: Linux "Repository checks" (~25s) and "Secret scan (gitleaks)" (~6s) on every push,
+# plus "SwiftPM Unit Tests" when package code changed and no local CI record covers it. "Xcode 27
+# Build" and "Mutation Tests (changed files)" are opt-in: apply the `run-macos-ci` label (runs on the
+# next push/reopen while the label remains present). macOS jobs run on the self-hosted Mac when it is
+# online, else on `xcode-27` (pick-runner.yml). `workflow_dispatch` (default `run_macos: true`)
+# verifies a branch or `main`; `release.yml` runs the full set.
 # Pull requests that only touch documentation (Markdown at the repository root, docs/, issue and PR
 # templates, Dependabot config; see the `changes` job) skip the macOS jobs even with `run-macos-ci`.
 # Markdown anywhere else (Packages/, Apps/, ci/) counts as code: when in doubt the jobs run.
@@ -193,7 +193,10 @@ jobs:
 
   pick-runner:
     name: Pick runner
-    if: ${{ inputs.full || (github.event_name == 'workflow_dispatch' && (inputs.ui_tests || inputs.run_macos)) || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'run-macos-ci') || contains(github.event.pull_request.labels.*.name, 'run-ui-tests'))) }}
+    # Pull requests written by the repository owner on a branch of this repository, or labelled by
+    # hand. Others go to the hosted runner: the picker only knows who started the run, not who wrote
+    # the code, and the owner editing someone else's description also starts a run.
+    if: ${{ inputs.full || (github.event_name == 'workflow_dispatch' && (inputs.ui_tests || inputs.run_macos)) || (github.event_name == 'pull_request' && ((github.event.pull_request.user.login == github.repository_owner && github.event.pull_request.head.repo.full_name == github.repository) || contains(github.event.pull_request.labels.*.name, 'run-macos-ci') || contains(github.event.pull_request.labels.*.name, 'run-ui-tests'))) }}
     uses: ./.github/workflows/pick-runner.yml
     permissions:
       contents: read
