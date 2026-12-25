@@ -108,6 +108,7 @@ bash ci/self-hosted/ui-test-lock.sh --self-test
 bash ci/self-hosted/ci-sims.sh --self-test
 python3 -I ci/ui_test_shards.py --self-test
 python3 -I ci/affected_packages.py --self-test
+python3 -I ci/stable_mtimes.py --self-test
 ruby -c ci/asc_jwt.rb
 ruby -c ci/select_testflight_build_number.rb
 ruby -c ci/attach_testflight_groups.rb

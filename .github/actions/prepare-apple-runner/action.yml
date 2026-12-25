@@ -92,6 +92,13 @@ runs:
           fi
           # Test result bundles accumulate in persistent DerivedData; previous runs' results are not needed.
           find "$cache_root" -maxdepth 4 -type d -path '*/Logs/Test' -prune -exec rm -rf {} + 2>/dev/null || true
+          # The runner starts from an empty workspace, so every checkout stamps all files "now" and the
+          # incremental builds kept in $cache_root would recompile everything. Release builds keep
+          # the checkout as it is.
+          if [ "$RELEASE_BUILD" != "true" ] && [ -f "$GITHUB_WORKSPACE/ci/stable_mtimes.py" ]; then
+            python3 -I "$GITHUB_WORKSPACE/ci/stable_mtimes.py" "$GITHUB_WORKSPACE" ||
+              echo "::warning::Could not restamp the checkout; this build recompiles everything"
+          fi
           # Each runner instance resolves into its own directory (concurrent xcodebuild runs must not
           # share checkouts); an empty one is seeded from the cache shared by the instances.
           packages_dir="$cache_root/SourcePackages"
