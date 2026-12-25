@@ -144,7 +144,7 @@ jobs:
       # A PR description carrying a passing local `ci/run_all_tests.sh` record for this exact diff
       # (ci/local_ci_gate.py) skips "SwiftPM Unit Tests": the same suites on the same Mac. The
       # script runs from the base commit, never the PR; any failure here just means the job runs.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.filter.outputs.code == 'true'
         with:
           ref: ${{ github.event.pull_request.base.sha }}
