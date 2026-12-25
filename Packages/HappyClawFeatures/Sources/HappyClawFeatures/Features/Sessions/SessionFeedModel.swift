@@ -409,7 +409,8 @@ public final class SessionFeedModel {
             let cut = SessionFeed.prefix(snap.rows, lines: limit)
             let keepsSelected = keepsSelectedWorkerVisible
             fold = WorkItemSessionFolding.fold(
-                snap.rows, index: workItemIndex, drawn: Set(cut.map(\.id)), hidingUnknownWorkers: true,
+                snap.rows, index: workItemIndex, drawn: Set(cut.map(\.id)),
+                heldBackParentIDs: snap.heldBackParentIDs, hidingUnknownWorkers: true,
                 alwaysDrawn: { row in
                     let key = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
                     return liveInput.waitingAnswerKeys.contains(key) || (keepsSelected && liveInput.selectedKey == key)
