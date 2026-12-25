@@ -1,0 +1,15 @@
+{
+  "build": {
+    "run": ["bash", "-c", "ruby ci/generate_project.rb && exec xcodebuild build -project HappyClaw.xcodeproj -scheme HappyClawMac -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath \"${XCSLOT_DERIVED_DATA:-DerivedData}\" CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \"$@\"", "build"],
+    "slot": true
+  },
+  "build-ios": {
+    "run": ["bash", "-c", "ruby ci/generate_project.rb && exec xcodebuild build -project HappyClaw.xcodeproj -scheme HappyClaw -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath \"${XCSLOT_DERIVED_DATA:-DerivedData}\" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \"$@\"", "build-ios"],
+    "slot": true
+  },
+  "test": {
+    "run": ["bash", "-c", "pkg=\"${1#Packages/}\"; if [ ! -f \"Packages/$pkg/Package.swift\" ]; then echo \"error: usage: dev test <package, e.g. HappyClawKit> [swift test options]; add --no-slot when recording snapshots\" >&2; exit 2; fi; shift; exec swift test --package-path \"Packages/$pkg\" \"$@\"", "test"],
+    "slot": true
+  },
+  "check": { "run": ["bash", "ci/run_all_tests.sh"] }
+}
