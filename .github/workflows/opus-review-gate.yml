@@ -26,25 +26,27 @@ permissions:
 
 jobs:
   gate:
-    name: Opus Review Gate
-    # Drafts cannot be merged; the check runs when the PR is marked ready, so opening one before its
-    # review is done does not leave a failed run.
-    if: ${{ !github.event.pull_request.draft }}
+    # A draft reports under another name and does nothing, so opening one before its review leaves no
+    # failed run while the required check stays unreported and keeps blocking the merge. Never skip the
+    # job with `if`: GitHub counts a skipped required check as passed.
+    name: ${{ github.event.pull_request.draft && 'Opus Review Gate (draft)' || 'Opus Review Gate' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       # Run the gate script from the base commit, never from the PR: a PR could otherwise rewrite
       # the check it is judged by. The PR head is fetched only as data for the diff.
       - uses: actions/checkout@v4
+        if: ${{ !github.event.pull_request.draft }}
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
       - name: Fetch PR head
+        if: ${{ !github.event.pull_request.draft }}
         env:
           PR: ${{ github.event.pull_request.number }}
         run: git fetch --no-tags origin "+refs/pull/${PR}/head:refs/remotes/pr/head"
       - name: Verify review record
-        if: ${{ github.event.pull_request.user.login != 'dependabot[bot]' }}
+        if: ${{ !github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]' }}
         env:
           BODY: ${{ github.event.pull_request.body }}
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -71,7 +73,7 @@ jobs:
           fi
           exit 1
       - name: Flag edits to the gate itself
-        if: ${{ always() }}
+        if: ${{ always() && !github.event.pull_request.draft }}
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |

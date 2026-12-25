@@ -3,9 +3,10 @@ name: iOS CI
 # Pull requests: Linux "Repository checks" (~25s) and "Secret scan (gitleaks)" (~6s) on every push,
 # plus "SwiftPM Unit Tests" when package code changed and no local CI record covers it. "Xcode 27
 # Build" and "Mutation Tests (changed files)" are opt-in: apply the `run-macos-ci` label (runs on the
-# next push/reopen while the label remains present). macOS jobs run on the self-hosted Mac when it is
-# online, else on `xcode-27` (pick-runner.yml). `workflow_dispatch` (default `run_macos: true`)
-# verifies a branch or `main`; `release.yml` runs the full set.
+# next push/reopen while the label remains present). macOS jobs run on the self-hosted Mac when it
+# is online and the pull request is the owner's or labelled, else on `xcode-27` (see `pick-runner`).
+# `workflow_dispatch` (default `run_macos: true`) verifies a branch or `main`; `release.yml` runs
+# the full set.
 # Pull requests that only touch documentation (Markdown at the repository root, docs/, issue and PR
 # templates, Dependabot config; see the `changes` job) skip the macOS jobs even with `run-macos-ci`.
 # Markdown anywhere else (Packages/, Apps/, ci/) counts as code: when in doubt the jobs run.
@@ -193,10 +194,10 @@ jobs:
 
   pick-runner:
     name: Pick runner
-    # Pull requests written by the repository owner on a branch of this repository, or labelled by
-    # hand. Others go to the hosted runner: the picker only knows who started the run, not who wrote
+    # Pull requests written by the repository owner or labelled by hand, on a branch of this
+    # repository. Others go to the hosted runner: the picker only knows who started the run, not who wrote
     # the code, and the owner editing someone else's description also starts a run.
-    if: ${{ inputs.full || (github.event_name == 'workflow_dispatch' && (inputs.ui_tests || inputs.run_macos)) || (github.event_name == 'pull_request' && ((github.event.pull_request.user.login == github.repository_owner && github.event.pull_request.head.repo.full_name == github.repository) || contains(github.event.pull_request.labels.*.name, 'run-macos-ci') || contains(github.event.pull_request.labels.*.name, 'run-ui-tests'))) }}
+    if: ${{ inputs.full || (github.event_name == 'workflow_dispatch' && (inputs.ui_tests || inputs.run_macos)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.user.login == github.repository_owner || contains(github.event.pull_request.labels.*.name, 'run-macos-ci') || contains(github.event.pull_request.labels.*.name, 'run-ui-tests'))) }}
     uses: ./.github/workflows/pick-runner.yml
     permissions:
       contents: read
@@ -705,7 +706,8 @@ jobs:
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
     # Smoke: one iPhone plan. Full: iPhone and iPad concurrently on the Mac, but one after the other on
     # hosted runners (no concurrent destinations there), which a single iPad pass alone pushed past 60 min.
-    timeout-minutes: ${{ (inputs.ui_scope || 'full') == 'smoke' && 30 || (needs.pick-runner.outputs.kind == 'self-hosted' && 50 || 120) }}
+    # On the Mac the limits include up to 45 min waiting for the UI test lock (ui-test-lock.sh).
+    timeout-minutes: ${{ (inputs.ui_scope || 'full') == 'smoke' && (needs.pick-runner.outputs.kind == 'self-hosted' && 75 || 30) || (needs.pick-runner.outputs.kind == 'self-hosted' && 95 || 120) }}
     env:
       # Same switches as the TestFlight archive (release.yml). Unsigned simulator builds cannot
       # carry production APNs or Team-prefixed iCloud KVS entitlements, so those two stay off.
