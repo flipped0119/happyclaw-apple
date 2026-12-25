@@ -101,7 +101,8 @@ runs:
           find "$cache_root" -maxdepth 4 -type d -path '*/Logs/Test' -prune -exec rm -rf {} + 2>/dev/null || true
           # The runner starts from an empty workspace, so every checkout stamps all files "now" and the
           # incremental builds kept in $cache_root would recompile everything. Release builds
-          # and the test runs that gate them (inputs.incremental) want exactly that.
+          # and the test runs that can gate them (`full`, or a PR labelled run-ui-tests, whose results
+          # release.yml may reuse) want exactly that.
           if [ "$RELEASE_BUILD" != "true" ] && [ "$INCREMENTAL" = "true" ] && [ -f "$GITHUB_WORKSPACE/ci/stable_mtimes.py" ]; then
             python3 -I "$GITHUB_WORKSPACE/ci/stable_mtimes.py" "$GITHUB_WORKSPACE" ||
               echo "::warning::Could not restamp the checkout; this build may compile more than needed"
