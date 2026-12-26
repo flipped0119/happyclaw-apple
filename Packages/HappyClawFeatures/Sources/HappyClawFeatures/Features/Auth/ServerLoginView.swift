@@ -5,9 +5,8 @@ import HappyClawDesignTokens
 import HappyClawDiagnostics
 import HappyClawKit
 
-/// Modern 3-mode HappyClaw Apple login page featuring a dedicated Passkey experience
-/// (Face ID / Touch ID with zero-config ASWebAuthenticationSession fallback for self-hosted HTTPS),
-/// Persona-style QR pairing, and classic username/password + 2FA login.
+/// Modern 2-mode HappyClaw Apple login page featuring classic username/password + 2FA login
+/// and Persona-style one-time QR pairing.
 struct ServerLoginView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppStore.self) private var store
@@ -16,14 +15,12 @@ struct ServerLoginView: View {
 
     private enum LoginMethod: String, CaseIterable, Identifiable {
         case password
-        case passkey
         case qrCode
 
         var id: String { rawValue }
         var title: String {
             switch self {
             case .password: return "账号密码"
-            case .passkey: return "通行密钥"
             case .qrCode: return "扫码配对"
             }
         }
@@ -63,10 +60,6 @@ struct ServerLoginView: View {
             && atsBlockedReason == nil
             && !username.trimmingCharacters(in: .whitespaces).isEmpty
             && !password.isEmpty
-    }
-
-    private var canUsePasskey: Bool {
-        !serverURL.trimmingCharacters(in: .whitespaces).isEmpty && !store.isAuthenticatingPasskey
     }
 
     private func triggerPasswordSignIn() {
@@ -162,8 +155,6 @@ struct ServerLoginView: View {
                     twoFactorSection
                 } else {
                     switch method {
-                    case .passkey:
-                        passkeyLoginSection
                     case .qrCode:
                         qrPairingSection
                     case .password:
@@ -253,78 +244,6 @@ struct ServerLoginView: View {
         }
     }
 
-    // MARK: - Dedicated Passkey Login Section
-
-    @ViewBuilder
-    private var passkeyLoginSection: some View {
-        Section {
-            VStack(spacing: 10) {
-                ZStack {
-                    Circle()
-                        .fill(palette.accentSoft)
-                        .frame(width: 56, height: 56)
-                    Image(systemName: "person.badge.key.fill")
-                        .hcScaledFont(size: 26, weight: .semibold)
-                        .foregroundStyle(palette.accent)
-                }
-                Text("通行密钥免密登录")
-                    .font(.headline)
-                    .foregroundStyle(palette.textPrimary)
-                Text("无需输入用户名、密码或 2FA，直接使用本机 Face ID / Touch ID 与 iCloud 钥匙串通行密钥一键登入。")
-                    .font(.caption)
-                    .foregroundStyle(palette.textSecondary)
-                    .multilineTextAlignment(.center)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-
-            TextField("https://happyclaw.example.com", text: $serverURL)
-                #if os(iOS)
-                .keyboardType(.URL)
-                .textInputAutocapitalization(.never)
-                .textContentType(.URL)
-                #endif
-                .autocorrectionDisabled()
-                .focused($focusedField, equals: .serverURL)
-                .submitLabel(.go)
-                .onSubmit {
-                    guard canUsePasskey else { return }
-                    HCHaptics.medium()
-                    Task { await store.signInWithPasskey(serverURL: serverURL) }
-                }
-        } header: {
-            Text("服务器地址（HTTPS）")
-        } footer: {
-            Text("优先调用原生通行密钥；自托管域名未配置 Apple AASA 时，将自动通过系统安全认证窗唤起 Safari 通行密钥并回传一次性配对码。")
-        }
-
-        Section {
-            Button {
-                HCHaptics.medium()
-                focusedField = nil
-                Task { await store.signInWithPasskey(serverURL: serverURL) }
-            } label: {
-                HStack(spacing: 8) {
-                    if store.isAuthenticatingPasskey {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(.white)
-                    } else {
-                        Image(systemName: "faceid")
-                    }
-                    Text(store.isAuthenticatingPasskey ? "正在验证通行密钥…" : "使用通行密钥登录")
-                        .fontWeight(.semibold)
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .disabled(!canUsePasskey)
-            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
-            .listRowBackground(Color.clear)
-        }
-    }
-
     // MARK: - Dedicated QR Pairing Section
 
     @ViewBuilder
@@ -342,7 +261,7 @@ struct ServerLoginView: View {
                 Text("扫描网页端二维码快速配对")
                     .font(.headline)
                     .foregroundStyle(palette.textPrimary)
-                Text("打开 HappyClaw 网页端「设置 → 安全 → Apple 客户端扫码配对」，生成 120 秒一次性二维码后扫描或粘贴配对链接。")
+                Text("打开 HappyClaw 网页端「设置 → 安全 → Apple 客户端扫码配对」，验证当前密码（开启 2FA 时需验证码）生成 120 秒一次性二维码后扫描或粘贴配对链接。")
                     .font(.caption)
                     .foregroundStyle(palette.textSecondary)
                     .multilineTextAlignment(.center)
@@ -453,10 +372,7 @@ struct ServerLoginView: View {
 
                 if let probe = probeResult {
                     if probe.reachable {
-                        Label(
-                            probe.supportsApplePasskeyBridge ? "已连通 · 增强版" : "已连通 · 标准版",
-                            systemImage: "checkmark.circle.fill"
-                        )
+                        Label("已连通", systemImage: "checkmark.circle.fill")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.success)
                         .accessibilityElement(children: .combine)

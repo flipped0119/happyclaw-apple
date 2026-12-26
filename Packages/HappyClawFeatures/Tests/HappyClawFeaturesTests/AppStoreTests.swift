@@ -1966,65 +1966,45 @@ struct AppStoreTests {
         #expect(joinedParagraphs.contains(". leading dot"))
     }
 
-    @Test("PasskeyAuthCoordinator cancels stale web sessions, handles Task cancellation, and ignores late or duplicate callbacks")
-    func passkeyWebAuthConcurrentAndLateCallbackSafety() async throws {
+    @Test("SingleFlightAuthGate cancels stale passkey attempts, handles Task cancellation, and ignores late or duplicate callbacks")
+    func passkeyAuthGateConcurrentAndLateCallbackSafety() async throws {
         @MainActor
-        final class FakeWebSession: WebAuthSessionControlling {
-            let startResult: Bool
-            let completion: @Sendable (URL?, (any Error)?) -> Void
-            var startCount = 0
+        final class FakePasskeyRequest {
+            let token: UUID
             var cancelCount = 0
-
-            init(startResult: Bool = true, completion: @escaping @Sendable (URL?, (any Error)?) -> Void) {
-                self.startResult = startResult
-                self.completion = completion
-            }
-
-            func start() -> Bool {
-                startCount += 1
-                return startResult
-            }
-
-            func cancel() {
-                cancelCount += 1
-            }
+            init(token: UUID) { self.token = token }
         }
 
-        var createdSessions: [FakeWebSession] = []
+        let gate = SingleFlightAuthGate<String>()
+        var createdRequests: [FakePasskeyRequest] = []
         var nextStartResults = [true, true, false, true, true, true]
 
-        let coordinator = PasskeyAuthCoordinator { _, _, completion in
-            let shouldStart = nextStartResults.isEmpty ? true : nextStartResults.removeFirst()
-            let session = FakeWebSession(startResult: shouldStart, completion: completion)
-            createdSessions.append(session)
-            return session
+        func beginAttempt() async throws -> String {
+            try await gate.begin { token in
+                let shouldStart = nextStartResults.isEmpty ? true : nextStartResults.removeFirst()
+                let req = FakePasskeyRequest(token: token)
+                createdRequests.append(req)
+                guard shouldStart else { return nil }
+                return { req.cancelCount += 1 }
+            }
         }
-
-        let serverURL = try #require(URL(string: "https://claw.example.com"))
-        let staleURL = try #require(URL(string: "happyclaw://pair?server=https%3A%2F%2Fclaw.example.com&code=stale_code_1111111111"))
-        let freshURL = try #require(URL(string: "happyclaw://pair?server=https%3A%2F%2Fclaw.example.com&code=fresh_code_2222222222"))
-        let thirdURL = try #require(URL(string: "happyclaw://pair?server=https%3A%2F%2Fclaw.example.com&code=third_code_3333333333"))
 
         // 1. Start request 1, then start request 2 before request 1 completes.
-        let req1 = Task { @MainActor in
-            try await coordinator.authenticateViaWebSession(serverURL: serverURL)
-        }
-        await waitUntil { createdSessions.count == 1 }
-        try #require(createdSessions.count == 1)
-        let session1 = createdSessions[0]
+        let req1 = Task { @MainActor in try await beginAttempt() }
+        await waitUntil { createdRequests.count == 1 }
+        try #require(createdRequests.count == 1)
+        let attempt1 = createdRequests[0]
 
-        let req2 = Task { @MainActor in
-            try await coordinator.authenticateViaWebSession(serverURL: serverURL)
-        }
-        await waitUntil { createdSessions.count == 2 }
-        try #require(createdSessions.count == 2)
-        let session2 = createdSessions[1]
+        let req2 = Task { @MainActor in try await beginAttempt() }
+        await waitUntil { createdRequests.count == 2 }
+        try #require(createdRequests.count == 2)
+        let attempt2 = createdRequests[1]
 
-        // Request 1 must have been cancelled (both session.cancel() and continuation error).
-        #expect(session1.cancelCount == 1)
+        // Request 1 must have been cancelled (both cancel handler and continuation error).
+        #expect(attempt1.cancelCount == 1)
         do {
             _ = try await req1.value
-            Issue.record("Expected first Passkey web session request to throw cancelled")
+            Issue.record("Expected first auth attempt to throw cancelled")
         } catch let err as PasskeyAuthError {
             if case .cancelled = err {
                 // expected
@@ -2033,50 +2013,43 @@ struct AppStoreTests {
             }
         }
 
-        // Late callback from session1 MUST be ignored and must NOT resolve or poison request 2.
-        session1.completion(staleURL, nil)
-        await Task.yield()
+        // Late callback from attempt1 MUST be ignored and must NOT resolve or poison request 2.
+        #expect(gate.finish(token: attempt1.token, result: .success("stale")) == false)
         await Task.yield()
 
-        // Now deliver session2's callback TWICE (simulating duplicate OS callback) — must resolve once with freshURL.
-        session2.completion(freshURL, nil)
-        session2.completion(staleURL, nil)
-        let link2 = try await req2.value
-        #expect(link2.code == "fresh_code_2222222222")
+        // Duplicate callback on attempt2 resolves once and discards the second delivery.
+        #expect(gate.finish(token: attempt2.token, result: .success("fresh")) == true)
+        #expect(gate.finish(token: attempt2.token, result: .success("duplicate")) == false)
+        #expect(try await req2.value == "fresh")
 
-        // 2. A failed start() cleanly rejects and does not jam a subsequent request.
+        // 2. A nil cancel handler cleanly rejects and does not jam a subsequent request.
         do {
-            _ = try await coordinator.authenticateViaWebSession(serverURL: serverURL)
-            Issue.record("Expected start() == false to fail")
+            _ = try await beginAttempt()
+            Issue.record("Expected nil start handler to throw cancelled")
         } catch let err as PasskeyAuthError {
-            if case .authorizationFailed = err {
+            if case .cancelled = err {
                 // expected
             } else {
-                Issue.record("Expected PasskeyAuthError.authorizationFailed, got \(err)")
+                Issue.record("Expected PasskeyAuthError.cancelled, got \(err)")
             }
         }
 
         // 3. Subsequent request after failure works cleanly.
-        let req4 = Task { @MainActor in
-            try await coordinator.authenticateViaWebSession(serverURL: serverURL)
-        }
-        await waitUntil { createdSessions.count == 4 }
-        try #require(createdSessions.count == 4)
-        createdSessions[3].completion(thirdURL, nil)
-        let link4 = try await req4.value
-        #expect(link4.code == "third_code_3333333333")
+        let req4 = Task { @MainActor in try await beginAttempt() }
+        await waitUntil { createdRequests.count == 4 }
+        try #require(createdRequests.count == 4)
+        #expect(gate.finish(token: createdRequests[3].token, result: .success("third")) == true)
+        #expect(try await req4.value == "third")
 
-        // 4. Explicit cancelActiveRequests() cancels the in-flight session cleanly.
-        let req5 = Task { @MainActor in
-            try await coordinator.authenticateViaWebSession(serverURL: serverURL)
-        }
-        await waitUntil { createdSessions.count == 5 }
-        try #require(createdSessions.count == 5)
-        coordinator.cancelActiveRequests()
-        #expect(createdSessions[4].cancelCount == 1)
+        // 4. Explicit cancelCurrent() cancels the in-flight request cleanly.
+        let req5 = Task { @MainActor in try await beginAttempt() }
+        await waitUntil { createdRequests.count == 5 }
+        try #require(createdRequests.count == 5)
+        gate.cancelCurrent()
+        #expect(createdRequests[4].cancelCount == 1)
         do {
             _ = try await req5.value
-            Issue.record("Expected explicit cancelActiveRequests() to cancel in-flight request")
+            Issue.record("Expected explicit cancelCurrent() to cancel in-flight request")
         } catch let err as PasskeyAuthError {
             if case .cancelled = err {
                 // expected
@@ -2085,15 +2058,13 @@ struct AppStoreTests {
             }
         }
 
-        // 5. Outer Swift Task.cancel() propagates into SingleFlightAuthGate and cancels the active session.
-        let req6 = Task { @MainActor in
-            try await coordinator.authenticateViaWebSession(serverURL: serverURL)
-        }
-        await waitUntil { createdSessions.count == 6 }
-        try #require(createdSessions.count == 6)
+        // 5. Outer Swift Task.cancel() propagates into SingleFlightAuthGate and cancels the active request.
+        let req6 = Task { @MainActor in try await beginAttempt() }
+        await waitUntil { createdRequests.count == 6 }
+        try #require(createdRequests.count == 6)
         req6.cancel()
-        await waitUntil { createdSessions[5].cancelCount == 1 }
-        #expect(createdSessions[5].cancelCount == 1)
+        await waitUntil { createdRequests[5].cancelCount == 1 }
+        #expect(createdRequests[5].cancelCount == 1)
         do {
             _ = try await req6.value
             Issue.record("Expected outer Task.cancel() to cancel in-flight request")

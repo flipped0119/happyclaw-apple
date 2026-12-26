@@ -27,7 +27,7 @@ public enum PasskeyAuthError: LocalizedError, Sendable {
         case .cancelled:
             return "已取消通行密钥登录。"
         case let .domainNotAssociated(host):
-            return "域名 \(host) 尚未配置 Apple 关联域名，已尝试切换系统浏览器通行密钥通道。"
+            return "域名 \(host) 尚未与本应用配置 Apple 关联域名（Associated Domains），请改用「扫码配对」或「账号密码」登录。"
         case let .authorizationFailed(detail):
             return "通行密钥认证失败：\(detail)"
         }
@@ -104,86 +104,25 @@ final class SingleFlightAuthGate<Value: Sendable> {
     }
 }
 
-/// Minimal abstraction over `ASWebAuthenticationSession` so concurrent/late-callback
-/// state machine transitions can be unit-tested deterministically without UI windows.
-@MainActor
-protocol WebAuthSessionControlling: AnyObject {
-    @discardableResult
-    func start() -> Bool
-    func cancel()
-}
-
-@MainActor
-private final class SystemWebAuthSessionHandle: WebAuthSessionControlling {
-    private let session: ASWebAuthenticationSession
-
-    init(
-        url: URL,
-        callbackURLScheme: String,
-        presentationContextProvider: any ASWebAuthenticationPresentationContextProviding,
-        completionHandler: @escaping @Sendable (URL?, (any Error)?) -> Void
-    ) {
-        let session = ASWebAuthenticationSession(
-            url: url,
-            callbackURLScheme: callbackURLScheme,
-            completionHandler: completionHandler
-        )
-        session.presentationContextProvider = presentationContextProvider
-        // Keep default (non-ephemeral) so Safari's saved Passkeys & iCloud Keychain credentials are available.
-        session.prefersEphemeralWebBrowserSession = false
-        self.session = session
-    }
-
-    func start() -> Bool {
-        session.start()
-    }
-
-    func cancel() {
-        session.cancel()
-    }
-}
-
-/// Coordinates Passkey authentication across iOS, iPadOS, and macOS:
-/// 1. Native `ASAuthorizationPlatformPublicKeyCredentialProvider` when the server domain
-///    declares Apple Associated Domains (`webcredentials:<host>`).
-/// 2. Zero-config `ASWebAuthenticationSession` fallback (`GET /api/auth/passkey/apple-bridge`)
-///    that invokes Safari's built-in Face ID / Touch ID WebAuthn for ANY self-hosted HTTPS
-///    domain without AASA setup and returns a single-use `happyclaw://pair` callback.
+/// Coordinates native Passkey authentication (`ASAuthorizationPlatformPublicKeyCredentialProvider`)
+/// when the server domain declares Apple Associated Domains (`webcredentials:<host>`).
+/// Self-hosted servers without compile-time Associated Domains use QR pairing (`HCPairingLink`).
 @MainActor
 public final class PasskeyAuthCoordinator: NSObject {
-    typealias WebAuthSessionFactory = @MainActor (
-        URL,
-        String,
-        @escaping @Sendable (URL?, (any Error)?) -> Void
-    ) -> any WebAuthSessionControlling
-
     private let passkeyGate = SingleFlightAuthGate<PasskeyAssertionPayload>()
-    private let webAuthGate = SingleFlightAuthGate<HCPairingLink>()
     private var activeController: ASAuthorizationController?
     private var activePasskeyToken: UUID?
-    private var activeWebAuthSession: (any WebAuthSessionControlling)?
     private var activeHost: String = ""
-    private var webAuthSessionFactory: WebAuthSessionFactory?
     private var nativePasskeyOverride: (@MainActor (PasskeyLoginOptions, URL) async throws -> PasskeyAssertionPayload)?
-    private var webSessionOverride: (@MainActor (URL) async throws -> HCPairingLink)?
 
     public override init() {
         super.init()
     }
 
-    init(webAuthSessionFactory: @escaping WebAuthSessionFactory) {
-        self.webAuthSessionFactory = webAuthSessionFactory
-        super.init()
-    }
-
     init(
-        nativePasskeyOverride: @escaping @MainActor (PasskeyLoginOptions, URL) async throws -> PasskeyAssertionPayload,
-        webAuthSessionFactory: WebAuthSessionFactory? = nil,
-        webSessionOverride: (@MainActor (URL) async throws -> HCPairingLink)? = nil
+        nativePasskeyOverride: @escaping @MainActor (PasskeyLoginOptions, URL) async throws -> PasskeyAssertionPayload
     ) {
         self.nativePasskeyOverride = nativePasskeyOverride
-        self.webAuthSessionFactory = webAuthSessionFactory
-        self.webSessionOverride = webSessionOverride
         super.init()
     }
 
@@ -232,145 +171,8 @@ public final class PasskeyAuthCoordinator: NSObject {
         #endif
     }
 
-    /// Universal self-hosted Passkey login via Apple's system `ASWebAuthenticationSession`.
-    /// Works on ANY HTTPS domain without requiring compile-time `webcredentials:` AASA entitlements.
-    public func authenticateViaWebSession(serverURL: URL) async throws -> HCPairingLink {
-        if let webSessionOverride {
-            return try await webSessionOverride(serverURL)
-        }
-        guard let scheme = serverURL.scheme?.lowercased(),
-              scheme == "https",
-              let host = serverURL.host,
-              !host.isEmpty,
-              var components = URLComponents(url: serverURL, resolvingAgainstBaseURL: false) else {
-            throw PasskeyAuthError.invalidRelyingParty
-        }
-        let basePath = Self.normalizedBasePath(components.path)
-        components.path = basePath + "/api/auth/passkey/apple-bridge"
-        guard let bridgeURL = components.url else {
-            throw PasskeyAuthError.invalidRelyingParty
-        }
-
-        return try await webAuthGate.begin { [weak self] token in
-            guard let self else { return nil }
-            let completion: @Sendable (URL?, (any Error)?) -> Void = { [weak self] callbackURL, error in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    let result = Self.mapWebAuthCallback(
-                        callbackURL: callbackURL,
-                        error: error,
-                        expectedServerURL: serverURL
-                    )
-                    if self.webAuthGate.finish(token: token, result: result) {
-                        self.activeWebAuthSession = nil
-                    }
-                }
-            }
-            let session: any WebAuthSessionControlling
-            if let factory = self.webAuthSessionFactory {
-                session = factory(bridgeURL, "happyclaw", completion)
-            } else {
-                session = SystemWebAuthSessionHandle(
-                    url: bridgeURL,
-                    callbackURLScheme: "happyclaw",
-                    presentationContextProvider: self,
-                    completionHandler: completion
-                )
-            }
-            self.activeWebAuthSession = session
-            if !session.start() {
-                if self.webAuthGate.finish(
-                    token: token,
-                    result: .failure(PasskeyAuthError.authorizationFailed("无法启动系统通行密钥认证窗口"))
-                ) {
-                    self.activeWebAuthSession = nil
-                }
-                return nil
-            }
-            return { [weak self, weak session] in
-                session?.cancel()
-                if let self, let current = self.activeWebAuthSession, current === session {
-                    self.activeWebAuthSession = nil
-                }
-            }
-        }
-    }
-
     public func cancelActiveRequests() {
         passkeyGate.cancelCurrent()
-        webAuthGate.cancelCurrent()
-    }
-
-    static func normalizedBasePath(_ rawPath: String) -> String {
-        var path = rawPath
-        while path.hasSuffix("/") {
-            path.removeLast()
-        }
-        return path
-    }
-
-    static func matchesExpectedBridgeServer(_ actual: URL, expected: URL) -> Bool {
-        guard let actualComponents = URLComponents(url: actual, resolvingAgainstBaseURL: false),
-              let expectedComponents = URLComponents(url: expected, resolvingAgainstBaseURL: false) else {
-            return false
-        }
-        guard let actualScheme = actualComponents.scheme?.lowercased(),
-              actualScheme == "https",
-              let expectedScheme = expectedComponents.scheme?.lowercased(),
-              actualScheme == expectedScheme else {
-            return false
-        }
-        guard let actualHost = actualComponents.host?.lowercased(),
-              !actualHost.isEmpty,
-              let expectedHost = expectedComponents.host?.lowercased(),
-              actualHost == expectedHost else {
-            return false
-        }
-        guard actualComponents.user == nil, actualComponents.password == nil else {
-            return false
-        }
-        let actualPort = actualComponents.port ?? 443
-        let expectedPort = expectedComponents.port ?? 443
-        guard actualPort == expectedPort else {
-            return false
-        }
-        let actualPath = normalizedBasePath(actualComponents.path)
-        let expectedPath = normalizedBasePath(expectedComponents.path)
-        guard actualPath == expectedPath else {
-            return false
-        }
-        guard actualComponents.query == nil, actualComponents.fragment == nil else {
-            return false
-        }
-        return true
-    }
-
-    static func mapWebAuthCallback(
-        callbackURL: URL?,
-        error: (any Error)?,
-        expectedServerURL: URL
-    ) -> Result<HCPairingLink, any Error> {
-        if let error {
-            let nsErr = error as NSError
-            if nsErr.domain == ASWebAuthenticationSessionErrorDomain,
-               nsErr.code == ASWebAuthenticationSessionError.canceledLogin.rawValue {
-                return .failure(PasskeyAuthError.cancelled)
-            }
-            return .failure(PasskeyAuthError.authorizationFailed(error.localizedDescription))
-        }
-        guard let callbackURL, let link = HCPairingLink.parse(callbackURL) else {
-            return .failure(PasskeyAuthError.authorizationFailed("未收到有效的通行密钥配对回调"))
-        }
-        guard matchesExpectedBridgeServer(link.serverURL, expected: expectedServerURL) else {
-            return .failure(PasskeyAuthError.authorizationFailed("通行密钥回调的服务器来源与当前目标地址不匹配"))
-        }
-        return .success(link)
-    }
-}
-
-extension PasskeyAuthCoordinator: ASWebAuthenticationPresentationContextProviding {
-    public func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        Self.resolvePresentationAnchor()
     }
 
     static func resolvePresentationAnchor() -> ASPresentationAnchor {

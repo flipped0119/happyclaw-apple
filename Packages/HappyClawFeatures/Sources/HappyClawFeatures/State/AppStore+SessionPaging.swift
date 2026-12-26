@@ -59,22 +59,52 @@ extension AppStore {
     ) async throws -> (sessions: [SessionInfo], state: SessionPageState?) {
         var collected: [SessionInfo] = []
         var offset = 0
+        var cursor: String?
+        var allowCursor = true
         for _ in 0..<SessionListPaging.maxPagesPerLoad {
             let limit = SessionListPaging.refreshLimit(loadedCount: minimumCount - collected.count)
-            let page = try await client.fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset)
-            let window = SessionListPaging.interpret(page, limit: limit, offset: offset)
-            if offset == 0 {
-                collected = window.sessions
-            } else {
-                collected = SessionListPaging.merge(collected, window.sessions)
+            let usedCursor = allowCursor ? cursor : nil
+            let page: HappyClawAPIClient.SessionsPage
+            do {
+                page = try await client.fetchSessionsPage(
+                    workspaceJid: workspaceJid,
+                    limit: limit,
+                    offset: usedCursor == nil ? offset : nil,
+                    cursor: usedCursor,
+                    view: "list"
+                )
+            } catch let error as HappyClawAPIError where usedCursor != nil && error.statusCode == 400 {
+                // Server rejected a stale/invalid cursor mid-window: fall back to offset once.
+                allowCursor = false
+                cursor = nil
+                page = try await client.fetchSessionsPage(
+                    workspaceJid: workspaceJid,
+                    limit: limit,
+                    offset: offset,
+                    cursor: nil,
+                    view: "list"
+                )
             }
+            let prevCount = collected.count
+            let window = SessionListPaging.interpret(page, limit: limit, offset: offset)
+            collected = offset == 0 ? window.sessions : SessionListPaging.merge(collected, window.sessions)
             guard let state = window.state else { return (collected, nil) }
             offset += window.sessions.count
+            if let usedCursor, state.nextCursor == usedCursor {
+                // Guard against a misbehaving server/proxy repeating the same cursor indefinitely.
+                allowCursor = false
+                cursor = nil
+                if collected.count == prevCount {
+                    return (collected, SessionPageState(total: state.total, hasMore: true, nextCursor: nil))
+                }
+            } else {
+                cursor = allowCursor ? state.nextCursor : nil
+            }
             if collected.count >= minimumCount || window.sessions.isEmpty {
-                return (collected, state)
+                return (collected, SessionPageState(total: state.total, hasMore: state.hasMore, nextCursor: cursor))
             }
         }
-        return (collected, SessionPageState(total: max(collected.count + 1, offset), hasMore: true))
+        return (collected, SessionPageState(total: max(collected.count + 1, offset), hasMore: true, nextCursor: cursor))
     }
 
     @inline(never)
@@ -117,7 +147,9 @@ extension AppStore {
             if merged.count >= state.total {
                 resolvedState = nil
             } else {
-                resolvedState = SessionPageState(total: max(state.total, merged.count + 1), hasMore: true)
+                // Keep the tail's existing cursor (not the head's) so load-more continues past the tail.
+                let tailCursor = sessionPageStateByWorkspace[workspaceJid]?.nextCursor
+                resolvedState = SessionPageState(total: max(state.total, merged.count + 1), hasMore: true, nextCursor: tailCursor)
             }
         } else {
             resolvedState = state
@@ -182,30 +214,56 @@ extension AppStore {
 
     private func fetchNextSessionPage(workspaceJid: String, limit: Int, scope: AccountTaskScope) async -> SessionPageLoadOutcome {
         guard let client = apiClient else { return .skipped }
-        // A refresh landing mid-request (any window) can reshape the list under the offset: drop the
-        // page and request it again against the refreshed list (once).
-        for _ in 0..<2 {
+        // A refresh landing mid-request (any window) can reshape the list under the cursor/offset:
+        // retry at most once against the refreshed list, and separately allow one 400 cursor->offset fallback.
+        var allowCursor = true
+        var refreshRetries = 0
+        while true {
             guard scope.isActive, hasMoreSessions(in: workspaceJid) else { return .skipped }
             let epoch = sessionPaging.refreshEpoch[workspaceJid] ?? 0
+            let cursor = allowCursor ? sessionPageStateByWorkspace[workspaceJid]?.nextCursor : nil
             let offset = SessionListPaging.nextOffset(loadedCount: sessionsByWorkspace[workspaceJid]?.count ?? 0)
             do {
-                let page = try await client.fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset)
+                let page = try await client.fetchSessionsPage(
+                    workspaceJid: workspaceJid,
+                    limit: limit,
+                    offset: cursor == nil ? offset : nil,
+                    cursor: cursor,
+                    view: "list"
+                )
                 guard scope.isActive else { return .skipped }
-                guard epoch == (sessionPaging.refreshEpoch[workspaceJid] ?? 0) else { continue }
+                if epoch != (sessionPaging.refreshEpoch[workspaceJid] ?? 0) {
+                    guard refreshRetries < 1 else { return .skipped }
+                    refreshRetries += 1
+                    continue
+                }
                 let window = SessionListPaging.interpret(page, limit: limit, offset: offset)
                 let current = sessionsByWorkspace[workspaceJid] ?? []
-                let merged = window.state == nil && offset == 0
+                let merged = window.state == nil && offset == 0 && cursor == nil
                     ? window.sessions
                     : SessionListPaging.merge(current, window.sessions)
                 sessionPaging.pagedThisRun.insert(workspaceJid)
                 applySessionWindow(workspaceJid: workspaceJid, sessions: merged, state: window.state)
                 reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: window.sessions)
                 return .loaded
+            } catch let error as HappyClawAPIError where cursor != nil && error.statusCode == 400 {
+                guard scope.isActive else { return .skipped }
+                if epoch != (sessionPaging.refreshEpoch[workspaceJid] ?? 0) {
+                    // Refresh superseded our cursor while in flight; retry with the refreshed cursor instead of wiping it.
+                    guard refreshRetries < 1 else { return .skipped }
+                    refreshRetries += 1
+                    continue
+                }
+                // Server rejected an invalid/stale cursor in the current epoch: fall back to offset once.
+                allowCursor = false
+                if sessionPageStateByWorkspace[workspaceJid]?.nextCursor == cursor {
+                    sessionPageStateByWorkspace[workspaceJid]?.nextCursor = nil
+                }
+                continue
             } catch {
                 return scope.isActive ? .failed("加载更多会话失败：\(error.localizedDescription)") : .skipped
             }
         }
-        return .skipped
     }
 
     /// Loads every remaining page (search must see all sessions) at the largest page size: up to three

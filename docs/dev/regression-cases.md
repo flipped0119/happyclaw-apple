@@ -16,7 +16,7 @@
 | 3 | 用到相册、麦克风、Face ID 等权限却缺 Info.plist 用途说明，调用时 SIGABRT | 每个用到的权限都有用途说明键 | `ci/check_engineering_guards.sh`、`ci/check_crash_guards.sh` |
 | 4 | 未签 iCloud KVS / 共享 Keychain 权限时直接访问导致崩溃或静默失败 | 只经 `CloudSyncStore` 访问，按签名前缀和构建开关判定，缺权限时关闭功能 | `kvsEntitlementGateHonorsSignedPrefixAndStringFlags`、`developmentTeamExpandedEntitlementGates`、`ci/check_engineering_guards.sh` |
 | 5 | Release（`-O`）下 TaskGroup 返回元组被错误编译，多工作区刷新数据错乱 | TaskGroup 不返回元组，多轮并发刷新结果完整 | `multiWorkspaceUnbundledRefreshWorkspacesStressRegression`、`multiWorkspaceUnbundledLoopbackE2E`、`ci/check_engineering_guards.sh` |
-| 6 | continuation 重复 resume 或永不 resume（鉴权单飞、WebSocket pong、通行密钥回调） | 每个请求恰好 resume 一次，取消、超时、迟到回调都安全 | `singleFlightAuthGateStaleTokenSafety`、`pongCompletionRacesAndTimeouts`、`passkeyWebAuthConcurrentAndLateCallbackSafety` |
+| 6 | continuation 重复 resume 或永不 resume（鉴权单飞、WebSocket pong、通行密钥回调） | 每个请求恰好 resume 一次，取消、超时、迟到回调都安全 | `singleFlightAuthGateStaleTokenSafety`、`pongCompletionRacesAndTimeouts`、`passkeyAuthGateConcurrentAndLateCallbackSafety` |
 | 7 | 语音听写在采样率为 0 或声道为 0 时调用 `installTap` 崩溃 | 先校验音频格式，无效时不装 tap 并提示 | `voiceDictationAudioFormatValidationGuard`、`ci/check_crash_guards.sh` |
 | 8 | 退出登录后，在途的同步请求返回并改写已清空的状态 | 退出登录取消所有在途同步任务和恢复后的补拉 | `signOutCancelsPendingSocketSyncTasks`、`resumeResyncIsCancellable` |
 | 9 | 网络抖动时恢复会话把 Keychain 里的凭据清掉，用户被迫重新登录 | 只有 401 清凭据，临时错误保留 | `restoreSessionKeychainBehavior` |

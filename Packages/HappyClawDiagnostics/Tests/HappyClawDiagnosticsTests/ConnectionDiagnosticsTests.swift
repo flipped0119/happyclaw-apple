@@ -44,5 +44,23 @@ struct ConnectionDiagnosticsTests {
         // Public domain containing "10." in hostname must NOT be misclassified as private tunnel.
         #expect(HCConnectionDiagnosticAdvice.diagnose(serverURL: "https://api.v10.example.com", errorDescription: "The request timed out (-1001)").category == .timeout)
         #expect(HCConnectionDiagnosticAdvice.diagnose(serverURL: "https://claw.example.com", errorDescription: "HTTP 403 Cloudflare Access blocked").category == .reverseProxyBlocked)
+
+        let pairCodeError = HappyClawAPIError.serverError(
+            status: 400,
+            message: "配对码无效或已过期，请在网页端重新生成二维码",
+            code: HappyClawErrorCode.pairCodeInvalid.rawValue
+        )
+        #expect(HCConnectionDiagnosticAdvice.diagnose(serverURL: "https://claw.example.com", error: pairCodeError).category == .pairCodeInvalid)
+        #expect(HCConnectionDiagnosticAdvice.diagnose(serverURL: "https://claw.example.com", errorDescription: "配对码无效或已过期，请在网页端重新生成二维码").category == .pairCodeInvalid)
+        #expect(HCConnectionDiagnosticAdvice.diagnose(serverURL: "https://claw.example.com", errorDescription: "配对码已被使用，请重新生成").category == .pairCodeInvalid)
+        #expect(HCConnectionDiagnosticAdvice.diagnose(serverURL: "https://claw.example.com", errorDescription: "PAIR_CODE_INVALID").category == .pairCodeInvalid)
+
+        let pairOriginError = HappyClawAPIError.serverError(
+            status: 400,
+            message: "This address is not allowed for pairing",
+            code: HappyClawErrorCode.pairOriginNotAllowed.rawValue
+        )
+        #expect(HCConnectionDiagnosticAdvice.diagnose(serverURL: "https://claw.example.com", error: pairOriginError).category == .reverseProxyBlocked)
+        #expect(HCConnectionDiagnosticAdvice.diagnose(serverURL: "https://claw.example.com", errorDescription: "PAIR_ORIGIN_NOT_ALLOWED").category == .reverseProxyBlocked)
     }
 }

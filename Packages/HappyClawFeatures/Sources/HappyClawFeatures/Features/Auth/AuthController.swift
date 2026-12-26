@@ -38,44 +38,26 @@ struct AuthController {
         do {
             let options = try await client.passkeyLoginOptions()
             guard scope.isActive, store.serverSwitchAttempt == attempt else { return }
-            do {
-                let assertion = try await coordinator.assertPasskey(options: options, serverURL: url)
-                guard scope.isActive, store.serverSwitchAttempt == attempt else { return }
-                let (user, token) = try await client.verifyPasskeyLogin(assertion: assertion)
-                guard scope.isActive, store.serverSwitchAttempt == attempt else { return }
-                try await store.completeAuthentication(client: client, url: url, user: user, token: token)
-            } catch PasskeyAuthError.domainNotAssociated, PasskeyAuthError.unsupportedPlatform {
-                guard scope.isActive, store.serverSwitchAttempt == attempt else { return }
-                // Before opening ASWebAuthenticationSession, verify the server actually exposes
-                // `/api/auth/passkey/apple-bridge` so stock servers don't get stuck on a 404 page.
-                let probe = await client.probeServer()
-                guard scope.isActive, store.serverSwitchAttempt == attempt else { return }
-                guard probe.supportsApplePasskeyBridge else {
-                    store.connectionState = previousState
-                    store.authError = "当前服务器尚未启用免配置通行密钥桥接（标准版 HappyClaw 请先切换「账号密码」登录，或升级至 Apple 增强版服务端）。"
-                    return
-                }
-                let pairLink = try await coordinator.authenticateViaWebSession(serverURL: url)
-                guard scope.isActive, store.serverSwitchAttempt == attempt else { return }
-                store.passkeyCoordinator = nil
-                guard let pairEvaluation = store.resolveAllowedServerURL(
-                    pairLink.serverURL.absoluteString,
-                    toastPrefix: "配对失败"
-                ) else {
-                    store.connectionState = previousState
-                    return
-                }
-                await redeemPairingLinkWithinAttempt(
-                    pairLink,
-                    url: pairEvaluation.url,
-                    attempt: attempt,
-                    scope: scope,
-                    previousState: previousState
-                )
-            }
+            let assertion = try await coordinator.assertPasskey(options: options, serverURL: url)
+            guard scope.isActive, store.serverSwitchAttempt == attempt else { return }
+            let (user, token) = try await client.verifyPasskeyLogin(assertion: assertion)
+            guard scope.isActive, store.serverSwitchAttempt == attempt else { return }
+            try await store.completeAuthentication(client: client, url: url, user: user, token: token)
         } catch PasskeyAuthError.cancelled {
             guard scope.isActive, store.serverSwitchAttempt == attempt else { return }
             store.connectionState = previousState
+        } catch let error as PasskeyAuthError {
+            guard scope.isActive, store.serverSwitchAttempt == attempt else { return }
+            store.connectionState = previousState
+            switch error {
+            case .domainNotAssociated:
+                store.authError = error.errorDescription
+            case .unsupportedPlatform:
+                store.authError = "当前平台不支持应用内通行密钥，请改用「扫码配对」或「账号密码」登录。"
+            default:
+                store.authError = error.localizedDescription
+                store.showToast("通行密钥登录失败：\(error.localizedDescription)")
+            }
         } catch {
             guard scope.isActive, store.serverSwitchAttempt == attempt else { return }
             store.connectionState = previousState
@@ -156,8 +138,17 @@ struct AuthController {
         } catch {
             guard scope.isActive, store.serverSwitchAttempt == attempt else { return }
             store.connectionState = previousState
-            store.authError = error.localizedDescription
-            store.showToast("配对失败：\(error.localizedDescription)")
+            let detail: String
+            if let apiError = error as? HappyClawAPIError, apiError.knownCode == .pairCodeInvalid {
+                let serverMessage = apiError.errorDescription?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                detail = serverMessage.isEmpty || !serverMessage.contains("配对码")
+                    ? "配对码无效或已过期，请在网页端「设置 → 安全 → Apple 客户端扫码配对」重新生成二维码。"
+                    : serverMessage
+            } else {
+                detail = error.localizedDescription
+            }
+            store.authError = detail
+            store.showToast("配对失败：\(detail)")
         }
     }
 }

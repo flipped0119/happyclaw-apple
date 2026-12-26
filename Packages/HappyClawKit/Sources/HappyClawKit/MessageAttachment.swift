@@ -11,13 +11,15 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
     public let path: String?
     public let size: Int?
     public let agentId: String?
+    public let unavailable: Bool?
+    public let hidden: Bool?
 
     /// Lazily derived and shared across value copies; JSON decoding does no image decoding or hashing.
     private let digestStorage: AttachmentDigest
     public var contentDigest: String { digestStorage.value }
 
     enum CodingKeys: String, CodingKey {
-        case type, data, mimeType, name, hasOriginal, originalBytes, path, size, agentId
+        case type, data, mimeType, name, hasOriginal, originalBytes, path, size, agentId, unavailable, hidden
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -45,18 +47,23 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
             path: try? c.decodeIfPresent(String.self, forKey: .path),
             size: try? c.decodeIfPresent(Int.self, forKey: .size),
             agentId: (try? c.decodeIfPresent(String.self, forKey: .agentId))
-                ?? (try? legacy.decodeIfPresent(String.self, forKey: .agent_id))
+                ?? (try? legacy.decodeIfPresent(String.self, forKey: .agent_id)),
+            unavailable: try? c.decodeIfPresent(Bool.self, forKey: .unavailable),
+            hidden: try? c.decodeIfPresent(Bool.self, forKey: .hidden)
         )
     }
 
     public var isImage: Bool {
-        type != "file"
+        unavailable != true
+            && type != "file"
             && (type == "image" || (mimeType?.hasPrefix("image/") ?? false))
             && (!data.isEmpty || hasOriginal == true)
     }
 
     public var isFile: Bool {
-        type == "file" && !(path?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        hidden != true
+            && type == "file"
+            && !(path?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
     }
 
     public var decodedData: Data? {
@@ -72,7 +79,9 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
         originalBytes: Int? = nil,
         path: String? = nil,
         size: Int? = nil,
-        agentId: String? = nil
+        agentId: String? = nil,
+        unavailable: Bool? = nil,
+        hidden: Bool? = nil
     ) {
         self.type = type
         self.data = data
@@ -83,6 +92,8 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
         self.path = path
         self.size = size
         self.agentId = agentId
+        self.unavailable = unavailable
+        self.hidden = hidden
         self.digestStorage = AttachmentDigest(data)
     }
 }

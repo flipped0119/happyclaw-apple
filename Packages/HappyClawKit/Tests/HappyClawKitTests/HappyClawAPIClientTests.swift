@@ -913,6 +913,8 @@ struct HappyClawAPIClientTests {
         transport.responseHandler = { req in
             if req.httpMethod == "POST" && req.url?.path == "/api/auth/pair-codes/redeem" {
                 #expect(req.value(forHTTPHeaderField: "X-HappyClaw-Client") == "ios")
+                #expect(req.value(forHTTPHeaderField: "Origin") == nil)
+                #expect(req.value(forHTTPHeaderField: "Sec-Fetch-Site") == nil)
                 return self.jsonResponse(
                     url: req.url!,
                     body: """
@@ -931,6 +933,93 @@ struct HappyClawAPIClientTests {
         #expect(user.username == "alice")
         #expect(token == "paired-tok.sig789")
         #expect(await client.currentSessionToken() == "paired-tok.sig789")
+
+        // Upstream #1043: every pairing failure returns HTTP 400 with code `PAIR_CODE_INVALID`.
+        transport.responseHandler = { req in
+            self.jsonResponse(
+                url: req.url!,
+                status: 400,
+                body: #"{"error":"配对码无效或已过期，请在网页端重新生成二维码","code":"PAIR_CODE_INVALID"}"#
+            )
+        }
+        do {
+            _ = try await client.redeemPairingCode(code: parsed.code, deviceName: "iPhone 18 Pro")
+            Issue.record("Expected 400 PAIR_CODE_INVALID error")
+        } catch let error as HappyClawAPIError {
+            #expect(error.statusCode == 400)
+            #expect(error.knownCode == .pairCodeInvalid)
+            #expect(HappyClawAPIClient.isRetryableSendError(error) == false)
+        }
+    }
+
+    @Test("probeServer queries only /api/auth/status without probing removed passkey bridge")
+    func probeServerDoesNotHitPasskeyBridge() async throws {
+        final class PathRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [String] = []
+            func append(_ path: String) { lock.withLock { values.append(path) } }
+            var snapshot: [String] { lock.withLock { values } }
+        }
+        let paths = PathRecorder()
+        transport.responseHandler = { req in
+            if let path = req.url?.path { paths.append(path) }
+            #expect(req.value(forHTTPHeaderField: "Origin") == nil)
+            #expect(req.value(forHTTPHeaderField: "Sec-Fetch-Site") == nil)
+            return self.jsonResponse(url: req.url!, body: #"{"initialized":true}"#)
+        }
+        let client = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, transport: transport)
+        let result = await client.probeServer()
+        #expect(result.reachable == true)
+        #expect(result.initialized == true)
+        #expect(result.supportsApplePasskeyBridge == false)
+        #expect(paths.snapshot == ["/api/auth/status"])
+    }
+
+    @Test("Session listing supports cursor pagination, view=list, and bundled nextCursor")
+    func sessionCursorPaginationAndListView() async throws {
+        let client = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", transport: transport)
+        transport.responseHandler = { req in
+            let items = req.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
+            let query = Dictionary(items.compactMap { item in item.value.map { (item.name, $0) } }, uniquingKeysWith: { _, latest in latest })
+            if req.url?.path == "/api/groups" {
+                return self.jsonResponse(
+                    url: req.url!,
+                    body: """
+                    {
+                      "groups": { "web:ws1": { "name": "Workspace 1", "folder": "ws1" } },
+                      "sessions_by_group": {
+                        "web:ws1": [{ "id": "s1", "name": "S1", "kind": "conversation", "status": "idle", "created_at": "2026-12-26T00:00:00Z" }]
+                      },
+                      "sessions_page_by_group": {
+                        "web:ws1": { "total": 2, "limit": 1, "hasMore": true, "nextCursor": "cur-page-2" }
+                      }
+                    }
+                    """
+                )
+            }
+            #expect(query["cursor"] == "cur-page-2")
+            #expect(query["offset"] == nil)
+            #expect(query["view"] == "list")
+            #expect(query["limit"] == "50")
+            return self.jsonResponse(
+                url: req.url!,
+                body: """
+                {
+                  "agents": [{ "id": "s2", "name": "S2", "kind": "conversation", "status": "idle", "created_at": "2026-12-25T00:00:00Z" }],
+                  "total": 2,
+                  "hasMore": false,
+                  "nextCursor": null
+                }
+                """
+            )
+        }
+
+        let bundle = try await client.fetchWorkspacesWithSessions(includeSessions: true, sessionsLimit: 1)
+        #expect(bundle.sessionPagesByWorkspace?["web:ws1"]?.nextCursor == "cur-page-2")
+        let next = try await client.fetchSessionsPage(workspaceJid: "web:ws1", limit: 50, offset: 1, cursor: "cur-page-2", view: "list")
+        #expect(next.sessions.map(\.id) == ["s2"])
+        #expect(next.hasMore == false)
+        #expect(next.nextCursor == nil)
     }
 
     @Test("Stock HappyClaw login parses dual Set-Cookie on HTTPS and refuses __Host- cookies over plaintext HTTP")
@@ -944,6 +1033,7 @@ struct HappyClawAPIClientTests {
         transport.responseHandler = { req in
             if req.url?.path == "/api/auth/login" {
                 #expect(req.value(forHTTPHeaderField: "Origin") == nil)
+                #expect(req.value(forHTTPHeaderField: "Sec-Fetch-Site") == nil)
                 let resp = HTTPURLResponse(
                     url: req.url!,
                     statusCode: 200,

@@ -17,35 +17,36 @@ struct SessionListPagingTests {
         )
     }
 
-    private func page(_ ids: [String], total: Int, hasMore: Bool) -> HappyClawAPIClient.SessionsPage {
+    private func page(_ ids: [String], total: Int, hasMore: Bool, nextCursor: String? = nil) -> HappyClawAPIClient.SessionsPage {
         HappyClawAPIClient.SessionsPage(
             sessions: ids.map { session($0, active: "2026-06-01T00:00:00Z") },
             total: total,
-            hasMore: hasMore
+            hasMore: hasMore,
+            nextCursor: nextCursor
         )
     }
 
-    @Test("A partial page keeps paging state with the server total")
+    @Test("A partial page keeps paging state with the server total and nextCursor")
     func partialPage() {
-        let window = SessionListPaging.interpret(page(["a", "b"], total: 10, hasMore: true), limit: 2, offset: 0)
+        let window = SessionListPaging.interpret(page(["a", "b"], total: 10, hasMore: true, nextCursor: "cur-2"), limit: 2, offset: 0)
         #expect(window.sessions.map(\.id) == ["a", "b"])
-        #expect(window.state == SessionPageState(total: 10, hasMore: true))
+        #expect(window.state == SessionPageState(total: 10, hasMore: true, nextCursor: "cur-2"))
     }
 
-    @Test("A bundled first page keeps paging state; complete or metadata-free bundles do not")
+    @Test("A bundled first page keeps paging state and nextCursor; complete or metadata-free bundles do not")
     func bundledPage() {
         let rows = ["a", "b"].map { session($0, active: "2026-06-01T00:00:00Z") }
         typealias Page = HappyClawAPIClient.BundledSessionPage
-        #expect(SessionListPaging.interpretBundled(sessions: rows, page: Page(total: 9, limit: 2, hasMore: true))
-            == SessionPageState(total: 9, hasMore: true))
+        #expect(SessionListPaging.interpretBundled(sessions: rows, page: Page(total: 9, limit: 2, hasMore: true, nextCursor: "cur-b"))
+            == SessionPageState(total: 9, hasMore: true, nextCursor: "cur-b"))
         // A bad total still reports at least one more row.
         #expect(SessionListPaging.interpretBundled(sessions: rows, page: Page(total: 1, limit: 2, hasMore: true))
             == SessionPageState(total: 3, hasMore: true))
-        #expect(SessionListPaging.interpretBundled(sessions: rows, page: Page(total: 2, limit: 2, hasMore: false)) == nil)
+        #expect(SessionListPaging.interpretBundled(sessions: rows, page: Page(total: 2, limit: 2, hasMore: false, nextCursor: "ignored")) == nil)
         // No metadata: an older server bundled the complete list.
         #expect(SessionListPaging.interpretBundled(sessions: rows, page: nil) == nil)
         // More rows than the reported limit: the limit was not applied, so the list is complete.
-        #expect(SessionListPaging.interpretBundled(sessions: rows, page: Page(total: 9, limit: 1, hasMore: true)) == nil)
+        #expect(SessionListPaging.interpretBundled(sessions: rows, page: Page(total: 9, limit: 1, hasMore: true, nextCursor: "ignored")) == nil)
     }
 
     @Test("The last page completes the list")
