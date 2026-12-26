@@ -19,6 +19,7 @@ final class HappyClawScrollPerformanceUITests: XCTestCase {
         )
     }
 
+    @MainActor
     private func launchStressApp() -> XCUIApplication {
         let app = XCUIApplication.happyClaw()
         app.launchArguments = ["--demo", "--demo-stress"]
