@@ -81,14 +81,14 @@ struct HappyClawApp: App {
     #if DEBUG
     /// XCTest launches the app with every os_log line copied to stderr, a terminal that xcodebuild reads. XCTest
     /// answers UI queries on the app's main thread and logs each attribute it fetches, so when a busy runner
-    /// reads late, the main thread blocks in the write and the query times out (#248). `log show` keeps every line.
+    /// reads late, the main thread blocks in the write and the query times out (#248). The unified log is unaffected.
     private static func silenceConsoleForUITesting() {
         guard ProcessInfo.processInfo.environment["HC_UITEST_SILENCE_CONSOLE"] == "1" else { return }
         let null = open("/dev/null", O_WRONLY)
         guard null >= 0 else { return }
         dup2(null, STDOUT_FILENO)
         dup2(null, STDERR_FILENO)
-        close(null)
+        if null > STDERR_FILENO { close(null) }
     }
     #endif
 
