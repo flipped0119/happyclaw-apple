@@ -18,3 +18,12 @@
 ```
 
 参考模板见 [`0000-template.md`](0000-template.md)。
+
+## RFC 索引
+
+| 编号 | 文档 | 主题 |
+| --- | --- | --- |
+| RFC-0001 | [`0001-architecture-reset.md`](0001-architecture-reset.md)（[`修订 1`](0001-amendment-1.md) / [`修订 2`](0001-amendment-2.md)） | 客户端架构重构、单写者 SQLite 与分层隔离 |
+| RFC-0002 | 预留（`#112`） | 服务端 APNs 推送、可操作通知、Live Activity 与 Watch 回归 |
+| RFC-0003 | [`0003-ios-fluidity-and-hig-polish.md`](0003-ios-fluidity-and-hig-polish.md) | iOS 120Hz 流畅度、交互丝滑度、Apple HIG 对齐与性能自动化守卫 |
+| RFC-0004 | [`0004-workflow-live-streaming-binary-transfer-and-delta-sync.md`](0004-workflow-live-streaming-binary-transfer-and-delta-sync.md) | Workflow 实时流式展示、二进制分片传输与增量同步协议 |
