@@ -6,15 +6,20 @@ import HappyClawKit
 public struct SessionPageState: Equatable, Sendable {
     public var total: Int
     public var hasMore: Bool
+    /// Opaque server cursor for the next page (`GET /api/groups/:jid/agents?cursor=`).
+    /// `nil` on servers that only support offset paging.
+    public var nextCursor: String?
 
-    public init(total: Int, hasMore: Bool) {
+    public init(total: Int, hasMore: Bool, nextCursor: String? = nil) {
         self.total = total
         self.hasMore = hasMore
+        self.nextCursor = nextCursor
     }
 }
 
-/// Pure paging rules for `GET /api/groups/:jid/agents?limit&offset`.
-/// The server orders pinned sessions first, then by last activity; pages are fetched by offset.
+/// Pure paging rules for `GET /api/groups/:jid/agents?limit&cursor|offset&view=list`.
+/// The server orders pinned sessions first, then by last activity; pages prefer `cursor`
+/// when supplied and fall back to `offset` on older servers.
 public enum SessionListPaging {
     /// First-screen page size per workspace.
     public static let pageSize = 50
@@ -36,7 +41,7 @@ public enum SessionListPaging {
             return (page.sessions, nil)
         }
         let total = max(page.total, offset + page.sessions.count + 1)
-        return (page.sessions, SessionPageState(total: total, hasMore: true))
+        return (page.sessions, SessionPageState(total: total, hasMore: true, nextCursor: page.nextCursor))
     }
 
     /// Interprets one workspace of a bundled `GET /api/groups?include_sessions=1&sessions_limit=N`
@@ -49,7 +54,7 @@ public enum SessionListPaging {
     ) -> SessionPageState? {
         guard let page, page.hasMore else { return nil }
         if let limit = page.limit, sessions.count > limit { return nil }
-        return SessionPageState(total: max(page.total, sessions.count + 1), hasMore: true)
+        return SessionPageState(total: max(page.total, sessions.count + 1), hasMore: true, nextCursor: page.nextCursor)
     }
 
     /// Limit for one refresh request covering the `browsedCount` rows the user paged to (one page minimum,

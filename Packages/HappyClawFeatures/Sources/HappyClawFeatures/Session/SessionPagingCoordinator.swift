@@ -184,47 +184,6 @@ enum SessionPagingCoordinator {
         SessionListPaging.refreshLimit(loadedCount: store.sessionPaging.browsedCount[workspaceJid] ?? 0)
     }
 
-    /// Fetches the first `minimumCount` rows (at least one page) of a workspace's session list.
-    /// Refreshes pass `sessionRefreshTarget(store:in:)`, which is one request.
-    /// Falls back to the full list when the server ignores `limit`.
-    @inline(never)
-    nonisolated static func fetchSessionWindow(
-        client: HappyClawAPIClient,
-        workspaceJid: String,
-        minimumCount: Int = SessionListPaging.pageSize,
-        canContinue: (@Sendable () async -> Bool)? = nil
-    ) async throws -> (sessions: [SessionInfo], state: SessionPageState?, isAuthoritative: Bool) {
-        var collected: [SessionInfo] = []
-        var offset = 0
-        var decodingClean = true
-        var maxReportedTotal = 0
-        for _ in 0..<SessionListPaging.maxPagesPerLoad {
-            if let canContinue, !(await canContinue()) { throw CancellationError() }
-            let limit = SessionListPaging.refreshLimit(loadedCount: minimumCount - collected.count)
-            let page = try await client.fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset)
-            if !page.isAuthoritativeSnapshot { decodingClean = false }
-            maxReportedTotal = max(maxReportedTotal, page.total)
-            let window = SessionListPaging.interpret(page, limit: limit, offset: offset)
-            if offset == 0 {
-                collected = window.sessions
-            } else {
-                collected = SessionListPaging.merge(collected, window.sessions)
-            }
-            // Explicit `hasMore == true` or cumulative collected count falling short of reported
-            // `total` (e.g. overlapping/duplicate pages omitting a row) must never authorize
-            // destructive SQLite replacement.
-            guard let state = window.state else {
-                let completeAndConsistent = decodingClean && !page.hasMore && collected.count == maxReportedTotal
-                return (collected, nil, completeAndConsistent)
-            }
-            offset += window.sessions.count
-            if collected.count >= minimumCount || window.sessions.isEmpty {
-                return (collected, state, decodingClean)
-            }
-        }
-        return (collected, SessionPageState(total: max(collected.count + 1, offset), hasMore: true), decodingClean)
-    }
-
     @inline(never)
     nonisolated static func fetchSessionWindowResult(
         client: HappyClawAPIClient,
@@ -551,7 +510,9 @@ enum SessionPagingCoordinator {
             if merged.count >= state.total {
                 resolvedState = nil
             } else {
-                resolvedState = SessionPageState(total: max(state.total, merged.count + 1), hasMore: true)
+                // Keep the tail's existing cursor (not the head's) so load-more continues past the tail.
+                let tailCursor = store.sessionPageStateByWorkspace[workspaceJid]?.nextCursor
+                resolvedState = SessionPageState(total: max(state.total, merged.count + 1), hasMore: true, nextCursor: tailCursor)
             }
         } else {
             resolvedState = state
@@ -630,58 +591,6 @@ enum SessionPagingCoordinator {
     private static func noteBrowsedSessions(store: AppStore, in workspaceJid: String) {
         let loaded = store.sessionsByWorkspace[workspaceJid]?.count ?? 0
         store.sessionPaging.browsedCount[workspaceJid] = max(store.sessionPaging.browsedCount[workspaceJid] ?? 0, loaded)
-    }
-
-    private static func fetchNextSessionPage(store: AppStore, workspaceJid: String, limit: Int, scope: AccountTaskScope) async -> SessionPageLoadOutcome {
-        let enforceLock = AppLockActionGate.enforcesExternalContinuationLock
-        guard let client = store.apiClient else { return .skipped }
-        // A refresh or WS removal landing mid-request can reshape the list under the offset: drop
-        // the page and request it again against the updated list (once).
-        for _ in 0..<2 {
-            guard AppLockActionGate.allowsContinuation(store, scope: scope, enforce: enforceLock), hasMoreSessions(store: store, in: workspaceJid) else { return .skipped }
-            let epoch = store.sessionPaging.refreshEpoch[workspaceJid] ?? 0
-            let fetch = beginWorkspaceSessionFetch(store: store, workspaceJid: workspaceJid)
-            defer { endWorkspaceSessionFetch(store: store, workspaceJid: workspaceJid, token: fetch.token) }
-            let offset = SessionListPaging.nextOffset(loadedCount: confirmedServerSessionCount(store: store, in: workspaceJid))
-            do {
-                let page = try await client.fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset)
-                guard AppLockActionGate.allowsContinuation(store, scope: scope, enforce: enforceLock) else { return .skipped }
-                guard epoch == (store.sessionPaging.refreshEpoch[workspaceJid] ?? 0) else { continue }
-                let window = SessionListPaging.interpret(page, limit: limit, offset: offset)
-                if !page.isAuthoritativeSnapshot {
-                    store.sessionPaging.degradedPagingWorkspaces.insert(workspaceJid)
-                }
-                let current = store.sessionsByWorkspace[workspaceJid] ?? []
-                let merged = window.state == nil && offset == 0 && page.isAuthoritativeSnapshot && !page.hasMore
-                    ? window.sessions
-                    : SessionListPaging.merge(current, window.sessions)
-                store.sessionPaging.pagedThisRun.insert(workspaceJid)
-                let cumulativeComplete = page.isAuthoritativeSnapshot
-                    && !page.hasMore
-                    && window.state == nil
-                    && !store.sessionPaging.degradedPagingWorkspaces.contains(workspaceJid)
-                applySessionWindow(
-                    store: store,
-                    workspaceJid: workspaceJid,
-                    sessions: merged,
-                    state: window.state,
-                    sinceAgentStatusRevision: fetch.revision,
-                    serverConfirmedIds: Set(window.sessions.map(\.id)),
-                    isAuthoritativeComplete: cumulativeComplete
-                )
-                let accepted = acceptedServerSessionsForPinReconciliation(
-                    store: store,
-                    workspaceJid: workspaceJid,
-                    rawServerSessions: window.sessions,
-                    sinceAgentStatusRevision: fetch.revision
-                )
-                store.reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: accepted)
-                return .loaded
-            } catch {
-                return AppLockActionGate.allowsContinuation(store, scope: scope, enforce: enforceLock) ? .failed("加载更多会话失败：\(error.localizedDescription)") : .skipped
-            }
-        }
-        return .skipped
     }
 
     /// Loads every remaining page (search must see all sessions) at the largest page size: up to three

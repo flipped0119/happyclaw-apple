@@ -68,8 +68,8 @@ struct TransportSyncTests {
         await socket.setActiveChatJid(" w#agent:a ")
         let url = await socket.makeWebSocketURL()
         let items = URLComponents(url: try #require(url), resolvingAgainstBaseURL: false)?.queryItems
-        #expect(items?.first?.name == "activeChatJid")
-        #expect(items?.first?.value == "w#agent:a")
+        #expect(items?.first(where: { $0.name == "activeChatJid" })?.value == "w#agent:a")
+        #expect(items?.first(where: { $0.name == "resume" })?.value == "1")
         var events = await socket.frames().makeAsyncIterator()
         _ = await events.next()
         await socket.setActiveChatJid("w#agent:b")

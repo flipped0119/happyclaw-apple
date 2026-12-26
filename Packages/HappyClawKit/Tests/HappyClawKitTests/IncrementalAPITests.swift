@@ -39,6 +39,56 @@ struct IncrementalAPITests {
         await #expect(throws: (any Error).self) { _ = try await makeClient().fetchPendingQuestions() }
     }
 
+    @Test func pendingQuestionsDecodeUpstreamOptionObjectsAndAttachmentsFlags() async throws {
+        // Upstream #1043 GET /api/inbox/pending-questions returns object options `{ label, description }`.
+        serve(#"{"questions":[{"chatJid":"web:w#agent:s","workspaceJid":"web:w","sessionId":"s","turnId":"turn-1","toolUseId":"toolu_1","questions":[{"question":"选哪个？","multiSelect":false,"options":[{"label":"A","description":"说明 A"},{"label":"B","description":null},{"label":"","value":"C","description":"回退 value"},"D",123]}],"askedAt":"2026-12-26T08:00:00.000Z"}]}"#) {
+            #expect($0.url?.path == "/api/inbox/pending-questions")
+            #expect($0.value(forHTTPHeaderField: "Origin") == nil)
+            #expect($0.value(forHTTPHeaderField: "Sec-Fetch-Site") == nil)
+        }
+        let questions = try #require(try await makeClient().fetchPendingQuestions())
+        #expect(questions.count == 1)
+        let q = try #require(questions.first?.questions.first)
+        #expect(q.question == "选哪个？")
+        #expect(q.multiSelect == false)
+        #expect(q.options == ["A", "B", "C", "D"])
+        #expect(q.descriptions == ["说明 A", "", "回退 value", ""])
+        #expect(questions.first?.askedAt == "2026-12-26T08:00:00.000Z")
+
+        // Nullable elements in explicit descriptions must never fail StepQuestion decoding.
+        let nullableDesc = try JSONDecoder().decode(
+            StepQuestion.self,
+            from: Data(#"{"question":"继续？","options":["是","否"],"descriptions":["确认",null]}"#.utf8)
+        )
+        #expect(nullableDesc.options == ["是", "否"])
+        #expect(nullableDesc.descriptions == ["确认", ""])
+
+        // Upstream #1042 attachment flags: verify `unavailable` and `hidden` suppress otherwise valid attachments.
+        let validImg = try JSONDecoder().decode(
+            MessageAttachment.self,
+            from: Data(#"{"type":"image","data":"AAAA","mimeType":"image/png","hasOriginal":true,"unavailable":false}"#.utf8)
+        )
+        #expect(validImg.isImage == true)
+        let missingImgWithData = try JSONDecoder().decode(
+            MessageAttachment.self,
+            from: Data(#"{"type":"image","data":"AAAA","mimeType":"image/png","hasOriginal":true,"unavailable":true}"#.utf8)
+        )
+        #expect(missingImgWithData.unavailable == true)
+        #expect(missingImgWithData.isImage == false)
+
+        let validFile = try JSONDecoder().decode(
+            MessageAttachment.self,
+            from: Data(#"{"type":"file","path":"output/report.pdf","name":"report.pdf","hidden":false}"#.utf8)
+        )
+        #expect(validFile.isFile == true)
+        let hiddenFileWithPath = try JSONDecoder().decode(
+            MessageAttachment.self,
+            from: Data(#"{"type":"file","path":"output/secret.pdf","name":"secret.pdf","hidden":true}"#.utf8)
+        )
+        #expect(hiddenFileWithPath.hidden == true)
+        #expect(hiddenFileWithPath.isFile == false)
+    }
+
     @Test func messageDeltaHonoredOnlyWithoutHasMore() async throws {
         serve(#"{"messages":[\#(Self.message("b", 6)),\#(Self.message("a", 5))]}"#) {
             #expect(Self.query($0)["afterSequence"] == "4")

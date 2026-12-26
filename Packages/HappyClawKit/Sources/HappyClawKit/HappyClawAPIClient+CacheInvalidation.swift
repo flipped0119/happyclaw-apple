@@ -65,7 +65,9 @@ extension HappyClawAPIClient {
         raw: ResilientArray<SessionInfo>?,
         total: Int?,
         hasMoreFlag: Bool?,
-        offset: Int?
+        offset: Int?,
+        nextCursor: String? = nil,
+        usedCursor: Bool = false
     ) -> SessionsPage {
         let resilient = raw ?? ResilientArray()
         let items = SessionOrdering.sort(resilient.elements)
@@ -75,7 +77,7 @@ extension HappyClawAPIClient {
         let hasValidUniqueIds = Set(items.map(\.id)).count == items.count
             && items.allSatisfy { !$0.id.isEmpty }
         let consistentTotal: Bool = if let explicitTotal = total {
-            explicitTotal >= 0 && (hasMore ? explicitTotal >= baseOffset + items.count : explicitTotal == baseOffset + items.count)
+            explicitTotal >= 0 && (hasMore || usedCursor ? explicitTotal >= baseOffset + items.count : explicitTotal == baseOffset + items.count)
         } else {
             true
         }
@@ -83,6 +85,12 @@ extension HappyClawAPIClient {
             && resilient.droppedCount == 0
             && hasValidUniqueIds
             && consistentTotal
-        return SessionsPage(sessions: items, total: max(0, reportedTotal), hasMore: hasMore, isAuthoritativeSnapshot: authoritative)
+        return SessionsPage(
+            sessions: items,
+            total: max(0, reportedTotal),
+            hasMore: hasMore,
+            isAuthoritativeSnapshot: authoritative,
+            nextCursor: nextCursor
+        )
     }
 }
