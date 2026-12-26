@@ -50,6 +50,7 @@ struct HappyClawApp: App {
 
     init() {
         #if DEBUG
+        Self.silenceConsoleForUITesting()
         if ProcessInfo.processInfo.arguments.contains("--reset-auth") {
             UITestAuthReset.resetForUITesting()
         }
@@ -76,6 +77,20 @@ struct HappyClawApp: App {
         _environment = State(initialValue: appEnv)
         HappyClawShortcuts.updateAppShortcutParameters()
     }
+
+    #if DEBUG
+    /// XCTest launches the app with every os_log line copied to stderr, a terminal that xcodebuild reads. XCTest
+    /// answers UI queries on the app's main thread and logs each attribute it fetches, so when a busy runner
+    /// reads late, the main thread blocks in the write and the query times out (#248). `log show` keeps every line.
+    private static func silenceConsoleForUITesting() {
+        guard ProcessInfo.processInfo.environment["HC_UITEST_SILENCE_CONSOLE"] == "1" else { return }
+        let null = open("/dev/null", O_WRONLY)
+        guard null >= 0 else { return }
+        dup2(null, STDOUT_FILENO)
+        dup2(null, STDERR_FILENO)
+        close(null)
+    }
+    #endif
 
     var body: some Scene {
         WindowGroup {

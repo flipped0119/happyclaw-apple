@@ -201,4 +201,13 @@ if [[ -n "$DEFAULTS_MATCHES" ]]; then
   exit 1
 fi
 
+# 13. UI tests launch the app through XCUIApplication.happyClaw(), which keeps its console off xcodebuild's
+#     terminal: slow reads there block the app's main thread inside XCTest's queries (#248).
+LAUNCH_MATCHES="$(grep -rnE --include='*.swift' 'XCUIApplication\(\)' Apps/iOS/UITests 2>/dev/null | grep -v '/XCUIApplication+HappyClaw.swift:' || true)"
+if [[ -n "$LAUNCH_MATCHES" ]]; then
+  echo "ERROR: UI tests must use XCUIApplication.happyClaw(), not XCUIApplication():" >&2
+  echo "$LAUNCH_MATCHES" >&2
+  exit 1
+fi
+
 echo "All engineering & crash-safety guards passed."

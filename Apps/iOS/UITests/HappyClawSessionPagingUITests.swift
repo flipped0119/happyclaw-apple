@@ -36,7 +36,7 @@ final class HappyClawSessionPagingUITests: XCTestCase {
     func testSingleLineTopBarAndExhaustedAutoScroll() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Compact navigation bar geometry test runs on iPhone")
 
-        let app = XCUIApplication()
+        let app = XCUIApplication.happyClaw()
         app.launchArguments = ["--demo", "--demo-stress"]
         app.launch()
 

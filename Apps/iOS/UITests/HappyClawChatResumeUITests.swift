@@ -37,7 +37,7 @@ final class HappyClawChatResumeUITests: XCTestCase {
 
     @MainActor
     private func launchDemoChat() -> XCUIApplication {
-        let app = XCUIApplication()
+        let app = XCUIApplication.happyClaw()
         app.launchArguments = ["--demo", "--demo-long-history=400"]
         app.launch()
         XCTAssertTrue(
