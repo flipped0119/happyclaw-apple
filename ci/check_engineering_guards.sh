@@ -201,4 +201,20 @@ if [[ -n "$DEFAULTS_MATCHES" ]]; then
   exit 1
 fi
 
+# 13. UI tests launch the app through XCUIApplication.happyClaw(), which keeps its console off xcodebuild's
+#     terminal: slow reads there block the app's main thread inside XCTest's queries (#248).
+LAUNCH_MATCHES="$(grep -rnE --include='*.swift' 'XCUIApplication(\.init)?[[:space:]]*\([[:space:]]*\)' Apps/iOS/UITests 2>/dev/null | grep -v '/XCUIApplication+HappyClaw.swift:' || true)"
+if [[ -n "$LAUNCH_MATCHES" ]]; then
+  echo "ERROR: UI tests must use XCUIApplication.happyClaw(), not XCUIApplication():" >&2
+  echo "$LAUNCH_MATCHES" >&2
+  exit 1
+fi
+# The app must still honour the switch the helper sets, or the stall comes back as a rare hang.
+if ! grep -q '"HC_UITEST_SILENCE_CONSOLE"' "Apps/iOS/UITests/XCUIApplication+HappyClaw.swift" \
+  || ! grep -q '"HC_UITEST_SILENCE_CONSOLE"' Apps/iOS/Sources/HappyClawApp.swift \
+  || ! grep -q '^ *Self\.silenceConsoleForUITesting()' Apps/iOS/Sources/HappyClawApp.swift; then
+  echo "ERROR: HappyClawApp must silence its console when XCUIApplication.happyClaw() sets HC_UITEST_SILENCE_CONSOLE (#248)." >&2
+  exit 1
+fi
+
 echo "All engineering & crash-safety guards passed."
