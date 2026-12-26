@@ -23,19 +23,31 @@ final class WorkspaceMemoryScreenModel {
     private(set) var items: [WorkspaceMemoryItem] = []
     private(set) var isLoading = false
     private(set) var errorMessage: String?
+    private(set) var dreamStatus: WorkspaceMemoryDreamStatus?
+    private(set) var isLoadingDreamStatus = false
     @ObservationIgnored private var requestID: UUID?
     @ObservationIgnored private var unavailable = false
+    @ObservationIgnored private var dreamRequestID: UUID?
+    @ObservationIgnored private var dreamUnavailable = false
+
+    private func resetForTarget(_ nextTarget: Target?) {
+        target = nextTarget
+        requestID = nil
+        items = []
+        isLoading = false
+        errorMessage = nil
+        unavailable = false
+        dreamRequestID = nil
+        dreamStatus = nil
+        isLoadingDreamStatus = false
+        dreamUnavailable = false
+    }
 
     func load(for account: AccountSession?, workspaceJid: String?, query: String? = nil, force: Bool = false) async {
         guard !Task.isCancelled else { return }
         let currentTarget = Target(account: account, workspaceJid: workspaceJid)
         if target != currentTarget {
-            target = currentTarget
-            requestID = nil
-            items = []
-            isLoading = false
-            errorMessage = nil
-            unavailable = false
+            resetForTarget(currentTarget)
         }
         guard let account, let currentTarget, account.taskScope.isActive,
               force || (requestID == nil && !unavailable) else { return }
@@ -67,6 +79,48 @@ final class WorkspaceMemoryScreenModel {
                 return
             }
             errorMessage = "加载记忆失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// Loads read-only Auto Dream status independently from the memory item list so legacy servers,
+    /// guest/non-owner 403/404, standby 503, or transient failures never block memory browsing.
+    func loadDreamStatus(for account: AccountSession?, workspaceJid: String?, force: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        let currentTarget = Target(account: account, workspaceJid: workspaceJid)
+        if target != currentTarget {
+            resetForTarget(currentTarget)
+        }
+        guard let account, let currentTarget, account.taskScope.isActive,
+              force || (dreamRequestID == nil && !dreamUnavailable) else { return }
+
+        let request = UUID()
+        dreamRequestID = request
+        isLoadingDreamStatus = true
+        defer {
+            if dreamRequestID == request {
+                isLoadingDreamStatus = false
+                dreamRequestID = nil
+            }
+        }
+        do {
+            // Screen model owns request deduplication via `dreamRequestID`; pass `forceFresh: true`
+            // so workspace switches and view dismissals cancel the underlying transport immediately
+            // and pull-to-refresh bypasses any stalled in-flight GET.
+            let fetched = try await account.readWorkspaceMemoryDreamStatus(
+                workspaceJid: currentTarget.workspaceJid,
+                forceFresh: true
+            )
+            guard dreamRequestID == request, target == currentTarget, account.taskScope.isActive else { return }
+            dreamStatus = fetched
+            dreamUnavailable = (fetched == nil)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard dreamRequestID == request, target == currentTarget, account.taskScope.isActive else { return }
+            // Non-blocking degradation: never overwrite `errorMessage` for the main memory list.
+            if dreamStatus == nil {
+                dreamUnavailable = false
+            }
         }
     }
 }

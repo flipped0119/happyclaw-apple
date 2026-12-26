@@ -75,6 +75,10 @@ final class HCSharedAppData {
     var messagesBySessionKey: [String: [ChatMessage]] = [:]
     var hasMoreMessagesBySessionKey: [String: Bool] = [:]
     var authoritativeMessageReconcileGenBySessionKey: [String: Int] = [:]
+    /// Per-session message reconciliation ledger (live-write timestamps, tombstones, fetch tickets).
+    @ObservationIgnored var threadLedger = ThreadStateLedger()
+    /// Timestamp of the latest WS connect handshake, used as `requestedAt` fence for handshake `stream_snapshot` frames.
+    @ObservationIgnored var lastWebSocketConnectedAt: Date?
     /// Coarse-grained session keys derived incrementally on state transitions only (not scanning
     /// every reducer's steps on each 50 ms streaming token).
     var streamingSessionKeys: Set<String> = []
@@ -203,6 +207,10 @@ final class HCSharedAppData {
     var modelSummaryBySessionKey: [String: SessionModelSummary] = [:]
     var usageLimitWaits: [String: UsageLimitWait] = [:]
     var runnerStates: [String: String] = [:]
+    /// True once the server's authoritative `active_run_snapshot` has been applied on the
+    /// current connection; resets on disconnect and account teardown so paginated warm-runner
+    /// sessions never fall back to stale SQLite `status == "running"`.
+    var hasSyncedActiveRunSnapshot: Bool = false
     // 迁移期让旧的事件、收件箱和缓存入口与 AccountSession 引用同一个领域 Store。
     let automationsStore = AutomationsStore()
     let workItemsStore = WorkItemsStore()

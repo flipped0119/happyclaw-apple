@@ -17,40 +17,30 @@ struct SessionListRowCallbacks {
     /// Stops the task of a worker row (work item id), after the row confirmed.
     var onStopWorkItem: ((String) -> Void)? = nil
     var onOpenWorkItemQueue: (() -> Void)? = nil
+    /// Non-blocking touch-down prefetch hook triggered while the finger rests on the row.
+    var onPressPrefetch: (@MainActor (SessionRowViewState) -> Void)? = nil
 }
 
-/// Minimal single-line conversation row (#121 Plan A v2 & #50 render budget).
-///
-/// Pure value input (`Equatable` on `state` only): never reads `AppStore`, never parses dates or
-/// Markdown, and never renders heavy avatars or bordered capsules so scrolling stays within the
-/// 120 Hz frame budget.
-struct SessionListRowView: View, Equatable {
+/// Pure content of a conversation row (button + label + touch-down prefetch) without `List` cell
+/// modifiers, used inside `SessionFeedListRow`'s `.equatable()` cell so `List` stays lazy.
+struct SessionListRowContentView: View {
     let state: SessionRowViewState
     let palette: HappyClawPalette
     let isCompactDesktop: Bool
     let callbacks: SessionListRowCallbacks
-    @State private var isConfirmingStopTask = false
 
     #if DEBUG
     @Environment(\.renderProbeScope) private var renderProbeScope
     #endif
 
-    init(
-        state: SessionRowViewState,
-        palette: HappyClawPalette,
-        isCompactDesktop: Bool = false,
-        callbacks: SessionListRowCallbacks
-    ) {
-        self.state = state
-        self.palette = palette
-        self.isCompactDesktop = isCompactDesktop
-        self.callbacks = callbacks
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var rowStyle: HCiPadOnMacChromePolicy.RowStyle {
+        HCiPadOnMacChromePolicy.rowStyle(isActive: HCiPadOnMacChromePolicy.isActive)
     }
 
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.state == rhs.state
-            && lhs.isCompactDesktop == rhs.isCompactDesktop
-            && lhs.palette == rhs.palette
+    private var pillStatus: SessionRowTrailingStatus? {
+        rowStyle.statusReplacesTime ? nil : state.trailingStatus
     }
 
     var body: some View {
@@ -70,31 +60,9 @@ struct SessionListRowView: View, Equatable {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(state.accessibilityId)
-        .listRowInsets(
-            isCompactDesktop
-                ? EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
-                : EdgeInsets(top: rowStyle.verticalInset, leading: 12, bottom: rowStyle.verticalInset, trailing: 16)
-        )
-        .listRowSeparatorTint(palette.border.opacity(0.6))
-        .listRowBackground(rowBackground)
-        .modifier(SessionRowActions(state: state, callbacks: callbacks, isConfirmingStopTask: $isConfirmingStopTask))
-    }
-
-    /// Keeps a readable slice of the preview in narrow columns (iPad sidebar); the tag truncates instead.
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    private var rowStyle: HCiPadOnMacChromePolicy.RowStyle {
-        HCiPadOnMacChromePolicy.rowStyle(isActive: HCiPadOnMacChromePolicy.isActive)
-    }
-
-    /// The status shown as a capsule at the end of the second line (iPhone / iPad).
-    private var pillStatus: SessionRowTrailingStatus? {
-        rowStyle.statusReplacesTime ? nil : state.trailingStatus
-    }
-
-    private var rowBackground: Color {
-        if state.isSelected { return palette.accentSoft.opacity(0.45) }
-        return palette.canvas
+        .hcSessionRowPressPrefetch(callbacks.onPressPrefetch.map { prefetch in
+            { @MainActor in prefetch(state) }
+        })
     }
 
     /// Mac sidebar: the dense single line.
@@ -292,8 +260,65 @@ struct SessionListRowView: View, Equatable {
     }
 }
 
-/// Collapsed/expanded automation run shelf row inside a time section (#121 Plan A v2).
-struct AutomationGroupRowView: View, Equatable {
+/// Minimal single-line conversation row (#121 Plan A v2 & #50 render budget).
+///
+/// Pure value input (`Equatable` on `state` only): never reads `AppStore`, never parses dates or
+/// Markdown, and never renders heavy avatars or bordered capsules so scrolling stays within the
+/// 120 Hz frame budget.
+struct SessionListRowView: View, Equatable {
+    let state: SessionRowViewState
+    let palette: HappyClawPalette
+    let isCompactDesktop: Bool
+    let callbacks: SessionListRowCallbacks
+    @State private var isConfirmingStopTask = false
+
+    init(
+        state: SessionRowViewState,
+        palette: HappyClawPalette,
+        isCompactDesktop: Bool = false,
+        callbacks: SessionListRowCallbacks
+    ) {
+        self.state = state
+        self.palette = palette
+        self.isCompactDesktop = isCompactDesktop
+        self.callbacks = callbacks
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.state == rhs.state
+            && lhs.isCompactDesktop == rhs.isCompactDesktop
+            && lhs.palette == rhs.palette
+    }
+
+    private var rowStyle: HCiPadOnMacChromePolicy.RowStyle {
+        HCiPadOnMacChromePolicy.rowStyle(isActive: HCiPadOnMacChromePolicy.isActive)
+    }
+
+    private var rowBackground: Color {
+        if state.isSelected { return palette.accentSoft.opacity(0.45) }
+        return palette.canvas
+    }
+
+    var body: some View {
+        SessionListRowContentView(
+            state: state,
+            palette: palette,
+            isCompactDesktop: isCompactDesktop,
+            callbacks: callbacks
+        )
+        .listRowInsets(
+            isCompactDesktop
+                ? EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
+                : EdgeInsets(top: rowStyle.verticalInset, leading: 12, bottom: rowStyle.verticalInset, trailing: 16)
+        )
+        .listRowSeparatorTint(palette.border.opacity(0.6))
+        .listRowBackground(rowBackground)
+        .modifier(SessionRowActions(state: state, callbacks: callbacks, isConfirmingStopTask: $isConfirmingStopTask))
+    }
+}
+
+/// Pure content of a collapsed/expanded automation run shelf row without `List` cell modifiers.
+struct AutomationGroupRowContentView: View {
     let state: AutomationGroupViewState
     let palette: HappyClawPalette
     let isCompactDesktop: Bool
@@ -302,24 +327,6 @@ struct AutomationGroupRowView: View, Equatable {
     #if DEBUG
     @Environment(\.renderProbeScope) private var renderProbeScope
     #endif
-
-    init(
-        state: AutomationGroupViewState,
-        palette: HappyClawPalette,
-        isCompactDesktop: Bool = false,
-        onToggle: @escaping () -> Void
-    ) {
-        self.state = state
-        self.palette = palette
-        self.isCompactDesktop = isCompactDesktop
-        self.onToggle = onToggle
-    }
-
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.state == rhs.state
-            && lhs.isCompactDesktop == rhs.isCompactDesktop
-            && lhs.palette == rhs.palette
-    }
 
     var body: some View {
         #if DEBUG
@@ -350,6 +357,41 @@ struct AutomationGroupRowView: View, Equatable {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("automation-group-\(state.bucket.rawValue)")
+    }
+}
+
+/// Collapsed/expanded automation run shelf row inside a time section (#121 Plan A v2).
+struct AutomationGroupRowView: View, Equatable {
+    let state: AutomationGroupViewState
+    let palette: HappyClawPalette
+    let isCompactDesktop: Bool
+    let onToggle: () -> Void
+
+    init(
+        state: AutomationGroupViewState,
+        palette: HappyClawPalette,
+        isCompactDesktop: Bool = false,
+        onToggle: @escaping () -> Void
+    ) {
+        self.state = state
+        self.palette = palette
+        self.isCompactDesktop = isCompactDesktop
+        self.onToggle = onToggle
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.state == rhs.state
+            && lhs.isCompactDesktop == rhs.isCompactDesktop
+            && lhs.palette == rhs.palette
+    }
+
+    var body: some View {
+        AutomationGroupRowContentView(
+            state: state,
+            palette: palette,
+            isCompactDesktop: isCompactDesktop,
+            onToggle: onToggle
+        )
         .listRowInsets(
             isCompactDesktop
                 ? EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)

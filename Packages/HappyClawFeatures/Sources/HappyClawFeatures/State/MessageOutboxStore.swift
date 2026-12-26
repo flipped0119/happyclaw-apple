@@ -158,6 +158,7 @@ public enum HCMessageOutboxStore {
         let draftUpdatedAt: TimeInterval?
         let quotedReply: PersistedQuote?
         let draftClearedOnPersist: Bool?
+        let hasDispatched: Bool?
     }
 
     private static func safeFileComponent(_ raw: String) -> String {
@@ -384,6 +385,7 @@ public enum HCMessageOutboxStore {
                         autoRetryCount: 0,
                         canAutoRetry: canAutoRetry,
                         isWaitingAutoRetry: false,
+                        hasDispatched: entry.hasDispatched ?? false,
                         quotedReply: entry.quotedReply?.asChatMessage(),
                         draftText: entry.draftText,
                         draftUpdatedAt: entry.draftUpdatedAt,
@@ -569,7 +571,8 @@ public enum HCMessageOutboxStore {
                     draftText: item.draftText,
                     draftUpdatedAt: item.draftUpdatedAt,
                     quotedReply: item.quotedReply.map(PersistedQuote.init(from:)),
-                    draftClearedOnPersist: item.draftClearedOnPersist ? true : nil
+                    draftClearedOnPersist: item.draftClearedOnPersist ? true : nil,
+                    hasDispatched: item.hasDispatched ? true : nil
                 )
             )
         }

@@ -35,6 +35,12 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
     public var autoRetryCount: Int
     public var canAutoRetry: Bool
     public var isWaitingAutoRetry: Bool
+    /// Persisted once an HTTP send request for this entry is about to leave the device.
+    /// Offline / undispatched entries stay `false` so same-text echoes from other devices can never swallow them.
+    public var hasDispatched: Bool
+    /// In-memory only: temporarily hides the sending bubble when an untagged same-text echo arrives
+    /// while this dispatched request is still in flight; cleared immediately if the HTTP send fails.
+    public var hiddenByTextEcho: Bool
     var quotedReply: ChatMessage? = nil
     var draftText: String? = nil
     var draftUpdatedAt: TimeInterval? = nil
@@ -59,6 +65,8 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
         autoRetryCount: Int = 0,
         canAutoRetry: Bool = true,
         isWaitingAutoRetry: Bool = false,
+        hasDispatched: Bool = false,
+        hiddenByTextEcho: Bool = false,
         quotedReply: ChatMessage? = nil,
         draftText: String? = nil,
         draftUpdatedAt: TimeInterval? = nil,
@@ -78,11 +86,66 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
         self.autoRetryCount = autoRetryCount
         self.canAutoRetry = canAutoRetry
         self.isWaitingAutoRetry = isWaitingAutoRetry
+        self.hasDispatched = hasDispatched
+        self.hiddenByTextEcho = hiddenByTextEcho
         self.quotedReply = quotedReply
         self.draftText = draftText
         self.draftUpdatedAt = draftUpdatedAt
         self.originWindow = originWindow
         self.draftClearedOnPersist = draftClearedOnPersist
+    }
+
+    /// Finds an in-flight, already-dispatched pending message that matches an untagged (legacy,
+    /// `clientMessageId == nil`) echo from the same user so its bubble can be temporarily hidden
+    /// while the HTTP send finishes. Never matches undispatched/offline messages, empty content,
+    /// non-matching `clientMessageId`, or messages from another sender.
+    static func matchUntaggedEcho(
+        _ message: ChatMessage,
+        in pendingOutgoing: [String: PendingOutgoingMessage],
+        sessionKey: String,
+        currentUserId: String?
+    ) -> String? {
+        guard !message.isFromMe,
+              message.clientMessageId == nil || message.clientMessageId?.isEmpty == true,
+              !message.content.isEmpty,
+              currentUserId.map({ $0.isEmpty || message.sender == $0 }) ?? true else {
+            return nil
+        }
+        return pendingOutgoing.values
+            .filter {
+                $0.sessionKey == sessionKey
+                    && $0.isSending
+                    && $0.hasDispatched
+                    && !$0.hiddenByTextEcho
+                    && $0.content == message.content
+            }
+            .min(by: { ($0.timestamp, $0.id) < ($1.timestamp, $1.id) })?
+            .id
+    }
+
+    /// Resets transient sending/hidden flags after a send failure, cancellation, or 401 expiry
+    /// so a bubble temporarily hidden by an untagged echo reappears cleanly for recovery/retry.
+    mutating func resetTransientSendState(canAutoRetry: Bool, isWaitingAutoRetry: Bool = false, error: String?) {
+        self.isSending = false
+        self.hiddenByTextEcho = false
+        self.isWaitingAutoRetry = isWaitingAutoRetry
+        self.canAutoRetry = canAutoRetry
+        self.error = error
+    }
+
+    /// Promotes monotonic durable flags (`draftClearedOnPersist`, `hasDispatched`) when hydrating
+    /// from persisted storage; returns `true` iff any flag transitioned from `false` to `true`.
+    mutating func promotePersistedFlags(draftCleared: Bool, dispatched: Bool) -> Bool {
+        var changed = false
+        if draftCleared && !draftClearedOnPersist {
+            draftClearedOnPersist = true
+            changed = true
+        }
+        if dispatched && !hasDispatched {
+            hasDispatched = true
+            changed = true
+        }
+        return changed
     }
 
     func matchesAttachments(_ candidate: [OutgoingImageAttachment]) -> Bool {
@@ -102,6 +165,7 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
         ChatMessage(id: id, chatJid: sessionKey, sender: sender, senderName: senderName,
                     content: content, timestamp: timestamp, isFromMe: false,
                     deliveryStatus: (isSending || isWaitingAutoRetry) ? "sending" : "failed",
+                    clientMessageId: id,
                     attachments: attachments.isEmpty ? nil : attachments.map { $0.asMessageAttachment() })
     }
 }

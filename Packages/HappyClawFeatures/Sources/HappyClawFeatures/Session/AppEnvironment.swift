@@ -58,6 +58,9 @@ public final class AppEnvironment {
 
     @ObservationIgnored private var sceneSessionsByID: [SceneID: WeakSceneSession] = [:]
     @ObservationIgnored private let wireSystemServices: Bool
+    /// In-flight cold-start credential restore task so background APNs quick actions can await
+    /// `.authenticating → .connected` before falling back.
+    @ObservationIgnored var initialRestoreTask: Task<Void, Never>?
 
     public init(
         keychain: any CredentialStoring = KeychainStore(),
@@ -335,13 +338,20 @@ public final class AppEnvironment {
             currentSession = session
             rebindLiveScenes(to: session)
             session.store.connectionState = .authenticating
-            return session.taskScope.spawn { [weak session] in
+            let task = session.taskScope.spawn { [weak session, weak self] in
+                defer {
+                    if let self, self.currentSession === session {
+                        self.initialRestoreTask = nil
+                    }
+                }
                 guard let session, !session.isClosed else { return }
                 await session.store.restoreSavedSessionNow(
                     authenticationContext: authenticationContext?.rawValue,
                     preloadedCredentials: creds
                 )
             }
+            initialRestoreTask = task
+            return task
         case let .requiresMigration(prefillURL, message, _):
             signedOutStore.serverURLString = prefillURL
             signedOutStore.loginUsername = creds.username
@@ -371,6 +381,7 @@ public final class AppEnvironment {
         configure: ((AccountSession) -> Void)? = nil
     ) -> (previousClose: Task<Void, Never>?, next: AccountSession) {
         let previous = currentSession
+        initialRestoreTask = nil
         if let previous {
             sceneRegistry.clearPendingRoute(matching: previous.id)
         }
@@ -501,6 +512,7 @@ public final class AppEnvironment {
         prefillServerURL: String? = nil
     ) -> Task<Void, Never>? {
         let previous = currentSession
+        initialRestoreTask = nil
         if let previous {
             sceneRegistry.clearPendingRoute(matching: previous.id)
         }
@@ -631,6 +643,12 @@ public final class AppEnvironment {
 
     /// Routes an incoming APNs notification tap via `SceneRegistry.resolveTargetScene(for:)`.
     public func handlePushDeepLink(_ target: PushDeepLinkTarget) async {
+        if let workItemId = target.workItemId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !workItemId.isEmpty,
+           target.workspaceJid.isEmpty || target.sessionId?.isEmpty != false {
+            _ = await routeSystemAction(.workItem(id: workItemId), send: false, expectedAccountID: currentSession?.id)
+            return
+        }
         guard let session = currentSession, !session.isClosed else {
             if let sid = target.sessionId, !sid.isEmpty {
                 sceneRegistry.enqueuePendingRoute(
@@ -739,6 +757,9 @@ public final class AppEnvironment {
             Task { @MainActor [weak self] in
                 await self?.handlePushDeepLink(target)
             }
+        }
+        APNsPushCenter.shared.onWorkItemAction = { [weak self] action in
+            await self?.handlePushWorkItemAction(action)
         }
         installProtectedDataObserver()
         if enableWebSocket {

@@ -346,7 +346,14 @@ public extension AccountSession {
                     activeEventRouter.enqueueOutboxRemoval(clientMessageId: entry.clientMessageId)
                     continue
                 }
-                if store.pendingOutgoing[entry.clientMessageId] == nil {
+                if var existing = store.pendingOutgoing[entry.clientMessageId] {
+                    if existing.promotePersistedFlags(
+                        draftCleared: entry.draftClearedOnPersist ?? false,
+                        dispatched: entry.hasDispatched ?? false
+                    ) {
+                        store.pendingOutgoing[entry.clientMessageId] = existing
+                    }
+                } else {
                     store.pendingOutgoing[entry.clientMessageId] = entry.asPendingOutgoingMessage(now: currentNow)
                 }
             }
@@ -390,9 +397,13 @@ public extension AccountSession {
                         limit: 100
                     )
                     guard scope.isActive, !isClosed else { return false }
-                    if !tailMessages.isEmpty && store.messagesBySessionKey[targetSessionKey] == nil {
-                        store.cachePlaceholderIdsBySessionKey[targetSessionKey] = Set(tailMessages.map(\.id))
-                        store.messagesBySessionKey[targetSessionKey] = tailMessages
+                    if let seeded = store.sharedData.threadLedger.applyCacheSnapshot(
+                        tailMessages,
+                        for: targetSessionKey,
+                        existing: store.messagesBySessionKey[targetSessionKey]
+                    ) {
+                        store.cachePlaceholderIdsBySessionKey[targetSessionKey] = Set(seeded.map(\.id))
+                        store.messagesBySessionKey[targetSessionKey] = seeded
                         store.requestContentPlacement()
                         store.appEnvironment?.requestContentPlacement(for: targetSessionKey)
                     }
@@ -482,7 +493,8 @@ extension PendingOutgoingMessage {
             quotedReply: quotedReply,
             draftText: draftText,
             draftUpdatedAt: draftUpdatedAt,
-            draftClearedOnPersist: draftClearedOnPersist ? true : nil
+            draftClearedOnPersist: draftClearedOnPersist ? true : nil,
+            hasDispatched: hasDispatched ? true : nil
         )
     }
 }
@@ -516,6 +528,7 @@ extension LocalOutboxEntry {
             autoRetryCount: 0,
             canAutoRetry: resolvedCanAutoRetry,
             isWaitingAutoRetry: false,
+            hasDispatched: hasDispatched ?? false,
             quotedReply: quotedReply,
             draftText: draftText,
             draftUpdatedAt: draftUpdatedAt,
@@ -565,6 +578,7 @@ extension AppStore: EventRouterProjectionSink {
     }
 
     public func eventRouterDidCommitSocketEvent(_ event: HappyClawSocketEvent) {
+        if accountSession?.handleBackgroundTasksSocketEvent(event) == true { return }
         applyCommittedSocketEvent(event)
     }
 
@@ -575,6 +589,7 @@ extension AppStore: EventRouterProjectionSink {
             title: "EventRouter detected WebSocket sequence/stream gap",
             detail: "\(reason)"
         )
+        accountSession?.backgroundTasksStore.markAllStale()
         _ = resume.handle(.sequenceGap)
     }
 
@@ -737,10 +752,11 @@ extension AppStore: EventRouterProjectionSink {
             let report = try HCMessageOutboxStore.loadReport(in: dir, now: overrideNow ?? now())
             if mergeIntoExisting {
                 for item in report.items {
-                    if let existing = pendingOutgoing[item.id] {
-                        if item.draftClearedOnPersist && !existing.draftClearedOnPersist {
-                            var promoted = existing
-                            promoted.draftClearedOnPersist = true
+                    if var promoted = pendingOutgoing[item.id] {
+                        if promoted.promotePersistedFlags(
+                            draftCleared: item.draftClearedOnPersist,
+                            dispatched: item.hasDispatched
+                        ) {
                             pendingOutgoing[item.id] = promoted
                             mirrorOutboxUpsertToEventRouter(promoted)
                         }

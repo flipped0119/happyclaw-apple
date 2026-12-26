@@ -63,6 +63,62 @@ enum HCLinkPolicy {
     }
 }
 
+/// Bounded cache of per-message menu metadata (extracted web links and workspace file references).
+///
+/// SwiftUI eagerly evaluates `Menu { ... }` / `.contextMenu { ... }` builders during row body
+/// evaluation; caching avoids re-running `NSDataDetector`, file-path regexes, and Markdown image
+/// scans when scrolling, recycling cells, or rendering split parts of one long reply.
+final class ChatMessageMenuMetadataCache: @unchecked Sendable {
+    struct Entry: Equatable, Sendable {
+        let webLinks: [URL]
+        let fileRefs: [String]
+    }
+
+    private final class Box: NSObject, Sendable {
+        let content: String
+        let entry: Entry
+        init(content: String, entry: Entry) {
+            self.content = content
+            self.entry = entry
+        }
+    }
+
+    static let shared = ChatMessageMenuMetadataCache()
+    private let cache: NSCache<NSString, Box> = {
+        let c = NSCache<NSString, Box>()
+        c.countLimit = 512
+        c.totalCostLimit = 4 * 1024 * 1024
+        return c
+    }()
+
+    /// Compact FNV-1a 64-bit hash key so even >64 KB split replies (10–30 parts sharing one
+    /// `message.content`) stay cached without retaining duplicate NSString keys or re-running
+    /// `NSDataDetector` on every part row.
+    private static func cacheKey(for content: String) -> NSString {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in content.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        return "\(content.utf8.count):\(hash)" as NSString
+    }
+
+    func metadata(for content: String, fileRefsBuilder: (String) -> [String]) -> Entry {
+        let key = Self.cacheKey(for: content)
+        if let hit = cache.object(forKey: key), hit.content == content {
+            return hit.entry
+        }
+        let entry = Entry(webLinks: HCLinkPolicy.webLinks(in: content), fileRefs: fileRefsBuilder(content))
+        let cost = max(64, entry.webLinks.count * 128 + entry.fileRefs.count * 64 + min(content.utf8.count, 16_384))
+        cache.setObject(Box(content: content, entry: entry), forKey: key, cost: cost)
+        return entry
+    }
+
+    func removeAll() {
+        cache.removeAllObjects()
+    }
+}
+
 /// A web page the chat asked to show in the app.
 struct HCWebPage: Identifiable, Equatable {
     let url: URL

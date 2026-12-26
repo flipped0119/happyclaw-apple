@@ -224,7 +224,9 @@ extension SceneSession {
         let env = environment
         let originSceneID = id
         lastSubmittedClientMessageId = pending.id
-        return await backing.enqueueOutgoing(pending) { [weak self, weak backing] in
+        var didPersistToOutbox = false
+        let sent = await backing.enqueueOutgoing(pending) { [weak self, weak backing] in
+            didPersistToOutbox = true
             self?.endDraftSubmission(token)
             guard let backing, backing.taskScope.isActive else { return }
             let selfMatchesStore = self?.accountSession?.store === backing
@@ -305,6 +307,34 @@ extension SceneSession {
                 backing.pushCloudSnapshotIfEnabled()
             }
         }
+        // If staging/outbox persistence failed before `onPersisted` ran and the user already moved
+        // to another session (or submitted an override prompt not in the composer), prepend the
+        // unsent message into the target session's persisted draft so it is never lost (Alma PM-560).
+        // When `overrideText == nil` and pasted blocks remain in `pastedBlocksBySessionKey[key]`,
+        // recover only `submittedRawComposerText` so those pasted blocks are never duplicated inline.
+        let shouldRecoverStagingFailure = (overrideText != nil) || (ownsTargetSessionDraft && activeSessionKey != key)
+        if !sent, !didPersistToOutbox, scope.isActive, backing.pendingOutgoing[pending.id] == nil,
+           shouldRecoverStagingFailure {
+            let recoveryDraftText: String? = {
+                if overrideText != nil { return pending.content }
+                if !submittedPastedBlocks.isEmpty,
+                   let storedBlocks = pastedBlocksBySessionKey[key],
+                   submittedPastedBlockIds.isSubset(of: Set(storedBlocks.map(\.id))) {
+                    return submittedRawComposerText ?? ""
+                }
+                return pending.draftText
+            }()
+            ComposerDraftRecoveryCoordinator.recoverMessageToTargetDraft(
+                store: backing,
+                originScene: self,
+                sessionKey: key,
+                draftText: recoveryDraftText,
+                content: pending.content,
+                attachments: pending.attachments,
+                quotedReply: pending.quotedReply
+            )
+        }
+        return sent
     }
 
     public func retryPendingMessage(_ id: String) async {
@@ -318,32 +348,26 @@ extension SceneSession {
     }
 
     public func editPendingMessage(_ id: String) {
-        let backing = store
-        guard let pending = backing.pendingOutgoing[id], !pending.isSending,
-              pending.sessionKey == activeSessionKey else { return }
-        let restoredAttachments: [OutgoingImageAttachment]
-        if !pending.attachments.isEmpty {
-            restoredAttachments = pending.attachments
-        } else if !pending.persistedAttachmentRefs.isEmpty {
-            restoredAttachments = (try? HCMessageOutboxStore.loadAttachmentsSync(
-                pending.persistedAttachmentRefs,
-                in: backing.outboxDirectory
-            )) ?? []
-        } else {
-            restoredAttachments = []
-        }
-        backing.discardPendingMessage(id)
-        guard backing.pendingOutgoing[id] == nil else { return }
-        if let quote = pending.quotedReply, replyingToMessage == nil {
-            replyingToMessage = quote
-        }
-        if composerText != pending.draftText {
-            composerText = [composerText, pending.draftText ?? pending.content]
-                .filter { !$0.isEmpty }
-                .joined(separator: "\n\n")
-        }
-        let existing = Set(composerAttachments.map(\.id))
-        composerAttachments += restoredAttachments.filter { !existing.contains($0.id) }
+        ComposerDraftRecoveryCoordinator.editPendingMessage(id: id, store: store, scene: self)
+    }
+
+    /// Prepends an unsent/failed/stopped prompt back into `sessionKey`'s persisted draft (even if
+    /// the user has already switched to another session or started typing a newer draft).
+    public func recoverUnsentMessageToDraft(
+        sessionKey: String,
+        text: String,
+        attachments: [OutgoingImageAttachment] = [],
+        quotedReply: ChatMessage? = nil
+    ) {
+        ComposerDraftRecoveryCoordinator.recoverMessageToTargetDraft(
+            store: store,
+            originScene: self,
+            sessionKey: sessionKey,
+            draftText: text,
+            content: text,
+            attachments: attachments,
+            quotedReply: quotedReply
+        )
     }
 
     func clearCommittedDraft(

@@ -176,6 +176,8 @@ struct QueuedFollowUpsPanel: View {
                                 Button {
                                     let nextText = editingDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                                     guard !nextText.isEmpty else { return }
+                                    let originScope = store.taskScope
+                                    let originAccountID = scene.accountSession?.id
                                     Task {
                                         let saved = await scene.actOnFollowUp(
                                             messageId: item.id,
@@ -184,7 +186,14 @@ struct QueuedFollowUpsPanel: View {
                                             sessionKey: rowSessionKey
                                         )
                                         // Only close this row's editor: another row may have started editing meanwhile.
-                                        if saved, editingId == item.id { editingId = nil; editingDraft = "" }
+                                        if saved {
+                                            if editingId == item.id { editingId = nil; editingDraft = "" }
+                                        } else if originScope.isActive,
+                                                  scene.accountSession?.id == originAccountID,
+                                                  let targetKey = rowSessionKey,
+                                                  scene.activeSessionKey != targetKey || editingId != item.id {
+                                            scene.recoverUnsentMessageToDraft(sessionKey: targetKey, text: nextText)
+                                        }
                                     }
                                 } label: {
                                     Text("保存")

@@ -12,10 +12,13 @@ extension ChatFeatureView {
         // Read once: each `activeMessages` read re-checks the memo inputs.
         let timeline = scene.activeMessages
         let rendered = renderWindow.visible(timeline, sessionKey: scene.activeSessionKey, including: renderTargetId)
+        let keyedRendered = ChatRowKeys.keyedSlice(of: timeline, startIndex: rendered.startIndex)
+        let rowKeyByMessageId = Dictionary(keyedRendered.map { ($0.message.id, $0.id) }, uniquingKeysWith: { first, _ in first })
         let rowContext = ChatMessageRowState.Context(store: store, scene: scene)
         let rows = ChatTableRow.timeline(
             messages: rendered,
             renderedStartIndex: rendered.startIndex,
+            rowKeyOf: { rowKeyByMessageId[$0.id] ?? $0.sendKey },
             state: { rowContext.state(for: $0) },
             showsLoadOlder: scene.activeHasMoreMessages || rendered.startIndex > 0,
             isLoadingOlder: scene.isLoadingOlderMessages,
@@ -24,7 +27,7 @@ extension ChatFeatureView {
             error: store.chatError
         )
         let freshIds: Set<String> = reduceMotion ? [] : freshRows.freshIds(
-            in: rendered, sessionKey: scene.activeSessionKey,
+            in: keyedRendered, sessionKey: scene.activeSessionKey,
             isPending: { store.pendingOutgoing[$0] != nil }
         )
         return MacChatTableView(

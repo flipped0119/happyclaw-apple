@@ -215,7 +215,7 @@ struct LiveE2ETests {
                     case .connected:
                         connected = true
                         print("[E2E][WS] connected")
-                    case .resumed, .activeRunSnapshot, .streamSnapshot, .followUpUpdate, .messageDeleted, .messageTrace, .usageLimitWait, .workItemUpdated, .automationChanged, .automationRunUpdated, .contextUsage, .runnerState, .channelAccountStatus:
+                    case .resumed, .activeRunSnapshot, .streamSnapshot, .followUpUpdate, .messageDeleted, .messageTrace, .usageLimitWait, .workItemUpdated, .backgroundTasksUpdated, .automationChanged, .automationRunUpdated, .contextUsage, .runnerState, .channelAccountStatus:
                         break
                     case let .runStarted(jid, runId):
                         print("[E2E][WS] runStarted jid=\(jid) runId=\(runId ?? "-") (expect \(runtimeJid))")
@@ -287,7 +287,7 @@ struct LiveE2ETests {
                                 wsError: wsError
                             )
                         }
-                    case let .disconnected(reason):
+                    case let .disconnected(reason, _):
                         print("[E2E][WS] disconnected reason=\(reason ?? "nil")")
                         wsError = "disconnected:\(reason ?? "nil")"
                         return LiveWSCollectorOutcome(

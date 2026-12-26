@@ -14,7 +14,8 @@ public enum PendingInbox {
     public static func build(workspaces: [WorkspaceGroup], sessions: [String: [SessionInfo]],
                              reducers: [String: StreamTurnReducer], runnerStates: [String: String],
                              workItems: [WorkItem], automations: [AutomationItem],
-                             runs: [String: [AutomationRunRecord]], settledQuestions: [String: String] = [:]) -> [PendingInboxItem] {
+                             runs: [String: [AutomationRunRecord]], settledQuestions: [String: String] = [:],
+                             hasSyncedActiveRunSnapshot: Bool = false) -> [PendingInboxItem] {
         var result: [PendingInboxItem] = []
         var questionSessions: Set<String> = []
         func sessionName(_ key: String) -> String {
@@ -25,39 +26,51 @@ public enum PendingInbox {
         for (key, reducer) in reducers where reducer.isStreaming {
             if let question = reducer.steps.last(where: { $0.toolName == "AskUserQuestion" && $0.status == .running }) {
                 questionSessions.insert(key)
+                let title = HCPlainMarkdownFormatter.displayText(question.questions?.first?.question) ?? "智能体等待你回答"
                 result.append(PendingInboxItem(id: "question-" + key, kind: .question,
-                    title: question.questions?.first?.question ?? "智能体等待你回答", subtitle: sessionName(key), target: .session(key)))
+                    title: title, subtitle: sessionName(key), target: .session(key)))
             }
         }
         for (key, question) in settledQuestions where !questionSessions.contains(key) {
             questionSessions.insert(key)
+            let title = HCPlainMarkdownFormatter.displayText(question as String?) ?? "智能体等待你回答"
             result.append(PendingInboxItem(id: "question-" + key, kind: .question,
-                title: question, subtitle: sessionName(key), target: .session(key)))
+                title: title, subtitle: sessionName(key), target: .session(key)))
         }
         for item in workItems where !item.isEnded {
             let key = item.workspaceJid.flatMap { jid in item.agentId.map { SessionAddress.runtimeJid(workspaceJid: jid, sessionId: $0) } }
             if item.stage == "answer", let key, !questionSessions.contains(key) {
                 questionSessions.insert(key)
-                result.append(PendingInboxItem(id: "work-question-" + item.id, kind: .question, title: item.attention ?? item.title,
+                let title = HCPlainMarkdownFormatter.displayText(item.attention)
+                    ?? HCPlainMarkdownFormatter.displayText(item.title as String?)
+                    ?? "工作项提问"
+                result.append(PendingInboxItem(id: "work-question-" + item.id, kind: .question, title: title,
                     subtitle: item.workspaceName ?? "工作项提问", target: .workItem(item.id)))
             } else if item.needsApproval {
-                result.append(PendingInboxItem(id: "approval-" + item.id, kind: .approval, title: item.title,
+                let title = HCPlainMarkdownFormatter.displayText(item.title as String?) ?? "待批准工作项"
+                result.append(PendingInboxItem(id: "approval-" + item.id, kind: .approval,
+                    title: title,
                     subtitle: item.workspaceName ?? "待批准工作项", target: .workItem(item.id)))
             }
         }
         for automation in automations {
             // Recent ledger page only; read failures disappear from the pending count.
             for run in (runs[automation.id] ?? []).prefix(50) where run.isFailure && run.readAt == nil {
+                let subtitle = HCPlainMarkdownFormatter.displayText(run.failure)
+                    ?? HCPlainMarkdownFormatter.displayText(run.summary)
+                    ?? "运行失败"
                 result.append(PendingInboxItem(id: "failure-" + automation.id + "-" + run.id, kind: .failure, title: automation.name,
-                    subtitle: run.failure ?? run.summary ?? "运行失败", target: .automation(automation.id)))
+                    subtitle: subtitle, target: .automation(automation.id)))
             }
         }
         var running = Set(runnerStates.filter { $0.value == "running" }.keys)
         running.formUnion(reducers.filter { $0.value.isStreaming }.keys)
-        for (jid, list) in sessions {
-            for session in list where session.status == "running" {
-                let key = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: session.id)
-                if runnerStates[key] != "idle" { running.insert(key) }
+        if !hasSyncedActiveRunSnapshot {
+            for (jid, list) in sessions {
+                for session in list where session.status == "running" {
+                    let key = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: session.id)
+                    if runnerStates[key] != "idle" { running.insert(key) }
+                }
             }
         }
         for key in running where !questionSessions.contains(key) {

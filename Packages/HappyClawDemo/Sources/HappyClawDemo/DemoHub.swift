@@ -208,6 +208,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         var automations: [AutomationItem]
         var automationRunsById: [String: [AutomationRunRecord]]
         var workItems: [WorkItem]
+        var backgroundTasksBySessionKey: [String: [SessionBackgroundTask]]
+        var backgroundTaskOutputsByKey: [String: BackgroundTaskOutputTail]
         var memoriesByWorkspace: [String: [WorkspaceMemoryItem]]
         var skills: [SkillItem]
         var mcpServers: [McpServerItem]
@@ -245,6 +247,8 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                 uniquingKeysWith: { _, latest in latest }
             )
             self.workItems = HappyClawFixtures.workItems
+            self.backgroundTasksBySessionKey = DemoHub.defaultBackgroundTasksBySessionKey()
+            self.backgroundTaskOutputsByKey = DemoHub.defaultBackgroundTaskOutputsByKey()
             self.memoriesByWorkspace = Dictionary(
                 HappyClawFixtures.workspaces.map { ($0.jid, HappyClawFixtures.memories) },
                 uniquingKeysWith: { _, latest in latest }

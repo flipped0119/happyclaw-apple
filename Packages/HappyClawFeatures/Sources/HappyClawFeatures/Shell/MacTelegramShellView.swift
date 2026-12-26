@@ -38,7 +38,12 @@ struct MacTelegramShellView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var splitVisibility: NavigationSplitViewVisibility = .all
-    @AppStorage(HCMacSidebarWidthPolicy.storageKey) private var storedSidebarWidth: Double = Double(HCMacSidebarWidthPolicy.defaultWidth)
+    // Read once instead of `@AppStorage`: `@AppStorage` subscribes to `UserDefaults.didChangeNotification`
+    // (which carries no key), so every draft save or session switch rebuilt the entire macOS shell (Alma PM-468).
+    @State private var storedSidebarWidth: Double = {
+        let value = UserDefaults.standard.double(forKey: HCMacSidebarWidthPolicy.storageKey)
+        return value > 0 ? value : Double(HCMacSidebarWidthPolicy.defaultWidth)
+    }()
     @State private var sidebarSearchText: String = ""
     @State private var showWorkspaceDirectoryMode = false
     @State private var activeFeedScope: SessionFeed.Scope = .all
@@ -94,8 +99,11 @@ struct MacTelegramShellView: View {
                 MacSidebarSectionBar(activeTab: activeTab, hasRunningSession: hasAnyRunningSession)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                guard let width = HCMarkdownTablePolicy.sanitizedWidth(width) else { return }
                 if HCMacSidebarWidthPolicy.shouldPersist(measured: width, stored: storedSidebarWidth) {
-                    storedSidebarWidth = HCMacSidebarWidthPolicy.clamp(width)
+                    let clamped = HCMacSidebarWidthPolicy.clamp(width)
+                    storedSidebarWidth = clamped
+                    UserDefaults.standard.set(clamped, forKey: HCMacSidebarWidthPolicy.storageKey)
                 }
             }
             .navigationSplitViewColumnWidth(

@@ -209,7 +209,14 @@ enum HCComposerIMEPolicy {
         lastSyncedText: String,
         hasMarkedText: Bool
     ) -> Update {
-        guard boundText != fieldText else { return .keep }
+        if boundText == fieldText {
+            // An empty binding after a send/clear may still leave a zero-length marked text
+            // range on some CJK IMEs; clear composition so subsequent input starts clean.
+            if boundText.isEmpty && hasMarkedText && !lastSyncedText.isEmpty {
+                return .apply(discardComposition: true)
+            }
+            return .keep
+        }
         guard hasMarkedText else { return .apply(discardComposition: false) }
         return boundText == lastSyncedText ? .keep : .apply(discardComposition: true)
     }

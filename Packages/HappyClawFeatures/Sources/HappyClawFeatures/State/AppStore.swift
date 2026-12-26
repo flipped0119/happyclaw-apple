@@ -740,11 +740,8 @@ public final class AppStore {
         if sharedData.interruptedSessionKeys.contains(key) { return false }
         if sharedData.streamingSessionKeys.contains(key) { return true }
         if runnerStates[key] == "running" { return true }
-        if runnerStates[key] == "idle" { return false }
-        if let session = sessionsByWorkspace[workspaceJid]?.first(where: { $0.id == sessionId }) {
-            return session.isRunning
-        }
-        return false
+        if runnerStates[key] == "idle" || sharedData.hasSyncedActiveRunSnapshot { return false }
+        return sessionsByWorkspace[workspaceJid]?.first(where: { $0.id == sessionId })?.isRunning ?? false
     }
 
     public var isActiveSessionRunning: Bool {
@@ -854,9 +851,10 @@ public final class AppStore {
         sharedData.liveMessageGenBySessionKey[sessionKey] ?? 0
     }
 
-    func recordLiveMessageArrival(id: String, for sessionKey: String) {
+    func recordLiveMessageArrival(id: String, sendKey: String? = nil, for sessionKey: String) {
         let nextGen = (sharedData.liveMessageGenBySessionKey[sessionKey] ?? 0) &+ 1
         sharedData.liveMessageGenBySessionKey[sessionKey] = nextGen
+        sharedData.threadLedger.markLiveWrite(id: id, sendKey: sendKey, for: sessionKey, at: now())
         var arrivals = sharedData.liveMessageArrivalGenBySessionKey[sessionKey] ?? [:]
         arrivals[id] = nextGen
         if arrivals.count > 64 {

@@ -285,6 +285,9 @@ extension SceneSession {
         case .pending:
             openInbox()
             return true
+        case let .workItem(workItemId):
+            presentedWorkItemDetailID = workItemId
+            return true
         case let .tab(target):
             switch target {
             case .chat: selectedTab = .chat
@@ -313,7 +316,7 @@ extension SceneSession {
             targetWorkspaceQuery = value
         case let .ask(_, optionalWs, _), let .files(optionalWs, _):
             targetWorkspaceQuery = optionalWs
-        case .pending, .tab:
+        case .pending, .tab, .workItem:
             return true
         }
 
@@ -398,7 +401,7 @@ extension SceneSession {
             if send {
                 return await sendCurrentDraft()
             }
-        case .pending, .tab:
+        case .pending, .tab, .workItem:
             break
         }
         return scope.isActive && !lock.isLocked

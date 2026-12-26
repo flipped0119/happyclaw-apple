@@ -137,7 +137,10 @@ struct SessionsListContentView: View {
             onStopWorkItem: { itemId in
                 Task { [account = scene.accountSession] in await account?.stopWorkItemFromList(id: itemId) }
             },
-            onOpenWorkItemQueue: { scene.openPlatformDestination(.workItems) }
+            onOpenWorkItemQueue: { scene.openPlatformDestination(.workItems) },
+            onPressPrefetch: { row in
+                scene.prefetchSessionOnPress(workspaceJid: row.workspaceJid, sessionId: row.sessionId)
+            }
         )
     }
 
@@ -149,7 +152,10 @@ struct SessionsListContentView: View {
             onStopChild: { child in
                 Task { [account = scene.accountSession] in await account?.stopWorkItemFromList(id: child.itemId) }
             },
-            onOpenQueue: { scene.openPlatformDestination(.workItems) }
+            onOpenQueue: { scene.openPlatformDestination(.workItems) },
+            onPrefetchChild: { child in
+                scene.prefetchSessionOnPress(workspaceJid: child.workspaceJid, sessionId: child.sessionId)
+            }
         )
     }
 
@@ -213,7 +219,10 @@ struct SessionsListContentView: View {
             HCiPadOnMacChromePolicy.cardListSideMargin(isActive: HCiPadOnMacChromePolicy.isActive, listWidth: listWidth),
             for: .scrollContent
         )
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { listWidth = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            guard let width = HCMarkdownTablePolicy.sanitizedWidth(width) else { return }
+            listWidth = width
+        }
         .hcSoftScrollEdge()
         .background(palette.groupedBackground)
         .tint(palette.accent)
@@ -461,8 +470,10 @@ struct SessionsListContentView: View {
                 }
             }
         } else {
-            ForEach(sections) { section in
-                if usesCardFeed {
+            // Keep the `if usesCardFeed` branch outside `ForEach(sections)` so each `ForEach` emits
+            // a single fixed `Section` type and `List` stays lazy (PM-541).
+            if usesCardFeed {
+                ForEach(sections) { section in
                     Section {
                         sectionEntries(section, callbacks: callbacks, foldCallbacks: foldCallbacks, triggerId: triggerId)
                     } header: {
@@ -470,7 +481,9 @@ struct SessionsListContentView: View {
                             .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
                             .accessibilityAddTraits(.isHeader)
                     }
-                } else {
+                }
+            } else {
+                ForEach(sections) { section in
                     Section {
                         // Mac plain list: header as an ordinary row so it does not stick.
                         sectionHeader(section)
@@ -502,61 +515,27 @@ struct SessionsListContentView: View {
         }
     }
 
-    @ViewBuilder
     private func sectionEntries(
         _ section: SessionFeedRenderedSection,
         callbacks: SessionListRowCallbacks,
         foldCallbacks: WorkItemFoldCallbacks,
         triggerId: String?
     ) -> some View {
-        ForEach(section.entries, id: \.id) { entry in
-            switch entry {
-            case .row(let rowState):
-                SessionListRowView(
-                    state: rowState,
-                    palette: palette,
-                    callbacks: callbacks
-                )
-                .equatable()
-                // Applied outside `.equatable()`: the trait set inside the row did not
-                // reach the cell, leaving rows white against the canvas headers.
-                // The selection tint only means something beside the detail column (iPad split view).
-                .listRowBackground(
-                    // Tint on top of the card colour so a selected row stays part of its card.
-                    ZStack {
-                        feedRowBackground
-                        if rowState.isSelected && hasDetailColumn {
-                            palette.accentSoft.opacity(0.45)
-                        }
-                    }
-                )
-                // A parent and its fold lines read as one group: no separator inside it.
-                .listRowSeparator(rowState.hasWorkItemFold ? .hidden : .automatic, edges: .bottom)
-                .onAppear {
-                    if rowState.id == triggerId {
-                        feedModel.handleRowAppear(rowState.id)
-                    }
-                }
-            case .workItem(let line):
-                WorkItemFoldEntryView(
-                    state: line, palette: palette,
-                    // Like the rows: the selection tint only means something beside the detail column.
-                    showsSelection: hasDetailColumn, callbacks: foldCallbacks
-                )
-                    .equatable()
-                    .listRowInsets(WorkItemFoldMetrics.cardInsets)
-                    .listRowSeparator(.hidden, edges: line.isLastInGroup ? .top : .all)
-                    .listRowBackground(feedRowBackground)
-            case .automationGroup(let groupState):
-                AutomationGroupRowView(
-                    state: groupState,
-                    palette: palette
-                ) {
-                    feedModel.toggleGroup(groupState.id)
-                }
-                .equatable()
-                .listRowBackground(feedRowBackground)
-            }
+        // Every element of `ForEach` emits one concrete `SessionFeedListRow` (no `switch`/`if`
+        // or `.id(...)` on the row), preserving SwiftUI `List` lazy cell materialization.
+        ForEach(section.entries) { entry in
+            SessionFeedListRow(
+                entry: entry,
+                palette: palette,
+                feedRowBackground: feedRowBackground,
+                isCompactDesktop: !usesCardFeed,
+                hasDetailColumn: hasDetailColumn,
+                callbacks: callbacks,
+                foldCallbacks: foldCallbacks,
+                onToggleAutomationGroup: { feedModel.toggleGroup($0) },
+                prefetchTriggerId: triggerId,
+                onTriggerRowAppear: { feedModel.handleRowAppear($0) }
+            )
         }
     }
 

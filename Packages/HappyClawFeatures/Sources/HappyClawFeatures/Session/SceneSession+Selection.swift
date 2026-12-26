@@ -150,7 +150,9 @@ extension SceneSession {
             switchToChat: switchToChat
         )
         guard loadContent, let session = accountSession, !session.isClosed else { return }
-        await session.store.loadSessionContent(
+        await Self.loadSelectedSessionContent(
+            session: session,
+            environment: environment,
             workspaceJid: workspaceJid,
             sessionId: sessionId,
             key: key
@@ -167,9 +169,63 @@ extension SceneSession {
             switchToChat: false
         )
         guard let session = accountSession, !session.isClosed else { return }
+        let env = environment
+        session.taskScope.spawn { [weak session, weak env] in
+            guard let session, let env, !session.isClosed else { return }
+            await Self.loadSelectedSessionContent(
+                session: session,
+                environment: env,
+                workspaceJid: workspaceJid,
+                sessionId: sessionId,
+                key: key
+            )
+        }
+    }
+
+    private static func loadSelectedSessionContent(
+        session: AccountSession,
+        environment: AppEnvironment,
+        workspaceJid: String,
+        sessionId: String,
+        key: String
+    ) async {
         let backing = session.store
-        session.taskScope.spawn { [weak backing] in
-            await backing?.loadSessionContent(workspaceJid: workspaceJid, sessionId: sessionId, key: key)
+        session.taskScope.spawn { [weak session] in
+            await session?.loadBackgroundTasksIfStale(workspaceJid: workspaceJid, sessionId: sessionId)
+        }
+        let joinedPressPrefetch = session.sessionPressPrefetcher.isInFlight(for: key)
+        let reconcileGenBefore = backing.authoritativeMessageReconcileGenBySessionKey[key] ?? 0
+        await backing.loadSessionContent(
+            workspaceJid: workspaceJid,
+            sessionId: sessionId,
+            key: key
+        )
+        if joinedPressPrefetch {
+            // Wait for the already-running press-prefetch (1-RTT `/hydrate` or fallback) to finish
+            // before deciding whether `/model-selection` is still missing, avoiding a duplicate
+            // round-trip on `/hydrate`-capable servers.
+            await session.sessionPressPrefetcher.awaitInFlightTask(for: key)
+        }
+        guard !session.isClosed, !Task.isCancelled else { return }
+        // Only mark the session fresh after an authoritative fetch actually reconciled.
+        let reconcileGenAfter = backing.authoritativeMessageReconcileGenBySessionKey[key] ?? 0
+        if reconcileGenAfter != reconcileGenBefore {
+            session.sessionPressPrefetcher.markFresh(key: key)
+        }
+        // If this tap joined an in-flight press-prefetch against an older server without `/hydrate`,
+        // ensure model selection is fetched only if the session is still visible and idle.
+        let stillVisible = backing.activeSessionKey == key
+            || environment.isSessionVisibleInAnyScene(key)
+            || backing.appEnvironment?.isSessionVisibleInAnyScene(key) == true
+        if joinedPressPrefetch,
+           stillVisible,
+           !backing.sessionContentLoadsInFlight.contains(key),
+           backing.modelSelectionBySessionKey[key] == nil {
+            await backing.loadActiveModelSelection(
+                force: false,
+                workspaceJid: workspaceJid,
+                sessionId: sessionId
+            )
         }
     }
 
@@ -199,6 +255,14 @@ extension SceneSession {
 
     private static func performSeedContentLoad(_ target: SeedContentLoadTarget, on store: AppStore) async {
         if let sessionId = target.sessionId {
+            if let account = store.accountSession, !account.isClosed {
+                account.taskScope.spawn { [weak account] in
+                    await account?.loadBackgroundTasksIfStale(
+                        workspaceJid: target.workspaceJid,
+                        sessionId: sessionId
+                    )
+                }
+            }
             await store.loadSessionContent(
                 workspaceJid: target.workspaceJid,
                 sessionId: sessionId,

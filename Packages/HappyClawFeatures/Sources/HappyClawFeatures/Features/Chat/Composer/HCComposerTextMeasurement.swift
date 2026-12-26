@@ -1,45 +1,129 @@
 import CoreGraphics
 
-/// Remembers the composer text view's last few fitted heights.
+/// Remembers the composer text view's last few fitted heights using a bounded LRU cache keyed by
+/// `(textHash, utf8Count, width, fontKey)` without retaining full draft strings (Alma `43b92f5e` parity).
 ///
 /// SwiftUI asks a `UIViewRepresentable` for its size several times per layout pass, and the
 /// composer is laid out on every keyboard frame and every frame of the capsule/card spring.
 /// Each ask ran a full TextKit layout (`UITextView.sizeThatFits`), the largest app cost while
 /// typing and streaming. The fitted height only depends on the width, the text (including
-/// marked IME text) and the font, so it is reused until one of those changes. The text container
-/// insets are fixed; if they ever vary with state, add them to `Key`.
+/// marked IME text), the font metrics, and text container insets, so it is reused until one of
+/// those changes.
 struct HCComposerTextMeasurement {
-    struct Key: Equatable {
-        var width: CGFloat
-        var text: String
-        var lineHeight: CGFloat
-        var font = ""
-        var pointSize: CGFloat = 0
-        var insets: [CGFloat] = []
+    struct Key: Hashable, Equatable, Sendable {
+        let textHash: UInt64
+        let textHashSecondary: UInt64
+        let utf8Count: Int
+        let width: CGFloat
+        let fontKey: String
+
+        init(
+            width: CGFloat,
+            text: String,
+            lineHeight: CGFloat,
+            font: String = "",
+            pointSize: CGFloat = 0,
+            insets: [CGFloat] = []
+        ) {
+            let hashes = HCComposerTextMeasurement.hashUTF8(text)
+            self.textHash = hashes.primary
+            self.textHashSecondary = hashes.secondary
+            self.utf8Count = text.utf8.count
+            self.width = width
+            self.fontKey = HCComposerTextMeasurement.makeFontKey(
+                font: font,
+                pointSize: pointSize,
+                lineHeight: lineHeight,
+                insets: insets
+            )
+        }
+
+        init(
+            textHash: UInt64,
+            textHashSecondary: UInt64 = 0,
+            utf8Count: Int,
+            width: CGFloat,
+            fontKey: String
+        ) {
+            self.textHash = textHash
+            self.textHashSecondary = textHashSecondary
+            self.utf8Count = utf8Count
+            self.width = width
+            self.fontKey = fontKey
+        }
     }
 
-    static let capacity = 4
+    static let capacity = 8
 
-    private var entries: [(key: Key, fitting: CGFloat)] = []
+    let maxEntries: Int
+    private var storage: [Key: CGFloat] = [:]
+    private var lruOrder: [Key] = []
     private(set) var measureCount = 0
+    private(set) var cacheHitCount = 0
+
+    var cachedCount: Int { storage.count }
+
+    init(capacity: Int = Self.capacity) {
+        self.maxEntries = max(1, capacity)
+    }
+
+    mutating func clear() {
+        storage.removeAll(keepingCapacity: true)
+        lruOrder.removeAll(keepingCapacity: true)
+    }
 
     mutating func fittingHeight(for key: Key, measure: () -> CGFloat) -> CGFloat {
-        if let index = entries.firstIndex(where: { $0.key == key }) {
-            return entries[index].fitting
+        // Non-finite widths (e.g. NaN) never equal themselves and would leak entries in `storage`.
+        guard key.width.isFinite else {
+            measureCount += 1
+            return measure()
+        }
+        if let cached = storage[key] {
+            cacheHitCount += 1
+            if let idx = lruOrder.firstIndex(of: key), idx != lruOrder.count - 1 {
+                lruOrder.remove(at: idx)
+                lruOrder.append(key)
+            }
+            return cached
         }
         measureCount += 1
         let fitting = measure()
-        entries.append((key, fitting))
-        if entries.count > Self.capacity { entries.removeFirst() }
+        storage[key] = fitting
+        lruOrder.append(key)
+        while lruOrder.count > maxEntries {
+            let evicted = lruOrder.removeFirst()
+            storage.removeValue(forKey: evicted)
+        }
         return fitting
+    }
+
+    /// Deterministic dual 64-bit FNV-1a / Murmur-mixed hash over UTF-8 bytes so cache keys never
+    /// retain multi-kilobyte draft strings while keeping collision probability negligible.
+    static func hashUTF8(_ text: String) -> (primary: UInt64, secondary: UInt64) {
+        var h1: UInt64 = 0xcbf2_9ce4_8422_2325
+        var h2: UInt64 = 0x8422_2325_cbf2_9ce4
+        for byte in text.utf8 {
+            h1 ^= UInt64(byte)
+            h1 &*= 0x0000_0100_0000_01b3
+            h2 &*= 0x9e37_79b1_85eb_ca87
+            h2 ^= UInt64(byte) &+ 0x27d4_eb2d
+            h2 = (h2 << 13) | (h2 >> 51)
+        }
+        return (h1, h2)
+    }
+
+    static func makeFontKey(font: String, pointSize: CGFloat, lineHeight: CGFloat, insets: [CGFloat]) -> String {
+        let insetPart = insets.map { String($0.bitPattern) }.joined(separator: ",")
+        return "\(font)|\(pointSize.bitPattern)|\(lineHeight.bitPattern)|\(insetPart)"
     }
 
     /// Quantizes finite positive widths to half-point increments to avoid subpixel layout cache churn
     /// during keyboard and spring animations without overflowing near `CGFloat.greatestFiniteMagnitude`.
     static func quantizedWidth(_ width: CGFloat) -> CGFloat {
         guard width.isFinite, width > 0, width < 1_000_000 else { return width }
-        // Round down: laying out narrower than proposed never yields a height that is too small.
-        return (width * 2).rounded(.down) / 2
+        // Round down to half-point increments (clamped to >= 0.5 so sub-0.5pt transient widths never
+        // degrade to unconstrained 0pt width in `UITextView.sizeThatFits`).
+        return max(0.5, (width * 2).rounded(.down) / 2)
     }
 
     /// Returns `true` when `text` is guaranteed to exceed `lineLimit` visual lines at `width`,

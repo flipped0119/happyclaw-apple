@@ -69,11 +69,12 @@ public enum HCEscapeStopPolicy {
         public var imBinding = false
         public var contextReset = false
         public var inbox = false
+        public var workItemDetail = false
 
         public init(
             commandPalette: Bool = false, quickSwitcher: Bool = false, createWorkspace: Bool = false,
             newSession: Bool = false, workspaceFiles: Bool = false, imBinding: Bool = false,
-            contextReset: Bool = false, inbox: Bool = false
+            contextReset: Bool = false, inbox: Bool = false, workItemDetail: Bool = false
         ) {
             self.commandPalette = commandPalette
             self.quickSwitcher = quickSwitcher
@@ -83,11 +84,12 @@ public enum HCEscapeStopPolicy {
             self.imBinding = imBinding
             self.contextReset = contextReset
             self.inbox = inbox
+            self.workItemDetail = workItemDetail
         }
 
         public var anyPresented: Bool {
             commandPalette || quickSwitcher || createWorkspace || newSession
-                || workspaceFiles || imBinding || contextReset || inbox
+                || workspaceFiles || imBinding || contextReset || inbox || workItemDetail
         }
     }
 
@@ -114,7 +116,8 @@ extension SceneSession {
             workspaceFiles: showWorkspaceFilesSheet,
             imBinding: imBindingTarget != nil,
             contextReset: contextResetTarget != nil,
-            inbox: chatInboxPresented
+            inbox: chatInboxPresented,
+            workItemDetail: presentedWorkItemDetailID != nil
         )
     }
 }

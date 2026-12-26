@@ -33,7 +33,6 @@ struct ChatFeatureView: View {
     }
 
     @Namespace var floatingGlassNS
-    @State var todosExpanded = false
     @State var isContentUnderTopBar = false
     // macOS only (`macOnlyHeight`): iOS keeps these at 0 and must not read them.
     @State var chatColumnHeight: CGFloat = 0
@@ -129,7 +128,8 @@ struct ChatFeatureView: View {
             forSearch: query, messageId: message.id, content: message.content,
             rowsSplit: surfaceEngine == .collectionView && ChatCollectionLayoutInput.splitsIntoParts(message)
         ) {
-            rowUIState.setCode(ChatRowUIStateStore.key(scope: message.id, part: key), true)
+            let rowScope = ChatRowKeys.key(of: message.id, in: scene.activeMessages)
+            rowUIState.setCode(ChatRowUIStateStore.key(scope: rowScope, part: key), true)
         }
         collectionViewport.focusPart(hitPart, ofMessage: messageId)
         updateRenderWindow({ $0.include(messageId, in: scene.activeMessages, sessionKey: scene.activeSessionKey) }) {
@@ -202,46 +202,8 @@ struct ChatFeatureView: View {
                     inspectorToolbarButton()
                 }
 
-                Menu {
-                    if !store.wsConnected {
-                        Button {
-                            Task { await store.reconnectChat() }
-                        } label: {
-                            Label("立即重连", systemImage: "arrow.clockwise")
-                        }
-                    }
-                    if let wsJid = scene.selectedWorkspaceJid, let session = scene.selectedSession {
-                        Button {
-                            HCHaptics.selection()
-                            Task { await store.togglePinSession(workspaceJid: wsJid, session: session) }
-                        } label: {
-                            Label(
-                                session.isPinned ? "取消置顶当前会话" : "置顶当前会话",
-                                systemImage: session.isPinned ? "pin.slash" : "pin"
-                            )
-                        }
-
-                        if scene.selectedWorkspace?.readOnly != true, session.isImBindable {
-                            Button {
-                                HCHaptics.light()
-                                scene.imBindingTarget = .session(
-                                    workspaceJid: wsJid,
-                                    sessionId: session.id,
-                                    sessionName: session.name
-                                )
-                            } label: {
-                                let count = (session.linkedImGroups ?? []).count
-                                Label {
-                                    Text("飞书 / IM 绑定")
-                                    Text(count > 0 ? "已绑定 \(count) 个群聊" : "绑定飞书等群聊")
-                                } icon: {
-                                    Image(systemName: "paperplane")
-                                }
-                            }
-                        }
-                    }
-
-                    Button {
+                ChatMoreActionsMenu(
+                    onToggleSearch: {
                         HCHaptics.light()
                         withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                             isSearchBarVisible.toggle()
@@ -251,79 +213,9 @@ struct ChatFeatureView: View {
                                 inChatSearchQuery = ""
                             }
                         }
-                    } label: {
-                        Label("搜索本会话消息", systemImage: "magnifyingglass")
-                    }
-
-                    Divider()
-
-                    Button {
-                        openInspectorFromMenu()
-                    } label: {
-                        if let usage = scene.activeContextUsage, let pct = usage.percentage {
-                            Label {
-                                Text("会话详情")
-                                Text("上下文已用 \(Int(pct.rounded()))%")
-                            } icon: {
-                                Image(systemName: "info.circle")
-                            }
-                        } else {
-                            Label("会话详情与导出", systemImage: "info.circle")
-                        }
-                    }
-
-                    if let ws = scene.selectedWorkspace,
-                       ws.workMode == "multi" || (scene.accountSession?.workItemsStore.hasKnownItems(in: ws.jid) ?? false) {
-                        Button {
-                            HCHaptics.light()
-                            scene.openPlatformDestination(.workItems)
-                        } label: {
-                            Label("后台任务队列", systemImage: "checklist")
-                        }
-                    }
-
-                    Button(role: .destructive) {
-                        HCHaptics.medium()
-                        guard let key = scene.activeSessionKey else { return }
-                        Task { @MainActor in
-                            await HCMenuPresentation.waitForDismissal()
-                            guard scene.activeSessionKey == key, !AppLockCoordinator.shared.isLocked else { return }
-                            scene.contextResetTarget = key
-                        }
-                    } label: {
-                        Label("清空会话上下文", systemImage: "arrow.counterclockwise")
-                    }
-
-                    if let ws = scene.selectedWorkspace, ws.executionMode != "container", ws.readOnly != true {
-                        Button {
-                            HCHaptics.light()
-                            Task {
-                                await store.openWorkspaceDirectoryOnHost(
-                                    workspaceJid: ws.jid,
-                                    sessionId: scene.selectedSessionId
-                                )
-                            }
-                        } label: {
-                            Label("在电脑上打开目录", systemImage: "arrow.up.forward.app")
-                        }
-                    }
-
-                    if let wsJid = scene.selectedWorkspaceJid {
-                        Divider()
-                        Button {
-                            HCHaptics.light()
-                            scene.newSessionWorkspaceJid = wsJid
-                        } label: {
-                            Label("在此工作区新建会话", systemImage: "square.and.pencil")
-                        }
-                        .disabled(store.isCreatingSession)
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .foregroundStyle(palette.textPrimary)
-                }
-                .help("更多会话操作")
-                .accessibilityLabel("更多会话操作")
+                    },
+                    onOpenInspector: { openInspectorFromMenu() }
+                )
             }
             // Mac: plain toolbar glyphs like Mail and NetNewsWire, not one large glass capsule.
             .hcPlainToolbarGlyphsOnMac()
@@ -348,6 +240,15 @@ struct ChatFeatureView: View {
                 sessionId: scene.selectedSessionId,
                 initialSubpath: scene.pendingFilesBrowserSubpath
             )
+        }
+        .sheet(item: Binding(
+            get: { scene.backgroundTasksSheet },
+            set: { scene.backgroundTasksSheet = $0 }
+        )) { request in
+            BackgroundTasksSheetView(request: request)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .hcAdaptiveSheetFrame(minWidth: 520, idealWidth: 620, minHeight: 460, idealHeight: 640)
         }
         .sheet(isPresented: Binding(
             get: { scene.showQuickSwitcher },
@@ -381,4 +282,143 @@ struct ChatFeatureView: View {
     }
 
 
+}
+
+/// Isolated toolbar menu leaf so `activeContextUsage`, `isCreatingSession`, and work-item store
+/// updates never trigger whole-page `ChatFeatureView.body` or composer re-evaluation.
+struct ChatMoreActionsMenu: View {
+    @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
+    @Environment(\.hcPalette) private var palette
+    let onToggleSearch: () -> Void
+    let onOpenInspector: () -> Void
+
+    var body: some View {
+        Menu {
+            if !store.wsConnected {
+                Button {
+                    Task { await store.reconnectChat() }
+                } label: {
+                    Label("立即重连", systemImage: "arrow.clockwise")
+                }
+            }
+            if let wsJid = scene.selectedWorkspaceJid, let session = scene.selectedSession {
+                Button {
+                    HCHaptics.selection()
+                    Task { await store.togglePinSession(workspaceJid: wsJid, session: session) }
+                } label: {
+                    Label(
+                        session.isPinned ? "取消置顶当前会话" : "置顶当前会话",
+                        systemImage: session.isPinned ? "pin.slash" : "pin"
+                    )
+                }
+
+                if scene.selectedWorkspace?.readOnly != true, session.isImBindable {
+                    Button {
+                        HCHaptics.light()
+                        scene.imBindingTarget = .session(
+                            workspaceJid: wsJid,
+                            sessionId: session.id,
+                            sessionName: session.name
+                        )
+                    } label: {
+                        let count = (session.linkedImGroups ?? []).count
+                        Label {
+                            Text("飞书 / IM 绑定")
+                            Text(count > 0 ? "已绑定 \(count) 个群聊" : "绑定飞书等群聊")
+                        } icon: {
+                            Image(systemName: "paperplane")
+                        }
+                    }
+                }
+            }
+
+            Button(action: onToggleSearch) {
+                Label("搜索本会话消息", systemImage: "magnifyingglass")
+            }
+
+            Divider()
+
+            Button(action: onOpenInspector) {
+                if let usage = scene.activeContextUsage, let pct = usage.percentage {
+                    Label {
+                        Text("会话详情")
+                        Text("上下文已用 \(Int(pct.rounded()))%")
+                    } icon: {
+                        Image(systemName: "info.circle")
+                    }
+                } else {
+                    Label("会话详情与导出", systemImage: "info.circle")
+                }
+            }
+
+            if let key = scene.activeSessionKey,
+               scene.selectedWorkspaceJid != nil,
+               scene.selectedSessionId != nil,
+               store.currentUser?.role != "guest" {
+                Button {
+                    HCHaptics.light()
+                    Task { @MainActor in
+                        await HCMenuPresentation.waitForDismissal()
+                        guard scene.activeSessionKey == key, !AppLockCoordinator.shared.isLocked else { return }
+                        scene.openBackgroundTasksSheet()
+                    }
+                } label: {
+                    Label("本会话后台任务", systemImage: "square.stack.3d.up")
+                }
+            }
+
+            if let ws = scene.selectedWorkspace,
+               ws.workMode == "multi" || (scene.accountSession?.workItemsStore.hasKnownItems(in: ws.jid) ?? false) {
+                Button {
+                    HCHaptics.light()
+                    scene.openPlatformDestination(.workItems)
+                } label: {
+                    Label("后台任务队列", systemImage: "checklist")
+                }
+            }
+
+            Button(role: .destructive) {
+                HCHaptics.medium()
+                guard let key = scene.activeSessionKey else { return }
+                Task { @MainActor in
+                    await HCMenuPresentation.waitForDismissal()
+                    guard scene.activeSessionKey == key, !AppLockCoordinator.shared.isLocked else { return }
+                    scene.contextResetTarget = key
+                }
+            } label: {
+                Label("清空会话上下文", systemImage: "arrow.counterclockwise")
+            }
+
+            if let ws = scene.selectedWorkspace, ws.executionMode != "container", ws.readOnly != true {
+                Button {
+                    HCHaptics.light()
+                    Task {
+                        await store.openWorkspaceDirectoryOnHost(
+                            workspaceJid: ws.jid,
+                            sessionId: scene.selectedSessionId
+                        )
+                    }
+                } label: {
+                    Label("在电脑上打开目录", systemImage: "arrow.up.forward.app")
+                }
+            }
+
+            if let wsJid = scene.selectedWorkspaceJid {
+                Divider()
+                Button {
+                    HCHaptics.light()
+                    scene.newSessionWorkspaceJid = wsJid
+                } label: {
+                    Label("在此工作区新建会话", systemImage: "square.and.pencil")
+                }
+                .disabled(store.isCreatingSession)
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .foregroundStyle(palette.textPrimary)
+        }
+        .help("更多会话操作")
+        .accessibilityLabel("更多会话操作")
+    }
 }

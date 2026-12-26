@@ -29,6 +29,13 @@ struct MemoryFeatureView: View {
         let displaysTarget = target != nil && model.target == target
         let visibleItems = displaysTarget ? filtered(model.items) : []
         List {
+            if displaysTarget, searchQuery.isEmpty, let dreamStatus = model.dreamStatus, let jid = workspaceJid {
+                Section {
+                    MemoryAutoDreamBannerView(status: dreamStatus, workspaceJid: jid)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+                        .listRowBackground(Color.clear)
+                }
+            }
             if displaysTarget, let error = model.errorMessage {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.caption)
@@ -83,8 +90,16 @@ struct MemoryFeatureView: View {
         .hcGroupedListStyle()
         .navigationTitle("工作区记忆")
         .searchable(text: $searchQuery, prompt: "搜索事实、决策或经验")
-        .refreshable { await model.load(for: account, workspaceJid: workspaceJid, query: searchQuery, force: true) }
-        .task(id: target) { await model.load(for: account, workspaceJid: workspaceJid) }
+        .refreshable {
+            async let itemsLoad: Void = model.load(for: account, workspaceJid: workspaceJid, query: searchQuery, force: true)
+            async let dreamLoad: Void = model.loadDreamStatus(for: account, workspaceJid: workspaceJid, force: true)
+            _ = await (itemsLoad, dreamLoad)
+        }
+        .task(id: target) {
+            async let itemsLoad: Void = model.load(for: account, workspaceJid: workspaceJid)
+            async let dreamLoad: Void = model.loadDreamStatus(for: account, workspaceJid: workspaceJid)
+            _ = await (itemsLoad, dreamLoad)
+        }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Menu {
@@ -168,13 +183,9 @@ struct WorkItemsStandaloneView: View {
             }
 
             Section {
-                if dynamicTypeSize.isAccessibilitySize {
-                    WorkItemFilterPicker(selection: $selectedFilter, counts: filterCounts)
-                } else {
-                    WorkItemFilterPicker(selection: $selectedFilter, counts: filterCounts)
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                }
+                WorkItemFilterPicker(selection: $selectedFilter, counts: filterCounts)
+                    .listRowBackground(dynamicTypeSize.isAccessibilitySize ? nil : Color.clear)
+                    .listRowInsets(dynamicTypeSize.isAccessibilitySize ? nil : EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
             }
 
             if isLoading && items.isEmpty {
@@ -186,19 +197,35 @@ struct WorkItemsStandaloneView: View {
                     workspaceName: selectedWorkspaceJid.flatMap { wsNames[$0] }
                 )
                 .listRowBackground(Color.clear)
-            } else {
-                Section(sectionTitle(count: filtered.count, workspaceNamesByJid: wsNames)) {
-                    ForEach(filtered) { item in
-                        NavigationLink {
-                            WorkItemDetailView(original: item)
-                        } label: {
-                            WorkflowTaskCard(
-                                item: item,
-                                resolvedWorkspaceName: item.workspaceName ?? item.workspaceJid.flatMap { wsNames[$0] }
-                            )
+            } else if selectedFilter == .all {
+                let digest = WorkItemPolicy.digest(for: filtered)
+                ForEach(digest.sections) { section in
+                    let sectionRows = WorkItemListLayout.rows(
+                        from: section.items,
+                        workspaceNamesByJid: wsNames,
+                        presentationFor: { activeAccount?.workItemsStore.presentation(for: $0) }
+                    )
+                    Section(digestSectionTitle(section: section, workspaceNamesByJid: wsNames)) {
+                        ForEach(sectionRows) { row in
+                            WorkItemStandaloneRow(row: row)
+                                .equatable()
+                                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                                .listRowBackground(Color.clear)
                         }
-                        .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                        .listRowBackground(Color.clear)
+                    }
+                }
+            } else {
+                let flatRows = WorkItemListLayout.rows(
+                    from: filtered,
+                    workspaceNamesByJid: wsNames,
+                    presentationFor: { activeAccount?.workItemsStore.presentation(for: $0) }
+                )
+                Section(sectionTitle(count: flatRows.count, workspaceNamesByJid: wsNames)) {
+                    ForEach(flatRows) { row in
+                        WorkItemStandaloneRow(row: row)
+                            .equatable()
+                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                            .listRowBackground(Color.clear)
                     }
                 }
             }
@@ -231,13 +258,83 @@ struct WorkItemsStandaloneView: View {
         .onChange(of: selectedWorkspaceJid) { _, _ in HCHaptics.selection() }
     }
 
+    private func digestSectionTitle(section: WorkDigestSection, workspaceNamesByJid: [String: String]) -> String {
+        let base = "\(section.bucket.title)（\(section.items.count)）"
+        if let jid = selectedWorkspaceJid {
+            let wsName = workspaceNamesByJid[jid] ?? jid
+            return "\(wsName) · \(base)"
+        }
+        return base
+    }
+
     private func sectionTitle(count: Int, workspaceNamesByJid: [String: String]) -> String {
-        let base = selectedFilter == .all ? "全部工作项" : selectedFilter.title
+        let base = selectedFilter.title
         if let jid = selectedWorkspaceJid {
             let wsName = workspaceNamesByJid[jid] ?? jid
             return "\(wsName) · \(base)（\(count)）"
         }
         return "\(base)（\(count)）"
+    }
+}
+
+/// Deduplicated, stable-identity flat row model for `WorkItemsStandaloneView`'s lazy `List`.
+struct WorkItemFlatRow: Identifiable, Equatable, Sendable {
+    let id: String
+    let item: WorkItem
+    let resolvedWorkspaceName: String?
+    let presentation: WorkItemPresentation?
+
+    init(
+        id: String,
+        item: WorkItem,
+        resolvedWorkspaceName: String?,
+        presentation: WorkItemPresentation? = nil
+    ) {
+        self.id = id
+        self.item = item
+        self.resolvedWorkspaceName = resolvedWorkspaceName
+        self.presentation = presentation
+    }
+}
+
+enum WorkItemListLayout {
+    /// Builds flat rows preserving order while guaranteeing unique `ForEach` identities even if
+    /// merged multi-workspace snapshots contain duplicate work item IDs.
+    static func rows(
+        from items: [WorkItem],
+        workspaceNamesByJid: [String: String],
+        presentationFor: (WorkItem) -> WorkItemPresentation? = { _ in nil }
+    ) -> [WorkItemFlatRow] {
+        var seen = Set<String>()
+        seen.reserveCapacity(items.count)
+        var result: [WorkItemFlatRow] = []
+        result.reserveCapacity(items.count)
+        for item in items where seen.insert(item.id).inserted {
+            let workspaceName = item.workspaceName ?? item.workspaceJid.flatMap { workspaceNamesByJid[$0] }
+            result.append(WorkItemFlatRow(
+                id: item.id,
+                item: item,
+                resolvedWorkspaceName: workspaceName,
+                presentation: presentationFor(item)
+            ))
+        }
+        return result
+    }
+}
+
+private struct WorkItemStandaloneRow: View, Equatable {
+    let row: WorkItemFlatRow
+
+    var body: some View {
+        NavigationLink {
+            WorkItemDetailView(original: row.item)
+        } label: {
+            WorkflowTaskCard(
+                item: row.item,
+                resolvedWorkspaceName: row.resolvedWorkspaceName,
+                presentation: row.presentation
+            )
+        }
     }
 }
 
@@ -349,6 +446,7 @@ struct WorkflowTaskCard: View {
 
     let item: WorkItem
     var resolvedWorkspaceName: String? = nil
+    var presentation: WorkItemPresentation? = nil
 
     static func badgeTone(for tone: WorkItemPresentation.Tone) -> HCStatusTone {
         switch tone {
@@ -371,7 +469,11 @@ struct WorkflowTaskCard: View {
     }
 
     var body: some View {
-        let presentation = WorkItemPolicy.presentation(for: item)
+        let presentation = self.presentation ?? WorkItemPolicy.presentation(for: item)
+        let missingEvidence = WorkItemPolicy.isMissingEvidence(item)
+        let modelTag = WorkItemPolicy.shortModelLabel(model: item.model, effort: item.effort)
+        let rawOriginSession = item.originSessionName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let originSessionName = (item.isDelegated && rawOriginSession?.isEmpty == false) ? rawOriginSession : nil
         let rawWorkspaceName = (resolvedWorkspaceName ?? item.workspaceName)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let workspaceName = rawWorkspaceName?.isEmpty == false ? rawWorkspaceName : nil
         let rawUpdatedAt = item.updatedAt?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -393,12 +495,18 @@ struct WorkflowTaskCard: View {
                         .lineLimit(stacked ? 3 : 2)
                         .multilineTextAlignment(.leading)
                     if !stacked { Spacer(minLength: 4) }
-                    HCStatusBadge(
-                        presentation.stageLabel,
-                        tone: Self.badgeTone(for: presentation.tone),
-                        showDot: presentation.showsActivityDot
-                    )
-                    .fixedSize()
+                    HStack(spacing: 4) {
+                        if missingEvidence {
+                            HCStatusBadge("缺验证", tone: .warning)
+                                .fixedSize()
+                        }
+                        HCStatusBadge(
+                            presentation.stageLabel,
+                            tone: Self.badgeTone(for: presentation.tone),
+                            showDot: presentation.showsActivityDot
+                        )
+                        .fixedSize()
+                    }
                 }
 
                 if let preview = presentation.previewText, !preview.isEmpty {
@@ -407,6 +515,33 @@ struct WorkflowTaskCard: View {
                         .foregroundStyle(palette.textSecondary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
+                }
+
+                if modelTag != nil || originSessionName != nil {
+                    let metaLayout = stacked
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                        : AnyLayout(HStackLayout(spacing: 6))
+                    metaLayout {
+                        if let modelTag {
+                            Label(modelTag, systemImage: "cpu")
+                                .hcFont(.micro, weight: .medium)
+                                .foregroundStyle(palette.textSecondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    Capsule()
+                                        .fill(palette.surface)
+                                )
+                                .lineLimit(1)
+                        }
+                        if let originSessionName {
+                            Label(originSessionName, systemImage: "arrow.turn.down.right")
+                                .hcFont(.micro)
+                                .foregroundStyle(palette.textMuted)
+                                .lineLimit(stacked ? 2 : 1)
+                                .truncationMode(.tail)
+                        }
+                    }
                 }
 
                 if workspaceName != nil || updatedAt != nil || item.seq > 0 {

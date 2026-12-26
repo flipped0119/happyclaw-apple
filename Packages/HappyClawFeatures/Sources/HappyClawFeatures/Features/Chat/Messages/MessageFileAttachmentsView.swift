@@ -238,7 +238,7 @@ struct MessageFileAttachmentsView: View {
         switch kind {
         case .pdf: palette.danger
         case .csv: palette.success
-        case .json, .text, .markdown, .image, .quickLook: palette.accent
+        case .json, .text, .markdown, .mermaid, .image, .quickLook: palette.accent
         case .other: palette.textSecondary
         }
     }

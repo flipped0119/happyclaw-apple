@@ -13,37 +13,14 @@ extension ChatFeatureView {
 
     var chatContentVStack: some View {
         VStack(spacing: 0) {
-                if let key = scene.activeSessionKey, let wait = store.usageLimitWaits[key], let at = wait.resumeAt {
-                    TimelineView(.periodic(from: .now, by: 30)) { context in
-                        Label(HCUsageWaitText.message(resumeAt: at, now: context.date), systemImage: "hourglass")
-                            .font(.caption).padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(palette.warning.opacity(0.12))
-                    }
-                }
-                if let key = scene.activeSessionKey, store.runnerStates[key] == "running", !showsLiveTurn {
-                    HStack(spacing: 10) {
-                        Label(scene.isActiveSessionStopping ? "正在停止当前会话…" : "智能体正在执行…", systemImage: scene.isActiveSessionStopping ? "stop.circle" : "play.circle")
-                            .font(.caption)
-                            .foregroundStyle(scene.isActiveSessionStopping ? palette.warning : palette.textSecondary)
-                        Spacer(minLength: 4)
-                        Button {
-                            HCHaptics.medium()
-                            Task { await scene.stopActiveSession() }
-                        } label: {
-                            Label(scene.isActiveSessionStopping ? "停止中…" : "中断", systemImage: "stop.fill")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(palette.danger)
-                        .controlSize(.small)
-                        .disabled(scene.isActiveSessionStopping)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                }
+                // Leaf banners isolate global `usageLimitWaits` and `runnerStates` dictionaries so
+                // background session start/finish never invalidates the active chat list or composer.
+                ChatUsageLimitWaitBanner()
+                ChatActiveRunnerBanner(showsLiveTurn: showsLiveTurn)
                 // Reads the live reducer (todos); a leaf of its own keeps that per-token dependency
-                // out of this page's body.
-                ChatActiveTodosStrip(isExpanded: $todosExpanded)
+                // out of this page's body, and `.id` isolates manual collapse state per session.
+                ChatActiveTodosStrip()
+                    .id(scene.activeSessionKey)
                 if isSearchBarVisible {
                     inChatSearchBar()
                         .transition(.move(edge: .top).combined(with: .opacity))
@@ -59,15 +36,16 @@ extension ChatFeatureView {
                         engine: surfaceEngine
                     ))
 
-                // Multi-task delegated background work items strip above composer
-                if !scene.activeSessionDelegations.isEmpty || scene.workspaceWorkItemsError != nil {
-                    DelegatedTasksStripView()
-                        .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
-                        .padding(.horizontal, horizontalPadding)
-                        .padding(.bottom, 6)
-                        .frame(maxWidth: .infinity)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
+                // Unified background work dock (delegated Workers + SDK background tasks) above composer.
+                // Self-hiding and observation-isolated so unrelated sessions/1Hz ticks never redraw chat.
+                BackgroundWorkDockView()
+                    .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
+                    .padding(.horizontal, horizontalPadding)
+                    .frame(maxWidth: .infinity)
+
+                // Leaf view reading `workItemsStore` directly so `ChatFeatureView.body` stays
+                // unsubscribed from full `workItems` updates while keeping approvals pinned above composer.
+                WorkItemApprovalComposerBanner(horizontalPadding: composerHorizontalPadding)
 
                 // Composer docked directly in VStack so it tracks UIKit's keyboard safe area
                 // frame-by-frame with zero nested GlassEffectContainer offscreen pass overhead.
@@ -125,8 +103,10 @@ extension ChatFeatureView {
                 inChatSearchQuery = ""
                 cachedSearchMatchIds = []
             }
-            .onChange(of: FreshRowsKey(sessionKey: scene.activeSessionKey, ids: scene.activeMessages.suffix(4).map(\.id)), initial: true) { _, key in
-                freshRows.observe(scene.activeMessages.suffix(ChatRenderWindow.pageSize).map(\.id), sessionKey: key.sessionKey)
+            .onChange(of: FreshRowsKey(sessionKey: scene.activeSessionKey, ids: ChatRowKeys.keyedSlice(of: scene.activeMessages, startIndex: max(0, scene.activeMessages.count - 4)).map(\.id)), initial: true) { _, key in
+                let messages = scene.activeMessages
+                let start = max(0, messages.count - ChatRenderWindow.pageSize)
+                freshRows.observe(ChatRowKeys.keyedSlice(of: messages, startIndex: start).map(\.id), sessionKey: key.sessionKey)
             }
             .onChange(of: scene.activeMessages.isEmpty, initial: true) { _, _ in
                 renderWindow.anchor(scene.activeMessages, sessionKey: scene.activeSessionKey)
@@ -170,26 +150,29 @@ extension ChatFeatureView {
                         oldestId: rendered.first?.id
                     )
                 }
+                let keyed = ChatRowKeys.keyedSlice(of: timeline, startIndex: rendered.startIndex)
                 let freshIds = reduceMotion ? [] : freshRows.freshIds(
-                    in: rendered, sessionKey: scene.activeSessionKey,
+                    in: keyed, sessionKey: scene.activeSessionKey,
                     isPending: { store.pendingOutgoing[$0] != nil }
                 )
                 let rowContext = ChatMessageRowState.Context(store: store, scene: scene)
-                ForEach(rendered) { message in
-                    messageRowView(message, state: rowContext.state(for: message))
+                ForEach(keyed) { row in
+                    let message = row.message
+                    messageRowView(message, state: rowContext.state(for: message), rowKey: row.id)
                         // New tail rows ease in; history, pagination and session switches do not.
-                        .transition(freshIds.contains(message.id)
+                        // Keyed by `row.id` (`sendKey`) so optimistic → server swaps keep view identity.
+                        .transition(freshIds.contains(row.id)
                             ? HCMotion.freshRowTransition(isUserRow: !message.isFromMe, reduceMotion: reduceMotion)
                             : .identity)
-                        .id(message.id)
+                        .id(row.id)
                         .onScrollVisibilityChange(threshold: 0.01) { visible in
-                            viewport.tracker.setVisible(message.id, visible)
+                            viewport.tracker.setVisible(row.id, visible)
                         }
                         // Content-space extents only change with layout, not while scrolling.
                         .onGeometryChange(for: CGRect.self) { geo in
                             geo.frame(in: .named(Self.contentSpace))
                         } action: { frame in
-                            viewport.tracker.setExtent(message.id, minY: frame.minY, maxY: frame.maxY)
+                            viewport.tracker.setExtent(row.id, minY: frame.minY, maxY: frame.maxY)
                         }
                 }
                 if showsLiveTurn {
@@ -243,6 +226,68 @@ extension ChatFeatureView {
 struct FreshRowsKey: Equatable {
     let sessionKey: String?
     let ids: [String]
+}
+
+/// Isolated leaf reading `store.usageLimitWaits` so updates for other sessions never invalidate
+/// `ChatFeatureView.body`, the message list, or the composer.
+struct ChatUsageLimitWaitBanner: View {
+    @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
+    @Environment(\.hcPalette) private var palette
+
+    var body: some View {
+        if let key = scene.activeSessionKey, let wait = store.usageLimitWaits[key], let at = wait.resumeAt {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                Label(HCUsageWaitText.message(resumeAt: at, now: context.date), systemImage: "hourglass")
+                    .font(.caption).padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.warning.opacity(0.12))
+            }
+        }
+    }
+}
+
+/// Isolated leaf reading `store.runnerStates` so background session state flips never rebuild
+/// the active chat page or composer (Alma PM-380 / PM-383). Also reads `scene.activeLiveTurnState`
+/// synchronously so `run_started` / terminal `new_message` transitions never flash a 36pt banner
+/// for 1–2 frames while `ChatLiveTurnObserver` catches up (GH #316).
+struct ChatActiveRunnerBanner: View {
+    @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
+    @Environment(\.hcPalette) private var palette
+    let showsLiveTurn: Bool
+
+    static func shouldShow(runnerState: String?, showsLiveTurn: Bool, liveTurnVisible: Bool) -> Bool {
+        runnerState == "running" && !showsLiveTurn && !liveTurnVisible
+    }
+
+    var body: some View {
+        if let key = scene.activeSessionKey,
+           Self.shouldShow(
+               runnerState: store.runnerStates[key],
+               showsLiveTurn: showsLiveTurn,
+               liveTurnVisible: scene.activeLiveTurnState.isVisible
+           ) {
+            HStack(spacing: 10) {
+                Label(scene.isActiveSessionStopping ? "正在停止当前会话…" : "智能体正在执行…", systemImage: scene.isActiveSessionStopping ? "stop.circle" : "play.circle")
+                    .font(.caption)
+                    .foregroundStyle(scene.isActiveSessionStopping ? palette.warning : palette.textSecondary)
+                Spacer(minLength: 4)
+                Button {
+                    HCHaptics.medium()
+                    Task { await scene.stopActiveSession() }
+                } label: {
+                    Label(scene.isActiveSessionStopping ? "停止中…" : "中断", systemImage: "stop.fill")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .tint(palette.danger)
+                .controlSize(.small)
+                .disabled(scene.isActiveSessionStopping)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
+    }
 }
 
 /// Floating run status and jump-to-bottom button. Reads the scroll controller's observable state so

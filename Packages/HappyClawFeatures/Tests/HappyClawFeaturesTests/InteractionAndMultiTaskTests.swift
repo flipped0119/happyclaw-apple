@@ -48,14 +48,25 @@ struct InteractionAndMultiTaskTests {
 
     // MARK: - #9 Telegram Swipe-Left-to-Quote Policy
 
-    @Test("Swipe-left-to-quote ignores vertical scroll and rightward edge-back, engages only on dominant leftward drag")
+    @Test("Swipe-left-to-quote ignores vertical scroll, diagonal one-handed thumb flings, and rightward edge-back; engages only on dominant leftward drag")
     func swipeToQuotePolicy() {
+        #expect(HCSwipeToQuotePolicy.activationDistance == 8)
+        #expect(HCSwipeToQuotePolicy.horizontalDominanceRatio == 2.0)
+
         // Vertical scroll must never engage
         #expect(HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: -15, height: 40)) == false)
+        // One-handed thumb vertical flings arcing slightly left must never engage
+        #expect(HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: -10, height: 12)) == false)
+        #expect(HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: -8, height: 6)) == false)
+        #expect(HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: -14, height: 8)) == false)
+        #expect(HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: -10, height: 5)) == false)
         // Rightward swipe (iOS back gesture) must never engage
         #expect(HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: 50, height: 2)) == false)
-        // Small jitter must not engage
+        // Small horizontal jitter at or below activationDistance must not engage
         #expect(HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: -3, height: 0)) == false)
+        #expect(HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: -8, height: 0)) == false)
+        // Deliberate slow leftward swipe near UIKit's ~10 pt pan hysteresis (15° angle) engages
+        #expect(HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: -9.6, height: 2.6)) == true)
         // Clear horizontal leftward drag engages
         #expect(HCSwipeToQuotePolicy.shouldEngage(translation: CGSize(width: -24, height: 4)) == true)
 

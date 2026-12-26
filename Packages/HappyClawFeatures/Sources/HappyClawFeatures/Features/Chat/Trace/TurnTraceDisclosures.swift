@@ -15,12 +15,14 @@ struct MessageTurnTraceDisclosure: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatRowUIState) private var rowUI
+    @Environment(\.chatRowStateScope) private var rowStateScope
     let message: ChatMessage
     @State private var localExpanded = false
 
-    /// Kept at list scope by message id, so a recycled row reopens with the trace as it was.
+    /// Kept at list scope by stable `rowStateScope` (`sendKey`), so synthetic → server replacement
+    /// and cell recycling reopen with the trace fold state intact.
     private var expandedBinding: Binding<Bool> {
-        ChatRowUIStateStore.binding(rowUI, scope: message.id, part: "turnTrace", fallback: $localExpanded)
+        ChatRowUIStateStore.binding(rowUI, scope: rowStateScope ?? message.sendKey, part: "turnTrace", fallback: $localExpanded)
     }
     private var isExpanded: Bool { expandedBinding.wrappedValue }
 
@@ -161,7 +163,7 @@ struct MessageTurnTraceDisclosure: View {
                 return step.title ?? "思考过程"
             }
             if let skill = step.skillName, !skill.isEmpty { return "技能 · \(skill)" }
-            return step.title ?? step.toolName ?? (step.kind == .text ? "进展说明" : "工具执行")
+            return step.title ?? HCToolActivityDescriber.toolDisplayTitle(for: step.toolName) ?? step.toolName ?? (step.kind == .text ? "进展说明" : "工具执行")
         }()
         let stepDetail: String? = isThinking
             ? step.text
@@ -196,6 +198,7 @@ struct MessageTurnTraceDisclosure: View {
             if step.outcome == .denied { return "hand.raised.fill" }
             if step.status == .error { return "exclamationmark.circle.fill" }
             let raw = (step.toolName ?? step.skillName ?? step.title ?? "").lowercased()
+            if HCToolActivityDescriber.isPlanTool(step.toolName) { return "checklist" }
             if raw.contains("bash") || raw.contains("shell") || raw.contains("terminal") || raw.contains("exec") { return "terminal.fill" }
             if raw.contains("read") || raw.contains("grep") || raw.contains("glob") || raw.contains("search") { return "doc.text.magnifyingglass" }
             if raw.contains("edit") || raw.contains("write") || raw.contains("patch") { return "pencil.and.outline" }
@@ -220,6 +223,7 @@ struct MessageTurnTraceDisclosure: View {
         case .text: return palette.textSecondary
         case .tool:
             let raw = (step.toolName ?? step.skillName ?? step.title ?? "").lowercased()
+            if HCToolActivityDescriber.isPlanTool(step.toolName) { return palette.accent }
             if raw.contains("bash") || raw.contains("shell") || raw.contains("terminal") { return .orange }
             if raw.contains("edit") || raw.contains("write") { return palette.accent }
             if raw.contains("read") || raw.contains("grep") || raw.contains("glob") { return .blue }
@@ -349,6 +353,7 @@ struct StepsTraceDisclosure: View {
                         ForEach(slice.visibleSteps) { step in
                             let stepTitle = step.skillName.map { "技能 · \($0)" }
                                 ?? step.title
+                                ?? HCToolActivityDescriber.toolDisplayTitle(for: step.toolName)
                                 ?? step.toolName
                                 ?? (step.kind == .thinking ? "思考过程" : "工具执行")
                             let stepDetail = step.summary ?? step.text ?? step.resultPreview

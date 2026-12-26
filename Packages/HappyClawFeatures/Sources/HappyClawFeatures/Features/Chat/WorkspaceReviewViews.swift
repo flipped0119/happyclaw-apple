@@ -161,25 +161,29 @@ struct WorkspaceFilePreview: View {
     private func structuredTextBody(_ text: String) -> some View {
         switch kind {
         case .markdown:
-            ScrollView {
-                if showRawSource {
-                    NumberedCodeView(code: text, language: "markdown").padding()
-                } else {
-                    let sessionKey = target.sessionId.map { SessionAddress.runtimeJid(workspaceJid: target.workspaceJid, sessionId: $0) } ?? target.workspaceJid
-                    let baseDir = (target.path as NSString).deletingLastPathComponent
-                    MarkdownProseText(content: text, browserURL: store.reviewBrowserURL)
-                        .environment(\.markdownImageSessionKey, sessionKey)
-                        .environment(\.markdownImageBaseDirectory, baseDir.isEmpty || baseDir == "." ? nil : baseDir)
-                        .padding()
-                }
+            if showRawSource {
+                WorkspaceChunkedCodePreviewView(code: text, language: "markdown")
+            } else {
+                let sessionKey = target.sessionId.map { SessionAddress.runtimeJid(workspaceJid: target.workspaceJid, sessionId: $0) } ?? target.workspaceJid
+                let baseDir = (target.path as NSString).deletingLastPathComponent
+                WorkspaceChunkedMarkdownPreviewView(
+                    content: text,
+                    browserURL: store.reviewBrowserURL,
+                    sessionKey: sessionKey,
+                    baseDirectory: baseDir.isEmpty || baseDir == "." ? nil : baseDir
+                )
+            }
+        case .mermaid:
+            if showRawSource {
+                WorkspaceChunkedCodePreviewView(code: text, language: "mermaid")
+            } else {
+                WorkspaceMermaidPreviewView(source: text, title: target.title)
             }
         case .csv:
             if !showRawSource, let parsedCSV, !parsedCSV.headers.isEmpty {
                 WorkspaceCSVTableView(data: parsedCSV)
             } else {
-                ScrollView {
-                    NumberedCodeView(code: text, language: (target.classificationPath as NSString).pathExtension).padding()
-                }
+                WorkspaceChunkedCodePreviewView(code: text, language: (target.classificationPath as NSString).pathExtension)
             }
         case .json:
             VStack(alignment: .leading, spacing: 6) {
@@ -189,15 +193,11 @@ struct WorkspaceFilePreview: View {
                         .foregroundStyle(palette.warning)
                         .padding(.horizontal)
                 }
-                ScrollView {
-                    let display = (!showRawSource ? formattedJSON?.prettyText : nil) ?? text
-                    NumberedCodeView(code: display, language: "json").padding()
-                }
+                let display = (!showRawSource ? formattedJSON?.prettyText : nil) ?? text
+                WorkspaceChunkedCodePreviewView(code: display, language: "json")
             }
         default:
-            ScrollView {
-                NumberedCodeView(code: text, language: (target.classificationPath as NSString).pathExtension).padding()
-            }
+            WorkspaceChunkedCodePreviewView(code: text, language: (target.classificationPath as NSString).pathExtension)
         }
     }
 
@@ -326,34 +326,12 @@ struct WorkspaceFilePreview: View {
     }
 }
 
-private struct NumberedCodeLine: Identifiable, Sendable {
-    let id: Int
-    let text: String
-}
-
 struct NumberedCodeView: View {
     let code: String
     let language: String
-    @State private var lines: [NumberedCodeLine] = []
+
     var body: some View {
-        ScrollView(.horizontal) {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(lines) { line in
-                    HStack(alignment: .top, spacing: 12) {
-                        Text(String(line.id)).frame(width: 48, alignment: .trailing).foregroundStyle(.secondary).accessibilityHidden(true)
-                        HighlightedCodeText(code: line.text.isEmpty ? " " : line.text, language: language)
-                    }
-                }
-            }.font(.system(.callout, design: .monospaced)).fixedSize(horizontal: true, vertical: false).textSelection(.enabled)
-        }.task(id: code) {
-            let value = await OffMainWork.run(priority: .userInitiated) {
-                code.components(separatedBy: "\n").enumerated().map { offset, text in
-                    NumberedCodeLine(id: offset + 1, text: text)
-                }
-            }
-            guard !Task.isCancelled else { return }
-            lines = value
-        }
+        WorkspaceChunkedCodePreviewView(code: code, language: language)
     }
 }
 
@@ -380,6 +358,10 @@ struct GitChangesView: View {
     @State private var loading = false
     @State private var loadRequest = UUID()
     @State private var revision = UUID()
+    @State private var scrollViewportHeight: CGFloat = 520
+    @State private var diffSelectionController = WorkspacePreviewScrollSelectionController(
+        state: .init(defersSelectionDuringScroll: true)
+    )
     var body: some View {
         VStack {
             Picker("审阅范围", selection: $scope) {
@@ -398,9 +380,25 @@ struct GitChangesView: View {
                             if status.truncated == true { Text("文件列表已截断，共 \(status.total_files ?? 0) 个文件").foregroundStyle(.orange).padding() }
                             if status.files?.isEmpty != false { Text("没有变更").padding() }
                             ForEach(status.files ?? []) { file in
-                                GitFileDisclosure(target: target, file: file, scope: scope, wraps: wraps).id("\(revision)/\(scope)/\(file.path)")
+                                GitFileDisclosure(
+                                    target: target,
+                                    file: file,
+                                    scope: scope,
+                                    wraps: wraps,
+                                    maxDiffViewportHeight: scrollViewportHeight * 0.65,
+                                    selectionController: diffSelectionController
+                                ).id("\(revision)/\(scope)/\(file.path)")
                             }
                         }.padding(.vertical)
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        if height > 0 { scrollViewportHeight = height }
+                    }
+                    .onScrollPhaseChange { _, newPhase in
+                        diffSelectionController.handleScrollPhase(newPhase)
+                    }
+                    .onDisappear {
+                        diffSelectionController.cancel()
                     }
                 }
             }
@@ -426,9 +424,12 @@ private struct GitFileDisclosure: View {
     let file: GitReviewFile
     let scope: String
     let wraps: Bool
+    let maxDiffViewportHeight: CGFloat
+    let selectionController: WorkspacePreviewScrollSelectionController
     @State private var expanded = false
     @State private var diff: GitReviewDiff?
-    @State private var parsedDiff: [UnifiedDiffLine] = []
+    @State private var parsedDiffChunks: [WorkspaceDiffChunking.DiffChunk] = []
+    @State private var parsedDiffLineCount = 0
     @State private var loadRequest = UUID()
     @State private var loading = false
     @State private var error: String?
@@ -445,8 +446,15 @@ private struct GitFileDisclosure: View {
                     if diff.state != "ok" { Text(diff.message ?? diff.error ?? "无法获取 Diff").foregroundStyle(.orange) }
                     else if diff.binary == true { Text("二进制文件，无法显示文本差异") }
                     else if (diff.diff ?? "").isEmpty { Text("没有可显示的文本差异") }
-                    else if wraps { diffRows(diff.diff ?? "") }
-                    else { ScrollView(.horizontal) { diffRows(diff.diff ?? "").fixedSize(horizontal: true, vertical: false) } }
+                    else {
+                        WorkspaceChunkedDiffView(
+                            chunks: parsedDiffChunks,
+                            totalLineCount: parsedDiffLineCount,
+                            wraps: wraps,
+                            maxViewportHeight: maxDiffViewportHeight,
+                            selectionController: selectionController
+                        )
+                    }
                     if diff.truncated == true { Text("Diff 已被服务器截断").foregroundStyle(.orange) }
                 }
             }
@@ -469,27 +477,16 @@ private struct GitFileDisclosure: View {
             defer { if loadRequest == request { loading = false } }
             let value = await store.readGitDiff(diffTarget, file: file, scope: scope)
             guard store.reviewIsCurrent(target), !Task.isCancelled else { return }
-            let parsed = await OffMainWork.run { UnifiedDiffLine.parse(value?.diff ?? "") }
+            let parsed = await OffMainWork.run(priority: .userInitiated) {
+                WorkspaceDiffChunking.parseAndChunk(value?.diff ?? "")
+            }
             guard store.reviewIsCurrent(target), !Task.isCancelled, loadRequest == request else { return }
-            parsedDiff = parsed; diff = value; error = store.domainErrors[diffTarget.id]
+            parsedDiffChunks = parsed
+            parsedDiffLineCount = parsed.reduce(0) { $0 + $1.lines.count }
+            diff = value; error = store.domainErrors[diffTarget.id]
         }
     }
     private func statusLabel(_ value: String) -> String {
         ["modified": "修改", "added": "新增", "deleted": "删除", "renamed": "重命名", "copied": "复制", "type_changed": "类型改变", "untracked": "未跟踪", "conflicted": "有冲突"][value] ?? "变更"
-    }
-    private func diffRows(_ content: String) -> some View {
-        LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(parsedDiff) { line in
-                HStack(alignment: .top, spacing: 8) {
-                    Text(line.oldLine.map(String.init) ?? "").frame(width: 40, alignment: .trailing).foregroundStyle(.secondary)
-                    Text(line.newLine.map(String.init) ?? "").frame(width: 40, alignment: .trailing).foregroundStyle(.secondary)
-                    Text(line.text).frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .font(.system(.caption, design: .monospaced))
-                .padding(.vertical, 2)
-                .foregroundStyle(line.kind == .addition ? Color.green : line.kind == .deletion ? Color.red : Color.primary)
-                .background(line.kind == .addition ? Color.green.opacity(0.12) : line.kind == .deletion ? Color.red.opacity(0.12) : line.kind == .hunk ? Color.blue.opacity(0.12) : Color.clear)
-            }
-        }.textSelection(.enabled)
     }
 }

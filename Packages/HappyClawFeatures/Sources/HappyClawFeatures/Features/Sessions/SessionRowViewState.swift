@@ -173,6 +173,7 @@ struct SessionRowLiveInput: Equatable, Sendable {
     var stoppingKeys: Set<String> = []
     var runningRunnerKeys: Set<String> = []
     var idleRunnerKeys: Set<String> = []
+    var hasSyncedActiveRunSnapshot: Bool = false
     var waitingAnswerKeys: Set<String> = []
     var usageLimitKeys: Set<String> = []
     var unreadKeys: Set<String> = []
@@ -187,7 +188,7 @@ struct SessionRowLiveInput: Equatable, Sendable {
         let isRunning: Bool
         if streamingKeys.contains(runtimeKey) || runningRunnerKeys.contains(runtimeKey) {
             isRunning = true
-        } else if idleRunnerKeys.contains(runtimeKey) {
+        } else if idleRunnerKeys.contains(runtimeKey) || hasSyncedActiveRunSnapshot {
             isRunning = false
         } else {
             isRunning = row.serverStatus == .running

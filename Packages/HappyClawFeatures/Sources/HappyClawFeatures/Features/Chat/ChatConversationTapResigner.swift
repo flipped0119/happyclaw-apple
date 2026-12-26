@@ -75,13 +75,25 @@ struct ChatConversationTapResigner: UIViewRepresentable {
             resignFirstResponder()
         }
 
-        // The fling stops on touch down, so record it then; by the time the tap ends the list
-        // is no longer decelerating.
+        // The fling stops on touch down, so decline touches while the list is scrolling or
+        // decelerating instead of attaching the tap recognizer to a fling-stop gesture.
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            shouldReceiveTouch(in: touch.view)
+        }
+
+        func shouldReceiveTouch(in touchView: UIView?) -> Bool {
             // A tap inside an editable text view (the composer) places the caret or starts a
             // selection; it must never also drop the keyboard.
-            if Self.isInsideEditableText(touch.view) { return false }
-            touchStoppedFling = installedOn?.isDecelerating ?? false
+            if Self.isInsideEditableText(touchView) { return false }
+            if let scrollView = installedOn, HCScrollGestureHierarchy.isActivelyScrolling(scrollView) {
+                touchStoppedFling = true
+                return false
+            }
+            if HCScrollGestureHierarchy.hasActiveAncestorScroll(from: touchView) {
+                touchStoppedFling = true
+                return false
+            }
+            touchStoppedFling = false
             return true
         }
 

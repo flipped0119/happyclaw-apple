@@ -39,7 +39,7 @@ struct ChatTableRow: Equatable, Identifiable {
     static let bottomAnchorHeight: CGFloat = 28
 
     var messageId: String? {
-        if case .message = kind { return id }
+        if case let .message(message, _) = kind { return message.id }
         return nil
     }
 
@@ -78,6 +78,7 @@ struct ChatTableRow: Equatable, Identifiable {
     static func timeline<Messages: Sequence>(
         messages: Messages,
         renderedStartIndex: Int = 0,
+        rowKeyOf: ((ChatMessage) -> String)? = nil,
         state: (ChatMessage) -> ChatMessageRowState,
         showsLoadOlder: Bool,
         isLoadingOlder: Bool,
@@ -92,9 +93,31 @@ struct ChatTableRow: Equatable, Identifiable {
                 isLoading: isLoadingOlder, oldestId: oldestId, renderedStartIndex: renderedStartIndex
             )))
         }
-        var seen: Set<String> = [topSpacerId, loadOlderId, connectionWarningId, liveTurnId, errorId, bottomSpacerId]
-        for message in messages where seen.insert(message.id).inserted {
-            rows.append(ChatTableRow(id: message.id, kind: .message(message, state(message))))
+        let reservedIds: Set<String> = [topSpacerId, loadOlderId, connectionWarningId, liveTurnId, errorId, bottomSpacerId]
+        var seenMessageIds = reservedIds
+        var uniqueMessages: [ChatMessage] = []
+        for message in messages where seenMessageIds.insert(message.id).inserted {
+            uniqueMessages.append(message)
+        }
+        var seenRowKeys = reservedIds
+        if let rowKeyOf {
+            for message in uniqueMessages {
+                var rowKey = rowKeyOf(message)
+                if !seenRowKeys.insert(rowKey).inserted {
+                    rowKey = message.id
+                    guard seenRowKeys.insert(rowKey).inserted else { continue }
+                }
+                rows.append(ChatTableRow(id: rowKey, kind: .message(message, state(message))))
+            }
+        } else {
+            for keyed in ChatRowKeys.keyed(uniqueMessages) {
+                var rowKey = keyed.id
+                if !seenRowKeys.insert(rowKey).inserted {
+                    rowKey = keyed.message.id
+                    guard seenRowKeys.insert(rowKey).inserted else { continue }
+                }
+                rows.append(ChatTableRow(id: rowKey, kind: .message(keyed.message, state(keyed.message))))
+            }
         }
         if showsLiveTurn {
             if showsConnectionWarning { rows.append(ChatTableRow(id: connectionWarningId, kind: .connectionWarning)) }

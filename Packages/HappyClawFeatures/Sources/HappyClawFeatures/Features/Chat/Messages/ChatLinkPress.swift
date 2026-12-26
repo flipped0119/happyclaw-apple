@@ -100,7 +100,7 @@ struct HCLinkPressModifier: ViewModifier {
 
 /// A zero-interaction view the size of the text; it hangs a long-press recognizer on its
 /// superview and reads touches in its own coordinates.
-private struct HCLinkPressAnchor: UIViewRepresentable {
+struct HCLinkPressAnchor: UIViewRepresentable {
     let links: HCTextLinks
     let glyphs: HCLinkGlyphs
     let workspaceRoot: String?
@@ -120,32 +120,83 @@ private struct HCLinkPressAnchor: UIViewRepresentable {
         view.open = open
     }
 
+    static func dismantleUIView(_ view: AnchorView, coordinator: ()) {
+        view.uninstallRecognizer()
+    }
+
     final class AnchorView: UIView, UIGestureRecognizerDelegate {
         var links: HCTextLinks?
         var glyphs: HCLinkGlyphs?
         var workspaceRoot: String?
         var open: ((URL) -> Void)?
-        private var recognizer: UILongPressGestureRecognizer?
+        /// Optional test hook so unit tests can exercise link-hit gating without SwiftUI `Text.Layout`.
+        var linkHitOverrideForTesting: ((CGPoint) -> HCTextLinks.Link?)?
+        private(set) var recognizer: UILongPressGestureRecognizer?
+
+        override func willMove(toSuperview newSuperview: UIView?) {
+            if newSuperview == nil {
+                uninstallRecognizer()
+            }
+            super.willMove(toSuperview: newSuperview)
+        }
 
         override func didMoveToSuperview() {
             super.didMoveToSuperview()
-            if let recognizer { recognizer.view?.removeGestureRecognizer(recognizer) }
+            syncRecognizerAttachment()
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            syncRecognizerAttachment()
+        }
+
+        func uninstallRecognizer() {
+            if let recognizer {
+                recognizer.delegate = nil
+                recognizer.view?.removeGestureRecognizer(recognizer)
+            }
             recognizer = nil
-            guard let host = superview else { return }
+        }
+
+        private func syncRecognizerAttachment() {
+            guard window != nil, let host = superview else {
+                uninstallRecognizer()
+                return
+            }
+            if let existing = recognizer, existing.view === host {
+                return
+            }
+            uninstallRecognizer()
             let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
             press.minimumPressDuration = 0.35
+            press.delaysTouchesEnded = false
             press.delegate = self
             host.addGestureRecognizer(press)
             recognizer = press
         }
 
         private func link(at point: CGPoint) -> HCTextLinks.Link? {
+            if let linkHitOverrideForTesting {
+                return linkHitOverrideForTesting(point)
+            }
             guard bounds.contains(point), let index = glyphs?.characterIndex(at: point) else { return nil }
             return links?.link(at: index)
         }
 
+        func shouldReceiveTouch(at point: CGPoint) -> Bool {
+            guard window != nil else { return false }
+            guard !HCScrollGestureHierarchy.hasActiveAncestorScroll(from: self) else { return false }
+            return link(at: point) != nil
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard gestureRecognizer === recognizer else { return true }
+            return shouldReceiveTouch(at: touch.location(in: self))
+        }
+
         override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-            link(at: gesture.location(in: self)) != nil
+            guard gesture === recognizer else { return super.gestureRecognizerShouldBegin(gesture) }
+            return shouldReceiveTouch(at: gesture.location(in: self))
         }
 
         @objc private func pressed(_ gesture: UILongPressGestureRecognizer) {

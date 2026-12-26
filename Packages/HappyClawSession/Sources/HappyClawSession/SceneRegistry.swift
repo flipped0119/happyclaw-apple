@@ -102,6 +102,9 @@ public final class SceneRegistry {
 
     /// Whether any registered scene is `.active`.
     public var hasActiveScene: Bool { scenes.values.contains { $0.phase == .active } }
+    /// `true` whenever at least one scene is `.active` or `.inactive` (e.g. foreground notification
+    /// Long-Look pull-down); `false` only when all scenes are backgrounded or none exist.
+    public var hasForegroundScene: Bool { scenes.values.contains { $0.phase != .background } }
 
     private func reportActiveSceneIfChanged() {
         let active = hasActiveScene

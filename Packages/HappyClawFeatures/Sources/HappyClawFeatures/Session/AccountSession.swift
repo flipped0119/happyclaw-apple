@@ -35,8 +35,11 @@ public final class AccountSession: Identifiable {
     let agentDirectory = AgentDirectory()
     public let automationsStore: AutomationsStore
     let workItemsStore: WorkItemsStore
+    public let backgroundTasksStore = BackgroundTasksStore()
     /// Markdown image bytes for this account only; dropped with the session.
     @ObservationIgnored let markdownImageStore = MarkdownImageStore()
+    /// Touch-down session prefetch coordinator scoped to this account's taskScope (PM-487).
+    @ObservationIgnored let sessionPressPrefetcher = SessionPressPrefetchCoordinator()
 
     // MARK: - Next-Baton Mount Points (#113 / #111 / #80 / #98)
 
@@ -237,7 +240,9 @@ public final class AccountSession: Identifiable {
             return existing
         }
         state = .closing
+        sessionPressPrefetcher.reset()
         voiceTranscriptionStatus = AudioTranscribeStatus(configured: false)
+        backgroundTasksStore.reset()
         let scope = taskScope
         let mountedLocalStore = localStore
         let routerHook = eventRouter

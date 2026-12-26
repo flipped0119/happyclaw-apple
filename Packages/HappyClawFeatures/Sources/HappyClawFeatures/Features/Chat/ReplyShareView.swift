@@ -96,20 +96,34 @@ struct NativeMarkdownTable: View {
     let rows: [[String]]
     let exportMode: Bool
     var body: some View {
-        if exportMode { exportRows }
-        else { ScrollView(.horizontal) { grid }.hcExcludedFromSwipeToQuote() }
+        let columns = HCMarkdownTablePolicy.columnCount(headers: headers, rows: rows)
+        if columns == 0 {
+            EmptyView()
+        } else if exportMode {
+            exportRows
+        } else {
+            ScrollView(.horizontal) { grid(columns: columns) }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .hcExcludedFromSwipeToQuote()
+        }
     }
-    private var grid: some View {
+    private func grid(columns: Int) -> some View {
         Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-            GridRow {
-                ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
-                    cellView(header, isHeader: true).padding(10).frame(minWidth: 88, maxWidth: 260, alignment: .leading)
-                }
-            }.background(palette.surface)
+            if !headers.isEmpty {
+                GridRow {
+                    ForEach(0..<columns, id: \.self) { column in
+                        cellView(column < headers.count ? headers[column] : "", isHeader: true)
+                            .padding(10)
+                            .frame(minWidth: 88, maxWidth: 260, alignment: .leading)
+                    }
+                }.background(palette.surface)
+            }
             ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, cells in
                 GridRow {
-                    ForEach(Array(cells.enumerated()), id: \.offset) { _, value in
-                        cellView(value, isHeader: false).padding(10).frame(minWidth: 88, maxWidth: 260, alignment: .leading)
+                    ForEach(0..<columns, id: \.self) { column in
+                        cellView(column < cells.count ? cells[column] : "", isHeader: false)
+                            .padding(10)
+                            .frame(minWidth: 88, maxWidth: 260, alignment: .leading)
                     }
                 }.background(rowIndex.isMultiple(of: 2) ? Color.clear : palette.surface.opacity(0.4))
             }
@@ -117,17 +131,22 @@ struct NativeMarkdownTable: View {
     }
     private var exportRows: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(headers.enumerated()), id: \.offset) { column, header in
-                        HStack(alignment: .top) {
-                            cellText(header).bold().frame(width: 140, alignment: .leading)
-                            cellView(column < row.count ? row[column] : "", isHeader: false).frame(maxWidth: .infinity, alignment: .leading)
+            if headers.isEmpty {
+                let fallback = HCMarkdownTablePolicy.fallbackText(headers: headers, rows: rows)
+                if !fallback.isEmpty { cellText(fallback).frame(maxWidth: .infinity, alignment: .leading) }
+            } else {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(headers.enumerated()), id: \.offset) { column, header in
+                            HStack(alignment: .top) {
+                                cellText(header).bold().frame(width: 140, alignment: .leading)
+                                cellView(column < row.count ? row[column] : "", isHeader: false).frame(maxWidth: .infinity, alignment: .leading)
+                            }
                         }
-                    }
-                }.padding(10).background(palette.surface)
+                    }.padding(10).background(palette.surface)
+                }
+                if rows.isEmpty { cellText(headers.joined(separator: " | ")) }
             }
-            if rows.isEmpty { cellText(headers.joined(separator: " | ")) }
         }
     }
     @ViewBuilder

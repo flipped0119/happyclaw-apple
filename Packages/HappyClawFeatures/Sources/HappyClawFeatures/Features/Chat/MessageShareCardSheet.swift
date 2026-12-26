@@ -23,6 +23,7 @@ struct HCMessageShareCardSheet: View {
     @State private var showMetadata = true
     @State private var fitsWidth = true
     @State private var images: [Int: HCShareCardImage]?
+    @State private var cachedMermaid: (key: String, diagrams: [Int: HCMermaidRenderedDiagram])?
     @State private var document: HCShareCardDocument?
     @State private var cardSize: CGSize = .zero
     @State private var export: Export?
@@ -227,18 +228,40 @@ struct HCMessageShareCardSheet: View {
         // Too long to draw: the preview says so and only the Markdown export is offered.
         guard fitsCard else { return }
         let theme = HCShareCardTheme(appPalette: appPalette, dark: dark)
-        if images == nil {
-            let content = message.content, sessionKey = message.chatJid
-            // A load cut short by a layout or appearance switch reports every image as timed
-            // out; keep nothing, so the next render loads them again.
-            guard let loaded = await HCShareCardImageLoader.loadUnlessCancelled({
-                await HCShareCardImageLoader.load(blocks: MarkdownReader.parse(content), sessionKey: sessionKey, store: store)
-            }) else { return }
-            images = loaded
+        let parsedBlocks = MarkdownReader.parse(message.content)
+        let mermaidKey = "\(style.rawValue)|\(HCMermaidTheme.from(tokens: theme.tokens).cacheSignature)"
+        let needsImages = (images == nil)
+        let needsMermaid = !HCShareCardMermaidLoader.mermaidRequests(in: parsedBlocks).isEmpty
+            && cachedMermaid?.key != mermaidKey
+
+        if needsImages || needsMermaid {
+            let sessionKey = message.chatJid
+            async let loadedImages: [Int: HCShareCardImage]? = needsImages
+                ? HCShareCardImageLoader.loadUnlessCancelled {
+                    await HCShareCardImageLoader.load(blocks: parsedBlocks, sessionKey: sessionKey, store: store)
+                }
+                : nil
+            async let loadedMermaid: [Int: HCMermaidRenderedDiagram]? = needsMermaid
+                ? HCShareCardMermaidLoader.loadUnlessCancelled {
+                    await HCShareCardMermaidLoader.load(blocks: parsedBlocks, theme: theme, style: style)
+                }
+                : nil
+
+            let (nextImages, nextMermaid) = await (loadedImages, loadedMermaid)
+            if needsImages {
+                guard let nextImages else { return }
+                images = nextImages
+            }
+            if needsMermaid {
+                guard let nextMermaid else { return }
+                cachedMermaid = (mermaidKey, nextMermaid)
+            }
         }
         guard !Task.isCancelled else { return }
+        let activeMermaid = cachedMermaid?.key == mermaidKey ? (cachedMermaid?.diagrams ?? [:]) : [:]
         let laidOut = HCShareCardDocument.make(content: message.content, header: header, theme: theme,
-                                               style: style, images: images ?? [:])
+                                               style: style, images: images ?? [:],
+                                               mermaidDiagrams: activeMermaid)
         document = laidOut
         cardSize = HCShareCardMeasure.size(of: HCShareCardView(document: laidOut), width: laidOut.cardWidth, scale: displayScale)
         // Let the preview show before the bands are drawn.

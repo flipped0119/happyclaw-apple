@@ -133,6 +133,25 @@ struct AutomationsFeatureView: View {
                             workspaceName: selectedWorkspaceJid.flatMap { wsNames[$0] }
                         )
                         .listRowBackground(Color.clear)
+                    } else if workItemFilter == .all {
+                        let digest = WorkItemPolicy.digest(for: filteredWorkItems)
+                        ForEach(digest.sections) { section in
+                            Section(workItemsDigestSectionTitle(section: section, workspaceNamesByJid: wsNames)) {
+                                ForEach(section.items) { item in
+                                    NavigationLink {
+                                        WorkItemDetailView(original: item)
+                                    } label: {
+                                        WorkflowTaskCard(
+                                            item: item,
+                                            resolvedWorkspaceName: item.workspaceName ?? item.workspaceJid.flatMap { wsNames[$0] },
+                                            presentation: activeAccount?.workItemsStore.presentation(for: item)
+                                        )
+                                    }
+                                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                                    .listRowBackground(Color.clear)
+                                }
+                            }
+                        }
                     } else {
                         Section(workItemsSectionTitle(count: filteredWorkItems.count, workspaceNamesByJid: wsNames)) {
                             ForEach(filteredWorkItems) { item in
@@ -141,7 +160,8 @@ struct AutomationsFeatureView: View {
                                 } label: {
                                     WorkflowTaskCard(
                                         item: item,
-                                        resolvedWorkspaceName: item.workspaceName ?? item.workspaceJid.flatMap { wsNames[$0] }
+                                        resolvedWorkspaceName: item.workspaceName ?? item.workspaceJid.flatMap { wsNames[$0] },
+                                        presentation: activeAccount?.workItemsStore.presentation(for: item)
                                     )
                                 }
                                 .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
@@ -178,8 +198,17 @@ struct AutomationsFeatureView: View {
         }
     }
 
+    private func workItemsDigestSectionTitle(section: WorkDigestSection, workspaceNamesByJid: [String: String]) -> String {
+        let base = "\(section.bucket.title)（\(section.items.count)）"
+        if let jid = selectedWorkspaceJid {
+            let wsName = workspaceNamesByJid[jid] ?? jid
+            return "\(wsName) · \(base)"
+        }
+        return base
+    }
+
     private func workItemsSectionTitle(count: Int, workspaceNamesByJid: [String: String]) -> String {
-        let base = workItemFilter == .all ? "全部后台与待确认工作项" : workItemFilter.title
+        let base = workItemFilter.title
         if let jid = selectedWorkspaceJid {
             let wsName = workspaceNamesByJid[jid] ?? jid
             return "\(wsName) · \(base)（\(count)）"

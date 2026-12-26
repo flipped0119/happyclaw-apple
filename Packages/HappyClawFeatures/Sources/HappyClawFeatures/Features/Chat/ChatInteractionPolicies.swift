@@ -72,10 +72,13 @@ public enum HCToolTraceSummaryPolicy {
 /// Pure math policy for horizontal-only swipe-left-to-quote gesture so vertical 120Hz scrolling
 /// and iOS edge-back swipes are never hijacked.
 public enum HCSwipeToQuotePolicy {
-    public static let horizontalDominanceRatio: CGFloat = 1.5
-    /// The pan recognizer waits for about 10 pt of movement itself; this only rejects a drag that
-    /// has hardly moved sideways.
-    public static let activationDistance: CGFloat = 4
+    /// Require at least a 2:1 horizontal-to-vertical ratio (~26.6° cone) so one-handed thumb
+    /// vertical flings that arc slightly left never hijack vertical list scrolling.
+    public static let horizontalDominanceRatio: CGFloat = 2.0
+    /// Minimum leftward travel before swipe-to-quote can engage. UIKit's pan hysteresis (~10 pt
+    /// radial) intersected with the 2:1 cone yields a minimum |dx| of sqrt(80) ≈ 8.94 pt, so 8 pt
+    /// rejects micro-jitters and diagonal thumb arcs while still engaging deliberate slow swipes.
+    public static let activationDistance: CGFloat = 8
     public static let triggerThreshold: CGFloat = -48
     public static let maxDragOffset: CGFloat = -68
 
@@ -251,7 +254,7 @@ public enum HCMultiTaskDelegationPolicy {
 /// Up to three kinds, most frequent first; nil when no step is a recognisable tool.
 public enum HCToolActivityDescriber {
     enum Kind: Int, CaseIterable {
-        case read, search, edit, command, web, agent, mcp, other
+        case read, search, edit, command, web, plan, agent, mcp, other
 
         func phrase(_ n: Int) -> String {
             switch self {
@@ -260,6 +263,7 @@ public enum HCToolActivityDescriber {
             case .edit: return "修改 \(n) 个文件"
             case .command: return "运行 \(n) 条命令"
             case .web: return "访问网页 \(n) 次"
+            case .plan: return "更新计划 \(n) 次"
             case .agent: return "派出 \(n) 个子任务"
             case .mcp: return "调用 \(n) 个扩展工具"
             case .other: return "其他 \(n) 步"
@@ -267,11 +271,29 @@ public enum HCToolActivityDescriber {
         }
     }
 
+    /// Localized Chinese label for well-known plan/task tools (aligning with Web `describeToolName`).
+    public static func toolDisplayTitle(for toolName: String?) -> String? {
+        guard let toolName, !toolName.isEmpty else { return nil }
+        switch toolName {
+        case "TodoWrite": return "更新计划"
+        case "TaskCreate": return "添加任务"
+        case "TaskUpdate": return "更新计划"
+        case "TaskList", "TaskGet": return "查看计划"
+        default: return nil
+        }
+    }
+
+    public static func isPlanTool(_ toolName: String?) -> Bool {
+        guard let raw = toolName?.lowercased(), !raw.isEmpty else { return false }
+        return raw == "todowrite" || raw == "taskcreate" || raw == "taskupdate" || raw == "tasklist" || raw == "taskget"
+    }
+
     static func kind(of step: StreamingStep) -> Kind? {
         guard step.kind == .tool || step.kind == .task else { return nil }
         if step.kind == .task { return .agent }
         let raw = (step.toolName ?? step.skillName ?? step.title ?? "").lowercased()
         if raw.hasPrefix("mcp__") || raw.contains("mcp") { return .mcp }
+        if raw == "todowrite" || raw == "taskcreate" || raw == "taskupdate" || raw == "tasklist" || raw == "taskget" { return .plan }
         if raw.contains("bash") || raw.contains("shell") || raw.contains("terminal") || raw.contains("exec") { return .command }
         if raw.contains("edit") || raw.contains("write") || raw.contains("patch") || raw.contains("notebook") { return .edit }
         if raw.contains("grep") || raw.contains("glob") || raw.contains("search") { return raw.contains("web") ? .web : .search }

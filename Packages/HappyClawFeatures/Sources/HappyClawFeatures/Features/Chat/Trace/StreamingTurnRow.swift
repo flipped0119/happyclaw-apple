@@ -131,24 +131,41 @@ struct StreamingTurnRow: View {
             }
             .background(alignment: .topLeading) {
                 if !headerTwoLines {
-                    // The one-line header at its ideal width, measured against the row's width.
+                    // Measure ideal one-line header width using static placeholders (no second
+                    // PhaseAnimator orb, no second pulsing symbol, and no second 1Hz TimelineView).
                     HStack(spacing: 8) {
-                        streamingIdentityHeader
-                        streamingSparkleIcon
+                        HStack(spacing: 8) {
+                            Color.clear.frame(width: 30, height: 1)
+                            Text("HappyClaw")
+                                .font(ChatTraceStyle.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        Image(systemName: reducer.isInterrupted ? "stop.circle" : "sparkles")
+                            .font(ChatTraceStyle.caption2.weight(.semibold))
                         HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted)
                         Spacer(minLength: 6)
-                        streamingElapsedTimer
+                        if reducer.runStartedAt != nil {
+                            streamingElapsedTimerPill(seconds: 3600)
+                        }
                     }
                     .fixedSize()
                     .hidden()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                     .onGeometryChange(for: Bool.self) { proxy in
                         headerAvailableWidth > 0 && proxy.size.width > headerAvailableWidth + 0.5
                     } action: { overflows in
-                        if overflows { headerTwoLines = true }
+                        if overflows {
+                            var tx = Transaction()
+                            tx.disablesAnimations = true
+                            withTransaction(tx) { headerTwoLines = true }
+                        }
                     }
                 }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                guard let width = HCMarkdownTablePolicy.sanitizedWidth(width) else { return }
                 if abs(width - headerAvailableWidth) > 0.5 {
                     headerAvailableWidth = width
                 }
@@ -177,14 +194,18 @@ struct StreamingTurnRow: View {
                 .equatable()
             }
 
-            // Live Tool / Task / Commentary Steps
-            if !nonThinkingSteps.isEmpty {
-                StepsTraceDisclosure(
-                    steps: nonThinkingSteps,
-                    title: "执行过程 · \(nonThinkingSteps.count) 步",
+            // Live Tool / Task / Commentary Steps — Equatable leaf skips body re-evaluation on
+            // every text_delta token when the steps array itself has not changed.
+            let toolSteps = nonThinkingSteps
+            if !toolSteps.isEmpty {
+                EquatableStepsTraceLeaf(
+                    steps: toolSteps,
+                    title: "执行过程 · \(toolSteps.count) 步",
                     stateScope: liveTurnScope,
-                    isExpanded: expandToolsBinding
+                    isExpanded: expandToolsBinding.wrappedValue,
+                    setExpanded: { expandToolsBinding.wrappedValue = $0 }
                 )
+                .equatable()
             }
 
             if !reducer.partialText.isEmpty {
@@ -216,6 +237,32 @@ struct StreamingTurnRow: View {
                     )
                     .opacity(HCPlatform.isMac ? 0 : 1)
             )
+    }
+}
+
+/// Equatable wrapper around `StepsTraceDisclosure` so `text_delta` updates in `StreamingTurnRow`
+/// skip re-evaluating unchanged tool/task step lists (Alma PM-449 / PM-372).
+private struct EquatableStepsTraceLeaf: View, Equatable {
+    let steps: [StreamingStep]
+    let title: String
+    let stateScope: String?
+    let isExpanded: Bool
+    let setExpanded: (Bool) -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.steps == rhs.steps
+            && lhs.title == rhs.title
+            && lhs.stateScope == rhs.stateScope
+            && lhs.isExpanded == rhs.isExpanded
+    }
+
+    var body: some View {
+        StepsTraceDisclosure(
+            steps: steps,
+            title: title,
+            stateScope: stateScope,
+            isExpanded: Binding(get: { isExpanded }, set: setExpanded)
+        )
     }
 }
 
@@ -291,6 +338,7 @@ private struct StreamingThinkingCard: View, Equatable {
                         .hcScaledFont(size: 10, weight: .semibold)
                         .foregroundStyle(palette.textMuted)
                 }
+                .frame(minHeight: 20)
             }
             .buttonStyle(.plain)
 
@@ -304,6 +352,7 @@ private struct StreamingThinkingCard: View, Equatable {
                         .lineSpacing(3.5)
                         .lineLimit(ChatTraceStyle.collapsedThinkingLines)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .transaction { $0.animation = nil }
                 }
             }
         }

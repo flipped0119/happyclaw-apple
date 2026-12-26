@@ -167,7 +167,7 @@ extension AppStore {
         case let .contextUsage(chatJid, usage):
             contextUsageBySessionKey[chatJid] = usage
         case let .runnerState(chatJid, state):
-            runnerStates[chatJid] = state
+            if runnerStates[chatJid] != state { runnerStates[chatJid] = state }
         case let .workItemUpdated(item):
             sharedData.workItemsStore.merge(item)
         case let .automationChanged(id, deleted):
@@ -181,20 +181,25 @@ extension AppStore {
             }
         case let .automationRunUpdated(id, run):
             sharedData.automationsStore.recordRun(id: id, run: run)
-        case .channelAccountStatus:
+        case .channelAccountStatus, .backgroundTasksUpdated:
             // 渠道状态只在 Web 查看；保持兼容解码，但不触发原生管理页请求。
             break
 
         case let .connected(resuming):
             recentWebSocketMessageIdsBySessionKey = [:]
+            sharedData.lastWebSocketConnectedAt = now()
             wsConnected = true
             HCDiagnosticsLog.shared.record(category: .websocket, level: .info, title: "WebSocket 已连接")
             // The handshake outcome decides any pull (SyncCoordinator); nothing is fetched here.
             resume.handle(.socketConnected(resuming: resuming))
-        case .disconnected:
+        case let .disconnected(_, closeCode):
             wsConnected = false
+            sharedData.hasSyncedActiveRunSnapshot = false
             recentWebSocketMessageIdsBySessionKey = [:]
-            HCDiagnosticsLog.shared.record(category: .websocket, level: .warning, title: "WebSocket 断开，准备重连")
+            if HappyClawWebSocketClient.isAuthFailureCloseCode(closeCode), case .connected(demo: false) = connectionState {
+                HCDiagnosticsLog.shared.record(category: .websocket, level: .warning, title: "WebSocket 鉴权失效（\(closeCode ?? 0)）")
+                _ = closeAccountSession(reason: .expired, authError: pendingOutgoing.isEmpty ? "登录会话已失效，请重新登录。" : "登录会话已失效，请重新登录（未发送的消息已保留）。")
+            } else { HCDiagnosticsLog.shared.record(category: .websocket, level: .warning, title: "WebSocket 断开，准备重连") }
         case let .resumed(replayed, gap):
             if gap {
                 recentWebSocketMessageIdsBySessionKey = [:]
@@ -207,7 +212,7 @@ extension AppStore {
             resume.handle(.socketResumed(gap: gap))
         case let .newMessage(chatJid, message):
             recordRecentWebSocketMessage(id: message.id, for: chatJid)
-            recordLiveMessageArrival(id: message.id, for: chatJid)
+            recordLiveMessageArrival(id: message.id, sendKey: message.sendKey, for: chatJid)
             if message.hasTrace == true, let turn = message.turnId {
                 scheduleSocketSyncTask { [weak self] in
                     guard let self, scope.isActive else { return }
@@ -223,11 +228,21 @@ extension AppStore {
                     if let sid { markSessionIdleLocally(workspaceJid: wsJid, sessionId: sid) }
                 }
             } else if message.isFromMe {
-                flushPendingStreamDeltas(for: chatJid)
-                var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
                 let finishesReply = Self.isTerminalAssistantSourceKind(message.sourceKind)
+                let isScheduledResult = message.sourceKind == "scheduled_task_result"
+                let activeRunId = activeRunIdBySessionKey[chatJid]
+                let matchesCurrentRun = activeRunId == nil
+                    || message.deliveryRunId == nil
+                    || message.deliveryRunId?.isEmpty == true
+                    || activeRunId == message.deliveryRunId
+                let settlesActiveRun = finishesReply && !isScheduledResult && matchesCurrentRun
+
+                if settlesActiveRun {
+                    flushPendingStreamDeltas(for: chatJid)
+                }
+                var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
                 let enriched: ChatMessage
-                if message.steps == nil, !reducer.steps.isEmpty, finishesReply {
+                if message.steps == nil, !reducer.steps.isEmpty, settlesActiveRun {
                     enriched = message.with { $0.steps = reducer.steps }
                 } else {
                     enriched = message
@@ -235,6 +250,8 @@ extension AppStore {
                 reconcileIncomingMessage(enriched, in: chatJid)
                 if finishesReply {
                     completedReplyGenerationBySessionKey[chatJid, default: 0] &+= 1
+                }
+                if settlesActiveRun {
                     // Cancel ONLY the delayed retry polling loop — Pass 0's follow-ups and
                     // context-usage requests run in an independent socketSyncTask so they finish
                     // updating the queued tray and context meter even when WS new_message wins the race.
@@ -246,11 +263,16 @@ extension AppStore {
                     }
                     reducer.reset()
                     reducerBySessionKey[chatJid] = reducer
+                    activeRunIdBySessionKey[chatJid] = nil
+                    runnerStates[chatJid] = "idle"
+                    let (wsJid, sid) = SessionAddress.split(chatJid)
+                    if let sid { markSessionIdleLocally(workspaceJid: wsJid, sessionId: sid) }
                 }
             } else {
                 reconcileIncomingMessage(message, in: chatJid)
             }
         case let .messageDeleted(chatJid, messageId):
+            sharedData.threadLedger.addTombstone(messageId, for: chatJid, at: now())
             if var recent = recentWebSocketMessageIdsBySessionKey[chatJid] {
                 recent.removeAll { $0 == messageId }
                 recentWebSocketMessageIdsBySessionKey[chatJid] = recent
@@ -310,7 +332,7 @@ extension AppStore {
             }
             flushPendingStreamDeltas(for: chatJid)
             var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
-            reducer.apply(payload)
+            reducer.apply(payload, nowMs: now().timeIntervalSince1970 * 1000)
             reducerBySessionKey[chatJid] = reducer
         case let .activeRunSnapshot(runs, queuedChatJids, waits):
             // Flush before replacing run ids, or late deltas of a finished run are dropped.
@@ -318,12 +340,10 @@ extension AppStore {
             usageLimitWaits = Dictionary(waits.filter { $0.resumeAt != nil }.map { ($0.sessionKey, $0) }, uniquingKeysWith: { _, new in new })
             let previouslyActiveRunIds = activeRunIdBySessionKey
             let previouslyActiveKeys = Set(previouslyActiveRunIds.keys)
-            var known = Set(runnerStates.keys).union(reducerBySessionKey.keys)
-            for (jid, sessions) in sessionsByWorkspace {
-                known.formUnion(sessions.map { SessionAddress.runtimeJid(workspaceJid: jid, sessionId: $0.id) })
-            }
-            runnerStates = Dictionary(known.map { ($0, "idle") }, uniquingKeysWith: { _, latest in latest })
-            for run in runs { runnerStates[run.chatJid] = "running" }
+            var nextRunnerStates = Dictionary(runs.map { ($0.chatJid, "running") }, uniquingKeysWith: { _, latest in latest })
+            for (jid, sessions) in sessionsByWorkspace { for s in sessions where s.isRunning { let k = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: s.id); if nextRunnerStates[k] == nil { nextRunnerStates[k] = "idle" } } }
+            if runnerStates != nextRunnerStates { runnerStates = nextRunnerStates }
+            if !sharedData.hasSyncedActiveRunSnapshot { sharedData.hasSyncedActiveRunSnapshot = true }
             let activeMap = Dictionary(runs.map { ($0.chatJid, $0) }, uniquingKeysWith: { _, latest in latest })
             let activeOrQueued = Set(runs.map(\.chatJid)).union(queuedChatJids)
 
@@ -389,7 +409,11 @@ extension AppStore {
             flushPendingStreamDeltas(for: chatJid)
             startRun(chatJid: chatJid, runId: runId)
             var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
-            reducer.applySnapshot(snapshot)
+            reducer.applySnapshot(
+                snapshot,
+                requestedAt: sharedData.lastWebSocketConnectedAt,
+                nowMs: now().timeIntervalSince1970 * 1000
+            )
             reducerBySessionKey[chatJid] = reducer
         case let .followUpUpdate(chatJid, items, transition):
             followUpsBySessionKey[chatJid] = keepingAcceptedPromotions(items, chatJid: chatJid)
@@ -405,13 +429,12 @@ extension AppStore {
                         scheduleSocketSyncTask { [weak self] in
                             guard let self, scope.isActive, self.apiClient === client else { return }
                             let liveGen = self.currentLiveMessageGen(for: chatJid)
+                            let ticket = self.sharedData.threadLedger.beginFetch(for: chatJid, at: self.now())
                             if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid),
                                scope.isActive, self.apiClient === client {
                                 _ = self.reconcileLatestMessagesPage(
-                                    fresh: page.messages,
-                                    hasMore: page.hasMore,
-                                    for: chatJid,
-                                    startedAtLiveGen: liveGen
+                                    fresh: page.messages, hasMore: page.hasMore, for: chatJid,
+                                    startedAtLiveGen: liveGen, ticket: ticket
                                 )
                             }
                         }
@@ -420,7 +443,7 @@ extension AppStore {
             }
         case let .runStarted(chatJid, runId):
             usageLimitWaits[chatJid] = nil
-            runnerStates[chatJid] = "running"
+            if runnerStates[chatJid] != "running" { runnerStates[chatJid] = "running" }
             startRun(chatJid: chatJid, runId: runId)
         case let .agentReply(chatJid, text, runId):
             if let runId, let active = activeRunIdBySessionKey[chatJid], !runId.isEmpty, runId != active {
@@ -455,7 +478,7 @@ extension AppStore {
             stoppingSessionKeys.remove(chatJid)
             cancelInterruptFallback(for: chatJid)
             activeRunIdBySessionKey[chatJid] = nil
-            runnerStates[chatJid] = "idle"
+            if runnerStates[chatJid] != "idle" { runnerStates[chatJid] = "idle" }
             let (finishedWsJid, finishedSid) = SessionAddress.split(chatJid)
             if let finishedSid { markSessionIdleLocally(workspaceJid: finishedWsJid, sessionId: finishedSid) }
             // Server often emits `run_finished` slightly before `new_message` / `agent_reply`.
@@ -582,13 +605,15 @@ extension AppStore {
         let startingPersistedAssistantId = latestPersistedTerminalAssistantMessageId(for: chatJid)
 
         @MainActor
-        func applyMessagesPage(_ page: (messages: [ChatMessage], hasMore: Bool)?, startedAtLiveGen: UInt64) {
+        func applyMessagesPage(
+            _ page: (messages: [ChatMessage], hasMore: Bool)?,
+            startedAtLiveGen: UInt64,
+            ticket: ThreadStateLedger.FetchTicket
+        ) {
             guard let page, scope.isActive, self.apiClient === client else { return }
             _ = self.reconcileLatestMessagesPage(
-                fresh: page.messages,
-                hasMore: page.hasMore,
-                for: chatJid,
-                startedAtLiveGen: startedAtLiveGen
+                fresh: page.messages, hasMore: page.hasMore, for: chatJid,
+                startedAtLiveGen: startedAtLiveGen, ticket: ticket
             )
         }
 
@@ -617,11 +642,12 @@ extension AppStore {
             guard let self, scope.isActive, self.apiClient === client else { return }
 
             let pass0LiveGen = self.currentLiveMessageGen(for: chatJid)
+            let pass0Ticket = self.sharedData.threadLedger.beginFetch(for: chatJid, at: self.now())
             async let pageTask = try? client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid)
             async let followUpsTask = try? client.fetchFollowUps(chatJid: chatJid)
             async let contextTask = try? client.fetchContextUsage(workspaceJid: wsJid, sessionId: sid)
 
-            applyMessagesPage(await pageTask, startedAtLiveGen: pass0LiveGen)
+            applyMessagesPage(await pageTask, startedAtLiveGen: pass0LiveGen, ticket: pass0Ticket)
             applyFollowUps(await followUpsTask)
             if let ctx = await contextTask, scope.isActive, self.apiClient === client {
                 self.contextUsageBySessionKey[chatJid] = ctx
@@ -648,9 +674,10 @@ extension AppStore {
                 guard scope.isActive, self.apiClient === client, !isSettled() else { return }
 
                 let retryLiveGen = self.currentLiveMessageGen(for: chatJid)
+                let retryTicket = self.sharedData.threadLedger.beginFetch(for: chatJid, at: self.now())
                 async let retryPage = try? client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid)
                 async let retryFollowUps = try? client.fetchFollowUps(chatJid: chatJid)
-                applyMessagesPage(await retryPage, startedAtLiveGen: retryLiveGen)
+                applyMessagesPage(await retryPage, startedAtLiveGen: retryLiveGen, ticket: retryTicket)
                 applyFollowUps(await retryFollowUps)
                 if isSettled() { return }
             }
@@ -717,20 +744,14 @@ extension AppStore {
 
         syntheticReplyIdBySessionKey[key] = nil
         unmatchedAssistantMessageIdBySessionKey[key] = nil
-        // If WebSocket echoes a user message before the REST POST resolves, acknowledge the matching
-        // in-flight `pendingOutgoing` entry. Never fall back to content matching when the incoming
-        // message carries a non-empty non-matching `clientMessageId`, when content is empty (e.g.
-        // image-only sends), or when the sender belongs to another user.
+        // Only an exact `clientMessageId` settles a pending outbox entry; an untagged same-text echo
+        // temporarily hides an in-flight dispatched bubble so a failed HTTP send remains recoverable.
         if let cid = message.clientMessageId, !cid.isEmpty {
-            if pendingOutgoing[cid] != nil {
-                acknowledgePendingMessage(cid)
-            }
-        } else if !message.content.isEmpty,
-                  currentUser.map({ $0.id.isEmpty || message.sender == $0.id }) ?? true,
-                  let matched = pendingOutgoing.values
-                      .filter({ $0.sessionKey == key && $0.isSending && $0.content == message.content })
-                      .min(by: { $0.timestamp < $1.timestamp }) {
-            acknowledgePendingMessage(matched.id)
+            if pendingOutgoing[cid] != nil { acknowledgePendingMessage(cid) }
+        } else if let matchedId = PendingOutgoingMessage.matchUntaggedEcho(
+            message, in: pendingOutgoing, sessionKey: key, currentUserId: currentUser?.id
+        ) {
+            pendingOutgoing[matchedId]?.hiddenByTextEcho = true
         }
         list.append(message)
         messagesBySessionKey[key] = list
@@ -774,14 +795,14 @@ extension AppStore {
             list[existingIndex] = mergeMessage(incoming: synthetic, existing: list[existingIndex])
             messagesBySessionKey[key] = list
             syntheticReplyIdBySessionKey[key] = synthetic.id
-            recordLiveMessageArrival(id: synthetic.id, for: key)
+            recordLiveMessageArrival(id: synthetic.id, sendKey: synthetic.sendKey, for: key)
             return
         }
 
         list.append(synthetic)
         messagesBySessionKey[key] = list
         syntheticReplyIdBySessionKey[key] = synthetic.id
-        recordLiveMessageArrival(id: synthetic.id, for: key)
+        recordLiveMessageArrival(id: synthetic.id, sendKey: synthetic.sendKey, for: key)
     }
 
     static func canReplaceSyntheticReply(synthetic: ChatMessage, incoming: ChatMessage) -> Bool {
@@ -890,24 +911,16 @@ extension AppStore {
     }
 
     /// Reconciles an authoritative latest message page from the server (`/hydrate` or `/messages`)
-    /// into `messagesBySessionKey[key]`, updating pagination state and the on-disk SWR cache:
-    /// - Empty `fresh` clears stale cached placeholders and previously confirmed server messages
-    ///   (e.g. remote `/clear`), while ALWAYS preserving ephemeral local echoes / active synthetic
-    ///   replies and live WS / REST-confirmed messages that arrived after `startedAtLiveGen`
-    ///   (or recorded as recent live WS arrivals when `startedAtLiveGen` is omitted).
-    /// - `hasMore == false` drops any stale messages older than `fresh`.
-    /// - `hasMore == true` preserves already-paginated older messages ONLY when `existing` continuously
-    ///   overlaps `fresh`; disjoint stale cache snapshots are replaced cleanly so pagination has no gap.
+    /// through `ThreadStateLedger.reconcileSnapshot` (timestamp recency fence + out-of-order
+    /// `FetchTicket` rejection + tombstone & live-write protection).
     @discardableResult
     func reconcileLatestMessagesPage(
         fresh: [ChatMessage],
         hasMore: Bool,
         for key: String,
-        startedAtLiveGen: UInt64? = nil
+        startedAtLiveGen: UInt64? = nil,
+        ticket: ThreadStateLedger.FetchTicket? = nil
     ) -> [ChatMessage] {
-        markAuthoritativeMessageReconcile(for: key)
-        let placeholderIds = cachePlaceholderIdsBySessionKey.removeValue(forKey: key) ?? []
-        serverConfirmedSessions.insert(key)
         let rawExisting = messagesBySessionKey[key] ?? []
         let inFlightLiveIds: Set<String>
         if let startedAtLiveGen {
@@ -916,53 +929,71 @@ extension AppStore {
         } else {
             inFlightLiveIds = Set(recentWebSocketMessageIdsBySessionKey[key] ?? [])
         }
+        let extraLiveIds = fresh.isEmpty ? inFlightLiveIds : inFlightLiveIds.union(recentWebSocketMessageIdsBySessionKey[key] ?? [])
+        let placeholderIds = cachePlaceholderIdsBySessionKey[key] ?? []
+        let requestedAt = ticket?.requestedAt ?? now()
+        let result = sharedData.threadLedger.reconcileSnapshot(
+            prev: rawExisting,
+            snapshot: fresh,
+            requestedAt: requestedAt,
+            for: key,
+            hasMore: hasMore,
+            placeholderIds: placeholderIds,
+            ticket: ticket,
+            activeSyntheticId: syntheticReplyIdBySessionKey[key],
+            extraInFlightLiveIds: extraLiveIds,
+            canReplaceSynthetic: { Self.canReplaceSyntheticReply(synthetic: $0, incoming: $1) },
+            mergeMessage: { self.mergeMessage(incoming: $0, existing: $1) }
+        )
+        if result.isStale {
+            return rawExisting
+        }
+        for message in fresh { reconcilePendingEcho(message) }
+        let lost = sharedData.threadLedger.findIllegitimatelyLostMessages(prev: rawExisting, next: result.messages, for: key, now: now())
+        if !lost.isEmpty {
+            HCDiagnosticSink.record(category: .websocket, level: .warning, title: "ThreadStateLedger VanishGuard triggered",
+                                    detail: "session=\(key) lost=\(lost.map(\.id).joined(separator: ","))")
+        }
+
+        markAuthoritativeMessageReconcile(for: key)
+        cachePlaceholderIdsBySessionKey.removeValue(forKey: key)
+        serverConfirmedSessions.insert(key)
+        let merged = result.messages
+        let mergedIds = Set(merged.map(\.id))
+        let freshIds = Set(fresh.map(\.id))
+
+        if var recent = recentWebSocketMessageIdsBySessionKey[key] {
+            if fresh.isEmpty {
+                recent.removeAll { !mergedIds.contains($0) }
+            } else {
+                recent.removeAll { freshIds.contains($0) }
+            }
+            recentWebSocketMessageIdsBySessionKey[key] = recent.isEmpty ? nil : recent
+        }
+        if let sid = syntheticReplyIdBySessionKey[key], !mergedIds.contains(sid) {
+            syntheticReplyIdBySessionKey[key] = nil
+        }
+        if let uid = unmatchedAssistantMessageIdBySessionKey[key], !mergedIds.contains(uid) {
+            unmatchedAssistantMessageIdBySessionKey[key] = nil
+        }
+        messagesBySessionKey[key] = merged
 
         if fresh.isEmpty {
-            let activeSyntheticId = syntheticReplyIdBySessionKey[key]
-            let preserved = rawExisting.filter { msg in
-                if placeholderIds.contains(msg.id) { return false }
-                if Self.isEphemeralMessage(msg) {
-                    if msg.id.hasPrefix("reply-") {
-                        return activeSyntheticId == msg.id || inFlightLiveIds.contains(msg.id)
-                    }
-                    return true
-                }
-                return inFlightLiveIds.contains(msg.id)
-            }
-            messagesBySessionKey[key] = preserved
             hasMoreMessagesBySessionKey[key] = false
-            let preservedIds = Set(preserved.map(\.id))
-            if var recent = recentWebSocketMessageIdsBySessionKey[key] {
-                recent.removeAll { !preservedIds.contains($0) }
-                if recent.isEmpty {
-                    recentWebSocketMessageIdsBySessionKey.removeValue(forKey: key)
-                } else {
-                    recentWebSocketMessageIdsBySessionKey[key] = recent
-                }
-            }
-            if let sid = activeSyntheticId, !preserved.contains(where: { $0.id == sid }) {
-                syntheticReplyIdBySessionKey[key] = nil
-            }
-            if let uid = unmatchedAssistantMessageIdBySessionKey[key], !preserved.contains(where: { $0.id == uid }) {
-                unmatchedAssistantMessageIdBySessionKey[key] = nil
-            }
-            if preserved.contains(where: { !Self.isEphemeralMessage($0) }) {
+            if merged.contains(where: { !Self.isEphemeralMessage($0) }) {
                 persistCachedMessages(for: key)
             } else {
                 evictCachedMessages(for: key)
                 activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: [], replaceAll: true)
             }
-            return preserved
+            return merged
         }
 
-        let nonEmptyFreshTimestamps = fresh.map(\.displayTimestamp).filter { !$0.isEmpty }
-        let oldestFreshTs = nonEmptyFreshTimestamps.min()
-        let newestFreshTs = nonEmptyFreshTimestamps.max()
-        let freshIds = Set(fresh.map(\.id))
-        let existing = rawExisting.filter { msg in
-            !(placeholderIds.contains(msg.id) && !freshIds.contains(msg.id))
-        }
-        let existingHasOverlap = existing.contains { old in
+        let nonEmptyFreshTs = fresh.map(\.displayTimestamp).filter { !$0.isEmpty }
+        let oldestFreshTs = nonEmptyFreshTs.min()
+        let newestFreshTs = nonEmptyFreshTs.max()
+        let existingNonPlaceholder = rawExisting.filter { !(placeholderIds.contains($0.id) && !freshIds.contains($0.id)) }
+        let existingHasOverlap = existingNonPlaceholder.contains { old in
             guard !Self.isEphemeralMessage(old) else { return false }
             if freshIds.contains(old.id) { return true }
             if let oldestFreshTs, let newestFreshTs {
@@ -970,50 +1001,19 @@ extension AppStore {
             }
             return false
         }
-        let existingHadOlderHistory: Bool
-        if let oldestFreshTs {
-            existingHadOlderHistory = existing.contains { old in
-                !Self.isEphemeralMessage(old) && old.displayTimestamp < oldestFreshTs
-            }
-        } else {
-            existingHadOlderHistory = false
-        }
+        let existingHadOlderHistory = oldestFreshTs.map { oldest in
+            existingNonPlaceholder.contains { !Self.isEphemeralMessage($0) && $0.displayTimestamp < oldest }
+        } ?? false
         let preservedOlderHistory = hasMore && existingHasOverlap && existingHadOlderHistory
 
-        let merged = mergeMessageLists(
-            fresh: fresh,
-            existing: existing,
-            hasMore: hasMore,
-            sessionKey: key,
-            inFlightLiveIds: inFlightLiveIds,
-            hasAuthoritativeLiveGen: startedAtLiveGen != nil
-        )
-        if var recent = recentWebSocketMessageIdsBySessionKey[key] {
-            recent.removeAll { freshIds.contains($0) }
-            if recent.isEmpty {
-                recentWebSocketMessageIdsBySessionKey.removeValue(forKey: key)
-            } else {
-                recentWebSocketMessageIdsBySessionKey[key] = recent
-            }
-        }
-        messagesBySessionKey[key] = merged
         activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: fresh)
-        if !hasMore {
-            hasMoreMessagesBySessionKey[key] = false
-        } else if preservedOlderHistory {
-            hasMoreMessagesBySessionKey[key] = hasMoreMessagesBySessionKey[key] ?? true
-        } else {
-            hasMoreMessagesBySessionKey[key] = true
-        }
+        hasMoreMessagesBySessionKey[key] = !hasMore ? false : (preservedOlderHistory ? (hasMoreMessagesBySessionKey[key] ?? true) : true)
         persistCachedMessages(for: key)
         return merged
     }
 
-    /// Merge server-fetched tail messages with existing local state so:
-    /// 1) in-memory streamed `steps` and `attachments` are preserved across `run_finished` / reconnect refreshes,
-    /// 2) previously paginated older messages remain intact when `existing` continuously overlaps `fresh` and `hasMore != false`,
-    /// 3) brand-new WebSocket / locally confirmed messages that arrived after the REST request started are NEVER dropped,
-    /// 4) synthetic replies reconcile cleanly by runId/turnId/content without swallowing scheduled tasks or sibling runs.
+    /// Thin compatibility wrapper delegating directly to `ThreadStateLedger.reconcileSnapshot`
+    /// so every unit test exercises the exact same merge engine as `reconcileLatestMessagesPage`.
     func mergeMessageLists(
         fresh: [ChatMessage],
         existing: [ChatMessage],
@@ -1023,272 +1023,25 @@ extension AppStore {
         hasAuthoritativeLiveGen: Bool = false
     ) -> [ChatMessage] {
         for message in fresh { reconcilePendingEcho(message) }
-        guard !existing.isEmpty else {
-            var deduped: [ChatMessage] = []
-            deduped.reserveCapacity(fresh.count)
-            var indexById: [String: Int] = [:]
-            for msg in fresh {
-                if let idx = indexById[msg.id] {
-                    deduped[idx] = msg
-                } else {
-                    indexById[msg.id] = deduped.count
-                    deduped.append(msg)
-                }
-            }
-            return deduped
-        }
-        guard !fresh.isEmpty else {
-            guard hasMore != nil else { return existing }
-            let recentWsIds = Set(sessionKey.flatMap { recentWebSocketMessageIdsBySessionKey[$0] } ?? [])
-            let activeSyntheticId = sessionKey.flatMap { syntheticReplyIdBySessionKey[$0] }
-            return existing.filter { msg in
-                if Self.isEphemeralMessage(msg) {
-                    if msg.id.hasPrefix("reply-") {
-                        return activeSyntheticId == msg.id || recentWsIds.contains(msg.id) || inFlightLiveIds.contains(msg.id)
-                    }
-                    return true
-                }
-                return recentWsIds.contains(msg.id) || inFlightLiveIds.contains(msg.id)
-            }
-        }
-
-        let byId = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let byRunId: [String: ChatMessage] = Dictionary(
-            existing.compactMap { msg in
-                guard msg.isFromMe, let runId = msg.deliveryRunId, !runId.isEmpty else { return nil }
-                return (runId, msg)
-            },
-            uniquingKeysWith: { _, latest in latest }
-        )
-        let byTurnId: [String: ChatMessage] = Dictionary(
-            existing.compactMap { msg in
-                guard msg.isFromMe, let turnId = msg.turnId, !turnId.isEmpty else { return nil }
-                return (turnId, msg)
-            },
-            uniquingKeysWith: { _, latest in latest }
-        )
-        let bySyntheticContent: [String: ChatMessage] = Dictionary(
-            existing.compactMap { msg in
-                guard msg.isFromMe, msg.id.hasPrefix("reply-") else { return nil }
-                let trimmed = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { return nil }
-                return (trimmed, msg)
-            },
-            uniquingKeysWith: { _, latest in latest }
-        )
-        let byLocalClientId: [String: ChatMessage] = Dictionary(
-            existing.compactMap { msg in
-                guard msg.id.hasPrefix("local-"),
-                      let clientId = msg.clientMessageId, !clientId.isEmpty
-                else { return nil }
-                return (clientId, msg)
-            },
-            uniquingKeysWith: { _, latest in latest }
-        )
-
-        let lastExistingUserIndex = existing.lastIndex(where: { !$0.isFromMe }) ?? -1
-        let tailSynthetics: [ChatMessage] = existing.enumerated().compactMap { idx, msg in
-            guard idx > lastExistingUserIndex, msg.isFromMe, msg.id.hasPrefix("reply-") else { return nil }
-            return msg
-        }
-
-        let activeSyntheticIds: Set<String>
-        if let sessionKey {
-            if let sid = syntheticReplyIdBySessionKey[sessionKey] {
-                activeSyntheticIds = [sid]
-            } else {
-                activeSyntheticIds = []
-            }
-        } else {
-            activeSyntheticIds = Set(syntheticReplyIdBySessionKey.values)
-        }
-
-        // Only allow single-synthetic fallback when there is exactly ONE unreplaced synthetic
-        // after the last user message (never let run A's persisted message swallow run B's synthetic
-        // or let a `scheduled_task_result` swallow a live turn's synthetic reply).
-        let singlePendingSynthetic: ChatMessage? = tailSynthetics.count == 1 ? tailSynthetics[0] : nil
-        let lastFreshUserIndex = fresh.lastIndex(where: { !$0.isFromMe }) ?? -1
-        let fallbackSyntheticMatchId: String? = {
-            guard let synthetic = singlePendingSynthetic else { return nil }
-            for idx in stride(from: fresh.count - 1, through: lastFreshUserIndex + 1, by: -1) {
-                let candidate = fresh[idx]
-                if byId[candidate.id] == nil,
-                   Self.canReplaceSyntheticReply(synthetic: synthetic, incoming: candidate) {
-                    return candidate.id
-                }
-            }
-            return nil
-        }()
-
+        if fresh.isEmpty && hasMore == nil { return existing }
+        let targetKey = sessionKey ?? "__merge_ephemeral__"
         let recentWsIds = Set(sessionKey.flatMap { recentWebSocketMessageIdsBySessionKey[$0] } ?? [])
-
-        var merged: [ChatMessage] = []
-        merged.reserveCapacity(max(fresh.count, existing.count))
-        var seenIds = Set<String>()
-        var seenAssistantRunIds = Set<String>()
-        var seenAssistantTurnIds = Set<String>()
-        var seenAssistantContents = Set<String>()
-        var replacedSyntheticIds = Set<String>()
-        var seenClientMessageIds = Set<String>()
-
-        for msg in fresh {
-            let resolved: ChatMessage
-            if let old = byId[msg.id] {
-                resolved = mergeMessage(incoming: msg, existing: old)
-            } else if msg.isFromMe,
-                      let runId = msg.deliveryRunId, !runId.isEmpty,
-                      let old = byRunId[runId],
-                      (!old.id.hasPrefix("reply-") || (!replacedSyntheticIds.contains(old.id) && Self.canReplaceSyntheticReply(synthetic: old, incoming: msg))) {
-                resolved = mergeMessage(incoming: msg, existing: old)
-                if old.id.hasPrefix("reply-") { replacedSyntheticIds.insert(old.id) }
-            } else if msg.isFromMe,
-                      let turnId = msg.turnId, !turnId.isEmpty,
-                      let old = byTurnId[turnId],
-                      (!old.id.hasPrefix("reply-") || (!replacedSyntheticIds.contains(old.id) && Self.canReplaceSyntheticReply(synthetic: old, incoming: msg))) {
-                resolved = mergeMessage(incoming: msg, existing: old)
-                if old.id.hasPrefix("reply-") { replacedSyntheticIds.insert(old.id) }
-            } else if msg.isFromMe,
-                      let old = bySyntheticContent[msg.content.trimmingCharacters(in: .whitespacesAndNewlines)],
-                      !replacedSyntheticIds.contains(old.id),
-                      Self.canReplaceSyntheticReply(synthetic: old, incoming: msg) {
-                resolved = mergeMessage(incoming: msg, existing: old)
-                replacedSyntheticIds.insert(old.id)
-            } else if msg.isFromMe,
-                      !tailSynthetics.isEmpty,
-                      let prefixMatch = { () -> ChatMessage? in
-                          let incomingTrimmed = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                          guard !incomingTrimmed.isEmpty else { return nil }
-                          let matches = tailSynthetics.filter { candidate in
-                              guard !replacedSyntheticIds.contains(candidate.id),
-                                    Self.canReplaceSyntheticReply(synthetic: candidate, incoming: msg) else { return false }
-                              let candidateTrimmed = candidate.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                              return !candidateTrimmed.isEmpty && (incomingTrimmed.hasPrefix(candidateTrimmed) || candidateTrimmed.hasPrefix(incomingTrimmed))
-                          }
-                          return matches.count == 1 ? matches[0] : nil
-                      }() {
-                resolved = mergeMessage(incoming: msg, existing: prefixMatch)
-                replacedSyntheticIds.insert(prefixMatch.id)
-            } else if msg.id == fallbackSyntheticMatchId,
-                      let old = singlePendingSynthetic,
-                      !replacedSyntheticIds.contains(old.id) {
-                resolved = mergeMessage(incoming: msg, existing: old)
-                replacedSyntheticIds.insert(old.id)
-            } else if let clientId = msg.clientMessageId, !clientId.isEmpty, let old = byLocalClientId[clientId] {
-                resolved = mergeMessage(incoming: msg, existing: old)
-            } else {
-                resolved = msg
-            }
-            if seenIds.insert(resolved.id).inserted {
-                merged.append(resolved)
-                if let clientId = resolved.clientMessageId, !clientId.isEmpty {
-                    seenClientMessageIds.insert(clientId)
-                }
-                if resolved.isFromMe {
-                    if let runId = resolved.deliveryRunId, !runId.isEmpty {
-                        seenAssistantRunIds.insert(runId)
-                    }
-                    if let turnId = resolved.turnId, !turnId.isEmpty {
-                        seenAssistantTurnIds.insert(turnId)
-                    }
-                    let trimmed = resolved.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty {
-                        seenAssistantContents.insert(trimmed)
-                    }
-                }
-            }
-        }
-
-        // Compute pagination bounds strictly from non-empty timestamps so a fault-tolerant
-        // sparse frame with missing `timestamp` never collapses `oldestFreshTs` to `""` and
-        // wipes previously paginated history.
-        let nonEmptyFreshTimestamps = fresh.map(\.displayTimestamp).filter { !$0.isEmpty }
-        let oldestFreshTs = nonEmptyFreshTimestamps.min()
-        let newestFreshTs = nonEmptyFreshTimestamps.max()
-
-        // Preserve older in-memory paginated history ONLY when the server reports older pages exist
-        // AND `existing` continuously overlaps `fresh`. Otherwise (complete history `hasMore == false`,
-        // or a disjoint stale disk cache snapshot), drop older `existing` entries so pagination never
-        // introduces a permanent history gap or resurrects remotely cleared messages.
-        let existingOverlapsFresh = existing.contains { old in
-            guard !Self.isEphemeralMessage(old) else { return false }
-            if seenIds.contains(old.id) { return true }
-            if let oldestFreshTs, let newestFreshTs {
-                return old.displayTimestamp >= oldestFreshTs && old.displayTimestamp <= newestFreshTs
-            }
-            return false
-        }
-        let canPreserveOlderHistory: Bool
-        switch hasMore {
-        case .some(false):
-            canPreserveOlderHistory = false
-        case .some(true):
-            canPreserveOlderHistory = existingOverlapsFresh
-        case .none:
-            canPreserveOlderHistory = true
-        }
-
-        for old in existing {
-            guard !seenIds.contains(old.id) else { continue }
-            if old.id.hasPrefix("reply-") {
-                if replacedSyntheticIds.contains(old.id) {
-                    continue
-                }
-                // Keep a synthetic reply ONLY if the real persisted assistant reply hasn't landed in `fresh` yet.
-                if let runId = old.deliveryRunId, !runId.isEmpty, seenAssistantRunIds.contains(runId) {
-                    continue
-                }
-                if let turnId = old.turnId, !turnId.isEmpty, seenAssistantTurnIds.contains(turnId) {
-                    continue
-                }
-                let trimmed = old.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty && seenAssistantContents.contains(trimmed) {
-                    continue
-                }
-                let isAfterFreshTail = newestFreshTs.map { old.displayTimestamp >= $0 } ?? true
-                if activeSyntheticIds.contains(old.id) || isAfterFreshTail {
-                    seenIds.insert(old.id)
-                    merged.append(old)
-                }
-                continue
-            }
-
-            if old.id.hasPrefix("local-") {
-                if let clientId = old.clientMessageId, !clientId.isEmpty, seenClientMessageIds.contains(clientId) {
-                    continue
-                }
-                let isAfterFreshTail = newestFreshTs.map { old.displayTimestamp > $0 } ?? true
-                if isAfterFreshTail || recentWsIds.contains(old.id) {
-                    seenIds.insert(old.id)
-                    merged.append(old)
-                }
-                continue
-            }
-
-            // Preserve older paginated history when `existing` continuously overlaps `fresh` and `hasMore != false`,
-            // plus in-flight live messages that arrived after this fetch started. When `hasAuthoritativeLiveGen`
-            // is true, stop unconditionally preserving `isNewerThanFresh` so remotely deleted tail messages are
-            // removed cleanly while still keeping unconfirmed live WS arrivals (`recentWsIds`, cleared on
-            // disconnect/reconnect/gap and pruned once confirmed in `fresh`).
-            let isNewerThanFresh = newestFreshTs.map { old.displayTimestamp > $0 } ?? true
-            let isOlderThanFresh = oldestFreshTs.map { old.displayTimestamp < $0 } ?? false
-            let shouldPreserve: Bool
-            if hasAuthoritativeLiveGen {
-                shouldPreserve = (canPreserveOlderHistory && isOlderThanFresh)
-                    || inFlightLiveIds.contains(old.id)
-                    || recentWsIds.contains(old.id)
-            } else {
-                shouldPreserve = isNewerThanFresh
-                    || (canPreserveOlderHistory && isOlderThanFresh)
-                    || recentWsIds.contains(old.id)
-                    || inFlightLiveIds.contains(old.id)
-            }
-            if shouldPreserve {
-                seenIds.insert(old.id)
-                merged.append(old)
-            }
-        }
-
-        // Clear synthetic reply pointer ONLY for this session if it was replaced by a real persisted message.
+        let activeSyntheticId = sessionKey.flatMap { syntheticReplyIdBySessionKey[$0] }
+            ?? syntheticReplyIdBySessionKey.values.first
+        var scratch = sharedData.threadLedger
+        let result = scratch.reconcileSnapshot(
+            prev: existing,
+            snapshot: fresh,
+            requestedAt: now(),
+            for: targetKey,
+            hasMore: hasMore,
+            activeSyntheticId: activeSyntheticId,
+            extraInFlightLiveIds: inFlightLiveIds.union(recentWsIds),
+            preserveNewerByTimestamp: !hasAuthoritativeLiveGen,
+            canReplaceSynthetic: { Self.canReplaceSyntheticReply(synthetic: $0, incoming: $1) },
+            mergeMessage: { self.mergeMessage(incoming: $0, existing: $1) }
+        )
+        let seenIds = Set(result.messages.map(\.id))
         if let sessionKey {
             if let sid = syntheticReplyIdBySessionKey[sessionKey], !seenIds.contains(sid) {
                 syntheticReplyIdBySessionKey[sessionKey] = nil
@@ -1300,8 +1053,7 @@ extension AppStore {
                 }
             }
         }
-
-        return merged.sorted { lhs, rhs in
+        return result.messages.sorted { lhs, rhs in
             if lhs.displayTimestamp == rhs.displayTimestamp {
                 return lhs.id < rhs.id
             }
@@ -1368,7 +1120,7 @@ extension AppStore {
         if !list.contains(where: { $0.id == message.id }) {
             list.append(message)
             messagesBySessionKey[key] = list
-            recordLiveMessageArrival(id: message.id, for: key)
+            recordLiveMessageArrival(id: message.id, sendKey: message.sendKey, for: key)
         }
     }
 

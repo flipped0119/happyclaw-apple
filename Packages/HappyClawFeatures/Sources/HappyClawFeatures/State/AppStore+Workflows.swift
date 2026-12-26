@@ -64,18 +64,13 @@ extension AppStore {
         let reducers = sharedData.waitingQuestionSessionKeys.reduce(into: [String: StreamTurnReducer]()) { $0[$1] = reducerBySessionKey[$1] }
         return PendingInbox.build(workspaces: workspaces, sessions: sessionsByWorkspace, reducers: reducers,
             runnerStates: runnerStates, workItems: sharedData.workItemsStore.items, automations: ledger.items,
-            runs: ledger.runsByID, settledQuestions: settledQuestions)
+            runs: ledger.runsByID, settledQuestions: settledQuestions,
+            hasSyncedActiveRunSnapshot: sharedData.hasSyncedActiveRunSnapshot)
     }
     public var pendingInboxCount: Int { inboxItems.filter { $0.kind != .running }.count }
     public var activeTodos: [TodoItem] {
         if !activeReducer.todos.isEmpty { return activeReducer.todos }
-        for message in activeMessages.reversed() {
-            if !message.isFromMe { break }
-            for step in (message.steps ?? []).reversed() where step.toolName == "TodoWrite" {
-                if let todos = TodoItem.fromToolInput(step.toolInput) { return todos }
-            }
-        }
-        return []
+        return TodoItem.fromTrailingAssistantMessages(activeMessages)
     }
     public func openInboxSession(_ key: String) async {
         let (jid, sid) = SessionAddress.split(key)

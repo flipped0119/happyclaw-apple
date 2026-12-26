@@ -164,20 +164,21 @@ final class ChatStressAutopilot {
             NSLog("autopilot.fold skipped: no list")
             return
         }
-        var target: (id: String, part: Int, block: Int, lines: Int)?
+        var target: (rowKey: String, part: Int, block: Int, lines: Int)?
         for message in messages where ChatCollectionLayoutInput.splitsIntoParts(message) {
+            let rowKey = view.resolveRowKey(message.id)
             let parts = HCAnswerParts.cached(id: message.id, content: message.content)
             for (index, part) in parts.enumerated() {
                 guard let code = part.code, code.isFirst, code.count > 1, code.totalLines > (target?.lines ?? 0),
-                      view.indexPathForItem(.row(ofMessage: message.id, part: index)) != nil else { continue }
-                target = (message.id, index, code.block, code.totalLines)
+                      view.indexPathForItem(.row(ofMessage: rowKey, part: index)) != nil else { continue }
+                target = (rowKey, index, code.block, code.totalLines)
             }
         }
         guard let target else {
             NSLog("autopilot.fold skipped: no chunked block")
             return
         }
-        let header = ChatCollectionItemID.row(ofMessage: target.id, part: target.part)
+        let header = ChatCollectionItemID.row(ofMessage: target.rowKey, part: target.part)
         func screenY() -> CGFloat? {
             view.layoutNow()
             return view.frame(of: header).map { $0.minY - view.contentOffset.y - view.geometry.insetTop }
@@ -197,7 +198,7 @@ final class ChatStressAutopilot {
         }
         func toggle(_ expanding: Bool) async {
             let before = screenY()
-            ChatCodeChunkView.toggleFold(rowUI: rowUI, rowPin: rowPin, messageId: target.id, block: target.block, expanding: expanding)
+            ChatCodeChunkView.toggleFold(rowUI: rowUI, rowPin: rowPin, scope: target.rowKey, block: target.block, expanding: expanding)
             try? await Task.sleep(for: .milliseconds(60))
             let soon = screenY()
             try? await Task.sleep(for: .milliseconds(640))

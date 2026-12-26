@@ -193,7 +193,6 @@ struct CommandPaletteView: View {
                                 .frame(minHeight: HCPointerMetrics.listRowMinHeight).contentShape(Rectangle())
                         }.buttonStyle(.plain)
                             .listRowBackground(index == selected ? Color.accentColor.opacity(0.14) : Color.clear)
-                            .id(entry.id)
                     }.onChange(of: selected) { _, index in
                         if entries.indices.contains(index) { proxy.scrollTo(entries[index].id) }
                     }

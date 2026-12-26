@@ -1,0 +1,33 @@
+{
+  "_source": "PROPOSED / FORWARD-LOOKING CONTRACT (flipped0119/happyclaw feat/background-tasks-panel 32968835): GET /api/groups/:jid/agents/:agentId/background-tasks response (src/routes/agents.ts + src/background-tasks.ts PublicBackgroundTask)",
+  "tasks": [
+    {
+      "id": "task-bash-01",
+      "taskType": "local_bash",
+      "title": "npm test -- --run",
+      "command": "npm test -- --run src/background-tasks.test.ts",
+      "status": "running",
+      "startedAt": 1766700000000,
+      "updatedAt": 1766700012000,
+      "summary": "Running 14 tests in src/background-tasks.test.ts",
+      "hasOutputFile": true,
+      "lastToolName": "Bash",
+      "usage": {
+        "totalTokens": 4200,
+        "toolUses": 3,
+        "durationMs": 12000
+      }
+    },
+    {
+      "id": "task-monitor-02",
+      "taskType": "monitor",
+      "title": "CI 状态监视器",
+      "status": "completed",
+      "startedAt": 1766699800000,
+      "updatedAt": 1766699950000,
+      "endedAt": 1766699950000,
+      "summary": "所有检查项已通过",
+      "hasOutputFile": false
+    }
+  ]
+}

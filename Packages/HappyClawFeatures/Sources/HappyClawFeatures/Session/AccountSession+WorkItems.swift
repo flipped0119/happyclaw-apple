@@ -139,8 +139,21 @@ extension AccountSession {
         }
     }
 
-    func loadWorkItem(id: String) async {
-        await requestWorkItem(id: id) { try await $0.fetchWorkItem(id: id) }
+    @discardableResult
+    func loadWorkItem(id: String, includeMessages: Bool = true, messageLimit: Int = 10) async -> WorkItemsStore.RequestOutcome {
+        await workItemsStore.requestDetail(id: id, scope: taskScope, preservesExistingMessages: !includeMessages) {
+            guard apiClient != nil else { throw WorkItemsStore.RequestError.disconnected }
+            return try await withManagementClient {
+                // `WorkItemsStore.busyItemIDs` already deduplicates per-item requests; bypass
+                // `inFlightGets` so dismissing the detail screen cancels the underlying transport immediately.
+                try await $0.fetchWorkItemDetail(
+                    id: id,
+                    includeMessages: includeMessages,
+                    messageLimit: messageLimit,
+                    forceFresh: true
+                )
+            }
+        }
     }
 
     /// Loads a workspace's work items because the conversation list shows workers it has no item
@@ -180,12 +193,17 @@ extension AccountSession {
 
     @discardableResult
     func actOnWorkItem(_ item: WorkItem, approve: Bool) async -> WorkItemsStore.RequestOutcome {
+        await actOnWorkItem(id: item.id, approve: approve)
+    }
+
+    @discardableResult
+    func actOnWorkItem(id: String, approve: Bool) async -> WorkItemsStore.RequestOutcome {
         guard taskScope.isActive, !isClosed else { return .notSent }
         let outcome = WorkItemRequestOutcomeBox()
         let action = taskScope.spawn { [weak self] in
             guard let self else { return }
-            outcome.value = await self.requestWorkItem(id: item.id) {
-                try await $0.actOnWorkItem(id: item.id, approve: approve)
+            outcome.value = await self.requestWorkItem(id: id) {
+                try await $0.actOnWorkItem(id: id, approve: approve)
             }
         }
         await action.value

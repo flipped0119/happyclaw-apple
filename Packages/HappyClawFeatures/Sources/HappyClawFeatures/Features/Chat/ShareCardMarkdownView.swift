@@ -174,7 +174,16 @@ private struct HCShareCardBlock: View {
         case .table(let id, let headers, let rows):
             HCShareCardTable(headers: headers, rows: rows, widths: document.tableColumns[id] ?? [], theme: theme)
         case .codeBlock(let id, let language, let code):
-            HCShareCardCodeBlock(language: language, text: document.codeText[id] ?? AttributedString(code), theme: theme)
+            if HCMermaidParser.isMermaidLanguage(language), let diagram = document.mermaidDiagrams[id] {
+                HCShareCardMermaidBlock(
+                    diagram: diagram,
+                    title: HCMermaidDisplayPolicy.cardTitle(from: HCMermaidParser.diagramKindTitle(code)),
+                    contentWidth: document.contentWidth,
+                    theme: theme
+                )
+            } else {
+                HCShareCardCodeBlock(language: language, text: document.codeText[id] ?? AttributedString(code), theme: theme)
+            }
         case .math(_, let source):
             mathBlock(source)
         case .divider:
@@ -333,6 +342,49 @@ struct HCShareCardTable: View {
             .foregroundStyle(theme.text)
             .lineSpacing(3)
             .padding(cellPadding)
+    }
+}
+
+/// A pre-rendered Mermaid diagram block inside a static share card, matching the card's theme
+/// with rounded borders and crisp aspect-fit sizing (never upscaled past native logical pixels).
+struct HCShareCardMermaidBlock: View {
+    let diagram: HCMermaidRenderedDiagram
+    let title: String
+    let contentWidth: CGFloat
+    let theme: HCShareCardTheme
+
+    var body: some View {
+        let innerMaxWidth = max(120, contentWidth - 2 * HCShareCardCodeBlock.padding)
+        let targetWidth = min(innerMaxWidth, max(1, diagram.logicalSize.width))
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .font(theme.font(11, weight: .semibold, design: .default))
+                    .foregroundStyle(theme.accent)
+                Text(title)
+                    .font(theme.font(12, weight: .semibold, design: .default))
+                    .foregroundStyle(theme.muted)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, HCShareCardCodeBlock.padding)
+            .padding(.vertical, 8)
+            .background(theme.border.opacity(theme.isDark ? 0.35 : 0.25))
+
+            diagram.swiftUIImage
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(maxWidth: targetWidth, maxHeight: 1200, alignment: .center)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(HCShareCardCodeBlock.padding)
+        }
+        .background(theme.codeBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(theme.border.opacity(0.9), lineWidth: 1)
+        )
     }
 }
 

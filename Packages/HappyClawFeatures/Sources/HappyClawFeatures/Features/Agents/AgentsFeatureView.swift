@@ -288,6 +288,10 @@ struct AgentProfileDetailView: View {
                 }
             }
 
+            if let mcpPolicy = profile.mcpPolicy {
+                mcpPolicySection(mcpPolicy)
+            }
+
             promptSection("IDENTITY · 身份与职责", content: profile.identityPrompt)
             promptSection("SOUL · 原则与沟通风格", content: profile.soulPrompt)
             promptSection("AGENTS · 执行工作流", content: profile.agentsPrompt)
@@ -297,6 +301,41 @@ struct AgentProfileDetailView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+    }
+
+    @ViewBuilder
+    private func mcpPolicySection(_ policy: AgentProfileMCPPolicy) -> some View {
+        Section {
+            LabeledContent("策略", value: policy.mode.displayLabel)
+            if policy.showsServerList {
+                if policy.servers.isEmpty {
+                    Text("未指定 MCP 服务器")
+                        .hcFont(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(policy.servers) { server in
+                        HStack(spacing: 8) {
+                            Text(server.id)
+                                .hcFont(.meta)
+                                .foregroundStyle(palette.textPrimary)
+                                .textSelection(.enabled)
+                            Spacer(minLength: 8)
+                            if server.isOptional {
+                                HCStatusBadge("可选", tone: .neutral)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(server.isOptional ? "\(server.id)，可选" : server.id)
+                    }
+                }
+            }
+        } header: {
+            Text("MCP 服务器")
+        } footer: {
+            if policy.showsServerList && policy.hasOptionalServers {
+                Text("标为可选的 MCP 被停用或删除时，运行会跳过它；其余所选 MCP 不可用时，智能体不会启动。")
+            }
+        }
     }
 
     @ViewBuilder

@@ -133,7 +133,26 @@ extension ChatScrollController {
         cancelPlacementWork(keepVerification: false)
         jumpTask?.cancel()
         jumpTask = nil
+        clearSuppressNextTailAnimation()
         endProgrammaticJump()
+    }
+
+    func armSuppressNextTailAnimation() {
+        suppressTailAnimationTask?.cancel()
+        suppressNextTailAnimation = true
+        let clock = clock
+        suppressTailAnimationTask = Task { @MainActor [weak self] in
+            try? await clock.sleep(for: .milliseconds(Self.streamEndAnimationSuppressionMs))
+            guard let self, !Task.isCancelled else { return }
+            self.suppressNextTailAnimation = false
+            self.suppressTailAnimationTask = nil
+        }
+    }
+
+    func clearSuppressNextTailAnimation() {
+        suppressTailAnimationTask?.cancel()
+        suppressTailAnimationTask = nil
+        suppressNextTailAnimation = false
     }
 
     func cancelPlacementWork(keepVerification: Bool) {
@@ -229,5 +248,178 @@ extension ChatScrollController {
                 self.adapter?.scrollTo(anchorId, anchor: .top, animated: false)
             }
         }
+    }
+
+    // MARK: - Content arrivals
+
+    /// Whether a tail message arrival while following the bottom should animate (300ms) or land
+    /// flush without animation. Streaming completions and in-place optimistic/synthetic swaps
+    /// (`sameSendKeySwap`) must never trigger a 300ms animation that fights bottom-pinning (GH #316).
+    static func shouldAnimateTailArrival(
+        reduceMotion: Bool,
+        isStreaming: Bool,
+        wasStreaming: Bool,
+        suppressNextTailAnimation: Bool,
+        sameSendKeySwap: Bool
+    ) -> Bool {
+        !reduceMotion && !isStreaming && !wasStreaming && !suppressNextTailAnimation && !sameSendKeySwap
+    }
+
+    func userRequestedBottom() {
+        cancelAll()
+        markFollowingBottom()
+        clearCurrentAnchor()
+        let messages = environment.messages()
+        let tail = messages.last
+        let tailId = tail?.id
+        let behavior = HCChatScrollPolicy.resolveBottomScroll(
+            hasMessages: !messages.isEmpty,
+            hasSettledInitialScroll: hasSettledInitialScroll,
+            previousTailId: lastSeenTailId,
+            newTailId: tailId
+        )
+        lastSeenTailId = tailId
+        lastSeenTailSendKey = tail?.sendKey
+        clearSuppressNextTailAnimation()
+        switch behavior {
+        case .ignore:
+            break
+        case .settleWithoutAnimation:
+            settleInitialScrollToBottom()
+        case .animateToBottom:
+            adapter?.scrollToBottom(animated: !environment.reduceMotion())
+        }
+    }
+
+    func placementRequested() {
+        guard placement.acceptsEvents(forActiveSession: environment.activeSessionKey()) else { return }
+        let messages = environment.messages()
+        switch HCChatScrollPolicy.resolvePlacementRequest(
+            hasMessages: !messages.isEmpty,
+            hasSettledInitialScroll: hasSettledInitialScroll,
+            isFollowingBottom: followLatch.isFollowing
+        ) {
+        case .ignore:
+            break
+        case .applyInitialPlacement:
+            lastSeenTailId = messages.last?.id
+            lastSeenTailSendKey = messages.last?.sendKey
+            perform(.initial)
+        case .followBottom:
+            let tail = messages.last
+            let tailId = tail?.id
+            if tailId != lastSeenTailId {
+                let sameSendKey = tail.map { $0.sendKey == lastSeenTailSendKey } ?? false
+                let animate = Self.shouldAnimateTailArrival(
+                    reduceMotion: environment.reduceMotion(),
+                    isStreaming: environment.isStreaming(),
+                    wasStreaming: wasStreaming,
+                    suppressNextTailAnimation: suppressNextTailAnimation && (tail?.isFromMe != false),
+                    sameSendKeySwap: sameSendKey
+                )
+                if wasStreaming && !environment.isStreaming() && (tail?.isFromMe != false) {
+                    wasStreaming = false
+                }
+                lastSeenTailId = tailId
+                lastSeenTailSendKey = tail?.sendKey
+                if tail?.isFromMe != false { clearSuppressNextTailAnimation() }
+                adapter?.scrollToBottom(animated: animate)
+            }
+        }
+    }
+
+    func messagesArrived(oldTailId: String?, newTailId: String?) {
+        guard placement.acceptsEvents(forActiveSession: environment.activeSessionKey()) else { return }
+        guard let newTailId else {
+            lastSeenTailId = nil
+            lastSeenTailSendKey = nil
+            clearSuppressNextTailAnimation()
+            return
+        }
+        let messages = environment.messages()
+        let tail = messages.last
+        let newSendKey = tail?.sendKey
+        let sameSendKeySwap = newSendKey != nil && newSendKey == lastSeenTailSendKey
+        let behavior = HCChatScrollPolicy.resolveBottomScroll(
+            hasMessages: !messages.isEmpty,
+            hasSettledInitialScroll: hasSettledInitialScroll,
+            previousTailId: oldTailId,
+            newTailId: newTailId
+        )
+        let appended = HCUnseenMessageCounter.appendedCount(previousTailId: lastSeenTailId, messages: messages)
+        let animate = Self.shouldAnimateTailArrival(
+            reduceMotion: environment.reduceMotion(),
+            isStreaming: environment.isStreaming(),
+            wasStreaming: wasStreaming,
+            suppressNextTailAnimation: suppressNextTailAnimation && (tail?.isFromMe != false),
+            sameSendKeySwap: sameSendKeySwap
+        )
+        // Consume the streaming-end transition when the terminal assistant reply lands before
+        // `streamingChanged(false)` so the later `streamingChanged(false)` does not re-arm
+        // `suppressNextTailAnimation` and suppress an unrelated future reply's animation.
+        if wasStreaming && !environment.isStreaming() && (tail?.isFromMe != false) {
+            wasStreaming = false
+        }
+        lastSeenTailId = newTailId
+        lastSeenTailSendKey = newSendKey
+        // Only consume suppression on assistant arrival so a queued user message landing right
+        // before the finished turn's assistant reply does not re-enable a 300ms bounce.
+        if tail?.isFromMe != false { clearSuppressNextTailAnimation() }
+        switch behavior {
+        case .ignore:
+            break
+        case .settleWithoutAnimation:
+            let wasSettled = hasSettledInitialScroll
+            let wasFollowing = followLatch.isFollowing
+            markFollowingBottom()
+            switch HCChatScrollPolicy.resolveContentArrivalLanding(
+                hasSettledInitialScroll: wasSettled,
+                isFollowingBottom: wasFollowing
+            ) {
+            case .stayAtBottom:
+                cancelPlacementWork(keepVerification: true)
+                settleInitialScrollToBottom()
+            case .applyInitialPlacement:
+                perform(.initial)
+            }
+        case .animateToBottom:
+            if followLatch.isFollowing {
+                if !animate { repinBudget.reset() }
+                adapter?.scrollToBottom(animated: animate)
+            } else if appended > 0 {
+                noteUnseenMessages(appended)
+            }
+        }
+    }
+
+    // MARK: - Read anchors
+
+    func rememberAnchor(sessionKey: String?, messages: [ChatMessage]) {
+        guard let sessionKey, !messages.isEmpty else { return }
+        switch HCChatScrollPolicy.anchorToRemember(
+            isFollowingBottom: followLatch.isFollowing,
+            topVisibleMessageId: adapter?.topVisibleId(in: messages),
+            isRestoringAnchor: placement.isRestoringAnchor
+        ) {
+        case .keep:
+            break
+        case .clear:
+            environment.rememberAnchor(nil, sessionKey)
+        case let .set(messageId):
+            environment.rememberAnchor(messageId, sessionKey)
+        }
+    }
+
+    func rememberCurrentAnchor() {
+        guard let key = HCChatScrollPolicy.anchorPersistenceTarget(
+            mountedSurfaceSessionKey: mountedSessionKey,
+            activeSessionKey: environment.activeSessionKey()
+        ) else { return }
+        rememberAnchor(sessionKey: key, messages: environment.messages())
+    }
+
+    func clearCurrentAnchor() {
+        guard let key = environment.activeSessionKey() else { return }
+        environment.rememberAnchor(nil, key)
     }
 }

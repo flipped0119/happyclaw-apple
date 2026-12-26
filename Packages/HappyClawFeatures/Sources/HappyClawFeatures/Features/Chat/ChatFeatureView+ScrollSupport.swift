@@ -13,6 +13,7 @@ extension ChatFeatureView {
         let scene = scene
         let store = store
         viewport.tailMessageId = { scene.activeMessages.last?.id }
+        viewport.resolveRowKey = { ChatRowKeys.key(of: $0, in: scene.activeMessages) }
         scroll.attach(adapter)
         scroll.environment = ChatScrollEnvironment(
             messages: { scene.activeMessages },

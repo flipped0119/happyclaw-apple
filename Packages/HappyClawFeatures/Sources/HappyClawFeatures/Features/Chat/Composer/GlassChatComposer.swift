@@ -56,6 +56,17 @@ struct GlassChatComposer: View {
         guard let submissionToken = scene.beginDraftSubmission() else { return }
         #if canImport(UIKit)
         compositionCommitter.commit()
+        #elseif canImport(AppKit)
+        if textFieldFocused,
+           let textView = NSApp.keyWindow?.firstResponder as? NSTextView,
+           textView.hasMarkedText() {
+            textView.unmarkText()
+            let committed = textView.string
+            textView.inputContext?.discardMarkedText()
+            if committed != scene.composerText {
+                scene.composerText = committed
+            }
+        }
         #endif
         HCHaptics.medium()
         let scope = scene.timingScope
@@ -153,12 +164,16 @@ struct GlassChatComposer: View {
         let streaming = runState.running
         let stopping = runState.stopping
         let queuedItems = scene.activeFollowUps
-        let hasText = !scene.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // Zero-allocation non-whitespace check avoids copying long drafts on every render.
+        let hasText = scene.composerText.contains { !$0.isWhitespace }
         let hasAttachments = !scene.composerAttachments.isEmpty || !scene.composerPastedBlocks.isEmpty
         let canSend = hasText || hasAttachments
 
         let autocompleteTrigger = activeAutocompleteTrigger
-        let autocompleteOptions = ComposerAutocompleteOverlay.choices(trigger: autocompleteTrigger, store: store, scene: scene)
+        // Only read store skill/file catalogs when an autocomplete trigger is actually active.
+        let autocompleteOptions = autocompleteTrigger.map {
+            ComposerAutocompleteOverlay.choices(trigger: $0, store: store, scene: scene)
+        } ?? []
         let autocompleteOptionsCount = autocompleteOptions.count
         let showsAutocompleteOverlay = ComposerAutocompletePolicy.rendersOverlay(
             trigger: autocompleteTrigger,

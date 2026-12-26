@@ -34,6 +34,9 @@ let package = Package(
                 .product(name: "HappyClawSession", package: "HappyClawSession"),
                 .product(name: "HappyClawVoice", package: "HappyClawVoice"),
             ],
+            resources: [
+                .copy("Resources/Mermaid"),
+            ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]

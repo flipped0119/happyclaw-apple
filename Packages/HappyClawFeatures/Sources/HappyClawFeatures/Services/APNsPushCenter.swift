@@ -10,10 +10,58 @@ import UIKit
 public struct PushDeepLinkTarget: Sendable, Equatable {
     public let workspaceJid: String
     public let sessionId: String?
+    public let workItemId: String?
 
-    public init(workspaceJid: String, sessionId: String?) {
+    public init(workspaceJid: String, sessionId: String?, workItemId: String? = nil) {
         self.workspaceJid = workspaceJid
         self.sessionId = sessionId
+        self.workItemId = workItemId
+    }
+}
+
+/// Interactive APNs action triggered directly from a work-item approval notification banner.
+public struct PushWorkItemActionRequest: Sendable, Equatable {
+    public enum Kind: String, Sendable, Equatable {
+        case approve
+        case stop
+    }
+
+    public let workItemId: String
+    public let kind: Kind
+    public let workspaceJid: String?
+    public let sessionId: String?
+
+    public init(workItemId: String, kind: Kind, workspaceJid: String? = nil, sessionId: String? = nil) {
+        self.workItemId = workItemId
+        self.kind = kind
+        self.workspaceJid = workspaceJid
+        self.sessionId = sessionId
+    }
+}
+
+public enum HCWorkItemNotificationCategory {
+    public static let categoryIdentifier = "WORK_ITEM_APPROVAL"
+    public static let approveActionIdentifier = "APPROVE_WORK_ITEM"
+    public static let stopActionIdentifier = "STOP_WORK_ITEM"
+
+    public static func categories() -> Set<UNNotificationCategory> {
+        let approve = UNNotificationAction(
+            identifier: approveActionIdentifier,
+            title: "批准",
+            options: [.authenticationRequired]
+        )
+        let stop = UNNotificationAction(
+            identifier: stopActionIdentifier,
+            title: "停止",
+            options: [.authenticationRequired, .destructive]
+        )
+        let category = UNNotificationCategory(
+            identifier: categoryIdentifier,
+            actions: [approve, stop],
+            intentIdentifiers: [],
+            options: []
+        )
+        return [category]
     }
 }
 
@@ -87,10 +135,16 @@ public final class APNsPushCenter: NSObject {
     public private(set) var deviceTokenHex: String?
     public private(set) var lastRegistrationMessage: String?
     public private(set) var pendingDeepLinkTarget: PushDeepLinkTarget?
+    public private(set) var pendingWorkItemAction: PushWorkItemActionRequest?
     public var onTokenReceived: ((String) -> Void)?
     public var onDeepLinkTapped: ((PushDeepLinkTarget) -> Void)? {
         didSet {
             flushPendingDeepLinkIfNeeded()
+        }
+    }
+    public var onWorkItemAction: ((PushWorkItemActionRequest) async -> Void)? {
+        didSet {
+            flushPendingWorkItemActionIfNeeded()
         }
     }
 
@@ -148,7 +202,9 @@ public final class APNsPushCenter: NSObject {
 
     public func configureNotificationCenterDelegate() {
         guard UserNotificationCenterAvailability.isAvailable() else { return }
-        UNUserNotificationCenter.current().delegate = self
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        center.setNotificationCategories(HCWorkItemNotificationCategory.categories())
         Task { await refreshAuthorizationStatus() }
     }
 
@@ -237,11 +293,68 @@ public final class APNsPushCenter: NSObject {
         handler(target)
     }
 
+    public func handleWorkItemAction(_ action: PushWorkItemActionRequest) async {
+        if let handler = onWorkItemAction {
+            pendingWorkItemAction = nil
+            await handler(action)
+        } else {
+            pendingWorkItemAction = action
+        }
+    }
+
+    private func flushPendingWorkItemActionIfNeeded() {
+        guard let handler = onWorkItemAction, let action = pendingWorkItemAction else { return }
+        pendingWorkItemAction = nil
+        Task { @MainActor in
+            await handler(action)
+        }
+    }
+
+    nonisolated private static func trimmedString(_ value: Any?) -> String? {
+        guard let raw = value as? String else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    nonisolated private static func firstPayloadString(in userInfo: [AnyHashable: Any], keys: [String]) -> String? {
+        for key in keys {
+            if let value = trimmedString(userInfo[key]) { return value }
+        }
+        return nil
+    }
+
+    nonisolated public static func parseWorkItemAction(
+        actionIdentifier: String,
+        userInfo: [AnyHashable: Any]
+    ) -> PushWorkItemActionRequest? {
+        let kind: PushWorkItemActionRequest.Kind
+        switch actionIdentifier {
+        case HCWorkItemNotificationCategory.approveActionIdentifier:
+            kind = .approve
+        case HCWorkItemNotificationCategory.stopActionIdentifier:
+            kind = .stop
+        default:
+            return nil
+        }
+        guard let workItemId = firstPayloadString(in: userInfo, keys: ["workItemId", "work_item_id"]) else {
+            return nil
+        }
+        let workspaceJid = firstPayloadString(in: userInfo, keys: ["workspaceJid", "workspace_jid", "chatJid", "chat_jid"])
+        let sessionId = firstPayloadString(in: userInfo, keys: ["sessionId", "session_id", "agentId", "agent_id"])
+        return PushWorkItemActionRequest(
+            workItemId: workItemId,
+            kind: kind,
+            workspaceJid: workspaceJid,
+            sessionId: sessionId
+        )
+    }
+
     nonisolated public static func parseDeepLinkTarget(from userInfo: [AnyHashable: Any]) -> PushDeepLinkTarget? {
-        let workspaceJid = (userInfo["workspaceJid"] as? String) ?? (userInfo["chatJid"] as? String)
-        guard let workspaceJid, !workspaceJid.isEmpty else { return nil }
-        let sessionId = (userInfo["sessionId"] as? String) ?? (userInfo["agentId"] as? String)
-        return PushDeepLinkTarget(workspaceJid: workspaceJid, sessionId: sessionId)
+        let workItemId = firstPayloadString(in: userInfo, keys: ["workItemId", "work_item_id"])
+        let workspaceJid = firstPayloadString(in: userInfo, keys: ["workspaceJid", "workspace_jid", "chatJid", "chat_jid"]) ?? ""
+        let sessionId = firstPayloadString(in: userInfo, keys: ["sessionId", "session_id", "agentId", "agent_id"])
+        guard !workspaceJid.isEmpty || workItemId != nil else { return nil }
+        return PushDeepLinkTarget(workspaceJid: workspaceJid, sessionId: sessionId, workItemId: workItemId)
     }
 }
 
@@ -259,7 +372,13 @@ extension APNsPushCenter: UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        guard let target = Self.parseDeepLinkTarget(from: response.notification.request.content.userInfo) else {
+        let userInfo = response.notification.request.content.userInfo
+        if let action = Self.parseWorkItemAction(actionIdentifier: response.actionIdentifier, userInfo: userInfo) {
+            await self.handleWorkItemAction(action)
+            return
+        }
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              let target = Self.parseDeepLinkTarget(from: userInfo) else {
             return
         }
         await self.handleDeepLinkTarget(target)

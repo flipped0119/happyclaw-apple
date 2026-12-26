@@ -1,0 +1,468 @@
+import Foundation
+import HappyClawCore
+import HappyClawDesignSystem
+import HappyClawKit
+import Testing
+@testable import HappyClawFeatures
+
+private struct LeadDreamTestCredentials: CredentialStoring {
+    func load() -> ServerCredentials? { nil }
+    func save(_ credentials: ServerCredentials) throws {}
+    func clear() {}
+}
+
+@Suite("WorkItemsStore 详情与 Auto Dream 概览状态")
+@MainActor
+struct WorkItemDetailAndDreamTests {
+    private func makeAccount(transport: StubHTTPTransport, defaults: UserDefaults) throws -> AccountSession {
+        let url = try #require(URL(string: "https://claw.example.com"))
+        let store = AppStore(
+            keychain: LeadDreamTestCredentials(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: transport,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "fixture", transport: transport)
+        return AccountSession(transports: store.transports, store: store)
+    }
+
+    // MARK: - WorkItemsStore Detail & recentMessages
+
+    @Test("loadWorkItem 拉取详情并缓存 Lead 字段与 recentMessages，失败时保留原记录并记录错误")
+    func workItemsStoreLoadDetailAndErrorFallback() async throws {
+        let suite = "hc-work-detail-\(UUID())"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { request in
+            #expect(request.url?.path == "/api/work-items/wi-42")
+            let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            #expect(items.first(where: { $0.name == "includeMessages" })?.value == "1")
+            #expect(items.first(where: { $0.name == "messageLimit" })?.value == "10")
+            let body = """
+            {
+              "item": {
+                "id": "wi-42",
+                "title": "验证详情接口",
+                "status": "ended",
+                "outcome": "completed",
+                "origin": "delegated",
+                "lastReport": "ready",
+                "lastSummary": "已完成验证",
+                "lastEvidence": "swift test -> 100% pass",
+                "evidenceStatus": "present",
+                "artifacts": ["Packages/HappyClawKit/Sources/HappyClawKit/WorkItemModels.swift"],
+                "originSessionName": "主对话",
+                "model": "claude-opus-4-6",
+                "effort": "high",
+                "delegationDepth": 1,
+                "updatedAt": "2026-12-26T01:00:00Z"
+              },
+              "recentMessages": [
+                { "id": "m1", "role": "user", "senderName": "HappyClaw", "text": "开始检查", "timestamp": "2026-12-26T00:50:00Z" },
+                { "id": "m2", "role": "assistant", "senderName": "Worker", "text": "检查完成", "timestamp": "2026-12-26T00:59:00Z" }
+              ]
+            }
+            """
+            return (200, body)
+        }
+        let account = try makeAccount(transport: transport, defaults: defaults)
+        await account.loadWorkItem(id: "wi-42")
+
+        let detail = try #require(account.workItemsStore.detailsByID["wi-42"])
+        #expect(detail.lastEvidence == "swift test -> 100% pass")
+        #expect(detail.artifacts == ["Packages/HappyClawKit/Sources/HappyClawKit/WorkItemModels.swift"])
+        #expect(detail.model == "claude-opus-4-6")
+        #expect(detail.effort == "high")
+        #expect(detail.delegationDepth == 1)
+        #expect(account.workItemsStore.recentMessagesByID["wi-42"]?.count == 2)
+        #expect(account.workItemsStore.detailErrors["wi-42"] == nil)
+
+        // Failure on subsequent reload records detailErrors without erasing cached detail/messages
+        transport.statusBodyHandler = { _ in (503, #"{"error":"服务维护中"}"#) }
+        await account.loadWorkItem(id: "wi-42")
+        #expect(account.workItemsStore.detailsByID["wi-42"]?.id == "wi-42")
+        #expect(account.workItemsStore.recentMessagesByID["wi-42"]?.count == 2)
+        #expect(account.workItemsStore.detailErrors["wi-42"]?.contains("服务维护中") == true)
+
+        account.workItemsStore.reset()
+        #expect(account.workItemsStore.recentMessagesByID.isEmpty)
+        await account.close(reason: .cancelled).value
+    }
+
+    @Test("loadWorkItem 支持在途取消立即释放 busyItemIDs；滞后详情与同时间戳列表更新不覆盖已有 Lead 字段与消息")
+    func workItemDetailCancellationStaleAndLeadPreservation() async throws {
+        let suite = "hc-work-detail-cancel-\(UUID())"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        let started = AsyncStream.makeStream(of: Void.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            release.continuation.finish()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { request in
+            if request.httpMethod == "GET" {
+                started.continuation.yield(())
+                for await _ in release.stream { break }
+                try Task.checkCancellation()
+                return (200, #"{"item":{"id":"wi-cancel","title":"慢详情","status":"open"}}"#)
+            }
+            return (200, #"{"item":{"id":"wi-cancel","title":"已停止","status":"ended","stage":"stopped","outcome":"stopped","updatedAt":"2026-12-26T02:00:00Z"}}"#)
+        }
+        let account = try makeAccount(transport: transport, defaults: defaults)
+        let seed = WorkItem(
+            id: "wi-cancel", title: "进行中", status: "open", updatedAt: "2026-12-26T01:00:00Z",
+            origin: "delegated", lastEvidence: "cached evidence", evidenceStatus: "present",
+            model: "claude-opus-4-6", effort: "high", lastReport: "ready"
+        )
+        account.workItemsStore.merge(seed)
+
+        // Cancel in-flight loadWorkItem and verify busyItemIDs clears immediately so stop succeeds
+        let loadTask = Task { await account.loadWorkItem(id: "wi-cancel") }
+        var arrivals = started.stream.makeAsyncIterator()
+        try #require(await arrivals.next() != nil)
+        #expect(account.workItemsStore.busyItemIDs.contains("wi-cancel"))
+        loadTask.cancel()
+        await loadTask.value
+        #expect(!account.workItemsStore.busyItemIDs.contains("wi-cancel"))
+
+        // Equal-timestamp list update omitting Lead fields must preserve them
+        let sparseSameTimestamp = WorkItem(
+            id: "wi-cancel", title: "进行中", status: "open", updatedAt: "2026-12-26T01:00:00Z",
+            origin: "delegated"
+        )
+        account.workItemsStore.merge(sparseSameTimestamp)
+        #expect(account.workItemsStore.detailsByID["wi-cancel"]?.lastEvidence == "cached evidence")
+        #expect(account.workItemsStore.detailsByID["wi-cancel"]?.model == "claude-opus-4-6")
+
+        // Equal-timestamp overview snapshot must NOT falsely mark enriched item as supersededByLive
+        let customStageAttention = WorkItem(
+            id: "wi-overview", title: "需关注", status: "open", updatedAt: "2026-12-26T01:00:00Z",
+            stage: "working", attention: "请确认", origin: "delegated", model: "claude-opus-4-6"
+        )
+        account.workItemsStore.merge(customStageAttention)
+        let sparseOverview = WorkItem(
+            id: "wi-overview", title: "需关注", status: "open", updatedAt: "2026-12-26T01:00:00Z",
+            stage: "working", attention: "请确认", origin: "delegated"
+        )
+        account.workItemsStore.applyOverview([sparseOverview])
+        #expect(account.workItemsStore.needsMeItems.contains(where: { $0.id == "wi-overview" }))
+        #expect(account.workItemsStore.detailsByID["wi-overview"]?.model == "claude-opus-4-6")
+
+        // Strictly newer sparse WS update preserves immutable model/effort while NOT resurrecting old lastEvidence
+        let newerSparse = WorkItem(
+            id: "wi-cancel", title: "进行中", status: "open", updatedAt: "2026-12-26T01:30:00Z",
+            stage: "working", origin: "delegated"
+        )
+        account.workItemsStore.merge(newerSparse)
+        #expect(account.workItemsStore.detailsByID["wi-cancel"]?.model == "claude-opus-4-6")
+        #expect(account.workItemsStore.detailsByID["wi-cancel"]?.effort == "high")
+        #expect(account.workItemsStore.detailsByID["wi-cancel"]?.lastEvidence == nil)
+
+        // Initial detail load racing a newer WS update still seeds empty recentMessagesByID (deduplicated)
+        _ = await account.workItemsStore.requestDetail(id: "wi-cancel", scope: account.taskScope) {
+            WorkItemDetailPayload(
+                item: WorkItem(id: "wi-cancel", title: "稍早详情", status: "open", updatedAt: "2026-12-26T01:20:00Z"),
+                recentMessages: [
+                    WorkItemMessageExcerpt(id: "seed-1", role: "assistant", senderName: "Worker", text: "首条消息", timestamp: "2026-12-26T01:15:00Z"),
+                    WorkItemMessageExcerpt(id: "seed-1", role: "assistant", senderName: "Worker", text: "重复消息", timestamp: "2026-12-26T01:15:00Z"),
+                ]
+            )
+        }
+        #expect(account.workItemsStore.recentMessagesByID["wi-cancel"]?.map(\.id) == ["seed-1"])
+
+        // Seed newer messages, then deliver a strictly stale detail response — must NOT overwrite recentMessagesByID
+        let freshMessages = [WorkItemMessageExcerpt(id: "fresh-1", role: "assistant", senderName: "Worker", text: "最新消息", timestamp: "2026-12-26T01:59:00Z")]
+        _ = await account.workItemsStore.requestDetail(id: "wi-cancel", scope: account.taskScope) {
+            WorkItemDetailPayload(
+                item: WorkItem(id: "wi-cancel", title: "较新", status: "open", updatedAt: "2026-12-26T01:59:00Z"),
+                recentMessages: freshMessages
+            )
+        }
+        #expect(account.workItemsStore.recentMessagesByID["wi-cancel"]?.map(\.id) == ["fresh-1"])
+
+        _ = await account.workItemsStore.requestDetail(id: "wi-cancel", scope: account.taskScope) {
+            WorkItemDetailPayload(
+                item: WorkItem(id: "wi-cancel", title: "陈旧", status: "open", updatedAt: "2026-12-26T00:10:00Z"),
+                recentMessages: [WorkItemMessageExcerpt(id: "stale-1", role: "assistant", senderName: "Worker", text: "旧消息", timestamp: "2026-12-26T00:10:00Z")]
+            )
+        }
+        #expect(account.workItemsStore.recentMessagesByID["wi-cancel"]?.map(\.id) == ["fresh-1"])
+
+        // actOnWorkItem updates the item while preserving already-loaded recentMessagesByID
+        let outcome = await account.actOnWorkItem(seed, approve: false)
+        #expect(outcome == .succeeded)
+        #expect(account.workItemsStore.detailsByID["wi-cancel"]?.outcome == "stopped")
+        #expect(account.workItemsStore.recentMessagesByID["wi-cancel"]?.map(\.id) == ["fresh-1"])
+
+        await account.close(reason: .cancelled).value
+    }
+
+    // MARK: - WorkspaceMemoryScreenModel Auto Dream
+
+    @Test("loadDreamStatus 成功加载且不影响记忆列表；403/404/503 静默隐藏且不报列表错误", arguments: [403, 404, 503])
+    func dreamStatusLoadAndGracefulDegradation(statusCode: Int) async throws {
+        let suite = "hc-dream-model-\(UUID())"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let dreamRequests = LockedBox(0)
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { request in
+            let path = request.url?.path.removingPercentEncoding ?? ""
+            if path.hasSuffix("/dream") {
+                dreamRequests.withLock { $0 += 1 }
+                return (statusCode, #"{"error":"unavailable"}"#)
+            }
+            return (200, #"{"items":[{"id":"mem-1","kind":"fact","title":"保留记忆","content":"正常展示"}]}"#)
+        }
+        let account = try makeAccount(transport: transport, defaults: defaults)
+        let model = WorkspaceMemoryScreenModel()
+
+        await model.load(for: account, workspaceJid: "web:alpha")
+        await model.loadDreamStatus(for: account, workspaceJid: "web:alpha")
+        #expect(model.items.map(\.id) == ["mem-1"])
+        #expect(model.errorMessage == nil)
+        #expect(model.dreamStatus == nil)
+        #expect(dreamRequests.value == 1)
+
+        // Second non-forced load does not re-probe unavailable dream endpoint
+        await model.loadDreamStatus(for: account, workspaceJid: "web:alpha")
+        #expect(dreamRequests.value == 1)
+
+        // Forced refresh recovers when endpoint comes online
+        transport.statusBodyHandler = { request in
+            let path = request.url?.path.removingPercentEncoding ?? ""
+            if path.hasSuffix("/dream") {
+                dreamRequests.withLock { $0 += 1 }
+                return (200, #"{"workspaceJid":"web:alpha","config":{"enabled":true,"mode":"auto","minHours":24,"minSessions":3},"state":{"lastConsolidatedAt":"2026-12-25T10:00:00Z","lastStatus":"changed","running":false},"runs":[]}"#)
+            }
+            return (200, #"{"items":[{"id":"mem-1","kind":"fact","title":"保留记忆","content":"正常展示"}]}"#)
+        }
+        await model.loadDreamStatus(for: account, workspaceJid: "web:alpha", force: true)
+        #expect(dreamRequests.value == 2)
+        #expect(model.dreamStatus?.config.enabled == true)
+        #expect(model.dreamStatus?.effectiveStatus == .changed)
+        #expect(model.errorMessage == nil)
+        await account.close(reason: .cancelled).value
+    }
+
+    @Test("loadDreamStatus 遇到 500 时静默降级不阻塞主记忆列表，切换工作区清空旧状态")
+    func dreamStatusServerErrorAndWorkspaceSwitchIsolation() async throws {
+        let suite = "hc-dream-switch-\(UUID())"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { request in
+            let path = request.url?.path.removingPercentEncoding ?? ""
+            if path == "/api/memory/workspaces/web:alpha/dream" {
+                return (200, #"{"workspaceJid":"web:alpha","config":{"enabled":true,"mode":"propose"},"state":{"lastStatus":"no_change","running":false},"runs":[]}"#)
+            }
+            if path == "/api/memory/workspaces/web:beta/dream" {
+                return (500, #"{"error":"boom"}"#)
+            }
+            return (200, #"{"items":[{"id":"mem-beta","kind":"decision","title":"Beta 记忆","content":"ok"}]}"#)
+        }
+        let account = try makeAccount(transport: transport, defaults: defaults)
+        let model = WorkspaceMemoryScreenModel()
+
+        await model.loadDreamStatus(for: account, workspaceJid: "web:alpha")
+        #expect(model.dreamStatus?.workspaceJid == "web:alpha")
+
+        await model.load(for: account, workspaceJid: "web:beta")
+        await model.loadDreamStatus(for: account, workspaceJid: "web:beta")
+        #expect(model.items.map(\.id) == ["mem-beta"])
+        #expect(model.dreamStatus == nil)
+        #expect(model.errorMessage == nil)
+        await account.close(reason: .cancelled).value
+    }
+
+    @Test("loadDreamStatus 在途切换工作区或关闭账号时丢弃迟到旧响应")
+    func dreamStatusInFlightWorkspaceSwitchDiscardsStaleResponse() async throws {
+        let suite = "hc-dream-inflight-\(UUID())"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        let started = AsyncStream.makeStream(of: Void.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            release.continuation.finish()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { request in
+            let path = request.url?.path.removingPercentEncoding ?? ""
+            if path == "/api/memory/workspaces/web:slow/dream" {
+                started.continuation.yield(())
+                for await _ in release.stream { break }
+                return (200, #"{"workspaceJid":"web:slow","config":{"enabled":true,"mode":"auto"},"state":{"lastStatus":"changed","running":false},"runs":[]}"#)
+            }
+            return (200, #"{"workspaceJid":"web:fast","config":{"enabled":true,"mode":"propose"},"state":{"lastStatus":"no_change","running":false},"runs":[]}"#)
+        }
+        let account = try makeAccount(transport: transport, defaults: defaults)
+        let model = WorkspaceMemoryScreenModel()
+
+        let pendingSlow = Task { await model.loadDreamStatus(for: account, workspaceJid: "web:slow") }
+        var arrivals = started.stream.makeAsyncIterator()
+        try #require(await arrivals.next() != nil)
+
+        await model.loadDreamStatus(for: account, workspaceJid: "web:fast")
+        release.continuation.finish()
+        await pendingSlow.value
+
+        #expect(model.target?.workspaceJid == "web:fast")
+        #expect(model.dreamStatus?.workspaceJid == "web:fast")
+        #expect(model.dreamStatus?.config.mode == .propose)
+        #expect(!model.isLoadingDreamStatus)
+        await account.close(reason: .cancelled).value
+    }
+
+    @Test("loadDreamStatus 支持在途取消与关闭账号丢弃迟到响应")
+    func dreamStatusCancellationAndAccountCloseDiscardStaleResponse() async throws {
+        let suite = "hc-dream-cancel-close-\(UUID())"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        let cancelStarted = AsyncStream.makeStream(of: Void.self)
+        let cancelHold = AsyncStream.makeStream(of: Void.self)
+        let closeStarted = AsyncStream.makeStream(of: Void.self)
+        let closeRelease = AsyncStream.makeStream(of: Void.self)
+        defer {
+            cancelStarted.continuation.finish()
+            cancelHold.continuation.finish()
+            closeStarted.continuation.finish()
+            closeRelease.continuation.finish()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { request in
+            let path = request.url?.path.removingPercentEncoding ?? ""
+            if path == "/api/memory/workspaces/web:cancel/dream" {
+                cancelStarted.continuation.yield(())
+                for await _ in cancelHold.stream { break }
+                try Task.checkCancellation()
+                return (200, #"{"workspaceJid":"web:cancel","config":{"enabled":true,"mode":"auto"},"state":{"lastStatus":"changed","running":false},"runs":[]}"#)
+            }
+            closeStarted.continuation.yield(())
+            for await _ in closeRelease.stream { break }
+            return (200, #"{"workspaceJid":"web:close","config":{"enabled":true,"mode":"auto"},"state":{"lastStatus":"changed","running":false},"runs":[]}"#)
+        }
+        let account = try makeAccount(transport: transport, defaults: defaults)
+        let model = WorkspaceMemoryScreenModel()
+
+        // 1. Mid-flight task cancellation exits immediately and clears loading state
+        let cancelledTask = Task { await model.loadDreamStatus(for: account, workspaceJid: "web:cancel") }
+        var cancelArrivals = cancelStarted.stream.makeAsyncIterator()
+        try #require(await cancelArrivals.next() != nil)
+        cancelledTask.cancel()
+        await cancelledTask.value
+        #expect(model.dreamStatus == nil)
+        #expect(!model.isLoadingDreamStatus)
+
+        // 2. Account closing mid-flight discards late response
+        let closeTask = Task { await model.loadDreamStatus(for: account, workspaceJid: "web:close") }
+        var closeArrivals = closeStarted.stream.makeAsyncIterator()
+        try #require(await closeArrivals.next() != nil)
+        let closing = account.close(reason: .cancelled)
+        closeRelease.continuation.finish()
+        await closeTask.value
+        await closing.value
+        #expect(model.dreamStatus == nil)
+        #expect(!model.isLoadingDreamStatus)
+    }
+
+    // MARK: - MemoryAutoDreamBannerPresentation Mapping
+
+    @Test("Auto Dream 视图状态映射覆盖全部运行结果、开关模式与熔断原因")
+    func autoDreamBannerPresentationMapsAllStates() {
+        let running = WorkspaceMemoryDreamStatus(
+            workspaceJid: "web:1",
+            config: MemoryDreamConfig(enabled: true, mode: .auto),
+            state: MemoryDreamStateSnapshot(lastStatus: .changed, running: true),
+            metrics: MemoryDreamMetrics(gate: MemoryDreamGateDecision(allowed: false, reason: "conversation_busy")),
+            runs: [MemoryDreamRunRecord(id: "old-run", status: .changed, summary: "上次已合并 2 条记忆")]
+        )
+        let pRunning = MemoryAutoDreamBannerPresentation.make(from: running)
+        #expect(pRunning.switchLabel == "已开启")
+        #expect(pRunning.modeLabel == "自动应用")
+        #expect(pRunning.statusLabel == "进行中")
+        #expect(pRunning.statusTone == .accent)
+        #expect(pRunning.showsActivityDot == true)
+        #expect(pRunning.detailCaption == "正在整理工作区记忆…")
+
+        let changed = WorkspaceMemoryDreamStatus(
+            workspaceJid: "web:1",
+            config: MemoryDreamConfig(enabled: true, mode: .propose),
+            state: MemoryDreamStateSnapshot(lastConsolidatedAt: "2026-12-25T16:30:00Z", lastStatus: .changed),
+            runs: [MemoryDreamRunRecord(id: "r1", status: .changed, summary: "合并 2 条重复记忆")]
+        )
+        let pChanged = MemoryAutoDreamBannerPresentation.make(from: changed)
+        #expect(pChanged.modeLabel == "提议确认")
+        #expect(pChanged.statusLabel == "已整理")
+        #expect(pChanged.statusTone == .success)
+        #expect(pChanged.detailCaption == "合并 2 条重复记忆")
+
+        let noChange = WorkspaceMemoryDreamStatus(
+            workspaceJid: "web:1",
+            config: MemoryDreamConfig(enabled: false, mode: .auto),
+            state: MemoryDreamStateSnapshot(lastStatus: .noChange),
+            metrics: MemoryDreamMetrics(gate: MemoryDreamGateDecision(allowed: false, reason: "disabled"))
+        )
+        let pNoChange = MemoryAutoDreamBannerPresentation.make(from: noChange)
+        #expect(pNoChange.switchLabel == "已关闭")
+        #expect(pNoChange.statusLabel == "无变更")
+        #expect(pNoChange.statusTone == .neutral)
+        #expect(pNoChange.detailCaption == "自动整理已关闭")
+
+        let blocked = WorkspaceMemoryDreamStatus(
+            workspaceJid: "web:1",
+            config: MemoryDreamConfig(enabled: true, mode: .auto),
+            state: MemoryDreamStateSnapshot(lastStatus: .blocked, lastReason: "超过 40% 移除阈值")
+        )
+        let pBlocked = MemoryAutoDreamBannerPresentation.make(from: blocked)
+        #expect(pBlocked.statusLabel == "熔断阻塞")
+        #expect(pBlocked.statusTone == .warning)
+        #expect(pBlocked.detailCaption == "超过 40% 移除阈值")
+
+        let failed = WorkspaceMemoryDreamStatus(
+            workspaceJid: "web:1",
+            config: MemoryDreamConfig(enabled: true, mode: .auto),
+            state: MemoryDreamStateSnapshot(lastStatus: .failed),
+            runs: [MemoryDreamRunRecord(id: "older-ok", status: .changed, summary: "上次已成功合并")]
+        )
+        let pFailed = MemoryAutoDreamBannerPresentation.make(from: failed)
+        #expect(pFailed.statusLabel == "失败")
+        #expect(pFailed.statusTone == .danger)
+        #expect(pFailed.detailCaption?.contains("失败") == true)
+        #expect(pFailed.detailCaption != "上次已成功合并")
+
+        let blockedWhitespaceReason = WorkspaceMemoryDreamStatus(
+            workspaceJid: "web:1",
+            config: MemoryDreamConfig(enabled: true, mode: .auto),
+            state: MemoryDreamStateSnapshot(lastStatus: .blocked, lastReason: "   "),
+            runs: [MemoryDreamRunRecord(id: "r-blk", status: .blocked, reason: "超过高变动保护阈值")]
+        )
+        let pBlockedFallback = MemoryAutoDreamBannerPresentation.make(from: blockedWhitespaceReason)
+        #expect(pBlockedFallback.detailCaption == "超过高变动保护阈值")
+
+        let unknownFuture = WorkspaceMemoryDreamStatus(
+            workspaceJid: "web:1",
+            config: MemoryDreamConfig(enabled: true, mode: .unknown),
+            state: MemoryDreamStateSnapshot(lastConsolidatedAt: "2026-12-25T16:30:00Z", lastStatus: .unknown)
+        )
+        let pUnknown = MemoryAutoDreamBannerPresentation.make(from: unknownFuture)
+        #expect(pUnknown.statusLabel == "状态未知")
+        #expect(pUnknown.modeLabel == "自定义模式")
+
+        let neverRan = WorkspaceMemoryDreamStatus(workspaceJid: "web:1")
+        let pNever = MemoryAutoDreamBannerPresentation.make(from: neverRan)
+        #expect(pNever.statusLabel == "尚未整理")
+        #expect(pNever.lastConsolidatedText == "尚未整理")
+    }
+}

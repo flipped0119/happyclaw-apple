@@ -83,11 +83,14 @@ struct MarkdownProseText: View {
                         quoteDepth: quoteDepth
                     )
                 case let .block(.table(_, headers, rows)):
-                    if MarkdownImageExtractor.containsImage(in: headers, rows: rows) {
+                    if !HCMarkdownTablePolicy.hasRenderableColumns(headers: headers, rows: rows) {
+                        NativeMarkdownTable(headers: headers, rows: rows, exportMode: false)
+                    } else if MarkdownImageExtractor.containsImage(in: headers, rows: rows) {
                         NativeMarkdownTable(headers: headers, rows: rows, exportMode: false)
                     } else {
                         // A wide table scrolls sideways itself: swipe-to-quote must leave drags on it alone.
                         ScrollView(.horizontal) { HCNativeTable(headers: headers, rows: rows) }
+                            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                             .hcExcludedFromSwipeToQuote()
                     }
                 case let .block(block):
@@ -197,6 +200,7 @@ struct MarkdownProseText: View {
 /// from the process-wide cache; only the open block re-parses on each delta.
 struct MarkdownBlockView: View, Equatable {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.displayScale) private var displayScale
     #if DEBUG
     @Environment(\.renderProbeScope) private var probeScope
     #endif
@@ -319,10 +323,32 @@ struct MarkdownBlockView: View, Equatable {
             NativeMarkdownTable(headers: headers, rows: rows, exportMode: exportMode)
         case .codeBlock(_, let language, let code):
             if exportMode {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(language).font(.caption).foregroundStyle(palette.textMuted)
-                    HighlightedCodeText(code: code, language: language).font(palette.codeFont)
-                }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(palette.codeBackground)
+                if HCMermaidParser.isMermaidLanguage(language),
+                   let diagram = cachedMermaidDiagramForExport(code) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(HCMermaidDisplayPolicy.cardTitle(from: HCMermaidParser.diagramKindTitle(code)))
+                            .font(.caption)
+                            .foregroundStyle(palette.textMuted)
+                        diagram.swiftUIImage
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                            .frame(maxWidth: diagram.logicalSize.width, alignment: .leading)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.codeBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 4), style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 4), style: .continuous)
+                            .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.7)
+                    )
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(language).font(.caption).foregroundStyle(palette.textMuted)
+                        HighlightedCodeText(code: code, language: language).font(palette.codeFont)
+                    }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(palette.codeBackground)
+                }
             } else if HCMermaidParser.isMermaidLanguage(language) {
                 HCMermaidDiagramCard(source: code, isStreaming: isStreaming && !sealed)
             } else {
@@ -371,6 +397,33 @@ struct MarkdownBlockView: View, Equatable {
                 }
             }
         }
+    }
+
+    private func cachedMermaidDiagramForExport(_ code: String) -> HCMermaidRenderedDiagram? {
+        let theme = HCMermaidTheme.from(palette: palette)
+        let preferredScale: CGFloat
+        #if canImport(UIKit)
+        preferredScale = max(1.0, displayScale)
+        #else
+        preferredScale = WebKitMermaidRenderPage.density
+        #endif
+        if let hit = HCMermaidRenderer.shared.cachedDiagram(
+            source: code,
+            theme: theme,
+            maxWidth: HCMermaidRenderer.defaultMaxWidth,
+            fontSize: HCMermaidRenderer.defaultFontSize,
+            scale: preferredScale
+        ) {
+            return hit
+        }
+        guard abs(preferredScale - HCMermaidRenderer.defaultRenderScale) > 0.05 else { return nil }
+        return HCMermaidRenderer.shared.cachedDiagram(
+            source: code,
+            theme: theme,
+            maxWidth: HCMermaidRenderer.defaultMaxWidth,
+            fontSize: HCMermaidRenderer.defaultFontSize,
+            scale: HCMermaidRenderer.defaultRenderScale
+        )
     }
 
     @ViewBuilder
@@ -471,9 +524,7 @@ struct MarkdownCodeBlockView: View {
                 }
             })
 
-            if HCMermaidParser.isMermaidLanguage(language) {
-                MarkdownSourceFallback(source: code, title: "Mermaid 源码", browserURL: browserURL).padding(12)
-            } else if palette.wrapsCodeLines {
+            if palette.wrapsCodeLines {
                 codeBodyView(collapsed: collapsed)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)

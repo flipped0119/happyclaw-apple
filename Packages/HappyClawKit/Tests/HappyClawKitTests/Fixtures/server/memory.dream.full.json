@@ -1,0 +1,64 @@
+{
+  "_source": "flipped0119/happyclaw prod (d2cbbb94, src/routes/memory.ts GET /api/memory/workspaces/:workspaceJid/dream)",
+  "workspaceJid": "web:home-u1",
+  "config": {
+    "enabled": true,
+    "mode": "propose",
+    "minHours": 24,
+    "minSessions": 3
+  },
+  "state": {
+    "lastConsolidatedAt": "2026-12-25T16:30:00.000Z",
+    "lastMessageTimestamp": "2026-12-25T16:28:12.000Z",
+    "lastStoreRevision": 18,
+    "lastStatus": "changed",
+    "lastReason": null,
+    "lastRunId": "dream_run_42",
+    "running": false
+  },
+  "metrics": {
+    "activeMemoryCount": 24,
+    "directoryChars": 4120,
+    "directoryMaxEntries": 200,
+    "directoryMaxChars": 25000,
+    "currentStoreRevision": 21,
+    "pendingSessions": 2,
+    "pendingOwnerMessages": 14,
+    "workspaceBusy": false,
+    "gate": {
+      "allowed": false,
+      "reason": "insufficient_sessions",
+      "nextEligibleAt": "2026-12-26T16:30:00.000Z"
+    }
+  },
+  "runs": [
+    {
+      "id": "dream_run_42",
+      "workspaceJid": "web:home-u1",
+      "trigger": "scheduled",
+      "status": "changed",
+      "reason": null,
+      "model": "claude-sonnet-4-6",
+      "startedAt": "2026-12-25T16:29:10.000Z",
+      "finishedAt": "2026-12-25T16:30:00.000Z",
+      "summary": "合并 2 条重复事实，标记 1 条过期待办。",
+      "stats": {
+        "activeBefore": 25,
+        "activeAfter": 24,
+        "sessionsScanned": 4,
+        "messagesInspected": 38,
+        "created": 1,
+        "updated": 2,
+        "superseded": 1,
+        "forgotten": 0,
+        "proposed": 3,
+        "droppedInvalid": 0,
+        "droppedUnverified": 0,
+        "circuitBroken": false
+      },
+      "operations": [],
+      "undoState": "available",
+      "undoneAt": null
+    }
+  ]
+}

@@ -1,0 +1,78 @@
+{
+  "_source": "flipped0119/happyclaw prod (d2cbbb94, src/routes/work-items.ts GET /api/work-items/:id?includeMessages=1&messageLimit=10)",
+  "item": {
+    "id": "wi_lead_detail_1",
+    "seq": 21,
+    "workspaceJid": "web:ws-lead",
+    "workspaceFolder": "ws-lead",
+    "channelJid": "web:ws-lead#agent:s_lead",
+    "agentId": "s_worker_21",
+    "title": "补齐 Lead 模式单测与验证证据",
+    "sourceMessageId": "delegate:a45e859e",
+    "sourceRouteJid": "web:ws-lead",
+    "origin": "delegated",
+    "originAgentId": "s_lead",
+    "originInputId": "msg_lead_12",
+    "mandate": {
+      "strength": "explicit",
+      "requesterImId": null,
+      "requesterName": "Alice",
+      "requesterListed": true,
+      "requesterIsOwner": true,
+      "matchedRules": [],
+      "settingsVersion": 0,
+      "writable": true,
+      "delegationDepth": 2
+    },
+    "status": "ended",
+    "outcome": "completed",
+    "lastReport": "ready",
+    "lastSummary": "已完成全部模型与策略层单测，CI 守卫全部通过。",
+    "lastEvidence": "bash ci/run_all_tests.sh -> 8/8 SwiftPM packages passed (0 failures)",
+    "evidenceStatus": "present",
+    "artifacts": [
+      "Packages/HappyClawKit/Sources/HappyClawKit/WorkItemModels.swift",
+      "Packages/HappyClawCore/Sources/HappyClawCore/WorkItemDigestPolicy.swift"
+    ],
+    "attention": null,
+    "attentionMessageId": null,
+    "approvedAt": null,
+    "createdAt": "2026-12-26T00:10:00.000Z",
+    "updatedAt": "2026-12-26T00:25:00.000Z",
+    "endedAt": "2026-12-26T00:25:00.000Z",
+    "stage": "ended",
+    "workspaceName": "HappyClaw Apple",
+    "channelName": null,
+    "originSessionName": "主对话 · Lead 调度",
+    "model": "claude-opus-4-6",
+    "effort": "high"
+  },
+  "events": [
+    {
+      "id": 101,
+      "workItemId": "wi_lead_detail_1",
+      "kind": "report",
+      "state": "ready",
+      "text": "已完成全部模型与策略层单测，CI 守卫全部通过。",
+      "triggerMessageId": null,
+      "createdAt": "2026-12-26T00:25:00.000Z"
+    }
+  ],
+  "subscriptions": [],
+  "recentMessages": [
+    {
+      "id": "wmsg_1",
+      "role": "user",
+      "senderName": "HappyClaw",
+      "text": "请在隔离 worktree 中完成 WorkItem Lead 字段解码与分组策略。",
+      "timestamp": "2026-12-26T00:10:05.000Z"
+    },
+    {
+      "id": "wmsg_2",
+      "role": "assistant",
+      "senderName": "Worker",
+      "text": "已完成编码并运行全量单测，全部通过，已通过 work_report 提交验证证据。",
+      "timestamp": "2026-12-26T00:24:55.000Z"
+    }
+  ]
+}

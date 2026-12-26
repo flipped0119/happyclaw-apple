@@ -14,6 +14,8 @@ struct WorkItemFoldCallbacks {
     /// Called after the user confirmed.
     let onStopChild: (WorkItemChildRowViewState) -> Void
     let onOpenQueue: () -> Void
+    /// Non-blocking touch-down prefetch hook for worker child sessions.
+    var onPrefetchChild: (@MainActor (WorkItemChildRowViewState) -> Void)? = nil
 }
 
 enum WorkItemFoldMetrics {
@@ -22,10 +24,44 @@ enum WorkItemFoldMetrics {
     static let cardLineHeight: CGFloat = 40
 }
 
+/// Pure content of a work-item fold line (without `List` swipe/context modifiers), wrapped in an
+/// `HStack` so SwiftUI `List` sees one concrete row type inside `SessionFeedListRow`.
+struct WorkItemFoldEntryContentView: View {
+    let state: WorkItemFoldEntryViewState
+    let palette: HappyClawPalette
+    var isCompactDesktop = false
+    var showsSelection = true
+    let callbacks: WorkItemFoldCallbacks
+
+    var body: some View {
+        HStack(spacing: 0) {
+            switch state {
+            case .disclosure(let disclosure):
+                WorkItemDisclosureLine(state: disclosure, palette: palette, isCompactDesktop: isCompactDesktop) {
+                    callbacks.onToggleFold(disclosure.parentRowId)
+                }
+            case .child(let child):
+                WorkItemChildRowContent(
+                    state: child,
+                    palette: palette,
+                    isCompactDesktop: isCompactDesktop,
+                    tintsSelection: showsSelection,
+                    callbacks: callbacks
+                )
+            case .endedToggle(let toggle):
+                WorkItemEndedToggleLine(state: toggle, palette: palette, isCompactDesktop: isCompactDesktop) {
+                    callbacks.onToggleEnded(toggle.parentRowId)
+                }
+            }
+        }
+    }
+}
+
 /// One fold line: the "后台任务 N" disclosure, a worker child row, or "已结束 N".
 ///
 /// Lines sit indented under the parent's title, so the group reads as a tree. Like the conversation
-/// rows they take only `Equatable` values and callbacks.
+/// rows they take only `Equatable` values and callbacks. Wrapped in `HStack` so even standalone
+/// callers inside a `List` keep one fixed row view type.
 struct WorkItemFoldEntryView: View, Equatable {
     let state: WorkItemFoldEntryViewState
     let palette: HappyClawPalette
@@ -40,19 +76,21 @@ struct WorkItemFoldEntryView: View, Equatable {
     }
 
     var body: some View {
-        switch state {
-        case .disclosure(let disclosure):
-            WorkItemDisclosureLine(state: disclosure, palette: palette, isCompactDesktop: isCompactDesktop) {
-                callbacks.onToggleFold(disclosure.parentRowId)
-            }
-        case .child(let child):
-            WorkItemChildRow(
-                state: child, palette: palette, isCompactDesktop: isCompactDesktop,
-                tintsSelection: showsSelection, callbacks: callbacks
-            )
-        case .endedToggle(let toggle):
-            WorkItemEndedToggleLine(state: toggle, palette: palette, isCompactDesktop: isCompactDesktop) {
-                callbacks.onToggleEnded(toggle.parentRowId)
+        HStack(spacing: 0) {
+            switch state {
+            case .disclosure(let disclosure):
+                WorkItemDisclosureLine(state: disclosure, palette: palette, isCompactDesktop: isCompactDesktop) {
+                    callbacks.onToggleFold(disclosure.parentRowId)
+                }
+            case .child(let child):
+                WorkItemChildRow(
+                    state: child, palette: palette, isCompactDesktop: isCompactDesktop,
+                    tintsSelection: showsSelection, callbacks: callbacks
+                )
+            case .endedToggle(let toggle):
+                WorkItemEndedToggleLine(state: toggle, palette: palette, isCompactDesktop: isCompactDesktop) {
+                    callbacks.onToggleEnded(toggle.parentRowId)
+                }
             }
         }
     }
@@ -187,17 +225,17 @@ struct WorkItemEndedToggleLine: View {
     }
 }
 
-/// A folded worker: status icon · #N · title … status word · time, plus the waiting question or
-/// the latest summary while the task is unfinished. Tapping opens the worker session.
-struct WorkItemChildRow: View {
+/// Pure button + label content for a folded worker row, without `List` swipe/context modifiers.
+struct WorkItemChildRowContent: View {
     let state: WorkItemChildRowViewState
     let palette: HappyClawPalette
     let isCompactDesktop: Bool
     let tintsSelection: Bool
     let callbacks: WorkItemFoldCallbacks
-    @State private var isConfirmingStop = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var showsSelection: Bool { state.isSelected && tintsSelection }
+    private var lineLimit: Int { dynamicTypeSize.isAccessibilitySize ? 2 : 1 }
 
     var body: some View {
         Button {
@@ -216,52 +254,9 @@ struct WorkItemChildRow: View {
         .accessibilityHint(state.accessibilityHint)
         .accessibilityAddTraits(showsSelection ? .isSelected : [])
         .accessibilityIdentifier(state.accessibilityId)
-        .workItemFoldCell(palette: palette)
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if state.canStop {
-                Button {
-                    isConfirmingStop = true
-                } label: {
-                    Label(state.isBusy ? "处理中" : "停止", systemImage: "stop.circle.fill")
-                }
-                .tint(.red)
-                .disabled(state.isBusy)
-            }
-        }
-        .contextMenu {
-            Button {
-                callbacks.onOpenChild(state)
-            } label: {
-                Label("打开任务会话", systemImage: "bubble.left.and.text.bubble.right")
-            }
-            if state.canStop {
-                Button(role: .destructive) {
-                    isConfirmingStop = true
-                } label: {
-                    Label(state.isBusy ? "处理中…" : "停止任务", systemImage: "stop.circle")
-                }
-                .disabled(state.isBusy)
-            }
-            Divider()
-            Button {
-                callbacks.onOpenQueue()
-            } label: {
-                Label("查看全部后台任务", systemImage: "square.stack.3d.up")
-            }
-        }
-        .confirmationDialog(
-            "停止后台任务「\(state.title)」？",
-            isPresented: $isConfirmingStop,
-            titleVisibility: .visible
-        ) {
-            Button("停止任务", role: .destructive) {
-                HCHaptics.medium()
-                callbacks.onStopChild(state)
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("将中止该 Worker 会话的执行并标记任务为已停止。")
-        }
+        .hcSessionRowPressPrefetch(callbacks.onPrefetchChild.map { prefetch in
+            { @MainActor in prefetch(state) }
+        })
     }
 
     private var toneColor: Color {
@@ -284,8 +279,6 @@ struct WorkItemChildRow: View {
                   : Color.clear)
     }
 
-    /// iPhone / iPad: `icon #N title … time`; an unfinished task adds `status · question or
-    /// summary` below, an ended one puts its quiet status word before the time.
     private var cardLabel: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             FoldLeadColumn(isCompactDesktop: false) { unreadDot }
@@ -294,7 +287,6 @@ struct WorkItemChildRow: View {
         .frame(minHeight: WorkItemFoldMetrics.cardLineHeight)
     }
 
-    /// The unread cue in the parent's status-dot column (the title stays aligned).
     @ViewBuilder
     private var unreadDot: some View {
         if state.isUnread {
@@ -304,9 +296,6 @@ struct WorkItemChildRow: View {
             Color.clear.frame(height: 1)
         }
     }
-
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    private var lineLimit: Int { dynamicTypeSize.isAccessibilitySize ? 2 : 1 }
 
     private var cardContent: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -354,7 +343,6 @@ struct WorkItemChildRow: View {
         .background(selectionBackground.padding(.horizontal, -4))
     }
 
-    /// Mac sidebar: the dense single line; the status word replaces the time while unfinished.
     private var compactLabel: some View {
         HStack(alignment: .center, spacing: 5) {
             FoldLeadColumn(isCompactDesktop: true) { unreadDot }
@@ -388,5 +376,72 @@ struct WorkItemChildRow: View {
         .frame(minHeight: 26)
         .padding(.horizontal, 8)
         .background(selectionBackground)
+    }
+}
+
+/// A folded worker: status icon · #N · title … status word · time, plus the waiting question or
+/// the latest summary while the task is unfinished. Tapping opens the worker session.
+struct WorkItemChildRow: View {
+    let state: WorkItemChildRowViewState
+    let palette: HappyClawPalette
+    let isCompactDesktop: Bool
+    let tintsSelection: Bool
+    let callbacks: WorkItemFoldCallbacks
+    @State private var isConfirmingStop = false
+
+    var body: some View {
+        WorkItemChildRowContent(
+            state: state,
+            palette: palette,
+            isCompactDesktop: isCompactDesktop,
+            tintsSelection: tintsSelection,
+            callbacks: callbacks
+        )
+        .workItemFoldCell(palette: palette)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if state.canStop {
+                Button {
+                    isConfirmingStop = true
+                } label: {
+                    Label(state.isBusy ? "处理中" : "停止", systemImage: "stop.circle.fill")
+                }
+                .tint(.red)
+                .disabled(state.isBusy)
+            }
+        }
+        .contextMenu {
+            Button {
+                callbacks.onOpenChild(state)
+            } label: {
+                Label("打开任务会话", systemImage: "bubble.left.and.text.bubble.right")
+            }
+            if state.canStop {
+                Button(role: .destructive) {
+                    isConfirmingStop = true
+                } label: {
+                    Label(state.isBusy ? "处理中…" : "停止任务", systemImage: "stop.circle")
+                }
+                .disabled(state.isBusy)
+            }
+            Divider()
+            Button {
+                callbacks.onOpenQueue()
+            } label: {
+                Label("查看全部后台任务", systemImage: "square.stack.3d.up")
+            }
+        }
+        .confirmationDialog(
+            "停止后台任务「\(state.title)」？",
+            isPresented: $isConfirmingStop,
+            titleVisibility: .visible
+        ) {
+            Button("停止任务", role: .destructive) {
+                HCHaptics.medium()
+                callbacks.onStopChild(state)
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将中止该 Worker 会话的执行并标记任务为已停止。")
+        }
     }
 }

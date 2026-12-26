@@ -394,30 +394,26 @@ struct HCDirectoryRowActionsModifier: ViewModifier {
         }
     }
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        switch scope {
-        case .workspace, .session:
-            let resolved = scope.resolvedActions(handlers: handlers)
-            content
-                .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                    ForEach(resolved.leadingSwipe) { item in
-                        swipeButton(for: item)
-                    }
+        // Always attach the same modifier chain so `ForEach` rows never branch on `scope` and
+        // SwiftUI `List` stays lazy; `.disabled` produces empty action arrays (no swipe/menu).
+        let resolved = scope.resolvedActions(handlers: handlers)
+        content
+            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                ForEach(resolved.leadingSwipe) { item in
+                    swipeButton(for: item)
                 }
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    ForEach(resolved.trailingSwipe) { item in
-                        swipeButton(for: item)
-                    }
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                ForEach(resolved.trailingSwipe) { item in
+                    swipeButton(for: item)
                 }
-                .contextMenu {
-                    ForEach(resolved.contextMenu) { item in
-                        menuItem(for: item)
-                    }
+            }
+            .contextMenu {
+                ForEach(resolved.contextMenu) { item in
+                    menuItem(for: item)
                 }
-        case .disabled:
-            content
-        }
+            }
     }
 }
 

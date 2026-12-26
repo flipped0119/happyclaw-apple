@@ -62,18 +62,27 @@ struct ChatFreshRows: Equatable {
         }
     }
 
-    /// The ids of the new tail rows of `rendered` that should animate in: the unbroken run of unseen rows at
-    /// the end, each pending or stamped within `window`.
+    /// The row keys (`ChatRowKeys`) of the new tail rows of `rendered` that should animate in:
+    /// the unbroken run of unseen rows at the end, each pending or stamped within `window`.
+    /// Keyed by `ChatRowKeys` (`sendKey`) so replacing an optimistic bubble with its persisted
+    /// server row never triggers a second entrance animation (Alma PM-364).
     func freshIds<Messages: BidirectionalCollection<ChatMessage>>(
         in rendered: Messages, sessionKey: String?, isPending: (String) -> Bool, now: Date = Date()
     ) -> Set<String> {
+        freshIds(in: ChatRowKeys.keyed(rendered), sessionKey: sessionKey, isPending: isPending, now: now)
+    }
+
+    func freshIds<Keyed: BidirectionalCollection<KeyedChatMessage>>(
+        in keyed: Keyed, sessionKey: String?, isPending: (String) -> Bool, now: Date = Date()
+    ) -> Set<String> {
         guard sessionKey == self.sessionKey, !known.isEmpty else { return [] }
         var fresh: Set<String> = []
-        for message in rendered.reversed() {
-            guard !known.contains(message.id) else { break }
+        for row in keyed.reversed() {
+            let message = row.message
+            guard !known.contains(row.id) && !known.contains(message.id) else { break }
             let recent = isPending(message.id)
                 || Self.parse(message.displayTimestamp).map { now.timeIntervalSince($0) <= Self.window } ?? false
-            if recent { fresh.insert(message.id) }
+            if recent { fresh.insert(row.id) }
         }
         return fresh
     }

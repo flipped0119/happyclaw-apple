@@ -38,6 +38,7 @@ enum ChatPlainLinkDetector {
 
     static func clearCache() {
         linkedCache.removeAll()
+        ChatMessageMenuMetadataCache.shared.removeAll()
     }
 
     /// Full-width / CJK sentence punctuation that never belongs inside a bare autolink.
@@ -288,13 +289,71 @@ enum ChatPlainLinkDetector {
         return result
     }
 
+    private static let httpPrefix: [UInt8] = [0x68, 0x74, 0x74, 0x70, 0x3A, 0x2F, 0x2F]
+    private static let httpsPrefix: [UInt8] = [0x68, 0x74, 0x74, 0x70, 0x73, 0x3A, 0x2F, 0x2F]
+    private static let wwwPrefix: [UInt8] = [0x77, 0x77, 0x77, 0x2E]
+    private static let mailtoPrefix: [UInt8] = [0x6D, 0x61, 0x69, 0x6C, 0x74, 0x6F, 0x3A]
+    private static let telPrefix: [UInt8] = [0x74, 0x65, 0x6C, 0x3A]
+    private static let smsPrefix: [UInt8] = [0x73, 0x6D, 0x73, 0x3A]
+
+    /// Single-pass UTF-8 pre-filter: rejects prose with no explicit link prefix (`http://`,
+    /// `https://`, `www.`, `mailto:`, `tel:`, `sms:`) without 6 separate case-insensitive Unicode scans
+    /// or per-byte heap allocations.
     private static func mayContainPlainLink(_ text: String) -> Bool {
-        text.range(of: "http://", options: .caseInsensitive) != nil
-            || text.range(of: "https://", options: .caseInsensitive) != nil
-            || text.range(of: "www.", options: .caseInsensitive) != nil
-            || text.range(of: "mailto:", options: .caseInsensitive) != nil
-            || text.range(of: "tel:", options: .caseInsensitive) != nil
-            || text.range(of: "sms:", options: .caseInsensitive) != nil
+        let utf8 = text.utf8
+        guard utf8.count >= 4 else { return false }
+        var hasColon = false
+        var hasDot = false
+        for byte in utf8 {
+            if byte == 0x3A { hasColon = true; break } // ':'
+            if byte == 0x2E { hasDot = true }          // '.'
+        }
+        guard hasColon || hasDot else { return false }
+
+        @inline(__always)
+        func asciiLower(_ b: UInt8) -> UInt8 {
+            (b >= 0x41 && b <= 0x5A) ? (b + 32) : b
+        }
+        @inline(__always)
+        func matches(_ bytes: UnsafeBufferPointer<UInt8>, at i: Int, _ pattern: [UInt8]) -> Bool {
+            guard i + pattern.count <= bytes.count else { return false }
+            for k in 0..<pattern.count {
+                if asciiLower(bytes[i + k]) != pattern[k] { return false }
+            }
+            return true
+        }
+
+        let scan: (UnsafeBufferPointer<UInt8>) -> Bool = { bytes in
+            let n = bytes.count
+            var i = 0
+            while i < n {
+                switch asciiLower(bytes[i]) {
+                case 0x68: // 'h' -> http:// or https://
+                    if matches(bytes, at: i, Self.httpPrefix)
+                        || matches(bytes, at: i, Self.httpsPrefix) {
+                        return true
+                    }
+                case 0x77: // 'w' -> www.
+                    if matches(bytes, at: i, Self.wwwPrefix) { return true }
+                case 0x6D: // 'm' -> mailto:
+                    if matches(bytes, at: i, Self.mailtoPrefix) { return true }
+                case 0x74: // 't' -> tel:
+                    if matches(bytes, at: i, Self.telPrefix) { return true }
+                case 0x73: // 's' -> sms:
+                    if matches(bytes, at: i, Self.smsPrefix) { return true }
+                default:
+                    break
+                }
+                i += 1
+            }
+            return false
+        }
+
+        if let hit = utf8.withContiguousStorageIfAvailable(scan) {
+            return hit
+        }
+        let copy = Array(utf8)
+        return copy.withUnsafeBufferPointer(scan)
     }
 
     private static func hasExplicitLinkPrefix(_ raw: String) -> Bool {

@@ -128,22 +128,22 @@ public enum WorkItemPolicy {
     public static func presentation(for item: WorkItem) -> WorkItemPresentation {
         let rawStage = effectiveStage(item)
         let trimmedStatus = item.status.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedOutcome = item.outcome?.trimmingCharacters(in: .whitespacesAndNewlines)
         let terminalStages: Set<String> = ["ended", "completed", "ready", "stopped", "cancelled", "failed"]
         let resolvedKey: String
-        if (trimmedStatus == "ended" || trimmedStatus == "completed" || trimmedStatus == "failed")
+        if (rawStage == "ended" || trimmedStatus == "ended"),
+           let trimmedOutcome, trimmedOutcome == "failed" || trimmedOutcome == "stopped" {
+            resolvedKey = trimmedOutcome
+        } else if (trimmedStatus == "ended" || trimmedStatus == "completed" || trimmedStatus == "failed")
             && !terminalStages.contains(rawStage) {
             resolvedKey = trimmedStatus
         } else {
             resolvedKey = rawStage
         }
 
-        let attentionText = item.attention?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let summaryText = item.summary?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let previewText: String? = {
-            if let attentionText, !attentionText.isEmpty { return attentionText }
-            if let summaryText, !summaryText.isEmpty { return summaryText }
-            return nil
-        }()
+        let attentionText = HCPlainMarkdownFormatter.displayText(item.attention)
+        let summaryText = HCPlainMarkdownFormatter.displayText(item.summary)
+        let previewText: String? = attentionText ?? summaryText
 
         switch resolvedKey {
         case "working", "running", "open":

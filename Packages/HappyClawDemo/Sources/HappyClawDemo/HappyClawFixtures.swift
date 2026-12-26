@@ -226,7 +226,18 @@ public enum HappyClawFixtures {
             stage: "approval",
             origin: "delegated",
             originAgentId: "main",
-            seq: 1
+            seq: 1,
+            lastEvidence: "bash ci/run_all_tests.sh -> 8/8 SwiftPM packages passed (0 failures)",
+            evidenceStatus: "present",
+            artifacts: [
+                "Apps/iOS/Info.plist",
+                "docs/release-1.2.md",
+            ],
+            originSessionName: "主对话 · 架构设计与联调",
+            model: "claude-opus-4-6",
+            effort: "high",
+            delegationDepth: 1,
+            lastReport: "ready"
         ),
         WorkItem(
             id: "wi-2",
@@ -240,7 +251,12 @@ public enum HappyClawFixtures {
             stage: "working",
             origin: "delegated",
             originAgentId: "sess-design",
-            seq: 2
+            seq: 2,
+            originSessionName: "Liquid Glass 视觉验收",
+            model: "claude-sonnet-4-6",
+            effort: "medium",
+            delegationDepth: 0,
+            lastReport: "progress"
         ),
         WorkItem(
             id: "wi-3",
@@ -255,7 +271,17 @@ public enum HappyClawFixtures {
             origin: "delegated",
             originAgentId: "main",
             endedAt: "2026-12-05T10:15:00Z",
-            seq: 1
+            seq: 1,
+            lastEvidence: nil,
+            evidenceStatus: "missing",
+            artifacts: [
+                "reports/q4-channel-usage.csv",
+            ],
+            originSessionName: "主对话 · 架构设计与联调",
+            model: "claude-haiku-4-5",
+            delegationDepth: 0,
+            lastReport: "ready",
+            outcome: "completed"
         ),
         WorkItem(
             id: "wi-4",
@@ -269,9 +295,90 @@ public enum HappyClawFixtures {
             stage: "answer",
             attention: "请确认是否在低电量模式下自动降频渲染？",
             origin: "team",
-            seq: 2
+            seq: 2,
+            evidenceStatus: "not_applicable",
+            lastReport: "waiting"
         ),
     ]
+
+    public static func workItemRecentMessages(for id: String) -> [WorkItemMessageExcerpt] {
+        [
+            WorkItemMessageExcerpt(
+                id: "\(id)-msg-1",
+                role: "user",
+                senderName: "HappyClaw",
+                text: "请完成检查并在 work_report 中附上实际执行的验证命令与产物清单。",
+                timestamp: "2026-12-05T11:18:00Z"
+            ),
+            WorkItemMessageExcerpt(
+                id: "\(id)-msg-2",
+                role: "assistant",
+                senderName: "Worker",
+                text: "已执行全部 SwiftPM 单测与架构守卫检查，结果通过并已回报摘要与产物路径。",
+                timestamp: "2026-12-05T11:24:30Z"
+            ),
+        ]
+    }
+
+    public static func memoryDreamStatus(workspaceJid: String) -> WorkspaceMemoryDreamStatus {
+        WorkspaceMemoryDreamStatus(
+            workspaceJid: workspaceJid,
+            config: MemoryDreamConfig(enabled: true, mode: .auto, minHours: 24, minSessions: 3),
+            state: MemoryDreamStateSnapshot(
+                lastConsolidatedAt: "2026-12-05T03:00:00Z",
+                lastMessageTimestamp: "2026-12-05T02:58:00Z",
+                lastStoreRevision: 12,
+                lastStatus: .changed,
+                lastReason: nil,
+                lastRunId: "demo-dream-run-1",
+                running: false
+            ),
+            metrics: MemoryDreamMetrics(
+                activeMemoryCount: memories.count,
+                directoryChars: 680,
+                directoryMaxEntries: 200,
+                directoryMaxChars: 25_000,
+                currentStoreRevision: 14,
+                pendingSessions: 2,
+                pendingOwnerMessages: 8,
+                workspaceBusy: false,
+                gate: MemoryDreamGateDecision(
+                    allowed: false,
+                    reason: "insufficient_sessions",
+                    nextEligibleAt: "2026-12-06T03:00:00Z"
+                )
+            ),
+            runs: [
+                MemoryDreamRunRecord(
+                    id: "demo-dream-run-1",
+                    workspaceJid: workspaceJid,
+                    trigger: "scheduled",
+                    status: .changed,
+                    reason: nil,
+                    model: "claude-sonnet-4-6",
+                    startedAt: "2026-12-05T02:59:10Z",
+                    finishedAt: "2026-12-05T03:00:00Z",
+                    summary: "合并 1 条重复架构事实，保留 4 条高价值记忆。",
+                    stats: MemoryDreamRunStats(
+                        activeBefore: 5,
+                        activeAfter: 4,
+                        sessionsScanned: 3,
+                        messagesInspected: 24,
+                        created: 0,
+                        updated: 1,
+                        superseded: 1,
+                        forgotten: 0,
+                        proposed: 0,
+                        droppedInvalid: 0,
+                        droppedUnverified: 0,
+                        circuitBroken: false
+                    ),
+                    undoState: .available,
+                    undoneAt: nil
+                ),
+            ]
+        )
+    }
 
     public static let memories: [WorkspaceMemoryItem] = [
         WorkspaceMemoryItem(

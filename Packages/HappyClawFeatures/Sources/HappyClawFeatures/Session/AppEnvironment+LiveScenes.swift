@@ -56,6 +56,14 @@ extension AppEnvironment {
     }
 
     func handleDeletedSession(workspaceJid: String, sessionId: String) async {
+        let deletedKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        currentSession?.backgroundTasksStore.removeSession(sessionKey: deletedKey)
+        for scene in liveSceneSessions {
+            if let sheet = scene.backgroundTasksSheet,
+               sheet.workspaceJid == workspaceJid && sheet.sessionId == sessionId {
+                scene.backgroundTasksSheet = nil
+            }
+        }
         guard let store = currentSession?.store else { return }
         let nextSession = store.sessionsByWorkspace[workspaceJid]?.first
         for scene in liveSceneSessions
@@ -70,6 +78,12 @@ extension AppEnvironment {
                     scene.persistSelectionDefaults(workspaceJid: workspaceJid, sessionId: nil, backing: store)
                 }
             }
+        }
+    }
+
+    func dismissBackgroundTasksSheets(forWorkspaceJid workspaceJid: String) {
+        for scene in liveSceneSessions where scene.backgroundTasksSheet?.workspaceJid == workspaceJid {
+            scene.backgroundTasksSheet = nil
         }
     }
 }

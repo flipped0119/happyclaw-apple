@@ -19,7 +19,15 @@ Adapted components in `Packages/HappyClawDesignSystem/Sources/HappyClawDesignSys
 - `HCAnswerParts` (`Packages/HappyClawCore/Sources/HappyClawCore/AnswerParts.swift`) — adapted from `apple/Packages/PersonaKit/Sources/PersonaKit/AnswerParts.swift` (long finished replies cut between top-level Markdown blocks into separate chat-list rows, so only the parts near the screen are laid out).
 - `HCMainThreadStack` (`Packages/HappyClawDiagnostics/Sources/HappyClawDiagnostics/MainThreadStack.swift`) and the stack sample in `HCHangWatchdog` — adapted from `apple/Persona/App/MainThreadStack.swift` and `apple/Persona/App/MainThreadWatchdog.swift` (suspend the main Mach thread past the hang threshold, copy its frame-pointer chain without allocating, resume, then symbolicate with `dladdr` and the image UUID).
 - MetricKit past-payload pickup and content-digest deduplication in `HCCrashDiagnosticsCenter` — adapted from `apple/Persona/DevMode/DevMetrics.swift` (`pastDiagnosticPayloads`, FNV-1a digest of the payload JSON).
+- `HCMermaidRenderer` & `HCMermaidSidewaysScroll` (`Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/HCMermaidRenderer.swift`, `HCMermaidInlinePreview.swift`) — adapted from `apple/Persona/Views/Chat/RenderedMarkdown.swift` and `apple/Persona/DesignSystem/SidewaysScroll.swift` (single-instance offscreen `WKWebView` with zero-network CSP/rule-list sandbox, serial render queue, concurrent request deduplication, cancellation-safe waiters, two-tier memory/disk PNG cache, and edge-fade horizontal scroll).
 - Patterns, not code: keeping per-token reads in small leaf views and measuring with an in-app scripted scroll (`ChatActiveTodosStrip`, `ChatStressAutopilot`) follow `docs/apple/performance.md` (rules P5 and P7, "Measuring") and `apple/Persona/Views/Chat/FrameStats.swift`.
+
+## Mermaid (`mermaid-js/mermaid`)
+
+- Source: https://github.com/mermaid-js/mermaid
+- Version: `11.16.1`
+- License: MIT License (full text bundled at `Packages/HappyClawFeatures/Sources/HappyClawFeatures/Resources/Mermaid/mermaid-LICENSE.txt`)
+- Bundled asset: `Packages/HappyClawFeatures/Sources/HappyClawFeatures/Resources/Mermaid/mermaid.min.js` (loaded strictly offline inside a zero-network `WKWebView` sandbox by `HCMermaidRenderer`).
 
 ## Hermex (`uzairansaruzi/hermex`)
 
@@ -66,11 +74,9 @@ SOFTWARE.
 
 ## 批次 3：数学公式与 Mermaid 的选择
 
-Apple 客户端不打包 KaTeX 或 Mermaid，也不增加第三方 JavaScript 资源（新增体积为 0）。
-公式和 Mermaid 以可复制的等宽源码展示，并提供“在浏览器中查看”入口，打开当前服务器的 Web 会话；
-浏览器需单独登录并定位原回复，文件中的源码也可复制到外部渲染工具。
-Demo 模式显示复制源码的说明。这样避免离线 JS 包、WebView 执行上下文和版本维护成本；
-原生 Markdown、代码高亮、Diff、PDF 预览与分享不依赖第三方渲染器。
+- **数学公式**：Apple 客户端不打包 KaTeX，公式采用原生格式器展示并保留“在浏览器中查看”入口。
+- **Mermaid 图表**：自 Mermaid 离线渲染升级起，客户端内置 MIT 许可的离线 `mermaid.min.js`（v11.16.1，零网络 CSP + `WKContentRuleList` 严格离线沙箱、单实例串行渲染与二级 PNG 缓存），同时保留 `HCMermaidParser` 零等待结构预览与源码降级，不依赖任何外部 CDN 或网络请求。
+- 原生 Markdown、代码高亮、Diff、PDF 预览与分享不依赖第三方渲染器。
 
 文件编辑通过标准版 content GET/PUT 完成。保存前比较最新正文与打开时的正文；发现差异时保留草稿并提示重新加载。
 服务端没有 expectedRevision、ETag/If-Match 或其他原子条件写入字段，因此此检查不能消除 GET 与 PUT 之间的竞态。

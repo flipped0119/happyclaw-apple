@@ -205,6 +205,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
     }
 
     func didResume() {
+        store?.accountSession?.backgroundTasksStore.markForegroundReturn()
         store?.schedulePendingOutboxDrain(resetRetryBudget: true)
     }
 
@@ -315,6 +316,12 @@ final class AppStoreSyncExecutor: SyncExecuting {
             }
             for key in keys {
                 group.addTask { await resyncSession(key: key, domains: domains, store: store, client: client, clock: clock) }
+            }
+            if let account = store.accountSession,
+               !account.isClosed,
+               store.apiClient === client,
+               domains.contains(.messages) || domains.contains(.sessions) {
+                group.addTask { await account.refreshVisibleBackgroundTasks(keys: keys, force: true) }
             }
         }
     }
@@ -513,6 +520,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
         }
         let live = { !Task.isCancelled && store.apiClient === client }
         let liveGen = store.currentLiveMessageGen(for: key)
+        let fetchTicket = store.sharedData.threadLedger.beginFetch(for: key, at: store.now())
 
         let existing = store.messagesBySessionKey[key] ?? []
         let deltaCursor = Self.allowsDelta(lastFullPageAt: clock.lastApplied(key), now: Date())
@@ -577,7 +585,8 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     fresh: page.messages,
                     hasMore: page.hasMore,
                     for: key,
-                    startedAtLiveGen: liveGen
+                    startedAtLiveGen: liveGen,
+                    ticket: fetchTicket
                 )
             }
             // Only a latest page that was actually applied (not stale, not cancelled) restarts the window.

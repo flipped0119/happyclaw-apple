@@ -1,0 +1,8 @@
+{
+  "_source": "PROPOSED / FORWARD-LOOKING CONTRACT (flipped0119/happyclaw feat/background-tasks-panel 32968835): GET /api/groups/:jid/agents/:agentId/background-tasks/:taskId/output response (src/routes/agents.ts + src/background-tasks.ts readBackgroundTaskOutputTail)",
+  "text": "[00:01] Starting test runner...\n[00:04] PASS src/background-tasks.test.ts (14 tests)\n",
+  "truncated": false,
+  "totalBytes": 83,
+  "missing": false,
+  "binary": false
+}

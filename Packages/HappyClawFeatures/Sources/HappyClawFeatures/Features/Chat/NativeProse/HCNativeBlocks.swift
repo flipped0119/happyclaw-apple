@@ -120,7 +120,10 @@ struct HCNativeTable: UIViewRepresentable {
     func makeUIView(context: Context) -> HCNativeTableUIView { HCNativeTableUIView() }
 
     func updateUIView(_ view: HCNativeTableUIView, context: Context) {
-        view.layout = resolved(context.coordinator)
+        let nextLayout = resolved(context.coordinator)
+        if view.layout?.identity != nextLayout.identity {
+            view.layout = nextLayout
+        }
         view.workspaceRoot = workspaceRoot
         view.messageMenuProvider = messageMenuProvider
         let openURL = openURL
@@ -128,7 +131,13 @@ struct HCNativeTable: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: HCNativeTableUIView, context: Context) -> CGSize? {
-        resolved(context.coordinator).size
+        let layout = resolved(context.coordinator)
+        return HCMarkdownTablePolicy.resolvedSize(
+            columnWidths: layout.columnWidths,
+            rowHeights: layout.rowHeights,
+            proposedWidth: proposal.width,
+            minimumFallbackWidth: HCNativeTableLayout.minimumColumnWidth
+        )
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -160,7 +169,11 @@ struct HCNativeTableLayout {
     static let minimumColumnWidth: CGFloat = 88
     static let maximumColumnWidth: CGFloat = 260
 
-    let cells: [[NSAttributedString]] // row 0 is the header
+    let identity = UUID()
+    let cells: [[NSAttributedString]] // row 0 is the header when `hasHeader` is true
+    let hasHeader: Bool
+    let cellHasLinks: [[Bool]]
+    let hasLinks: Bool
     let columnWidths: [CGFloat]
     let rowHeights: [CGFloat]
     let headerFill: UIColor
@@ -177,9 +190,24 @@ struct HCNativeTableLayout {
         func cell(_ raw: String, _ cellFont: UIFont) -> NSAttributedString {
             HCNativeProseText.inline(raw, font: cellFont, color: style.primary, paragraph: paragraph, style: style)
         }
-        var cells = [headers.map { cell($0, bold) }]
+        let hasHeader = !headers.isEmpty
+        // Keep a single empty row when both `headers` and `rows` are empty (`emptyTableHasHeaderOnly`),
+        // while omitting a phantom header bar when headerless data rows are rendered.
+        var cells: [[NSAttributedString]] = (hasHeader || rows.isEmpty) ? [headers.map { cell($0, bold) }] : []
         // A row shorter than the header leaves its last cells empty, as a `GridRow` does.
         cells += rows.map { row in row.map { cell($0, font) } }
+        var cellHasLinks: [[Bool]] = []
+        var anyLink = false
+        for row in cells {
+            var rowFlags: [Bool] = []
+            rowFlags.reserveCapacity(row.count)
+            for text in row {
+                let hasLink = HCNativeLinks.containsLink(in: text)
+                if hasLink { anyLink = true }
+                rowFlags.append(hasLink)
+            }
+            cellHasLinks.append(rowFlags)
+        }
         var widths = Array(repeating: Self.minimumColumnWidth, count: columns)
         for row in cells {
             for (column, text) in row.enumerated() where column < columns {
@@ -205,13 +233,16 @@ struct HCNativeTableLayout {
             heights.append(height + Self.padding * 2)
         }
         self.cells = cells
+        self.hasHeader = hasHeader
+        self.cellHasLinks = cellHasLinks
+        self.hasLinks = anyLink
         columnWidths = widths
         rowHeights = heights
         headerFill = UIColor(palette.surface)
         stripeFill = UIColor(palette.surface.opacity(0.4))
     }
 
-    func cellAt(point: CGPoint) -> (text: NSAttributedString, localPoint: CGPoint, textWidth: CGFloat)? {
+    func cellAt(point: CGPoint) -> (text: NSAttributedString, localPoint: CGPoint, textWidth: CGFloat, hasLink: Bool)? {
         var y: CGFloat = 0
         for (rowIdx, row) in cells.enumerated() {
             let h = rowHeights[rowIdx]
@@ -221,7 +252,10 @@ struct HCNativeTableLayout {
                     if point.x >= x, point.x < x + w {
                         guard colIdx < row.count else { return nil }
                         let local = CGPoint(x: point.x - (x + Self.padding), y: point.y - (y + Self.padding))
-                        return (row[colIdx], local, max(20, w - Self.padding * 2))
+                        let hasLink = rowIdx < cellHasLinks.count && colIdx < cellHasLinks[rowIdx].count
+                            ? cellHasLinks[rowIdx][colIdx]
+                            : false
+                        return (row[colIdx], local, max(20, w - Self.padding * 2), hasLink)
                     }
                     x += w
                 }
@@ -255,8 +289,10 @@ final class HCNativeTableUIView: UIView, UIGestureRecognizerDelegate, UIContextM
     private var menuState = 0 // 0=idle, 1=open, 2=dismissing
     private var pendingShare: (url: URL, point: CGPoint)?
 
-    private lazy var tap: UITapGestureRecognizer = {
+    private(set) lazy var tap: UITapGestureRecognizer = {
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesEnded = false
         tap.delegate = self
         return tap
     }()
@@ -278,13 +314,24 @@ final class HCNativeTableUIView: UIView, UIGestureRecognizerDelegate, UIContextM
     required init?(coder: NSCoder) { nil }
 
     private func linkHit(at point: CGPoint) -> HCNativeProseHitTester.Hit? {
-        guard let hitCell = layout?.cellAt(point: point) else { return nil }
+        guard let hitCell = layout?.cellAt(point: point), hitCell.hasLink else { return nil }
         return HCNativeProseHitTester(text: hitCell.text).hit(at: hitCell.localPoint, width: hitCell.textWidth)
+    }
+
+    func shouldReceiveTap(at point: CGPoint) -> Bool {
+        guard layout?.hasLinks == true else { return false }
+        guard !HCScrollGestureHierarchy.hasActiveAncestorScroll(from: self) else { return false }
+        return linkHit(at: point) != nil
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === tap else { return true }
+        return shouldReceiveTap(at: touch.location(in: self))
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === tap else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
-        return linkHit(at: gestureRecognizer.location(in: self)) != nil
+        return shouldReceiveTap(at: gestureRecognizer.location(in: self))
     }
 
     @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
@@ -402,13 +449,16 @@ final class HCNativeTableUIView: UIView, UIGestureRecognizerDelegate, UIContextM
         var y: CGFloat = 0
         for (index, row) in layout.cells.enumerated() {
             let height = layout.rowHeights[index]
-            if index == 0 {
+            if layout.hasHeader && index == 0 {
                 layout.headerFill.setFill()
                 UIRectFill(CGRect(x: 0, y: y, width: width, height: height))
-            } else if (index - 1) % 2 == 1 {
-                // Data rows: the second, fourth, ... are tinted (`rowIndex` odd in `NativeMarkdownTable`).
-                layout.stripeFill.setFill()
-                UIRectFill(CGRect(x: 0, y: y, width: width, height: height))
+            } else {
+                let dataIndex = layout.hasHeader ? (index - 1) : index
+                if dataIndex % 2 == 1 {
+                    // Data rows: the second, fourth, ... are tinted (`rowIndex` odd in `NativeMarkdownTable`).
+                    layout.stripeFill.setFill()
+                    UIRectFill(CGRect(x: 0, y: y, width: width, height: height))
+                }
             }
             var x: CGFloat = 0
             for (column, columnWidth) in layout.columnWidths.enumerated() {

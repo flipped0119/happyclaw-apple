@@ -71,10 +71,10 @@ final class ActiveMessagesMemo {
         senderName: @autoclosure () -> String
     ) -> [ChatMessage] {
         var pending: [ChatMessage] = []
-        if pendingOutgoing.values.contains(where: { $0.sessionKey == sessionKey }) {
+        if pendingOutgoing.values.contains(where: { $0.sessionKey == sessionKey && !$0.hiddenByTextEcho }) {
             let id = sender(), name = senderName()
             pending = pendingOutgoing.values
-                .filter { $0.sessionKey == sessionKey }
+                .filter { $0.sessionKey == sessionKey && !$0.hiddenByTextEcho }
                 .sorted { $0.id < $1.id }
                 .map { $0.message(sender: id, senderName: name) }
         }

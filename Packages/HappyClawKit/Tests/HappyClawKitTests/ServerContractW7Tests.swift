@@ -29,6 +29,7 @@ struct ServerContractW7Tests {
                 let main: String
                 let appleReady: String
                 let integrationLegacy: String
+                let prodWorkItemsAndDream: String
                 let streamSteps: [String]
                 let wsResumeStream: [String]
             }
@@ -53,6 +54,7 @@ struct ServerContractW7Tests {
         #expect(manifest.pinnedCommits.main.range(of: hexPattern, options: .regularExpression) != nil)
         #expect(manifest.pinnedCommits.appleReady.range(of: hexPattern, options: .regularExpression) != nil)
         #expect(manifest.pinnedCommits.integrationLegacy.range(of: hexPattern, options: .regularExpression) != nil)
+        #expect(manifest.pinnedCommits.prodWorkItemsAndDream.range(of: hexPattern, options: .regularExpression) != nil)
         #expect(!manifest.pinnedCommits.streamSteps.isEmpty)
         for sha in manifest.pinnedCommits.streamSteps {
             #expect(sha.range(of: hexPattern, options: .regularExpression) != nil)
@@ -184,14 +186,38 @@ struct ServerContractW7Tests {
         // 8. GET /api/work-items?needs=me item (real server camelCase WorkItemView from src/work-items.ts)
         let workItemDecoded: Set<String> = [
             "id", "seq", "workspaceJid", "agentId", "title", "origin", "originAgentId",
-            "status", "lastSummary", "attention", "updatedAt", "endedAt", "stage", "workspaceName",
+            "mandate", "status", "outcome", "lastReport", "lastSummary", "attention",
+            "updatedAt", "endedAt", "stage", "workspaceName", "originSessionName",
         ]
         let workItemIgnored: Set<String> = [
             "workspaceFolder", "channelJid", "sourceMessageId", "sourceRouteJid", "originInputId",
-            "mandate", "outcome", "lastReport", "attentionMessageId", "approvedAt", "createdAt",
-            "channelName", "originSessionName",
+            "attentionMessageId", "approvedAt", "createdAt", "channelName",
         ]
         #expect(try arrayItemKeys("work-items.full.json", arrayKey: "items") == workItemDecoded.union(workItemIgnored))
+
+        // 8b. GET /api/work-items/:id?includeMessages=1&messageLimit=10 detail envelope + item + recentMessages
+        #expect(try objectKeys("work-item.detail.full.json") == ["item", "events", "subscriptions", "recentMessages"])
+        let workDetailObj = try #require(try JSONSerialization.jsonObject(with: try ServerFixture.data("work-item.detail.full.json")) as? [String: Any])
+        let workDetailItem = try #require(workDetailObj["item"] as? [String: Any])
+        let workDetailDecoded = workItemDecoded.union(["lastEvidence", "evidenceStatus", "artifacts", "model", "effort"])
+        #expect(Set(workDetailItem.keys) == workDetailDecoded.union(workItemIgnored))
+        #expect(try arrayItemKeys("work-item.detail.full.json", arrayKey: "recentMessages") == ["id", "role", "senderName", "text", "timestamp"])
+
+        // 8c. GET /api/memory/workspaces/:workspaceJid/dream envelope + config + state + metrics + runs
+        #expect(try objectKeys("memory.dream.full.json") == ["workspaceJid", "config", "state", "metrics", "runs"])
+        let dreamObj = try #require(try JSONSerialization.jsonObject(with: try ServerFixture.data("memory.dream.full.json")) as? [String: Any])
+        let dreamConfig = try #require(dreamObj["config"] as? [String: Any])
+        let dreamState = try #require(dreamObj["state"] as? [String: Any])
+        let dreamMetrics = try #require(dreamObj["metrics"] as? [String: Any])
+        #expect(Set(dreamConfig.keys) == ["enabled", "mode", "minHours", "minSessions"])
+        #expect(Set(dreamState.keys) == ["lastConsolidatedAt", "lastMessageTimestamp", "lastStoreRevision", "lastStatus", "lastReason", "lastRunId", "running"])
+        #expect(Set(dreamMetrics.keys) == [
+            "activeMemoryCount", "directoryChars", "directoryMaxEntries", "directoryMaxChars",
+            "currentStoreRevision", "pendingSessions", "pendingOwnerMessages", "workspaceBusy", "gate",
+        ])
+        let dreamRunDecoded: Set<String> = ["id", "workspaceJid", "trigger", "status", "reason", "model", "startedAt", "finishedAt", "summary", "stats", "undoState", "undoneAt"]
+        let dreamRunIgnored: Set<String> = ["operations"]
+        #expect(try arrayItemKeys("memory.dream.full.json", arrayKey: "runs") == dreamRunDecoded.union(dreamRunIgnored))
 
         // 9. GET /api/groups/:jid/sessions/:id/hydrate envelope + buildSessionModelSelectionView
         #expect(try objectKeys("hydrate.full.json") == ["messages", "hasMore", "modelSelection", "followUps", "contextUsage"])

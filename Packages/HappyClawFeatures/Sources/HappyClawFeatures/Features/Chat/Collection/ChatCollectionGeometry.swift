@@ -148,6 +148,48 @@ enum ChatCollectionReaderHold {
         let clamped = geometry.clamped(target)
         return geometry.isAt(clamped) ? nil : clamped
     }
+
+    /// Whether a layout pass could have shifted the reader's anchor row relative to the viewport.
+    /// Skipping `keepReaderRow` when `false` avoids redundant diffable index-path lookups and
+    /// nested layout passes on steady 120Hz scroll/deceleration frames where no row self-sized.
+    static func shouldInspectAfterLayout(
+        before: ChatCollectionGeometry,
+        after: ChatCollectionGeometry,
+        widthChanged: Bool,
+        selfSizingChanged: Bool
+    ) -> Bool {
+        if widthChanged || selfSizingChanged { return true }
+        let tol = ChatCollectionGeometry.landingTolerance
+        return abs(after.contentHeight - before.contentHeight) > tol
+            || abs(after.boundsHeight - before.boundsHeight) > tol
+            || abs(after.insetTop - before.insetTop) > tol
+            || abs(after.insetBottom - before.insetBottom) > tol
+            || abs(after.contentOffsetY - before.contentOffsetY) > tol
+    }
+
+    /// Whether `visibleCells` frames are proven to match the layout attributes from the previous
+    /// pass, allowing `currentAnchor()` to scan `cell.frame` directly without per-cell data-source
+    /// index-path lookups on steady scroll frames.
+    ///
+    /// After a width change, cell frames are intentionally used (they reflect what the reader was
+    /// looking at before the width reflow). Otherwise `previousPassSettled` must be `true`,
+    /// guaranteeing that a pass immediately following in-pass self-sizing or a snapshot apply always
+    /// reads `layoutAttributesForItem(at:)` instead of stale cell frames (#314).
+    static func canReadCellFramesDirectly(
+        previous: ChatCollectionGeometry?,
+        current: ChatCollectionGeometry,
+        widthChanged: Bool,
+        selfSizingChanged: Bool,
+        previousPassSettled: Bool
+    ) -> Bool {
+        if widthChanged { return true }
+        guard previousPassSettled, let previous, !selfSizingChanged else { return false }
+        let tol = ChatCollectionGeometry.landingTolerance
+        return abs(current.contentHeight - previous.contentHeight) <= tol
+            && abs(current.boundsHeight - previous.boundsHeight) <= tol
+            && abs(current.insetTop - previous.insetTop) <= tol
+            && abs(current.insetBottom - previous.insetBottom) <= tol
+    }
 }
 
 /// Spacing of the collection list, matching the SwiftUI `LazyVStack` it replaces.

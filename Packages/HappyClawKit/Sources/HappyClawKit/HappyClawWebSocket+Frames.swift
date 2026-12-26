@@ -102,6 +102,30 @@ extension HappyClawWebSocketClient {
         case "work_item_updated":
             guard let item = decode(json["item"], as: WorkItem.self) else { return nil }
             return .workItemUpdated(item)
+        case "background_tasks_updated":
+            let splitRaw = SessionAddress.split(rawChatJid)
+            let resolvedWorkspaceJid = splitRaw.workspaceJid
+            let resolvedAgentId = (agentId?.isEmpty == false ? agentId : nil)
+                ?? (json["agent_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? splitRaw.sessionId
+            guard !resolvedWorkspaceJid.isEmpty,
+                  let resolvedAgentId, !resolvedAgentId.isEmpty,
+                  let rawTasks = json["tasks"] as? [Any],
+                  let decoded = decodeResilientArray(
+                      rawTasks,
+                      as: SessionBackgroundTask.self,
+                      context: "WS background_tasks_updated.tasks"
+                  ) else {
+                return nil
+            }
+            if !rawTasks.isEmpty && decoded.elements.isEmpty {
+                return nil
+            }
+            return .backgroundTasksUpdated(
+                chatJid: resolvedWorkspaceJid,
+                agentId: resolvedAgentId,
+                tasks: decoded.elements
+            )
         case "automation_changed":
             guard let id = json["automationId"] as? String, !id.isEmpty else { return nil }
             return .automationChanged(id: id, deleted: json["deleted"] as? Bool ?? false)

@@ -77,10 +77,26 @@ public enum MarkdownReader {
         return (first.alt, first.source)
     }
 
+    private static func hasEscapedTrailingPipe(_ line: String) -> Bool {
+        guard line.hasSuffix("|") else { return false }
+        var backslashes = 0
+        var idx = line.index(before: line.endIndex)
+        while idx > line.startIndex {
+            idx = line.index(before: idx)
+            if line[idx] == "\\" {
+                backslashes += 1
+            } else {
+                break
+            }
+        }
+        return backslashes % 2 == 1
+    }
+
     public static func tableCells(_ raw: String) -> [String] {
         var line = raw.trimmingCharacters(in: .whitespaces)
+        guard !line.isEmpty else { return [] }
         if line.hasPrefix("|") { line.removeFirst() }
-        if line.hasSuffix("|"), !line.hasSuffix("\\|") { line.removeLast() }
+        if line.hasSuffix("|"), !hasEscapedTrailingPipe(line) { line.removeLast() }
         let chars = Array(line)
         let n = chars.count
         var cells: [String] = []
@@ -113,7 +129,17 @@ public enum MarkdownReader {
                     }
                 }
                 let stop = closeEnd ?? runEnd
-                cell.append(contentsOf: chars[i..<stop])
+                // GFM §4.10: `\|` inside a code span unescapes to `|` (so `a\\|b` becomes `a\|b`).
+                var k = i
+                while k < stop {
+                    if chars[k] == "\\", k + 1 < stop, chars[k + 1] == "|" {
+                        cell.append("|")
+                        k += 2
+                    } else {
+                        cell.append(chars[k])
+                        k += 1
+                    }
+                }
                 i = stop
                 continue
             }
@@ -129,12 +155,25 @@ public enum MarkdownReader {
         cells.append(cell.trimmingCharacters(in: .whitespaces))
         return cells
     }
-    private static func tableSeparator(_ line: String) -> Bool {
+
+    private static func tableSeparatorCells(_ line: String) -> [String]? {
+        guard line.contains("|"), line.contains("-") else { return nil }
         let cells = tableCells(line)
-        return !cells.isEmpty && cells.allSatisfy {
-            let value = $0.trimmingCharacters(in: CharacterSet(charactersIn: ":"))
-            return value.count >= 1 && value.allSatisfy { $0 == "-" }
-        }
+        guard !cells.isEmpty, cells.allSatisfy({ raw in
+            var value = Substring(raw)
+            if value.hasPrefix(":") { value = value.dropFirst() }
+            if value.hasSuffix(":") { value = value.dropLast() }
+            return !value.isEmpty && value.allSatisfy { $0 == "-" }
+        }) else { return nil }
+        return cells
+    }
+
+    private static func validTableHeaders(headerLine: String, separatorLine: String) -> [String]? {
+        guard headerLine.contains("|"),
+              let separatorCells = tableSeparatorCells(separatorLine) else { return nil }
+        let headers = tableCells(headerLine)
+        guard !headers.isEmpty, headers.count == separatorCells.count else { return nil }
+        return headers
     }
     public static func isDivider(_ line: String) -> Bool {
         let chars = line.filter { !$0.isWhitespace }
@@ -311,7 +350,7 @@ public enum MarkdownReader {
             return s.isEmpty || isAtxHeading(s) || s.hasPrefix(">") || openingFence(s) != nil
                 || bulletBody(s) != nil
                 || s.hasPrefix("$$") || s.hasPrefix("\\[") || isDivider(s) || numbered(s) != nil
-                || isStandaloneImageLine(s) || (has(i + 1) && tableSeparator(trimmed(i + 1)) && s.contains("|"))
+                || isStandaloneImageLine(s) || (has(i + 1) && validTableHeaders(headerLine: s, separatorLine: trimmed(i + 1)) != nil)
         }
         func collectListContinuation(initial: String, markerIndent: Int) -> String {
             var parts = [initial]
@@ -371,8 +410,8 @@ public enum MarkdownReader {
                 // Unclosed `$$` / `\[` mid-stream: render as plain paragraph so trailing lines never flicker.
             }
             if isDivider(line) { index += 1; emit(.divider(id: id)); continue }
-            if has(index + 1), tableSeparator(trimmed(index + 1)), line.contains("|") {
-                let headers = tableCells(line); var rows: [[String]] = []; index += 2
+            if has(index + 1), let headers = validTableHeaders(headerLine: line, separatorLine: trimmed(index + 1)) {
+                var rows: [[String]] = []; index += 2
                 while has(index), !trimmed(index).isEmpty, trimmed(index).contains("|") {
                     let cells = tableCells(trimmed(index))
                     rows.append(Array((cells + Array(repeating: "", count: headers.count)).prefix(headers.count))); index += 1

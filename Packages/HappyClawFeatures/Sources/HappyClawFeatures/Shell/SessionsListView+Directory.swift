@@ -156,8 +156,26 @@ extension SessionsListContentView {
     }
 
     private func workspaceDirectoryRowView(_ row: HCWorkspaceDirectoryRow) -> some View {
-        workspaceDirectoryRowContent(row)
-            .hcDirectoryRowActions(for: row.swipeScope, handlers: directoryActionHandlers)
+        let isSelectedSession: Bool = {
+            if case let .session(workspace, session) = row.kind {
+                return scene.selectedWorkspaceJid == workspace.jid && scene.selectedSessionId == session.id
+            }
+            return false
+        }()
+        // Wrap the `switch row.kind` inside a concrete `HStack` and apply row background + actions
+        // uniformly outside so SwiftUI `List` sees a single fixed row type and stays lazy (PM-541).
+        return HStack(spacing: 0) {
+            workspaceDirectoryRowContent(row)
+        }
+        .listRowBackground(
+            directoryRowBackground == nil && !isSelectedSession
+                ? nil
+                : ZStack {
+                    directoryRowBackground
+                    if isSelectedSession { palette.accentSoft.opacity(0.45) }
+                }
+        )
+        .hcDirectoryRowActions(for: row.swipeScope, handlers: directoryActionHandlers)
     }
 
     @ViewBuilder
@@ -172,7 +190,6 @@ extension SessionsListContentView {
                 isExpanded: isExpanded,
                 isSearching: isSearching
             )
-            .listRowBackground(directoryRowBackground)
         case .loading:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
@@ -181,11 +198,9 @@ extension SessionsListContentView {
                     .foregroundStyle(.secondary)
             }
             .padding(.leading, directoryChildIndent)
-            .listRowBackground(directoryRowBackground)
         case let .emptyPrompt(workspace):
             emptyWorkspaceSessionPrompt(workspace: workspace)
                 .padding(.leading, directoryChildIndent)
-                .listRowBackground(directoryRowBackground)
         case let .session(workspace, session):
             let isSelected = scene.selectedWorkspaceJid == workspace.jid
                 && scene.selectedSessionId == session.id
@@ -202,7 +217,6 @@ extension SessionsListContentView {
                     .foregroundStyle(palette.accent)
             }
             .padding(.leading, directoryChildIndent)
-            .listRowBackground(directoryRowBackground)
         case let .idleFold(workspaceJid, count, includesUnloaded):
             Button {
                 HCHaptics.light()
@@ -227,7 +241,6 @@ extension SessionsListContentView {
             .buttonStyle(.plain)
             .accessibilityIdentifier("dir-ws-idle-\(workspaceJid)")
             .accessibilityHint("轻点展开工作区")
-            .listRowBackground(directoryRowBackground)
         case let .collapse(workspaceJid, initialLimit):
             Button {
                 withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
@@ -239,7 +252,6 @@ extension SessionsListContentView {
                     .foregroundStyle(.secondary)
             }
             .padding(.leading, directoryChildIndent)
-            .listRowBackground(directoryRowBackground)
         }
     }
 
@@ -460,6 +472,9 @@ extension SessionsListContentView {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("dir-session-\(workspace.jid)-\(session.id)")
+        .hcSessionRowPressPrefetch {
+            scene.prefetchSessionOnPress(workspaceJid: workspace.jid, sessionId: session.id)
+        }
 
         Menu {
             if sessionRunning || sessionStopping {
@@ -485,11 +500,5 @@ extension SessionsListContentView {
         }
         .accessibilityLabel("会话 \(session.name) 更多操作")
         }
-        .listRowBackground(
-            ZStack {
-                directoryRowBackground
-                if isSelected { palette.accentSoft.opacity(0.45) }
-            }
-        )
     }
 }

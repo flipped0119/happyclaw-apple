@@ -293,6 +293,23 @@ private extension MarkdownBlock {
 /// Links of an attributed text, in reading order (for VoiceOver and the tap target).
 @MainActor
 enum HCNativeLinks {
+    /// Fast zero-allocation check for whether `text` contains any `.hcLink` attribute.
+    static func containsLink(in text: NSAttributedString) -> Bool {
+        var found = false
+        text.enumerateAttribute(.hcLink, in: NSRange(location: 0, length: text.length)) { value, _, stop in
+            let hasURL: Bool = switch value {
+            case is URL: true
+            case let string as String: URL(string: string) != nil
+            default: false
+            }
+            if hasURL {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+
     static func all(in text: NSAttributedString) -> [(title: String, url: URL)] {
         var links: [(String, URL)] = []
         text.enumerateAttribute(.hcLink, in: NSRange(location: 0, length: text.length)) { value, range, _ in
@@ -366,8 +383,10 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIContextM
     var presentShare: @MainActor (URL, UIView, CGPoint) -> Void = { url, view, point in
         HCLinkPressMenu.presentShareSheet(url: url, from: view, at: point)
     }
-    private lazy var tap: UITapGestureRecognizer = {
+    private(set) lazy var tap: UITapGestureRecognizer = {
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesEnded = false
         tap.delegate = self
         return tap
     }()
@@ -408,13 +427,25 @@ final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIContextM
         accessibilityCustomActions = links.count > 1 ? HCNativeLinks.actions(for: links, open: open) : nil
     }
 
-    /// Only a tap on a link is this view's; every other touch (long-press menu, swipe to quote,
-    /// scrolling) goes to the row as before.
+    /// Only a tap on a link (while enclosing scroll views are idle) is this view's; every other
+    /// touch (plain prose, fling-stop, scrolling, swipe-to-quote) is declined synchronously at
+    /// touch-down so the gesture never holds or delays list touches.
+    func shouldReceiveTap(at point: CGPoint) -> Bool {
+        guard !links.isEmpty else { return false }
+        guard !HCScrollGestureHierarchy.hasActiveAncestorScroll(from: self) else { return false }
+        return link(at: point) != nil
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === tap else { return true }
+        return shouldReceiveTap(at: touch.location(in: self))
+    }
+
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === tap else {
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
-        return !links.isEmpty && link(at: gestureRecognizer.location(in: self)) != nil
+        return shouldReceiveTap(at: gestureRecognizer.location(in: self))
     }
 
     @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {

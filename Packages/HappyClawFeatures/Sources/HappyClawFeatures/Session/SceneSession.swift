@@ -5,6 +5,26 @@ import HappyClawCore
 import HappyClawKit
 import HappyClawSession
 
+/// Presentation payload for the per-session unified Background Tasks & Log Tail Sheet.
+public struct BackgroundTasksSheetRequest: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let workspaceJid: String
+    public let sessionId: String
+    public let focusTaskId: String?
+
+    public init(
+        id: UUID = UUID(),
+        workspaceJid: String,
+        sessionId: String,
+        focusTaskId: String? = nil
+    ) {
+        self.id = id
+        self.workspaceJid = workspaceJid
+        self.sessionId = sessionId
+        self.focusTaskId = focusTaskId
+    }
+}
+
 /// Per-window / per-scene state scope (`#140`, RFC-0001 Amendment 2 §4).
 ///
 /// Replaces the legacy `sharedStore.makeWindowStore()` cloning pattern: every open window gets its
@@ -49,6 +69,8 @@ public final class SceneSession: Identifiable {
     public var selectedTab: AppTab = .chat
     public var inspectorPresented = false
     public var chatInboxPresented = false
+    /// Work-item ID presented as a detail sheet (e.g. APNs approval fallback or deep link).
+    public var presentedWorkItemDetailID: String?
     public var platformPath: [PlatformDestination] = []
     public var selectedPlatformDestination: PlatformDestination? = .appearance
     public var commandPalettePresented = false
@@ -59,6 +81,7 @@ public final class SceneSession: Identifiable {
     public var scrollToBottomTrigger = 0
     public var contentPlacementTrigger = 0
     public var showWorkspaceFilesSheet = false
+    public var backgroundTasksSheet: BackgroundTasksSheetRequest?
     /// A web link from the chat shown in the in-app browser.
     var presentedWebPage: HCWebPage?
     public var pendingFilesBrowserSubpath = ""
@@ -298,18 +321,7 @@ public final class SceneSession: Identifiable {
     public var activeTodos: [TodoItem] {
         let liveTodos = activeSessionKey.map { store.sharedData.liveTurnCell(for: $0).todos } ?? []
         if !liveTodos.isEmpty { return liveTodos }
-        for message in activeMessages.reversed() {
-            if !message.isFromMe { break }
-            for step in (message.steps ?? []).reversed() where step.toolName == "TodoWrite" {
-                if let todos = TodoItem.fromToolInput(step.toolInput) { return todos }
-            }
-        }
-        return []
-    }
-
-    var workspaceWorkItemsError: String? {
-        guard let accountSession, !accountSession.isClosed, let jid = selectedWorkspaceJid else { return nil }
-        return accountSession.workItemsStore.workspaceErrors[jid]
+        return TodoItem.fromTrailingAssistantMessages(activeMessages)
     }
 
     public var activeSessionDelegations: [WorkItem] {
@@ -322,6 +334,20 @@ public final class SceneSession: Identifiable {
             items: items,
             sessionId: sessionId,
             personWroteAt: personWroteAt
+        )
+    }
+
+    public var activeBackgroundTasksCell: SessionBackgroundTasksCell? {
+        guard let accountSession, !accountSession.isClosed, let key = activeSessionKey else { return nil }
+        return accountSession.backgroundTasksStore.cell(for: key)
+    }
+
+    public func openBackgroundTasksSheet(focusTaskId: String? = nil) {
+        guard let workspaceJid = selectedWorkspaceJid, let sessionId = selectedSessionId else { return }
+        backgroundTasksSheet = BackgroundTasksSheetRequest(
+            workspaceJid: workspaceJid,
+            sessionId: sessionId,
+            focusTaskId: focusTaskId
         )
     }
 
@@ -386,6 +412,8 @@ public final class SceneSession: Identifiable {
         selectedTab = .chat
         inspectorPresented = false
         chatInboxPresented = false
+        backgroundTasksSheet = nil
+        presentedWorkItemDetailID = nil
         platformPath = []
         selectedPlatformDestination = .appearance
         agentsSelectedProfileId = nil
@@ -430,7 +458,9 @@ public final class SceneSession: Identifiable {
         contextResetTarget = nil
         inspectorPresented = false
         chatInboxPresented = false
+        presentedWorkItemDetailID = nil
         showWorkspaceFilesSheet = false
+        backgroundTasksSheet = nil
     }
 
     public func requestScrollToBottom() {

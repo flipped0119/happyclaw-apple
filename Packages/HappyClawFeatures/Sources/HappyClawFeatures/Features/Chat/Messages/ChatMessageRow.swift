@@ -24,15 +24,20 @@ struct ChatMessageRow: View {
     let state: ChatMessageRowState
     /// Set when a long reply is drawn as several rows; this row draws only its part.
     var part: ChatMessageTextPart? = nil
+    /// Stable view/state identity across optimistic → server replacement (`ChatRowKeys`).
+    var rowKey: String? = nil
     @Environment(\.chatRowActionHandler) private var actionHandler
     @Environment(\.chatRowUIState) private var rowUI
     @State private var copied = false
     @State private var localUserBubbleExpanded = false
     @State private var isHovered = false
 
-    /// Kept at list scope by message id, so a recycled row comes back at the height it had.
+    private var resolvedRowScope: String { rowKey ?? message.sendKey }
+
+    /// Kept at list scope by stable `rowKey` (`sendKey`), so optimistic → server replacement
+    /// and cell recycling preserve the bubble's fold state and measured height.
     private var userBubbleExpanded: Binding<Bool> {
-        ChatRowUIStateStore.binding(rowUI, scope: message.id, part: "userBubble", fallback: $localUserBubbleExpanded)
+        ChatRowUIStateStore.binding(rowUI, scope: resolvedRowScope, part: "userBubble", fallback: $localUserBubbleExpanded)
     }
 
     private func request(_ kind: ChatRowAction.Kind) {
@@ -90,7 +95,7 @@ struct ChatMessageRow: View {
                 }
             })
             .environment(\.hcWorkspaceLinkRoot, (scene?.selectedWorkspace ?? store.selectedWorkspace)?.customCwd)
-            .environment(\.chatRowStateScope, message.id)
+            .environment(\.chatRowStateScope, resolvedRowScope)
     }
 
     private var moreMenu: some View {
@@ -111,10 +116,12 @@ struct ChatMessageRow: View {
             Button("复制全文", systemImage: "doc.on.doc") { copyMessageText(message.content) }
             Button("自由选择文本", systemImage: "selection.pin.in.out") { request(.selectText) }
             Button("引用并追问", systemImage: "quote.bubble") { quoteMessageIntoComposer(message.content) }
-            let links = HCLinkPolicy.webLinks(in: message.content)
-            if !links.isEmpty {
+            let menuMeta = ChatMessageMenuMetadataCache.shared.metadata(for: message.content) {
+                Self.menuFileReferences(in: $0)
+            }
+            if !menuMeta.webLinks.isEmpty {
                 Section("链接") {
-                    ForEach(links, id: \.absoluteString) { url in
+                    ForEach(menuMeta.webLinks, id: \.absoluteString) { url in
                         Menu(HCLinkPolicy.shortTitle(url)) {
                             Button("打开", systemImage: "safari") { openLinkFromMenu(url) }
                             Button("在浏览器中打开", systemImage: "arrow.up.forward.app") { openURLOutside(url) }
@@ -124,10 +131,9 @@ struct ChatMessageRow: View {
                     }
                 }
             }
-            let fileRefs = Self.menuFileReferences(in: message.content)
-            if !fileRefs.isEmpty {
+            if !menuMeta.fileRefs.isEmpty {
                 Section("文件") {
-                    ForEach(fileRefs, id: \.self) { path in
+                    ForEach(menuMeta.fileRefs, id: \.self) { path in
                         Button {
                             preview(scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path))
                         } label: {
@@ -331,6 +337,7 @@ struct ChatMessageRow: View {
                                 .font(.body)
                                 .foregroundStyle(palette.textPrimary)
                                 .lineLimit(foldable && !isUserBubbleExpanded ? HCUserBubbleFoldPolicy.foldedLineLimit : nil)
+                                .modifier(HCUserBubbleScrollAwareSelection())
 
                             if foldable {
                                 Button {
@@ -582,8 +589,9 @@ struct ChatMessageRow: View {
 
 #if os(iOS)
 /// Telegram-style horizontal-only swipe-left-to-quote gesture on iOS.
-/// Only engages when horizontal leftward motion dominates (`abs(dx) > abs(dy) * 1.5 && dx < 0`)
-/// so vertical 120Hz ScrollView panning and iOS edge-back swipes stay completely unaffected.
+/// Only engages when horizontal leftward motion dominates (`abs(dx) > abs(dy) * 2.0 && dx < -8`)
+/// and neither an enclosing list scroll nor a nested horizontal scroller owns the touch, so
+/// vertical 120Hz scrolling, tables/code scrollers, and iOS edge-back swipes stay unaffected.
 ///
 /// The row's sideways offset goes back to 0 in `settle()`, which `HCSwipeToQuotePan` calls after every
 /// touch sequence, also a cancelled one (the list took over the touch, the row was reconfigured
@@ -600,8 +608,6 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
     @State private var isSwiping = false
     /// One haptic per gesture: re-crossing the trigger while still dragging stays silent (I7).
     @State private var didFireTriggerHaptic = false
-    /// Tables, code and formulas that scroll sideways (`hcExcludedFromSwipeToQuote`).
-    @State private var excluded: [CGRect] = []
 
     func body(content: Content) -> some View {
         let offset = dragOffset + HCSwipeToQuoteDebug.stuckOffset
@@ -622,12 +628,10 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
                 .accessibilityHidden(true)
 
             content
-                .onPreferenceChange(HCSwipeToQuoteExclusionKey.self) { excluded = $0 }
                 .modifier(HCSwipeToQuoteDebug.OffsetProbe(offset: offset))
                 .offset(x: offset)
                 .gesture(HCSwipeToQuotePan(
                     enabled: enabled,
-                    excluded: excluded,
                     onBegan: {
                         isSwiping = true
                         didFireTriggerHaptic = false
@@ -650,11 +654,6 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
                     onFinished: settle
                 ))
         }
-        // Declared above the gesture: a named space is resolved from the gesture's ancestors. On
-        // the content (below the gesture) the drag fell back to screen coordinates while the
-        // excluded rects stayed in row coordinates, so a table deep in a long reply was not
-        // excluded and quoted, and prose could land in a table's rect and not quote.
-        .coordinateSpace(HCSwipeToQuoteSpace.space)
         // Reduce Motion: the row and its icon snap back instead of springing; tied to the swipe's
         // offset, so other animations in the row are left alone.
         .transaction(value: dragOffset) { transaction in
@@ -664,6 +663,9 @@ private struct HCSwipeLeftToQuoteModifier: ViewModifier {
             guard isSwiping, isReached, !wasReached, !didFireTriggerHaptic else { return }
             didFireTriggerHaptic = true
             HCHaptics.medium()
+        }
+        .onChange(of: enabled) { _, nowEnabled in
+            if !nowEnabled { settle() }
         }
         .onDisappear(perform: settle)
     }

@@ -214,3 +214,88 @@ enum HCShareCardImageLoader {
         return (sessionKey ?? "") + "|" + identity
     }
 }
+
+/// Pre-renders Mermaid code blocks for static share cards (`ImageRenderer` draws one frame synchronously).
+/// Replies without Mermaid blocks return immediately with zero WebKit overhead; failures or timeouts
+/// omit the block's entry so `HCShareCardBlock` falls back cleanly to `"mermaid · 源码"`.
+@MainActor
+enum HCShareCardMermaidLoader {
+    /// Overall budget for pre-rendering all Mermaid blocks in a share card.
+    static let timeout: Duration = .seconds(10)
+    static let fontSize: CGFloat = 13
+    static let renderScale: CGFloat = 2.0
+
+    struct Request: Sendable, Equatable {
+        let id: Int
+        let source: String
+    }
+
+    static func mermaidRequests(in blocks: [MarkdownBlock]) -> [Request] {
+        blocks.compactMap { block in
+            if case let .codeBlock(id, language, code) = block,
+               HCMermaidParser.isMermaidLanguage(language) {
+                return Request(id: id, source: code)
+            }
+            return nil
+        }
+    }
+
+    static func load(
+        blocks: [MarkdownBlock],
+        theme: HCShareCardTheme,
+        style: HCShareCardLayout.Style,
+        renderer: HCMermaidRenderer = .shared,
+        timeout: Duration = timeout,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async -> [Int: HCMermaidRenderedDiagram] {
+        let requests = mermaidRequests(in: blocks)
+        guard !requests.isEmpty else { return [:] }
+        let mermaidTheme = HCMermaidTheme.from(tokens: theme.tokens)
+        let targetWidth = max(600, min(HCMermaidRenderer.defaultMaxWidth, HCShareCardLayout.widestCard(style) * 1.25))
+        return await load(requests, timeout: timeout, sleep: sleep) { source in
+            try? await renderer.render(
+                source: source,
+                theme: mermaidTheme,
+                maxWidth: targetWidth,
+                fontSize: fontSize,
+                scale: renderScale,
+                cancellable: true
+            )
+        }
+    }
+
+    static func load(
+        _ requests: [Request],
+        timeout: Duration,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        renderOne: @escaping @MainActor (String) async -> HCMermaidRenderedDiagram?
+    ) async -> [Int: HCMermaidRenderedDiagram] {
+        guard !requests.isEmpty else { return [:] }
+        let tasks = requests.map { req in (req.id, Task { await renderOne(req.source) }) }
+        let watchdog = Task {
+            do {
+                try await sleep(timeout)
+            } catch {
+                return
+            }
+            for (_, task) in tasks { task.cancel() }
+        }
+        var result: [Int: HCMermaidRenderedDiagram] = [:]
+        await withTaskCancellationHandler {
+            for (id, task) in tasks {
+                if let diagram = await task.value {
+                    result[id] = diagram
+                }
+            }
+        } onCancel: {
+            for (_, task) in tasks { task.cancel() }
+        }
+        watchdog.cancel()
+        return result
+    }
+
+    static func loadUnlessCancelled(_ load: () async -> [Int: HCMermaidRenderedDiagram]) async -> [Int: HCMermaidRenderedDiagram]? {
+        let rendered = await load()
+        return Task.isCancelled ? nil : rendered
+    }
+}

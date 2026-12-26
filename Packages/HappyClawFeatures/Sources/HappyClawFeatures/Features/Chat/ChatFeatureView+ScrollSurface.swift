@@ -36,24 +36,27 @@ extension ChatFeatureView {
     /// rows, pending sends) is never evaluated.
     @ViewBuilder
     var messageScrollSurface: some View {
-        switch surfaceEngine {
-        case .swiftUI:
-            forwardingScrollEvents(swiftUIScrollSurface)
-        case .table:
-            #if canImport(AppKit) && !targetEnvironment(macCatalyst)
-            forwardingScrollEvents(tableScrollSurface)
-            #else
-            // Unreachable: the policy never picks the table where AppKit cannot host it.
-            forwardingScrollEvents(swiftUIScrollSurface)
-            #endif
-        case .collectionView:
-            #if canImport(UIKit)
-            forwardingScrollEvents(collectionScrollSurface)
-            #else
-            // Unreachable: the policy never picks the collection view without UIKit.
-            forwardingScrollEvents(swiftUIScrollSurface)
-            #endif
+        Group {
+            switch surfaceEngine {
+            case .swiftUI:
+                forwardingScrollEvents(swiftUIScrollSurface)
+            case .table:
+                #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+                forwardingScrollEvents(tableScrollSurface)
+                #else
+                // Unreachable: the policy never picks the table where AppKit cannot host it.
+                forwardingScrollEvents(swiftUIScrollSurface)
+                #endif
+            case .collectionView:
+                #if canImport(UIKit)
+                forwardingScrollEvents(collectionScrollSurface)
+                #else
+                // Unreachable: the policy never picks the collection view without UIKit.
+                forwardingScrollEvents(swiftUIScrollSurface)
+                #endif
+            }
         }
+        .environment(\.chatScrollSelectionGate, scroll.selectionGate)
     }
 
     /// Scope `ScrollViewReader` to the scroll surface so a session switch hands the adapter a

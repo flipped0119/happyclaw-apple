@@ -15,6 +15,7 @@ final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NSTableVie
     private(set) var tableView: ChatTableView?
     private(set) var rows: [ChatTableRow] = []
     private(set) var indexById: [String: Int] = [:]
+    private(set) var indexByMessageId: [String: Int] = [:]
     var heights = ChatRowHeightCache()
     private let measurer = ChatTableRowMeasurer()
     /// Waits for the wheel idle timer and the prefetch ticks; injectable like the controller's.
@@ -227,6 +228,10 @@ final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NSTableVie
 
     private func reindex() {
         indexById = Dictionary(rows.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        indexByMessageId = Dictionary(
+            rows.enumerated().compactMap { offset, row in row.messageId.map { ($0, offset) } },
+            uniquingKeysWith: { first, _ in first }
+        )
     }
 
     func visibleRowIndexes() -> IndexSet {
@@ -279,7 +284,7 @@ final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NSTableVie
         }
         guard !changed.isEmpty else { return }
         if let fold = environment.chatRowUIState?.lastFold,
-           let index = changed.first(where: { rows[$0].messageId == fold.scope }),
+           let index = changed.first(where: { rows[$0].id == fold.scope || rows[$0].messageId == fold.scope }),
            foldLanding.take(fold.token, isChange: true),
            let headerInRow = fold.headerMinYInRow {
             landFold(expanding: fold.expanding, row: index, headerInRow: headerInRow, changed: changed)

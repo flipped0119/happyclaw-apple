@@ -303,6 +303,8 @@ extension AppStore {
         do {
             try await client.deleteWorkspace(jid: jid)
             guard scope.isActive else { return }
+            accountSession?.backgroundTasksStore.removeWorkspace(workspaceJid: jid)
+            appEnvironment?.dismissBackgroundTasksSheets(forWorkspaceJid: jid)
             if selectedWorkspaceJid == jid {
                 selectedWorkspaceJid = nil
                 selectedSessionId = nil
@@ -402,6 +404,7 @@ extension AppStore {
             activeEventRouter.enqueueLastSelectedSessionKeyCommit(key)
         }
         let viewedAt = now()
+        sharedData.threadLedger.markSessionEntered(key, at: viewedAt)
         sharedData.systemUnreadCompletedAt.removeValue(forKey: key)
         if sharedData.systemRunFailures[key] == true {
             sharedData.systemAcknowledgedFailureAt[key] = viewedAt
@@ -471,19 +474,15 @@ extension AppStore {
         guard scope.isActive, scope.id == expectedGen else { return }
         if !skipHydrate {
             let hydrateStartLiveGen = currentLiveMessageGen(for: key)
+            let hydrateTicket = sharedData.threadLedger.beginFetch(for: key, at: now())
             do {
-                let hydrated = try await client.fetchSessionHydration(
-                    workspaceJid: workspaceJid,
-                    sessionId: sessionId
-                )
+                let hydrated = try await client.fetchSessionHydration(workspaceJid: workspaceJid, sessionId: sessionId)
                 guard scope.isActive, scope.id == expectedGen else { return }
                 hydratedViaSingleRTT = true
                 let existing = messagesBySessionKey[key] ?? []
                 let merged = reconcileLatestMessagesPage(
-                    fresh: hydrated.messages,
-                    hasMore: hydrated.hasMore,
-                    for: key,
-                    startedAtLiveGen: hydrateStartLiveGen
+                    fresh: hydrated.messages, hasMore: hydrated.hasMore, for: key,
+                    startedAtLiveGen: hydrateStartLiveGen, ticket: hydrateTicket
                 )
                 if followUpsBySessionKey[key] != hydrated.followUps {
                     followUpsBySessionKey[key] = hydrated.followUps
@@ -513,6 +512,7 @@ extension AppStore {
 
         if !hydratedViaSingleRTT {
             let pageStartLiveGen = currentLiveMessageGen(for: key)
+            let pageTicket = sharedData.threadLedger.beginFetch(for: key, at: now())
             let selectionFetchTask = Task { [weak self] in
                 guard let self, scope.isActive, scope.id == expectedGen,
                       self.activeSessionKey == key || self.appEnvironment?.isSessionVisibleInAnyScene(key) == true else { return }
@@ -527,10 +527,8 @@ extension AppStore {
                 guard scope.isActive, scope.id == expectedGen else { return }
                 let existing = messagesBySessionKey[key] ?? []
                 let merged = reconcileLatestMessagesPage(
-                    fresh: page.messages,
-                    hasMore: page.hasMore,
-                    for: key,
-                    startedAtLiveGen: pageStartLiveGen
+                    fresh: page.messages, hasMore: page.hasMore, for: key,
+                    startedAtLiveGen: pageStartLiveGen, ticket: pageTicket
                 )
                 if (existing.isEmpty || merged.last?.id != existing.last?.id) {
                     if activeSessionKey == key { requestContentPlacement() }
@@ -634,7 +632,9 @@ extension AppStore {
             guard (authoritativeMessageReconcileGenBySessionKey[key] ?? 0) == reconcileGen else { return }
             let existing = messagesBySessionKey[key] ?? []
             let existingIds = Set(existing.map(\.id))
-            let older = page.messages.filter { !existingIds.contains($0.id) }
+            let older = page.messages.filter {
+                !existingIds.contains($0.id) && !sharedData.threadLedger.isTombstoned($0.id, for: key)
+            }
             messagesBySessionKey[key] = older + existing
             hasMoreMessagesBySessionKey[key] = page.hasMore && !older.isEmpty
             activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: page.messages)
@@ -663,6 +663,7 @@ extension AppStore {
 
             let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
             markAuthoritativeMessageReconcile(for: key)
+            sharedData.threadLedger.clearSession(key, at: now())
             messagesBySessionKey[key] = []
             hasMoreMessagesBySessionKey[key] = false
             reducerBySessionKey[key] = StreamTurnReducer()
@@ -717,6 +718,7 @@ extension AppStore {
             guard scope.isActive else { return }
             let deletedKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
             markAuthoritativeMessageReconcile(for: deletedKey)
+            sharedData.threadLedger.clearSession(deletedKey, at: now())
             messagesBySessionKey.removeValue(forKey: deletedKey)
             cachePlaceholderIdsBySessionKey.removeValue(forKey: deletedKey)
             serverConfirmedSessions.insert(deletedKey)
@@ -1120,6 +1122,7 @@ extension AppStore {
             try await client.resetSession(workspaceJid: wsJid, sessionId: sid)
             guard scope.isActive else { return }
             markAuthoritativeMessageReconcile(for: key)
+            sharedData.threadLedger.clearSession(key, at: now())
             if !queued.isEmpty {
                 pendingOutgoing = pendingOutgoing.filter { $0.value.sessionKey != key }
                 persistPendingOutbox()
@@ -1132,6 +1135,7 @@ extension AppStore {
             serverConfirmedSessions.insert(key)
             evictCachedMessages(for: key)
             reducerBySessionKey[key]?.reset()
+            accountSession?.backgroundTasksStore.clearSession(sessionKey: key)
             showToast("已重置当前会话上下文")
         } catch {
             guard scope.isActive else { return }
@@ -1490,41 +1494,39 @@ extension AppStore {
         let effectiveFollowUpMode = pending.mode
         let withinDedupWindowBeforeSend = clock().timeIntervalSince(pending.createdAt) < HCMessageOutboxStore.serverDedupWindow
         if !isNetworkSatisfied() {
-            pending.isSending = false
-            pending.canAutoRetry = withinDedupWindowBeforeSend
-            pending.isWaitingAutoRetry = withinDedupWindowBeforeSend
-            pending.error = withinDedupWindowBeforeSend
+            let offlineError = withinDedupWindowBeforeSend
                 ? "网络已断开，恢复连接后将自动重发（已保留原消息编号避免重复）。"
                 : "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
+            pending.resetTransientSendState(canAutoRetry: withinDedupWindowBeforeSend, isWaitingAutoRetry: withinDedupWindowBeforeSend, error: offlineError)
             pendingOutgoing[id] = pending
             persistPendingOutbox()
             if activeSessionKey == key { chatError = pending.error }
             return false
         }
+        guard let client = apiClient else {
+            let msg = "尚未连接到 HappyClaw 服务器"
+            pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: true, error: msg)
+            persistPendingOutbox()
+            if activeSessionKey == key { chatError = msg }
+            showToast("发送失败：\(msg)")
+            return false
+        }
+        let needsLazyAttachmentLoad = pending.attachments.isEmpty && !pending.persistedAttachmentRefs.isEmpty
+        let wasPreviouslyDispatched = pending.hasDispatched
         pending.isSending = true
+        pending.hiddenByTextEcho = false
         pending.isWaitingAutoRetry = false
         pending.error = nil
+        if !needsLazyAttachmentLoad { pending.hasDispatched = true }
         if resetRetryBudget {
             pending.autoRetryCount = 0
             pending.canAutoRetry = true
         }
         pendingOutgoing[id] = pending
-        // Persist synchronously BEFORE transmitting so a crash or force-kill mid-flight keeps `clientMessageId`.
+        // Persist synchronously BEFORE transmitting so a crash or force-kill mid-flight keeps `clientMessageId` and `hasDispatched`.
         guard persistPendingOutbox() else {
-            pendingOutgoing[id]?.isSending = false
-            pendingOutgoing[id]?.canAutoRetry = false
-            pendingOutgoing[id]?.error = chatError
-            return false
-        }
-        guard let client = apiClient else {
-            let msg = "尚未连接到 HappyClaw 服务器"
-            pendingOutgoing[id]?.isSending = false
-            pendingOutgoing[id]?.isWaitingAutoRetry = false
-            pendingOutgoing[id]?.canAutoRetry = true
-            pendingOutgoing[id]?.error = msg
-            persistPendingOutbox()
-            if activeSessionKey == key { chatError = msg }
-            showToast("发送失败：\(msg)")
+            pendingOutgoing[id]?.hasDispatched = wasPreviouslyDispatched
+            pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: false, error: chatError)
             return false
         }
         sendingSessionKeys.insert(key)
@@ -1533,10 +1535,7 @@ extension AppStore {
             if !scope.isClosed {
                 sendingSessionKeys.remove(key)
                 if pendingOutgoing[id]?.isSending == true {
-                    pendingOutgoing[id]?.isSending = false
-                    pendingOutgoing[id]?.isWaitingAutoRetry = false
-                    pendingOutgoing[id]?.canAutoRetry = true
-                    pendingOutgoing[id]?.error = "发送已中断，请重试；将复用原消息编号避免重复发送。"
+                    pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: true, error: "发送已中断，请重试；将复用原消息编号避免重复发送。")
                     persistPendingOutbox()
                 }
             }
@@ -1548,16 +1547,13 @@ extension AppStore {
         } else if !pending.persistedAttachmentRefs.isEmpty {
             do {
                 let loaded = try await HCMessageOutboxStore.loadAttachments(pending.persistedAttachmentRefs, in: outboxDirectory)
-                guard scope.isActive else { return false }
+                guard scope.isActive, pendingOutgoing[id] != nil else { return false }
                 pendingAttachments = loaded
                 pendingOutgoing[id]?.attachments = loaded
             } catch {
                 guard scope.isActive else { return false }
                 let msg = "本地附件已缺失，无法重发，请删除后重新发送。"
-                pendingOutgoing[id]?.isSending = false
-                pendingOutgoing[id]?.isWaitingAutoRetry = false
-                pendingOutgoing[id]?.canAutoRetry = false
-                pendingOutgoing[id]?.error = msg
+                pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: false, error: msg)
                 persistPendingOutbox()
                 if activeSessionKey == key { chatError = msg }
                 showToast("发送失败：\(msg)")
@@ -1571,6 +1567,16 @@ extension AppStore {
         let optimisticAttachments = pendingAttachments.isEmpty
             ? nil
             : pendingAttachments.map { $0.asMessageAttachment() }
+
+        // After lazy attachment loading, persist `hasDispatched = true` before the HTTP request leaves.
+        if pendingOutgoing[id]?.hasDispatched == false {
+            pendingOutgoing[id]?.hasDispatched = true
+            guard persistPendingOutbox() else {
+                pendingOutgoing[id]?.hasDispatched = false
+                pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: false, error: chatError)
+                return false
+            }
+        }
 
         do {
             let response = try await client.sendMessage(
@@ -1587,6 +1593,7 @@ extension AppStore {
             acknowledgePendingMessage(id)
             if response.cleared == true {
                 markAuthoritativeMessageReconcile(for: key)
+                sharedData.threadLedger.clearSession(key, at: now())
                 messagesBySessionKey[key] = []
                 hasMoreMessagesBySessionKey[key] = false
                 recentWebSocketMessageIdsBySessionKey.removeValue(forKey: key)
@@ -1626,14 +1633,13 @@ extension AppStore {
                 taskScope.spawn { [weak self] in
                     guard let self, scope.isActive else { return }
                     let dedupStartLiveGen = self.currentLiveMessageGen(for: key)
+                    let dedupTicket = self.sharedData.threadLedger.beginFetch(for: key, at: self.now())
                     if self.activeSessionKey == key,
                        let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid) {
                         guard scope.isActive else { return }
                         _ = self.reconcileLatestMessagesPage(
-                            fresh: page.messages,
-                            hasMore: page.hasMore,
-                            for: key,
-                            startedAtLiveGen: dedupStartLiveGen
+                            fresh: page.messages, hasMore: page.hasMore, for: key,
+                            startedAtLiveGen: dedupStartLiveGen, ticket: dedupTicket
                         )
                     }
                     await self.loadFollowUps(for: key)
@@ -1675,10 +1681,7 @@ extension AppStore {
             guard scope.isActive else { return false }
             if case HappyClawAPIError.unauthorized = error {
                 if pendingOutgoing[id] != nil {
-                    pendingOutgoing[id]?.isSending = false
-                    pendingOutgoing[id]?.isWaitingAutoRetry = false
-                    pendingOutgoing[id]?.canAutoRetry = true
-                    pendingOutgoing[id]?.error = "登录会话已过期，重新登录后将自动补发。"
+                    pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: true, error: "登录会话已过期，重新登录后将自动补发。")
                     persistPendingOutbox()
                 }
                 // Preserve the server+user scoped outbox across token expiration so re-authentication replays it.
@@ -1691,14 +1694,10 @@ extension AppStore {
             if pendingOutgoing[id] == nil { return true }
             let withinDedupWindow = clock().timeIntervalSince(pending.createdAt) < HCMessageOutboxStore.serverDedupWindow
             let retryable = HappyClawAPIClient.isRetryableSendError(error) && withinDedupWindow
-            pendingOutgoing[id]?.isSending = false
-            pendingOutgoing[id]?.canAutoRetry = retryable
-            pendingOutgoing[id]?.isWaitingAutoRetry = false
-            if !withinDedupWindow {
-                pendingOutgoing[id]?.error = "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
-            } else {
-                pendingOutgoing[id]?.error = HCMessageOutboxStore.failureMessage(for: error)
-            }
+            let errorText = withinDedupWindow
+                ? HCMessageOutboxStore.failureMessage(for: error)
+                : "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
+            pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: retryable, error: errorText)
 
             if retryable {
                 if !isNetworkSatisfied() {
@@ -1770,25 +1769,7 @@ extension AppStore {
     }
 
     public func editPendingMessage(_ id: String) {
-        guard let pending = pendingOutgoing[id], !pending.isSending,
-              pending.sessionKey == activeSessionKey else { return }
-        let restoredAttachments: [OutgoingImageAttachment]
-        if !pending.attachments.isEmpty {
-            restoredAttachments = pending.attachments
-        } else if !pending.persistedAttachmentRefs.isEmpty {
-            restoredAttachments = (try? HCMessageOutboxStore.loadAttachmentsSync(pending.persistedAttachmentRefs, in: outboxDirectory)) ?? []
-        } else {
-            restoredAttachments = []
-        }
-        discardPendingMessage(id)
-        guard pendingOutgoing[id] == nil else { return }
-        if let quote = pending.quotedReply, replyingToMessage == nil { replyingToMessage = quote }
-        if composerText != pending.draftText {
-            composerText = [composerText, pending.draftText ?? pending.content]
-                .filter { !$0.isEmpty }.joined(separator: "\n\n")
-        }
-        let existing = Set(composerAttachments.map(\.id))
-        composerAttachments += restoredAttachments.filter { !existing.contains($0.id) }
+        ComposerDraftRecoveryCoordinator.editPendingMessage(id: id, store: self)
     }
 
     public func discardPendingMessage(_ id: String) {
@@ -1838,6 +1819,9 @@ extension AppStore {
             _ = await enqueueOutgoing(pending)
         } catch {
             guard scope.isActive else { return }
+            ComposerDraftRecoveryCoordinator.recoverMessageToTargetDraft(
+                store: self, sessionKey: key, draftText: userMessage.content, content: userMessage.content
+            )
             if activeSessionKey == key { chatError = error.localizedDescription }
             showToast("重试失败：\(error.localizedDescription)")
         }
@@ -1925,13 +1909,11 @@ extension AppStore {
                 let (wsJid, sid) = SessionAddress.split(key)
                 if let sid, let client = self.apiClient {
                     let fallbackStartLiveGen = self.currentLiveMessageGen(for: key)
-                    if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid),
-                       scope.isActive {
+                    let fallbackTicket = self.sharedData.threadLedger.beginFetch(for: key, at: self.now())
+                    if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid), scope.isActive {
                         _ = self.reconcileLatestMessagesPage(
-                            fresh: page.messages,
-                            hasMore: page.hasMore,
-                            for: key,
-                            startedAtLiveGen: fallbackStartLiveGen
+                            fresh: page.messages, hasMore: page.hasMore, for: key,
+                            startedAtLiveGen: fallbackStartLiveGen, ticket: fallbackTicket
                         )
                     }
                 }
