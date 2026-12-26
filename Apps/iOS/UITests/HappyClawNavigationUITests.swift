@@ -20,7 +20,7 @@ final class HappyClawNavigationUITests: XCTestCase {
 
         // 横屏时双栏布局直接显示侧栏，收件箱按钮在侧栏工具栏上。
         XCUIDevice.shared.orientation = .landscapeLeft
-        let app = XCUIApplication()
+        let app = XCUIApplication.happyClaw()
         app.launchArguments = ["--demo"]
         app.launch()
 
@@ -43,7 +43,7 @@ final class HappyClawNavigationUITests: XCTestCase {
     /// 长会话里反复打开检查器。每次打开的点击→首帧耗时写进系统日志（`inspector_open ms=`）。
     @MainActor
     func testSessionInspectorOpensRepeatedlyInLongConversation() throws {
-        let app = XCUIApplication()
+        let app = XCUIApplication.happyClaw()
         // 历史条数可用 TEST_RUNNER_HC_LONG_HISTORY 覆盖，便于对比不同会话长度下的耗时。
         let history = ProcessInfo.processInfo.environment["HC_LONG_HISTORY"] ?? "1500"
         app.launchArguments = ["--demo", "--demo-long-history=\(history)"]
