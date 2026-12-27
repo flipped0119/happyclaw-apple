@@ -411,5 +411,13 @@ struct HCWorkflowProjectionBoundaryTests {
             WorkflowRunSnapshot(taskId: "  ", runId: nil, summary: "Unidentifiable", status: "completed"),
         ])
         #expect(blankNormalized.map(\.taskId) == ["run-blank-1", "run-blank-2"])
+
+        // Merging a canonical taskId run with a blank-taskId completed snapshot preserves canonical taskId over runId fallback
+        let canonRunning = WorkflowRunSnapshot(taskId: "task-B", runId: "run-C", summary: "Running", status: "running")
+        let blankCompleted = WorkflowRunSnapshot(taskId: "", runId: "run-C", summary: "Done", status: "completed")
+        let preservedCanon = HCWorkflowProjection.merge(live: [canonRunning], settled: [blankCompleted])
+        #expect(preservedCanon.count == 1)
+        #expect(preservedCanon[0].taskId == "task-B")
+        #expect(preservedCanon[0].status == "completed")
     }
 }

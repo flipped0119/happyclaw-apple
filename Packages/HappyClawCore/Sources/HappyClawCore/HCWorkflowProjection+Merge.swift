@@ -196,8 +196,13 @@ extension HCWorkflowProjection {
 
     private static func isProvisionalTaskId(_ run: WorkflowRunSnapshot, resolvedToolUseId: String?) -> Bool {
         guard let taskId = nonBlank(run.taskId) else { return true }
-        guard let toolId = nonBlank(run.toolUseId) ?? resolvedToolUseId else { return false }
-        return taskId == toolId
+        if let toolId = nonBlank(run.toolUseId) ?? resolvedToolUseId, taskId == toolId {
+            return true
+        }
+        if let runId = nonBlank(run.runId), taskId == runId {
+            return true
+        }
+        return false
     }
 
     private static func hasConflictingRunId(_ lhs: WorkflowRunSnapshot, _ rhs: WorkflowRunSnapshot) -> Bool {

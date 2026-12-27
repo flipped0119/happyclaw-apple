@@ -315,9 +315,12 @@ extension StreamTurnReducer {
             }
         }
 
+        let baseRunIsAuthoritativeTerminal = WorkflowRunSnapshot.isTerminalStatus(baseRun.status)
+            && !baseRun.isSyntheticallySettled
         if let patch = event.taskPatch {
             if let mapped = WorkflowRunSnapshot.status(fromPatchStatus: patch.status),
-               !(existingWasTerminal && !isDistinctExecution && !WorkflowRunSnapshot.isTerminalStatus(mapped)) {
+               !(((existingWasTerminal && !isDistinctExecution) || baseRunIsAuthoritativeTerminal)
+                    && !WorkflowRunSnapshot.isTerminalStatus(mapped)) {
                 if baseRun.isSyntheticallySettled && WorkflowRunSnapshot.isActiveStatus(mapped) {
                     completedAt = nil
                 } else if baseRun.isSyntheticallySettled && WorkflowRunSnapshot.isTerminalStatus(mapped) && patch.endTime == nil {
@@ -491,7 +494,8 @@ extension StreamTurnReducer {
                 } ?? false
                 let merged: WorkflowRunSnapshot
                 let existingIsOverridableSynthetic = workflowRuns[idx].isSyntheticallySettled
-                    && (WorkflowRunSnapshot.isActiveStatus(incoming.status) || WorkflowRunSnapshot.isTerminalStatus(incoming.status))
+                    && (WorkflowRunSnapshot.isTerminalStatus(incoming.status)
+                        || (!isInterrupted && WorkflowRunSnapshot.isActiveStatus(incoming.status)))
                 if workflowHasNewerLiveWrite && !existingIsOverridableSynthetic {
                     merged = WorkflowRunSnapshot.merge(
                         existing: incoming,

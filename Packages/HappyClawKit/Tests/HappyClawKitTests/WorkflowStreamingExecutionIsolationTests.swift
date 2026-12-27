@@ -309,5 +309,44 @@ struct WorkflowStreamingExecutionIsolationTests {
         #expect(rSparseProgress.workflowRuns.first?.completedAt == nil)
         #expect(rSparseProgress.workflowRuns.first?.agents.first?.state == "running")
         #expect(rSparseProgress.workflowRuns.first?.agents.first?.completedAt == nil)
+
+        // Stale running snapshot requested before interruption must NOT revive an interrupted workflow
+        var rStaleSnap = StreamTurnReducer()
+        rStaleSnap.start(startedAt: Date(timeIntervalSince1970: 1))
+        rStaleSnap.apply(
+            StreamEventPayload(
+                eventType: "task_start", taskId: "wf-int-snap", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-int-snap", summary: "Running", status: "running")
+            ),
+            nowMs: 2_000
+        )
+        rStaleSnap.freezeForInterrupt(at: 2_500)
+        rStaleSnap.applySnapshot(
+            StreamSnapshotPayload(
+                taskStates: [
+                    StreamSnapshotTaskState(
+                        id: "wf-int-snap", title: "Stale", status: "running", taskType: "local_workflow",
+                        workflowRun: WorkflowRunSnapshot(taskId: "wf-int-snap", summary: "Stale running", status: "running")
+                    ),
+                ]
+            ),
+            requestedAt: Date(timeIntervalSince1970: 1.5),
+            nowMs: 3_000
+        )
+        #expect(rStaleSnap.workflowRuns.first?.status == "stopped")
+
+        // Single event carrying authoritative terminal workflowRun + stale running taskPatch keeps terminal status
+        var rPatchTerm = StreamTurnReducer()
+        rPatchTerm.apply(
+            StreamEventPayload(
+                eventType: "task_updated",
+                taskId: "wf-patch-term",
+                taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-patch-term", summary: "Done", status: "completed", completedAt: 4_000),
+                taskPatch: StreamTaskPatch(status: "running")
+            ),
+            nowMs: 4_000
+        )
+        #expect(rPatchTerm.workflowRuns.first?.status == "completed")
     }
 }
