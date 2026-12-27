@@ -21,6 +21,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
     public private(set) var displayText: String = ""
     private var textNeedsBlockBreak = false
     public internal(set) var steps: [StreamingStep] = []
+    public var workflowRuns: [WorkflowRunSnapshot] = []
     public private(set) var statusText: String?
     public private(set) var isStreaming: Bool = false
     public private(set) var isInterrupted: Bool = false
@@ -31,6 +32,12 @@ public struct StreamTurnReducer: Sendable, Equatable {
     public private(set) var lastLiveWriteAt: Date?
 
     private var counter: Int = 0
+    /// Per-workflow live-write timestamps so an unrelated delta (e.g. text or another workflow)
+    /// does not fence out reconnect snapshot recovery for a different workflow.
+    var workflowLastLiveWriteAt: [String: Date] = [:]
+    /// Buffered sparse task updates/notifications that arrived before snapshot hydration revealed
+    /// whether the referenced `taskId` belongs to a workflow.
+    var pendingWorkflowTaskEvents: [String: [PendingWorkflowTaskEvent]] = [:]
 
     public init() {}
 
@@ -90,7 +97,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
     /// True while streaming, or while holding frozen interrupted partial output/steps
     /// until the persisted `interrupt_partial` message or fallback cleanup settles.
     public var shouldDisplayLiveTurn: Bool {
-        isStreaming || (isInterrupted && (!partialText.isEmpty || !steps.isEmpty))
+        isStreaming || (isInterrupted && (!partialText.isEmpty || !steps.isEmpty || !workflowRuns.isEmpty))
     }
 
     public mutating func reset() {
@@ -100,6 +107,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
         displayText = ""
         textNeedsBlockBreak = false
         steps = []
+        workflowRuns = []
         statusText = nil
         isStreaming = false
         isInterrupted = false
@@ -108,6 +116,8 @@ public struct StreamTurnReducer: Sendable, Equatable {
         awaitingModel = false
         lastLiveWriteAt = nil
         counter = 0
+        workflowLastLiveWriteAt = [:]
+        pendingWorkflowTaskEvents = [:]
     }
 
     public mutating func start(startedAt: Date = Date()) {
@@ -147,6 +157,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
                 steps[idx].status = .done
             }
         }
+        settleWorkflowRunsForInterrupt(at: nowMs)
         statusText = "interrupted"
         awaitingModel = false
         isStreaming = false
@@ -503,37 +514,38 @@ public struct StreamTurnReducer: Sendable, Equatable {
                 )
             }
 
-        case "task_start":
+        case "task_start", "task_started":
             closeOpenThinking(at: nowMs)
-            let taskId = event.taskId ?? nextId(prefix: "task")
+            mergeWorkflowEvent(event, nowMs: nowMs)
+            let taskId = event.taskId ?? event.workflowRun?.taskId ?? nextId(prefix: "task")
             steps.append(
                 StreamingStep(
                     id: taskId,
                     kind: .task,
                     at: nowMs,
                     status: .running,
-                    title: event.taskDescription ?? event.summary ?? "子任务",
-                    summary: event.summary,
+                    title: event.taskDescription ?? event.workflowName ?? event.workflowRun?.workflowName ?? event.summary ?? "子任务",
+                    summary: event.summary ?? event.workflowRun?.summary,
                     taskId: taskId
                 )
             )
 
         case "task_progress", "task_updated":
-            guard let taskId = event.taskId,
+            mergeWorkflowEvent(event, nowMs: nowMs)
+            guard let taskId = event.taskId ?? event.workflowRun?.taskId,
                   let idx = steps.lastIndex(where: { $0.kind == .task && $0.taskId == taskId }) else {
                 return
             }
-            if let summary = event.summary, !summary.isEmpty {
-                steps[idx].summary = summary
-            }
+            applyTaskUpdateToStep(at: idx, event: event, nowMs: nowMs)
 
         case "task_notification":
-            guard let taskId = event.taskId,
+            mergeWorkflowEvent(event, nowMs: nowMs)
+            guard let taskId = event.taskId ?? event.workflowRun?.taskId,
                   let idx = steps.lastIndex(where: { $0.kind == .task && $0.taskId == taskId }) else {
                 return
             }
             steps[idx].endedAt = nowMs
-            if event.taskStatus == "stopped" {
+            if event.taskStatus == "stopped" || event.taskStatus == "killed" {
                 steps[idx].status = .error
                 steps[idx].outcome = .stopped
             } else if event.taskStatus == "failed" {
@@ -541,7 +553,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
             } else {
                 steps[idx].status = .done
             }
-            if let summary = event.summary, !summary.isEmpty {
+            if let summary = event.summary ?? event.workflowRun?.summary, !summary.isEmpty {
                 steps[idx].summary = summary
             }
 
@@ -717,6 +729,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
                 )
             )
         }
+        mergeWorkflowRunsFromSnapshot(snapshot.taskStates, requestedAt: requestedAt, nowMs: nowMs)
         if snapshotInterrupted && !hasNewerLiveWrite {
             freezeForInterrupt(at: nowMs)
         }
@@ -730,6 +743,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
                 steps[idx].durationMs = max(0, Int(nowMs - steps[idx].at))
             }
         }
+        settleWorkflowRunsForFinish(at: nowMs)
         statusText = nil
         awaitingModel = false
         isStreaming = false

@@ -1,0 +1,591 @@
+import Foundation
+
+// MARK: - Lossy Decoding Helpers (Shared within HappyClawKit Workflow Models)
+
+extension KeyedDecodingContainer {
+    func decodeLossyInt(forKey key: Key) -> Int? {
+        if let value = try? decode(Int.self, forKey: key) {
+            return value
+        }
+        if let doubleValue = try? decode(Double.self, forKey: key),
+           doubleValue.isFinite,
+           doubleValue >= -0x1p63,
+           doubleValue < 0x1p63 {
+            return Int(doubleValue)
+        }
+        return nil
+    }
+
+    func decodeLossyTimeInterval(forKey key: Key) -> TimeInterval? {
+        if let doubleValue = try? decode(Double.self, forKey: key),
+           doubleValue.isFinite {
+            return doubleValue
+        }
+        if let intValue = try? decode(Int.self, forKey: key) {
+            return TimeInterval(intValue)
+        }
+        return nil
+    }
+}
+
+// MARK: - Live Workflow & Task Streaming Models (Mirrors shared/stream-event.ts & src/web.ts)
+
+/// Cumulative SDK task telemetry attached to `task_progress` / `task_notification` events
+/// and `stream_snapshot.taskStates[id].usage`.
+public struct SDKTaskUsage: Codable, Sendable, Equatable {
+    public let totalTokens: Int
+    public let toolUses: Int
+    public let durationMs: Int
+
+    public init(totalTokens: Int = 0, toolUses: Int = 0, durationMs: Int = 0) {
+        self.totalTokens = totalTokens
+        self.toolUses = toolUses
+        self.durationMs = durationMs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case totalTokens
+        case toolUses
+        case durationMs
+    }
+
+    private enum SnakeKeys: String, CodingKey {
+        case total_tokens
+        case tool_uses
+        case duration_ms
+    }
+
+    public init(from decoder: Decoder) throws {
+        let camel = try decoder.container(keyedBy: CodingKeys.self)
+        let snake = try decoder.container(keyedBy: SnakeKeys.self)
+        let decodedTokens = camel.decodeLossyInt(forKey: .totalTokens)
+            ?? snake.decodeLossyInt(forKey: .total_tokens)
+        let decodedToolUses = camel.decodeLossyInt(forKey: .toolUses)
+            ?? snake.decodeLossyInt(forKey: .tool_uses)
+        let decodedDuration = camel.decodeLossyInt(forKey: .durationMs)
+            ?? snake.decodeLossyInt(forKey: .duration_ms)
+        guard decodedTokens != nil || decodedToolUses != nil || decodedDuration != nil else {
+            throw DecodingError.dataCorrupted(
+                .init(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "SDKTaskUsage contains no recognized numeric usage fields"
+                )
+            )
+        }
+        totalTokens = decodedTokens ?? 0
+        toolUses = decodedToolUses ?? 0
+        durationMs = decodedDuration ?? 0
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(totalTokens, forKey: .totalTokens)
+        try container.encode(toolUses, forKey: .toolUses)
+        try container.encode(durationMs, forKey: .durationMs)
+    }
+}
+
+/// Incremental state patch emitted by SDK `task_updated` events (`shared/stream-event.ts`).
+public struct StreamTaskPatch: Codable, Sendable, Equatable {
+    public let status: String?
+    public let description: String?
+    public let endTime: TimeInterval?
+    public let totalPausedMs: Int?
+    public let error: String?
+    public let isBackgrounded: Bool?
+
+    public init(
+        status: String? = nil,
+        description: String? = nil,
+        endTime: TimeInterval? = nil,
+        totalPausedMs: Int? = nil,
+        error: String? = nil,
+        isBackgrounded: Bool? = nil
+    ) {
+        self.status = status
+        self.description = description
+        self.endTime = endTime
+        self.totalPausedMs = totalPausedMs
+        self.error = error
+        self.isBackgrounded = isBackgrounded
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case status
+        case description
+        case endTime = "end_time"
+        case totalPausedMs = "total_paused_ms"
+        case error
+        case isBackgrounded = "is_backgrounded"
+    }
+
+    private enum CamelKeys: String, CodingKey {
+        case endTime
+        case totalPausedMs
+        case isBackgrounded
+    }
+
+    public init(from decoder: Decoder) throws {
+        let snake = try decoder.container(keyedBy: CodingKeys.self)
+        let camel = try decoder.container(keyedBy: CamelKeys.self)
+        status = try? snake.decodeIfPresent(String.self, forKey: .status)
+        description = try? snake.decodeIfPresent(String.self, forKey: .description)
+        endTime = snake.decodeLossyTimeInterval(forKey: .endTime)
+            ?? camel.decodeLossyTimeInterval(forKey: .endTime)
+        totalPausedMs = snake.decodeLossyInt(forKey: .totalPausedMs)
+            ?? camel.decodeLossyInt(forKey: .totalPausedMs)
+        error = try? snake.decodeIfPresent(String.self, forKey: .error)
+        isBackgrounded = (try? snake.decodeIfPresent(Bool.self, forKey: .isBackgrounded))
+            ?? (try? camel.decodeIfPresent(Bool.self, forKey: .isBackgrounded))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(status, forKey: .status)
+        try container.encodeIfPresent(description, forKey: .description)
+        try container.encodeIfPresent(endTime, forKey: .endTime)
+        try container.encodeIfPresent(totalPausedMs, forKey: .totalPausedMs)
+        try container.encodeIfPresent(error, forKey: .error)
+        try container.encodeIfPresent(isBackgrounded, forKey: .isBackgrounded)
+    }
+}
+
+/// One task entry restored from server `stream_snapshot.snapshot.taskStates` (`src/web.ts`).
+public struct StreamSnapshotTaskState: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let title: String
+    public let status: String
+    public let subagentType: String?
+    public let taskType: String?
+    public let workflowName: String?
+    public let workflowRun: WorkflowRunSnapshot?
+    public let usage: SDKTaskUsage?
+    public let latestSummary: String?
+    public let lastToolName: String?
+    public let updatedAt: TimeInterval?
+
+    public init(
+        id: String,
+        title: String = "",
+        status: String = "running",
+        subagentType: String? = nil,
+        taskType: String? = nil,
+        workflowName: String? = nil,
+        workflowRun: WorkflowRunSnapshot? = nil,
+        usage: SDKTaskUsage? = nil,
+        latestSummary: String? = nil,
+        lastToolName: String? = nil,
+        updatedAt: TimeInterval? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.status = status
+        self.subagentType = subagentType
+        self.taskType = taskType
+        self.workflowName = workflowName
+        self.workflowRun = workflowRun
+        self.usage = usage
+        self.latestSummary = latestSummary
+        self.lastToolName = lastToolName
+        self.updatedAt = updatedAt
+    }
+
+    /// True when this task represents a dynamic Claude Code Workflow run.
+    public var isWorkflowTask: Bool {
+        workflowRun != nil || taskType == "local_workflow"
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case status
+        case subagentType
+        case taskType
+        case workflowName
+        case workflowRun
+        case usage
+        case latestSummary
+        case lastToolName
+        case updatedAt
+    }
+
+    private enum AltKeys: String, CodingKey {
+        case subagent_type
+        case task_type
+        case workflow_name
+        case workflow_run
+        case sdkTaskUsage
+        case sdk_task_usage
+        case latest_summary
+        case last_tool_name
+        case updated_at
+    }
+
+    public init(from decoder: Decoder) throws {
+        let camel = try decoder.container(keyedBy: CodingKeys.self)
+        let alt = try decoder.container(keyedBy: AltKeys.self)
+
+        let decodedWorkflowRun = (try? camel.decodeIfPresent(WorkflowRunSnapshot.self, forKey: .workflowRun))
+            ?? (try? alt.decodeIfPresent(WorkflowRunSnapshot.self, forKey: .workflow_run))
+        let explicitId = (try? camel.decodeIfPresent(String.self, forKey: .id))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedId: String
+        if let explicitId, !explicitId.isEmpty {
+            resolvedId = explicitId
+        } else if let runId = decodedWorkflowRun?.taskId.trimmingCharacters(in: .whitespacesAndNewlines), !runId.isEmpty {
+            resolvedId = runId
+        } else {
+            throw DecodingError.dataCorrupted(
+                .init(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "StreamSnapshotTaskState requires a non-empty id"
+                )
+            )
+        }
+
+        let decodedWorkflowName = (try? camel.decodeIfPresent(String.self, forKey: .workflowName))
+            ?? (try? alt.decodeIfPresent(String.self, forKey: .workflow_name))
+
+        id = resolvedId
+        workflowRun = decodedWorkflowRun
+        workflowName = decodedWorkflowName
+        title = (try? camel.decodeIfPresent(String.self, forKey: .title))
+            ?? decodedWorkflowName
+            ?? decodedWorkflowRun?.summary
+            ?? ""
+        status = (try? camel.decodeIfPresent(String.self, forKey: .status))
+            ?? decodedWorkflowRun?.status
+            ?? "unknown"
+        subagentType = (try? camel.decodeIfPresent(String.self, forKey: .subagentType))
+            ?? (try? alt.decodeIfPresent(String.self, forKey: .subagent_type))
+        taskType = (try? camel.decodeIfPresent(String.self, forKey: .taskType))
+            ?? (try? alt.decodeIfPresent(String.self, forKey: .task_type))
+        usage = (try? camel.decodeIfPresent(SDKTaskUsage.self, forKey: .usage))
+            ?? (try? alt.decodeIfPresent(SDKTaskUsage.self, forKey: .sdkTaskUsage))
+            ?? (try? alt.decodeIfPresent(SDKTaskUsage.self, forKey: .sdk_task_usage))
+        latestSummary = (try? camel.decodeIfPresent(String.self, forKey: .latestSummary))
+            ?? (try? alt.decodeIfPresent(String.self, forKey: .latest_summary))
+        lastToolName = (try? camel.decodeIfPresent(String.self, forKey: .lastToolName))
+            ?? (try? alt.decodeIfPresent(String.self, forKey: .last_tool_name))
+        updatedAt = camel.decodeLossyTimeInterval(forKey: .updatedAt)
+            ?? alt.decodeLossyTimeInterval(forKey: .updated_at)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(title, forKey: .title)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(subagentType, forKey: .subagentType)
+        try container.encodeIfPresent(taskType, forKey: .taskType)
+        try container.encodeIfPresent(workflowName, forKey: .workflowName)
+        try container.encodeIfPresent(workflowRun, forKey: .workflowRun)
+        try container.encodeIfPresent(usage, forKey: .usage)
+        try container.encodeIfPresent(latestSummary, forKey: .latestSummary)
+        try container.encodeIfPresent(lastToolName, forKey: .lastToolName)
+        try container.encodeIfPresent(updatedAt, forKey: .updatedAt)
+    }
+}
+
+// MARK: - Workflow Snapshot Merge & Settlement Pure Helpers
+
+extension WorkflowRunSnapshot {
+    static func nonBlank(_ value: String?) -> String? {
+        guard let value else { return nil }
+        return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : value
+    }
+
+    static func isTerminalStatus(_ status: String) -> Bool {
+        switch status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "completed", "failed", "stopped":
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func status(fromPatchStatus raw: String?) -> String? {
+        guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !normalized.isEmpty else {
+            return nil
+        }
+        switch normalized {
+        case "completed": return "completed"
+        case "killed", "stopped": return "stopped"
+        case "failed", "aborted", "error": return "failed"
+        case "running", "in_progress": return "running"
+        default: return nil
+        }
+    }
+
+    static func status(fromNotificationStatus raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "completed": return "completed"
+        case "stopped", "killed": return "stopped"
+        default: return "failed"
+        }
+    }
+
+    static func status(fromSnapshotTaskStatus raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "completed": return "completed"
+        case "stopped", "killed": return "stopped"
+        case "error", "failed", "aborted": return "failed"
+        case "running", "backgrounded", "in_progress": return "running"
+        default: return "unknown"
+        }
+    }
+
+    static func terminalAgentState(forWorkflowStatus status: String) -> String {
+        switch status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "completed": return "done"
+        case "stopped": return "stopped"
+        default: return "failed"
+        }
+    }
+
+    static func promotedTaskId(
+        existingTaskId: String,
+        existingToolUseId: String?,
+        incomingTaskId: String
+    ) -> String {
+        let trimmedIncoming = incomingTaskId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedIncoming.isEmpty, trimmedIncoming != existingTaskId else {
+            return existingTaskId
+        }
+        // Promote a provisional toolUseId-only key once a canonical taskId arrives.
+        if let existingToolUseId, existingTaskId == existingToolUseId, trimmedIncoming != existingToolUseId {
+            return trimmedIncoming
+        }
+        return existingTaskId
+    }
+
+    static func settleAgents(
+        _ agents: [WorkflowAgentSnapshot],
+        terminalAgentState: String,
+        at nowMs: TimeInterval
+    ) -> [WorkflowAgentSnapshot] {
+        agents.map { agent -> WorkflowAgentSnapshot in
+            guard agent.state == "running" || agent.state == "queued" else {
+                return agent
+            }
+            return WorkflowAgentSnapshot(
+                index: agent.index,
+                label: agent.label,
+                phaseIndex: agent.phaseIndex,
+                phaseTitle: agent.phaseTitle,
+                agentId: agent.agentId,
+                model: agent.model,
+                fallbackModel: agent.fallbackModel,
+                state: terminalAgentState,
+                queuedAt: agent.queuedAt,
+                startedAt: agent.startedAt,
+                completedAt: agent.completedAt ?? nowMs,
+                attempt: agent.attempt,
+                lastToolName: agent.lastToolName,
+                lastToolSummary: agent.lastToolSummary,
+                promptPreview: agent.promptPreview,
+                resultPreview: agent.resultPreview,
+                tokens: agent.tokens,
+                toolCalls: agent.toolCalls,
+                durationMs: agent.durationMs
+            )
+        }
+    }
+
+    func settled(
+        terminalStatus: String,
+        terminalAgentState: String,
+        at nowMs: TimeInterval
+    ) -> WorkflowRunSnapshot {
+        let resolvedCompletedAt = completedAt ?? nowMs
+        return WorkflowRunSnapshot(
+            taskId: taskId,
+            runId: runId,
+            workflowName: workflowName,
+            summary: summary,
+            status: terminalStatus,
+            startTime: startTime,
+            completedAt: resolvedCompletedAt,
+            durationMs: durationMs,
+            agentCount: agentCount,
+            totalTokens: totalTokens,
+            totalToolCalls: totalToolCalls,
+            error: error,
+            toolUseId: toolUseId,
+            phases: phases,
+            agents: Self.settleAgents(agents, terminalAgentState: terminalAgentState, at: resolvedCompletedAt)
+        )
+    }
+
+    static func enrichNew(
+        _ incoming: WorkflowRunSnapshot,
+        fallbackWorkflowName: String?,
+        fallbackToolUseId: String?,
+        defaultStartTime: TimeInterval
+    ) -> WorkflowRunSnapshot {
+        WorkflowRunSnapshot(
+            taskId: incoming.taskId,
+            runId: nonBlank(incoming.runId),
+            workflowName: nonBlank(incoming.workflowName) ?? nonBlank(fallbackWorkflowName),
+            summary: incoming.summary,
+            status: incoming.status,
+            startTime: incoming.startTime ?? defaultStartTime,
+            completedAt: incoming.completedAt,
+            durationMs: incoming.durationMs,
+            agentCount: incoming.agentCount,
+            totalTokens: incoming.totalTokens,
+            totalToolCalls: incoming.totalToolCalls,
+            error: nonBlank(incoming.error),
+            toolUseId: nonBlank(incoming.toolUseId) ?? nonBlank(fallbackToolUseId),
+            phases: incoming.phases,
+            agents: incoming.agents
+        )
+    }
+
+    static func merge(
+        existing: WorkflowRunSnapshot,
+        incoming: WorkflowRunSnapshot,
+        fallbackWorkflowName: String?,
+        fallbackToolUseId: String?,
+        nowMs: TimeInterval
+    ) -> WorkflowRunSnapshot {
+        let resolvedSummary = nonBlank(incoming.summary) ?? existing.summary
+        let incomingStatus = incoming.status.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedStatus: String
+        if !incomingStatus.isEmpty && incomingStatus != "unknown" {
+            resolvedStatus = incomingStatus
+        } else if !existing.status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            resolvedStatus = existing.status
+        } else {
+            resolvedStatus = "unknown"
+        }
+
+        let resolvedStartTime: TimeInterval?
+        switch (existing.startTime, incoming.startTime) {
+        case let (a?, b?): resolvedStartTime = min(a, b)
+        case let (a?, nil): resolvedStartTime = a
+        case let (nil, b?): resolvedStartTime = b
+        case (nil, nil): resolvedStartTime = nil
+        }
+
+        let resolvedTaskId = promotedTaskId(
+            existingTaskId: existing.taskId,
+            existingToolUseId: existing.toolUseId,
+            incomingTaskId: incoming.taskId
+        )
+        let resolvedCompletedAt = incoming.completedAt ?? existing.completedAt
+        let mergedAgents = !incoming.agents.isEmpty ? incoming.agents : existing.agents
+        let settledAgents = isTerminalStatus(resolvedStatus)
+            ? settleAgents(
+                mergedAgents,
+                terminalAgentState: terminalAgentState(forWorkflowStatus: resolvedStatus),
+                at: resolvedCompletedAt ?? nowMs
+            )
+            : mergedAgents
+
+        return WorkflowRunSnapshot(
+            taskId: resolvedTaskId,
+            runId: nonBlank(incoming.runId) ?? existing.runId,
+            workflowName: nonBlank(incoming.workflowName) ?? nonBlank(fallbackWorkflowName) ?? existing.workflowName,
+            summary: resolvedSummary,
+            status: resolvedStatus,
+            startTime: resolvedStartTime,
+            completedAt: resolvedCompletedAt,
+            durationMs: incoming.durationMs ?? existing.durationMs,
+            agentCount: incoming.agentCount ?? existing.agentCount,
+            totalTokens: incoming.totalTokens ?? existing.totalTokens,
+            totalToolCalls: incoming.totalToolCalls ?? existing.totalToolCalls,
+            error: nonBlank(incoming.error) ?? existing.error,
+            toolUseId: nonBlank(incoming.toolUseId) ?? nonBlank(fallbackToolUseId) ?? existing.toolUseId,
+            phases: !incoming.phases.isEmpty ? incoming.phases : existing.phases,
+            agents: settledAgents
+        )
+    }
+
+    static func from(taskState: StreamSnapshotTaskState, nowMs: TimeInterval) -> WorkflowRunSnapshot {
+        if let run = taskState.workflowRun {
+            let runStatus = run.status.trimmingCharacters(in: .whitespacesAndNewlines)
+            let outerStatus = status(fromSnapshotTaskStatus: taskState.status)
+            let promotedToTerminal = isTerminalStatus(outerStatus) && !isTerminalStatus(runStatus)
+            let resolvedStatus: String
+            if promotedToTerminal {
+                resolvedStatus = outerStatus
+            } else if !runStatus.isEmpty && runStatus != "unknown" {
+                resolvedStatus = runStatus
+            } else {
+                resolvedStatus = outerStatus
+            }
+
+            let resolvedSummary = nonBlank(taskState.latestSummary) ?? nonBlank(run.summary) ?? taskState.title
+            let resolvedCompletedAt = run.completedAt
+                ?? (isTerminalStatus(resolvedStatus) ? (taskState.updatedAt ?? nowMs) : nil)
+            let resolvedAgents = isTerminalStatus(resolvedStatus)
+                ? settleAgents(
+                    run.agents,
+                    terminalAgentState: terminalAgentState(forWorkflowStatus: resolvedStatus),
+                    at: resolvedCompletedAt ?? nowMs
+                )
+                : run.agents
+
+            let hasAuthoritativeFinalMetrics: Bool = {
+                guard isTerminalStatus(runStatus),
+                      let nestedTokens = run.totalTokens,
+                      let nestedToolCalls = run.totalToolCalls,
+                      run.durationMs != nil else {
+                    return false
+                }
+                if let usage = taskState.usage,
+                   usage.totalTokens > nestedTokens || usage.toolUses > nestedToolCalls {
+                    return false
+                }
+                return true
+            }()
+
+            func reconciled(_ nested: Int?, _ outer: Int?) -> Int? {
+                switch (nested, outer) {
+                case let (a?, b?): return b > a ? b : a
+                case let (a?, nil): return a
+                case let (nil, b?): return b
+                case (nil, nil): return nil
+                }
+            }
+
+            return WorkflowRunSnapshot(
+                taskId: nonBlank(run.taskId) ?? taskState.id,
+                runId: nonBlank(run.runId),
+                workflowName: nonBlank(run.workflowName) ?? nonBlank(taskState.workflowName),
+                summary: resolvedSummary,
+                status: resolvedStatus,
+                startTime: run.startTime,
+                completedAt: resolvedCompletedAt,
+                durationMs: hasAuthoritativeFinalMetrics ? run.durationMs : reconciled(run.durationMs, taskState.usage?.durationMs),
+                agentCount: run.agentCount,
+                totalTokens: hasAuthoritativeFinalMetrics ? run.totalTokens : reconciled(run.totalTokens, taskState.usage?.totalTokens),
+                totalToolCalls: hasAuthoritativeFinalMetrics ? run.totalToolCalls : reconciled(run.totalToolCalls, taskState.usage?.toolUses),
+                error: nonBlank(run.error),
+                toolUseId: nonBlank(run.toolUseId),
+                phases: run.phases,
+                agents: resolvedAgents
+            )
+        }
+        let outerStatus = status(fromSnapshotTaskStatus: taskState.status)
+        return WorkflowRunSnapshot(
+            taskId: taskState.id,
+            runId: nil,
+            workflowName: nonBlank(taskState.workflowName),
+            summary: nonBlank(taskState.latestSummary) ?? taskState.title,
+            status: outerStatus,
+            startTime: nil,
+            completedAt: isTerminalStatus(outerStatus) ? (taskState.updatedAt ?? nowMs) : nil,
+            durationMs: taskState.usage?.durationMs,
+            agentCount: nil,
+            totalTokens: taskState.usage?.totalTokens,
+            totalToolCalls: taskState.usage?.toolUses,
+            error: nil,
+            toolUseId: nil,
+            phases: [],
+            agents: []
+        )
+    }
+}

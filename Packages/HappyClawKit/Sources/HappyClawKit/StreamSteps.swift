@@ -480,6 +480,12 @@ public struct StreamEventPayload: Sendable, Equatable {
     public let elapsedSeconds: Double?
     public let subagentType: String?
     public let taskResult: String?
+    public let taskType: String?
+    public let workflowName: String?
+    public let workflowRun: WorkflowRunSnapshot?
+    public let taskPatch: StreamTaskPatch?
+    public let lastToolName: String?
+    public let sdkTaskUsage: SDKTaskUsage?
 
     public init(
         eventType: String,
@@ -507,7 +513,13 @@ public struct StreamEventPayload: Sendable, Equatable {
         runId: String? = nil,
         elapsedSeconds: Double? = nil,
         subagentType: String? = nil,
-        taskResult: String? = nil
+        taskResult: String? = nil,
+        taskType: String? = nil,
+        workflowName: String? = nil,
+        workflowRun: WorkflowRunSnapshot? = nil,
+        taskPatch: StreamTaskPatch? = nil,
+        lastToolName: String? = nil,
+        sdkTaskUsage: SDKTaskUsage? = nil
     ) {
         self.eventType = eventType
         self.text = text
@@ -535,5 +547,11 @@ public struct StreamEventPayload: Sendable, Equatable {
         self.elapsedSeconds = elapsedSeconds
         self.subagentType = subagentType
         self.taskResult = taskResult
+        self.taskType = taskType
+        self.workflowName = workflowName
+        self.workflowRun = workflowRun
+        self.taskPatch = taskPatch
+        self.lastToolName = lastToolName
+        self.sdkTaskUsage = sdkTaskUsage
     }
 }

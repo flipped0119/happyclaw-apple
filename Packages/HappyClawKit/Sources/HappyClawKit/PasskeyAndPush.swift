@@ -124,9 +124,15 @@ public struct WorkflowAgentSnapshot: Codable, Sendable, Equatable, Identifiable 
     public let phaseTitle: String?
     public let agentId: String?
     public let model: String?
+    public let fallbackModel: String?
     public let state: String
+    public let queuedAt: TimeInterval?
+    public let startedAt: TimeInterval?
+    public let completedAt: TimeInterval?
+    public let attempt: Int?
     public let lastToolName: String?
     public let lastToolSummary: String?
+    public let promptPreview: String?
     public let resultPreview: String?
     public let tokens: Int?
     public let toolCalls: Int?
@@ -139,9 +145,15 @@ public struct WorkflowAgentSnapshot: Codable, Sendable, Equatable, Identifiable 
         phaseTitle: String? = nil,
         agentId: String? = nil,
         model: String? = nil,
+        fallbackModel: String? = nil,
         state: String = "running",
+        queuedAt: TimeInterval? = nil,
+        startedAt: TimeInterval? = nil,
+        completedAt: TimeInterval? = nil,
+        attempt: Int? = nil,
         lastToolName: String? = nil,
         lastToolSummary: String? = nil,
+        promptPreview: String? = nil,
         resultPreview: String? = nil,
         tokens: Int? = nil,
         toolCalls: Int? = nil,
@@ -153,30 +165,117 @@ public struct WorkflowAgentSnapshot: Codable, Sendable, Equatable, Identifiable 
         self.phaseTitle = phaseTitle
         self.agentId = agentId
         self.model = model
+        self.fallbackModel = fallbackModel
         self.state = state
+        self.queuedAt = queuedAt
+        self.startedAt = startedAt
+        self.completedAt = completedAt
+        self.attempt = attempt
         self.lastToolName = lastToolName
         self.lastToolSummary = lastToolSummary
+        self.promptPreview = promptPreview
         self.resultPreview = resultPreview
         self.tokens = tokens
         self.toolCalls = toolCalls
         self.durationMs = durationMs
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case index
+        case label
+        case phaseIndex
+        case phaseTitle
+        case agentId
+        case model
+        case fallbackModel
+        case state
+        case queuedAt
+        case startedAt
+        case completedAt
+        case attempt
+        case lastToolName
+        case lastToolSummary
+        case promptPreview
+        case resultPreview
+        case tokens
+        case toolCalls
+        case durationMs
+    }
+
+    private enum SnakeKeys: String, CodingKey {
+        case phase_index
+        case phase_title
+        case agent_id
+        case fallback_model
+        case queued_at
+        case started_at
+        case completed_at
+        case last_tool_name
+        case last_tool_summary
+        case prompt_preview
+        case result_preview
+        case tool_calls
+        case duration_ms
+    }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        index = (try? container.decodeIfPresent(Int.self, forKey: .index)) ?? 0
+        let snake = try decoder.container(keyedBy: SnakeKeys.self)
+        index = container.decodeLossyInt(forKey: .index) ?? 0
         label = (try? container.decodeIfPresent(String.self, forKey: .label)) ?? ""
-        phaseIndex = try? container.decodeIfPresent(Int.self, forKey: .phaseIndex)
-        phaseTitle = try? container.decodeIfPresent(String.self, forKey: .phaseTitle)
-        agentId = try? container.decodeIfPresent(String.self, forKey: .agentId)
+        phaseIndex = container.decodeLossyInt(forKey: .phaseIndex)
+            ?? snake.decodeLossyInt(forKey: .phase_index)
+        phaseTitle = (try? container.decodeIfPresent(String.self, forKey: .phaseTitle))
+            ?? (try? snake.decodeIfPresent(String.self, forKey: .phase_title))
+        agentId = (try? container.decodeIfPresent(String.self, forKey: .agentId))
+            ?? (try? snake.decodeIfPresent(String.self, forKey: .agent_id))
         model = try? container.decodeIfPresent(String.self, forKey: .model)
+        fallbackModel = (try? container.decodeIfPresent(String.self, forKey: .fallbackModel))
+            ?? (try? snake.decodeIfPresent(String.self, forKey: .fallback_model))
         state = (try? container.decodeIfPresent(String.self, forKey: .state)) ?? "unknown"
-        lastToolName = try? container.decodeIfPresent(String.self, forKey: .lastToolName)
-        lastToolSummary = try? container.decodeIfPresent(String.self, forKey: .lastToolSummary)
-        resultPreview = try? container.decodeIfPresent(String.self, forKey: .resultPreview)
-        tokens = try? container.decodeIfPresent(Int.self, forKey: .tokens)
-        toolCalls = try? container.decodeIfPresent(Int.self, forKey: .toolCalls)
-        durationMs = try? container.decodeIfPresent(Int.self, forKey: .durationMs)
+        queuedAt = container.decodeLossyTimeInterval(forKey: .queuedAt)
+            ?? snake.decodeLossyTimeInterval(forKey: .queued_at)
+        startedAt = container.decodeLossyTimeInterval(forKey: .startedAt)
+            ?? snake.decodeLossyTimeInterval(forKey: .started_at)
+        completedAt = container.decodeLossyTimeInterval(forKey: .completedAt)
+            ?? snake.decodeLossyTimeInterval(forKey: .completed_at)
+        attempt = container.decodeLossyInt(forKey: .attempt)
+        lastToolName = (try? container.decodeIfPresent(String.self, forKey: .lastToolName))
+            ?? (try? snake.decodeIfPresent(String.self, forKey: .last_tool_name))
+        lastToolSummary = (try? container.decodeIfPresent(String.self, forKey: .lastToolSummary))
+            ?? (try? snake.decodeIfPresent(String.self, forKey: .last_tool_summary))
+        promptPreview = (try? container.decodeIfPresent(String.self, forKey: .promptPreview))
+            ?? (try? snake.decodeIfPresent(String.self, forKey: .prompt_preview))
+        resultPreview = (try? container.decodeIfPresent(String.self, forKey: .resultPreview))
+            ?? (try? snake.decodeIfPresent(String.self, forKey: .result_preview))
+        tokens = container.decodeLossyInt(forKey: .tokens)
+        toolCalls = container.decodeLossyInt(forKey: .toolCalls)
+            ?? snake.decodeLossyInt(forKey: .tool_calls)
+        durationMs = container.decodeLossyInt(forKey: .durationMs)
+            ?? snake.decodeLossyInt(forKey: .duration_ms)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(index, forKey: .index)
+        try container.encode(label, forKey: .label)
+        try container.encodeIfPresent(phaseIndex, forKey: .phaseIndex)
+        try container.encodeIfPresent(phaseTitle, forKey: .phaseTitle)
+        try container.encodeIfPresent(agentId, forKey: .agentId)
+        try container.encodeIfPresent(model, forKey: .model)
+        try container.encodeIfPresent(fallbackModel, forKey: .fallbackModel)
+        try container.encode(state, forKey: .state)
+        try container.encodeIfPresent(queuedAt, forKey: .queuedAt)
+        try container.encodeIfPresent(startedAt, forKey: .startedAt)
+        try container.encodeIfPresent(completedAt, forKey: .completedAt)
+        try container.encodeIfPresent(attempt, forKey: .attempt)
+        try container.encodeIfPresent(lastToolName, forKey: .lastToolName)
+        try container.encodeIfPresent(lastToolSummary, forKey: .lastToolSummary)
+        try container.encodeIfPresent(promptPreview, forKey: .promptPreview)
+        try container.encodeIfPresent(resultPreview, forKey: .resultPreview)
+        try container.encodeIfPresent(tokens, forKey: .tokens)
+        try container.encodeIfPresent(toolCalls, forKey: .toolCalls)
+        try container.encodeIfPresent(durationMs, forKey: .durationMs)
     }
 }
 
@@ -187,10 +286,14 @@ public struct WorkflowRunSnapshot: Codable, Sendable, Equatable, Identifiable {
     public let workflowName: String?
     public let summary: String
     public let status: String
+    public let startTime: TimeInterval?
+    public let completedAt: TimeInterval?
     public let durationMs: Int?
     public let agentCount: Int?
     public let totalTokens: Int?
     public let totalToolCalls: Int?
+    public let error: String?
+    public let toolUseId: String?
     public let phases: [WorkflowPhaseSnapshot]
     public let agents: [WorkflowAgentSnapshot]
 
@@ -200,10 +303,14 @@ public struct WorkflowRunSnapshot: Codable, Sendable, Equatable, Identifiable {
         workflowName: String? = nil,
         summary: String,
         status: String = "running",
+        startTime: TimeInterval? = nil,
+        completedAt: TimeInterval? = nil,
         durationMs: Int? = nil,
         agentCount: Int? = nil,
         totalTokens: Int? = nil,
         totalToolCalls: Int? = nil,
+        error: String? = nil,
+        toolUseId: String? = nil,
         phases: [WorkflowPhaseSnapshot] = [],
         agents: [WorkflowAgentSnapshot] = []
     ) {
@@ -212,27 +319,101 @@ public struct WorkflowRunSnapshot: Codable, Sendable, Equatable, Identifiable {
         self.workflowName = workflowName
         self.summary = summary
         self.status = status
+        self.startTime = startTime
+        self.completedAt = completedAt
         self.durationMs = durationMs
         self.agentCount = agentCount
         self.totalTokens = totalTokens
         self.totalToolCalls = totalToolCalls
+        self.error = error
+        self.toolUseId = toolUseId
         self.phases = phases
         self.agents = agents
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case taskId
+        case runId
+        case workflowName
+        case summary
+        case status
+        case startTime
+        case completedAt
+        case durationMs
+        case agentCount
+        case totalTokens
+        case totalToolCalls
+        case error
+        case toolUseId
+        case phases
+        case agents
+    }
+
+    private enum SnakeKeys: String, CodingKey {
+        case task_id
+        case run_id
+        case workflow_name
+        case start_time
+        case completed_at
+        case duration_ms
+        case agent_count
+        case total_tokens
+        case total_tool_calls
+        case tool_use_id
+    }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        taskId = try container.decode(String.self, forKey: .taskId)
-        runId = try? container.decodeIfPresent(String.self, forKey: .runId)
-        workflowName = try? container.decodeIfPresent(String.self, forKey: .workflowName)
+        let snake = try decoder.container(keyedBy: SnakeKeys.self)
+        if let id = try? container.decode(String.self, forKey: .taskId) {
+            taskId = id
+        } else if let id = try? snake.decode(String.self, forKey: .task_id) {
+            taskId = id
+        } else {
+            taskId = try container.decode(String.self, forKey: .taskId)
+        }
+        runId = (try? container.decodeIfPresent(String.self, forKey: .runId))
+            ?? (try? snake.decodeIfPresent(String.self, forKey: .run_id))
+        workflowName = (try? container.decodeIfPresent(String.self, forKey: .workflowName))
+            ?? (try? snake.decodeIfPresent(String.self, forKey: .workflow_name))
         summary = (try? container.decodeIfPresent(String.self, forKey: .summary)) ?? ""
         status = (try? container.decodeIfPresent(String.self, forKey: .status)) ?? "unknown"
-        durationMs = try? container.decodeIfPresent(Int.self, forKey: .durationMs)
-        agentCount = try? container.decodeIfPresent(Int.self, forKey: .agentCount)
-        totalTokens = try? container.decodeIfPresent(Int.self, forKey: .totalTokens)
-        totalToolCalls = try? container.decodeIfPresent(Int.self, forKey: .totalToolCalls)
-        phases = (try? container.decodeIfPresent([WorkflowPhaseSnapshot].self, forKey: .phases)) ?? []
-        agents = (try? container.decodeIfPresent([WorkflowAgentSnapshot].self, forKey: .agents)) ?? []
+        startTime = container.decodeLossyTimeInterval(forKey: .startTime)
+            ?? snake.decodeLossyTimeInterval(forKey: .start_time)
+        completedAt = container.decodeLossyTimeInterval(forKey: .completedAt)
+            ?? snake.decodeLossyTimeInterval(forKey: .completed_at)
+        durationMs = container.decodeLossyInt(forKey: .durationMs)
+            ?? snake.decodeLossyInt(forKey: .duration_ms)
+        agentCount = container.decodeLossyInt(forKey: .agentCount)
+            ?? snake.decodeLossyInt(forKey: .agent_count)
+        totalTokens = container.decodeLossyInt(forKey: .totalTokens)
+            ?? snake.decodeLossyInt(forKey: .total_tokens)
+        totalToolCalls = container.decodeLossyInt(forKey: .totalToolCalls)
+            ?? snake.decodeLossyInt(forKey: .total_tool_calls)
+        error = try? container.decodeIfPresent(String.self, forKey: .error)
+        toolUseId = (try? container.decodeIfPresent(String.self, forKey: .toolUseId))
+            ?? (try? snake.decodeIfPresent(String.self, forKey: .tool_use_id))
+        phases = (try? container.decodeIfPresent(ResilientArray<WorkflowPhaseSnapshot>.self, forKey: .phases))?.elements ?? []
+        agents = (try? container.decodeIfPresent(ResilientArray<WorkflowAgentSnapshot>.self, forKey: .agents))?.elements ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(taskId, forKey: .taskId)
+        try container.encodeIfPresent(runId, forKey: .runId)
+        try container.encodeIfPresent(workflowName, forKey: .workflowName)
+        try container.encode(summary, forKey: .summary)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(startTime, forKey: .startTime)
+        try container.encodeIfPresent(completedAt, forKey: .completedAt)
+        try container.encodeIfPresent(durationMs, forKey: .durationMs)
+        try container.encodeIfPresent(agentCount, forKey: .agentCount)
+        try container.encodeIfPresent(totalTokens, forKey: .totalTokens)
+        try container.encodeIfPresent(totalToolCalls, forKey: .totalToolCalls)
+        try container.encodeIfPresent(error, forKey: .error)
+        try container.encodeIfPresent(toolUseId, forKey: .toolUseId)
+        try container.encode(phases, forKey: .phases)
+        try container.encode(agents, forKey: .agents)
     }
 }
 
