@@ -432,6 +432,7 @@ public struct ThreadStateLedger: Sendable {
         var seenAssistantByTurnId: [String: [ChatMessage]] = [:]
         var seenAssistantByContent: [String: [ChatMessage]] = [:]
         var replacedSyntheticIds = Set<String>()
+        var syntheticClaimingSnapIds = Set<String>()
 
         for snap in dedupedSnapshot {
             let chosen: ChatMessage
@@ -448,13 +449,19 @@ public struct ThreadStateLedger: Sendable {
                       let old = byRunId[runId],
                       (!old.id.hasPrefix("reply-") || (!replacedSyntheticIds.contains(old.id) && canReplaceSynthetic(old, snap))) {
                 chosen = mergeMessage(snap, old)
-                if old.id.hasPrefix("reply-") { replacedSyntheticIds.insert(old.id) }
+                if old.id.hasPrefix("reply-") {
+                    replacedSyntheticIds.insert(old.id)
+                    syntheticClaimingSnapIds.insert(chosen.id)
+                }
             } else if snap.isFromMe,
                       let turnId = snap.turnId, !turnId.isEmpty,
                       let old = byTurnId[turnId],
                       (!old.id.hasPrefix("reply-") || (!replacedSyntheticIds.contains(old.id) && canReplaceSynthetic(old, snap))) {
                 chosen = mergeMessage(snap, old)
-                if old.id.hasPrefix("reply-") { replacedSyntheticIds.insert(old.id) }
+                if old.id.hasPrefix("reply-") {
+                    replacedSyntheticIds.insert(old.id)
+                    syntheticClaimingSnapIds.insert(chosen.id)
+                }
             } else if snap.isFromMe,
                       !tailSynthetics.isEmpty,
                       let workflowMatch = Self.uniqueWorkflowSyntheticMatch(
@@ -465,6 +472,7 @@ public struct ThreadStateLedger: Sendable {
                       ) {
                 chosen = mergeMessage(snap, workflowMatch)
                 replacedSyntheticIds.insert(workflowMatch.id)
+                syntheticClaimingSnapIds.insert(chosen.id)
             } else if snap.isFromMe,
                       let old = bySyntheticContent[snap.content.trimmingCharacters(in: .whitespacesAndNewlines)],
                       !replacedSyntheticIds.contains(old.id),
@@ -472,6 +480,7 @@ public struct ThreadStateLedger: Sendable {
                       !HCWorkflowProjection.hasConflictingWorkflowIdentities(old.workflowRuns, snap.workflowRuns) {
                 chosen = mergeMessage(snap, old)
                 replacedSyntheticIds.insert(old.id)
+                syntheticClaimingSnapIds.insert(chosen.id)
             } else if snap.isFromMe,
                       !tailSynthetics.isEmpty,
                       let prefixMatch = Self.uniquePrefixSyntheticMatch(
@@ -482,11 +491,13 @@ public struct ThreadStateLedger: Sendable {
                       ) {
                 chosen = mergeMessage(snap, prefixMatch)
                 replacedSyntheticIds.insert(prefixMatch.id)
+                syntheticClaimingSnapIds.insert(chosen.id)
             } else if snap.id == fallbackSyntheticMatchId,
                       let old = singlePendingSynthetic,
                       !replacedSyntheticIds.contains(old.id) {
                 chosen = mergeMessage(snap, old)
                 replacedSyntheticIds.insert(old.id)
+                syntheticClaimingSnapIds.insert(chosen.id)
             } else if snap.isEligibleForOutgoingEchoMatch,
                       let clientId = snap.clientMessageId, !clientId.isEmpty,
                       let old = byLocalClientId[clientId] {
@@ -554,9 +565,12 @@ public struct ThreadStateLedger: Sendable {
                    let matchingSeen = seenAssistantByContent[trimmed],
                    matchingSeen.contains(where: { seen in
                        guard canReplaceSynthetic(old, seen) else { return false }
-                       // A persisted row that ALREADY coexisted alongside `old` in `existing` is an
-                       // established distinct reply (not a newly landed replacement for `old`) and
-                       // must not suppress `old` solely by generic content equality.
+                       // A persisted row that ALREADY coexisted alongside `old` in `existing` OR
+                       // already replaced another synthetic in this pass must not suppress an
+                       // unrelated synthetic `old` solely by generic content equality.
+                       if syntheticClaimingSnapIds.contains(seen.id) {
+                           return false
+                       }
                        if prevById[seen.id] != nil,
                           ((seen.deliveryRunId?.isEmpty ?? true) || seen.deliveryRunId != old.deliveryRunId) {
                            return false

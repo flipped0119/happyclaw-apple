@@ -589,5 +589,23 @@ struct StreamingTurnWorkflowFrozenTests {
         store.handleSocketEvent(.newMessage(chatJid: key, message: restTaggedTextC))
         SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [restTaggedTextC], hasMore: false, for: key)
         #expect(try #require(scene.activeMessages.first(where: { $0.id == "reply-untagged-A" })).workflowRuns == nil)
+
+        // One newly persisted REST row replacing workflow synthetic B ("Done") must NOT also suppress unrelated synthetic A ("Done")
+        let synWorkflowB = ChatMessage(
+            id: "reply-wf-B-only", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Done", timestamp: futureTs, isFromMe: true,
+            workflowRuns: [WorkflowRunSnapshot(taskId: "wf-single-claim", summary: "B", status: "completed")]
+        )
+        store.messagesBySessionKey[key] = [untaggedSynA, synWorkflowB]
+        store.syntheticReplyIdBySessionKey[key] = untaggedSynA.id
+        let persistedForB = ChatMessage(
+            id: "msg-single-claim-B", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Done", timestamp: futureTs, isFromMe: true,
+            workflowRuns: [WorkflowRunSnapshot(taskId: "wf-single-claim", summary: "B done", status: "completed")]
+        )
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [persistedForB], hasMore: false, for: key)
+        #expect(scene.activeMessages.contains(where: { $0.id == "reply-untagged-A" }))
+        #expect(!scene.activeMessages.contains(where: { $0.id == "reply-wf-B-only" }))
+        #expect(scene.activeMessages.first(where: { $0.id == "msg-single-claim-B" })?.workflowRuns?.map(\.taskId) == ["wf-single-claim"])
     }
 }

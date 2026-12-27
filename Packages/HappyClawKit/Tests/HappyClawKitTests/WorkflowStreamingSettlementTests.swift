@@ -314,6 +314,35 @@ struct WorkflowStreamingSettlementTests {
         #expect(aliasReducer.workflowRuns[0].completedAt == nil)
         #expect(aliasReducer.workflowRuns[0].agents.isEmpty)
 
+        // Distinct execution with unknown nested status + active taskPatch("running") activates the new execution
+        aliasReducer.apply(
+            StreamEventPayload(
+                eventType: "task_notification",
+                taskId: "wf-done-alias",
+                taskStatus: "failed",
+                summary: "Exec-2 failed"
+            ),
+            nowMs: 5_500
+        )
+        aliasReducer.apply(
+            StreamEventPayload(
+                eventType: "task_updated",
+                taskId: "wf-done-alias",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-done-alias",
+                    runId: "exec-3",
+                    workflowName: "alias-wf",
+                    summary: "Fresh exec-3",
+                    status: "unknown"
+                ),
+                taskPatch: StreamTaskPatch(status: "running")
+            ),
+            nowMs: 6_000
+        )
+        #expect(aliasReducer.workflowRuns[0].runId == "exec-3")
+        #expect(aliasReducer.workflowRuns[0].status == "running")
+        #expect(aliasReducer.hasActiveWorkflowRuns == true)
+
         // Snapshot updatedAt restores workflowLastActivityByTaskId
         var snapReducer = StreamTurnReducer()
         snapReducer.applySnapshot(
