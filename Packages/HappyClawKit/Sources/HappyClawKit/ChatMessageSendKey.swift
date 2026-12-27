@@ -4,6 +4,7 @@ extension ChatMessage {
     /// Whether this row is a client-local optimistic or synthetic placeholder awaiting
     /// confirmation/persistence from the server.
     public var isOptimistic: Bool {
+        guard !isWorkItemInputReport else { return false }
         if id.hasPrefix("pending-") || id.hasPrefix("local-") || id.hasPrefix("reply-") {
             return true
         }
@@ -23,6 +24,7 @@ extension ChatMessage {
     ///   `ChatRowKeys.keyed(_:)` guarantees uniqueness if a single run emits multiple rows.
     /// - All other rows identify by their own `id`.
     public var sendKey: String {
+        guard !isWorkItemInputReport else { return id }
         if !isFromMe, let clientId = clientMessageId, !clientId.isEmpty {
             return "client:\(clientId)"
         }

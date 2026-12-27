@@ -144,6 +144,11 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
         sourceKind == "interrupt_partial" || finalizationReason == "interrupted"
     }
 
+    /// Whether this row is a delegated background worker callback (`source_kind == "work_item_input"`).
+    public var isWorkItemInputReport: Bool {
+        sourceKind == "work_item_input"
+    }
+
     public struct SystemMessagePresentation: Sendable, Equatable {
         public enum Style: Sendable, Equatable {
             case divider

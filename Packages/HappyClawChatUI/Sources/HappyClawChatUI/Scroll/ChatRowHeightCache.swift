@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import HappyClawCore
 
 /// Measured row heights of the table chat list, by row id and column width.
 ///
@@ -89,10 +90,17 @@ public struct ChatRowHeightCache: Equatable {
             let textWidth = max(120, min(width, 760) - 48)
             let charactersPerLine = max(12, textWidth / 8)
             var lines: CGFloat = 0
-            for paragraph in message.content.split(separator: "\n", omittingEmptySubsequences: false) {
+            let isReport = message.isWorkItemInputReport
+            let text = isReport
+                ? HCWorkItemReportCardPolicy.parse(message.content).foldedPreview
+                : message.content
+            let paragraphs = text.split(omittingEmptySubsequences: false, whereSeparator: {
+                $0 == "\n" || (isReport && ($0 == "\r" || $0 == "\r\n"))
+            })
+            for paragraph in paragraphs {
                 lines += max(1, (CGFloat(paragraph.count) / charactersPerLine).rounded(.up))
             }
-            let chrome: CGFloat = message.isFromMe ? 40 : 28
+            let chrome: CGFloat = isReport ? 56 : (message.isFromMe ? 40 : 28)
             return round(chrome + min(lines, 400) * 21 + ChatTableRow.rowSpacing)
         }
     }
