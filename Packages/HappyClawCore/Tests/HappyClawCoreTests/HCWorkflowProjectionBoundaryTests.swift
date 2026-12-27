@@ -486,5 +486,23 @@ struct HCWorkflowProjectionBoundaryTests {
                 #expect(resolved[0].status == "running")
             }
         }
+
+        // Reconciling a synthetically stopped workflow (carrying an inferred agent completedAt) with an
+        // authoritative terminal snapshot that omits completedAt and agents must discard the synthetic timestamp.
+        let synthInterrupted = WorkflowRunSnapshot(
+            taskId: "wf-inf-ts", summary: "Interrupted", status: "stopped", completedAt: 2_000,
+            agents: [WorkflowAgentSnapshot(index: 0, label: "w1", agentId: "ag-1", state: "stopped", completedAt: 2_000, inferredTerminalState: true)],
+            isSyntheticallySettled: true
+        )
+        let authTerminalNoTs = WorkflowRunSnapshot(
+            taskId: "wf-inf-ts", summary: "Completed", status: "completed", completedAt: nil, agents: []
+        )
+        let reconciledAuth = HCWorkflowProjection.merge(live: [synthInterrupted], settled: [authTerminalNoTs])
+        #expect(reconciledAuth.count == 1)
+        #expect(reconciledAuth[0].status == "completed")
+        #expect(reconciledAuth[0].completedAt == nil)
+        #expect(reconciledAuth[0].agents.first?.state == "done")
+        #expect(reconciledAuth[0].agents.first?.completedAt == nil)
+        #expect(reconciledAuth[0].agents.first?.inferredTerminalState == false)
     }
 }

@@ -421,7 +421,7 @@ extension HCWorkflowProjection {
                 || (replaceInferred && agent.inferredTerminalState)
             guard shouldSettle else { return agent }
             let resolvedCompletedAt = (replaceInferred && agent.inferredTerminalState)
-                ? (completedAt ?? agent.completedAt)
+                ? completedAt
                 : (agent.completedAt ?? completedAt)
             return WorkflowAgentSnapshot(
                 index: agent.index,
