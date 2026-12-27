@@ -476,6 +476,7 @@ extension AppStore {
         if !skipHydrate {
             let hydrateStartLiveGen = currentLiveMessageGen(for: key)
             let hydrateTicket = sharedData.threadLedger.beginFetch(for: key, at: now())
+            let hydrateFollowUpTicket = sharedData.threadLedger.beginFollowUpFetch(for: key)
             do {
                 let hydrated = try await client.fetchSessionHydration(workspaceJid: workspaceJid, sessionId: sessionId)
                 guard scope.isActive, scope.id == expectedGen else { return }
@@ -485,10 +486,7 @@ extension AppStore {
                     fresh: hydrated.messages, hasMore: hydrated.hasMore, for: key,
                     startedAtLiveGen: hydrateStartLiveGen, ticket: hydrateTicket
                 )
-                if followUpsBySessionKey[key] != hydrated.followUps {
-                    followUpsBySessionKey[key] = hydrated.followUps
-                }
-                syncFollowUpContentIntoMessages(chatJid: key, items: hydrated.followUps)
+                SocketEventProjector(store: self).applyFetchedFollowUps(hydrated.followUps, ticket: hydrateFollowUpTicket, for: key)
                 if let usage = hydrated.contextUsage {
                     contextUsageBySessionKey[key] = usage
                 }
@@ -514,6 +512,7 @@ extension AppStore {
         if !hydratedViaSingleRTT {
             let pageStartLiveGen = currentLiveMessageGen(for: key)
             let pageTicket = sharedData.threadLedger.beginFetch(for: key, at: now())
+            let pageFollowUpTicket = sharedData.threadLedger.beginFollowUpFetch(for: key)
             let selectionFetchTask = Task { [weak self] in
                 guard let self, scope.isActive, scope.id == expectedGen,
                       self.activeSessionKey == key || self.appEnvironment?.isSessionVisibleInAnyScene(key) == true else { return }
@@ -541,8 +540,7 @@ extension AppStore {
             }
             if let followUps = await followUpsTask {
                 guard scope.isActive, scope.id == expectedGen else { return }
-                followUpsBySessionKey[key] = followUps
-                syncFollowUpContentIntoMessages(chatJid: key, items: followUps)
+                SocketEventProjector(store: self).applyFetchedFollowUps(followUps, ticket: pageFollowUpTicket, for: key)
             }
             if let usage = await ctxTask {
                 guard scope.isActive, scope.id == expectedGen else { return }

@@ -29,8 +29,8 @@ extension SocketEventProjector {
             guard let store, scope.isActive, store.apiClient === client else { return nil }
             let generation = store.currentLiveMessageGen(for: chatJid)
             let ticket = store.sharedData.threadLedger.beginFetch(for: chatJid, at: store.now())
-            let followUpRev = store.sharedData.threadLedger.followUpRevision(for: chatJid)
-            return (generation, ticket, followUpRev)
+            let followUpTicket = store.sharedData.threadLedger.beginFollowUpFetch(for: chatJid)
+            return (generation, ticket, followUpTicket)
         }
 
         @MainActor
@@ -47,9 +47,9 @@ extension SocketEventProjector {
         }
 
         @MainActor
-        func applyFollowUps(_ rawItems: [QueuedFollowUp]?, to store: AppStore?, startedAtFollowUpRev: UInt64) {
+        func applyFollowUps(_ rawItems: [QueuedFollowUp]?, to store: AppStore?, followUpTicket: UInt64) {
             guard let store, let rawItems, scope.isActive, store.apiClient === client,
-                  store.sharedData.threadLedger.followUpRevision(for: chatJid) == startedAtFollowUpRev else { return }
+                  store.sharedData.threadLedger.commitFollowUpFetch(followUpTicket, for: chatJid) else { return }
             store.followUpsBySessionKey[chatJid] = store.keepingAcceptedPromotions(rawItems, chatJid: chatJid)
             SocketEventProjector(store: store).syncFollowUpContentIntoMessages(chatJid: chatJid, items: store.followUpsBySessionKey[chatJid] ?? [])
         }
@@ -77,7 +77,7 @@ extension SocketEventProjector {
             async let contextTask = try? client.fetchContextUsage(workspaceJid: wsJid, sessionId: sid)
 
             applyMessagesPage(await pageTask, to: store, startedAtLiveGen: pass0LiveGen, ticket: pass0Ticket)
-            applyFollowUps(await followUpsTask, to: store, startedAtFollowUpRev: pass0FollowUpRev)
+            applyFollowUps(await followUpsTask, to: store, followUpTicket: pass0FollowUpRev)
             if let ctx = await contextTask, let store, scope.isActive, store.apiClient === client {
                 store.contextUsageBySessionKey[chatJid] = ctx
             }
@@ -106,15 +106,17 @@ extension SocketEventProjector {
                 async let retryPage = try? client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid)
                 async let retryFollowUps = try? client.fetchFollowUps(chatJid: chatJid)
                 applyMessagesPage(await retryPage, to: store, startedAtLiveGen: retryLiveGen, ticket: retryTicket)
-                applyFollowUps(await retryFollowUps, to: store, startedAtFollowUpRev: retryFollowUpRev)
+                applyFollowUps(await retryFollowUps, to: store, followUpTicket: retryFollowUpRev)
                 if isSettled(store) { return }
             }
         }
     }
 
     func reconcileIncomingMessage(_ message: ChatMessage, in key: String) {
-        // A tagged echo can advance the outbox even for a duplicate or local row.
-        store.reconcilePendingEcho(message)
+        // A tagged echo can advance the outbox only when its routing key matches its embedded session.
+        if message.chatJid == key {
+            store.reconcilePendingEcho(message)
+        }
         let result = ChatMessageReconciler.reconcileIncomingMessage(
             message, into: store.messagesBySessionKey[key] ?? [],
             currentSyntheticReplyId: store.syntheticReplyIdBySessionKey[key],
@@ -193,7 +195,7 @@ extension SocketEventProjector {
         )
         guard !result.isStale else { return rawExisting }
         applyErrorIDReplacements(result.replacedErrorIds)
-        for message in fresh { store.reconcilePendingEcho(message) }
+        for message in fresh where message.chatJid == key { store.reconcilePendingEcho(message) }
         let lost = result.lostMessages
         if !lost.isEmpty {
             HCDiagnosticSink.record(category: .websocket, level: .warning, title: "ThreadStateLedger VanishGuard triggered",
@@ -229,7 +231,9 @@ extension SocketEventProjector {
         inFlightLiveIds: Set<String> = [],
         hasAuthoritativeLiveGen: Bool = false
     ) -> [ChatMessage] {
-        for message in fresh { store.reconcilePendingEcho(message) }
+        for message in fresh where sessionKey == nil || message.chatJid == sessionKey {
+            store.reconcilePendingEcho(message)
+        }
         let result = ChatMessageReconciler.mergeMessageLists(
             fresh: fresh, existing: existing, hasMore: hasMore, sessionKey: sessionKey,
             inFlightLiveIds: inFlightLiveIds, hasAuthoritativeLiveGen: hasAuthoritativeLiveGen,

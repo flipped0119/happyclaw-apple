@@ -49,6 +49,8 @@ struct GlassChatComposer: View {
     @State var holdCardAfterSend = false
     @State var postSendHoldGeneration: UInt64 = 0
     @State var postSendHoldTask: Task<Void, Never>?
+    @State var liveKeyboardActive = false
+    @State var composerSelectionResetGeneration: UInt64 = 0
     var voiceDictation: ComposerVoiceDictation { scene.voiceDictation }
     #if os(iOS)
     @State var showCameraPicker = false
@@ -175,10 +177,10 @@ struct GlassChatComposer: View {
                holdCardAfterSend,
                postSendHoldGeneration == holdGeneration,
                scene.activeSessionKey == originSessionKey,
-               isKeyboardActive,
+               liveKeyboardActive,
                HCComposerPostSendHoldPolicy.shouldRestoreFocusAfterSend(
                    isDesktop: isDesktopLayout,
-                   isKeyboardActive: isKeyboardActive,
+                   isKeyboardActive: liveKeyboardActive,
                    wasComposerFocused: wasFocused
                ),
                !isComposerFocused.wrappedValue {
@@ -396,7 +398,8 @@ struct GlassChatComposer: View {
                             if composerCaretSelection != selection {
                                 composerCaretSelection = selection
                             }
-                        }
+                        },
+                        selectionResetGeneration: composerSelectionResetGeneration
                     )
                     .overlay(alignment: .topTrailing) {
                         if !isCapsule, HCComposerPagePolicy.offersPage(scene.composerText) {
@@ -425,7 +428,11 @@ struct GlassChatComposer: View {
                     .onChange(of: isComposerFocused.wrappedValue) { _, value in textFieldFocused = value }
                     #if canImport(AppKit)
                     .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { note in
-                        guard textFieldFocused, let textView = note.object as? NSTextView else { return }
+                        guard textFieldFocused,
+                              let textView = note.object as? NSTextView,
+                              let activeResponder = NSApp.keyWindow?.firstResponder as? NSTextView,
+                              textView === activeResponder,
+                              textView.string == scene.composerText else { return }
                         syncMacCaretSelection(for: scene.composerText, expectedTextView: textView)
                     }
                     #endif
@@ -568,13 +575,15 @@ struct GlassChatComposer: View {
                         releasePostSendCardHold()
                         dismissedAutocompleteKey = nil
                         composerCaretSelection = .endOfText
+                        composerSelectionResetGeneration &+= 1
                         #if canImport(UIKit)
                         compositionCommitter.pendingSelectionUTF16Offset = nil
                         #else
                         macCaretRestoreGeneration &+= 1
                         #endif
                     }
-                    .onChange(of: isKeyboardActive) { oldValue, newValue in
+                    .onChange(of: isKeyboardActive, initial: true) { oldValue, newValue in
+                        liveKeyboardActive = newValue
                         if HCComposerPostSendHoldPolicy.shouldReleaseHold(
                             isKeyboardActive: newValue,
                             wasKeyboardActive: oldValue,

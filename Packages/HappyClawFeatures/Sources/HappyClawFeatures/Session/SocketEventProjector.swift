@@ -268,7 +268,7 @@ struct SocketEventProjector {
             if let transition {
                 applyFollowUpTransitionToMessages(chatJid: chatJid, transition: transition)
             }
-            syncFollowUpContentIntoMessages(chatJid: chatJid, items: items)
+            syncFollowUpContentIntoMessages(chatJid: chatJid, items: items, recordAsLiveWrite: true)
             if let transition, transition.deliveryStatus == "released" {
                 let list = store.messagesBySessionKey[chatJid] ?? []
                 if !list.contains(where: { $0.id == transition.id }), let client = store.apiClient {
@@ -454,12 +454,29 @@ struct SocketEventProjector {
         guard let messages = store.messagesBySessionKey[chatJid],
               let updated = ChatMessageReconciler.applyFollowUpTransition(transition, to: messages) else { return }
         store.messagesBySessionKey[chatJid] = updated
+        let sendKey = updated.first(where: { $0.id == transition.id })?.sendKey
+        store.recordLiveMessageArrival(id: transition.id, sendKey: sendKey, for: chatJid)
     }
 
-    func syncFollowUpContentIntoMessages(chatJid: String, items: [QueuedFollowUp]) {
+    func applyFetchedFollowUps(_ items: [QueuedFollowUp], ticket: UInt64, for chatJid: String) {
+        guard store.sharedData.threadLedger.commitFollowUpFetch(ticket, for: chatJid) else { return }
+        let kept = store.keepingAcceptedPromotions(items, chatJid: chatJid)
+        if store.followUpsBySessionKey[chatJid] != kept {
+            store.followUpsBySessionKey[chatJid] = kept
+        }
+        syncFollowUpContentIntoMessages(chatJid: chatJid, items: kept)
+    }
+
+    func syncFollowUpContentIntoMessages(chatJid: String, items: [QueuedFollowUp], recordAsLiveWrite: Bool = false) {
         guard let messages = store.messagesBySessionKey[chatJid],
               let updated = ChatMessageReconciler.syncFollowUpContent(items, into: messages) else { return }
         store.messagesBySessionKey[chatJid] = updated
+        if recordAsLiveWrite {
+            let itemIds = Set(items.map(\.id))
+            for message in updated where itemIds.contains(message.id) {
+                store.recordLiveMessageArrival(id: message.id, sendKey: message.sendKey, for: chatJid)
+            }
+        }
     }
 
     func recordRecentWebSocketMessage(id: String, for chatJid: String) {

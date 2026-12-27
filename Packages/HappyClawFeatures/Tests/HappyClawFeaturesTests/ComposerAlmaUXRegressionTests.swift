@@ -230,7 +230,7 @@ struct ComposerAlmaUXRegressionTests {
     @Test("Post-send draft clear preserves card presentation stability while phone keyboard stays up")
     func postSendDraftClearMaintainsCardContinuity() async throws {
         try await withHarness { h in
-            transport.responseHandler = { req in
+            transport.handler = { req in
                 StubHTTPTransport.response(
                     for: req,
                     status: 200,

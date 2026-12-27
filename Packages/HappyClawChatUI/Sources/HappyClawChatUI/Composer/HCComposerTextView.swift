@@ -40,6 +40,7 @@ public struct HCComposerTextView: UIViewRepresentable {
     public var onTabCompletion: (() -> Void)? = nil
     public var onEscape: (() -> Void)? = nil
     public var onSelectionChange: ((HCComposerCaretSelection) -> Void)? = nil
+    public var selectionResetGeneration: UInt64 = 0
 
     public init(
         text: Binding<String>,
@@ -65,7 +66,8 @@ public struct HCComposerTextView: UIViewRepresentable {
         onCommandShiftReturn: (() -> Void)? = nil,
         onTabCompletion: (() -> Void)? = nil,
         onEscape: (() -> Void)? = nil,
-        onSelectionChange: ((HCComposerCaretSelection) -> Void)? = nil
+        onSelectionChange: ((HCComposerCaretSelection) -> Void)? = nil,
+        selectionResetGeneration: UInt64 = 0
     ) {
         self._text = text
         self._isFocused = isFocused
@@ -91,6 +93,7 @@ public struct HCComposerTextView: UIViewRepresentable {
         self.onTabCompletion = onTabCompletion
         self.onEscape = onEscape
         self.onSelectionChange = onSelectionChange
+        self.selectionResetGeneration = selectionResetGeneration
     }
 
     public func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -147,7 +150,11 @@ public struct HCComposerTextView: UIViewRepresentable {
                 ? .caret(utf16Offset: clamped) : .endOfText
             context.coordinator.isApplyingExternalText = false
             if view.isScrollEnabled { context.coordinator.scrollCaretToVisible(view) }
-        } else if didApplyExternalText {
+        } else if didApplyExternalText || context.coordinator.lastSelectionResetGeneration != selectionResetGeneration {
+            if context.coordinator.lastSelectionResetGeneration != selectionResetGeneration {
+                context.coordinator.lastSelectionResetGeneration = selectionResetGeneration
+                context.coordinator.lastReportedSelection = .endOfText
+            }
             context.coordinator.scheduleExternalSelectionSync(view)
         }
         if context.coordinator.appliedTextColor != textColor {
@@ -215,6 +222,7 @@ public struct HCComposerTextView: UIViewRepresentable {
         public var lastSyncedText = ""
         public var isApplyingExternalText = false
         public var lastReportedSelection: HCComposerCaretSelection = .endOfText
+        fileprivate var lastSelectionResetGeneration: UInt64 = 0
         private var externalSelectionSyncGeneration: UInt64 = 0
         fileprivate var appliedTextColor: Color?
         fileprivate var appliedPlaceholderColor: Color?

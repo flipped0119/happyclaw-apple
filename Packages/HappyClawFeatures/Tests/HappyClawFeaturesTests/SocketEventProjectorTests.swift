@@ -270,9 +270,24 @@ struct SocketEventProjectorTests {
         )
         projector.reconcileIncomingMessage(foreignEcho, in: sessionB)
         #expect(store.pendingOutgoing[pending.id]?.sessionKey == sessionA)
+
+        // Envelope routed to sessionB while embedded message claims sessionA must also be rejected.
+        let spoofedEnvelopeEcho = ChatMessage(
+            id: "srv-b-2",
+            chatJid: sessionA,
+            sender: "u1",
+            senderName: "User",
+            content: "spoofed",
+            timestamp: "2026-12-01T12:00:02Z",
+            isFromMe: false,
+            clientMessageId: pending.id
+        )
+        projector.reconcileIncomingMessage(spoofedEnvelopeEcho, in: sessionB)
+        #expect(store.pendingOutgoing[pending.id]?.sessionKey == sessionA)
     }
 
-    @Test func staleFollowUpRestResponseDoesNotOverwriteNewerSocketUpdate() async throws {
+    @Test("Stale REST follow-ups & messages responses never undo a newer WS follow-up transition", arguments: [true, false])
+    func staleFollowUpRestResponseDoesNotOverwriteNewerSocketUpdate(emptyMessagesPage: Bool) async throws {
         let transport = StubHTTPTransport()
         let store = try makeStore(transport: transport)
         store.completionSyncDelays = []
@@ -295,16 +310,20 @@ struct SocketEventProjectorTests {
 
         let deliverNewerSocketUpdate: @MainActor @Sendable () -> Void = { [weak store] in
             guard let store else { return }
-            let transition = FollowUpTransition(id: "fu-1", deliveryStatus: "released", deliveryUpdatedAt: "2026-12-01T12:00:05Z", deliveryRunId: "run-2")
+            let transition = FollowUpTransition(id: "fu-1", deliveryStatus: "released", deliveryRunId: "run-2", deliveryUpdatedAt: "2026-12-01T12:00:05Z")
             SocketEventProjector(store: store).applyCommittedSocketEvent(.followUpUpdate(chatJid: key, items: [], transition: transition))
         }
+
+        let staleMessagesBody = emptyMessagesPage
+            ? #"{"messages":[],"hasMore":false}"#
+            : #"{"messages":[{"id":"fu-1","chat_jid":"web:main#agent:visible","sender":"u1","sender_name":"User","content":"old queued text","timestamp":"2026-12-01T12:00:00Z","is_from_me":false,"delivery_status":"queued"}],"hasMore":false}"#
 
         transport.statusBodyHandler = { request in
             switch request.url?.lastPathComponent {
             case "messages":
-                return (200, #"{"messages":[],"hasMore":false}"#)
-            case "follow-ups":
                 await deliverNewerSocketUpdate()
+                return (200, staleMessagesBody)
+            case "follow-ups":
                 return (200, #"{"items":[{"id":"fu-1","content":"old queued text","delivery_status":"queued"}]}"#)
             case "context-usage":
                 return (200, #"{"usedTokens":99}"#)

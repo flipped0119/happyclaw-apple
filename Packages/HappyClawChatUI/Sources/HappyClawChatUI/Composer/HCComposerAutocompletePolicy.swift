@@ -113,9 +113,14 @@ public enum HCComposerAutocompleteTrigger: Equatable, Sendable {
         replacement: String, to text: String, range: Range<String.Index>
     ) -> ReplacementResult? {
         guard range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex,
-              range.lowerBound <= range.upperBound,
-              let lower = String.Index(range.lowerBound, within: text),
-              let upper = String.Index(range.upperBound, within: text),
+              range.lowerBound <= range.upperBound else { return nil }
+        let lowerOffset = text.utf8.distance(from: text.startIndex, to: range.lowerBound)
+        let upperOffset = text.utf8.distance(from: text.startIndex, to: range.upperBound)
+        guard lowerOffset >= 0, upperOffset >= lowerOffset, upperOffset <= text.utf8.count else { return nil }
+        let rawLower = text.utf8.index(text.startIndex, offsetBy: lowerOffset)
+        let rawUpper = text.utf8.index(text.startIndex, offsetBy: upperOffset)
+        guard let lower = String.Index(rawLower, within: text),
+              let upper = String.Index(rawUpper, within: text),
               lower == range.lowerBound, upper == range.upperBound else { return nil }
         let safeRange = lower..<upper
         let reuseSpace = replacement.hasSuffix(" ") && safeRange.upperBound < text.endIndex && text[safeRange.upperBound] == " "
