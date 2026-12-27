@@ -19,15 +19,45 @@ extension StreamTurnReducer {
         workflowRuns.contains { WorkflowRunSnapshot.isActiveStatus($0.status) }
     }
 
-    /// Epoch-second timestamp of the latest observed live update per workflow `taskId`,
-    /// used by UI projection so active progress keeps resetting the stall clock.
+    /// Epoch-second timestamp of the latest observed live or snapshot activity per workflow `taskId`,
+    /// used by UI projection so ongoing progress keeps resetting the stall clock.
     public var workflowLastActivityByTaskId: [String: TimeInterval] {
-        var result: [String: TimeInterval] = [:]
-        result.reserveCapacity(workflowLastLiveWriteAt.count)
-        for (taskId, date) in workflowLastLiveWriteAt {
-            result[taskId] = date.timeIntervalSince1970
+        workflowActivityAt
+    }
+
+    /// Finite, range-checked millisecond delta conversion so malformed snapshot timestamps never trap.
+    static func safeElapsedMs(from startMs: TimeInterval, to endMs: TimeInterval) -> Int {
+        guard startMs.isFinite, endMs.isFinite else { return 0 }
+        let delta = endMs - startMs
+        guard delta.isFinite, delta > 0 else { return 0 }
+        let upperBound = Double(Int.max / 2)
+        guard delta <= upperBound else { return Int.max / 2 }
+        return Int(delta)
+    }
+
+    /// Settles an active turn terminated by an unexpected runner/provider `agent_error`:
+    /// preserves already-terminal workflow runs while marking unfinished workflows/agents `.failed`.
+    public mutating func fail(at nowMs: TimeInterval = Date().timeIntervalSince1970 * 1000) {
+        for idx in steps.indices where steps[idx].status == .running {
+            steps[idx].endedAt = nowMs
+            switch steps[idx].kind {
+            case .tool, .task:
+                steps[idx].status = .error
+            case .thinking:
+                steps[idx].status = .done
+                if steps[idx].durationMs == nil {
+                    steps[idx].durationMs = Self.safeElapsedMs(from: steps[idx].at, to: nowMs)
+                }
+            case .text:
+                steps[idx].status = .done
+            }
         }
-        return result
+        settleWorkflowRunsForFailure(at: nowMs)
+        statusText = nil
+        awaitingModel = false
+        isStreaming = false
+        isInterrupted = false
+        interruptedAt = nil
     }
 
     /// Keeps `.task` steps consistent with `task_progress` and terminal `task_updated` patches.
@@ -82,15 +112,15 @@ extension StreamTurnReducer {
             return
         }
 
-        // When this live event first identifies a workflow, drain buffered sparse task events
-        // in chronological order: older updates apply BEFORE this event; newer ones apply AFTER.
+        // Drain any buffered sparse task events for this taskId/toolUseId both on first identification
+        // AND when a provisional toolUseId run is linked to a canonical taskId.
         var deferredLaterEvents: [PendingWorkflowTaskEvent] = []
-        if existingIndex == nil {
-            let buffered = takePendingEvents(forTaskId: resolvedTaskId, toolUseId: resolvedToolUseId)
-            if !buffered.isEmpty {
-                let earlier = buffered.filter { $0.nowMs <= nowMs }
-                deferredLaterEvents = buffered.filter { $0.nowMs > nowMs }
-                if !earlier.isEmpty {
+        let buffered = takePendingEvents(forTaskId: resolvedTaskId, toolUseId: resolvedToolUseId)
+        if !buffered.isEmpty {
+            let earlier = buffered.filter { $0.nowMs <= nowMs }
+            deferredLaterEvents = buffered.filter { $0.nowMs > nowMs }
+            if !earlier.isEmpty {
+                if existingIndex == nil {
                     let seed = WorkflowRunSnapshot(
                         taskId: resolvedTaskId,
                         workflowName: WorkflowRunSnapshot.nonBlank(event.workflowRun?.workflowName)
@@ -102,15 +132,24 @@ extension StreamTurnReducer {
                     )
                     workflowRuns.append(seed)
                     existingIndex = workflowRuns.count - 1
-                    for pending in earlier {
-                        mergeWorkflowEvent(pending.event, nowMs: pending.nowMs, recordLiveWrite: true)
-                    }
-                    existingIndex = findWorkflowRunIndex(taskId: resolvedTaskId, toolUseId: resolvedToolUseId)
                 }
+                for pending in earlier {
+                    mergeWorkflowEvent(pending.event, nowMs: pending.nowMs, recordLiveWrite: true)
+                }
+                existingIndex = findWorkflowRunIndex(taskId: resolvedTaskId, toolUseId: resolvedToolUseId)
             }
         }
 
         let previousTaskId = existingIndex.map { workflowRuns[$0].taskId }
+        let existingWasTerminal = existingIndex.map { WorkflowRunSnapshot.isTerminalStatus(workflowRuns[$0].status) } ?? false
+        let isDistinctExecution: Bool = {
+            guard let idx = existingIndex,
+                  let existingRunId = WorkflowRunSnapshot.nonBlank(workflowRuns[idx].runId),
+                  let incomingRunId = WorkflowRunSnapshot.nonBlank(event.workflowRun?.runId) else {
+                return false
+            }
+            return existingRunId != incomingRunId
+        }()
         let baseRun: WorkflowRunSnapshot
         if let incomingRun = event.workflowRun {
             if let idx = existingIndex {
@@ -124,6 +163,7 @@ extension StreamTurnReducer {
             } else {
                 baseRun = WorkflowRunSnapshot.enrichNew(
                     incomingRun,
+                    fallbackTaskId: resolvedTaskId,
                     fallbackWorkflowName: event.workflowName,
                     fallbackToolUseId: resolvedToolUseId,
                     defaultStartTime: nowMs
@@ -176,19 +216,33 @@ extension StreamTurnReducer {
         var totalToolCalls = baseRun.totalToolCalls
         var error = baseRun.error
 
+        let isNotification = event.eventType == "task_notification"
+        let isTerminalEvent = isNotification
+            || (event.taskPatch?.status.flatMap { WorkflowRunSnapshot.status(fromPatchStatus: $0) }.map(WorkflowRunSnapshot.isTerminalStatus) == true)
+            || (event.workflowRun.map { WorkflowRunSnapshot.isTerminalStatus($0.status) } == true)
+        let preserveTerminalData = existingWasTerminal && !isDistinctExecution && !isTerminalEvent
+
         if let usage = event.sdkTaskUsage {
-            let isNotification = event.eventType == "task_notification"
-            if !isNotification || event.workflowRun?.totalTokens == nil,
-               usage.totalTokens > 0 || totalTokens == nil {
-                totalTokens = usage.totalTokens
+            if !isNotification || event.workflowRun?.totalTokens == nil {
+                if preserveTerminalData {
+                    if totalTokens == nil, usage.totalTokens > 0 { totalTokens = usage.totalTokens }
+                } else if usage.totalTokens > 0 || totalTokens == nil {
+                    totalTokens = usage.totalTokens
+                }
             }
-            if !isNotification || event.workflowRun?.totalToolCalls == nil,
-               usage.toolUses > 0 || totalToolCalls == nil {
-                totalToolCalls = usage.toolUses
+            if !isNotification || event.workflowRun?.totalToolCalls == nil {
+                if preserveTerminalData {
+                    if totalToolCalls == nil, usage.toolUses > 0 { totalToolCalls = usage.toolUses }
+                } else if usage.toolUses > 0 || totalToolCalls == nil {
+                    totalToolCalls = usage.toolUses
+                }
             }
-            if !isNotification || event.workflowRun?.durationMs == nil,
-               usage.durationMs > 0 || durationMs == nil {
-                durationMs = usage.durationMs
+            if !isNotification || event.workflowRun?.durationMs == nil {
+                if preserveTerminalData {
+                    if durationMs == nil, usage.durationMs > 0 { durationMs = usage.durationMs }
+                } else if usage.durationMs > 0 || durationMs == nil {
+                    durationMs = usage.durationMs
+                }
             }
         }
 
@@ -197,13 +251,14 @@ extension StreamTurnReducer {
                !(WorkflowRunSnapshot.isTerminalStatus(status) && !WorkflowRunSnapshot.isTerminalStatus(mapped)) {
                 status = mapped
             }
-            if let endTime = patch.endTime {
+            if let endTime = patch.endTime, (!preserveTerminalData || completedAt == nil) {
                 completedAt = endTime
             }
-            if let patchError = WorkflowRunSnapshot.nonBlank(patch.error) {
+            if let patchError = WorkflowRunSnapshot.nonBlank(patch.error), (!preserveTerminalData || error == nil) {
                 error = patchError
             }
-            if WorkflowRunSnapshot.nonBlank(event.workflowRun?.summary) == nil,
+            if (!preserveTerminalData || WorkflowRunSnapshot.nonBlank(summary) == nil),
+               WorkflowRunSnapshot.nonBlank(event.workflowRun?.summary) == nil,
                let patchSummary = WorkflowRunSnapshot.nonBlank(event.summary)
                 ?? WorkflowRunSnapshot.nonBlank(patch.description)
                 ?? WorkflowRunSnapshot.nonBlank(patch.error) {
@@ -223,7 +278,8 @@ extension StreamTurnReducer {
             }
 
         case "task_progress":
-            if WorkflowRunSnapshot.nonBlank(event.workflowRun?.summary) == nil,
+            if (!preserveTerminalData || WorkflowRunSnapshot.nonBlank(summary) == nil),
+               WorkflowRunSnapshot.nonBlank(event.workflowRun?.summary) == nil,
                let progressSummary = WorkflowRunSnapshot.nonBlank(event.summary)
                 ?? WorkflowRunSnapshot.nonBlank(event.taskDescription) {
                 summary = progressSummary
@@ -236,7 +292,8 @@ extension StreamTurnReducer {
             }
 
         case "task_updated":
-            if event.taskPatch == nil,
+            if !preserveTerminalData || WorkflowRunSnapshot.nonBlank(summary) == nil,
+               event.taskPatch == nil,
                WorkflowRunSnapshot.nonBlank(event.workflowRun?.summary) == nil,
                let updatedSummary = WorkflowRunSnapshot.nonBlank(event.summary) {
                 summary = updatedSummary
@@ -338,8 +395,20 @@ extension StreamTurnReducer {
                 if previousTaskId != merged.taskId {
                     migrateWorkflowLiveWriteFence(from: previousTaskId, to: merged.taskId)
                 }
+                if let snapshotUpdatedAt = taskState.updatedAt, snapshotUpdatedAt.isFinite {
+                    recordWorkflowActivity(
+                        taskId: merged.taskId,
+                        epochSeconds: WorkflowRunSnapshot.normalizedEpochSeconds(snapshotUpdatedAt)
+                    )
+                }
             } else {
                 workflowRuns.append(incoming)
+                if let snapshotUpdatedAt = taskState.updatedAt, snapshotUpdatedAt.isFinite {
+                    recordWorkflowActivity(
+                        taskId: incoming.taskId,
+                        epochSeconds: WorkflowRunSnapshot.normalizedEpochSeconds(snapshotUpdatedAt)
+                    )
+                }
             }
             let pending = takePendingEvents(forTaskId: incoming.taskId, toolUseId: incoming.toolUseId)
             for item in pending {
@@ -385,17 +454,32 @@ extension StreamTurnReducer {
     // MARK: - Private Helpers
 
     private mutating func recordWorkflowLiveWrite(taskId: String, nowMs: TimeInterval) {
-        let writeDate = Date(timeIntervalSince1970: nowMs / 1000)
-        if let prev = workflowLastLiveWriteAt[taskId], prev >= writeDate { return }
+        let seconds = WorkflowRunSnapshot.normalizedEpochSeconds(nowMs)
+        let writeDate = Date(timeIntervalSince1970: seconds)
+        if let prev = workflowLastLiveWriteAt[taskId], prev >= writeDate {
+            recordWorkflowActivity(taskId: taskId, epochSeconds: seconds)
+            return
+        }
         workflowLastLiveWriteAt[taskId] = writeDate
+        recordWorkflowActivity(taskId: taskId, epochSeconds: seconds)
+    }
+
+    private mutating func recordWorkflowActivity(taskId: String, epochSeconds: TimeInterval) {
+        guard epochSeconds.isFinite else { return }
+        if let prev = workflowActivityAt[taskId], prev >= epochSeconds { return }
+        workflowActivityAt[taskId] = epochSeconds
     }
 
     private mutating func migrateWorkflowLiveWriteFence(from oldTaskId: String, to newTaskId: String) {
-        guard let oldDate = workflowLastLiveWriteAt.removeValue(forKey: oldTaskId) else { return }
-        if let existing = workflowLastLiveWriteAt[newTaskId] {
-            workflowLastLiveWriteAt[newTaskId] = max(existing, oldDate)
-        } else {
-            workflowLastLiveWriteAt[newTaskId] = oldDate
+        if let oldDate = workflowLastLiveWriteAt.removeValue(forKey: oldTaskId) {
+            if let existing = workflowLastLiveWriteAt[newTaskId] {
+                workflowLastLiveWriteAt[newTaskId] = max(existing, oldDate)
+            } else {
+                workflowLastLiveWriteAt[newTaskId] = oldDate
+            }
+        }
+        if let oldActivity = workflowActivityAt.removeValue(forKey: oldTaskId) {
+            recordWorkflowActivity(taskId: newTaskId, epochSeconds: oldActivity)
         }
     }
 

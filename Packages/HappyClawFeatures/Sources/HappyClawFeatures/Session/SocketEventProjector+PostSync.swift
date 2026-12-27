@@ -138,8 +138,10 @@ extension SocketEventProjector {
         scope: AccountTaskScope,
         delay: Duration = .seconds(10)
     ) {
-        store.cancelInterruptFallback(for: key)
-        store.interruptFallbackTasks[key] = store.taskScope.spawnKeyed("interrupt-fallback:\(key)") { [weak store = self.store] in
+        // Schedule on an independent taskScope key (`workflow-interrupt-fallback:*`) so a later
+        // REST interrupt acknowledgement calling frozen `AppStore.scheduleInterruptFallback` (which
+        // replaces `store.interruptFallbackTasks[key]`) cannot cancel workflow-card preservation.
+        _ = store.taskScope.spawnKeyed("workflow-interrupt-fallback:\(key)") { [weak store = self.store] in
             try? await Task.sleep(for: delay)
             guard let store, scope.isActive else { return }
             await SocketEventProjector(store: store).runInterruptFallbackCleanup(for: key, scope: scope)
@@ -147,25 +149,37 @@ extension SocketEventProjector {
     }
 
     func runInterruptFallbackCleanup(for key: String, scope: AccountTaskScope) async {
-        store.interruptFallbackTasks.removeValue(forKey: key)
+        store.interruptFallbackTasks.removeValue(forKey: key)?.cancel()
         let wasStopping = store.stoppingSessionKeys.remove(key) != nil
         let isFrozen = store.reducerBySessionKey[key]?.isInterrupted == true
+        let savedFrozenWorkflows = store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: key)
         if isFrozen {
             var reducer = store.reducerBySessionKey[key] ?? StreamTurnReducer()
             let pendingText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !pendingText.isEmpty || !reducer.workflowRuns.isEmpty {
+            let workflowRuns = !reducer.workflowRuns.isEmpty ? reducer.workflowRuns : (savedFrozenWorkflows?.runs ?? [])
+            if !pendingText.isEmpty || !workflowRuns.isEmpty {
                 reconcileAgentReply(
                     chatJid: key,
                     text: reducer.partialText,
-                    runId: store.activeRunIdBySessionKey[key],
+                    runId: store.activeRunIdBySessionKey[key] ?? savedFrozenWorkflows?.runId,
                     steps: reducer.steps.isEmpty ? nil : reducer.steps,
-                    workflowRuns: reducer.workflowRuns.isEmpty ? nil : reducer.workflowRuns
+                    workflowRuns: workflowRuns.isEmpty ? nil : workflowRuns
                 )
             }
             reducer.reset()
             store.reducerBySessionKey[key] = reducer
+        } else if let savedFrozenWorkflows, !savedFrozenWorkflows.runs.isEmpty {
+            // Even if frozen `AppStore.scheduleInterruptFallback` already reset the reducer on a
+            // workflow-only turn, promote the captured frozen workflow cards onto a synthetic reply.
+            reconcileAgentReply(
+                chatJid: key,
+                text: "",
+                runId: savedFrozenWorkflows.runId,
+                steps: nil,
+                workflowRuns: savedFrozenWorkflows.runs
+            )
         }
-        if wasStopping || isFrozen {
+        if wasStopping || isFrozen || savedFrozenWorkflows != nil {
             let (wsJid, sid) = SessionAddress.split(key)
             if let sid, let client = store.apiClient {
                 let fallbackStartLiveGen = store.currentLiveMessageGen(for: key)
@@ -187,8 +201,20 @@ extension SocketEventProjector {
         steps: [StreamingStep]?,
         workflowRuns: [WorkflowRunSnapshot]? = nil
     ) {
+        let resolvedWorkflowRuns: [WorkflowRunSnapshot]?
+        if let workflowRuns, !workflowRuns.isEmpty {
+            store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: key)
+            resolvedWorkflowRuns = workflowRuns
+        } else if let saved = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[key],
+                  !saved.runs.isEmpty,
+                  saved.runId == nil || runId == nil || saved.runId == runId {
+            store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: key)
+            resolvedWorkflowRuns = saved.runs
+        } else {
+            resolvedWorkflowRuns = workflowRuns
+        }
         let result = ChatMessageReconciler.reconcileAgentReply(
-            chatJid: key, text: text, runId: runId, steps: steps, workflowRuns: workflowRuns,
+            chatJid: key, text: text, runId: runId, steps: steps, workflowRuns: resolvedWorkflowRuns,
             into: store.messagesBySessionKey[key] ?? [],
             unmatchedAssistantMessageId: store.unmatchedAssistantMessageIdBySessionKey[key]
         )

@@ -95,10 +95,10 @@ final class LiveTurnCell {
             if workflowExclusionIds != nextExclusionIds {
                 workflowExclusionIds = nextExclusionIds
             }
-            let nextActivity = next.workflowLastActivityByTaskId
-            if workflowLastActivityByTaskId != nextActivity {
-                workflowLastActivityByTaskId = nextActivity
-            }
+        }
+        let nextActivity = next.workflowLastActivityByTaskId
+        if workflowLastActivityByTaskId != nextActivity {
+            workflowLastActivityByTaskId = nextActivity
         }
         let nextStatus = ChatLiveRunStatusState(reducer: next)
         if statusState != nextStatus { statusState = nextStatus }

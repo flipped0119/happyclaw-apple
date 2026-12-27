@@ -273,7 +273,18 @@ public enum HCWorkflowProjection {
             let fallbackNumber = (agent.index >= 0 && agent.index < Int.max) ? (agent.index + 1) : (position + 1)
             let label = collapseToSingleLine(agent.label) ?? nonBlank(agent.agentId) ?? "Agent \(fallbackNumber)"
             let baseId = nonBlank(agent.agentId) ?? "\(agent.index)-\(label)"
-            let uniqueId = seenIds.insert(baseId).inserted ? baseId : "\(baseId)#\(position)"
+            let uniqueId: String
+            if seenIds.insert(baseId).inserted {
+                uniqueId = baseId
+            } else {
+                var candidate = "\(baseId)#\(position)"
+                var suffix = 2
+                while !seenIds.insert(candidate).inserted {
+                    candidate = "\(baseId)#\(position)-\(suffix)"
+                    suffix += 1
+                }
+                uniqueId = candidate
+            }
 
             let lastToolName = collapseToSingleLine(agent.lastToolName)
             let lastToolSummary = collapseToSingleLine(agent.lastToolSummary, limit: maxSingleLineSubtitleChars)

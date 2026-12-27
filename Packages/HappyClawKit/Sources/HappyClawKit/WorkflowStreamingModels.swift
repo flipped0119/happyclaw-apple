@@ -346,40 +346,42 @@ extension WorkflowRunSnapshot {
         }
     }
 
-    static func status(fromPatchStatus raw: String?) -> String? {
-        guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !normalized.isEmpty else {
+    static func normalizedTerminalStatus(_ raw: String) -> String? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "completed", "done", "succeeded", "success", "finished":
+            return "completed"
+        case "stopped", "killed", "cancelled", "canceled", "aborted", "interrupted":
+            return "stopped"
+        case "failed", "error", "errored", "timeout", "timed_out":
+            return "failed"
+        case "stalled":
+            return "stalled"
+        default:
             return nil
         }
-        switch normalized {
-        case "completed": return "completed"
-        case "killed", "stopped": return "stopped"
-        case "failed", "aborted", "error": return "failed"
-        case "running", "in_progress": return "running"
-        default: return nil
+    }
+
+    static func status(fromPatchStatus raw: String?) -> String? {
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
         }
+        if let terminal = normalizedTerminalStatus(raw) { return terminal }
+        if isActiveStatus(raw) { return "running" }
+        return nil
     }
 
     static func status(fromNotificationStatus raw: String) -> String {
-        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "completed": return "completed"
-        case "stopped", "killed": return "stopped"
-        default: return "failed"
-        }
+        normalizedTerminalStatus(raw) ?? "failed"
     }
 
     static func status(fromSnapshotTaskStatus raw: String) -> String {
-        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "completed": return "completed"
-        case "stopped", "killed": return "stopped"
-        case "error", "failed", "aborted": return "failed"
-        case "running", "backgrounded", "in_progress": return "running"
-        default: return "unknown"
-        }
+        if let terminal = normalizedTerminalStatus(raw) { return terminal }
+        if isActiveStatus(raw) { return "running" }
+        return "unknown"
     }
 
     static func terminalAgentState(forWorkflowStatus status: String) -> String {
-        switch status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        switch normalizedTerminalStatus(status) {
         case "completed": return "done"
         case "stopped": return "stopped"
         default: return "failed"
@@ -462,18 +464,29 @@ extension WorkflowRunSnapshot {
 
     static func enrichNew(
         _ incoming: WorkflowRunSnapshot,
+        fallbackTaskId: String? = nil,
         fallbackWorkflowName: String?,
         fallbackToolUseId: String?,
         defaultStartTime: TimeInterval
     ) -> WorkflowRunSnapshot {
-        WorkflowRunSnapshot(
-            taskId: incoming.taskId,
+        let resolvedTaskId = nonBlank(incoming.taskId) ?? nonBlank(fallbackTaskId) ?? incoming.taskId
+        let resolvedCompletedAt = incoming.completedAt
+            ?? (isTerminalStatus(incoming.status) ? defaultStartTime : nil)
+        let resolvedAgents = isTerminalStatus(incoming.status)
+            ? settleAgents(
+                incoming.agents,
+                terminalAgentState: terminalAgentState(forWorkflowStatus: incoming.status),
+                at: resolvedCompletedAt ?? defaultStartTime
+            )
+            : incoming.agents
+        return WorkflowRunSnapshot(
+            taskId: resolvedTaskId,
             runId: nonBlank(incoming.runId),
             workflowName: nonBlank(incoming.workflowName) ?? nonBlank(fallbackWorkflowName),
             summary: incoming.summary,
             status: incoming.status,
             startTime: incoming.startTime ?? defaultStartTime,
-            completedAt: incoming.completedAt,
+            completedAt: resolvedCompletedAt,
             durationMs: incoming.durationMs,
             agentCount: incoming.agentCount,
             totalTokens: incoming.totalTokens,
@@ -481,7 +494,7 @@ extension WorkflowRunSnapshot {
             error: nonBlank(incoming.error),
             toolUseId: nonBlank(incoming.toolUseId) ?? nonBlank(fallbackToolUseId),
             phases: incoming.phases,
-            agents: incoming.agents
+            agents: resolvedAgents
         )
     }
 
@@ -492,8 +505,6 @@ extension WorkflowRunSnapshot {
         fallbackToolUseId: String?,
         nowMs: TimeInterval
     ) -> WorkflowRunSnapshot {
-        let resolvedSummary = nonBlank(incoming.summary) ?? existing.summary
-        let incomingStatus = incoming.status.trimmingCharacters(in: .whitespacesAndNewlines)
         let isDistinctExecution: Bool = {
             guard let existingRunId = nonBlank(existing.runId),
                   let incomingRunId = nonBlank(incoming.runId) else {
@@ -501,8 +512,31 @@ extension WorkflowRunSnapshot {
             }
             return existingRunId != incomingRunId
         }()
+        if isDistinctExecution {
+            return enrichNew(
+                incoming,
+                fallbackTaskId: promotedTaskId(
+                    existingTaskId: existing.taskId,
+                    existingToolUseId: existing.toolUseId,
+                    incomingTaskId: incoming.taskId
+                ),
+                fallbackWorkflowName: nonBlank(fallbackWorkflowName) ?? existing.workflowName,
+                fallbackToolUseId: nonBlank(fallbackToolUseId) ?? existing.toolUseId,
+                defaultStartTime: nowMs
+            )
+        }
+
+        let incomingStatus = incoming.status.trimmingCharacters(in: .whitespacesAndNewlines)
+        let existingIsTerminal = isTerminalStatus(existing.status)
+        let incomingIsTerminal = isTerminalStatus(incomingStatus)
+        let preserveTerminalAuthority = existingIsTerminal && !incomingIsTerminal
+
+        let resolvedSummary = preserveTerminalAuthority
+            ? (nonBlank(existing.summary) ?? nonBlank(incoming.summary) ?? existing.summary)
+            : (nonBlank(incoming.summary) ?? existing.summary)
+
         let resolvedStatus: String
-        if isTerminalStatus(existing.status) && !isTerminalStatus(incomingStatus) && !isDistinctExecution {
+        if preserveTerminalAuthority {
             resolvedStatus = existing.status
         } else if !incomingStatus.isEmpty && incomingStatus != "unknown" {
             resolvedStatus = incomingStatus
@@ -519,7 +553,24 @@ extension WorkflowRunSnapshot {
             existingToolUseId: existing.toolUseId,
             incomingTaskId: incoming.taskId
         )
-        let resolvedCompletedAt = incoming.completedAt ?? existing.completedAt
+        let resolvedCompletedAt = preserveTerminalAuthority
+            ? (existing.completedAt ?? incoming.completedAt)
+            : (incoming.completedAt ?? existing.completedAt)
+        let resolvedDurationMs = preserveTerminalAuthority
+            ? (existing.durationMs ?? incoming.durationMs)
+            : (incoming.durationMs ?? existing.durationMs)
+        let resolvedAgentCount = preserveTerminalAuthority
+            ? maxOptionalInt(existing.agentCount, incoming.agentCount)
+            : (incoming.agentCount ?? existing.agentCount)
+        let resolvedTotalTokens = preserveTerminalAuthority
+            ? maxOptionalInt(existing.totalTokens, incoming.totalTokens)
+            : (incoming.totalTokens ?? existing.totalTokens)
+        let resolvedTotalToolCalls = preserveTerminalAuthority
+            ? maxOptionalInt(existing.totalToolCalls, incoming.totalToolCalls)
+            : (incoming.totalToolCalls ?? existing.totalToolCalls)
+        let resolvedError = preserveTerminalAuthority
+            ? (nonBlank(existing.error) ?? nonBlank(incoming.error))
+            : (nonBlank(incoming.error) ?? existing.error)
         let mergedAgents = reconcileAgents(existing: existing.agents, incoming: incoming.agents)
         let settledAgents = isTerminalStatus(resolvedStatus)
             ? settleAgents(
@@ -537,11 +588,11 @@ extension WorkflowRunSnapshot {
             status: resolvedStatus,
             startTime: resolvedStartTime,
             completedAt: resolvedCompletedAt,
-            durationMs: incoming.durationMs ?? existing.durationMs,
-            agentCount: incoming.agentCount ?? existing.agentCount,
-            totalTokens: incoming.totalTokens ?? existing.totalTokens,
-            totalToolCalls: incoming.totalToolCalls ?? existing.totalToolCalls,
-            error: nonBlank(incoming.error) ?? existing.error,
+            durationMs: resolvedDurationMs,
+            agentCount: resolvedAgentCount,
+            totalTokens: resolvedTotalTokens,
+            totalToolCalls: resolvedTotalToolCalls,
+            error: resolvedError,
             toolUseId: nonBlank(incoming.toolUseId) ?? nonBlank(fallbackToolUseId) ?? existing.toolUseId,
             phases: !incoming.phases.isEmpty ? incoming.phases : existing.phases,
             agents: settledAgents
@@ -628,7 +679,7 @@ extension WorkflowRunSnapshot {
         let resolvedState = incomingWinsState ? incoming.state : existing.state
 
         return WorkflowAgentSnapshot(
-            index: incoming.index,
+            index: incoming.hasExplicitIndex ? incoming.index : existing.index,
             label: nonBlank(incoming.label) ?? existing.label,
             phaseIndex: incoming.phaseIndex ?? existing.phaseIndex,
             phaseTitle: nonBlank(incoming.phaseTitle) ?? nonBlank(existing.phaseTitle),

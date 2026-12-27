@@ -370,6 +370,7 @@ struct WorkflowProgressBarView: View, Equatable {
 /// settled cards and parent streaming rows completely outside any timer invalidation scope.
 struct WorkflowLiveClockScope<Content: View>: View {
     let run: WorkflowRunSnapshot
+    let lastActivityAt: TimeInterval?
     @ViewBuilder let content: (TimeInterval?) -> Content
 
     private var clockInterval: TimeInterval? {
@@ -378,6 +379,7 @@ struct WorkflowLiveClockScope<Content: View>: View {
             return nil
         }
         let hasAnyTimestamp = run.startTime != nil
+            || lastActivityAt != nil
             || run.agents.contains { $0.queuedAt != nil || $0.startedAt != nil || $0.completedAt != nil }
         guard hasAnyTimestamp else { return nil }
         let needsLiveElapsed = (run.durationMs == nil && run.startTime != nil)

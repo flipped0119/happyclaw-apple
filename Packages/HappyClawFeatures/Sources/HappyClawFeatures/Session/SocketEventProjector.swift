@@ -93,22 +93,33 @@ struct SocketEventProjector {
                 var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
                 var enriched = message
                 if settlement.settlesActiveRun {
+                    store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid)
                     if enriched.steps == nil, !reducer.steps.isEmpty {
                         enriched = enriched.with { $0.steps = reducer.steps }
                     }
                     if !reducer.workflowRuns.isEmpty {
-                        var settledReducer = reducer
+                        let settledFromServer = enriched.workflowRuns ?? []
+                        var fallbackSettled = reducer
                         let nowMs = store.now().timeIntervalSince1970 * 1000
                         if message.isInterruptedPartial {
-                            if !settledReducer.isInterrupted {
-                                settledReducer.freezeForInterrupt(at: nowMs)
+                            if !fallbackSettled.isInterrupted {
+                                fallbackSettled.freezeForInterrupt(at: nowMs)
                             }
                         } else {
-                            settledReducer.finish(at: nowMs)
+                            fallbackSettled.finish(at: nowMs)
+                        }
+                        let preparedLiveRuns: [WorkflowRunSnapshot] = zip(reducer.workflowRuns, fallbackSettled.workflowRuns).map { rawLive, defaultSettled in
+                            // When the server message carries a matching settled run, keep raw live
+                            // active agent states so HCWorkflowProjection.merge settles retained
+                            // active agents using the server's authoritative outcome (e.g. failed/stopped).
+                            if WorkflowSubagentRunsView.matchingRun(for: rawLive, in: settledFromServer) != nil {
+                                return rawLive
+                            }
+                            return defaultSettled
                         }
                         let mergedRuns = HCWorkflowProjection.merge(
-                            live: settledReducer.workflowRuns,
-                            settled: enriched.workflowRuns ?? []
+                            live: preparedLiveRuns,
+                            settled: settledFromServer
                         )
                         if !mergedRuns.isEmpty {
                             enriched = enriched.with { $0.workflowRuns = mergedRuns }
@@ -182,8 +193,17 @@ struct SocketEventProjector {
                 if reducer.isStreaming || !reducer.partialText.isEmpty || !reducer.steps.isEmpty || !reducer.workflowRuns.isEmpty {
                     reducer.freezeForInterrupt(at: store.now().timeIntervalSince1970 * 1000)
                     store.reducerBySessionKey[chatJid] = reducer
+                    if !reducer.workflowRuns.isEmpty {
+                        store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid] = (
+                            runId: store.activeRunIdBySessionKey[chatJid],
+                            runs: reducer.workflowRuns
+                        )
+                    } else {
+                        store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid)
+                    }
                     scheduleInterruptFallback(for: chatJid, scope: scope)
                 } else {
+                    store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid)
                     store.cancelInterruptFallback(for: chatJid)
                 }
                 return
@@ -345,6 +365,7 @@ struct SocketEventProjector {
             }
             store.flushPendingStreamDeltas(for: chatJid)
             store.stoppingSessionKeys.remove(chatJid)
+            store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid)
             store.cancelInterruptFallback(for: chatJid)
             store.activeRunIdBySessionKey[chatJid] = nil
             if store.runnerStates[chatJid] != "idle" { store.runnerStates[chatJid] = "idle" }
@@ -386,6 +407,7 @@ struct SocketEventProjector {
             store.sharedData.systemAcknowledgedFailureAt.removeValue(forKey: chatJid)
             store.sharedData.systemUnreadCompletedAt.removeValue(forKey: chatJid)
             store.stoppingSessionKeys.remove(chatJid)
+            store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid)
             store.cancelInterruptFallback(for: chatJid)
             store.runnerStates[chatJid] = "idle"
             store.flushPendingStreamDeltas(for: chatJid)
@@ -451,6 +473,7 @@ struct SocketEventProjector {
         }
         if !reducer.isStreaming {
             store.stoppingSessionKeys.remove(chatJid)
+            store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid)
             store.cancelInterruptFallback(for: chatJid)
             store.sharedData.systemLastRunIDs[chatJid] = runId ?? UUID().uuidString
             store.sharedData.systemRunFailures[chatJid] = false

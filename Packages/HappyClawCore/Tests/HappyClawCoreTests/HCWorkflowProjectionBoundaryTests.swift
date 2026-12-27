@@ -161,4 +161,38 @@ struct HCWorkflowProjectionBoundaryTests {
         let projected = HCWorkflowProjection.project(merged[0])
         #expect(projected.durationLabel == "1m 10s")
     }
+
+    @Test("Backgrounded status projects as running, duplicate generated IDs never collide, and failed merge settles live agents as failed")
+    func backgroundedCollisionAndAuthoritativeFailureMerge() {
+        #expect(HCWorkflowOutcome.normalize("backgrounded") == .running)
+
+        let collidingRun = WorkflowRunSnapshot(
+            taskId: "wf-dup-ids",
+            summary: "Duplicate IDs",
+            status: "running",
+            agents: [
+                WorkflowAgentSnapshot(index: 0, label: "a", agentId: "a", state: "running"),
+                WorkflowAgentSnapshot(index: 1, label: "a", agentId: "a", state: "running"),
+                WorkflowAgentSnapshot(index: 2, label: "a#1", agentId: "a#1", state: "running"),
+            ]
+        )
+        let ids = HCWorkflowProjection.project(collidingRun).phases.flatMap(\.agents).map(\.id)
+        #expect(Set(ids).count == 3)
+
+        let live = WorkflowRunSnapshot(
+            taskId: "wf-fail-settle",
+            summary: "Running",
+            status: "running",
+            agents: [WorkflowAgentSnapshot(index: 0, label: "w1", agentId: "ag-1", state: "running")]
+        )
+        let settledFailed = WorkflowRunSnapshot(
+            taskId: "wf-fail-settle",
+            summary: "Failed",
+            status: "failed",
+            agents: []
+        )
+        let merged = HCWorkflowProjection.merge(live: [live], settled: [settledFailed])
+        #expect(merged.first?.status == "failed")
+        #expect(merged.first?.agents.first?.state == "failed")
+    }
 }

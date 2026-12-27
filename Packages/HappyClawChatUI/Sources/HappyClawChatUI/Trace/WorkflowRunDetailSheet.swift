@@ -33,7 +33,7 @@ public struct WorkflowRunDetailSheet: View {
     }
 
     public var body: some View {
-        WorkflowLiveClockScope(run: run) { now in
+        WorkflowLiveClockScope(run: run, lastActivityAt: lastActivityAt) { now in
             let presentation = WorkflowRunPresentation.make(from: run, updatedAt: lastActivityAt, now: now)
             let model = presentation.model
             let filteredPhases = presentation.filteredPhases(for: selectedFilter)

@@ -230,6 +230,9 @@ final class HCSharedAppData {
     var stagingSessionKeys: Set<String> = []
     var stoppingSessionKeys: Set<String> = []
     var interruptFallbackTasks: [String: Task<Void, Never>] = [:]
+    /// Frozen workflow snapshots captured when `status:interrupted` arrives so workflow-only turns
+    /// survive fallback settlement regardless of REST-vs-WS interrupt acknowledgement order.
+    @ObservationIgnored var frozenInterruptWorkflowRunsBySessionKey: [String: (runId: String?, runs: [WorkflowRunSnapshot])] = [:]
     @ObservationIgnored var outboxRetryTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var outboxDrainTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var stageOutboxAttachments: @Sendable (String, [OutgoingImageAttachment], URL?) async throws -> [OutboxAttachmentRef] = { messageId, attachments, directory in

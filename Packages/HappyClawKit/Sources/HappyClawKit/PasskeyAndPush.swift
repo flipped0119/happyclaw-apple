@@ -137,6 +137,30 @@ public struct WorkflowAgentSnapshot: Codable, Sendable, Equatable, Identifiable 
     public let tokens: Int?
     public let toolCalls: Int?
     public let durationMs: Int?
+    /// Tracks whether `index` was explicitly supplied (not defaulted to `0` by a sparse JSON update).
+    let hasExplicitIndex: Bool
+
+    public static func == (lhs: WorkflowAgentSnapshot, rhs: WorkflowAgentSnapshot) -> Bool {
+        lhs.index == rhs.index
+            && lhs.label == rhs.label
+            && lhs.phaseIndex == rhs.phaseIndex
+            && lhs.phaseTitle == rhs.phaseTitle
+            && lhs.agentId == rhs.agentId
+            && lhs.model == rhs.model
+            && lhs.fallbackModel == rhs.fallbackModel
+            && lhs.state == rhs.state
+            && lhs.queuedAt == rhs.queuedAt
+            && lhs.startedAt == rhs.startedAt
+            && lhs.completedAt == rhs.completedAt
+            && lhs.attempt == rhs.attempt
+            && lhs.lastToolName == rhs.lastToolName
+            && lhs.lastToolSummary == rhs.lastToolSummary
+            && lhs.promptPreview == rhs.promptPreview
+            && lhs.resultPreview == rhs.resultPreview
+            && lhs.tokens == rhs.tokens
+            && lhs.toolCalls == rhs.toolCalls
+            && lhs.durationMs == rhs.durationMs
+    }
 
     public init(
         index: Int,
@@ -178,6 +202,7 @@ public struct WorkflowAgentSnapshot: Codable, Sendable, Equatable, Identifiable 
         self.tokens = tokens
         self.toolCalls = toolCalls
         self.durationMs = durationMs
+        self.hasExplicitIndex = true
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -221,7 +246,9 @@ public struct WorkflowAgentSnapshot: Codable, Sendable, Equatable, Identifiable 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let snake = try decoder.container(keyedBy: SnakeKeys.self)
-        index = container.decodeLossyInt(forKey: .index) ?? 0
+        let decodedIndex = container.decodeLossyInt(forKey: .index)
+        index = decodedIndex ?? 0
+        hasExplicitIndex = decodedIndex != nil
         label = (try? container.decodeIfPresent(String.self, forKey: .label)) ?? ""
         phaseIndex = container.decodeLossyInt(forKey: .phaseIndex)
             ?? snake.decodeLossyInt(forKey: .phase_index)

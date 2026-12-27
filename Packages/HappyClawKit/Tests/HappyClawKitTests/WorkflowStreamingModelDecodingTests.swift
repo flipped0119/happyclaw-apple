@@ -457,4 +457,74 @@ struct WorkflowStreamingModelDecodingTests {
         }
         #expect(snap.taskStates?.map(\.id) == ["wf-earlier-ms", "wf-later-sec"])
     }
+
+    @Test("Fully snake_case nested stream_event decodes parent_tool_use_id/is_nested and is blocked from main reply")
+    func snakeCaseNestedTextDeltaBlockedFromMainReply() {
+        let frame = #"""
+        {
+          "type": "stream_event",
+          "chatJid": "web:main#agent:sess-1",
+          "run_id": "run-snake-1",
+          "event": {
+            "event_type": "text_delta",
+            "text": "subagent leaked output",
+            "parent_tool_use_id": "toolu_parent_1",
+            "is_nested": true
+          }
+        }
+        """#
+        guard case let .streamEvent(_, payload) = HappyClawWebSocketClient.parseFrame(frame) else {
+            Issue.record("Expected .streamEvent")
+            return
+        }
+        #expect(payload.eventType == "text_delta")
+        #expect(payload.parentToolUseId == "toolu_parent_1")
+        #expect(payload.isNested == true)
+        #expect(payload.runId == "run-snake-1")
+
+        var reducer = StreamTurnReducer()
+        reducer.start(startedAt: Date(timeIntervalSince1970: 1))
+        reducer.apply(payload, nowMs: 1_500)
+        #expect(reducer.partialText.isEmpty)
+    }
+
+    @Test("Sparse JSON agent update omitting index preserves existing nonzero agent index")
+    func sparseJsonAgentUpdatePreservesNonzeroIndex() throws {
+        var reducer = StreamTurnReducer()
+        reducer.apply(
+            StreamEventPayload(
+                eventType: "task_start",
+                taskId: "wf-idx",
+                taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-idx",
+                    summary: "Running",
+                    status: "running",
+                    agents: [
+                        WorkflowAgentSnapshot(index: 3, label: "worker-3", agentId: "ag-3", state: "running"),
+                    ]
+                )
+            ),
+            nowMs: 1_000
+        )
+        let sparseUpdate = try JSONDecoder().decode(
+            WorkflowRunSnapshot.self,
+            from: Data(#"""
+            {
+              "taskId": "wf-idx",
+              "summary": "Updated",
+              "status": "running",
+              "agents": [{ "agentId": "ag-3", "state": "done", "resultPreview": "ok" }]
+            }
+            """#.utf8)
+        )
+        reducer.apply(
+            StreamEventPayload(eventType: "task_progress", taskId: "wf-idx", workflowRun: sparseUpdate),
+            nowMs: 2_000
+        )
+        #expect(reducer.workflowRuns.first?.agents.count == 1)
+        #expect(reducer.workflowRuns.first?.agents.first?.index == 3)
+        #expect(reducer.workflowRuns.first?.agents.first?.label == "worker-3")
+        #expect(reducer.workflowRuns.first?.agents.first?.state == "done")
+    }
 }

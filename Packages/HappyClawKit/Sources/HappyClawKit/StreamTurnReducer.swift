@@ -35,6 +35,9 @@ public struct StreamTurnReducer: Sendable, Equatable {
     /// Per-workflow live-write timestamps so an unrelated delta (e.g. text or another workflow)
     /// does not fence out reconnect snapshot recovery for a different workflow.
     var workflowLastLiveWriteAt: [String: Date] = [:]
+    /// Per-workflow normalized activity timestamps (epoch seconds) updated from both live events
+    /// and rehydrated `stream_snapshot.taskStates.updatedAt` without poisoning the live-write fence.
+    var workflowActivityAt: [String: TimeInterval] = [:]
     /// Buffered sparse task updates/notifications that arrived before snapshot hydration revealed
     /// whether the referenced `taskId` belongs to a workflow.
     var pendingWorkflowTaskEvents: [String: [PendingWorkflowTaskEvent]] = [:]
@@ -117,6 +120,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
         lastLiveWriteAt = nil
         counter = 0
         workflowLastLiveWriteAt = [:]
+        workflowActivityAt = [:]
         pendingWorkflowTaskEvents = [:]
     }
 
@@ -151,7 +155,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
             case .thinking:
                 steps[idx].status = .done
                 if steps[idx].durationMs == nil {
-                    steps[idx].durationMs = max(0, Int(nowMs - steps[idx].at))
+                    steps[idx].durationMs = Self.safeElapsedMs(from: steps[idx].at, to: nowMs)
                 }
             case .text:
                 steps[idx].status = .done
@@ -521,15 +525,23 @@ public struct StreamTurnReducer: Sendable, Equatable {
                 ?? WorkflowRunSnapshot.nonBlank(event.workflowRun?.taskId)
                 ?? WorkflowRunSnapshot.nonBlank(event.toolUseId)
                 ?? nextId(prefix: "task")
+            let stepToolUseId = WorkflowRunSnapshot.nonBlank(event.toolUseId)
+                ?? WorkflowRunSnapshot.nonBlank(event.workflowRun?.toolUseId)
+            let stepTitle = event.taskDescription
+                ?? event.workflowName
+                ?? event.workflowRun?.workflowName
+                ?? event.summary
+                ?? "子任务"
+            let stepSummary = event.summary ?? event.workflowRun?.summary
             steps.append(
                 StreamingStep(
                     id: taskId,
                     kind: .task,
                     at: nowMs,
                     status: .running,
-                    toolUseId: WorkflowRunSnapshot.nonBlank(event.toolUseId) ?? WorkflowRunSnapshot.nonBlank(event.workflowRun?.toolUseId),
-                    title: event.taskDescription ?? event.workflowName ?? event.workflowRun?.workflowName ?? event.summary ?? "子任务",
-                    summary: event.summary ?? event.workflowRun?.summary,
+                    toolUseId: stepToolUseId,
+                    title: stepTitle,
+                    summary: stepSummary,
                     taskId: taskId
                 )
             )
@@ -744,36 +756,10 @@ public struct StreamTurnReducer: Sendable, Equatable {
             steps[idx].status = .done
             steps[idx].endedAt = nowMs
             if steps[idx].kind == .thinking && steps[idx].durationMs == nil {
-                steps[idx].durationMs = max(0, Int(nowMs - steps[idx].at))
+                steps[idx].durationMs = Self.safeElapsedMs(from: steps[idx].at, to: nowMs)
             }
         }
         settleWorkflowRunsForFinish(at: nowMs)
-        statusText = nil
-        awaitingModel = false
-        isStreaming = false
-        isInterrupted = false
-        interruptedAt = nil
-    }
-
-    /// Settles an active turn terminated by an unexpected runner/provider `agent_error`:
-    /// preserves already-terminal workflow runs while marking unfinished workflows/agents `.failed`
-    /// instead of falsely reporting them as completed.
-    public mutating func fail(at nowMs: TimeInterval = Date().timeIntervalSince1970 * 1000) {
-        for idx in steps.indices where steps[idx].status == .running {
-            steps[idx].endedAt = nowMs
-            switch steps[idx].kind {
-            case .tool, .task:
-                steps[idx].status = .error
-            case .thinking:
-                steps[idx].status = .done
-                if steps[idx].durationMs == nil {
-                    steps[idx].durationMs = max(0, Int(nowMs - steps[idx].at))
-                }
-            case .text:
-                steps[idx].status = .done
-            }
-        }
-        settleWorkflowRunsForFailure(at: nowMs)
         statusText = nil
         awaitingModel = false
         isStreaming = false
@@ -794,6 +780,6 @@ public struct StreamTurnReducer: Sendable, Equatable {
         guard let idx = lastOpenThinkingIndex() else { return }
         steps[idx].status = .done
         steps[idx].endedAt = nowMs
-        steps[idx].durationMs = durationMs ?? max(0, Int(nowMs - steps[idx].at))
+        steps[idx].durationMs = durationMs ?? Self.safeElapsedMs(from: steps[idx].at, to: nowMs)
     }
 }

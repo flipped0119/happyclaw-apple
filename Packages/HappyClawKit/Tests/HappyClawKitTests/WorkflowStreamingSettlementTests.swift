@@ -184,4 +184,152 @@ struct WorkflowStreamingSettlementTests {
         #expect(step?.toolUseId == "tu-provisional-9")
         #expect(reducer.workflowRuns.first?.taskId == "tu-provisional-9")
     }
+
+    @Test("Out-of-range thinkingStartedAt does not trap during finish, fail, or freezeForInterrupt")
+    func outOfRangeThinkingTimestampDoesNotTrap() {
+        var reducer = StreamTurnReducer()
+        reducer.applySnapshot(
+            StreamSnapshotPayload(
+                partialText: "",
+                thinkingText: "deep thought",
+                isThinking: true,
+                thinkingStartedAt: 1e20
+            ),
+            nowMs: 1_760_000_000_000
+        )
+        var rFinish = reducer
+        rFinish.finish(at: 1_760_000_005_000)
+        #expect(rFinish.steps.first?.durationMs == 0)
+
+        var rFail = reducer
+        rFail.fail(at: 1_760_000_005_000)
+        #expect(rFail.steps.first?.durationMs == 0)
+
+        var rFreeze = reducer
+        rFreeze.freezeForInterrupt(at: 1_760_000_005_000)
+        #expect(rFreeze.steps.first?.durationMs == 0)
+    }
+
+    @Test("Provisional ID promotion replays buffered notifications, terminal aliases settle done, and late progress preserves metrics")
+    func promotionReplaysBufferedAndPreservesTerminalMetrics() {
+        var reducer = StreamTurnReducer()
+        // 1. Provisional tool-only workflow starts under U
+        reducer.apply(
+            StreamEventPayload(
+                eventType: "task_start",
+                toolUseId: "tu-link-1",
+                taskType: "local_workflow",
+                workflowName: "link-wf"
+            ),
+            nowMs: 1_000
+        )
+        // 2. Sparse failed notification arrives with canonical T only (buffered under T)
+        reducer.apply(
+            StreamEventPayload(
+                eventType: "task_notification",
+                taskId: "wf-canon-1",
+                taskStatus: "failed",
+                summary: "Task failed"
+            ),
+            nowMs: 2_000
+        )
+        // 3. Running workflow frame links T to U -> must replay buffered failure and stay failed
+        reducer.apply(
+            StreamEventPayload(
+                eventType: "task_progress",
+                toolUseId: "tu-link-1",
+                taskId: "wf-canon-1",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-canon-1",
+                    workflowName: "link-wf",
+                    summary: "Running",
+                    status: "running",
+                    toolUseId: "tu-link-1"
+                )
+            ),
+            nowMs: 1_500
+        )
+        #expect(reducer.workflowRuns.count == 1)
+        #expect(reducer.workflowRuns[0].taskId == "wf-canon-1")
+        #expect(reducer.workflowRuns[0].status == "failed")
+
+        // Terminal alias "done" settles active agents to "done", not "failed"
+        var aliasReducer = StreamTurnReducer()
+        aliasReducer.apply(
+            StreamEventPayload(
+                eventType: "task_progress",
+                taskId: "wf-done-alias",
+                taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "", // blank nested taskId must fall back to outer taskId
+                    runId: "exec-1",
+                    workflowName: "alias-wf",
+                    summary: "Completed all",
+                    status: "done",
+                    durationMs: 9_000,
+                    totalTokens: 8_000,
+                    totalToolCalls: 12,
+                    agents: [WorkflowAgentSnapshot(index: 0, label: "a1", state: "running")]
+                )
+            ),
+            nowMs: 3_000
+        )
+        #expect(aliasReducer.workflowRuns[0].taskId == "wf-done-alias")
+        #expect(aliasReducer.workflowRuns[0].agents[0].state == "done")
+
+        // Late sparse task_progress with smaller telemetry must NOT overwrite terminal summary or metrics
+        aliasReducer.apply(
+            StreamEventPayload(
+                eventType: "task_progress",
+                taskId: "wf-done-alias",
+                summary: "Stale progress",
+                sdkTaskUsage: SDKTaskUsage(totalTokens: 1_500, toolUses: 2, durationMs: 2_000)
+            ),
+            nowMs: 4_000
+        )
+        #expect(aliasReducer.workflowRuns[0].summary == "Completed all")
+        #expect(aliasReducer.workflowRuns[0].totalTokens == 8_000)
+        #expect(aliasReducer.workflowRuns[0].totalToolCalls == 12)
+        #expect(aliasReducer.workflowRuns[0].durationMs == 9_000)
+
+        // Distinct execution (new runId) resets old completedAt, error, and agents
+        aliasReducer.apply(
+            StreamEventPayload(
+                eventType: "task_progress",
+                taskId: "wf-done-alias",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-done-alias",
+                    runId: "exec-2",
+                    workflowName: "alias-wf",
+                    summary: "Fresh retry",
+                    status: "running",
+                    startTime: 5_000,
+                    agents: []
+                )
+            ),
+            nowMs: 5_000
+        )
+        #expect(aliasReducer.workflowRuns[0].runId == "exec-2")
+        #expect(aliasReducer.workflowRuns[0].status == "running")
+        #expect(aliasReducer.workflowRuns[0].completedAt == nil)
+        #expect(aliasReducer.workflowRuns[0].agents.isEmpty)
+
+        // Snapshot updatedAt restores workflowLastActivityByTaskId
+        var snapReducer = StreamTurnReducer()
+        snapReducer.applySnapshot(
+            StreamSnapshotPayload(
+                taskStates: [
+                    StreamSnapshotTaskState(
+                        id: "wf-snap-act",
+                        title: "Snap",
+                        status: "running",
+                        taskType: "local_workflow",
+                        updatedAt: 1_760_000_042_000
+                    ),
+                ]
+            ),
+            nowMs: 1_760_000_050_000
+        )
+        #expect(snapReducer.workflowLastActivityByTaskId["wf-snap-act"] == 1_760_000_042)
+    }
 }

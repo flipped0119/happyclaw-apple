@@ -158,14 +158,21 @@ extension HCWorkflowProjection {
             resolvedTaskId = primaryTaskId ?? secondaryTaskId ?? primary.taskId
         }
 
+        let resolvedStatus = runStatusRank(primary.status) > 0 ? primary.status : secondary.status
+        let resolvedCompletedAt = primary.completedAt ?? secondary.completedAt
+        let combinedAgents = mergeAgents(primary: primary.agents, secondary: secondary.agents)
+        let settledAgents = runStatusRank(resolvedStatus) == 2
+            ? settleActiveAgents(combinedAgents, forTerminalStatus: resolvedStatus, completedAt: resolvedCompletedAt)
+            : combinedAgents
+
         return WorkflowRunSnapshot(
             taskId: resolvedTaskId,
             runId: nonBlank(primary.runId) ?? nonBlank(secondary.runId),
             workflowName: nonBlank(primary.workflowName) ?? nonBlank(secondary.workflowName),
             summary: nonBlank(primary.summary) ?? nonBlank(secondary.summary) ?? "",
-            status: runStatusRank(primary.status) > 0 ? primary.status : secondary.status,
+            status: resolvedStatus,
             startTime: minOptionalTime(older.startTime, newer.startTime),
-            completedAt: primary.completedAt ?? secondary.completedAt,
+            completedAt: resolvedCompletedAt,
             durationMs: positiveOrNil(primary.durationMs)
                 ?? positiveOrNil(secondary.durationMs)
                 ?? primary.durationMs
@@ -176,8 +183,46 @@ extension HCWorkflowProjection {
             error: nonBlank(primary.error) ?? nonBlank(secondary.error),
             toolUseId: resolvedToolUseId,
             phases: mergePhases(primary: primary.phases, secondary: secondary.phases),
-            agents: mergeAgents(primary: primary.agents, secondary: secondary.agents)
+            agents: settledAgents
         )
+    }
+
+    private static func settleActiveAgents(
+        _ agents: [WorkflowAgentSnapshot],
+        forTerminalStatus status: String,
+        completedAt: TimeInterval?
+    ) -> [WorkflowAgentSnapshot] {
+        let outcome = HCWorkflowOutcome.normalize(status)
+        let terminalState: String
+        switch outcome {
+        case .completed: terminalState = "done"
+        case .stopped: terminalState = "stopped"
+        case .failed, .stalled, .running: terminalState = "failed"
+        }
+        return agents.map { agent in
+            guard HCWorkflowAgentState.normalize(agent.state).isActive else { return agent }
+            return WorkflowAgentSnapshot(
+                index: agent.index,
+                label: agent.label,
+                phaseIndex: agent.phaseIndex,
+                phaseTitle: agent.phaseTitle,
+                agentId: agent.agentId,
+                model: agent.model,
+                fallbackModel: agent.fallbackModel,
+                state: terminalState,
+                queuedAt: agent.queuedAt,
+                startedAt: agent.startedAt,
+                completedAt: agent.completedAt ?? completedAt,
+                attempt: agent.attempt,
+                lastToolName: agent.lastToolName,
+                lastToolSummary: agent.lastToolSummary,
+                promptPreview: agent.promptPreview,
+                resultPreview: agent.resultPreview,
+                tokens: agent.tokens,
+                toolCalls: agent.toolCalls,
+                durationMs: agent.durationMs
+            )
+        }
     }
 
     private static func mergePhases(

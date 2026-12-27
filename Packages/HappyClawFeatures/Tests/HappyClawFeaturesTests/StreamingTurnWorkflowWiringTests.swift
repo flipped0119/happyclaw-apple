@@ -479,4 +479,147 @@ struct StreamingTurnWorkflowWiringTests {
         #expect(landed.workflowRuns?.count == 1)
         #expect(landed.workflowRuns?.first?.status == "stopped")
     }
+
+    @Test("Frozen workflow-only turn survives even when legacy fallback already reset the reducer")
+    func frozenWorkflowSurvivesLegacyFallbackReset() async throws {
+        let (store, scene, defaults, suite) = try makeScene()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-race"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start",
+                taskId: "wf-race-1",
+                runId: "run-race",
+                taskType: "local_workflow",
+                workflowName: "race-wf",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-race-1",
+                    workflowName: "race-wf",
+                    summary: "Working",
+                    status: "running"
+                )
+            )
+        ))
+        // status:interrupted freezes reducer and captures frozen workflow snapshot
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "status", statusText: "interrupted", runId: "run-race")
+        ))
+        // Simulate legacy AppStore fallback resetting the reducer on a workflow-only turn
+        var resetReducer = store.reducerBySessionKey[key] ?? StreamTurnReducer()
+        resetReducer.reset()
+        store.reducerBySessionKey[key] = resetReducer
+
+        await SocketEventProjector(store: store).runInterruptFallbackCleanup(for: key, scope: store.taskScope)
+
+        let landed = try #require(scene.activeMessages.last(where: { $0.id == "reply-run-race" }))
+        #expect(landed.workflowRuns?.count == 1)
+        #expect(landed.workflowRuns?.first?.taskId == "wf-race-1")
+        #expect(landed.workflowRuns?.first?.status == "stopped")
+    }
+
+    @Test("Authoritative failed new_message with sparse agents settles retained live running agents as failed")
+    func authoritativeFailedMessageSettlesRetainedAgentsAsFailed() throws {
+        let (store, scene, defaults, suite) = try makeScene()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-auth-fail"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start",
+                taskId: "wf-auth-fail",
+                runId: "run-auth-fail",
+                taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-auth-fail",
+                    workflowName: "audit",
+                    summary: "Running",
+                    status: "running",
+                    agents: [WorkflowAgentSnapshot(index: 0, label: "w1", agentId: "ag-1", state: "running")]
+                )
+            )
+        ))
+
+        let failedServerMsg = ChatMessage(
+            id: "msg-auth-fail",
+            chatJid: key,
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: "Workflow failed.",
+            timestamp: "2026-12-28T00:08:00Z",
+            isFromMe: true,
+            deliveryRunId: "run-auth-fail",
+            workflowRuns: [
+                WorkflowRunSnapshot(
+                    taskId: "wf-auth-fail",
+                    workflowName: "audit",
+                    summary: "Failed",
+                    status: "failed",
+                    agents: []
+                ),
+            ]
+        )
+        store.handleSocketEvent(.newMessage(chatJid: key, message: failedServerMsg))
+
+        let landed = try #require(scene.activeMessages.last(where: { $0.id == "msg-auth-fail" }))
+        #expect(landed.workflowRuns?.first?.status == "failed")
+        #expect(landed.workflowRuns?.first?.agents.first?.state == "failed")
+    }
+
+    @Test("Unchanged heartbeat progress refreshes workflow activity slice without invalidating on text deltas, and promotion keeps stable disclosure ID")
+    func heartbeatRefreshesActivityAndPromotionKeepsStableIdentity() throws {
+        let (store, scene, defaults, suite) = try makeScene()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var now = Date(timeIntervalSince1970: 1_760_000_000)
+        store.now = { now }
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-hb"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start",
+                taskId: "wf-hb-1",
+                runId: "run-hb",
+                taskType: "local_workflow",
+                workflowName: "hb-wf",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-hb-1", workflowName: "hb-wf", summary: "Working", status: "running")
+            )
+        ))
+        let initialActivity = try #require(scene.activeWorkflowLastActivityByTaskId["wf-hb-1"])
+
+        // Text delta must NOT invalidate workflow activity
+        now = now.addingTimeInterval(5)
+        #expect(!invalidates({ _ = scene.activeWorkflowLastActivityByTaskId }, by: {
+            store.handleSocketEvent(.streamEvent(
+                chatJid: key,
+                payload: StreamEventPayload(eventType: "text_delta", text: "still talking", runId: "run-hb")
+            ))
+            store.flushAllPendingStreamDeltas()
+        }))
+
+        // Identical progress heartbeat DOES advance workflow activity
+        now = now.addingTimeInterval(60)
+        #expect(invalidates({ _ = scene.activeWorkflowLastActivityByTaskId }, by: {
+            store.handleSocketEvent(.streamEvent(
+                chatJid: key,
+                payload: StreamEventPayload(
+                    eventType: "task_progress",
+                    taskId: "wf-hb-1",
+                    summary: "Working",
+                    runId: "run-hb"
+                )
+            ))
+        }))
+        let updatedActivity = try #require(scene.activeWorkflowLastActivityByTaskId["wf-hb-1"])
+        #expect(updatedActivity > initialActivity)
+
+        // Disclosure ID & detail lookup stay stable across provisional toolUseId -> canonical taskId promotion
+        let provisional = WorkflowRunSnapshot(taskId: "toolu_stable_1", summary: "Live", status: "running", toolUseId: "toolu_stable_1")
+        let promoted = WorkflowRunSnapshot(taskId: "wf-canonical-1", summary: "Done", status: "completed", toolUseId: "toolu_stable_1")
+        #expect(WorkflowSubagentRunsView.stableDisclosureID(for: provisional) == WorkflowSubagentRunsView.stableDisclosureID(for: promoted))
+        #expect(WorkflowSubagentRunsView.matchingRun(for: provisional, in: [promoted])?.taskId == "wf-canonical-1")
+    }
 }

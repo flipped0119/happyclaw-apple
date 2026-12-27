@@ -546,9 +546,9 @@ struct WorkflowSubagentRunsView: View {
                 WorkflowRunCardView(
                     run: run,
                     lastActivityAt: lastActivityByTaskId[run.id],
-                    expandedOverride: expandedOverride(for: run.id),
+                    expandedOverride: expandedOverride(for: run),
                     onToggleExpanded: { next in
-                        setExpandedOverride(next, for: run.id)
+                        setExpandedOverride(next, for: run)
                     },
                     onOpenDetail: { tappedRun in
                         selectedRunForDetail = tappedRun
@@ -558,7 +558,7 @@ struct WorkflowSubagentRunsView: View {
             }
         }
         .sheet(item: $selectedRunForDetail) { selected in
-            let liveRun = runs.first(where: { $0.id == selected.id }) ?? selected
+            let liveRun = Self.matchingRun(for: selected, in: runs) ?? selected
             WorkflowRunDetailSheet(
                 run: liveRun,
                 lastActivityAt: lastActivityByTaskId[liveRun.id]
@@ -566,24 +566,62 @@ struct WorkflowSubagentRunsView: View {
         }
     }
 
-    private func expandedOverride(for runId: String) -> Bool? {
-        if let rowUI, let scope = effectiveScope {
-            let key = ChatRowUIStateStore.key(scope: scope, part: "workflowCard:\(runId)")
-            switch rowUI.choiceValue(key) {
-            case "open": return true
-            case "closed": return false
-            default: return nil
-            }
+    static func stableDisclosureID(for run: WorkflowRunSnapshot) -> String {
+        if let toolUseId = run.toolUseId?.trimmingCharacters(in: .whitespacesAndNewlines), !toolUseId.isEmpty {
+            return toolUseId
         }
-        return localExpandedOverrides[runId]
+        if let runId = run.runId?.trimmingCharacters(in: .whitespacesAndNewlines), !runId.isEmpty {
+            return runId
+        }
+        return run.taskId
     }
 
-    private func setExpandedOverride(_ expanded: Bool, for runId: String) {
+    static func matchingRun(for target: WorkflowRunSnapshot, in runs: [WorkflowRunSnapshot]) -> WorkflowRunSnapshot? {
+        if let exact = runs.first(where: { $0.taskId == target.taskId }) {
+            return exact
+        }
+        let targetRunId = target.runId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetToolId = target.toolUseId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return runs.first { candidate in
+            if let targetRunId, !targetRunId.isEmpty, candidate.runId == targetRunId {
+                return true
+            }
+            if let targetToolId, !targetToolId.isEmpty,
+               candidate.toolUseId == targetToolId || candidate.taskId == targetToolId {
+                return true
+            }
+            if let candidateToolId = candidate.toolUseId?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !candidateToolId.isEmpty,
+               candidateToolId == target.taskId {
+                return true
+            }
+            return false
+        }
+    }
+
+    private func expandedOverride(for run: WorkflowRunSnapshot) -> Bool? {
+        let primaryKey = Self.stableDisclosureID(for: run)
         if let rowUI, let scope = effectiveScope {
-            let key = ChatRowUIStateStore.key(scope: scope, part: "workflowCard:\(runId)")
+            for candidateId in [primaryKey, run.id] {
+                let key = ChatRowUIStateStore.key(scope: scope, part: "workflowCard:\(candidateId)")
+                switch rowUI.choiceValue(key) {
+                case "open": return true
+                case "closed": return false
+                default: continue
+                }
+            }
+            return nil
+        }
+        return localExpandedOverrides[primaryKey] ?? localExpandedOverrides[run.id]
+    }
+
+    private func setExpandedOverride(_ expanded: Bool, for run: WorkflowRunSnapshot) {
+        let primaryKey = Self.stableDisclosureID(for: run)
+        if let rowUI, let scope = effectiveScope {
+            let key = ChatRowUIStateStore.key(scope: scope, part: "workflowCard:\(primaryKey)")
             rowUI.setChoiceValue(key, expanded ? "open" : "closed")
         } else {
-            localExpandedOverrides[runId] = expanded
+            localExpandedOverrides[primaryKey] = expanded
         }
     }
 }

@@ -28,7 +28,7 @@ public enum HCWorkflowOutcome: String, Sendable, Equatable, Hashable, CaseIterab
     /// Unknown or unrecognized statuses safely fall back to `.completed`.
     public static func normalize(_ raw: String) -> HCWorkflowOutcome {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "running", "in_progress", "in-progress", "active", "working", "queued", "pending", "started", "starting":
+        case "running", "in_progress", "in-progress", "active", "working", "queued", "pending", "started", "starting", "backgrounded":
             return .running
         case "failed", "error", "errored", "timeout", "timed_out":
             return .failed
