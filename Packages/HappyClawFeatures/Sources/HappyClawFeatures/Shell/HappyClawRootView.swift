@@ -14,7 +14,7 @@ public struct HappyClawRootView: View {
     @MainActor
     public init(store: AppStore) {
         self.store = store
-        self.chatUIHost = ChatUIHostBridge(store: store)
+        self.chatUIHost = ChatUIHostBridge.bridge(for: store)
     }
 
     public var body: some View {

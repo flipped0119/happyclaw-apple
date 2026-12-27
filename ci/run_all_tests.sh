@@ -17,10 +17,10 @@ if [ "${CI:-false}" = "true" ] || [ "${1:-}" = "--include-keychain-selftest" ]; 
   INCLUDE_KEYCHAIN_SELFTEST=true
 fi
 
-# The SwiftPM suites build and test in lanes that start now, alongside the script checks below:
-# HappyClawFeatures alone takes as long as the other seven packages together, so it gets a lane of
-# its own and the rest share three. Each lane runs its packages one after another at low priority
-# (nice) so the machine stays responsive; HC_TEST_LANES=1 runs every package in one lane.
+# The SwiftPM suites build and test in 5 lanes that start now, alongside the script checks below:
+# HappyClawFeatures and HappyClawChatUI each get a lane of their own, and the remaining eight
+# packages share three. Each lane runs its packages one after another at low priority (nice) so
+# the machine stays responsive; HC_TEST_LANES=1 runs every package in one lane.
 # Each package's output is printed in full, in the usual order, once all lanes are done.
 SWIFT_LANES=(
   "Packages/HappyClawFeatures"

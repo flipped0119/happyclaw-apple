@@ -8,7 +8,21 @@ import HappyClawSession
 /// members to the frozen `AppStore` type.
 @MainActor
 final class ChatUIHostBridge: ChatUIHostContext {
+    private static let cache = NSMapTable<AppStore, ChatUIHostBridge>.weakToWeakObjects()
+
     private let store: AppStore
+
+    /// Returns a stable bridge per live `AppStore` so repeated `HappyClawRootView(store:)`
+    /// initializations preserve SwiftUI diffing and `\.chatUIHost` environment identity without
+    /// creating a retain cycle.
+    static func bridge(for store: AppStore) -> ChatUIHostBridge {
+        if let existing = cache.object(forKey: store) {
+            return existing
+        }
+        let created = ChatUIHostBridge(store: store)
+        cache.setObject(created, forKey: store)
+        return created
+    }
 
     init(store: AppStore) {
         self.store = store

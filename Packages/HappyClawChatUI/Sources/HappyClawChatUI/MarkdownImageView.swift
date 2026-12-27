@@ -163,7 +163,8 @@ public struct MarkdownImageView: View {
                     } label: { Label("复制图片", systemImage: "doc.on.doc") }
                     if HCPhotoLibrarySaver.isSupported {
                         Button {
-                            let showToast: @MainActor (String) -> Void = { chatUIHost?.showToast($0) }
+                            let host = chatUIHost
+                            let showToast: @MainActor (String) -> Void = { host?.showToast($0) }
                             Task { await HCPhotoLibrarySaver.saveOnce(key: "md:" + slot, toast: showToast) { (data, false) } }
                         } label: { Label("保存到相册", systemImage: "square.and.arrow.down") }
                     }
@@ -289,7 +290,7 @@ public struct MarkdownImageView: View {
         }
     }
 
-    public static let gridTileSide: CGFloat = 136
+    public nonisolated static let gridTileSide: CGFloat = 136
 
     /// Aspect-aware display size so square/tall images stay compact (~200x220) while wide charts
     /// keep up to 260pt width without dominating the chat screen.
@@ -422,7 +423,8 @@ public struct MarkdownImageLightboxView: View {
 
             if HCPhotoLibrarySaver.isSupported {
                 Button {
-                    let showToast: @MainActor (String) -> Void = { chatUIHost?.showToast($0) }
+                    let host = chatUIHost
+                    let showToast: @MainActor (String) -> Void = { host?.showToast($0) }
                     Task { await HCPhotoLibrarySaver.saveOnce(key: saveKey, toast: showToast) { (data, false) } }
                 } label: { HCLightboxIconLabel(systemName: "square.and.arrow.down") }
                 .buttonStyle(HCTactileButtonStyle(.icon))
