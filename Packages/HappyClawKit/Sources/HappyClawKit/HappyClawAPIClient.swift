@@ -235,11 +235,10 @@ public actor HappyClawAPIClient {
 
     public struct WorkspacesWithSessions: Sendable {
         public let workspaces: [WorkspaceGroup]
-        /// `nil` when the server does not bundle sessions (older servers ignore `include_sessions`).
         public let sessionsByWorkspace: [String: [SessionInfo]]?
-        /// Paging state per workspace when the server honoured `sessions_limit`; `nil` when the
-        /// bundled lists are complete (no limit requested, or a server without bundle paging).
         public let sessionPagesByWorkspace: [String: BundledSessionPage]?
+        /// Workspaces whose bundled session array was present and decoded with zero dropped elements.
+        public let authoritativeSessionWorkspaces: Set<String>
     }
 
     /// Fetch workspaces and (when supported by the server) workspace sessions in a single
@@ -291,12 +290,14 @@ public actor HappyClawAPIClient {
         }
 
         let bundledSessions: [String: [SessionInfo]]?
+        var authoritativeWorkspaces: Set<String> = []
         if let rawSessionsByGroup = envelope.sessions_by_group {
             rawSessionsByGroup.logDroppedIfNeeded(context: "GET /api/groups sessions_by_group")
             var resolved: [String: [SessionInfo]] = [:]
             for (jid, arr) in rawSessionsByGroup.elements {
                 arr.logDroppedIfNeeded(context: "GET /api/groups sessions_by_group[\(jid)]")
                 resolved[jid] = SessionOrdering.sort(arr.elements)
+                if arr.droppedCount == 0 { authoritativeWorkspaces.insert(jid) }
             }
             bundledSessions = resolved
         } else {
@@ -315,11 +316,7 @@ public actor HappyClawAPIClient {
         } else {
             sessionPages = nil
         }
-        return WorkspacesWithSessions(
-            workspaces: sortedWorkspaces,
-            sessionsByWorkspace: bundledSessions,
-            sessionPagesByWorkspace: sessionPages
-        )
+        return WorkspacesWithSessions(workspaces: sortedWorkspaces, sessionsByWorkspace: bundledSessions, sessionPagesByWorkspace: sessionPages, authoritativeSessionWorkspaces: authoritativeWorkspaces)
     }
 
     /// Pin or unpin a workspace for the current user (`PATCH /api/groups/:jid`).
@@ -364,11 +361,11 @@ public actor HappyClawAPIClient {
         public let sessions: [SessionInfo]
         public let total: Int
         public let hasMore: Bool
+        /// `true` only when the server explicitly returned a session array and every element decoded cleanly.
+        public let isAuthoritativeSnapshot: Bool
 
-        public init(sessions: [SessionInfo], total: Int, hasMore: Bool) {
-            self.sessions = sessions
-            self.total = total
-            self.hasMore = hasMore
+        public init(sessions: [SessionInfo], total: Int, hasMore: Bool, isAuthoritativeSnapshot: Bool = true) {
+            self.sessions = sessions; self.total = total; self.hasMore = hasMore; self.isAuthoritativeSnapshot = isAuthoritativeSnapshot
         }
     }
 
@@ -405,14 +402,11 @@ public actor HappyClawAPIClient {
             path: "/api/groups/\(encoded)/agents",
             queryItems: queryItems
         )
-        let resilient = envelope.agents ?? envelope.sessions ?? ResilientArray()
+        let rawResilient = envelope.agents ?? envelope.sessions
+        let resilient = rawResilient ?? ResilientArray()
         resilient.logDroppedIfNeeded(context: "GET /api/groups/\(workspaceJid)/agents")
         let items = SessionOrdering.sort(resilient.elements)
-        return SessionsPage(
-            sessions: items,
-            total: envelope.total ?? items.count,
-            hasMore: envelope.hasMore ?? envelope.has_more ?? false
-        )
+        return SessionsPage(sessions: items, total: envelope.total ?? items.count, hasMore: envelope.hasMore ?? envelope.has_more ?? false, isAuthoritativeSnapshot: rawResilient != nil && resilient.droppedCount == 0)
     }
 
     public func createSession(workspaceJid: String, name: String? = nil, model: ModelOptionItem? = nil, worktree: Bool = false) async throws -> SessionInfo {

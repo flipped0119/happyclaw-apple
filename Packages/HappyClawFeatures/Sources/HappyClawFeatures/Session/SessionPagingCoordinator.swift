@@ -9,23 +9,32 @@ struct SessionWindowFetchResult: Sendable {
     let sessions: [SessionInfo]?
     let state: SessionPageState?
     let errorMessage: String?
+    let isAuthoritative: Bool
     let agentStatusRevision: Int
     let headSequence: Int?
+    let fetchToken: UUID?
+    let routerSessionMutationRevision: UInt64?
 
     init(
         workspaceJid: String,
         sessions: [SessionInfo]?,
         state: SessionPageState?,
         errorMessage: String?,
+        isAuthoritative: Bool = true,
         agentStatusRevision: Int = 0,
-        headSequence: Int? = nil
+        headSequence: Int? = nil,
+        fetchToken: UUID? = nil,
+        routerSessionMutationRevision: UInt64? = nil
     ) {
         self.workspaceJid = workspaceJid
         self.sessions = sessions
         self.state = state
         self.errorMessage = errorMessage
+        self.isAuthoritative = isAuthoritative
         self.agentStatusRevision = agentStatusRevision
         self.headSequence = headSequence
+        self.fetchToken = fetchToken
+        self.routerSessionMutationRevision = routerSessionMutationRevision
     }
 }
 
@@ -170,25 +179,27 @@ enum SessionPagingCoordinator {
         client: HappyClawAPIClient,
         workspaceJid: String,
         minimumCount: Int = SessionListPaging.pageSize
-    ) async throws -> (sessions: [SessionInfo], state: SessionPageState?) {
+    ) async throws -> (sessions: [SessionInfo], state: SessionPageState?, isAuthoritative: Bool) {
         var collected: [SessionInfo] = []
         var offset = 0
+        var authoritative = true
         for _ in 0..<SessionListPaging.maxPagesPerLoad {
             let limit = SessionListPaging.refreshLimit(loadedCount: minimumCount - collected.count)
             let page = try await client.fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset)
+            if !page.isAuthoritativeSnapshot { authoritative = false }
             let window = SessionListPaging.interpret(page, limit: limit, offset: offset)
             if offset == 0 {
                 collected = window.sessions
             } else {
                 collected = SessionListPaging.merge(collected, window.sessions)
             }
-            guard let state = window.state else { return (collected, nil) }
+            guard let state = window.state else { return (collected, nil, authoritative) }
             offset += window.sessions.count
             if collected.count >= minimumCount || window.sessions.isEmpty {
-                return (collected, state)
+                return (collected, state, authoritative)
             }
         }
-        return (collected, SessionPageState(total: max(collected.count + 1, offset), hasMore: true))
+        return (collected, SessionPageState(total: max(collected.count + 1, offset), hasMore: true), authoritative)
     }
 
     @inline(never)
@@ -197,14 +208,28 @@ enum SessionPagingCoordinator {
         workspaceJid: String,
         minimumCount: Int,
         agentStatusRevision: Int = 0,
-        headSequence: Int? = nil
+        headSequence: Int? = nil,
+        fetchToken: UUID? = nil,
+        routerSessionMutationRevision: UInt64? = nil
     ) async -> SessionWindowFetchResult {
         do {
             let window = try await fetchSessionWindow(client: client, workspaceJid: workspaceJid, minimumCount: minimumCount)
-            return SessionWindowFetchResult(workspaceJid: workspaceJid, sessions: window.sessions, state: window.state, errorMessage: nil, agentStatusRevision: agentStatusRevision, headSequence: headSequence)
+            return SessionWindowFetchResult(workspaceJid: workspaceJid, sessions: window.sessions, state: window.state, errorMessage: nil, isAuthoritative: window.isAuthoritative, agentStatusRevision: agentStatusRevision, headSequence: headSequence, fetchToken: fetchToken, routerSessionMutationRevision: routerSessionMutationRevision)
         } catch {
-            return SessionWindowFetchResult(workspaceJid: workspaceJid, sessions: nil, state: nil, errorMessage: error.localizedDescription, agentStatusRevision: agentStatusRevision, headSequence: headSequence)
+            return SessionWindowFetchResult(workspaceJid: workspaceJid, sessions: nil, state: nil, errorMessage: error.localizedDescription, isAuthoritative: false, agentStatusRevision: agentStatusRevision, headSequence: headSequence, fetchToken: fetchToken, routerSessionMutationRevision: routerSessionMutationRevision)
         }
+    }
+
+    /// Returns only server-returned sessions that survived post-fetch WS overlay reconciliation
+    /// (excluding sessions removed by WS during the fetch), so pin reconciliation never revives
+    /// deleted sessions in local or iCloud pin preferences.
+    static func acceptedServerSessionsForPinReconciliation(
+        store: AppStore,
+        workspaceJid: String,
+        rawServerSessions: [SessionInfo]
+    ) -> [SessionInfo] {
+        let survivingIds = Set((store.sessionsByWorkspace[workspaceJid] ?? []).map(\.id))
+        return rawServerSessions.filter { survivingIds.contains($0.id) }
     }
 
     static func confirmedServerSessionCount(store: AppStore, in workspaceJid: String) -> Int {

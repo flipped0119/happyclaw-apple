@@ -171,7 +171,10 @@ enum InboxWorkflowCoordinator {
             channel.generation &+= 1
             let claimed = channel.generation
             let previous = channel.tailTask
-            let task = scope.spawnKeyed("badge-update") {
+            // Use a non-cancellable serialization barrier on the sink channel so pre-start
+            // cancellation of an intermediate write can never sever the chain and let a newer
+            // write overtake a still-suspended earlier `setCount`.
+            let task = Task<Void, Never> { @MainActor in
                 await previous?.value
                 guard scope.isActive, channels[sinkKey]?.generation == claimed else { return }
                 do { try await authorization.setCount(count) }

@@ -19,13 +19,13 @@ extension AppStore {
         client: HappyClawAPIClient,
         workspaceJid: String,
         minimumCount: Int = SessionListPaging.pageSize
-    ) async throws -> (sessions: [SessionInfo], state: SessionPageState?) {
+    ) async throws -> (sessions: [SessionInfo], state: SessionPageState?, isAuthoritative: Bool) {
         try await SessionPagingCoordinator.fetchSessionWindow(client: client, workspaceJid: workspaceJid, minimumCount: minimumCount)
     }
 
     @inline(never)
-    nonisolated static func fetchSessionWindowResult(client: HappyClawAPIClient, workspaceJid: String, minimumCount: Int, agentStatusRevision: Int = 0, headSequence: Int? = nil) async -> SessionWindowFetchResult {
-        await SessionPagingCoordinator.fetchSessionWindowResult(client: client, workspaceJid: workspaceJid, minimumCount: minimumCount, agentStatusRevision: agentStatusRevision, headSequence: headSequence)
+    nonisolated static func fetchSessionWindowResult(client: HappyClawAPIClient, workspaceJid: String, minimumCount: Int, agentStatusRevision: Int = 0, headSequence: Int? = nil, fetchToken: UUID? = nil, routerSessionMutationRevision: UInt64? = nil) async -> SessionWindowFetchResult {
+        await SessionPagingCoordinator.fetchSessionWindowResult(client: client, workspaceJid: workspaceJid, minimumCount: minimumCount, agentStatusRevision: agentStatusRevision, headSequence: headSequence, fetchToken: fetchToken, routerSessionMutationRevision: routerSessionMutationRevision)
     }
 
     func applySessionWindow(workspaceJid: String, sessions: [SessionInfo], state: SessionPageState?, sinceAgentStatusRevision: Int? = nil) {

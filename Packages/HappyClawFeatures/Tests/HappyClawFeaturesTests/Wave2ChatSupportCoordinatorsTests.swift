@@ -626,12 +626,25 @@ struct Wave2ChatSupportCoordinatorsTests {
         priorStore.badgeAuthorization = suspending
         let priorTeardown = priorStore.prepareForSessionClose(reason: .signOut())
         let teardownTask = Task { await priorTeardown.disconnectSocket() }
-        var zeroIt = suspending.zeroStarted.stream.makeAsyncIterator()
-        try #require(await zeroIt.next() != nil)
+        let zeroArrived = AsyncStream.makeStream(of: Bool.self)
+        let zeroWaiter = Task {
+            var zeroIt = suspending.zeroStarted.stream.makeAsyncIterator()
+            zeroArrived.continuation.yield(await zeroIt.next() != nil)
+        }
+        let zeroTimeout = DispatchWorkItem { zeroArrived.continuation.yield(false) }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .seconds(2), execute: zeroTimeout)
+        var zeroFlagIt = zeroArrived.stream.makeAsyncIterator()
+        let didStartZero = await zeroFlagIt.next() ?? false
+        zeroTimeout.cancel()
+        zeroWaiter.cancel()
+        zeroArrived.continuation.finish()
+        try #require(didStartZero)
 
-        // While priorStore's setCount(0) is suspended, replacement claims badge = 7.
+        // While priorStore's setCount(0) is suspended, enqueue B (2) and C (7) back-to-back:
+        // B is superseded by C, yet C must still wait behind A's suspended setCount(0) (m16).
         replacement.badgeAuthorization = suspending
         replacement.pendingBadgeEnabled = true
+        Inbox.updateLocalBadge(count: 2, store: replacement)
         Inbox.updateLocalBadge(count: 7, store: replacement)
         suspending.releaseZero.continuation.finish()
         await teardownTask.value

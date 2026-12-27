@@ -794,6 +794,22 @@ struct SocketEventProjectorTests {
         #expect(byId["c"]?.status == "running")
     }
 
+    private func awaitBounded(_ stream: AsyncStream<Void>, timeoutSeconds: Int = 2) async -> Bool {
+        let result = AsyncStream.makeStream(of: Bool.self)
+        let waiter = Task {
+            var it = stream.makeAsyncIterator()
+            result.continuation.yield(await it.next() != nil)
+        }
+        let timeout = DispatchWorkItem { result.continuation.yield(false) }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .seconds(timeoutSeconds), execute: timeout)
+        var outIt = result.stream.makeAsyncIterator()
+        let arrived = await outIt.next() ?? false
+        timeout.cancel()
+        waiter.cancel()
+        result.continuation.finish()
+        return arrived
+    }
+
     @Test func overlappingHeadRefreshesRejectOlderStaleCompletion() async throws {
         let wsJid = "web:main"
         let firstStarted = AsyncStream.makeStream(of: Void.self)
@@ -833,8 +849,7 @@ struct SocketEventProjectorTests {
 
         // Start bundled refresh A first and suspend it.
         let bundledRefresh = Task { await store.refreshWorkspaces() }
-        var it = firstStarted.stream.makeAsyncIterator()
-        try #require(await it.next() != nil)
+        try #require(await awaitBounded(firstStarted.stream))
 
         // Start and finish newer individual refresh B while A is still suspended.
         await store.refreshSessions(workspaceJid: wsJid)
@@ -846,7 +861,7 @@ struct SocketEventProjectorTests {
         #expect(store.sessionsByWorkspace[wsJid]?.map(\.id) == ["s-new"])
     }
 
-    @Test func reconnectPersistsReconciledSessionsAndDeletesRemovedRowsFromLocalStore() async throws {
+    @Test func reconnectPersistsReconciledSessionsDeletesRemovedRowsAndAvoidsRevivingDeletedPin() async throws {
         let wsJid = "web:main"
         let started = AsyncStream.makeStream(of: Void.self)
         let release = AsyncStream.makeStream(of: Void.self)
@@ -864,7 +879,7 @@ struct SocketEventProjectorTests {
             return (200, """
             {"groups":{"web:main":{"name":"Main","folder":"main","is_home":true}},
              "sessions_by_group":{"web:main":[
-               {"id":"removed-worker","name":"Gone","kind":"conversation","status":"idle","created_at":"2026-12-28T00:01:00Z","source_kind":"work_item"},
+               {"id":"removed-worker","name":"Gone","kind":"conversation","status":"idle","created_at":"2026-12-28T00:01:00Z","pinned_at":"2026-12-28T00:05:00Z","source_kind":"work_item"},
                {"id":"cleared-worker","name":"Cleared","kind":"conversation","status":"idle","created_at":"2026-12-28T00:02:00Z","source_kind":"work_item"}
              ]}}
             """)
@@ -878,8 +893,8 @@ struct SocketEventProjectorTests {
         let identity = try AccountIdentityKey(serverURL: "https://claw.example", userId: "u1")
         let localStore = try LocalStore.openInMemory(account: identity)
         defer { try? localStore.close() }
-        let router = EventRouter(localStore: localStore)
-        store.sharedData.eventRouter = router
+        let router = store.activeEventRouter
+        router.bind(localStore: localStore)
         try await router.commitWorkspacesAndSessions(
             workspaces: [WorkspaceGroup(jid: wsJid, name: "Main", folder: "main", isHome: true)],
             sessions: [
@@ -893,19 +908,19 @@ struct SocketEventProjectorTests {
 
         let executor = AppStoreSyncExecutor(store: store)
         let resyncTask = Task {
-            await executor.resync(domains: [.workspacesAndSessions], visibleSessionKeys: [key], resumeID: UUID())
+            await executor.resync(domains: [.workspaces, .sessions], visibleSessionKeys: [key], resumeID: UUID())
         }
-        var it = started.stream.makeAsyncIterator()
-        try #require(await it.next() != nil)
+        try #require(await awaitBounded(started.stream))
 
-        // While reconnect is suspended, WS removes `removed-worker` and clears `sourceKind` on `cleared-worker`.
-        let projector = SocketEventProjector(store: store)
-        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+        // Route removal and sourceKind clear through the actual EventRouter while reconnect is suspended.
+        let removeEvent = AgentStatusEvent(
             workspaceJid: wsJid, agentId: "removed-worker", status: "idle", resultSummary: "__removed__"
-        )))
-        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+        )
+        let clearEvent = AgentStatusEvent(
             workspaceJid: wsJid, agentId: "cleared-worker", status: "idle", sourceKindPatch: .clear
-        )))
+        )
+        _ = try await router.route(frame: SequencedSocketFrame(event: .agentStatus(removeEvent)))
+        _ = try await router.route(frame: SequencedSocketFrame(event: .agentStatus(clearEvent)))
 
         release.continuation.finish()
         await resyncTask.value
@@ -916,6 +931,76 @@ struct SocketEventProjectorTests {
         #expect(persistedById["removed-worker"] == nil)
         #expect(persistedById["cleared-worker"] != nil)
         #expect(persistedById["cleared-worker"]?.sourceKind == nil)
+        // Pin reconciliation must not recreate a pinned preference for the WS-removed session (m18).
+        #expect(store.pinnedSessionsByKey["\(wsJid)#agent:removed-worker"] == nil)
+    }
+
+    @Test func malformedOrMissingSessionSnapshotNeverDestructivelyReplacesLocalStore() async throws {
+        let wsJid = "web:main"
+        let mode = LockedBox("malformed")
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { request in
+            let path = request.url?.path ?? ""
+            if path == "/api/groups" {
+                return (200, """
+                {"groups":{"web:main":{"name":"Main","folder":"main","is_home":true}},
+                 "sessions_by_group":{"web:main":[
+                   {"id":"good-row","name":"Good","kind":"conversation","status":"idle","created_at":"2026-12-28T00:01:00Z"},
+                   {"broken_row_without_id":true}
+                 ]}}
+                """)
+            }
+            if path.hasSuffix("/agents") {
+                if mode.value == "missing" {
+                    return (200, #"{"total":0,"hasMore":false}"#)
+                }
+                return (200, #"{"agents":[],"total":0,"hasMore":false}"#)
+            }
+            return (200, #"{"messages":[],"hasMore":false,"items":[]}"#)
+        }
+        let store = try makeStore(transport: transport)
+        store.apiClient = HappyClawAPIClient(
+            baseURL: try #require(URL(string: "https://claw.example")),
+            sessionToken: "tok",
+            transport: transport
+        )
+        let identity = try AccountIdentityKey(serverURL: "https://claw.example", userId: "u1")
+        let localStore = try LocalStore.openInMemory(account: identity)
+        defer { try? localStore.close() }
+        let router = store.activeEventRouter
+        router.bind(localStore: localStore)
+        try await router.commitWorkspacesAndSessions(
+            workspaces: [WorkspaceGroup(jid: wsJid, name: "Main", folder: "main", isHome: true)],
+            sessions: [
+                LocalSessionRow(
+                    workspaceJid: wsJid,
+                    session: SessionInfo(id: "existing-cached", name: "Cached", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:00:00Z"),
+                    updatedAt: Date()
+                ),
+            ]
+        )
+
+        // 1. Bundled response with a dropped malformed element must NOT wipe `existing-cached` from SQLite.
+        let executor = AppStoreSyncExecutor(store: store)
+        await executor.resync(domains: [.workspaces, .sessions], visibleSessionKeys: [key], resumeID: UUID())
+        await router.drainPendingWrites()
+        let afterMalformed = Set((try await localStore.reader.fetchSessions()).map(\.session.id))
+        #expect(afterMalformed.contains("existing-cached"))
+        #expect(afterMalformed.contains("good-row"))
+
+        // 2. Individual `/agents` response missing the collection key must NOT wipe SQLite.
+        mode.withLock { $0 = "missing" }
+        await store.refreshSessions(workspaceJid: wsJid)
+        await router.drainPendingWrites()
+        let afterMissing = Set((try await localStore.reader.fetchSessions()).map(\.session.id))
+        #expect(afterMissing.contains("existing-cached"))
+
+        // 3. Legitimate empty authoritative `/agents` response (`agents: []`) DOES prune obsolete rows.
+        mode.withLock { $0 = "empty" }
+        await store.refreshSessions(workspaceJid: wsJid)
+        await router.drainPendingWrites()
+        let afterAuthoritativeEmpty = try await localStore.reader.fetchSessions()
+        #expect(afterAuthoritativeEmpty.isEmpty)
     }
 
     @Test func showMoreSessionsFetchesImmediatelyWhenWorkersDominateLoadedWindow() async throws {

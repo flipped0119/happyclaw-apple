@@ -93,6 +93,16 @@ public final class EventRouter: AccountSessionEventRouterHook {
         Set(pendingStreamDeltasBySession.keys)
     }
 
+    /// Monotonic revision bumped synchronously on every WS `agent_status` entering `EventRouter`
+    /// (before SQLite commit) so concurrent REST session upserts cannot overwrite a removal that
+    /// is still awaiting SQLite persistence.
+    private var sessionMutationRevision: UInt64 = 0
+    var removedSessionRevisionByKey: [String: UInt64] = [:]
+
+    public func currentSessionMutationRevision() -> UInt64 {
+        sessionMutationRevision
+    }
+
     public init(
         localStore: LocalStore? = nil,
         budget: ResyncBackfillBudget = .default,
@@ -382,6 +392,21 @@ public final class EventRouter: AccountSessionEventRouterHook {
         // Flush pending streaming deltas before terminal or snapshot events commit.
         if let sessionKey = Self.sessionKeyRequiringStreamFlush(for: event) {
             flushStreamDeltas(for: sessionKey, beforeTerminal: Self.isTerminalEvent(event))
+        }
+
+        // Record WS `agent_status` removal/recreation BEFORE suspending on SQLite commit so any
+        // older REST snapshot completing concurrently cannot queue an upsert that resurrects it.
+        if case let .agentStatus(statusEvent) = event {
+            sessionMutationRevision &+= 1
+            let sessionKey = SessionAddress.runtimeJid(
+                workspaceJid: statusEvent.workspaceJid,
+                sessionId: statusEvent.agentId
+            )
+            if statusEvent.isRemoved {
+                removedSessionRevisionByKey[sessionKey] = sessionMutationRevision
+            } else {
+                removedSessionRevisionByKey.removeValue(forKey: sessionKey)
+            }
         }
 
         let cursorUpdate: LocalCursorUpdate? = nextCursor.map {

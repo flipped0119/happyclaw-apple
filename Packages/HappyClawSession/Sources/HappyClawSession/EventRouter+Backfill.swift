@@ -304,16 +304,35 @@ extension EventRouter {
     }
 
     /// Fire-and-forget wrapper that records diagnostics instead of silently swallowing errors.
+    /// When `sinceSessionMutationRevision` is provided, strips any session rows superseded by a
+    /// newer in-flight WS removal inside `EventRouter` and enforces their deletion in SQLite.
     public func enqueueWorkspacesAndSessionsCommit(
         workspaces: [WorkspaceGroup]? = nil,
         sessions: [LocalSessionRow],
         replacedWorkspaceJids: Set<String> = [],
-        deletedSessionKeys: [String] = []
+        deletedSessionKeys: [String] = [],
+        sinceSessionMutationRevision: UInt64? = nil
     ) {
         guard !isStopped, let store = localStore else { return }
+        let filteredSessions: [LocalSessionRow]
+        var effectiveDeleted = deletedSessionKeys
+        if let sinceRev = sinceSessionMutationRevision, !removedSessionRevisionByKey.isEmpty {
+            var kept: [LocalSessionRow] = []
+            kept.reserveCapacity(sessions.count)
+            for row in sessions {
+                if let removedRev = removedSessionRevisionByKey[row.sessionKey], removedRev > sinceRev {
+                    effectiveDeleted.append(row.sessionKey)
+                } else {
+                    kept.append(row)
+                }
+            }
+            filteredSessions = kept
+        } else {
+            filteredSessions = sessions
+        }
         let batch = LocalEventWriteBatch(
-            upsertedSessions: sessions,
-            deletedSessionKeys: deletedSessionKeys,
+            upsertedSessions: filteredSessions,
+            deletedSessionKeys: effectiveDeleted,
             replacedWorkspaceJids: replacedWorkspaceJids,
             workspacesSnapshotUpdate: workspaces
         )
