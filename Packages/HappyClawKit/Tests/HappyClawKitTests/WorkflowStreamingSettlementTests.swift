@@ -343,10 +343,15 @@ struct WorkflowStreamingSettlementTests {
         #expect(aliasReducer.workflowRuns[0].status == "running")
         #expect(aliasReducer.hasActiveWorkflowRuns == true)
 
-        // Delayed failure notification for older distinct execution (earlier startTime) must NOT replace exec-3
+        // Delayed failure notification for older distinct execution (earlier startTime) with buffered old toolUseId must NOT touch exec-3
+        aliasReducer.apply(
+            StreamEventPayload(eventType: "task_notification", taskId: "tu-exec1-old", taskStatus: "failed", summary: "Buffered old fail"),
+            nowMs: 6_500
+        )
         aliasReducer.apply(
             StreamEventPayload(
                 eventType: "task_notification",
+                toolUseId: "tu-exec1-old",
                 taskId: "wf-done-alias",
                 taskStatus: "failed",
                 summary: "Delayed exec-1 failure",
@@ -356,13 +361,39 @@ struct WorkflowStreamingSettlementTests {
                     workflowName: "alias-wf",
                     summary: "Old failure",
                     status: "failed",
-                    startTime: 1_000
+                    startTime: 1_000,
+                    toolUseId: "tu-exec1-old"
                 )
             ),
             nowMs: 7_000
         )
         #expect(aliasReducer.workflowRuns[0].runId == "exec-3")
         #expect(aliasReducer.workflowRuns[0].status == "running")
+        #expect(aliasReducer.workflowRuns[0].toolUseId == nil)
+
+        // New distinct execution does NOT inherit previous execution's toolUseId so delayed old-toolUseId notification cannot settle it
+        var reuseReducer = StreamTurnReducer()
+        reuseReducer.apply(
+            StreamEventPayload(
+                eventType: "task_start", toolUseId: "tu-old-exec", taskId: "wf-reuse", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-reuse", runId: "exec-old", summary: "Old", status: "running", startTime: 1_000, toolUseId: "tu-old-exec")
+            ),
+            nowMs: 1_000
+        )
+        reuseReducer.apply(
+            StreamEventPayload(
+                eventType: "task_progress", taskId: "wf-reuse", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-reuse", runId: "exec-new", summary: "New", status: "running", startTime: 5_000)
+            ),
+            nowMs: 5_000
+        )
+        reuseReducer.apply(
+            StreamEventPayload(eventType: "task_notification", taskId: "tu-old-exec", taskStatus: "failed", summary: "Old failed"),
+            nowMs: 6_000
+        )
+        #expect(reuseReducer.workflowRuns[0].runId == "exec-new")
+        #expect(reuseReducer.workflowRuns[0].status == "running")
+        #expect(reuseReducer.workflowRuns[0].toolUseId == nil)
 
         // After provisional toolUseId -> canonical taskId promotion, sparse notification carrying only provisional ID in taskId still matches
         var promoSparse = StreamTurnReducer()

@@ -102,6 +102,13 @@ extension StreamTurnReducer {
 
         let resolvedToolUseId = WorkflowRunSnapshot.nonBlank(event.workflowRun?.toolUseId)
             ?? WorkflowRunSnapshot.nonBlank(event.toolUseId)
+        if let incomingRun = event.workflowRun,
+           let preCheckIdx = findWorkflowRunIndex(taskId: resolvedTaskId, toolUseId: resolvedToolUseId),
+           WorkflowRunSnapshot.isOlderDistinctExecution(existing: workflowRuns[preCheckIdx], incoming: incomingRun) {
+            // Reject delayed events from an explicitly older distinct execution BEFORE any
+            // coalescing, provisional promotion, or buffered-event drain.
+            return
+        }
         coalesceProvisionalAndCanonicalRunsIfNeeded(
             taskId: resolvedTaskId,
             toolUseId: resolvedToolUseId,

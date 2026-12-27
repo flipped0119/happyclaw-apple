@@ -282,7 +282,7 @@ extension WorkflowRunSnapshot {
                     incomingTaskId: resolvedIncomingTaskId
                 ),
                 fallbackWorkflowName: nonBlank(fallbackWorkflowName) ?? existing.workflowName,
-                fallbackToolUseId: nonBlank(fallbackToolUseId) ?? existing.toolUseId,
+                fallbackToolUseId: nonBlank(fallbackToolUseId),
                 defaultStartTime: nowMs
             )
         }
