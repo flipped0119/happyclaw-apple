@@ -132,9 +132,17 @@ struct SocketEventProjector {
                     activeRunId: activeRunId,
                     isActiveStreaming: activeReducerSnapshot?.isStreaming == true || activeReducerSnapshot?.isInterrupted == true
                 )
+                let matchesActiveLiveWorkflow: Bool = {
+                    guard let activeRuns = activeReducerSnapshot?.workflowRuns, !activeRuns.isEmpty,
+                          let msgRuns = message.workflowRuns, !msgRuns.isEmpty else {
+                        return false
+                    }
+                    return HCWorkflowProjection.hasCompatibleWorkflowMatch(activeRuns, msgRuns)
+                }()
                 let matchesEarlierSyntheticForDifferentTurn: Bool = {
                     guard !isHistoricalExactReplay,
                           existingExactMessage == nil,
+                          !matchesActiveLiveWorkflow,
                           ((message.deliveryRunId?.isEmpty ?? true) || (activeRunId?.isEmpty ?? true)) else {
                         return false
                     }
@@ -187,6 +195,10 @@ struct SocketEventProjector {
                     if enriched.steps == nil, !reducer.steps.isEmpty {
                         enriched = enriched.with { $0.steps = reducer.steps }
                     }
+                    if matchesActiveLiveWorkflow, (enriched.deliveryRunId?.isEmpty ?? true),
+                       let activeRunId, !activeRunId.isEmpty {
+                        enriched = enriched.with { $0.deliveryRunId = activeRunId }
+                    }
                     let sourceLiveRuns = !reducer.workflowRuns.isEmpty ? reducer.workflowRuns : (savedFrozen?.runs ?? [])
                     if !sourceLiveRuns.isEmpty {
                         var settledReducer = StreamTurnReducer()
@@ -209,7 +221,8 @@ struct SocketEventProjector {
                 reconcileIncomingMessage(
                     enriched,
                     in: chatJid,
-                    allowSingletonSyntheticFallback: allowSingletonSyntheticFallback
+                    allowSingletonSyntheticFallback: allowSingletonSyntheticFallback,
+                    allowSyntheticReplacement: !(settlesActiveRun && matchesActiveLiveWorkflow && hasPendingForeignSynthetic)
                 )
                 if rawSettlement.finishesReply {
                     store.completedReplyGenerationBySessionKey[chatJid, default: 0] &+= 1

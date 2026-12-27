@@ -115,7 +115,8 @@ extension SocketEventProjector {
     func reconcileIncomingMessage(
         _ message: ChatMessage,
         in key: String,
-        allowSingletonSyntheticFallback: Bool = true
+        allowSingletonSyntheticFallback: Bool = true,
+        allowSyntheticReplacement: Bool = true
     ) {
         // A tagged echo can advance the outbox only when its routing key matches its embedded session.
         if message.chatJid == key {
@@ -125,7 +126,8 @@ extension SocketEventProjector {
             message, into: store.messagesBySessionKey[key] ?? [],
             currentSyntheticReplyId: store.syntheticReplyIdBySessionKey[key],
             pendingOutgoing: store.pendingOutgoing, sessionKey: key, currentUserId: store.currentUser?.id,
-            allowSingletonSyntheticFallback: allowSingletonSyntheticFallback
+            allowSingletonSyntheticFallback: allowSingletonSyntheticFallback,
+            allowSyntheticReplacement: allowSyntheticReplacement
         )
         if let replacement = result.replacedErrorId { applyErrorIDReplacements([replacement]) }
         applyTracking(result.syntheticReplyIdUpdate, result.unmatchedAssistantMessageIdUpdate, for: key)

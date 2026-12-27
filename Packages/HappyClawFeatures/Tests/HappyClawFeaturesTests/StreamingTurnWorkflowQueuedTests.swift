@@ -676,5 +676,31 @@ struct StreamingTurnWorkflowQueuedTests {
             queuedChatJids: [], usageLimitWaits: []
         ))
         #expect(scene.activeWorkflowRuns.map(\.taskId) == ["wf-restore-bk"])
+
+        // 9. Text-only synthetic A ("Done") + active workflow run B receiving untagged "Done" carrying B's workflow
+        //    settles B cleanly and keeps A untouched
+        let textOnlySynA = ChatMessage(
+            id: "reply-text-A", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Done", timestamp: futureTs, isFromMe: true, deliveryRunId: "run-text-A"
+        )
+        store.messagesBySessionKey[key] = [textOnlySynA]
+        store.syntheticReplyIdBySessionKey[key] = textOnlySynA.id
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-wf-B-same-text"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-B-same-text", runId: "run-wf-B-same-text", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-B-same-text", workflowName: "B", summary: "B", status: "running")
+            )
+        ))
+        let untaggedBWithSameText = ChatMessage(
+            id: "msg-B-same-text", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Done", timestamp: futureTs, isFromMe: true,
+            workflowRuns: [WorkflowRunSnapshot(taskId: "wf-B-same-text", workflowName: "B", summary: "B done", status: "completed")]
+        )
+        store.handleSocketEvent(.newMessage(chatJid: key, message: untaggedBWithSameText))
+        #expect(scene.activeReducer.isStreaming == false)
+        #expect(scene.activeMessages.first(where: { $0.id == "reply-text-A" })?.workflowRuns == nil)
+        #expect(scene.activeMessages.first(where: { $0.id == "msg-B-same-text" })?.workflowRuns?.map(\.taskId) == ["wf-B-same-text"])
     }
 }
