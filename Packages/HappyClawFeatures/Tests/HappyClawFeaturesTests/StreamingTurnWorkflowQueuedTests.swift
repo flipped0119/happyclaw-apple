@@ -568,5 +568,18 @@ struct StreamingTurnWorkflowQueuedTests {
         let promotedInterrupted = try #require(scene.activeMessages.last(where: { $0.workflowRuns?.first?.taskId == "wf-int-keep" }))
         #expect(promotedInterrupted.content == "Interrupted draft")
         #expect(promotedInterrupted.steps?.contains { $0.toolUseId == "tool-int" } == true)
+
+        // 7. Repeated generic reply ("Done") without unmatched hint creates its own synthetic rather than absorbing into an older row
+        let olderGeneric = ChatMessage(
+            id: "msg-older-done", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Done", timestamp: futureTs, isFromMe: true
+        )
+        let repeatedRes = ChatMessageReconciler.reconcileAgentReply(
+            chatJid: key, text: "Done", runId: "run-new-done", steps: nil,
+            workflowRuns: [WorkflowRunSnapshot(taskId: "wf-new-done", summary: "New", status: "completed")],
+            into: [olderGeneric], unmatchedAssistantMessageId: nil
+        )
+        #expect(repeatedRes.messages.first(where: { $0.id == "msg-older-done" })?.workflowRuns == nil)
+        #expect(repeatedRes.messages.first(where: { $0.id == "reply-run-new-done" })?.workflowRuns?.first?.taskId == "wf-new-done")
     }
 }

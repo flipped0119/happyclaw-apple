@@ -455,13 +455,14 @@ public enum ChatMessageReconciler: Sendable {
                 }
                 if wfMatches.count == 1 { return wfMatches[0] }
             }
+            // Content-only fallback applies strictly to the tracked `unmatchedAssistantMessageId`
+            // so a repeated generic reply (e.g. "Done") never merges a new workflow into an older row.
             let sTrimmed = synthetic.content.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !sTrimmed.isEmpty {
-                let contentMatches = candidateIndices.filter { idx in
-                    !HCWorkflowProjection.hasConflictingWorkflowIdentities(list[idx].workflowRuns, synthetic.workflowRuns)
-                        && list[idx].content.trimmingCharacters(in: .whitespacesAndNewlines) == sTrimmed
-                }
-                if contentMatches.count == 1 { return contentMatches[0] }
+            if !sTrimmed.isEmpty, let unmatchedId = unmatchedAssistantMessageId,
+               let unmatchedIdx = candidateIndices.first(where: { list[$0].id == unmatchedId }),
+               !HCWorkflowProjection.hasConflictingWorkflowIdentities(list[unmatchedIdx].workflowRuns, synthetic.workflowRuns),
+               list[unmatchedIdx].content.trimmingCharacters(in: .whitespacesAndNewlines) == sTrimmed {
+                return unmatchedIdx
             }
             return nil
         }()

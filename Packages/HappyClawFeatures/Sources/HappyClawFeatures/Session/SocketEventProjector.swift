@@ -351,6 +351,8 @@ struct SocketEventProjector {
                 var reducer = store.reducerBySessionKey[run.chatJid] ?? StreamTurnReducer()
                 reducer.start(startedAt: parsedStart)
                 store.reducerBySessionKey[run.chatJid] = reducer
+                store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: run.chatJid)
+                invalidateInterruptFallback(for: run.chatJid)
             }
             store.activeRunIdBySessionKey = Dictionary(runs.map { ($0.chatJid, $0.runId) }, uniquingKeysWith: { _, latest in latest })
             let candidateKeys = previouslyActiveKeys.union(store.reducerBySessionKey.keys)

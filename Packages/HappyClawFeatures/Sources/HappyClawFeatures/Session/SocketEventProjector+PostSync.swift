@@ -184,14 +184,19 @@ extension SocketEventProjector {
         }
         let liveWorkflows = (reducer?.workflowRuns.isEmpty == false) ? (reducer?.workflowRuns ?? []) : (frozenBackup?.runs ?? [])
         let matchingRunMessages = (store.messagesBySessionKey[chatJid] ?? []).filter { $0.deliveryRunId == runId }
-        // Positive workflow identity or non-historical text match on a REST-first persisted row
-        // proves `runId` belongs to the current untagged live turn rather than an older execution.
+        // Positive workflow identity match on a REST-first persisted row proves `runId` belongs to
+        // the current untagged live turn rather than an older execution.
         if !liveWorkflows.isEmpty,
            matchingRunMessages.contains(where: { msg in
                guard let runs = msg.workflowRuns, !runs.isEmpty else { return false }
                return HCWorkflowProjection.hasCompatibleWorkflowMatch(liveWorkflows, runs)
            }) {
             return false
+        }
+        // Reject previously started foreign run IDs BEFORE weaker text-only matching so an older
+        // completed run with generic text (e.g. "Done") cannot consume a newly started untagged run.
+        if store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true {
+            return true
         }
         let activeText = (reducer?.partialText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !activeText.isEmpty,
@@ -209,9 +214,6 @@ extension SocketEventProjector {
                return !msgText.isEmpty && (msgText.hasPrefix(activeText) || activeText.hasPrefix(msgText))
            }) {
             return false
-        }
-        if store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true {
-            return true
         }
         return !matchingRunMessages.isEmpty
     }
@@ -272,9 +274,11 @@ extension SocketEventProjector {
             reducer.reset()
             store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: key)
             store.reducerBySessionKey[key] = reducer
-        } else if let savedFrozenWorkflows, !savedFrozenWorkflows.runs.isEmpty {
+        } else if !(store.reducerBySessionKey[key]?.isStreaming == true),
+                  let savedFrozenWorkflows, !savedFrozenWorkflows.runs.isEmpty {
             // Even if frozen `AppStore.scheduleInterruptFallback` already reset the reducer on a
-            // workflow-only turn, promote the captured frozen workflow cards onto a synthetic reply.
+            // workflow-only turn, promote the captured frozen workflow cards onto a synthetic reply
+            // (never while the reducer has resumed live streaming).
             reconcileAgentReply(
                 chatJid: key,
                 text: "",
