@@ -244,13 +244,15 @@ extension SocketEventProjector {
         text: String,
         runId: String?,
         steps: [StreamingStep]?,
-        workflowRuns: [WorkflowRunSnapshot]? = nil
+        workflowRuns: [WorkflowRunSnapshot]? = nil,
+        allowFrozenFallback: Bool = true
     ) -> String {
         let resolvedWorkflowRuns: [WorkflowRunSnapshot]?
         if let workflowRuns, !workflowRuns.isEmpty {
             store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: key)
             resolvedWorkflowRuns = workflowRuns
-        } else if let saved = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[key],
+        } else if allowFrozenFallback,
+                  let saved = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[key],
                   !saved.runs.isEmpty,
                   saved.runId == nil || runId == nil || saved.runId == runId {
             store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: key)

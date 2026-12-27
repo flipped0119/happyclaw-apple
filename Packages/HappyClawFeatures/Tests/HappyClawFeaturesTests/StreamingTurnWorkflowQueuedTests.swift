@@ -475,5 +475,30 @@ struct StreamingTurnWorkflowQueuedTests {
         store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-prev-A"))
         #expect(scene.activeReducer.isStreaming == true)
         #expect(scene.activeWorkflowRuns.map(\.taskId) == ["wf-live-untagged-B"])
+
+        // Delayed new_message for a previously started run without synthetic/workflow metadata must NOT settle untagged live B
+        store.startedRunIdsBySessionKey[key, default: []].append("run-older-no-syn")
+        let delayedOlderNoWf = ChatMessage(
+            id: "msg-older-no-wf", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Older no wf", timestamp: futureTs, isFromMe: true,
+            deliveryRunId: "run-older-no-syn"
+        )
+        store.handleSocketEvent(.newMessage(chatJid: key, message: delayedOlderNoWf))
+        #expect(scene.activeReducer.isStreaming == true)
+        #expect(scene.activeWorkflowRuns.map(\.taskId) == ["wf-live-untagged-B"])
+        #expect(scene.activeMessages.first(where: { $0.id == "msg-older-no-wf" })?.workflowRuns == nil)
+
+        // Freeze untagged live B -> stale agent_reply for run-older-no-syn must NOT steal frozen B workflows,
+        // and a subsequent untagged runStarted(nil) preserves frozen B's workflow card
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "status", statusText: "interrupted")
+        ))
+        store.handleSocketEvent(.agentReply(chatJid: key, text: "Stale A", runId: "run-older-no-syn"))
+        #expect(scene.activeMessages.first(where: { $0.id == "reply-run-older-no-syn" })?.workflowRuns == nil)
+        #expect(store.sharedData.frozenInterruptWorkflowRunsBySessionKey[key]?.runs.map(\.taskId) == ["wf-live-untagged-B"])
+
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: nil))
+        #expect(scene.activeMessages.contains(where: { $0.workflowRuns?.first?.taskId == "wf-live-untagged-B" }))
     }
 }

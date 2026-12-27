@@ -163,6 +163,7 @@ struct SocketEventProjector {
                 let settlesActiveRun = rawSettlement.settlesActiveRun
                     && !isHistoricalExactReplay
                     && !matchesEarlierSyntheticForDifferentTurn
+                    && !isStaleRunIdForCurrentTurn(message.deliveryRunId, chatJid: chatJid)
                 let allowSingletonSyntheticFallback = !hasPendingForeignSynthetic
 
                 if settlesActiveRun {
@@ -446,8 +447,16 @@ struct SocketEventProjector {
         case let .agentReply(chatJid, text, runId):
             let activeOwner = effectiveActiveRunId(for: chatJid)
             if isStaleRunIdForCurrentTurn(runId, chatJid: chatJid) {
-                // Persist the older reply without finishing or consuming the active run's steps/workflows.
-                if !text.isEmpty { reconcileAgentReply(chatJid: chatJid, text: text, runId: runId, steps: nil) }
+                // Persist the older reply without finishing or consuming the active/frozen turn's workflows.
+                if !text.isEmpty {
+                    reconcileAgentReply(
+                        chatJid: chatJid,
+                        text: text,
+                        runId: runId,
+                        steps: nil,
+                        allowFrozenFallback: false
+                    )
+                }
                 return
             }
             store.flushPendingStreamDeltas(for: chatJid)
@@ -659,7 +668,7 @@ struct SocketEventProjector {
             store.stoppingSessionKeys.remove(chatJid)
             if let saved = store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid),
                !saved.runs.isEmpty,
-               saved.runId != runId {
+               (saved.runId == nil || runId == nil || saved.runId != runId) {
                 reconcileAgentReply(
                     chatJid: chatJid,
                     text: "",
