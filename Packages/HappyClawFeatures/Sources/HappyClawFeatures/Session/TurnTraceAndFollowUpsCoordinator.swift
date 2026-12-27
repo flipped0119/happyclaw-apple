@@ -198,6 +198,7 @@ enum TurnTraceAndFollowUpsCoordinator {
 
         // Hold "promoting" from the moment the request is sent: a queue broadcast arriving while it
         // is in flight must not flip the row back. Dropped again unless the server accepts it.
+        let startedFollowUpRevision = store.sharedData.threadLedger.followUpRevision(for: key)
         let promotionKey = store.beginFollowUpPromotion(chatJid: key, messageId: messageId, action: effectiveAction)
         var promotionAccepted = false
         defer { if !promotionAccepted { store.endFollowUpPromotion(promotionKey) } }
@@ -217,13 +218,17 @@ enum TurnTraceAndFollowUpsCoordinator {
             guard scope.isActive else { return false }
             if !response.ok {
                 store.endFollowUpPromotion(promotionKey)
-                store.rollbackOptimisticFollowUp(
-                    messageId: messageId,
-                    previousItem: previousItem,
-                    previousIndex: previousIndex,
-                    action: effectiveAction,
-                    for: key
-                )
+                // Suppress optimistic rollback if an authoritative WS follow-up update or deletion
+                // already superseded the queue while this POST was in flight.
+                if store.sharedData.threadLedger.followUpRevision(for: key) == startedFollowUpRevision {
+                    store.rollbackOptimisticFollowUp(
+                        messageId: messageId,
+                        previousItem: previousItem,
+                        previousIndex: previousIndex,
+                        action: effectiveAction,
+                        for: key
+                    )
+                }
                 await loadFollowUps(for: key, store: store)
                 guard scope.isActive else { return false }
                 store.showToast(response.message ?? response.error ?? "排队消息操作失败")
@@ -235,13 +240,15 @@ enum TurnTraceAndFollowUpsCoordinator {
         } catch {
             guard scope.isActive else { return false }
             store.endFollowUpPromotion(promotionKey)
-            store.rollbackOptimisticFollowUp(
-                messageId: messageId,
-                previousItem: previousItem,
-                previousIndex: previousIndex,
-                action: effectiveAction,
-                for: key
-            )
+            if store.sharedData.threadLedger.followUpRevision(for: key) == startedFollowUpRevision {
+                store.rollbackOptimisticFollowUp(
+                    messageId: messageId,
+                    previousItem: previousItem,
+                    previousIndex: previousIndex,
+                    action: effectiveAction,
+                    for: key
+                )
+            }
             store.showToast(error.localizedDescription)
             await loadFollowUps(for: key, store: store)
             guard scope.isActive else { return false }

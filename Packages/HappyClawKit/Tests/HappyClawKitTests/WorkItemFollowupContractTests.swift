@@ -90,6 +90,7 @@ struct WorkItemFollowupContractTests {
         let legacy = """
         {"item":{"id":"i","title":"T","status":"open","created_at":"yesterday"},
          "events":[{"id":7.0,"work_item_id":"i","kind":"input","created_at":"today"},
+                   {"id":7.9,"work_item_id":"i","kind":"report","text":"corrupt fractional","created_at":"bad"},
                    {"bad":true},{"id":7,"workItemId":"i","kind":"report","trigger_message_id":"m","createdAt":"later"},
                    {"id":3,"work_item_id":"i","kind":"ack","created_at":"earlier"}]}
         """

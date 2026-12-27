@@ -737,7 +737,74 @@ struct Wave2ChatSupportCoordinatorsTests {
         await store.loadTurnTrace(for: msgB, sessionKey: keyB)
         #expect(store.turnTrace(for: msgB, sessionKey: keyB)?.thinking == "trace-for-B")
         #expect(store.turnTrace(for: msgA, sessionKey: keyA) == nil)
+        // Explicit lookup under session A with a recycled B-addressed message must NOT fall back to B's cached trace (#10).
+        #expect(store.turnTrace(for: msgB, sessionKey: keyA) == nil)
         #expect(requestedPaths.value.count == 1)
         #expect(requestedPaths.value.first?.contains("agent:b") == true)
+    }
+
+    @Test func failedFollowUpCancelDoesNotResurrectItemRemovedByWebSocket() async throws {
+        defer { cleanUp() }
+        let started = AsyncStream.makeStream(of: Void.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            release.continuation.finish()
+        }
+        let queued = QueuedFollowUp(
+            id: "fu-ws-gone", chatJid: key, sender: "u1", senderName: "Me",
+            content: "queued item", timestamp: "2026-12-28T00:00:00Z",
+            deliveryStatus: "queued", deliveryMode: "queue"
+        )
+        store.followUpsBySessionKey[key] = [queued]
+        transport.statusBodyHandler = { request in
+            if request.httpMethod == "POST" {
+                started.continuation.yield(())
+                for await _ in release.stream { break }
+                return (500, #"{"error":"server error"}"#)
+            }
+            return (500, #"{"error":"reload failed"}"#)
+        }
+        let actionTask = Task { await Traces.actOnFollowUp(messageId: "fu-ws-gone", action: .cancel, sessionKey: key, store: store) }
+        let arrived = AsyncStream.makeStream(of: Bool.self)
+        let w = Task { var it = started.stream.makeAsyncIterator(); arrived.continuation.yield(await it.next() != nil) }
+        let t = DispatchWorkItem { arrived.continuation.yield(false) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5), execute: t)
+        var ait = arrived.stream.makeAsyncIterator()
+        let ok = await ait.next() ?? false
+        t.cancel(); w.cancel(); arrived.continuation.finish()
+        try #require(ok)
+
+        SocketEventProjector(store: store).applyCommittedSocketEvent(.followUpUpdate(
+            chatJid: key, items: [],
+            transition: FollowUpTransition(id: "fu-ws-gone", deliveryStatus: "released", deliveryRunId: "r1", deliveryUpdatedAt: "2026-12-28T00:00:05Z")
+        ))
+        release.continuation.finish()
+        let succeeded = await actionTask.value
+        #expect(!succeeded)
+        #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
+    }
+
+    @Test func closedStoreCannotClaimBadgeOwnershipOverReplacement() async throws {
+        defer { cleanUp() }
+        let badge = RecordingInboxBadge()
+        store.badgeAuthorization = badge
+        store.pendingBadgeEnabled = true
+        await store.closeAccountSession(reason: .signOut()).value
+        let replacementSuite = "hc-badge-closed-\(UUID().uuidString)"
+        let replacementDefaults = try #require(TestDefaults.suite(named: replacementSuite))
+        defer { replacementDefaults.removePersistentDomain(forName: replacementSuite) }
+        let replacement = AppStore(
+            keychain: InMemoryCredentialStore(), userDefaults: replacementDefaults,
+            cloudStore: InMemoryKeyValueCloudStore(), httpTransport: StubHTTPTransport(),
+            autoRestore: false, enableWebSocket: false, enableMessageDiskCache: false, persistsSessionState: false
+        )
+        replacement.badgeAuthorization = badge
+        replacement.pendingBadgeEnabled = true
+        Inbox.updateLocalBadge(count: 4, store: replacement)
+        // Late update on closed store must NOT bump generation or suppress replacement write.
+        Inbox.updateLocalBadge(count: 9, store: store)
+        await replacement.badgeUpdateTask?.value
+        #expect(badge.counts.last == 4)
     }
 }

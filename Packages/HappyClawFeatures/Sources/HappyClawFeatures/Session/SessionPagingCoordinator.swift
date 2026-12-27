@@ -188,20 +188,24 @@ enum SessionPagingCoordinator {
         var collected: [SessionInfo] = []
         var offset = 0
         var decodingClean = true
+        var maxReportedTotal = 0
         for _ in 0..<SessionListPaging.maxPagesPerLoad {
             let limit = SessionListPaging.refreshLimit(loadedCount: minimumCount - collected.count)
             let page = try await client.fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset)
             if !page.isAuthoritativeSnapshot { decodingClean = false }
+            maxReportedTotal = max(maxReportedTotal, page.total)
             let window = SessionListPaging.interpret(page, limit: limit, offset: offset)
             if offset == 0 {
                 collected = window.sessions
             } else {
                 collected = SessionListPaging.merge(collected, window.sessions)
             }
-            // Explicit `hasMore == true` must never authorize destructive replacement even when an
-            // oversized page (`sessions.count > limit`) clears UI paging state.
+            // Explicit `hasMore == true` or cumulative collected count falling short of reported
+            // `total` (e.g. overlapping/duplicate pages omitting a row) must never authorize
+            // destructive SQLite replacement.
             guard let state = window.state else {
-                return (collected, nil, decodingClean && !page.hasMore)
+                let completeAndConsistent = decodingClean && !page.hasMore && collected.count >= maxReportedTotal
+                return (collected, nil, completeAndConsistent)
             }
             offset += window.sessions.count
             if collected.count >= minimumCount || window.sessions.isEmpty {
@@ -355,6 +359,24 @@ enum SessionPagingCoordinator {
                 store.pinnedSessionsByKey[pinKey] = SyncedSessionPin(pinned: false, pinnedAt: nil, updatedAt: tombstoneTs)
                 store.saveLocalPinnedSessions()
             }
+            // Evict conversation-scoped runtime/cache state for the removed session so a same-ID
+            // recreation never displays the previous conversation or lets an old hydration win.
+            let deletedKey = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: event.agentId)
+            store.markAuthoritativeMessageReconcile(for: deletedKey)
+            store.sharedData.threadLedger.clearSession(deletedKey, at: store.now())
+            store.messagesBySessionKey.removeValue(forKey: deletedKey)
+            store.cachePlaceholderIdsBySessionKey.removeValue(forKey: deletedKey)
+            store.serverConfirmedSessions.insert(deletedKey)
+            store.evictCachedMessages(for: deletedKey)
+            if store.appEnvironment == nil, store.selectedWorkspaceJid == jid, store.selectedSessionId == event.agentId {
+                store.selectedSessionId = nil
+            }
+            if let env = store.appEnvironment {
+                let scope = store.taskScope
+                scope.spawn { [weak env] in
+                    await env?.handleDeletedSession(workspaceJid: jid, sessionId: event.agentId)
+                }
+            }
         } else if !existedBefore {
             store.sessionPaging.liveOnlySessionIds[jid, default: []].insert(event.agentId)
         }
@@ -394,9 +416,11 @@ enum SessionPagingCoordinator {
             store.sessionPaging.serverConfirmedCompleteWorkspaces.remove(workspaceJid)
         }
         let confirmedIds = serverConfirmedIds ?? Set(sessions.map(\.id))
-        if state == nil {
+        if authoritativeComplete {
             store.sessionPaging.liveOnlySessionIds.removeValue(forKey: workspaceJid)
         } else if var liveOnly = store.sessionPaging.liveOnlySessionIds[workspaceJid] {
+            // Never promote unconfirmed WS-only rows to confirmed on terminal or degraded pages;
+            // only IDs actually returned by REST leave `liveOnlySessionIds`.
             liveOnly.subtract(confirmedIds)
             store.sessionPaging.liveOnlySessionIds[workspaceJid] = liveOnly.isEmpty ? nil : liveOnly
         }
@@ -494,8 +518,9 @@ enum SessionPagingCoordinator {
         // Only the actual server head response (never a partial head merged with unverified tail rows)
         // can authorize destructive SQLite replacement or sole-session monitor fallback.
         let serverResponseAuthoritativeComplete = isAuthoritative && state == nil
-        let serverIds = Set(merged.map(\.id))
-        let preservedLiveOnly = (state == nil && isAuthoritative) ? [] : current.filter { liveOnly.contains($0.id) && !serverIds.contains($0.id) }
+        let restConfirmedIds = Set(head.map(\.id))
+        let mergedServerIds = Set(merged.map(\.id))
+        let preservedLiveOnly = serverResponseAuthoritativeComplete ? [] : current.filter { liveOnly.contains($0.id) && !mergedServerIds.contains($0.id) }
         let combined = preservedLiveOnly.isEmpty ? merged : SessionOrdering.sort(merged + preservedLiveOnly)
         store.sessionPaging.refreshEpoch[workspaceJid, default: 0] += 1
         applySessionWindow(
@@ -504,7 +529,7 @@ enum SessionPagingCoordinator {
             sessions: combined,
             state: resolvedState,
             sinceAgentStatusRevision: sinceAgentStatusRevision,
-            serverConfirmedIds: serverIds,
+            serverConfirmedIds: isAuthoritative ? mergedServerIds : restConfirmedIds,
             isAuthoritativeComplete: serverResponseAuthoritativeComplete
         )
         return true

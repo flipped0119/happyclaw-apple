@@ -72,9 +72,8 @@ extension AppStore {
                 // Reconcile & hydrate active window selection(s) immediately without clobbering
                 // SceneSession-persisted UserDefaults when managed by AppEnvironment.
                 var hydratedSessionKeys: Set<String> = []
-                let initialLoadedJids = bundledSessions != nil
-                    ? Set(list.map(\.jid).filter { !self.sessionPaging.degradedPagingWorkspaces.contains($0) })
-                    : Set([priorityJid].compactMap { $0 }.filter { !self.sessionPaging.degradedPagingWorkspaces.contains($0) })
+                let initialLoadedJids = bundledSessions.map { Set($0.keys).filter { !self.sessionPaging.degradedPagingWorkspaces.contains($0) } }
+                    ?? Set([priorityJid].compactMap { $0 }.filter { !self.sessionPaging.degradedPagingWorkspaces.contains($0) })
                 guard await SceneSession.reconcileSelectionAfterWorkspacesRefresh(
                     store: self,
                     priorityJid: priorityJid,
@@ -87,7 +86,7 @@ extension AppStore {
                 let remainingJids = bundledSessions == nil ? list.map(\.jid).filter { $0 != priorityJid } : []
                 if !remainingJids.isEmpty {
                     let maxConcurrent = 3
-                    var nextIndex = 0
+                    var nextIndex = 0, acceptedFallbackJids: Set<String> = []
                     await withTaskGroup(of: SessionWindowFetchResult.self) { group in
                         guard scope.isActive else { return }
                         var inFlightTokens: [(String, UUID, UUID)] = []
@@ -106,6 +105,7 @@ extension AppStore {
                             }
                             guard scope.isActive else { group.cancelAll(); break }
                             if let sessions = result.sessions, self.applyRefreshedSessionHead(workspaceJid: result.workspaceJid, head: sessions, state: result.state, sinceAgentStatusRevision: result.agentStatusRevision, headSequence: result.headSequence, isAuthoritative: result.isAuthoritative) {
+                                if result.isAuthoritative { acceptedFallbackJids.insert(result.workspaceJid) }
                                 self.reconcileServerSessionPins(workspaceJid: result.workspaceJid, sessions: SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: result.workspaceJid, rawServerSessions: sessions, sinceAgentStatusRevision: result.agentStatusRevision))
                                 self.mirrorWorkspacesAndSessionsToEventRouter(workspaceJid: result.workspaceJid, replacedWorkspaceJids: (result.isAuthoritative && result.state == nil) ? [result.workspaceJid] : [], sinceSessionMutationRevision: result.routerSessionMutationRevision)
                             } else if result.sessions == nil, let errorMessage = result.errorMessage, firstError == nil { firstError = errorMessage }
@@ -119,7 +119,7 @@ extension AppStore {
                         guard await SceneSession.reconcileAfterWorkspacesRefresh(
                             store: self,
                             appEnvironment: appEnvironment,
-                            loadedWorkspaceJids: Set(list.map(\.jid)),
+                            loadedWorkspaceJids: initialLoadedJids.union(acceptedFallbackJids),
                             hydratedSessionKeys: &hydratedSessionKeys
                         ) else { return false }
                     }

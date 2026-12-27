@@ -703,8 +703,8 @@ public final class AppStore {
     public func turnTrace(for message: ChatMessage, sessionKey: String? = nil) -> TurnTraceData? {
         guard let turnId = message.turnId, !turnId.isEmpty else { return nil }
         let chatJid = TurnTraceAndFollowUpsCoordinator.resolvedTraceChatJid(for: message, sessionKey: sessionKey, store: self)
-        return turnTracesByKey[turnTraceCacheKey(chatJid: chatJid, turnId: turnId)]
-            ?? turnTracesByKey[turnTraceCacheKey(chatJid: message.chatJid, turnId: turnId)]
+        if let hit = turnTracesByKey[turnTraceCacheKey(chatJid: chatJid, turnId: turnId)] { return hit }
+        return sessionKey?.isEmpty != false ? turnTracesByKey[turnTraceCacheKey(chatJid: message.chatJid, turnId: turnId)] : nil
     }
 
     public func isLoadingTurnTrace(for message: ChatMessage, sessionKey: String? = nil) -> Bool {

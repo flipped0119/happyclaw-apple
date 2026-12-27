@@ -166,6 +166,7 @@ enum InboxWorkflowCoordinator {
             scope: AccountTaskScope,
             onError: @escaping @MainActor (Error) -> Void
         ) -> Task<Void, Never> {
+            guard scope.isActive else { return Task {} }
             let sinkKey = key(for: authorization)
             var channel = channels[sinkKey] ?? Channel()
             channel.generation &+= 1
@@ -209,8 +210,9 @@ enum InboxWorkflowCoordinator {
     }
 
     static func updateLocalBadge(count: Int, store: AppStore) {
-        let count = store.pendingBadgeEnabled ? count : 0
         let scope = store.taskScope
+        guard scope.isActive else { return }
+        let count = store.pendingBadgeEnabled ? count : 0
         let generation = scope.id
         guard store.badgeRequestedCount != count || store.badgeRequestedGeneration != generation else { return }
         store.badgeRequestedCount = count

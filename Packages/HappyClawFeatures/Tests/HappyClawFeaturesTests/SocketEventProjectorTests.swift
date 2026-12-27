@@ -1072,10 +1072,14 @@ struct SocketEventProjectorTests {
         let afterOversizedPartial = Set((try await localStore.reader.fetchSessions()).map(\.session.id))
         #expect(afterOversizedPartial.contains("existing-cached"))
 
-        // 2e. All-malformed refresh preserves existing in-memory sessions instead of wiping them (M23).
+        // 2e. All-malformed refresh preserves existing in-memory sessions AND keeps live-only rows unconfirmed (M23, #6).
         store.sessionsByWorkspace[wsJid] = [
             SessionInfo(id: "active-conv", name: "Active", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:10:00Z"),
         ]
+        SocketEventProjector(store: store).applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: "main", status: "running", name: "LiveOnlyMain"
+        )))
+        #expect(store.sessionPaging.liveOnlySessionIds[wsJid]?.contains("main") == true)
         transport.statusBodyHandler = { request in
             if request.url?.path.hasSuffix("/agents") == true {
                 return (200, #"{"agents":[{"bad":true}],"total":1,"hasMore":false}"#)
@@ -1084,7 +1088,35 @@ struct SocketEventProjectorTests {
         }
         await store.refreshSessions(workspaceJid: wsJid)
         #expect(store.sessionsByWorkspace[wsJid]?.contains(where: { $0.id == "active-conv" }) == true)
+        #expect(store.sessionPaging.liveOnlySessionIds[wsJid]?.contains("main") == true)
         #expect(!SessionPagingCoordinator.hasConfirmedCompleteSessionList(store: store, in: wsJid))
+
+        // 2f. Duplicate session IDs with `total: 2, hasMore: false` must NOT authorize destructive SQLite replacement (#7).
+        transport.statusBodyHandler = { request in
+            if request.url?.path.hasSuffix("/agents") == true {
+                return (200, """
+                {"agents":[
+                  {"id":"dup-a","name":"A1","kind":"conversation","status":"idle","created_at":"2026-12-28T00:01:00Z"},
+                  {"id":"dup-a","name":"A2","kind":"conversation","status":"idle","created_at":"2026-12-28T00:02:00Z"}
+                ],"total":2,"hasMore":false}
+                """)
+            }
+            return (200, #"{"messages":[],"hasMore":false,"items":[]}"#)
+        }
+        await store.refreshSessions(workspaceJid: wsJid)
+        await router.drainPendingWrites()
+        #expect(!SessionPagingCoordinator.hasConfirmedCompleteSessionList(store: store, in: wsJid))
+        #expect(Set((try await localStore.reader.fetchSessions()).map(\.session.id)).contains("existing-cached"))
+
+        // 2g. WS removal clears previous conversation messages/ledger before same-ID recreation (#3).
+        let doomedKey = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: "active-conv")
+        store.messagesBySessionKey[doomedKey] = [
+            ChatMessage(id: "old-msg", chatJid: doomedKey, sender: "u1", senderName: "Me", content: "secret", timestamp: "2026-12-28T00:10:00Z", isFromMe: false)
+        ]
+        SocketEventProjector(store: store).applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: "active-conv", status: "idle", resultSummary: "__removed__"
+        )))
+        #expect(store.messagesBySessionKey[doomedKey] == nil)
 
         // 3. Legitimate empty authoritative `/agents` response (`agents: []`, `total: 0`, `hasMore: false`) DOES prune obsolete rows.
         transport.statusBodyHandler = { request in

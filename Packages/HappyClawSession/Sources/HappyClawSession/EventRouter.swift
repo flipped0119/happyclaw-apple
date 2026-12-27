@@ -127,6 +127,19 @@ public final class EventRouter: AccountSessionEventRouterHook {
         completedRemovalRevisionByKey = completedRemovalRevisionByKey.filter { $0.value > minActive }
     }
 
+    func recordCommittedSessionRemoval(for sessionKey: String) {
+        sessionMutationRevision &+= 1
+        if !activeSessionSyncRevisions.isEmpty {
+            completedRemovalRevisionByKey[sessionKey] = sessionMutationRevision
+        }
+    }
+
+    func recordSessionRecreation(for sessionKey: String) {
+        sessionMutationRevision &+= 1
+        pendingRemovalKeys.remove(sessionKey)
+        completedRemovalRevisionByKey.removeValue(forKey: sessionKey)
+    }
+
     public init(
         localStore: LocalStore? = nil,
         budget: ResyncBackfillBudget = .default,
@@ -608,7 +621,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
 
     static func isPersistentMessageEvent(_ event: HappyClawSocketEvent) -> Bool {
         switch event {
-        case .newMessage, .messageDeleted, .messageTrace, .agentReply, .runFinished, .agentError:
+        case .newMessage, .messageDeleted, .messageTrace, .agentReply, .runFinished, .agentError, .agentStatus:
             return true
         default:
             return false
@@ -684,8 +697,11 @@ public final class EventRouter: AccountSessionEventRouterHook {
                         replaceAll: false
                     )
                 )
-                if message.isEligibleForOutgoingEchoMatch, let clientId = message.clientMessageId, !clientId.isEmpty {
-                    batch.removedOutboxClientMessageIds.append(clientId)
+                if message.chatJid == chatJid, message.isEligibleForOutgoingEchoMatch,
+                   let clientId = message.clientMessageId, !clientId.isEmpty {
+                    batch.removedOutboxMatches.append(
+                        LocalOutboxRemoval(sessionKey: chatJid, clientMessageId: clientId)
+                    )
                 }
                 hasMutation = true
             }

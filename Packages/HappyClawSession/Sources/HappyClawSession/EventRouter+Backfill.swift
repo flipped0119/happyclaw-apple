@@ -189,6 +189,9 @@ extension EventRouter {
         var replayedCount = 0
         var replayBatches: [LocalMessageUpsert] = []
         var replayDeletions: [LocalMessageDeletion] = []
+        var replayDeletedSessionKeys: [String] = []
+        var replayRecreatedSessionKeys = Set<String>()
+        var replayOutboxMatches: [LocalOutboxRemoval] = []
         var eventsToProject: [HappyClawSocketEvent] = []
         var seenBufferedMessageIdsBySession = persistedIdsBySession
 
@@ -221,11 +224,33 @@ extension EventRouter {
                             replaceAll: false
                         )
                     )
+                    if message.chatJid == chatJid, message.isEligibleForOutgoingEchoMatch,
+                       let clientId = message.clientMessageId, !clientId.isEmpty {
+                        replayOutboxMatches.append(
+                            LocalOutboxRemoval(sessionKey: chatJid, clientMessageId: clientId)
+                        )
+                    }
                 }
                 eventsToProject.append(frame.event)
 
             case let .messageDeleted(chatJid, messageId):
                 replayDeletions.append(LocalMessageDeletion(sessionKey: chatJid, serverMessageId: messageId))
+                eventsToProject.append(frame.event)
+
+            case let .agentStatus(statusEvent):
+                let sessionKey = SessionAddress.runtimeJid(
+                    workspaceJid: statusEvent.workspaceJid,
+                    sessionId: statusEvent.agentId
+                )
+                if statusEvent.isRemoved {
+                    replayRecreatedSessionKeys.remove(sessionKey)
+                    if !replayDeletedSessionKeys.contains(sessionKey) {
+                        replayDeletedSessionKeys.append(sessionKey)
+                    }
+                } else {
+                    replayDeletedSessionKeys.removeAll { $0 == sessionKey }
+                    replayRecreatedSessionKeys.insert(sessionKey)
+                }
                 eventsToProject.append(frame.event)
 
             default:
@@ -238,19 +263,40 @@ extension EventRouter {
         // the gap rather than skipping that history.
         let shouldCommitCursor = failedSessions.isEmpty && !isStopped && !droppedDurableFrame
             && resyncGeneration == generation
+        var replayPendingRemovals: Set<String> = []
+        var replayRemovalCommitted = false
+        if !replayDeletedSessionKeys.isEmpty {
+            replayPendingRemovals = Set(replayDeletedSessionKeys)
+            pendingRemovalKeys.formUnion(replayPendingRemovals)
+            onBeforeSessionRemovalPersist?()
+        }
+        defer {
+            if !replayPendingRemovals.isEmpty {
+                pendingRemovalKeys.subtract(replayPendingRemovals)
+                if replayRemovalCommitted {
+                    for key in replayPendingRemovals {
+                        recordCommittedSessionRemoval(for: key)
+                    }
+                }
+            }
+        }
         if let store = localStore {
             let finalBatch = LocalEventWriteBatch(
+                deletedSessionKeys: replayDeletedSessionKeys,
                 messageBatches: replayBatches,
                 deletedMessages: replayDeletions,
+                removedOutboxMatches: replayOutboxMatches,
                 cursorUpdate: shouldCommitCursor
                     ? LocalCursorUpdate(cursor: finalCursor, streamId: finalStreamId)
                     : nil
             )
-            if !finalBatch.messageBatches.isEmpty
-                || !finalBatch.deletedMessages.isEmpty
-                || finalBatch.cursorUpdate != nil {
+            if finalBatch.hasMutations {
                 try await commitBatchSerialized(finalBatch, on: store)
             }
+        }
+        replayRemovalCommitted = true
+        for recreated in replayRecreatedSessionKeys {
+            recordSessionRecreation(for: recreated)
         }
 
         if shouldCommitCursor {
@@ -338,10 +384,17 @@ extension EventRouter {
         } else {
             filteredSessions = sessions
         }
+        // Downgrade destructive workspace replacement to upsert-only for any workspace with an
+        // unresolved pending removal so filtering out the pending row never cascades deletions
+        // before the removal transaction commits.
+        let workspacesWithPendingRemovals: Set<String> = Set(
+            pendingRemovalKeys.map { SessionAddress.split($0).workspaceJid }
+        )
+        let effectiveReplacedWorkspaceJids = replacedWorkspaceJids.subtracting(workspacesWithPendingRemovals)
         let batch = LocalEventWriteBatch(
             upsertedSessions: filteredSessions,
             deletedSessionKeys: effectiveDeleted,
-            replacedWorkspaceJids: replacedWorkspaceJids,
+            replacedWorkspaceJids: effectiveReplacedWorkspaceJids,
             workspacesSnapshotUpdate: workspaces
         )
         enqueueBackgroundWrite(batch, on: store, context: "workspaces-and-sessions")

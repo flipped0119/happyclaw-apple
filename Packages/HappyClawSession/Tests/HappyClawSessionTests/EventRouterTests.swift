@@ -662,7 +662,8 @@ struct EventRouterTests {
             for: .newMessage(chatJid: userEcho.chatJid, message: userEcho),
             cursorUpdate: nil
         )
-        #expect(userBatch?.removedOutboxClientMessageIds == ["shared-client-id"])
+        #expect(userBatch?.removedOutboxMatches == [LocalOutboxRemoval(sessionKey: userEcho.chatJid, clientMessageId: "shared-client-id")])
+        #expect(userBatch?.removedOutboxClientMessageIds.isEmpty == true)
 
         // Reports with local-/pending-/reply- server IDs are non-ephemeral and must still persist.
         for prefixedId in ["local-report-1", "pending-report-2", "reply-report-3"] {
@@ -682,8 +683,94 @@ struct EventRouterTests {
                 cursorUpdate: nil
             )
             #expect(batch?.messageBatches.first?.messages.map(\.id) == [prefixedId])
+            #expect(batch?.removedOutboxMatches.isEmpty == true)
             #expect(batch?.removedOutboxClientMessageIds.isEmpty == true)
         }
+    }
+
+    @Test("Foreign-session user echo sharing clientMessageId never deletes another session's SQLite outbox entry")
+    func foreignSessionEchoPreservesSQLiteOutboxEntry() async throws {
+        let identity = try AccountIdentityKey(serverURL: "https://claw.example", userId: "u1")
+        let localStore = try LocalStore.openInMemory(account: identity)
+        defer { try? localStore.close() }
+        let router = EventRouter(localStore: localStore)
+        let sessionA = "web:main#agent:a"
+        let sessionB = "web:main#agent:b"
+        let outboxEntry = LocalOutboxEntry(
+            clientMessageId: "cid-cross",
+            sessionKey: sessionA,
+            content: "pending in A",
+            timestamp: "2026-12-28T00:00:00Z"
+        )
+        router.enqueueOutboxUpsert(outboxEntry)
+        await router.drainPendingWrites()
+        #expect(try await localStore.reader.fetchOutbox().map(\.clientMessageId) == ["cid-cross"])
+
+        let foreignEcho = ChatMessage(
+            id: "srv-b-echo", chatJid: sessionB, sender: "u1", senderName: "Me",
+            content: "echo in B", timestamp: "2026-12-28T00:00:01Z",
+            isFromMe: false, clientMessageId: "cid-cross"
+        )
+        _ = try await router.route(frame: SequencedSocketFrame(event: .newMessage(chatJid: sessionB, message: foreignEcho)))
+        await router.drainPendingWrites()
+        #expect(try await localStore.reader.fetchOutbox().map(\.clientMessageId) == ["cid-cross"])
+
+        let sameSessionEcho = ChatMessage(
+            id: "srv-a-echo", chatJid: sessionA, sender: "u1", senderName: "Me",
+            content: "pending in A", timestamp: "2026-12-28T00:00:02Z",
+            isFromMe: false, clientMessageId: "cid-cross"
+        )
+        _ = try await router.route(frame: SequencedSocketFrame(event: .newMessage(chatJid: sessionA, message: sameSessionEcho)))
+        await router.drainPendingWrites()
+        #expect(try await localStore.reader.fetchOutbox().isEmpty)
+    }
+
+    @Test("Gap recovery persists buffered agent_status removal in SQLite and preserves pending-removal workspace history")
+    func gapRecoveryPersistsAgentStatusRemovalAndPendingRemovalDowngradesReplacement() async throws {
+        let wsJid = "web:main"
+        let identity = try AccountIdentityKey(serverURL: "https://claw.example", userId: "u1")
+        let localStore = try LocalStore.openInMemory(account: identity)
+        defer { try? localStore.close() }
+        let router = EventRouter(localStore: localStore)
+        let session = SessionInfo(id: "gap-victim", name: "Victim", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:01:00Z")
+        let sessionKey = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: "gap-victim")
+        try await router.commitWorkspacesAndSessions(
+            workspaces: [WorkspaceGroup(jid: wsJid, name: "Main", folder: "main", isHome: true)],
+            sessions: [LocalSessionRow(workspaceJid: wsJid, session: session, updatedAt: Date())]
+        )
+        try await router.commitMessagesPage(
+            sessionKey: sessionKey,
+            messages: [ChatMessage(id: "m1", chatJid: sessionKey, sender: "u1", senderName: "Me", content: "hi", timestamp: "2026-12-28T00:01:00Z", isFromMe: false, ingestSequence: 1)]
+        )
+
+        // Blocker #2: While `gap-victim` has an unresolved pending removal, a replacement commit
+        // for `wsJid` must downgrade to upsert-only and NOT cascade-delete `gap-victim`'s messages.
+        router.pendingRemovalKeys.insert(sessionKey)
+        router.enqueueWorkspacesAndSessionsCommit(
+            workspaces: nil,
+            sessions: [LocalSessionRow(workspaceJid: wsJid, session: session, updatedAt: Date())],
+            replacedWorkspaceJids: [wsJid],
+            sinceSessionMutationRevision: router.currentSessionMutationRevision()
+        )
+        router.pendingRemovalKeys.remove(sessionKey)
+        await router.drainPendingWrites()
+        #expect((try await localStore.reader.fetchMessages(sessionKey: sessionKey)).map(\.id) == ["m1"])
+
+        // Blocker #1: Establish cursor=1, then trigger a sequence gap with an `agent_status` removal at seq=5.
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 1, streamId: "s1", event: .newMessage(
+            chatJid: sessionKey,
+            message: ChatMessage(id: "m2", chatJid: sessionKey, sender: "u1", senderName: "Me", content: "seed", timestamp: "2026-12-28T00:01:01Z", isFromMe: false, ingestSequence: 2)
+        )))
+        let removeEvent = AgentStatusEvent(workspaceJid: wsJid, agentId: "gap-victim", status: "idle", resultSummary: "__removed__")
+        let gapClass = try await router.route(frame: SequencedSocketFrame(seq: 5, streamId: "s1", event: .agentStatus(removeEvent)))
+        if case .gap = gapClass {} else { Issue.record("Expected gap classification") }
+        _ = try await router.performResyncBackfill(
+            sessions: [],
+            fetchPage: { _, _ in ResyncBackfillPage(messages: [], hasMore: false) }
+        )
+        await router.drainPendingWrites()
+        #expect((try await localStore.reader.fetchSessions()).first(where: { $0.session.id == "gap-victim" }) == nil)
+        #expect(try await localStore.reader.fetchSyncState().cursor == 5)
     }
 
     @Test("Pending router removal blocks equal-revision REST upsert and retires completed removal records")

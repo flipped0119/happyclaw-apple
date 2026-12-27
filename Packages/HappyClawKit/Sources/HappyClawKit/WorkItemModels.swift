@@ -133,7 +133,7 @@ public struct WorkItemEvent: Codable, Sendable, Identifiable, Equatable, Hashabl
             id = integer
         } else {
             let number = try c.decode(Double.self, forKey: .id)
-            guard number.isFinite, let integer = Int(exactly: number.rounded(.towardZero)) else {
+            guard number.isFinite, let integer = Int(exactly: number) else {
                 throw DecodingError.dataCorruptedError(forKey: .id, in: c, debugDescription: "Invalid event id")
             }
             id = integer

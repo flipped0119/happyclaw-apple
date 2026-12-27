@@ -47,6 +47,9 @@ extension HappyClawAPIClient {
         guard let bundledSessions else { return [] }
         var authoritative: Set<String> = []
         for (jid, sessions) in bundledSessions where (droppedCounts[jid] ?? 1) == 0 {
+            let hasValidUniqueIds = Set(sessions.map(\.id)).count == sessions.count
+                && sessions.allSatisfy { !$0.id.isEmpty }
+            guard hasValidUniqueIds else { continue }
             if let page = pages?[jid] {
                 if page.hasMore || page.total <= sessions.count { authoritative.insert(jid) }
             } else {
@@ -67,7 +70,12 @@ extension HappyClawAPIClient {
         let baseOffset = offset ?? 0
         let reportedTotal = total ?? (baseOffset + items.count)
         let hasMore = hasMoreFlag ?? (reportedTotal > baseOffset + items.count)
-        let authoritative = raw != nil && resilient.droppedCount == 0 && (hasMore || reportedTotal <= baseOffset + items.count)
+        let hasValidUniqueIds = Set(items.map(\.id)).count == items.count
+            && items.allSatisfy { !$0.id.isEmpty }
+        let authoritative = raw != nil
+            && resilient.droppedCount == 0
+            && hasValidUniqueIds
+            && (hasMore || reportedTotal <= baseOffset + items.count)
         return SessionsPage(sessions: items, total: reportedTotal, hasMore: hasMore, isAuthoritativeSnapshot: authoritative)
     }
 }
