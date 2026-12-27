@@ -615,6 +615,11 @@ struct StreamingTurnWorkflowQueuedTests {
             runs: [ActiveRunEntry(chatJid: key, runId: "run-revive", startedAt: futureTs)],
             queuedChatJids: [], usageLimitWaits: []
         ))
+        // Sparse task_updated arriving before stream_snapshot must preserve synthetic provenance so snapshot still revives
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "task_updated", taskId: "wf-revive", summary: "Reconnected", runId: "run-revive")
+        ))
         store.handleSocketEvent(.streamSnapshot(
             chatJid: key, runId: "run-revive",
             snapshot: StreamSnapshotPayload(
@@ -630,7 +635,9 @@ struct StreamingTurnWorkflowQueuedTests {
             )
         ))
         #expect(scene.activeWorkflowRuns.first?.status == "running")
+        #expect(scene.activeWorkflowRuns.first?.completedAt == nil)
         #expect(scene.activeWorkflowRuns.first?.agents.first(where: { $0.agentId == "ag-1" })?.state == "done")
         #expect(scene.activeWorkflowRuns.first?.agents.first(where: { $0.agentId == "ag-2" })?.state == "running")
+        #expect(scene.activeWorkflowRuns.first?.agents.first(where: { $0.agentId == "ag-2" })?.completedAt == nil)
     }
 }

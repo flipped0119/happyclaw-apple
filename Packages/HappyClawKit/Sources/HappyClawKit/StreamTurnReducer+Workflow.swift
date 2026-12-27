@@ -175,7 +175,9 @@ extension StreamTurnReducer {
         }
 
         let previousTaskId = existingIndex.map { workflowRuns[$0].taskId }
-        let existingWasTerminal = existingIndex.map { WorkflowRunSnapshot.isTerminalStatus(workflowRuns[$0].status) } ?? false
+        let existingWasTerminal = existingIndex.map {
+            WorkflowRunSnapshot.isTerminalStatus(workflowRuns[$0].status) && !workflowRuns[$0].isSyntheticallySettled
+        } ?? false
         let isDistinctExecution: Bool = {
             guard let idx = existingIndex,
                   let existingRunId = WorkflowRunSnapshot.nonBlank(workflowRuns[idx].runId),
@@ -226,7 +228,8 @@ extension StreamTurnReducer {
                 error: existing.error,
                 toolUseId: existing.toolUseId ?? resolvedToolUseId,
                 phases: existing.phases,
-                agents: existing.agents
+                agents: existing.agents,
+                isSyntheticallySettled: existing.isSyntheticallySettled
             )
         } else {
             let initialSummary = WorkflowRunSnapshot.nonBlank(event.summary)
@@ -361,6 +364,9 @@ extension StreamTurnReducer {
                 at: completedAt ?? nowMs
             )
             : baseRun.agents
+        let resolvedSyntheticallySettled = WorkflowRunSnapshot.isTerminalStatus(status)
+            && !isTerminalEvent
+            && baseRun.isSyntheticallySettled
 
         let updated = WorkflowRunSnapshot(
             taskId: baseRun.taskId,
@@ -377,7 +383,8 @@ extension StreamTurnReducer {
             error: error,
             toolUseId: baseRun.toolUseId,
             phases: baseRun.phases,
-            agents: resolvedAgents
+            agents: resolvedAgents,
+            isSyntheticallySettled: resolvedSyntheticallySettled
         )
 
         if let idx = existingIndex {
@@ -418,7 +425,9 @@ extension StreamTurnReducer {
                     workflowLastLiveWriteAt[previousTaskId].map { $0 > req }
                 } ?? false
                 let merged: WorkflowRunSnapshot
-                if workflowHasNewerLiveWrite {
+                let existingIsRevivableSynthetic = workflowRuns[idx].isSyntheticallySettled
+                    && WorkflowRunSnapshot.isActiveStatus(incoming.status)
+                if workflowHasNewerLiveWrite && !existingIsRevivableSynthetic {
                     merged = WorkflowRunSnapshot.merge(
                         existing: incoming,
                         incoming: workflowRuns[idx],

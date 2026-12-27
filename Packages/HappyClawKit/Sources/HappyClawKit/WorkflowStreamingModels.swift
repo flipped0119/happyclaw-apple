@@ -576,7 +576,8 @@ extension WorkflowRunSnapshot {
             error: resolvedError,
             toolUseId: nonBlank(incoming.toolUseId) ?? nonBlank(fallbackToolUseId) ?? existing.toolUseId,
             phases: !incoming.phases.isEmpty ? incoming.phases : existing.phases,
-            agents: settledAgents
+            agents: settledAgents,
+            isSyntheticallySettled: existing.isSyntheticallySettled && !incomingIsTerminal && !revivingSynthetic
         )
     }
 
@@ -660,6 +661,11 @@ extension WorkflowRunSnapshot {
         let resolvedState = incomingWinsState ? incoming.state : existing.state
         let resolvedInferred = incomingWinsState ? incoming.inferredTerminalState : existing.inferredTerminalState
 
+        let revivingInferredAgent = existing.inferredTerminalState && isActiveAgentState(resolvedState)
+        let resolvedAgentCompletedAt = revivingInferredAgent
+            ? incoming.completedAt
+            : (incoming.completedAt ?? existing.completedAt)
+
         return WorkflowAgentSnapshot(
             index: incoming.hasExplicitIndex ? incoming.index : existing.index,
             label: nonBlank(incoming.label) ?? existing.label,
@@ -671,7 +677,7 @@ extension WorkflowRunSnapshot {
             state: resolvedState,
             queuedAt: earliestTimestamp(existing.queuedAt, incoming.queuedAt),
             startedAt: earliestTimestamp(existing.startedAt, incoming.startedAt),
-            completedAt: incoming.completedAt ?? existing.completedAt,
+            completedAt: resolvedAgentCompletedAt,
             attempt: maxOptionalInt(existing.attempt, incoming.attempt),
             lastToolName: nonBlank(incoming.lastToolName) ?? nonBlank(existing.lastToolName),
             lastToolSummary: nonBlank(incoming.lastToolSummary) ?? nonBlank(existing.lastToolSummary),
