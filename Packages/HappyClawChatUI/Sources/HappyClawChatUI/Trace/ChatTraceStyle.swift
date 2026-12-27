@@ -67,15 +67,3 @@ extension View {
         modifier(ChatTraceContainer(highlighted: highlighted, translucent: translucent, horizontal: horizontal, top: top, bottom: bottom))
     }
 }
-
-extension ToolbarContent {
-    /// Mac: no shared glass capsule behind the items (plain glyphs, as in Mail and NetNewsWire).
-    @ToolbarContentBuilder
-    public func hcPlainToolbarGlyphsOnMac() -> some ToolbarContent {
-        if #available(iOS 26, macOS 26, *), HCPlatform.isMac {
-            sharedBackgroundVisibility(.hidden)
-        } else {
-            self
-        }
-    }
-}
