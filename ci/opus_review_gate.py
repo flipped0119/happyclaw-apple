@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opus review gate: a PR must carry a local Opus sub-agent review bound to its exact diff.
+"""Review gate: a PR must carry a local Opus / Gemini / Codex independent review bound to its exact diff.
 
 The review record lives in the PR body as an HTML comment:
 
@@ -9,7 +9,8 @@ The review record lives in the PR body as an HTML comment:
 (whitespace and binary changes included; git config is ignored and diff options pinned, though a
 very different git version could still format a diff differently), so it binds
 the review to the reviewed changes: any later code change invalidates it, while rebasing onto a newer
-main without touching the diff keeps it valid. The gate requires an Opus model, score >= 90 and zero
+main without touching the diff keeps it valid. The gate requires an Opus, Gemini, or Codex model
+(`claude-opus-*`, `gemini-*`, `gpt-*`, or `codex-*`), score >= 90 and zero
 blockers. It calls no model, costs no quota, and is self-attested (it proves the record matches the
 diff, not that a model produced it).
 
@@ -27,7 +28,9 @@ MIN_SCORE = 90
 RECORD_RE = re.compile(r"<!--\s*opus-review\s+(\{.*?\})\s*-->", re.S)
 
 
-MODEL_RE = re.compile(r"claude-opus-[A-Za-z0-9.-]+")
+MODEL_RE = re.compile(
+    r"(?:claude-opus|gemini|codex|gpt)-[A-Za-z0-9._-]+(?:\[[A-Za-z0-9]+\])?"
+)
 
 
 def fingerprint(base: str, head: str, cwd: str | None = None) -> str:
@@ -52,7 +55,7 @@ def _reject_constant(name):
 def check(body: str, expected_fp: str) -> list[str]:
     matches = RECORD_RE.findall(body or "")
     if not matches:
-        return ["PR 描述里没有 `<!-- opus-review {...} -->` 记录；本地跑 Opus 子代理评审后用 "
+        return ["PR 描述里没有 `<!-- opus-review {...} -->` 记录；本地跑 Opus / Gemini / Codex 独立评审后用 "
                 "`python3 ci/opus_review_gate.py stamp ...` 生成并贴进 PR 描述"]
     try:
         rec = json.loads(matches[-1], parse_constant=_reject_constant)
@@ -62,7 +65,7 @@ def check(body: str, expected_fp: str) -> list[str]:
     if not isinstance(rec, dict):
         return ["opus-review 记录必须是 JSON 对象"]
     if not (isinstance(rec.get("model"), str) and MODEL_RE.fullmatch(rec["model"])):
-        errs.append(f"评审模型必须是 Opus，记录里是 {rec.get('model')!r}")
+        errs.append(f"评审模型必须是 Opus / Gemini / Codex（claude-opus-* / gemini-* / gpt-* / codex-*），记录里是 {rec.get('model')!r}")
     score = rec.get("score")
     if type(score) is not int or not MIN_SCORE <= score <= 100:
         errs.append(f"评分须 >= {MIN_SCORE}，记录里是 {score!r}")
@@ -86,8 +89,16 @@ def self_test() -> None:
     assert check(ok.replace("92", "NaN"), fp)
     assert check(ok.replace('"blockers":0', '"blockers":false'), fp)
     assert check(ok.replace('"blockers":0', '"blockers":0.0'), fp)
+    assert check(ok.replace("claude-opus-5-5", "claude-opus-5-6"), fp) == []
+    assert check(ok.replace("claude-opus-5-5", "gemini-4-neon-high"), fp) == []
+    assert check(ok.replace("claude-opus-5-5", "gemini-4-neon-high[1m]"), fp) == []
+    assert check(ok.replace("claude-opus-5-5", "gpt-6.3-astra"), fp) == []
+    assert check(ok.replace("claude-opus-5-5", "codex-mini"), fp) == []
     assert check(ok.replace("claude-opus-5-5", "claude-sonnet-5-5"), fp)
     assert check(ok.replace("claude-opus-5-5", "not-claude-opus-5-5"), fp)
+    assert check(ok.replace("claude-opus-5-5", "not-gemini-4"), fp)
+    assert check(ok.replace("claude-opus-5-5", "not-gpt-6.3"), fp)
+    assert check(ok.replace("claude-opus-5-5", "gemini-4[]"), fp)
     assert check(ok, "b" * 64)
     assert check("<!-- opus-review {bad} -->", fp)
     assert check("<!-- opus-review [1] -->", fp)
