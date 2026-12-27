@@ -1,0 +1,138 @@
+import Foundation
+import HappyClawCore
+import HappyClawKit
+
+/// Read live transitions once per directory update, including signals for sessions outside
+/// the loaded page. An archived workspace can still require an answer.
+struct WorkspaceSidebarProjection {
+    let attention: HCWorkspaceAttentionResult
+    let groups: [HCWorkspaceAgentGroup]
+    let archived: [WorkspaceGroup]
+    let showsFilter: Bool
+    let isFiltering: Bool
+    let agentNames: [String: String]
+    private let runningKeys: Set<String>
+    private let candidates: [String: HCWorkspaceAttentionCandidate]
+
+    @MainActor
+    init(store: AppStore, account: AccountSession?, mode: HCWorkspaceSidebarFilterMode, query: String, manualOpen: Bool) {
+        let prefs = account?.workspaceSidebarPrefs
+        let archivedJids = prefs?.archivedJids ?? []
+        let profiles = account?.agentDirectory.profiles ?? []
+        let names = Dictionary(profiles.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        agentNames = names
+        let shared = store.sharedData
+        var waiting = shared.waitingQuestionSessionKeys.union(shared.workItemsStore.waitingAnswerKeys)
+        waiting.formUnion(shared.usageLimitWaits.keys)
+        for (key, failed) in shared.systemRunFailures where failed { waiting.insert(key) }
+        for item in shared.workItemsStore.needsMeItems where WorkItemPolicy.needsPerson(item) {
+            guard let jid = item.workspaceJid else { continue }
+            let key = item.agentId.map { SessionAddress.runtimeJid(workspaceJid: jid, sessionId: $0) }
+            waiting.insert(key ?? jid)
+        }
+        var running = shared.streamingSessionKeys
+        for (key, state) in shared.runnerStates where state == "running" { running.insert(key) }
+        running.subtract(shared.interruptedSessionKeys)
+        running.formUnion(shared.stoppingSessionKeys)
+        let sessions = store.sessionsByWorkspace
+        var matchedSessions = Set<String>()
+        for (jid, rows) in sessions {
+            for row in rows {
+                if row.status == "error" {
+                    waiting.insert(SessionAddress.runtimeJid(workspaceJid: jid, sessionId: row.id))
+                } else if row.isRunning && !shared.hasSyncedActiveRunSnapshot {
+                    let key = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: row.id)
+                    if !shared.interruptedSessionKeys.contains(key), shared.runnerStates[key] != "idle" {
+                        running.insert(key)
+                    }
+                }
+                if !query.isEmpty && (row.name.localizedCaseInsensitiveContains(query)
+                    || row.lastMessagePreview?.localizedCaseInsensitiveContains(query) == true) {
+                    matchedSessions.insert(jid)
+                }
+            }
+        }
+
+        func byWorkspace(_ keys: Set<String>) -> [String: [String]] {
+            Dictionary(grouping: keys.sorted()) { SessionAddress.split($0).workspaceJid }
+        }
+        let waits = byWorkspace(waiting)
+        let unread = byWorkspace(Set(shared.systemUnreadCompletedAt.keys))
+        runningKeys = running
+        let runs = byWorkspace(running)
+        var index: [String: HCWorkspaceAttentionCandidate] = [:]
+        for workspace in store.workspaces {
+            let jid = workspace.jid
+            let targets = waits[jid] ?? unread[jid] ?? runs[jid] ?? []
+            let target = targets.lazy.compactMap { SessionAddress.split($0).sessionId }.first
+            index[jid] = HCWorkspaceAttentionCandidate(
+                workspace: workspace,
+                agentName: workspace.agentProfileId.flatMap { names[$0] } ?? workspace.agentProfileName,
+                targetSessionId: target, waitingCount: waits[jid]?.count ?? 0,
+                unreadCount: unread[jid]?.count ?? 0, isRunning: runs[jid] != nil,
+                isArchived: archivedJids.contains(jid) && HCWorkspaceArchivePartition.canArchive(workspace),
+                lastActivityMs: SidebarActivityCache.milliseconds(workspace.lastMessageTime)
+                    ?? SidebarActivityCache.milliseconds(workspace.addedAt) ?? 0
+            )
+        }
+        candidates = index
+        let result = HCWorkspaceAttentionProjection.project(Array(index.values))
+        attention = result
+        isFiltering = HCWorkspaceSidebarFilterPolicy.isFilterActive(mode: mode, query: query)
+        showsFilter = HCWorkspaceSidebarFilterPolicy.shouldShowFilterBar(
+            totalWorkspaces: store.workspaces.count, hasAttention: !result.isEmpty,
+            mode: mode, query: query, manualOpen: manualOpen
+        )
+        func matches(_ workspace: WorkspaceGroup) -> Bool {
+            let candidate = index[workspace.jid]
+            return HCWorkspaceSidebarFilterPolicy.matches(
+                workspace: workspace, agentName: candidate?.agentName, mode: mode, query: query,
+                isRunning: candidate?.isRunning == true, hasUnreadOrAttention: candidate?.primarySignal != nil,
+                sessionMatchesQuery: matchedSessions.contains(workspace.jid)
+            )
+        }
+        let partition = HCWorkspaceArchivePartition.partition(
+            workspaces: store.workspaces, archivedJids: archivedJids,
+            isSearching: !query.isEmpty, matchesSearch: matches
+        )
+        groups = HCWorkspaceTopNFolding.groupByAgent(partition.active.filter(matches))
+        archived = query.isEmpty ? partition.archived.filter(matches) : partition.matchingArchived
+    }
+
+    func matchesWorkspaceHeader(_ workspace: WorkspaceGroup, query: String) -> Bool {
+        HCWorkspaceSidebarFilterPolicy.matches(
+            workspace: workspace, agentName: candidates[workspace.jid]?.agentName, mode: .all,
+            query: query, isRunning: false, hasUnreadOrAttention: false
+        )
+    }
+
+    func isRunningOrStopping(_ jid: String, session: SessionInfo) -> Bool {
+        runningKeys.contains(SessionAddress.runtimeJid(workspaceJid: jid, sessionId: session.id))
+    }
+
+    func slice(_ group: HCWorkspaceAgentGroup, selected: String?, showAll: Bool) -> HCWorkspaceTopNSlice {
+        HCWorkspaceTopNFolding.slice(
+            workspaces: group.workspaces, selectedWorkspaceJid: selected,
+            isRunning: { candidates[$0]?.isRunning == true },
+            hasUnreadOrAttention: { candidates[$0]?.primarySignal != nil },
+            showAll: showAll, isFiltering: isFiltering,
+            activityTimestampMs: { candidates[$0.jid]?.lastActivityMs ?? 0 }
+        )
+    }
+}
+
+/// Cache only timestamps, never account data. Invalid dates still fall back to the added date.
+@MainActor
+private enum SidebarActivityCache {
+    private static var values: [String: Int64] = [:]
+
+    static func milliseconds(_ timestamp: String?) -> Int64? {
+        guard let timestamp else { return nil }
+        if let value = values[timestamp] { return value }
+        guard let date = HCISO8601.date(from: timestamp) else { return nil }
+        let value = Int64((date.timeIntervalSince1970 * 1_000).rounded())
+        if values.count >= 512 { values.removeAll(keepingCapacity: true) }
+        values[timestamp] = value
+        return value
+    }
+}

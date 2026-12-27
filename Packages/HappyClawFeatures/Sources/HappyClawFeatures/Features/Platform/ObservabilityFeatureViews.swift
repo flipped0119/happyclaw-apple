@@ -41,29 +41,20 @@ struct UsageBillingFeatureView: View {
                     let maxTotal = max(1, usage.byModel.map(\.totalTokens).max() ?? 1)
                     Section("分模型用量分布") {
                         ForEach(usage.byModel) { stat in
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Text(stat.model)
-                                        .font(.subheadline.weight(.semibold))
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Text(formattedNumber(stat.totalTokens))
-                                        .font(.caption.weight(.semibold).monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                                ProgressView(value: Double(stat.totalTokens) / Double(maxTotal))
-                                    .tint(palette.accent)
-                                HStack {
-                                    Text("输入 \(formattedNumber(stat.inputTokens)) · 输出 \(formattedNumber(stat.outputTokens))")
-                                    Spacer()
-                                    if let cost = stat.costUSD {
-                                        Text(String(format: "$%.2f", cost))
-                                    }
-                                }
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            }
-                            .padding(.vertical, 3)
+                            usageRow(title: stat.model, input: stat.inputTokens, output: stat.outputTokens,
+                                     cost: stat.costUSD, maxTotal: maxTotal)
+                        }
+                    }
+                }
+                if !usage.bySource.isEmpty {
+                    let maxTotal = max(1, usage.bySource.map(\.totalTokens).max() ?? 1)
+                    Section("分来源用量分布") {
+                        ForEach(usage.bySource) { stat in
+                            usageRow(
+                                title: MemoryAutoDreamBannerPresentation.usageSourceDisplayName(stat.source),
+                                input: stat.inputTokens, output: stat.outputTokens,
+                                cost: stat.costUSD, maxTotal: maxTotal
+                            )
                         }
                     }
                 }
@@ -82,6 +73,35 @@ struct UsageBillingFeatureView: View {
         .navigationTitle("用量与计费")
         .task(id: account?.id) { await model.load(for: account) }
         .refreshable { await model.load(for: account, force: true) }
+    }
+
+    private func usageRow(title: String, input: Int, output: Int, cost: Double?, maxTotal: Int) -> some View {
+        let total = input + output
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                    .hcFont(.meta, weight: .semibold)
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                Spacer()
+                Text(formattedNumber(total))
+                    .hcFont(.caption, weight: .semibold)
+                    .monospacedDigit()
+                    .foregroundStyle(palette.textSecondary)
+            }
+            ProgressView(value: Double(total) / Double(maxTotal))
+                .tint(palette.accent)
+            HStack {
+                Text("输入 \(formattedNumber(input)) · 输出 \(formattedNumber(output))")
+                Spacer()
+                if let cost {
+                    Text(String(format: "$%.2f", cost))
+                }
+            }
+            .hcFont(.micro)
+            .foregroundStyle(palette.textSecondary)
+        }
+        .padding(.vertical, 3)
     }
 
     private func formattedNumber(_ n: Int) -> String {

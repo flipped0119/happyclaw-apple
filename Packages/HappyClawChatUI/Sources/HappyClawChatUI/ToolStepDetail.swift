@@ -24,7 +24,7 @@ public struct ToolStepDetail: View {
                 .frame(maxWidth: .infinity, alignment: .leading).padding()
             }
             .textSelection(.enabled)
-            .navigationTitle(step.toolName ?? step.title ?? "步骤详情")
+            .navigationTitle(HCToolActivityDescriber.toolDisplayTitle(for: step.toolName) ?? step.toolName ?? step.title ?? "步骤详情")
             .toolbar {
                 HCSheetClose(doneOnMac: true) { dismiss() }
                 ToolbarItem(placement: .primaryAction) {

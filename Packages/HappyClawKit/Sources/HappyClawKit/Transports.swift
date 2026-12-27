@@ -65,6 +65,10 @@ public enum EventTransportFrame: Sendable, Equatable {
 /// (typically `CancellationError` or a transport error) so `EventFrameSequence` exits promptly
 /// when the client disconnects or reconnects.
 public protocol EventTransportConnection: Sendable {
+    /// RFC 6455 close status code reported by the remote peer when the connection closed
+    /// (e.g. `1001` Going Away, `1008` Policy Violation, `4001` auth error), or `nil` when
+    /// the close was client-initiated or carried no peer close frame.
+    var closeCode: Int? { get }
     func open() async throws
     func receive() async throws -> EventTransportFrame
     func sendPing() async throws
@@ -73,6 +77,7 @@ public protocol EventTransportConnection: Sendable {
 }
 
 public extension EventTransportConnection {
+    var closeCode: Int? { nil }
     func sendPing() async throws {}
     func probePing(timeout: Duration) async throws { try await sendPing() }
     var frames: EventFrameSequence { EventFrameSequence(connection: self) }

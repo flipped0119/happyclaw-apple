@@ -1,5 +1,7 @@
 import Foundation
 import HappyClawChatUI
+import HappyClawDesignSystem
+import HappyClawSession
 import Testing
 import HappyClawCore
 import HappyClawDemo
@@ -234,6 +236,26 @@ struct FileAttachmentPreviewTests {
         #expect(parsed.headers == ["colA", "colB"])
         #expect(parsed.rows == [["1", "2"]])
         #expect(captured.all.contains { $0.url?.path.contains("/files/download/") == true })
+
+        // Standalone .mmd / .mermaid files load via UTF-8 /files/download/ (not /files/content/).
+        let mermaidCaptured = CapturedRequests()
+        transport.statusBodyHandler = { req in
+            mermaidCaptured.append(req)
+            if req.url?.path.contains("/files/content/") == true {
+                return (400, #"{"error":"File type not supported for content reading"}"#)
+            }
+            return (200, "flowchart LR\n  A --> B")
+        }
+        let mmdTarget = try #require(store.reviewTarget(path: "diagrams/arch.mmd"))
+        let mmdText = try #require(await store.readReviewText(mmdTarget))
+        #expect(mmdText == "flowchart LR\n  A --> B")
+        let mermaidTarget = try #require(store.reviewTarget(path: "diagrams/flow.mermaid"))
+        let mermaidText = try #require(await store.readReviewText(mermaidTarget))
+        #expect(mermaidText == "flowchart LR\n  A --> B")
+        let mermaidPaths = mermaidCaptured.all.compactMap { $0.url?.path }
+        #expect(mermaidPaths.count == 2)
+        #expect(mermaidPaths.allSatisfy { $0.contains("/files/download/") })
+        #expect(!mermaidPaths.contains { $0.contains("/files/content/") })
     }
 
     @Test("Failed file download (404/401/500) records user-facing error and recovers on retry")
@@ -671,5 +693,18 @@ struct FileAttachmentPreviewTests {
         let (_, jsonResp) = try await hub.send(jsonReq)
         #expect(csvResp.statusCode == 200)
         #expect(jsonResp.statusCode == 200)
+    }
+
+    @Test("Account teardown purges WorkspaceChunkHighlightCache to prevent cross-account memory leakage")
+    func accountTeardownPurgesWorkspaceChunkHighlightCache() async {
+        let store = makeStore()
+        let palette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false)
+        let sample = "let secretToken = \"account-a-only-\(UUID().uuidString)\""
+
+        _ = WorkspaceChunkHighlightCache.shared.highlighted(text: sample, language: "swift", palette: palette)
+        #expect(WorkspaceChunkHighlightCache.shared.contains(text: sample, language: "swift", palette: palette))
+
+        _ = store.prepareForSessionClose(reason: .signOut())
+        #expect(!WorkspaceChunkHighlightCache.shared.contains(text: sample, language: "swift", palette: palette))
     }
 }

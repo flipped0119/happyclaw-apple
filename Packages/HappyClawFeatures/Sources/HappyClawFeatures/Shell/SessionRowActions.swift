@@ -14,72 +14,147 @@ struct SessionRowActions: ViewModifier {
     @Binding var isConfirmingStopTask: Bool
 
     func body(content: Content) -> some View {
-        if let worker = state.worker {
-            workerActions(content, worker: worker)
-        } else {
-            conversationActions(content)
-        }
-    }
-
-    private func workerActions(_ content: Content, worker: SessionRowWorkerInfo) -> some View {
-        let canStop = worker.canStop && worker.itemId != nil && callbacks.onStopWorkItem != nil
-        return content
+        let worker = state.worker
+        let canStopWorker = worker.map { $0.canStop && $0.itemId != nil && callbacks.onStopWorkItem != nil } ?? false
+        content
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                // A worker pinned before it was folded can still be unpinned; none is pinned anew.
-                if state.isPinned {
+                if worker != nil {
+                    // A worker pinned before it was folded can still be unpinned; none is pinned anew.
+                    if state.isPinned {
+                        Button {
+                            callbacks.onTogglePin(state)
+                        } label: {
+                            Label("取消置顶", systemImage: "pin.slash.fill")
+                        }
+                        .tint(.orange)
+                    }
+                } else {
                     Button {
                         callbacks.onTogglePin(state)
                     } label: {
-                        Label("取消置顶", systemImage: "pin.slash.fill")
+                        Label(
+                            state.isPinned ? "取消置顶" : "置顶",
+                            systemImage: state.isPinned ? "pin.slash.fill" : "pin.fill"
+                        )
                     }
                     .tint(.orange)
                 }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                if canStop {
-                    Button {
-                        isConfirmingStopTask = true
-                    } label: {
-                        Label(worker.isBusy ? "处理中" : "停止", systemImage: "stop.circle.fill")
+                if let worker {
+                    if canStopWorker {
+                        Button {
+                            isConfirmingStopTask = true
+                        } label: {
+                            Label(worker.isBusy ? "处理中" : "停止", systemImage: "stop.circle.fill")
+                        }
+                        .tint(.red)
+                        .disabled(worker.isBusy)
                     }
-                    .tint(.red)
-                    .disabled(worker.isBusy)
+                } else {
+                    if state.isActiveOrStopping {
+                        Button {
+                            callbacks.onInterrupt(state)
+                        } label: {
+                            Label(state.isStopping ? "停止中" : "中断", systemImage: "stop.circle.fill")
+                        }
+                        .tint(.red)
+                        .disabled(state.isStopping)
+                    }
+                    Button(role: .destructive) {
+                        callbacks.onDelete(state)
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                    }
+                    Button {
+                        callbacks.onRename(state)
+                    } label: {
+                        Label("重命名", systemImage: "pencil")
+                    }
+                    .tint(.indigo)
                 }
             }
             .contextMenu {
-                if canStop {
-                    Button(role: .destructive) {
-                        isConfirmingStopTask = true
-                    } label: {
-                        Label(worker.isBusy ? "处理中…" : "停止任务", systemImage: "stop.circle")
+                if let worker {
+                    if canStopWorker {
+                        Button(role: .destructive) {
+                            isConfirmingStopTask = true
+                        } label: {
+                            Label(worker.isBusy ? "处理中…" : "停止任务", systemImage: "stop.circle")
+                        }
+                        .disabled(worker.isBusy)
                     }
-                    .disabled(worker.isBusy)
-                }
-                if state.isPinned {
+                    if state.isPinned {
+                        Button {
+                            callbacks.onTogglePin(state)
+                        } label: {
+                            Label("取消置顶", systemImage: "pin.slash")
+                        }
+                    }
+                    Button {
+                        callbacks.onToggleUnread(state)
+                    } label: {
+                        Label(state.isUnread ? "标为已读" : "标为未读", systemImage: state.isUnread ? "envelope.open" : "envelope.badge")
+                    }
+                    if state.workspaceTag != nil {
+                        Button {
+                            callbacks.onOpenWorkspace(state)
+                        } label: {
+                            Label("打开所在工作区", systemImage: "folder")
+                        }
+                    }
+                    if let onOpenWorkItemQueue = callbacks.onOpenWorkItemQueue {
+                        Divider()
+                        Button {
+                            onOpenWorkItemQueue()
+                        } label: {
+                            Label("查看全部后台任务", systemImage: "square.stack.3d.up")
+                        }
+                    }
+                } else {
+                    if state.isActiveOrStopping {
+                        Button {
+                            callbacks.onInterrupt(state)
+                        } label: {
+                            Label(state.isStopping ? "正在停止…" : "中断当前生成", systemImage: "stop.circle")
+                        }
+                        .disabled(state.isStopping)
+                        Divider()
+                    }
                     Button {
                         callbacks.onTogglePin(state)
                     } label: {
-                        Label("取消置顶", systemImage: "pin.slash")
+                        Label(state.isPinned ? "取消置顶" : "置顶", systemImage: state.isPinned ? "pin.slash" : "pin")
                     }
-                }
-                Button {
-                    callbacks.onToggleUnread(state)
-                } label: {
-                    Label(state.isUnread ? "标为已读" : "标为未读", systemImage: state.isUnread ? "envelope.open" : "envelope.badge")
-                }
-                if state.workspaceTag != nil {
                     Button {
-                        callbacks.onOpenWorkspace(state)
+                        callbacks.onRename(state)
                     } label: {
-                        Label("打开所在工作区", systemImage: "folder")
+                        Label("重命名", systemImage: "pencil")
                     }
-                }
-                if let onOpenWorkItemQueue = callbacks.onOpenWorkItemQueue {
+                    Button {
+                        callbacks.onToggleUnread(state)
+                    } label: {
+                        Label(state.isUnread ? "标为已读" : "标为未读", systemImage: state.isUnread ? "envelope.open" : "envelope.badge")
+                    }
+                    if state.workspaceTag != nil {
+                        Button {
+                            callbacks.onOpenWorkspace(state)
+                        } label: {
+                            Label("打开所在工作区", systemImage: "folder")
+                        }
+                    }
+                    if !state.isWorkspaceReadOnly, state.isImBindable, let onBindIm = callbacks.onBindIm {
+                        Button {
+                            onBindIm(state)
+                        } label: {
+                            Label("飞书 / IM 绑定", systemImage: "paperplane")
+                        }
+                    }
                     Divider()
-                    Button {
-                        onOpenWorkItemQueue()
+                    Button(role: .destructive) {
+                        callbacks.onDelete(state)
                     } label: {
-                        Label("查看全部后台任务", systemImage: "square.stack.3d.up")
+                        Label("删除", systemImage: "trash")
                     }
                 }
             }
@@ -89,7 +164,7 @@ struct SessionRowActions: ViewModifier {
                 titleVisibility: .visible
             ) {
                 Button("停止任务", role: .destructive) {
-                    if let itemId = worker.itemId {
+                    if let itemId = state.worker?.itemId {
                         HCHaptics.medium()
                         callbacks.onStopWorkItem?(itemId)
                     }
@@ -97,89 +172,6 @@ struct SessionRowActions: ViewModifier {
                 Button("取消", role: .cancel) {}
             } message: {
                 Text("将中止该 Worker 会话的执行并标记任务为已停止。")
-            }
-    }
-
-    private func conversationActions(_ content: Content) -> some View {
-        content
-            .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                Button {
-                    callbacks.onTogglePin(state)
-                } label: {
-                    Label(
-                        state.isPinned ? "取消置顶" : "置顶",
-                        systemImage: state.isPinned ? "pin.slash.fill" : "pin.fill"
-                    )
-                }
-                .tint(.orange)
-            }
-            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                if state.isActiveOrStopping {
-                    Button {
-                        callbacks.onInterrupt(state)
-                    } label: {
-                        Label(state.isStopping ? "停止中" : "中断", systemImage: "stop.circle.fill")
-                    }
-                    .tint(.red)
-                    .disabled(state.isStopping)
-                }
-                Button(role: .destructive) {
-                    callbacks.onDelete(state)
-                } label: {
-                    Label("删除", systemImage: "trash")
-                }
-                Button {
-                    callbacks.onRename(state)
-                } label: {
-                    Label("重命名", systemImage: "pencil")
-                }
-                .tint(.indigo)
-            }
-            .contextMenu {
-                if state.isActiveOrStopping {
-                    Button {
-                        callbacks.onInterrupt(state)
-                    } label: {
-                        Label(state.isStopping ? "正在停止…" : "中断当前生成", systemImage: "stop.circle")
-                    }
-                    .disabled(state.isStopping)
-                    Divider()
-                }
-                Button {
-                    callbacks.onTogglePin(state)
-                } label: {
-                    Label(state.isPinned ? "取消置顶" : "置顶", systemImage: state.isPinned ? "pin.slash" : "pin")
-                }
-                Button {
-                    callbacks.onRename(state)
-                } label: {
-                    Label("重命名", systemImage: "pencil")
-                }
-                Button {
-                    callbacks.onToggleUnread(state)
-                } label: {
-                    Label(state.isUnread ? "标为已读" : "标为未读", systemImage: state.isUnread ? "envelope.open" : "envelope.badge")
-                }
-                if state.workspaceTag != nil {
-                    Button {
-                        callbacks.onOpenWorkspace(state)
-                    } label: {
-                        Label("打开所在工作区", systemImage: "folder")
-                    }
-                }
-                if !state.isWorkspaceReadOnly, state.isImBindable, let onBindIm = callbacks.onBindIm {
-                    Button {
-                        onBindIm(state)
-                    } label: {
-                        Label("飞书 / IM 绑定", systemImage: "paperplane")
-                    }
-                }
-                Divider()
-                Button(role: .destructive) {
-                    callbacks.onDelete(state)
-                } label: {
-                    Label("删除", systemImage: "trash")
-                }
             }
     }
 }

@@ -5,9 +5,11 @@ import HappyClawDesignTokens
 import HappyClawKit
 
 extension SessionsListContentView {
-    private var workspaceDirectoryFlatRows: [HCWorkspaceDirectoryRow] {
+    private func workspaceDirectoryFlatRows(
+        _ workspaces: [WorkspaceGroup], projection: WorkspaceSidebarProjection
+    ) -> [HCWorkspaceDirectoryRow] {
         HCWorkspaceDirectoryLayout.rows(
-            workspaces: filteredWorkspaces,
+            workspaces: workspaces,
             sessionsByWorkspace: store.sessionsByWorkspace,
             trimmedQuery: trimmedQuery,
             isLoadingSessions: store.isLoadingSessions,
@@ -17,10 +19,7 @@ extension SessionsListContentView {
             unloadedSessionCount: { store.unloadedSessionCount(in: $0) },
             foldsIdleWhenCollapsed: usesCardFeed,
             // Live run state, not the list payload's status: header dot and fold agree.
-            isRunning: { wsJid, session in
-                store.isSessionRunning(workspaceJid: wsJid, sessionId: session.id)
-                    || store.isSessionStopping(workspaceJid: wsJid, sessionId: session.id)
-            },
+            isRunning: projection.isRunningOrStopping,
             // Folding hides only idle sessions: anything that wants attention stays out.
             keepsVisibleWhenFolded: { wsJid, session in
                 if scene.selectedWorkspaceJid == wsJid && scene.selectedSessionId == session.id { return true }
@@ -32,7 +31,8 @@ extension SessionsListContentView {
                     || shared.systemRunFailures[key] == true
                     || shared.usageLimitWaits[key] != nil
                     || shared.systemUnreadCompletedAt[key] != nil
-            }
+            },
+            isWorkspaceMatchedByQuery: { projection.matchesWorkspaceHeader($0, query: trimmedQuery) }
         )
     }
 
@@ -47,59 +47,136 @@ extension SessionsListContentView {
         }
     }
 
-    /// Classic collapsible workspace-tree directory mode (1-tap toggleable from the top toolbar).
-    /// Renders workspace headers and expanded sessions as sibling `List` rows (rather than nesting
-    /// child rows inside a `DisclosureGroup` with `.swipeActions`), so SwiftUI never merges workspace
-    /// swipe actions onto child session rows.
     @ViewBuilder
     var workspaceDirectorySections: some View {
-        if filteredWorkspaces.isEmpty {
-            Section {
-                if !trimmedQuery.isEmpty {
-                    ContentUnavailableView.search(text: searchText)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+        let projection = WorkspaceSidebarProjection(
+            store: store, account: scene.accountSession, mode: directoryFilterMode,
+            query: trimmedQuery, manualOpen: directoryFilterBarManualOpen
+        )
+        if trimmedQuery.isEmpty {
+            WorkspaceAttentionSectionView(result: projection.attention, prefs: workspaceSidebarPrefs) { item in
+                if let sessionId = item.targetSessionId {
+                    openSession(workspaceJid: item.id, sessionId: sessionId)
                 } else {
-                    ContentUnavailableView(
-                        "暂无工作区",
-                        systemImage: "bubble.left.and.text.bubble.right",
-                        description: Text("点击右上角新建工作区，立即开始与 HappyClaw 对话。")
-                    )
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                    if item.isArchived { archivedSectionExpanded = true }
+                    if !scene.isWorkspaceExpanded(item.id) { scene.toggleWorkspaceExpanded(item.id) }
                 }
             }
-        } else if usesCardFeed {
-            // One inset card per workspace, its header as plain text above the card.
-            let groups = HCWorkspaceDirectoryLayout.groups(workspaceDirectoryFlatRows)
-            let firstGroupId = groups.first?.id
-            ForEach(groups) { group in
-                Section {
-                    ForEach(group.rows) { row in
-                        workspaceDirectoryRowView(row)
+        }
+        if projection.showsFilter {
+            Section {
+                Picker("筛选工作区", selection: $directoryFilterMode) {
+                    ForEach(HCWorkspaceSidebarFilterMode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
                     }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .listRowBackground(directoryRowBackground)
+            }
+        }
+        if projection.groups.isEmpty && projection.archived.isEmpty {
+            directoryEmptySection
+        }
+        ForEach(projection.groups) { group in
+            directoryAgentSection(group, projection: projection)
+        }
+        if let workspaceSidebarPrefs, !projection.archived.isEmpty {
+            WorkspaceArchivedSectionView(
+                workspaces: projection.archived, isSearching: !trimmedQuery.isEmpty,
+                expanded: $archivedSectionExpanded, prefs: workspaceSidebarPrefs,
+                isWorkspaceExpanded: { scene.isWorkspaceExpanded($0) },
+                toggleWorkspace: { scene.toggleWorkspaceExpanded($0) },
+                onSetIcon: { workspaceForIconPicker = $0 }
+            ) { workspace in
+                ForEach(workspaceDirectoryFlatRows([workspace], projection: projection).dropFirst()) { row in
+                    workspaceDirectoryRowView(row)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func directoryAgentSection(_ group: HCWorkspaceAgentGroup, projection: WorkspaceSidebarProjection) -> some View {
+        let expanded = workspaceSidebarPrefs?.isAgentExpandedAll(group.id) ?? true
+        let slice = projection.slice(group, selected: scene.selectedWorkspaceJid, showAll: expanded)
+        let rows = workspaceDirectoryFlatRows(slice.visible, projection: projection)
+        if usesCardFeed {
+            // Keep the workspace header and session rows separate so swipe actions stay scoped.
+            ForEach(HCWorkspaceDirectoryLayout.groups(rows)) { card in
+                Section {
+                    ForEach(card.rows) { row in workspaceDirectoryRowView(row) }
                 } header: {
                     VStack(alignment: .leading, spacing: 8) {
-                        if group.id == firstGroupId { directoryConnectionStatus }
-                        workspaceDirectoryRowView(group.header)
+                        if card.id == rows.first?.id {
+                            directoryAgentHeading(group, projection: projection)
+                        }
+                        workspaceDirectoryRowView(card.header)
                     }
                     .textCase(nil)
                 }
             }
         } else {
             Section {
-                ForEach(workspaceDirectoryFlatRows) { row in
-                    workspaceDirectoryRowView(row)
-                }
+                ForEach(rows) { row in workspaceDirectoryRowView(row) }
             } header: {
-                HStack(spacing: 6) {
-                    Text("工作区与会话")
-                    Spacer()
-                    directoryConnectionStatus
-                }
-                .listRowBackground(directoryRowBackground)
+                directoryAgentHeading(group, projection: projection)
             }
         }
+        if slice.collapsibleCount > 0, let workspaceSidebarPrefs {
+            Button {
+                HCHaptics.light()
+                workspaceSidebarPrefs.toggleAgentExpandedAll(group.id)
+            } label: {
+                Label(expanded ? "收起" : "展开其余 \(slice.hiddenCount) 个",
+                      systemImage: expanded ? "chevron.up.circle" : "chevron.down.circle")
+                    .hcFont(.meta)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            .listRowBackground(directoryRowBackground)
+        }
+    }
+
+    private func directoryAgentHeading(_ group: HCWorkspaceAgentGroup, projection: WorkspaceSidebarProjection) -> some View {
+        HStack(spacing: 6) {
+            if projection.groups.count > 1 || !group.isPrimary {
+                Text(projection.agentNames[group.id] ?? group.title).lineLimit(1)
+            } else if !usesCardFeed {
+                Text("工作区与会话")
+            }
+            Spacer()
+            if group.id == projection.groups.first?.id {
+                directoryConnectionStatus
+                if !projection.showsFilter || directoryFilterBarManualOpen {
+                    Button {
+                        directoryFilterBarManualOpen.toggle()
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease.circle")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(directoryFilterBarManualOpen ? "收起筛选栏" : "筛选工作区")
+                }
+            }
+        }
+        .textCase(nil)
+    }
+
+    private var directoryEmptySection: some View {
+        Section {
+            if !trimmedQuery.isEmpty {
+                ContentUnavailableView.search(text: searchText)
+            } else if directoryFilterMode == .active {
+                ContentUnavailableView("暂无进行中或未读的工作区", systemImage: "checkmark.circle")
+            } else {
+                ContentUnavailableView(
+                    "暂无工作区",
+                    systemImage: "bubble.left.and.text.bubble.right",
+                    description: Text("点击右上角新建工作区，立即开始与 HappyClaw 对话。")
+                )
+            }
+        }
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
     }
 
     private var directoryActionHandlers: HCDirectoryRowActionHandlers {
@@ -107,6 +184,12 @@ extension SessionsListContentView {
             accentColor: palette.accent,
             newSessionSymbol: "square.and.pencil",
             onWorkspaceSettings: { settingsWorkspace = $0 },
+            onSetWorkspaceIcon: { workspaceForIconPicker = $0 },
+            onToggleArchiveWorkspace: { workspace in
+                HCHaptics.light()
+                workspaceSidebarPrefs?.toggleArchived(workspace.jid)
+            },
+            isWorkspaceArchived: { workspaceSidebarPrefs?.isArchived($0) == true },
             onBrowseFiles: { workspaceForFiles = $0 },
             onTogglePinWorkspace: { workspace in
                 HCHaptics.medium()
@@ -156,8 +239,26 @@ extension SessionsListContentView {
     }
 
     private func workspaceDirectoryRowView(_ row: HCWorkspaceDirectoryRow) -> some View {
-        workspaceDirectoryRowContent(row)
-            .hcDirectoryRowActions(for: row.swipeScope, handlers: directoryActionHandlers)
+        let isSelectedSession: Bool = {
+            if case let .session(workspace, session) = row.kind {
+                return scene.selectedWorkspaceJid == workspace.jid && scene.selectedSessionId == session.id
+            }
+            return false
+        }()
+        // Wrap the `switch row.kind` inside a concrete `HStack` and apply row background + actions
+        // uniformly outside so SwiftUI `List` sees a single fixed row type and stays lazy (PM-541).
+        return HStack(spacing: 0) {
+            workspaceDirectoryRowContent(row)
+        }
+        .listRowBackground(
+            directoryRowBackground == nil && !isSelectedSession
+                ? nil
+                : ZStack {
+                    directoryRowBackground
+                    if isSelectedSession { palette.accentSoft.opacity(0.45) }
+                }
+        )
+        .hcDirectoryRowActions(for: row.swipeScope, handlers: directoryActionHandlers)
     }
 
     @ViewBuilder
@@ -172,7 +273,6 @@ extension SessionsListContentView {
                 isExpanded: isExpanded,
                 isSearching: isSearching
             )
-            .listRowBackground(directoryRowBackground)
         case .loading:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
@@ -181,11 +281,9 @@ extension SessionsListContentView {
                     .foregroundStyle(.secondary)
             }
             .padding(.leading, directoryChildIndent)
-            .listRowBackground(directoryRowBackground)
         case let .emptyPrompt(workspace):
             emptyWorkspaceSessionPrompt(workspace: workspace)
                 .padding(.leading, directoryChildIndent)
-                .listRowBackground(directoryRowBackground)
         case let .session(workspace, session):
             let isSelected = scene.selectedWorkspaceJid == workspace.jid
                 && scene.selectedSessionId == session.id
@@ -202,7 +300,6 @@ extension SessionsListContentView {
                     .foregroundStyle(palette.accent)
             }
             .padding(.leading, directoryChildIndent)
-            .listRowBackground(directoryRowBackground)
         case let .idleFold(workspaceJid, count, includesUnloaded):
             Button {
                 HCHaptics.light()
@@ -227,7 +324,6 @@ extension SessionsListContentView {
             .buttonStyle(.plain)
             .accessibilityIdentifier("dir-ws-idle-\(workspaceJid)")
             .accessibilityHint("轻点展开工作区")
-            .listRowBackground(directoryRowBackground)
         case let .collapse(workspaceJid, initialLimit):
             Button {
                 withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
@@ -239,7 +335,6 @@ extension SessionsListContentView {
                     .foregroundStyle(.secondary)
             }
             .padding(.leading, directoryChildIndent)
-            .listRowBackground(directoryRowBackground)
         }
     }
 
@@ -260,12 +355,9 @@ extension SessionsListContentView {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    if let emoji = workspace.agentProfileAvatarEmoji, !emoji.isEmpty {
-                        Text(emoji)
-                            .font(.subheadline)
-                    } else {
-                        HCBrandMark(size: 18)
-                    }
+                    WorkspaceSidebarIcon(
+                        workspace: workspace, customIcon: workspaceSidebarPrefs?.customIcon(for: workspace.jid)
+                    )
                     Text(workspace.name)
                         .font(usesCardFeed ? .footnote.weight(.semibold) : .subheadline.weight(.semibold))
                         .foregroundStyle(usesCardFeed ? palette.textSecondary : palette.textPrimary)
@@ -312,47 +404,16 @@ extension SessionsListContentView {
             .accessibilityHint(isSearching ? "搜索结果已自动展开" : (isExpanded ? "轻点折叠工作区" : "轻点展开工作区"))
 
             Menu {
-                if !isProtectedHome {
-                    Button {
-                        HCHaptics.medium()
-                        Task { await store.togglePinWorkspace(workspace) }
+                let scope = HCWorkspaceDirectorySwipeScope.workspace(workspace: workspace, canDeleteAndPin: !isProtectedHome)
+                let handlers = directoryActionHandlers
+                ForEach(scope.resolvedActions(handlers: handlers).contextMenu) { item in
+                    if item.followsDivider { Divider() }
+                    Button(role: item.isDestructive ? .destructive : nil) {
+                        handlers.invoke(item.id, for: scope)
                     } label: {
-                        Label(
-                            workspace.isPinned ? "取消置顶工作区" : "置顶工作区",
-                            systemImage: workspace.isPinned ? "pin.slash" : "pin"
-                        )
+                        Label(item.title, systemImage: item.systemImage)
                     }
-                }
-                Button("工作区设置", systemImage: "gearshape") {
-                    settingsWorkspace = workspace
-                }
-                Button("浏览工作区文件与目录", systemImage: "folder") {
-                    workspaceForFiles = workspace
-                }
-                Button {
-                    scene.newSessionWorkspaceJid = workspace.jid
-                } label: {
-                    Label("新建会话", systemImage: "square.and.pencil")
-                }
-                Button {
-                    workspaceRenameDraft = workspace.name
-                    workspacePendingRename = workspace
-                } label: {
-                    Label("重命名工作区", systemImage: "pencil")
-                }
-                if workspace.readOnly != true {
-                    Button("绑定智能体档案", systemImage: "person.crop.square") { scene.profileBindingWorkspaceJid = workspace.jid }
-                    Button("绑定飞书 / IM 话题群", systemImage: "paperplane") {
-                        scene.imBindingTarget = .workspace(workspaceJid: workspace.jid, workspaceName: workspace.name)
-                    }
-                }
-                if !isProtectedHome {
-                    Divider()
-                    Button(role: .destructive) {
-                        workspacePendingDelete = workspace
-                    } label: {
-                        Label("删除工作区", systemImage: "trash")
-                    }
+                    .disabled(item.isDisabled)
                 }
             } label: {
                 Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
@@ -460,6 +521,9 @@ extension SessionsListContentView {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("dir-session-\(workspace.jid)-\(session.id)")
+        .hcSessionRowPressPrefetch {
+            scene.prefetchSessionOnPress(workspaceJid: workspace.jid, sessionId: session.id)
+        }
 
         Menu {
             if sessionRunning || sessionStopping {
@@ -485,11 +549,5 @@ extension SessionsListContentView {
         }
         .accessibilityLabel("会话 \(session.name) 更多操作")
         }
-        .listRowBackground(
-            ZStack {
-                directoryRowBackground
-                if isSelected { palette.accentSoft.opacity(0.45) }
-            }
-        )
     }
 }

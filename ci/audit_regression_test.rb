@@ -582,6 +582,38 @@ class AuditRegressionTest
     nightly = YAML.load_file(File.join(root, '.github/workflows/ios-nightly.yml'))
     assert_equal 'full', nightly.dig('jobs', 'regression', 'with', 'ui_scope')
   end
+
+  def test_binary_symbol_guard_wired_in_ci_and_release
+    root = File.expand_path('..', __dir__)
+    assert(File.exist?(File.join(root, 'ci/check_binary_symbols.sh')), 'Missing ci/check_binary_symbols.sh')
+
+    release = YAML.load_file(File.join(root, '.github/workflows/release.yml'))
+    %w[testflight macos mac-testflight].each do |job_name|
+      steps = release.dig('jobs', job_name, 'steps') || []
+      archive_step = steps.find { |s| s['run'].to_s.include?('ci/check_binary_symbols.sh') && s['run'].to_s.include?('--archive "$archive_path"') }
+      assert(!archive_step.nil?, "release.yml job #{job_name} must run check_binary_symbols.sh --archive")
+      run_text = archive_step['run'].to_s
+      assert_includes run_text, 'git show "${GITHUB_SHA}:ci/check_binary_symbols.sh"'
+      if run_text.include?('-exportArchive')
+        assert(
+          run_text.index('--archive "$archive_path"') < run_text.index('-exportArchive'),
+          "release.yml job #{job_name} must run check_binary_symbols.sh before -exportArchive"
+        )
+      end
+    end
+
+    ci = YAML.load_file(File.join(root, '.github/workflows/ios-ci.yml'))
+    repo_checks_run = (ci.dig('jobs', 'repo-checks', 'steps') || []).map { |s| s['run'].to_s }.join("\n")
+    assert_includes repo_checks_run, 'bash ci/check_binary_symbols.sh --self-test'
+
+    build_run = (ci.dig('jobs', 'build', 'steps') || []).map { |s| s['run'].to_s }.join("\n")
+    assert_includes build_run, 'ci/check_binary_symbols.sh --app'
+    assert_includes build_run, 'Debug-iphonesimulator/HappyClaw.app'
+    assert_includes build_run, 'macos-debug/Build/Products/Debug/HappyClaw.app'
+
+    kit_run = (ci.dig('jobs', 'kit-tests', 'steps') || []).map { |s| s['run'].to_s }.join("\n")
+    assert_includes kit_run, 'ci/check_binary_symbols.sh" --xctest-dir'
+  end
 end
 
 runner = AuditRegressionTest.new

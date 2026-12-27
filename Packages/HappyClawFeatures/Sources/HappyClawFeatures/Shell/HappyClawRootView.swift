@@ -175,6 +175,14 @@ private struct RootContentContainer: View {
         .sheet(isPresented: Binding(get: { scene.newSessionWorkspaceJid != nil }, set: { if !$0 { scene.newSessionWorkspaceJid = nil } })) {
             if let jid = scene.newSessionWorkspaceJid { SessionCreationSheet(workspaceJid: jid).id(jid) }
         }
+        .sheet(item: Binding(
+            get: { scene.presentedWorkItemDetailID.map(HCWorkItemSheetTarget.init) },
+            set: { if $0 == nil { scene.presentedWorkItemDetailID = nil } }
+        )) { target in
+            WorkItemDetailSheetByID(workItemID: target.id) {
+                scene.presentedWorkItemDetailID = nil
+            }
+        }
         .openWebRoute(on: Binding(get: { scene.profileBindingWorkspaceJid }, set: { scene.profileBindingWorkspaceJid = $0 })) { jid in
             store.workspaces.first { $0.jid == jid }.map { HCWebRoute.workspaceSettings(folder: $0.folder) } ?? .home
         }
@@ -259,6 +267,9 @@ private struct MainShellView: View {
                     return  // the redirect fires this handler again; buzz once
                 }
                 HCHaptics.light()
+            }
+            .task {
+                await ChatFirstUsePrewarm.shared.runIfNeeded()
             }
     }
 

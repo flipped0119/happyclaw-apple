@@ -149,10 +149,16 @@ extension DemoHub {
         }
     }
 
-    func handleWorkItemRoute(method: String, id: String, tail: [String], url: URL) -> (Data, HTTPURLResponse) {
+    func handleWorkItemRoute(method: String, id: String, tail: [String], url: URL, query: [String: String] = [:]) -> (Data, HTTPURLResponse) {
         if tail.isEmpty, method == "GET" {
             guard let item = lock.withLock({ state.workItems.first(where: { $0.id == id }) }) else {
                 return jsonError(url, status: 404, message: "Work item not found")
+            }
+            let includeMessages = query["includeMessages"] == "1" || query["includeMessages"] == "true"
+            if includeMessages {
+                let limit = min(max(query["messageLimit"].flatMap(Int.init) ?? 10, 1), 30)
+                let recent = Array(HappyClawFixtures.workItemRecentMessages(for: id).suffix(limit))
+                return encodableOK(url, WorkItemDetailPayload(item: item, recentMessages: recent))
             }
             return encodableOK(url, WorkItemEnvelope(item: item))
         }
@@ -176,7 +182,16 @@ extension DemoHub {
                     origin: old.origin,
                     originAgentId: old.originAgentId,
                     endedAt: approve ? nil : now,
-                    seq: old.seq
+                    seq: old.seq,
+                    lastEvidence: old.lastEvidence,
+                    evidenceStatus: approve ? old.evidenceStatus : WorkEvidenceStatus.notApplicable.rawValue,
+                    artifacts: old.artifacts,
+                    originSessionName: old.originSessionName,
+                    model: old.model,
+                    effort: old.effort,
+                    delegationDepth: old.delegationDepth,
+                    lastReport: old.lastReport,
+                    outcome: approve ? nil : "stopped"
                 )
                 state.workItems[idx] = next
                 return next
@@ -194,6 +209,9 @@ extension DemoHub {
     }
 
     func handleMemoryRoute(workspaceJid: String, tail: [String], url: URL, query: [String: String]) -> (Data, HTTPURLResponse) {
+        if tail == ["dream"] {
+            return encodableOK(url, HappyClawFixtures.memoryDreamStatus(workspaceJid: workspaceJid))
+        }
         guard tail.first == "items" else { return jsonError(url, status: 404, message: "Memory route not found") }
         let items = lock.withLock { state.memoriesByWorkspace[workspaceJid] ?? HappyClawFixtures.memories }
         if tail.count == 1 {

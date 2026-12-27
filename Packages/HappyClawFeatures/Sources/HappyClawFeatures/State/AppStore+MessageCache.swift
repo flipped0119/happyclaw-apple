@@ -49,6 +49,8 @@ extension AppStore {
         let scope = taskScope
         let startUserEpoch = sharedData.messageCacheUserEpoch
         let reconcileGen = authoritativeMessageReconcileGenBySessionKey[sessionKey] ?? 0
+        let startAppliedSeq = sharedData.threadLedger.appliedFetchSeq(for: sessionKey)
+        let startLiveWriteSeq = sharedData.threadLedger.liveWriteSeq(for: sessionKey)
         let cacheKey = sessionMessagesCacheKey(for: sessionKey)
         let directory = stateCacheDirectory
         let cached: [ChatMessage]?
@@ -63,9 +65,15 @@ extension AppStore {
               (authoritativeMessageReconcileGenBySessionKey[sessionKey] ?? 0) == reconcileGen,
               messagesBySessionKey[sessionKey] == nil else { return }
         let persistedOnly = SessionMessageDiskCachePolicy.persistableMessages(from: cached)
-        guard !persistedOnly.isEmpty else { return }
-        cachePlaceholderIdsBySessionKey[sessionKey] = Set(persistedOnly.map(\.id))
-        messagesBySessionKey[sessionKey] = persistedOnly
+        guard let seeded = sharedData.threadLedger.applyCacheSnapshot(
+            persistedOnly,
+            for: sessionKey,
+            existing: messagesBySessionKey[sessionKey],
+            sinceAppliedSeq: startAppliedSeq,
+            sinceLiveWriteSeq: startLiveWriteSeq
+        ) else { return }
+        cachePlaceholderIdsBySessionKey[sessionKey] = Set(seeded.map(\.id))
+        messagesBySessionKey[sessionKey] = seeded
         if activeSessionKey == sessionKey { requestContentPlacement() }
         appEnvironment?.requestContentPlacement(for: sessionKey)
     }

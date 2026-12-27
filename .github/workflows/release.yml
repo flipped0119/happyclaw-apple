@@ -514,6 +514,13 @@ jobs:
             CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
             archive
 
+          symbol_guard="ci/check_binary_symbols.sh"
+          if [ ! -f "$symbol_guard" ]; then
+            symbol_guard="${RUNNER_TEMP}/check_binary_symbols.sh"
+            git show "${GITHUB_SHA}:ci/check_binary_symbols.sh" > "$symbol_guard"
+          fi
+          bash "$symbol_guard" --archive "$archive_path"
+
           xcodebuild \
             -exportArchive \
             -archivePath "$archive_path" \
@@ -729,6 +736,13 @@ jobs:
             CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
             CODE_SIGNING_ALLOWED=NO \
             archive
+
+          symbol_guard="ci/check_binary_symbols.sh"
+          if [ ! -f "$symbol_guard" ]; then
+            symbol_guard="${RUNNER_TEMP}/check_binary_symbols.sh"
+            git show "${GITHUB_SHA}:ci/check_binary_symbols.sh" > "$symbol_guard"
+          fi
+          bash "$symbol_guard" --archive "$archive_path"
 
           app_path="${archive_path}/Products/Applications/HappyClaw.app"
           xattr -rc "$app_path" || true
@@ -1061,6 +1075,13 @@ jobs:
             MARKETING_VERSION="${MARKETING_VERSION}" \
             CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
             archive
+
+          symbol_guard="ci/check_binary_symbols.sh"
+          if [ ! -f "$symbol_guard" ]; then
+            symbol_guard="${RUNNER_TEMP}/check_binary_symbols.sh"
+            git show "${GITHUB_SHA}:ci/check_binary_symbols.sh" > "$symbol_guard"
+          fi
+          bash "$symbol_guard" --archive "$archive_path"
 
           xcodebuild \
             -exportArchive \

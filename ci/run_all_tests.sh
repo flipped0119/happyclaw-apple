@@ -104,6 +104,8 @@ bash ci/check_engineering_guards.sh
 echo ""
 echo "=== 2. CI script syntax, YAML, and self-tests ==="
 bash -n ci/check_engineering_guards.sh
+bash -n ci/check_binary_symbols.sh
+bash ci/check_binary_symbols.sh --self-test
 bash -n ci/check_architecture_guards.sh
 bash ci/check_architecture_guards.sh --self-test
 bash ci/check_architecture_guards.sh
@@ -171,6 +173,13 @@ if [ "$swift_failed" -ne 0 ]; then
   done
   exit 1
 fi
+
+echo ""
+echo "=== 3b. Binary symbol compatibility guard (SwiftPM xctest bundles) ==="
+for pkg in "${SWIFT_PACKAGES[@]}"; do
+  bin_dir="$(swift build --package-path "$pkg" --show-bin-path)"
+  bash ci/check_binary_symbols.sh --xctest-dir "$bin_dir"
+done
 
 # SwiftPM on macOS skips every `#if canImport(UIKit)` / `#if os(iOS)` test, so HappyClawFeatureSupport,
 # HappyClawChatUI, and HappyClawFeatures also run on an iOS simulator: UIKit-only tests and iOS-only

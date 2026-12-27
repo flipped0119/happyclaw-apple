@@ -27,6 +27,8 @@ public struct StreamTurnReducer: Sendable, Equatable {
     public private(set) var interruptedAt: Date?
     public private(set) var runStartedAt: Date?
     public private(set) var awaitingModel: Bool = false
+    /// Timestamp of the most recent live `apply(_:)` write (for snapshot recency fencing).
+    public private(set) var lastLiveWriteAt: Date?
 
     private var counter: Int = 0
 
@@ -104,6 +106,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
         interruptedAt = nil
         runStartedAt = nil
         awaitingModel = false
+        lastLiveWriteAt = nil
         counter = 0
     }
 
@@ -262,7 +265,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
                 return "使用技能 \(skill)"
             }
             if let name = activeTool.toolName, !name.isEmpty {
-                return "调用 \(name)"
+                return Self.activeToolPhaseLabel(for: name)
             }
             return "调用工具中"
         }
@@ -322,8 +325,14 @@ public struct StreamTurnReducer: Sendable, Equatable {
         }
 
         isStreaming = true
+        let writeDate = Date(timeIntervalSince1970: nowMs / 1000)
+        if let prev = lastLiveWriteAt {
+            if writeDate > prev { lastLiveWriteAt = writeDate }
+        } else {
+            lastLiveWriteAt = writeDate
+        }
         if runStartedAt == nil {
-            runStartedAt = Date(timeIntervalSince1970: nowMs / 1000)
+            runStartedAt = writeDate
         }
 
         switch event.eventType {
@@ -428,12 +437,19 @@ public struct StreamTurnReducer: Sendable, Equatable {
             }
 
         case "tool_progress":
-            guard let toolId = event.toolUseId,
-                  let idx = steps.lastIndex(where: { $0.kind == .tool && $0.toolUseId == toolId }) else {
+            guard let rawToolId = event.toolUseId else { return }
+            let toolId = Self.normalizeToolProgressId(rawToolId)
+            guard let idx = steps.lastIndex(where: { $0.kind == .tool && $0.toolUseId == toolId }) else {
                 return
             }
             if let summary = event.toolInputSummary, !summary.isEmpty {
                 steps[idx].summary = summary
+            }
+            if let skill = event.skillName, !skill.isEmpty {
+                steps[idx].skillName = skill
+            }
+            if let q = event.questions, !q.isEmpty {
+                steps[idx].questions = q
             }
 
         case "tool_use_end", "tool_result":
@@ -541,20 +557,35 @@ public struct StreamTurnReducer: Sendable, Equatable {
     }
 
     /// Rehydrate in-progress turn state from server `stream_snapshot` (pushed on WS connect/reconnect).
+    /// When `requestedAt` is supplied and predates `lastLiveWriteAt`, stale snapshot fields
+    /// (`todos`, `statusText`, `awaitingModel`, active-tool closures) will not overwrite newer live writes.
     public mutating func applySnapshot(
         _ snapshot: StreamSnapshotPayload,
         startedAt: Date? = nil,
+        requestedAt: Date? = nil,
         nowMs: TimeInterval = Date().timeIntervalSince1970 * 1000
     ) {
         let snapshotInterrupted = snapshot.systemStatus == "interrupted"
-        isStreaming = !snapshotInterrupted
-        isInterrupted = snapshotInterrupted
-        if !snapshotInterrupted {
-            interruptedAt = nil
+        let hasNewerLiveWrite = requestedAt.flatMap { req in lastLiveWriteAt.map { $0 > req } } ?? false
+        if !hasNewerLiveWrite {
+            isStreaming = !snapshotInterrupted
+            isInterrupted = snapshotInterrupted
+            if !snapshotInterrupted {
+                interruptedAt = nil
+            }
+            todos = snapshot.todos
+            awaitingModel = snapshotInterrupted ? false : snapshot.awaitingModel
+            statusText = snapshot.systemStatus
+        } else {
+            // Merge-only: keep live state authoritative (a stale snapshot must never interrupt
+            // an active stream or revert newer todos/status/awaitingModel).
+            if !isInterrupted {
+                isStreaming = true
+            }
+            if todos.isEmpty && !snapshot.todos.isEmpty {
+                todos = snapshot.todos
+            }
         }
-        todos = snapshot.todos
-        awaitingModel = snapshotInterrupted ? false : snapshot.awaitingModel
-        statusText = snapshot.systemStatus
 
         if let startedAt {
             if let existing = runStartedAt {
@@ -588,21 +619,26 @@ public struct StreamTurnReducer: Sendable, Equatable {
                     steps[idx].text = snapshot.thinkingText
                     steps[idx].title = Self.extractThinkingTitle(from: snapshot.thinkingText)
                 }
-                steps[idx].status = thinkingStatus
-                if let dur = snapshot.thinkingDurationMs {
+                if !hasNewerLiveWrite {
+                    steps[idx].status = thinkingStatus
+                    if thinkingStatus == .done && steps[idx].endedAt == nil {
+                        steps[idx].endedAt = nowMs
+                    }
+                }
+                if let dur = snapshot.thinkingDurationMs, steps[idx].durationMs == nil || !hasNewerLiveWrite {
                     steps[idx].durationMs = dur
                 }
-                if thinkingStatus == .done && steps[idx].endedAt == nil {
-                    steps[idx].endedAt = nowMs
-                }
             } else {
+                // If live reply text is already streaming, a late snapshot's thinking burst has
+                // already completed — never insert a stuck `.running` thinking step.
+                let insertedStatus: StepStatus = (hasNewerLiveWrite && !partialText.isEmpty) ? .done : thinkingStatus
                 steps.insert(
                     StreamingStep(
                         id: nextId(prefix: "thinking"),
                         kind: .thinking,
                         at: thinkingAt,
-                        endedAt: thinkingStatus == .done ? nowMs : nil,
-                        status: thinkingStatus,
+                        endedAt: insertedStatus == .done ? nowMs : nil,
+                        status: insertedStatus,
                         text: snapshot.thinkingText,
                         title: Self.extractThinkingTitle(from: snapshot.thinkingText),
                         durationMs: snapshot.thinkingDurationMs
@@ -612,16 +648,22 @@ public struct StreamTurnReducer: Sendable, Equatable {
             }
         }
 
-        let activeToolIds = Set(snapshot.activeTools.filter { !$0.isNested }.map(\.toolUseId))
-        for idx in steps.indices where steps[idx].kind == .tool && steps[idx].status == .running {
-            if !activeToolIds.contains(steps[idx].toolUseId ?? steps[idx].id) {
-                steps[idx].status = .done
-                steps[idx].endedAt = nowMs
+        let activeToolIds = Set(snapshot.activeTools.filter { !$0.isNested }.map { Self.normalizeToolProgressId($0.toolUseId) })
+        if !hasNewerLiveWrite {
+            for idx in steps.indices where steps[idx].kind == .tool && steps[idx].status == .running {
+                if !activeToolIds.contains(steps[idx].toolUseId ?? steps[idx].id) {
+                    steps[idx].status = .done
+                    steps[idx].endedAt = nowMs
+                }
             }
         }
         for tool in snapshot.activeTools where !tool.isNested {
-            if let idx = steps.lastIndex(where: { $0.kind == .tool && $0.toolUseId == tool.toolUseId }) {
-                steps[idx].status = .running
+            let normalizedToolId = Self.normalizeToolProgressId(tool.toolUseId)
+            if let idx = steps.lastIndex(where: { $0.kind == .tool && $0.toolUseId == normalizedToolId }) {
+                // Never reopen a tool that a newer live `tool_result` already settled.
+                if !hasNewerLiveWrite || steps[idx].status == .unknown {
+                    steps[idx].status = .running
+                }
                 steps[idx].toolInput = tool.toolInput ?? steps[idx].toolInput
                 if let input = tool.toolInput?.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: input) {
                     steps[idx].questions = HappyClawWebSocketClient.parseQuestions(from: object)
@@ -632,11 +674,11 @@ public struct StreamTurnReducer: Sendable, Equatable {
             } else {
                 steps.append(
                     StreamingStep(
-                        id: tool.toolUseId,
+                        id: normalizedToolId,
                         kind: .tool,
                         at: nowMs,
                         status: .running,
-                        toolUseId: tool.toolUseId,
+                        toolUseId: normalizedToolId,
                         toolInput: tool.toolInput,
                         toolName: tool.toolName,
                         skillName: tool.skillName,
@@ -675,7 +717,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
                 )
             )
         }
-        if snapshotInterrupted {
+        if snapshotInterrupted && !hasNewerLiveWrite {
             freezeForInterrupt(at: nowMs)
         }
     }
@@ -709,71 +751,5 @@ public struct StreamTurnReducer: Sendable, Equatable {
         steps[idx].status = .done
         steps[idx].endedAt = nowMs
         steps[idx].durationMs = durationMs ?? max(0, Int(nowMs - steps[idx].at))
-    }
-
-    /// Upper bound on how many characters of the first non-empty line `extractThinkingTitle` inspects.
-    /// Avoids O(n²) scans when a reasoning burst emits thousands of characters before its first newline.
-    private static let thinkingTitleScanLimit = 256
-
-    /// Scans at most `thinkingTitleScanLimit` characters past leading whitespace/empty lines to find
-    /// the first non-empty title line without ever scanning the tail of a long single-line burst.
-    private static func scanThinkingTitleLine(in text: String) -> (cleaned: String, isFinalized: Bool)? {
-        var idx = text.startIndex
-        var totalScanned = 0
-        let maxTotalScan = thinkingTitleScanLimit * 4
-
-        while idx < text.endIndex && totalScanned < maxTotalScan {
-            // Skip leading whitespace and blank lines.
-            while idx < text.endIndex && totalScanned < maxTotalScan && text[idx].isWhitespace {
-                idx = text.index(after: idx)
-                totalScanned += 1
-            }
-            guard idx < text.endIndex && totalScanned < maxTotalScan else { return nil }
-
-            let lineStart = idx
-            var lineScanned = 0
-            var hitNewline = false
-            while idx < text.endIndex && lineScanned < thinkingTitleScanLimit && totalScanned < maxTotalScan {
-                if text[idx].isNewline {
-                    hitNewline = true
-                    break
-                }
-                idx = text.index(after: idx)
-                lineScanned += 1
-                totalScanned += 1
-            }
-            let lineEnd = idx
-            if hitNewline {
-                idx = text.index(after: idx)
-                totalScanned += 1
-            }
-
-            let cleaned = text[lineStart..<lineEnd]
-                .replacingOccurrences(of: "**", with: "")
-                .replacingOccurrences(of: "#", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleaned.isEmpty {
-                let finalized = hitNewline || lineScanned >= thinkingTitleScanLimit
-                return (cleaned, finalized)
-            }
-            // If this line was only markers (`**` / `#`) without a newline, wait for more deltas unless capped.
-            if !hitNewline {
-                return nil
-            }
-        }
-        return nil
-    }
-
-    /// True once the first non-empty title line is complete (terminated by a newline or reaching
-    /// `thinkingTitleScanLimit`), so later `thinking_delta` chunks cannot change the extracted title.
-    static func hasFinalizedThinkingTitle(in text: String) -> Bool {
-        scanThinkingTitleLine(in: text)?.isFinalized ?? false
-    }
-
-    public static func extractThinkingTitle(from text: String) -> String? {
-        guard let cleaned = scanThinkingTitleLine(in: text)?.cleaned, !cleaned.isEmpty else {
-            return nil
-        }
-        return cleaned.count > 60 ? String(cleaned.prefix(59)) + "…" : cleaned
     }
 }

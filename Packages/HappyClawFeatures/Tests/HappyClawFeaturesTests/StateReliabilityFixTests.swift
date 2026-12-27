@@ -333,7 +333,9 @@ struct StateReliabilityFixTests {
         store.reconcileIncomingMessage(exactImageEcho, in: key)
         #expect(store.pendingOutgoing["cid-img-1"] == nil)
 
-        // 5. Same sender + non-empty content + nil clientMessageId DOES acknowledge legacy server echoes.
+        // 5. Same sender + non-empty content + nil clientMessageId NEVER hides or swallows an undispatched
+        //    entry; once `hasDispatched == true`, it only temporarily hides the bubble while keeping the
+        //    entry recoverable until HTTP finishes or an exact `clientMessageId` settles it.
         let legacySameSenderEcho = ChatMessage(
             id: "srv-5",
             chatJid: key,
@@ -345,7 +347,23 @@ struct StateReliabilityFixTests {
             clientMessageId: nil
         )
         store.reconcileIncomingMessage(legacySameSenderEcho, in: key)
-        #expect(store.pendingOutgoing["cid-local-1"] == nil)
+        #expect(store.pendingOutgoing["cid-local-1"] != nil)
+        #expect(store.pendingOutgoing["cid-local-1"]?.hiddenByTextEcho == false)
+
+        store.pendingOutgoing["cid-local-1"]?.hasDispatched = true
+        let legacyDispatchedEcho = ChatMessage(
+            id: "srv-6",
+            chatJid: key,
+            sender: "u-alice",
+            senderName: "Alice",
+            content: "hello",
+            timestamp: "2026-12-07T01:00:07Z",
+            isFromMe: false,
+            clientMessageId: nil
+        )
+        store.reconcileIncomingMessage(legacyDispatchedEcho, in: key)
+        #expect(store.pendingOutgoing["cid-local-1"] != nil)
+        #expect(store.pendingOutgoing["cid-local-1"]?.hiddenByTextEcho == true)
     }
 
     @Test("applyRefreshedSessionHead clears paging state when merged tail covers server total and preserves hasMore when partial")

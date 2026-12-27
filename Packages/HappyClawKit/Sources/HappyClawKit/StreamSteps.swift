@@ -477,6 +477,9 @@ public struct StreamEventPayload: Sendable, Equatable {
     public let parentToolUseId: String?
     public let isNested: Bool?
     public let runId: String?
+    public let elapsedSeconds: Double?
+    public let subagentType: String?
+    public let taskResult: String?
 
     public init(
         eventType: String,
@@ -501,7 +504,10 @@ public struct StreamEventPayload: Sendable, Equatable {
         todos: [TodoItem]? = nil,
         parentToolUseId: String? = nil,
         isNested: Bool? = nil,
-        runId: String? = nil
+        runId: String? = nil,
+        elapsedSeconds: Double? = nil,
+        subagentType: String? = nil,
+        taskResult: String? = nil
     ) {
         self.eventType = eventType
         self.text = text
@@ -526,5 +532,8 @@ public struct StreamEventPayload: Sendable, Equatable {
         self.parentToolUseId = parentToolUseId
         self.isNested = isNested
         self.runId = runId
+        self.elapsedSeconds = elapsedSeconds
+        self.subagentType = subagentType
+        self.taskResult = taskResult
     }
 }

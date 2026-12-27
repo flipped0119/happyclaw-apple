@@ -1,3 +1,4 @@
+import HappyClawCore
 import Observation
 import SwiftUI
 
@@ -25,6 +26,14 @@ public final class ChatRowUIStateStore {
     private let generation = Generation()
 
     public init() {}
+
+    @MainActor @Observable
+    public final class ChoiceBox {
+        public var value: String?
+    }
+
+    private var choices: [String: ChoiceBox] = [:]
+    private let choiceGeneration = Generation()
     /// Flags kept before switched-off ones are dropped; a long session never grows without bound.
     public nonisolated static let flagLimit = 2_000
 
@@ -160,6 +169,7 @@ public final class ChatRowUIStateStore {
         public private(set) var contentWidth: CGFloat = 0
 
         public func report(width: CGFloat, chunk: Int) {
+            guard let width = HCMarkdownTablePolicy.sanitizedWidth(width) else { return }
             guard abs((widths[chunk] ?? -1) - width) > 0.5 else { return }
             widths[chunk] = width
             let widest = widths.values.max() ?? 0
@@ -207,6 +217,44 @@ public final class ChatRowUIStateStore {
         guard let store, let scope, !scope.isEmpty else { return fallback }
         let k = key(scope: scope, part: part)
         return Binding(get: { store.isCodeExpanded(k, fingerprint: fingerprint) }, set: { store.setCode(k, $0) })
+    }
+
+    public func choiceValue(_ key: String) -> String? {
+        if let box = choices[key] { return box.value }
+        _ = choiceGeneration.value
+        return nil
+    }
+
+    public func setChoiceValue(_ key: String, _ value: String?) {
+        if let existing = choices[key] {
+            existing.value = value
+            return
+        }
+        guard let value else { return }
+        if choices.count >= Self.flagLimit {
+            choices = choices.filter { $0.value.value != nil }
+            if choices.count >= Self.flagLimit { choices.removeAll(keepingCapacity: true) }
+        }
+        let created = ChoiceBox()
+        created.value = value
+        choices[key] = created
+        choiceGeneration.value &+= 1
+    }
+
+    /// Raw-representable choice binding backed by list-scope storage, falling back to local `@State`.
+    public static func choiceBinding<Value: RawRepresentable & Sendable>(
+        _ store: ChatRowUIStateStore?,
+        scope: String?,
+        part: String,
+        default defaultValue: Value,
+        fallback: Binding<Value>
+    ) -> Binding<Value> where Value.RawValue == String {
+        guard let store, let scope, !scope.isEmpty else { return fallback }
+        let k = key(scope: scope, part: part)
+        return Binding(
+            get: { store.choiceValue(k).flatMap { Value(rawValue: $0) } ?? defaultValue },
+            set: { store.setChoiceValue(k, $0 == defaultValue ? nil : $0.rawValue) }
+        )
     }
 }
 

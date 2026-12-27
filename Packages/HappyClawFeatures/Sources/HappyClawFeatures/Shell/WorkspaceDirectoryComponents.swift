@@ -7,6 +7,8 @@ import HappyClawKit
 
 enum HCDirectoryActionID: String, Equatable, Sendable {
     case workspaceSettings
+    case setWorkspaceIcon
+    case toggleArchiveWorkspace
     case togglePinWorkspace
     case newSession
     case browseFiles
@@ -24,7 +26,7 @@ enum HCDirectoryActionID: String, Equatable, Sendable {
 
     var isWorkspaceAction: Bool {
         switch self {
-        case .workspaceSettings, .togglePinWorkspace, .newSession, .browseFiles,
+        case .workspaceSettings, .setWorkspaceIcon, .toggleArchiveWorkspace, .togglePinWorkspace, .newSession, .browseFiles,
              .openHostDirectory, .toggleWorkMode, .renameWorkspace, .bindProfile,
              .bindWorkspaceIm, .deleteWorkspace:
             return true
@@ -57,6 +59,9 @@ struct HCDirectoryRowActionItem: Identifiable, Equatable, Sendable {
 struct HCDirectoryActionCapabilities: Equatable, Sendable {
     var newSessionSymbol: String = "square.and.pencil"
     var hasWorkspaceSettings: Bool = false
+    var hasSetWorkspaceIcon: Bool = false
+    var canArchiveWorkspace: Bool = false
+    var isWorkspaceArchived: Bool = false
     var hasOpenHostDirectory: Bool = false
     var hasToggleWorkMode: Bool = false
     var hasBindWorkspaceIm: Bool = false
@@ -129,6 +134,16 @@ enum HCWorkspaceDirectorySwipeScope: Equatable, Sendable {
             var menu: [HCDirectoryRowActionItem] = []
             if capabilities.hasWorkspaceSettings {
                 menu.append(HCDirectoryRowActionItem(id: .workspaceSettings, title: "工作区设置", systemImage: "gearshape"))
+            }
+            if capabilities.hasSetWorkspaceIcon {
+                menu.append(HCDirectoryRowActionItem(id: .setWorkspaceIcon, title: "设置图标", systemImage: "face.smiling"))
+            }
+            if capabilities.canArchiveWorkspace && HCWorkspaceArchivePartition.canArchive(workspace) {
+                menu.append(HCDirectoryRowActionItem(
+                    id: .toggleArchiveWorkspace,
+                    title: capabilities.isWorkspaceArchived ? "取消归档" : "归档工作区",
+                    systemImage: capabilities.isWorkspaceArchived ? "tray.and.arrow.up" : "archivebox"
+                ))
             }
             if canDeleteAndPin {
                 menu.append(
@@ -246,6 +261,11 @@ enum HCWorkspaceDirectorySwipeScope: Equatable, Sendable {
             hasRenameSession: handlers.onRenameSession != nil,
             hasBindSessionIm: handlers.onBindSessionIm != nil
         )
+        if case let .workspace(workspace, _) = self {
+            capabilities.hasSetWorkspaceIcon = handlers.onSetWorkspaceIcon != nil
+            capabilities.canArchiveWorkspace = handlers.onToggleArchiveWorkspace != nil
+            capabilities.isWorkspaceArchived = handlers.isWorkspaceArchived?(workspace.jid) ?? false
+        }
         if case let .session(workspace, session) = self {
             capabilities.isSessionRunning = handlers.isSessionRunning(workspace.jid, session)
             capabilities.isSessionStopping = handlers.isSessionStopping(workspace.jid, session)
@@ -295,6 +315,9 @@ struct HCDirectoryRowActionHandlers {
     let accentColor: Color
     var newSessionSymbol: String = "square.and.pencil"
     var onWorkspaceSettings: ((WorkspaceGroup) -> Void)? = nil
+    var onSetWorkspaceIcon: ((WorkspaceGroup) -> Void)? = nil
+    var onToggleArchiveWorkspace: ((WorkspaceGroup) -> Void)? = nil
+    var isWorkspaceArchived: ((String) -> Bool)? = nil
     let onBrowseFiles: (WorkspaceGroup) -> Void
     var onOpenHostDirectory: ((WorkspaceGroup) -> Void)? = nil
     var onToggleWorkMode: ((WorkspaceGroup) -> Void)? = nil
@@ -317,6 +340,9 @@ struct HCDirectoryRowActionHandlers {
         case let .workspace(workspace, _):
             switch id {
             case .workspaceSettings: onWorkspaceSettings?(workspace)
+            case .setWorkspaceIcon: onSetWorkspaceIcon?(workspace)
+            case .toggleArchiveWorkspace:
+                if HCWorkspaceArchivePartition.canArchive(workspace) { onToggleArchiveWorkspace?(workspace) }
             case .togglePinWorkspace: onTogglePinWorkspace(workspace)
             case .newSession: onNewSession(workspace)
             case .browseFiles: onBrowseFiles(workspace)
@@ -336,7 +362,7 @@ struct HCDirectoryRowActionHandlers {
             case .renameSession: onRenameSession?(workspace.jid, session)
             case .bindSessionIm: onBindSessionIm?(workspace.jid, session)
             case .deleteSession: onDeleteSession(workspace.jid, session)
-            case .workspaceSettings, .togglePinWorkspace, .newSession, .browseFiles,
+            case .workspaceSettings, .setWorkspaceIcon, .toggleArchiveWorkspace, .togglePinWorkspace, .newSession, .browseFiles,
                  .openHostDirectory, .toggleWorkMode, .renameWorkspace, .bindProfile,
                  .bindWorkspaceIm, .deleteWorkspace:
                 break
@@ -395,30 +421,26 @@ struct HCDirectoryRowActionsModifier: ViewModifier {
         }
     }
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        switch scope {
-        case .workspace, .session:
-            let resolved = scope.resolvedActions(handlers: handlers)
-            content
-                .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                    ForEach(resolved.leadingSwipe) { item in
-                        swipeButton(for: item)
-                    }
+        // Always attach the same modifier chain so `ForEach` rows never branch on `scope` and
+        // SwiftUI `List` stays lazy; `.disabled` produces empty action arrays (no swipe/menu).
+        let resolved = scope.resolvedActions(handlers: handlers)
+        content
+            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                ForEach(resolved.leadingSwipe) { item in
+                    swipeButton(for: item)
                 }
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    ForEach(resolved.trailingSwipe) { item in
-                        swipeButton(for: item)
-                    }
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                ForEach(resolved.trailingSwipe) { item in
+                    swipeButton(for: item)
                 }
-                .contextMenu {
-                    ForEach(resolved.contextMenu) { item in
-                        menuItem(for: item)
-                    }
+            }
+            .contextMenu {
+                ForEach(resolved.contextMenu) { item in
+                    menuItem(for: item)
                 }
-        case .disabled:
-            content
-        }
+            }
     }
 }
 
@@ -438,7 +460,8 @@ enum HCWorkspaceDirectoryLayout {
     static func matchedSessions(
         in workspace: WorkspaceGroup,
         sessionsByWorkspace: [String: [SessionInfo]],
-        trimmedQuery: String
+        trimmedQuery: String,
+        isWorkspaceMatchedByQuery: (WorkspaceGroup) -> Bool = { _ in false }
     ) -> [SessionInfo] {
         let isSearching = !trimmedQuery.isEmpty
         let sessions = (sessionsByWorkspace[workspace.jid] ?? []).filter {
@@ -446,7 +469,7 @@ enum HCWorkspaceDirectoryLayout {
         }
         guard isSearching else { return sessions }
         if workspace.name.lowercased().contains(trimmedQuery)
-            || workspace.folder.lowercased().contains(trimmedQuery) {
+            || workspace.folder.lowercased().contains(trimmedQuery) || isWorkspaceMatchedByQuery(workspace) {
             return sessions
         }
         return sessions.filter {
@@ -466,7 +489,8 @@ enum HCWorkspaceDirectoryLayout {
         unloadedSessionCount: (String) -> Int = { _ in 0 },
         foldsIdleWhenCollapsed: Bool = false,
         isRunning: (String, SessionInfo) -> Bool = { _, session in session.isRunning },
-        keepsVisibleWhenFolded: (String, SessionInfo) -> Bool = { _, _ in false }
+        keepsVisibleWhenFolded: (String, SessionInfo) -> Bool = { _, _ in false },
+        isWorkspaceMatchedByQuery: (WorkspaceGroup) -> Bool = { _ in false }
     ) -> [HCWorkspaceDirectoryRow] {
         let isSearching = !trimmedQuery.isEmpty
         var result: [HCWorkspaceDirectoryRow] = []
@@ -476,7 +500,8 @@ enum HCWorkspaceDirectoryLayout {
             let allSessions = matchedSessions(
                 in: workspace,
                 sessionsByWorkspace: sessionsByWorkspace,
-                trimmedQuery: trimmedQuery
+                trimmedQuery: trimmedQuery,
+                isWorkspaceMatchedByQuery: isWorkspaceMatchedByQuery
             )
             let isExpanded = isSearching || isWorkspaceExpanded(workspace.jid)
             let limit = isSearching ? allSessions.count : visibleSessionLimit(workspace.jid)

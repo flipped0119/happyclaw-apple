@@ -22,6 +22,8 @@ public final class SwiftUIChatViewportAdapter: ChatListViewportAdapter {
     @ObservationIgnored public var proxy: ScrollViewProxy?
     /// Id of the last message row, kept for adapters that re-aim instead of remounting.
     @ObservationIgnored public var tailMessageId: () -> String? = { nil }
+    /// Resolves a message id to its stable `ChatRowKeys` view identifier (`sendKey`).
+    @ObservationIgnored public var resolveRowKey: (String) -> String = { $0 }
     /// Live accessibility Reduce Motion preference supplied by the hosting `ChatFeatureView`.
     @ObservationIgnored public var reduceMotion: () -> Bool = { false }
 
@@ -39,7 +41,8 @@ public final class SwiftUIChatViewportAdapter: ChatListViewportAdapter {
         case .center: .center
         case .bottom: .bottom
         }
-        perform(animated: animated) { $0.scrollTo(messageId, anchor: unitPoint) }
+        let targetId = resolveRowKey(messageId)
+        perform(animated: animated) { $0.scrollTo(targetId, anchor: unitPoint) }
     }
 
     /// Remounts: the view folds `surfaceToken` into the surface `.id` and reports `.mount`.
@@ -55,8 +58,14 @@ public final class SwiftUIChatViewportAdapter: ChatListViewportAdapter {
     public var measuredContentHeight: Int? { tracker.measuredContentHeight }
     public var viewportOverlapsContent: Bool? { tracker.viewportOverlapsContent }
     public var hasVisibleRows: Bool { tracker.hasVisibleRows }
-    public func isOnScreen(_ messageId: String) -> Bool { tracker.isOnScreen(messageId) }
-    public func isAnchorAligned(_ messageId: String) -> Bool { tracker.isAnchorAligned(messageId) }
+    public func isOnScreen(_ messageId: String) -> Bool {
+        let rowKey = resolveRowKey(messageId)
+        return tracker.isOnScreen(rowKey) || (rowKey != messageId && tracker.isOnScreen(messageId))
+    }
+    public func isAnchorAligned(_ messageId: String) -> Bool {
+        let rowKey = resolveRowKey(messageId)
+        return tracker.isAnchorAligned(rowKey) || (rowKey != messageId && tracker.isAnchorAligned(messageId))
+    }
     public func topVisibleId(in messages: [ChatMessage]) -> String? { tracker.topVisibleId(in: messages) }
     public func resetMeasurements() { tracker.reset() }
 

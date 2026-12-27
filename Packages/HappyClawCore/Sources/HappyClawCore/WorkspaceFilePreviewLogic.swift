@@ -374,6 +374,7 @@ public enum WorkspaceFilePreviewLogic {
     public static func previewModeTitles(for kind: WorkspaceFileKind) -> (primary: String, raw: String)? {
         switch kind {
         case .markdown: ("渲染", "源码")
+        case .mermaid: ("图表", "源码")
         case .csv: ("表格", "源码")
         case .json: ("格式化", "原样")
         case .text, .image, .pdf, .quickLook, .other: nil
@@ -384,6 +385,7 @@ public enum WorkspaceFilePreviewLogic {
         let ext = (path as NSString).pathExtension.lowercased()
         switch kind {
         case .markdown: return "doc.richtext"
+        case .mermaid: return "point.3.connected.trianglepath.dotted"
         case .csv: return "tablecells"
         case .json: return "curlybraces"
         case .text: return "doc.text"

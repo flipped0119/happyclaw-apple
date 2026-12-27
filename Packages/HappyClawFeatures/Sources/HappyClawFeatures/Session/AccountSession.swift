@@ -34,10 +34,14 @@ public final class AccountSession: Identifiable {
     public internal(set) var observedOutboxCount: Int = 0
     public private(set) var voiceTranscriptionStatus = AudioTranscribeStatus(configured: false)
     let agentDirectory = AgentDirectory()
+    public let workspaceSidebarPrefs: WorkspaceSidebarPrefsStore
     public let automationsStore: AutomationsStore
     let workItemsStore: WorkItemsStore
+    public let backgroundTasksStore = BackgroundTasksStore()
     /// Markdown image bytes for this account only; dropped with the session.
     @ObservationIgnored let markdownImageStore = MarkdownImageStore()
+    /// Touch-down session prefetch coordinator scoped to this account's taskScope (PM-487).
+    @ObservationIgnored let sessionPressPrefetcher = SessionPressPrefetchCoordinator()
 
     // MARK: - Next-Baton Mount Points (#113 / #111 / #80 / #98)
 
@@ -92,6 +96,11 @@ public final class AccountSession: Identifiable {
         self.transports = transports
         self.taskScope = taskScope ?? store.taskScope
         self.store = store
+        self.workspaceSidebarPrefs = WorkspaceSidebarPrefsStore(
+            userDefaults: store.userDefaults, namespace: store.identityNamespace,
+            userId: store.sharedData.cachedAccountUserId ?? store.currentUser?.id,
+            isPersistent: transports.persistsState
+        )
         self.automationsStore = store.sharedData.automationsStore
         self.workItemsStore = store.sharedData.workItemsStore
         self.localStore = localStore
@@ -106,6 +115,8 @@ public final class AccountSession: Identifiable {
         self.syncCoordinator = coordinator
 
         store.bind(to: self)
+        // Interactive sign-in creates the account before activating the store identity.
+        rebindWorkspacePreferences()
         if let localStore {
             router.bind(localStore: localStore)
             self.taskScope.spawnKeyed("localstore-initial-attach") { [weak self, weak router] in
@@ -203,7 +214,19 @@ public final class AccountSession: Identifiable {
         guard !isClosed else { return }
         if let serverURL, !serverURL.isEmpty { self.serverURL = serverURL }
         if let username, !username.isEmpty { self.username = username }
+        rebindWorkspacePreferences()
         state = .live
+    }
+
+    func rebindWorkspacePreferences(userId: String? = nil) {
+        let namespace = if let username, !username.isEmpty, !serverURL.isEmpty {
+            AppStore.namespace(serverURL: serverURL, username: username)
+        } else {
+            store.identityNamespace
+        }
+        workspaceSidebarPrefs.rebindNamespace(
+            namespace, userId: userId ?? store.sharedData.cachedAccountUserId ?? store.currentUser?.id
+        )
     }
 
     public func markLocked() {
@@ -238,7 +261,13 @@ public final class AccountSession: Identifiable {
             return existing
         }
         state = .closing
+        sessionPressPrefetcher.reset()
         voiceTranscriptionStatus = AudioTranscribeStatus(configured: false)
+        backgroundTasksStore.reset()
+        workspaceSidebarPrefs.clearInMemory()
+        if store.appEnvironment?.currentSession === self {
+            APNsPushCenter.shared.clearServerRegistration()
+        }
         let scope = taskScope
         let mountedLocalStore = localStore
         let routerHook = eventRouter
