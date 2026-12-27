@@ -778,17 +778,20 @@ struct EventRouterTests {
         _ = try await router.route(frame: SequencedSocketFrame(seq: 6, streamId: "s1", event: .agentStatus(recreateEvent)))
         let postRecreationMsg = ChatMessage(id: "m-post-recreate", chatJid: sessionKey, sender: "u1", senderName: "Me", content: "fresh after rebirth", timestamp: "2026-12-28T00:01:05Z", isFromMe: false, ingestSequence: 4)
         _ = try await router.route(frame: SequencedSocketFrame(seq: 7, streamId: "s1", event: .newMessage(chatJid: sessionKey, message: postRecreationMsg)))
+        let postRecDeletedMsg = ChatMessage(id: "m-post-deleted", chatJid: sessionKey, sender: "u1", senderName: "Me", content: "will be deleted", timestamp: "2026-12-28T00:01:06Z", isFromMe: false, ingestSequence: 5)
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 8, streamId: "s1", event: .newMessage(chatJid: sessionKey, message: postRecDeletedMsg)))
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 9, streamId: "s1", event: .messageDeleted(chatJid: sessionKey, messageId: "m-post-deleted")))
 
         _ = try await router.performResyncBackfill(
             sessions: [sessionKey],
-            fetchPage: { key, _ in ResyncBackfillPage(sessionKey: key, messages: [postRecreationMsg], hasMore: false) }
+            fetchPage: { key, _ in ResyncBackfillPage(sessionKey: key, messages: [preRemovalMsg, postRecreationMsg], hasMore: false) }
         )
         await router.drainPendingWrites()
         // Pre-removal messages are wiped; post-recreation message M survives even though REST backfill already wrote M;
-        // earned outbox echo acknowledgement survives removal!
+        // post-recreation message deleted at seq=9 stays absent; earned outbox echo acknowledgement survives removal!
         #expect((try await localStore.reader.fetchMessages(sessionKey: sessionKey)).map(\.id) == ["m-post-recreate"])
         #expect(try await localStore.reader.fetchOutbox().isEmpty)
-        #expect(try await localStore.reader.fetchSyncState().cursor == 7)
+        #expect(try await localStore.reader.fetchSyncState().cursor == 9)
 
         // Overlapping REST commit containing the recreated session row must NOT be deleted by a deferred tombstone (#2).
         let rebornSession = SessionInfo(id: "gap-victim", name: "Reborn", kind: "conversation", status: "running", createdAt: "2026-12-28T00:01:04Z")
@@ -799,7 +802,7 @@ struct EventRouterTests {
         )
         router.endSessionSyncRevision(activeSync.token)
         await router.drainPendingWrites()
-        #expect((try await localStore.reader.fetchSessions()).first(where: { $0.session.id == "gap-victim" })?.name == "Reborn")
+        #expect((try await localStore.reader.fetchSessions()).first(where: { $0.session.id == "gap-victim" })?.session.name == "Reborn")
     }
 
     @Test("Pending router removal blocks equal-revision REST upsert and retires completed removal records")

@@ -59,8 +59,7 @@ public struct ThreadStateLedger: Sendable {
         var liveWriteSeq: UInt64 = 0
         var followUpFetchSeq: UInt64 = 0
         var followUpAppliedSeq: UInt64 = 0
-        var followUpBroadcastSeq: UInt64 = 0
-        var followUpDeletedSeqByMessageId: [String: UInt64] = [:]
+        var activeFollowUpActions: [UUID: (messageId: String, invalidated: Bool)] = [:]
         var entryFence: Date?
         var hasAuthoritativeFetch: Bool = false
     }
@@ -110,29 +109,42 @@ public struct ThreadStateLedger: Sendable {
         var state = sessions[sessionKey] ?? SessionState()
         guard ticket > state.followUpAppliedSeq else { return false }
         state.followUpAppliedSeq = ticket
+        for token in state.activeFollowUpActions.keys {
+            state.activeFollowUpActions[token]?.invalidated = true
+        }
         sessions[sessionKey] = state
         return true
     }
 
-    public func followUpRollbackVersion(for sessionKey: String, messageId: String) -> (broadcast: UInt64, deleted: UInt64) {
-        let state = sessions[sessionKey]
-        return (state?.followUpBroadcastSeq ?? 0, state?.followUpDeletedSeqByMessageId[messageId] ?? 0)
+    public mutating func beginFollowUpAction(for sessionKey: String, messageId: String) -> UUID {
+        var state = sessions[sessionKey] ?? SessionState()
+        let token = UUID()
+        state.activeFollowUpActions[token] = (messageId: messageId, invalidated: false)
+        sessions[sessionKey] = state
+        return token
+    }
+
+    /// Ends an active optimistic follow-up action and returns `true` if an authoritative WS
+    /// broadcast, target-item deletion, authoritative REST queue commit, or session reset
+    /// superseded the action while it was in flight.
+    @discardableResult
+    public mutating func endFollowUpAction(_ token: UUID, for sessionKey: String) -> Bool {
+        guard var state = sessions[sessionKey],
+              let entry = state.activeFollowUpActions.removeValue(forKey: token) else {
+            return true
+        }
+        sessions[sessionKey] = state
+        return entry.invalidated
     }
 
     public mutating func bumpFollowUpRevision(for sessionKey: String, deletedMessageId: String? = nil) {
         var state = sessions[sessionKey] ?? SessionState()
         state.followUpFetchSeq &+= 1
         state.followUpAppliedSeq = state.followUpFetchSeq
-        if let deletedMessageId {
-            state.followUpDeletedSeqByMessageId[deletedMessageId] = state.followUpAppliedSeq
-            if state.followUpDeletedSeqByMessageId.count > 256 {
-                let kept = state.followUpDeletedSeqByMessageId
-                    .sorted { $0.value > $1.value }
-                    .prefix(128)
-                state.followUpDeletedSeqByMessageId = Dictionary(kept.map { ($0.key, $0.value) }, uniquingKeysWith: { _, latest in latest })
+        for (token, entry) in state.activeFollowUpActions {
+            if deletedMessageId == nil || entry.messageId == deletedMessageId {
+                state.activeFollowUpActions[token]?.invalidated = true
             }
-        } else {
-            state.followUpBroadcastSeq = state.followUpAppliedSeq
         }
         sessions[sessionKey] = state
     }

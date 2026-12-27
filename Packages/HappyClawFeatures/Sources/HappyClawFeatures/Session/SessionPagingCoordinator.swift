@@ -366,6 +366,9 @@ enum SessionPagingCoordinator {
             // same-ID recreation never displays stale messages, follow-ups, streaming state, or traces.
             let deletedKey = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: event.agentId)
             store.sessionPaging.sessionIdentityEpochByKey[deletedKey, default: 0] += 1
+            store.sessionContentLoadsInFlight.remove(deletedKey)
+            store.loadingMessageKeys.remove(deletedKey)
+            store.modelSelectionRequestGenBySessionKey[deletedKey, default: 0] += 1
             store.markAuthoritativeMessageReconcile(for: deletedKey)
             store.sharedData.threadLedger.clearSession(deletedKey, at: store.now())
             store.messagesBySessionKey.removeValue(forKey: deletedKey)

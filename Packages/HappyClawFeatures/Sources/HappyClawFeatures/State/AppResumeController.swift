@@ -578,7 +578,12 @@ final class AppStoreSyncExecutor: SyncExecuting {
             if domains.contains(.followUps) { await store.loadFollowUps(for: key) }
             return
         }
-        let live = { !Task.isCancelled && store.apiClient === client }
+        let sessionEpoch = store.sessionPaging.sessionIdentityEpochByKey[key] ?? 0
+        let live = {
+            !Task.isCancelled
+                && store.apiClient === client
+                && (store.sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch
+        }
         let liveGen = store.currentLiveMessageGen(for: key)
         let fetchTicket = store.sharedData.threadLedger.beginFetch(for: key, at: store.now())
         let followUpTicket = domains.contains(.followUps)

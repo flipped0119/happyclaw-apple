@@ -868,6 +868,11 @@ struct Wave2ChatSupportCoordinatorsTests {
         t.cancel(); w.cancel(); arrived.continuation.finish()
         try #require(ok)
 
+        // Second explicit caller joins the in-flight trace task; after removal cancels it,
+        // neither the creator nor the secondary waiter may mark `turnTraceFailedKeys` (#5).
+        let secondWaiter = Task { await store.loadTurnTrace(for: msg, sessionKey: sessionKey) }
+        await Task.yield()
+
         let projector = SocketEventProjector(store: store)
         projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
             workspaceJid: wsJid, agentId: sid, status: "idle", resultSummary: "__removed__"
@@ -877,7 +882,9 @@ struct Wave2ChatSupportCoordinatorsTests {
         )))
         release.continuation.finish()
         await traceTask.value
+        await secondWaiter.value
         #expect(store.turnTrace(for: msg, sessionKey: sessionKey) == nil)
+        #expect(!store.didFailTurnTrace(for: msg, sessionKey: sessionKey))
     }
 
     @Test func closedStoreCannotClaimBadgeOwnershipOverReplacement() async throws {

@@ -436,36 +436,29 @@ extension AppStore {
     /// a second call while one runs (a list tap and the destination's own selection) returns at
     /// once, and the running load clears the loading flag when it ends.
     func loadSessionContent(workspaceJid: String, sessionId: String, key: String, generation: UUID? = nil) async {
-        let scope = taskScope
-        let expectedGen = generation ?? scope.id
+        let scope = taskScope, expectedGen = generation ?? scope.id, sessionEpoch = sessionPaging.sessionIdentityEpochByKey[key] ?? 0
         guard !scope.isClosed, !Task.isCancelled, scope.id == expectedGen, !sessionContentLoadsInFlight.contains(key) else { return }
         sessionContentLoadsInFlight.insert(key)
         defer {
-            if !scope.isClosed && scope.id == expectedGen {
-                sessionContentLoadsInFlight.remove(key)
-                loadingMessageKeys.remove(key)
+            if !scope.isClosed, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch {
+                sessionContentLoadsInFlight.remove(key); loadingMessageKeys.remove(key)
             }
         }
-
         await restoreOutboxAttachmentsForSelection(key: key, generation: expectedGen)
-        guard scope.isActive, scope.id == expectedGen, let client = apiClient else { return }
+        guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch, let client = apiClient else { return }
         loadingMessageKeys.insert(key)
 
-        // Fast path: 1-RTT session hydration endpoint (`GET /api/groups/:jid/sessions/:id/hydrate`)
-        // collapses messages + modelSelection + followUps + contextUsage into a single round trip.
-        // Files and workspace memory are intentionally lazy-loaded when their views open (Inspector,
-        // `@` autocomplete, Memory tab) so switching sessions stays strictly on the chat critical path.
         let modelRequestGen = modelSelectionRequestGenBySessionKey[key] ?? 0
         var hydratedViaSingleRTT = false
         let skipHydrate = await client.isSessionHydrationUnsupported(workspaceJid: workspaceJid)
-        guard scope.isActive, scope.id == expectedGen else { return }
+        guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return }
         if !skipHydrate {
             let hydrateStartLiveGen = currentLiveMessageGen(for: key)
             let hydrateTicket = sharedData.threadLedger.beginFetch(for: key, at: now())
             let hydrateFollowUpTicket = sharedData.threadLedger.beginFollowUpFetch(for: key)
             do {
                 let hydrated = try await client.fetchSessionHydration(workspaceJid: workspaceJid, sessionId: sessionId)
-                guard scope.isActive, scope.id == expectedGen else { return }
+                guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return }
                 hydratedViaSingleRTT = true
                 let existing = messagesBySessionKey[key] ?? []
                 let merged = reconcileLatestMessagesPage(
@@ -473,9 +466,7 @@ extension AppStore {
                     startedAtLiveGen: hydrateStartLiveGen, ticket: hydrateTicket
                 )
                 SocketEventProjector(store: self).applyFetchedFollowUps(hydrated.followUps, ticket: hydrateFollowUpTicket, for: key)
-                if let usage = hydrated.contextUsage {
-                    contextUsageBySessionKey[key] = usage
-                }
+                if let usage = hydrated.contextUsage { contextUsageBySessionKey[key] = usage }
                 if let selection = hydrated.modelSelection,
                    (modelSelectionRequestGenBySessionKey[key] ?? 0) == modelRequestGen,
                    sharedData.modelSelectionRollbackBySessionKey[key] == nil {
@@ -487,11 +478,9 @@ extension AppStore {
                     appEnvironment?.requestContentPlacement(for: key)
                 }
             } catch let error as HappyClawAPIError where error.statusCode == 404 {
-                guard scope.isActive, scope.id == expectedGen else { return }
-                // Older server without `/hydrate`: remembered by APIClient, fall back cleanly below.
+                guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return }
             } catch {
-                guard scope.isActive, scope.id == expectedGen else { return }
-                // Non-404 transient failure: still attempt fallback endpoints before surfacing chatError.
+                guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return }
             }
         }
 
@@ -501,6 +490,7 @@ extension AppStore {
             let pageFollowUpTicket = sharedData.threadLedger.beginFollowUpFetch(for: key)
             let selectionFetchTask = Task { [weak self] in
                 guard let self, scope.isActive, scope.id == expectedGen,
+                      (self.sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch,
                       self.activeSessionKey == key || self.appEnvironment?.isSessionVisibleInAnyScene(key) == true else { return }
                 await self.loadActiveModelSelection(force: true, workspaceJid: workspaceJid, sessionId: sessionId)
             }
@@ -510,7 +500,7 @@ extension AppStore {
 
             do {
                 let page = try await pageTask
-                guard scope.isActive, scope.id == expectedGen else { return }
+                guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return }
                 let existing = messagesBySessionKey[key] ?? []
                 let merged = reconcileLatestMessagesPage(
                     fresh: page.messages, hasMore: page.hasMore, for: key,
@@ -521,19 +511,19 @@ extension AppStore {
                     appEnvironment?.requestContentPlacement(for: key)
                 }
             } catch {
-                guard scope.isActive, scope.id == expectedGen else { return }
+                guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return }
                 if activeSessionKey == key || appEnvironment?.isSessionVisibleInAnyScene(key) == true { chatError = error.localizedDescription }
             }
             if let followUps = await followUpsTask {
-                guard scope.isActive, scope.id == expectedGen else { return }
+                guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return }
                 SocketEventProjector(store: self).applyFetchedFollowUps(followUps, ticket: pageFollowUpTicket, for: key)
             }
             if let usage = await ctxTask {
-                guard scope.isActive, scope.id == expectedGen else { return }
+                guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return }
                 contextUsageBySessionKey[key] = usage
             }
             await selectionFetchTask.value
-            guard scope.isActive, scope.id == expectedGen else { return }
+            guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return }
         }
 
         if activeSessionKey == key {

@@ -1,6 +1,6 @@
 # Architecture baseline (RFC-0001). Values may only go down.
 # Regenerate after shrinking: bash ci/check_architecture_guards.sh --tighten
-metric appstore_lines 3487
+metric appstore_lines 3477
 metric is_demo_mode 0
 metric is_current_generation 1
 metric view_api_client 0
@@ -8,7 +8,7 @@ metric task_detached_calls 0
 metric test_sleep_calls 30
 file Packages/HappyClawCore/Sources/HappyClawCore/ChatScrollPolicy.swift 1107
 file Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/PersonaAdaptedComponents.swift 811
-file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WorkspacesAndChat.swift 1024
+file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WorkspacesAndChat.swift 1014
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift 1649
 file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient+Platform.swift 822
 file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient.swift 1380

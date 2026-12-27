@@ -232,6 +232,7 @@ extension EventRouter {
                 }
                 seenBufferedMessageIdsBySession[chatJid, default: []].insert(message.id)
                 if !Self.isEphemeralMessage(message) {
+                    replayDeletions.removeAll { $0.sessionKey == chatJid && $0.serverMessageId == message.id }
                     replayBatches.append(
                         LocalMessageUpsert(
                             sessionKey: chatJid,
@@ -244,6 +245,14 @@ extension EventRouter {
                 eventsToProject.append(frame.event)
 
             case let .messageDeleted(chatJid, messageId):
+                // Reconcile buffered mutations in frame order: a later deletion discards any
+                // earlier pending upsert for the same message so SQLite never executes deletion
+                // before upsert and resurrects deleted content.
+                for idx in replayBatches.indices where replayBatches[idx].sessionKey == chatJid {
+                    replayBatches[idx].messages.removeAll { $0.id == messageId }
+                }
+                replayBatches.removeAll { $0.messages.isEmpty }
+                seenBufferedMessageIdsBySession[chatJid]?.remove(messageId)
                 replayDeletions.append(LocalMessageDeletion(sessionKey: chatJid, serverMessageId: messageId))
                 eventsToProject.append(frame.event)
 

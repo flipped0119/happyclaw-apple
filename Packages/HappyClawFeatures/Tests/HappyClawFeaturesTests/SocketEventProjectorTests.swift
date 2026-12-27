@@ -576,8 +576,17 @@ struct SocketEventProjectorTests {
             workspaceJid: wsJid, agentId: "main", status: "running", name: "UnconfirmedMain"
         )))
         #expect(store.sessionPaging.liveOnlySessionIds[wsJid]?.contains("main") == true)
-        _ = await store.loadMoreSessions(workspaceJid: wsJid)
+        let secondOutcome = await store.loadMoreSessions(workspaceJid: wsJid)
+        #expect(secondOutcome == .loaded)
+        #expect(!store.hasMoreSessions(in: wsJid))
+        #expect(SessionPagingCoordinator.confirmedServerSessionCount(store: store, in: wsJid) == 60)
         #expect(store.sessionPaging.liveOnlySessionIds[wsJid]?.contains("main") == true)
+        let monitorDefaults = MonitorStatusPresentation.defaultSessionIdByWorkspace(
+            sessionsByWorkspace: store.sessionsByWorkspace,
+            liveOnlySessionIdsByWorkspace: store.sessionPaging.liveOnlySessionIds,
+            isServerListConfirmedComplete: { SessionPagingCoordinator.hasConfirmedCompleteSessionList(store: store, in: $0) }
+        )
+        #expect(monitorDefaults[wsJid] == nil)
     }
 
     @Test func staleRefreshReplaysNewerAgentStatusMutations() async throws {
