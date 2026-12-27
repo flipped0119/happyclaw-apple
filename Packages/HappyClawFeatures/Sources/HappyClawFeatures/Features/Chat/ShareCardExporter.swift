@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 import HappyClawCore
 import HappyClawSession
+import HappyClawFeatureSupport
 
 /// Encodes band after band off the main actor while the next band is drawn on it.
 actor HCShareCardPNGWriter {

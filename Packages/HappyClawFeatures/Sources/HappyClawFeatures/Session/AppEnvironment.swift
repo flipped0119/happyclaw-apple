@@ -5,6 +5,7 @@ import HappyClawDemo
 import HappyClawDiagnostics
 import HappyClawKit
 import HappyClawSession
+import HappyClawFeatureSupport
 
 /// Process-level, account-independent application environment (RFC-0001 §3.2, Amendment 2 §4.1).
 ///

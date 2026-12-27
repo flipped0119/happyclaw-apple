@@ -1,5 +1,6 @@
 import SwiftUI
 import HappyClawDesignSystem
+import HappyClawFeatureSupport
 
 extension ChatFeatureView {
     func inspectorToolbarButton() -> some View {

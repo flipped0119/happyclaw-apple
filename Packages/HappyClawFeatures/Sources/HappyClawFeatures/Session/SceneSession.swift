@@ -4,6 +4,7 @@ import SwiftUI
 import HappyClawCore
 import HappyClawKit
 import HappyClawSession
+import HappyClawFeatureSupport
 
 /// Per-window / per-scene state scope (`#140`, RFC-0001 Amendment 2 §4).
 ///

@@ -1,6 +1,7 @@
 import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
+import HappyClawFeatureSupport
 
 private struct HappyClawWindowStoreKey: FocusedValueKey { typealias Value = AppStore }
 public extension FocusedValues {

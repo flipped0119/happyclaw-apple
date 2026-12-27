@@ -3,6 +3,7 @@ import Observation
 import HappyClawKit
 import HappyClawCore
 import HappyClawSession
+import HappyClawFeatureSupport
 
 /// Account-scoped model and connection backing store owned by `AccountSession` (retired in #83).
 @MainActor @Observable

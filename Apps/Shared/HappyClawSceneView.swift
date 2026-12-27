@@ -5,6 +5,7 @@ import HappyClawDesignSystem
 import HappyClawFeatures
 import HappyClawKit
 import HappyClawSession
+import HappyClawFeatureSupport
 
 /// The single sanctioned `@Environment(\.scenePhase)` reader in the repository (RFC-0001 #109 / #140).
 /// Propagates `HCScenePhase` through SwiftUI's environment (`\.hcScenePhase`) so downstream UI-only

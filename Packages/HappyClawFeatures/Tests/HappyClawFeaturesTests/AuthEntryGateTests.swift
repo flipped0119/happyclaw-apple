@@ -4,6 +4,7 @@ import HappyClawKit
 import HappyClawSession
 import Testing
 @testable import HappyClawFeatures
+import HappyClawFeatureSupport
 
 /// RFC-0001 Stage 1 stream C (#98): App Lock gating of external entries, pairing confirmation
 /// flags and account-scoped pending routes.

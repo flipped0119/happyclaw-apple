@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import HappyClawDesignSystem
 import HappyClawKit
+import HappyClawFeatureSupport
 
 /// Image lightbox request lifted out of chat list cells (`UICollectionView` `UIHostingConfiguration`
 /// / `NSTableView` cells) to list scope so full-screen presentation never depends on a hosted cell.

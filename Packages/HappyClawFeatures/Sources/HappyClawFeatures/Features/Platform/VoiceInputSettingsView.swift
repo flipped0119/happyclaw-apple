@@ -2,6 +2,7 @@ import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
+import HappyClawFeatureSupport
 
 /// Voice input settings: engine choice (server ASR or Apple system dictation), language and
 /// hotwords, plus a live recording test bar with audio level meter.

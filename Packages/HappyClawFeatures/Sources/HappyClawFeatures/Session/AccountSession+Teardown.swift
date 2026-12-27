@@ -2,6 +2,7 @@ import Foundation
 import HappyClawCore
 import HappyClawKit
 import HappyClawSession
+import HappyClawFeatureSupport
 
 /// Captured network and socket teardown work produced synchronously when an `AccountSession` begins closing.
 @MainActor

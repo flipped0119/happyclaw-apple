@@ -3,6 +3,7 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
+import HappyClawFeatureSupport
 
 /// Renders `send_file` attachments inside a chat message row as warm paper cards.
 /// Carries zero per-cell presentation modifiers or download tasks: all preview, download, QuickLook,

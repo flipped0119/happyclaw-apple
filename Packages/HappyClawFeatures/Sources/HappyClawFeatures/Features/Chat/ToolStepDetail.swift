@@ -1,6 +1,7 @@
 import SwiftUI
 import HappyClawKit
 import HappyClawDesignSystem
+import HappyClawFeatureSupport
 
 struct ToolStepDetail: View {
     @Environment(\.dismiss) private var dismiss

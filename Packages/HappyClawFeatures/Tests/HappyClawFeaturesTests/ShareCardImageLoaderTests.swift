@@ -6,6 +6,7 @@ import HappyClawCore
 import HappyClawKit
 import HappyClawSession
 @testable import HappyClawFeatures
+import HappyClawFeatureSupport
 
 /// Image preloading for the share card: deadline, cancellation and every unavailable branch.
 @MainActor

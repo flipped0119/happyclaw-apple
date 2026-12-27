@@ -2,6 +2,7 @@ import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawSession
+import HappyClawFeatureSupport
 
 /// Pieces every code block draws, whole (`MarkdownCodeBlockView`) or as line chunks
 /// (`ChatCodeChunkView`), so a chunked block looks exactly like a whole one.

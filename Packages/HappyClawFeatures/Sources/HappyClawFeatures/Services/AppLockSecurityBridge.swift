@@ -1,32 +1,7 @@
 import Foundation
 import HappyClawCore
+import HappyClawFeatureSupport
 import HappyClawKit
-
-/// Isolated lock-state store backed by a test `UserDefaults` suite when legacy unit tests construct
-/// `AppLockCoordinator(userDefaults: isolatedSuite)` without injecting an explicit `AppLockStateStoring`.
-/// Production (`UserDefaults.standard`) ALWAYS uses `KeychainAppLockStore.defaultAppStore()`.
-final class UserDefaultsBackedAppLockStore: AppLockStateStoring, @unchecked Sendable {
-    private static let blobKey = "happyclaw.apple.app_lock_state_blob.v1"
-    private let defaults: UserDefaults
-
-    init(defaults: UserDefaults) {
-        self.defaults = defaults
-    }
-
-    func load() -> HCAppLockState? {
-        guard let data = defaults.data(forKey: Self.blobKey) else { return nil }
-        return try? JSONDecoder().decode(HCAppLockState.self, from: data)
-    }
-
-    func save(_ state: HCAppLockState) throws {
-        let data = try JSONEncoder().encode(state)
-        defaults.set(data, forKey: Self.blobKey)
-    }
-
-    func clear() {
-        defaults.removeObject(forKey: Self.blobKey)
-    }
-}
 
 /// Bridges `AppLockCoordinator` state transitions to:
 /// 1. Dual-item Keychain credential protection (`SecAccessControl(.userPresence)` vs standard local);

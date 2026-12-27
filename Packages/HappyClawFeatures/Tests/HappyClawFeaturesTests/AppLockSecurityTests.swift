@@ -6,6 +6,7 @@ import Security
 import Testing
 import UserNotifications
 @testable import HappyClawFeatures
+import HappyClawFeatureSupport
 
 private final class InMemoryAppLockStateStore: AppLockStateStoring, @unchecked Sendable {
     private let lock = NSLock()

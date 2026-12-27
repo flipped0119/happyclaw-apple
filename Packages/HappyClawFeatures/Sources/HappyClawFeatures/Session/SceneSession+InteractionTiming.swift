@@ -1,5 +1,6 @@
 import Foundation
 import HappyClawKit
+import HappyClawFeatureSupport
 
 @MainActor
 extension SceneSession {

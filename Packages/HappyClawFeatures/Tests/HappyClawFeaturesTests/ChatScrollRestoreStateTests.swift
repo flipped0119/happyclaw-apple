@@ -1,3 +1,4 @@
+import HappyClawFeatureSupport
 #if DEBUG
 import CoreGraphics
 import Foundation

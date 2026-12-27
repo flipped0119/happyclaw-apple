@@ -1,3 +1,4 @@
+import HappyClawFeatureSupport
 #if DEBUG
 import Foundation
 import HappyClawCore

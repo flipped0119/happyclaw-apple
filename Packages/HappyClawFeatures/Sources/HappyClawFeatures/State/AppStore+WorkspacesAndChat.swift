@@ -3,6 +3,7 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawKit
 import HappyClawSession
+import HappyClawFeatureSupport
 
 @MainActor
 extension AppStore {

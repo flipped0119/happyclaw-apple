@@ -4,6 +4,7 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
+import HappyClawFeatureSupport
 
 /// 导出整段会话的入口。单独成一个视图：读取 `activeMessages`（过滤 + 排序整段历史）只让这一行
 /// 依赖消息列表，检查器其余部分不会在打开时、以及流式回复的每个增量上跟着重算。

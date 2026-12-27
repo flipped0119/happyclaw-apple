@@ -1,5 +1,6 @@
 import Foundation
 import UniformTypeIdentifiers
+import HappyClawFeatureSupport
 #if canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)

@@ -2,6 +2,7 @@ import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawSession
+import HappyClawFeatureSupport
 #if os(iOS)
 import UIKit
 #elseif os(macOS)

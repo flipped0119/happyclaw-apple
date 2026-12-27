@@ -4,6 +4,7 @@ import Testing
 import HappyClawCore
 import HappyClawKit
 @testable import HappyClawFeatures
+import HappyClawFeatureSupport
 
 @Suite("ChatPlainLinkDetector & ChatImagePreviewRequest")
 struct PlainLinkAndImagePreviewTests {

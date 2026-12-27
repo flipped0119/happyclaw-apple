@@ -16,6 +16,7 @@ let package = Package(
         .package(path: "../HappyClawDemo"),
         .package(path: "../HappyClawDiagnostics"),
         .package(path: "../HappyClawDesignSystem"),
+        .package(path: "../HappyClawFeatureSupport"),
         .package(path: "../HappyClawSession"),
         .package(path: "../HappyClawVoice"),
         // Test-only: macOS layout screenshot baselines (#189). Pinned to an exact release.
@@ -31,6 +32,7 @@ let package = Package(
                 .product(name: "HappyClawDiagnostics", package: "HappyClawDiagnostics"),
                 .product(name: "HappyClawDesignTokens", package: "HappyClawDesignSystem"),
                 .product(name: "HappyClawDesignSystem", package: "HappyClawDesignSystem"),
+                .product(name: "HappyClawFeatureSupport", package: "HappyClawFeatureSupport"),
                 .product(name: "HappyClawSession", package: "HappyClawSession"),
                 .product(name: "HappyClawVoice", package: "HappyClawVoice"),
             ],
@@ -45,6 +47,7 @@ let package = Package(
                 .product(name: "HappyClawCore", package: "HappyClawCore"),
                 .product(name: "HappyClawDemo", package: "HappyClawDemo"),
                 .product(name: "HappyClawDemoTesting", package: "HappyClawDemo"),
+                .product(name: "HappyClawFeatureSupport", package: "HappyClawFeatureSupport"),
                 .product(name: "HappyClawKit", package: "HappyClawKit"),
                 .product(name: "HappyClawSession", package: "HappyClawSession"),
                 .product(name: "SnapshotTesting", package: "swift-snapshot-testing"),

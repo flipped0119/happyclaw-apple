@@ -1,5 +1,6 @@
 import SwiftUI
 import HappyClawCore
+import HappyClawFeatureSupport
 
 #if canImport(UIKit)
 import UIKit

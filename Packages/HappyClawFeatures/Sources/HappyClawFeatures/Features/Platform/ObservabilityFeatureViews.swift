@@ -4,6 +4,7 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawDiagnostics
 import HappyClawKit
+import HappyClawFeatureSupport
 
 struct UsageBillingFeatureView: View {
     @Environment(SceneSession.self) private var scene

@@ -6,6 +6,7 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 import HappyClawSession
+import HappyClawFeatureSupport
 #if canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)

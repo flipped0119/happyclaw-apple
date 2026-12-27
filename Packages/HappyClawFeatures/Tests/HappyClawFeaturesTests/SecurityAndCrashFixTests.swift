@@ -3,6 +3,7 @@ import HappyClawCore
 import HappyClawKit
 import Testing
 @testable import HappyClawFeatures
+import HappyClawFeatureSupport
 
 private final class SecurityFixCredentials: CredentialStoring, @unchecked Sendable {
     private let lock = NSLock()

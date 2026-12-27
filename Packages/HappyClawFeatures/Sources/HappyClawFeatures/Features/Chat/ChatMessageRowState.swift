@@ -1,5 +1,6 @@
 import Foundation
 import HappyClawKit
+import HappyClawCore
 
 /// Everything a chat message row shows that does not come from the message itself (#114 3.3).
 ///

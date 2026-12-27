@@ -3,6 +3,7 @@ import Testing
 import HappyClawCore
 import HappyClawKit
 @testable import HappyClawFeatures
+import HappyClawFeatureSupport
 
 private final class FixCredentials: CredentialStoring, @unchecked Sendable {
     func save(_ credentials: ServerCredentials) throws {}

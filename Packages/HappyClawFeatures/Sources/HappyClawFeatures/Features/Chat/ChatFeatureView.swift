@@ -6,6 +6,7 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
+import HappyClawFeatureSupport
 
 struct ChatFeatureView: View {
     @Environment(AppStore.self) var store

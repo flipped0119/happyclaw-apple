@@ -39,6 +39,8 @@ packages:
     path: Packages/HappyClawDiagnostics
   HappyClawDesignSystem:
     path: Packages/HappyClawDesignSystem
+  HappyClawFeatureSupport:
+    path: Packages/HappyClawFeatureSupport
   HappyClawSession:
     path: Packages/HappyClawSession
   HappyClawVoice:
@@ -71,6 +73,7 @@ targets:
           - HappyClawDesignTokens
           - HappyClawDesignSystem
       - package: HappyClawSession
+      - package: HappyClawFeatureSupport
       - package: HappyClawFeatures
     settings:
       base:
@@ -101,6 +104,7 @@ targets:
         products:
           - HappyClawDesignTokens
       - package: HappyClawSession
+      - package: HappyClawFeatureSupport
       - package: HappyClawFeatures
     settings:
       base:
@@ -156,6 +160,7 @@ targets:
           - HappyClawDesignTokens
           - HappyClawDesignSystem
       - package: HappyClawSession
+      - package: HappyClawFeatureSupport
       - package: HappyClawFeatures
     settings:
       base:

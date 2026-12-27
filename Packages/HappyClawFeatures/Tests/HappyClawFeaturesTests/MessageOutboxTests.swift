@@ -3,6 +3,8 @@ import HappyClawCore
 @testable import HappyClawFeatures
 import HappyClawKit
 import Testing
+import HappyClawFeatureSupport
+import HappyClawSession
 
 private final class OutboxTestCredentialStore: CredentialStoring, @unchecked Sendable {
     private let lock = NSLock()

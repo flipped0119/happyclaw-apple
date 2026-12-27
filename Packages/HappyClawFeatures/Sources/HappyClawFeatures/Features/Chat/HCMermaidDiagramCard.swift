@@ -2,6 +2,7 @@ import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
+import HappyClawFeatureSupport
 
 // MARK: - Mermaid Preview Request, Card & Full-Screen Sheet
 

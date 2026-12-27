@@ -375,7 +375,7 @@ jobs:
           ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${@+"$@"}
           if [ -n "$FULL" ]; then ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${@+"$@"} -c release; fi
 
-      - name: Run supporting package unit tests (Diagnostics, Core, Demo, Session, Voice, DesignSystem)
+      - name: Run supporting package unit tests (Diagnostics, Core, Demo, Session, Voice, DesignSystem, FeatureSupport)
         env:
           HC_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
@@ -387,6 +387,7 @@ jobs:
             Packages/HappyClawSession
             Packages/HappyClawVoice
             Packages/HappyClawDesignSystem
+            Packages/HappyClawFeatureSupport
           )
           if [ -n "$HC_PACKAGES" ] && [ "$HC_PACKAGES" != "all" ]; then
             selected=()

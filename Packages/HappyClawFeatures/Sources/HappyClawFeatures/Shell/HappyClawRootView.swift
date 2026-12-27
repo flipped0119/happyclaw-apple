@@ -3,6 +3,7 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
+import HappyClawFeatureSupport
 
 /// Top-level root view of the HappyClaw iOS 26 Liquid Glass app.
 public struct HappyClawRootView: View {

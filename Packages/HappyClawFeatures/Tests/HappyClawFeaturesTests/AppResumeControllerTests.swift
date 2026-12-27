@@ -3,6 +3,7 @@ import HappyClawCore
 @testable import HappyClawFeatures
 import HappyClawKit
 import Testing
+import HappyClawFeatureSupport
 
 /// Counts what the controller asks for; never touches the network.
 @MainActor

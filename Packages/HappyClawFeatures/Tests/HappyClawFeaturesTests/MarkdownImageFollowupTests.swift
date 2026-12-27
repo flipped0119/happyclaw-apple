@@ -4,6 +4,7 @@ import HappyClawCore
 import HappyClawKit
 import HappyClawSession
 @testable import HappyClawFeatures
+import HappyClawFeatureSupport
 
 /// Holds a fake fetch until released; counts calls.
 private actor HeldFetch {
