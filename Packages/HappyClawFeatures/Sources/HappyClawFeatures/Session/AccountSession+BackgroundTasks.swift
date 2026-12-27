@@ -23,7 +23,7 @@ public extension AccountSession {
         case let .streamEvent(chatJid, payload):
             // Tool lifecycle and notifications bypass EventRouter's high-frequency delta batch.
             if let runId = payload.runId, !runId.isEmpty,
-               store.activeRunIdBySessionKey[chatJid] != runId,
+               SocketEventProjector(store: store).effectiveActiveRunId(for: chatJid) != runId,
                store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true {
                 return false
             }

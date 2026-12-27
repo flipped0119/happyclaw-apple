@@ -23,14 +23,18 @@ struct ChatLiveTurnState: Equatable {
     }
 }
 
-/// Changes whenever a token or a step lands, which is when the scroll follower must react.
+/// Changes whenever a token, a step, or workflow run structure lands, which is when the scroll follower must react.
 struct ChatLiveTurnDelta: Equatable {
     var textCount: Int
     var stepCount: Int
+    var workflowRunCount: Int
+    var workflowAgentCount: Int
 
     init(reducer: StreamTurnReducer) {
         textCount = reducer.partialTextCount
         stepCount = reducer.steps.count
+        workflowRunCount = reducer.workflowRuns.count
+        workflowAgentCount = reducer.workflowRuns.reduce(0) { $0 + $1.agents.count }
     }
 }
 
@@ -61,6 +65,9 @@ final class LiveTurnCell {
     private(set) var turnState: ChatLiveTurnState
     private(set) var scrollDelta: ChatLiveTurnDelta
     private(set) var todos: [TodoItem]
+    private(set) var workflowRuns: [WorkflowRunSnapshot]
+    private(set) var workflowExclusionIds: Set<String>
+    private(set) var workflowLastActivityByTaskId: [String: TimeInterval]
     private(set) var statusState: ChatLiveRunStatusState
 
     init(reducer: StreamTurnReducer = StreamTurnReducer()) {
@@ -68,6 +75,9 @@ final class LiveTurnCell {
         self.turnState = ChatLiveTurnState(reducer: reducer)
         self.scrollDelta = ChatLiveTurnDelta(reducer: reducer)
         self.todos = reducer.todos
+        self.workflowRuns = reducer.workflowRuns
+        self.workflowExclusionIds = StreamingTurnRow.workflowTaskIDs(for: reducer.workflowRuns)
+        self.workflowLastActivityByTaskId = reducer.workflowLastActivityByTaskId
         self.statusState = ChatLiveRunStatusState(reducer: reducer)
     }
 
@@ -79,6 +89,17 @@ final class LiveTurnCell {
         let nextDelta = ChatLiveTurnDelta(reducer: next)
         if scrollDelta != nextDelta { scrollDelta = nextDelta }
         if todos != next.todos { todos = next.todos }
+        if workflowRuns != next.workflowRuns {
+            workflowRuns = next.workflowRuns
+            let nextExclusionIds = StreamingTurnRow.workflowTaskIDs(for: next.workflowRuns)
+            if workflowExclusionIds != nextExclusionIds {
+                workflowExclusionIds = nextExclusionIds
+            }
+        }
+        let nextActivity = next.workflowLastActivityByTaskId
+        if workflowLastActivityByTaskId != nextActivity {
+            workflowLastActivityByTaskId = nextActivity
+        }
         let nextStatus = ChatLiveRunStatusState(reducer: next)
         if statusState != nextStatus { statusState = nextStatus }
     }
@@ -104,7 +125,7 @@ struct ChatLiveTurnObserver: View {
     }
 }
 
-/// The live turn row, reading the active session's reducer in its own body.
+/// The live turn row, reading the active session's reducer and narrow workflowRuns slice in its own body.
 struct ChatLiveStreamingTurnRow: View {
     @Environment(SceneSession.self) private var scene
 
@@ -112,7 +133,10 @@ struct ChatLiveStreamingTurnRow: View {
         StreamingTurnRow(
             reducer: scene.activeReducer,
             isStopping: scene.isActiveSessionStopping,
-            sessionKey: scene.activeSessionKey
+            sessionKey: scene.activeSessionKey,
+            workflowRuns: scene.activeWorkflowRuns,
+            workflowExclusionIds: scene.activeWorkflowExclusionIds,
+            workflowLastActivityByTaskId: scene.activeWorkflowLastActivityByTaskId
         )
     }
 }

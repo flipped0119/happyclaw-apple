@@ -14,9 +14,29 @@ struct StreamingTurnRow: View {
     @Environment(\.chatRowPin) private var rowPin
     @Environment(\.chatRowUIState) private var rowUI
     let reducer: StreamTurnReducer
-    var isStopping: Bool = false
-    var sessionKey: String? = nil
+    let isStopping: Bool
+    let sessionKey: String?
+    let workflowRuns: [WorkflowRunSnapshot]
+    let workflowExclusionIds: Set<String>
+    let workflowLastActivityByTaskId: [String: TimeInterval]
     @State private var localToolsCollapsed = false
+
+    init(
+        reducer: StreamTurnReducer,
+        isStopping: Bool = false,
+        sessionKey: String? = nil,
+        workflowRuns: [WorkflowRunSnapshot]? = nil,
+        workflowExclusionIds: Set<String>? = nil,
+        workflowLastActivityByTaskId: [String: TimeInterval]? = nil
+    ) {
+        self.reducer = reducer
+        self.isStopping = isStopping
+        self.sessionKey = sessionKey
+        let resolvedRuns = workflowRuns ?? reducer.workflowRuns
+        self.workflowRuns = resolvedRuns
+        self.workflowExclusionIds = workflowExclusionIds ?? Self.workflowTaskIDs(for: resolvedRuns)
+        self.workflowLastActivityByTaskId = workflowLastActivityByTaskId ?? reducer.workflowLastActivityByTaskId
+    }
 
     private var liveTurnScope: String? {
         StepsTraceDisclosurePolicy.liveTurnScope(sessionKey: sessionKey, startedAt: reducer.runStartedAt)
@@ -51,7 +71,67 @@ struct StreamingTurnRow: View {
     }
 
     private var nonThinkingSteps: [StreamingStep] {
-        reducer.steps.filter { $0.kind != .thinking }
+        Self.visibleNonThinkingSteps(
+            from: reducer.steps,
+            excludedWorkflowTaskIds: workflowExclusionIds
+        )
+    }
+
+    /// Collects all task/tool IDs represented by native `WorkflowRunCardView` cards so generic `.task`
+    /// rows do not duplicate running or settled workflow cards.
+    static func workflowTaskIDs(
+        for runs: [WorkflowRunSnapshot],
+        extraIds: Set<String> = []
+    ) -> Set<String> {
+        guard !runs.isEmpty || !extraIds.isEmpty else { return [] }
+        var ids = extraIds
+        for run in runs {
+            let trimmedTaskId = run.taskId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedTaskId.isEmpty { ids.insert(trimmedTaskId) }
+            if let toolUseId = run.toolUseId?.trimmingCharacters(in: .whitespacesAndNewlines), !toolUseId.isEmpty {
+                ids.insert(toolUseId)
+            }
+        }
+        return ids
+    }
+
+    private static func isWorkflowDuplicateTask(_ step: StreamingStep, excludedIds: Set<String>) -> Bool {
+        guard step.kind == .task, !excludedIds.isEmpty else { return false }
+        if let taskId = step.taskId, excludedIds.contains(taskId) { return true }
+        if let toolUseId = step.toolUseId, excludedIds.contains(toolUseId) { return true }
+        return excludedIds.contains(step.id)
+    }
+
+    /// Filters `.task` steps that are already rendered as first-class Workflow cards while preserving
+    /// regular subagent `.task` steps, `.tool` steps, and `.text` steps.
+    static func filteringWorkflowDuplicateTasks(
+        from steps: [StreamingStep],
+        workflowRuns: [WorkflowRunSnapshot],
+        workflowRunTaskIds: Set<String> = []
+    ) -> [StreamingStep] {
+        let excludedIds = workflowTaskIDs(for: workflowRuns, extraIds: workflowRunTaskIds)
+        guard !excludedIds.isEmpty else { return steps }
+        return steps.filter { !isWorkflowDuplicateTask($0, excludedIds: excludedIds) }
+    }
+
+    /// Single-pass hot-path filter used by `StreamingTurnRow` with precomputed exclusion IDs.
+    static func visibleNonThinkingSteps(
+        from steps: [StreamingStep],
+        excludedWorkflowTaskIds: Set<String>
+    ) -> [StreamingStep] {
+        steps.filter { step in
+            guard step.kind != .thinking else { return false }
+            return !isWorkflowDuplicateTask(step, excludedIds: excludedWorkflowTaskIds)
+        }
+    }
+
+    static func visibleNonThinkingSteps(
+        from steps: [StreamingStep],
+        workflowRuns: [WorkflowRunSnapshot],
+        workflowRunTaskIds: Set<String> = []
+    ) -> [StreamingStep] {
+        let excludedIds = workflowTaskIDs(for: workflowRuns, extraIds: workflowRunTaskIds)
+        return visibleNonThinkingSteps(from: steps, excludedWorkflowTaskIds: excludedIds)
     }
 
     private var activeThinkingStep: StreamingStep? {
@@ -209,6 +289,17 @@ struct StreamingTurnRow: View {
                 .equatable()
             }
 
+            // Live Workflow runs — Equatable leaf skips body re-evaluation on every text_delta
+            // token when the workflow snapshots themselves have not changed.
+            if !workflowRuns.isEmpty {
+                EquatableWorkflowRunsLeaf(
+                    runs: workflowRuns,
+                    lastActivityByTaskId: workflowLastActivityByTaskId,
+                    stateScope: liveTurnScope
+                )
+                .equatable()
+            }
+
             if !reducer.partialText.isEmpty {
                 StreamRevealText(text: reducer.displayText, isStreaming: reducer.isActivelyRunning)
                     .environment(\.markdownImageSessionKey, sessionKey)
@@ -263,6 +354,28 @@ private struct EquatableStepsTraceLeaf: View, Equatable {
             title: title,
             stateScope: stateScope,
             isExpanded: Binding(get: { isExpanded }, set: setExpanded)
+        )
+    }
+}
+
+/// Equatable wrapper around `WorkflowSubagentRunsView` so `text_delta` updates in `StreamingTurnRow`
+/// skip re-evaluating unchanged workflow cards at 120Hz.
+private struct EquatableWorkflowRunsLeaf: View, Equatable {
+    let runs: [WorkflowRunSnapshot]
+    let lastActivityByTaskId: [String: TimeInterval]
+    let stateScope: String?
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.runs == rhs.runs
+            && lhs.lastActivityByTaskId == rhs.lastActivityByTaskId
+            && lhs.stateScope == rhs.stateScope
+    }
+
+    var body: some View {
+        WorkflowSubagentRunsView(
+            runs: runs,
+            lastActivityByTaskId: lastActivityByTaskId,
+            stateScope: stateScope
         )
     }
 }

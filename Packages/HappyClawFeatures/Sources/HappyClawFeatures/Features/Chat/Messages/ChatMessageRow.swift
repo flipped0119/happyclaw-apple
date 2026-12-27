@@ -82,7 +82,13 @@ struct ChatMessageRow: View {
         hasText && !WorkspaceFilePreviewLogic.isFilePlaceholderOnly(message.content, attachments: message.attachments)
     }
     private var hasTraceAvailable: Bool {
-        if let steps = message.steps, !steps.isEmpty { return true }
+        if let steps = message.steps, !steps.isEmpty {
+            let visibleSteps = StreamingTurnRow.filteringWorkflowDuplicateTasks(
+                from: steps,
+                workflowRuns: message.workflowRuns ?? []
+            )
+            if !visibleSteps.isEmpty { return true }
+        }
         return (message.hasTrace == true) && !(message.turnId?.isEmpty ?? true)
     }
 

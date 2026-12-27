@@ -112,7 +112,13 @@ extension SocketEventProjector {
         }
     }
 
-    func reconcileIncomingMessage(_ message: ChatMessage, in key: String) {
+    func reconcileIncomingMessage(
+        _ message: ChatMessage,
+        in key: String,
+        allowSingletonSyntheticFallback: Bool = true,
+        activeLiveRunId: String? = nil,
+        activeLiveWorkflowRuns: [WorkflowRunSnapshot] = []
+    ) {
         // A tagged echo can advance the outbox only when its routing key matches its embedded session.
         if message.chatJid == key {
             store.reconcilePendingEcho(message)
@@ -120,7 +126,10 @@ extension SocketEventProjector {
         let result = ChatMessageReconciler.reconcileIncomingMessage(
             message, into: store.messagesBySessionKey[key] ?? [],
             currentSyntheticReplyId: store.syntheticReplyIdBySessionKey[key],
-            pendingOutgoing: store.pendingOutgoing, sessionKey: key, currentUserId: store.currentUser?.id
+            pendingOutgoing: store.pendingOutgoing, sessionKey: key, currentUserId: store.currentUser?.id,
+            allowSingletonSyntheticFallback: allowSingletonSyntheticFallback,
+            activeLiveRunId: activeLiveRunId,
+            activeLiveWorkflowRuns: activeLiveWorkflowRuns
         )
         if let replacement = result.replacedErrorId { applyErrorIDReplacements([replacement]) }
         applyTracking(result.syntheticReplyIdUpdate, result.unmatchedAssistantMessageIdUpdate, for: key)
@@ -133,9 +142,228 @@ extension SocketEventProjector {
         store.schedulePersistCachedMessages(for: key)
     }
 
-    func reconcileAgentReply(chatJid key: String, text: String, runId: String?, steps: [StreamingStep]?) {
+    /// True when an active turn is in flight alongside a pending synthetic reply belonging to a
+    /// different (or untagged) execution, so blind singleton synthetic replacement must be disabled.
+    static func hasPendingForeignSynthetic(
+        in messages: [ChatMessage],
+        activeRunId: String?,
+        isActiveStreaming: Bool
+    ) -> Bool {
+        guard isActiveStreaming || (activeRunId?.isEmpty == false) else { return false }
+        let lastUserIndex = messages.lastIndex(where: { !$0.isFromMe }) ?? -1
+        return messages.enumerated().contains { idx, msg in
+            guard idx > lastUserIndex, msg.isFromMe, msg.id.hasPrefix("reply-") else { return false }
+            if let activeRunId, !activeRunId.isEmpty {
+                return msg.deliveryRunId != activeRunId
+            }
+            return true
+        }
+    }
+
+    static func normalizedRunId(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        return raw
+    }
+
+    /// Active or frozen-backup workflow runs owned by the session's in-flight/interrupted turn
+    /// (survives legacy `AppStore.scheduleInterruptFallback` reducer resets until the independent fallback settles).
+    func activeOrFrozenWorkflowRuns(for chatJid: String) -> [WorkflowRunSnapshot] {
+        if let reducer = store.reducerBySessionKey[chatJid],
+           reducer.isStreaming || reducer.isInterrupted,
+           !reducer.workflowRuns.isEmpty {
+            return reducer.workflowRuns
+        }
+        return store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid]?.runs ?? []
+    }
+
+    /// Active server-issued run ID owning the session's live or frozen-interrupted turn,
+    /// falling back to the retained reducer owner across queued-only `active_run_snapshot` frames.
+    func effectiveActiveRunId(for chatJid: String) -> String? {
+        if let active = store.activeRunIdBySessionKey[chatJid] { return active }
+        if let reducer = store.reducerBySessionKey[chatJid], reducer.isStreaming || reducer.isInterrupted {
+            return store.sharedData.reducerOwnerRunIdBySessionKey[chatJid]
+        }
+        if let frozenRunId = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid]?.runId,
+           !frozenRunId.isEmpty {
+            return frozenRunId
+        }
+        return nil
+    }
+
+    /// True when `runId` belongs to a different/earlier execution than the session's current live turn
+    /// (including when the live turn is untagged or only its frozen workflow backup remains).
+    func isStaleRunIdForCurrentTurn(_ runId: String?, chatJid: String) -> Bool {
+        guard let runId, !runId.isEmpty else { return false }
+        if let activeOwner = effectiveActiveRunId(for: chatJid), !activeOwner.isEmpty {
+            return runId != activeOwner
+        }
+        let reducer = store.reducerBySessionKey[chatJid]
+        let frozenBackup = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid]
+        let ownsActiveOrFrozenTurn = (reducer?.isStreaming == true)
+            || (reducer?.isInterrupted == true)
+            || (frozenBackup != nil)
+        guard ownsActiveOrFrozenTurn else { return false }
+        if let frozenRunId = frozenBackup?.runId, !frozenRunId.isEmpty {
+            return runId != frozenRunId
+        }
+        let liveWorkflows = (reducer?.workflowRuns.isEmpty == false) ? (reducer?.workflowRuns ?? []) : (frozenBackup?.runs ?? [])
+        let matchingRunMessages = (store.messagesBySessionKey[chatJid] ?? []).filter { $0.deliveryRunId == runId }
+        // Positive workflow identity match on a REST-first persisted row proves `runId` belongs to
+        // the current untagged live turn rather than an older execution.
+        if !liveWorkflows.isEmpty,
+           matchingRunMessages.contains(where: { msg in
+               guard let runs = msg.workflowRuns, !runs.isEmpty else { return false }
+               return HCWorkflowProjection.hasCompatibleWorkflowMatch(liveWorkflows, runs)
+           }) {
+            return false
+        }
+        // Reject previously started foreign run IDs BEFORE weaker text-only matching so an older
+        // completed run with generic text (e.g. "Done") cannot consume a newly started untagged run.
+        if store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true {
+            return true
+        }
+        let activeText = (reducer?.partialText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !activeText.isEmpty,
+           matchingRunMessages.contains(where: { msg in
+               guard !msg.id.hasPrefix("reply-"),
+                     !HCWorkflowProjection.hasConflictingWorkflowIdentities(liveWorkflows, msg.workflowRuns) else {
+                   return false
+               }
+               if let runStart = reducer?.runStartedAt,
+                  let msgDate = HCISO8601.date(from: msg.displayTimestamp),
+                  msgDate.timeIntervalSince1970 < runStart.timeIntervalSince1970 - 1.0 {
+                   return false
+               }
+               let msgText = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
+               return !msgText.isEmpty && (msgText.hasPrefix(activeText) || activeText.hasPrefix(msgText))
+           }) {
+            return false
+        }
+        return !matchingRunMessages.isEmpty
+    }
+
+    /// True while a turn is frozen for interruption or holding a frozen workflow backup after a
+    /// legacy `AppStore.scheduleInterruptFallback` reducer reset (blocking late deltas from resurrecting it).
+    func isInterruptedOrHoldingFrozenBackup(for chatJid: String) -> Bool {
+        if store.reducerBySessionKey[chatJid]?.isInterrupted == true { return true }
+        guard let backup = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid],
+              !backup.runs.isEmpty else { return false }
+        return store.reducerBySessionKey[chatJid]?.isStreaming != true
+    }
+
+    func invalidateInterruptFallback(for key: String) {
+        store.sharedData.interruptFallbackGenerationBySessionKey[key, default: 0] &+= 1
+        store.cancelInterruptFallback(for: key)
+    }
+
+    func scheduleInterruptFallback(
+        for key: String,
+        scope: AccountTaskScope,
+        delay: Duration = .seconds(10)
+    ) {
+        store.sharedData.interruptFallbackGenerationBySessionKey[key, default: 0] &+= 1
+        let expectedGeneration = store.sharedData.interruptFallbackGenerationBySessionKey[key] ?? 0
+        // Schedule on an independent taskScope key (`workflow-interrupt-fallback:*`) so a later
+        // REST interrupt acknowledgement calling frozen `AppStore.scheduleInterruptFallback` (which
+        // replaces `store.interruptFallbackTasks[key]`) cannot cancel workflow-card preservation,
+        // while `expectedGeneration` fences this task strictly to the interrupted execution.
+        _ = store.taskScope.spawnKeyed("workflow-interrupt-fallback:\(key)") { [weak store = self.store] in
+            try? await Task.sleep(for: delay)
+            guard let store, scope.isActive else { return }
+            await SocketEventProjector(store: store).runInterruptFallbackCleanup(
+                for: key,
+                scope: scope,
+                expectedGeneration: expectedGeneration
+            )
+        }
+    }
+
+    func runInterruptFallbackCleanup(
+        for key: String,
+        scope: AccountTaskScope,
+        expectedGeneration: UInt64? = nil
+    ) async {
+        if let expectedGeneration,
+           store.sharedData.interruptFallbackGenerationBySessionKey[key] != expectedGeneration {
+            return
+        }
+        invalidateInterruptFallback(for: key)
+        let wasStopping = store.stoppingSessionKeys.remove(key) != nil
+        let isFrozen = store.reducerBySessionKey[key]?.isInterrupted == true
+        let savedFrozenWorkflows = store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: key)
+        if isFrozen {
+            var reducer = store.reducerBySessionKey[key] ?? StreamTurnReducer()
+            let pendingText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let workflowRuns = !reducer.workflowRuns.isEmpty ? reducer.workflowRuns : (savedFrozenWorkflows?.runs ?? [])
+            if !pendingText.isEmpty || !workflowRuns.isEmpty {
+                reconcileAgentReply(
+                    chatJid: key,
+                    text: reducer.partialText,
+                    runId: store.activeRunIdBySessionKey[key] ?? savedFrozenWorkflows?.runId,
+                    steps: reducer.steps.isEmpty ? nil : reducer.steps,
+                    workflowRuns: workflowRuns.isEmpty ? nil : workflowRuns
+                )
+            }
+            reducer.reset()
+            store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: key)
+            store.reducerBySessionKey[key] = reducer
+        } else if !(store.reducerBySessionKey[key]?.isStreaming == true),
+                  let savedFrozenWorkflows, !savedFrozenWorkflows.runs.isEmpty {
+            // Even if frozen `AppStore.scheduleInterruptFallback` already reset the reducer on a
+            // workflow-only turn, promote the captured frozen workflow cards onto a synthetic reply
+            // (never while the reducer has resumed live streaming).
+            reconcileAgentReply(
+                chatJid: key,
+                text: "",
+                runId: savedFrozenWorkflows.runId,
+                steps: nil,
+                workflowRuns: savedFrozenWorkflows.runs
+            )
+        }
+        if wasStopping || isFrozen || savedFrozenWorkflows != nil {
+            let (wsJid, sid) = SessionAddress.split(key)
+            if let sid, let client = store.apiClient {
+                let fallbackStartLiveGen = store.currentLiveMessageGen(for: key)
+                let fallbackTicket = store.sharedData.threadLedger.beginFetch(for: key, at: store.now())
+                if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid), scope.isActive {
+                    _ = store.reconcileLatestMessagesPage(
+                        fresh: page.messages, hasMore: page.hasMore, for: key,
+                        startedAtLiveGen: fallbackStartLiveGen, ticket: fallbackTicket
+                    )
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    func reconcileAgentReply(
+        chatJid key: String,
+        text: String,
+        runId: String?,
+        steps: [StreamingStep]?,
+        workflowRuns: [WorkflowRunSnapshot]? = nil,
+        allowFrozenFallback: Bool = true
+    ) -> String {
+        let resolvedWorkflowRuns: [WorkflowRunSnapshot]?
+        let resolvedRunId: String?
+        if let workflowRuns, !workflowRuns.isEmpty {
+            store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: key)
+            resolvedWorkflowRuns = workflowRuns
+            resolvedRunId = runId
+        } else if allowFrozenFallback,
+                  let saved = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[key],
+                  !saved.runs.isEmpty,
+                  saved.runId == nil || (runId?.isEmpty ?? true) || saved.runId == runId {
+            store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: key)
+            resolvedWorkflowRuns = saved.runs
+            resolvedRunId = (runId?.isEmpty == false) ? runId : saved.runId
+        } else {
+            resolvedWorkflowRuns = workflowRuns
+            resolvedRunId = runId
+        }
         let result = ChatMessageReconciler.reconcileAgentReply(
-            chatJid: key, text: text, runId: runId, steps: steps, into: store.messagesBySessionKey[key] ?? [],
+            chatJid: key, text: text, runId: resolvedRunId, steps: steps, workflowRuns: resolvedWorkflowRuns,
+            into: store.messagesBySessionKey[key] ?? [],
             unmatchedAssistantMessageId: store.unmatchedAssistantMessageIdBySessionKey[key]
         )
         if let replacement = result.replacedErrorId { applyErrorIDReplacements([replacement]) }
@@ -146,6 +374,7 @@ extension SocketEventProjector {
             let message = result.syntheticMessage
             store.recordLiveMessageArrival(id: message.id, sendKey: message.sendKey, for: key)
         }
+        return result.syntheticMessage.id
     }
 
     private func applyTracking(
@@ -184,6 +413,14 @@ extension SocketEventProjector {
             inFlightLiveIds = Set(store.recentWebSocketMessageIdsBySessionKey[key] ?? [])
         }
         let now = store.now()
+        let activeReducer = store.reducerBySessionKey[key]
+        let allowSingletonSyntheticFallback = !Self.hasPendingForeignSynthetic(
+            in: rawExisting,
+            activeRunId: effectiveActiveRunId(for: key),
+            isActiveStreaming: activeReducer?.isStreaming == true || activeReducer?.isInterrupted == true
+        )
+        let activeWorkflowRunsForOwnership = activeOrFrozenWorkflowRuns(for: key)
+        let activeRunIdForOwnership = effectiveActiveRunId(for: key)
         let result = ChatMessageReconciler.reconcileLatestMessagesPage(
             fresh: fresh, hasMore: hasMore, existing: rawExisting, sessionKey: key,
             ledger: &store.sharedData.threadLedger, requestedAt: ticket?.requestedAt ?? now, now: now,
@@ -191,9 +428,13 @@ extension SocketEventProjector {
             activeSyntheticId: store.syntheticReplyIdBySessionKey[key],
             unmatchedAssistantMessageId: store.unmatchedAssistantMessageIdBySessionKey[key],
             recentWebSocketMessageIds: store.recentWebSocketMessageIdsBySessionKey[key] ?? [],
-            inFlightLiveIds: inFlightLiveIds, previousHasMore: store.hasMoreMessagesBySessionKey[key]
+            inFlightLiveIds: inFlightLiveIds, previousHasMore: store.hasMoreMessagesBySessionKey[key],
+            allowSingletonSyntheticFallback: allowSingletonSyntheticFallback,
+            activeLiveRunId: activeRunIdForOwnership,
+            activeLiveWorkflowRuns: activeWorkflowRunsForOwnership
         )
         guard !result.isStale else { return rawExisting }
+        let reconciledMessages = result.messages
         applyErrorIDReplacements(result.replacedErrorIds)
         for message in fresh where message.chatJid == key { store.reconcilePendingEcho(message) }
         let lost = result.lostMessages
@@ -208,7 +449,7 @@ extension SocketEventProjector {
         store.recentWebSocketMessageIdsBySessionKey[key] = result.nextRecentWebSocketMessageIds
         if result.shouldClearSyntheticReplyId { store.syntheticReplyIdBySessionKey[key] = nil }
         if result.shouldClearUnmatchedAssistantMessageId { store.unmatchedAssistantMessageIdBySessionKey[key] = nil }
-        store.messagesBySessionKey[key] = result.messages
+        store.messagesBySessionKey[key] = reconciledMessages
         if result.shouldEnqueuePageCommit && !fresh.isEmpty {
             store.activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: fresh)
         }
@@ -220,7 +461,7 @@ extension SocketEventProjector {
             store.evictCachedMessages(for: key)
             store.activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: [], replaceAll: true)
         }
-        return result.messages
+        return reconciledMessages
     }
 
     func mergeMessageLists(

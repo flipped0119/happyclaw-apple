@@ -46,11 +46,20 @@ struct MessageTurnTraceDisclosure: View {
     }
 
     private var resolvedSteps: [StreamingStep] {
+        let rawSteps: [StreamingStep]
         if let trace = remoteTrace {
             let traceSteps = trace.resolvedSteps
-            if !traceSteps.isEmpty { return traceSteps }
+            rawSteps = traceSteps.isEmpty ? (message.steps ?? []) : traceSteps
+        } else {
+            rawSteps = message.steps ?? []
         }
-        return message.steps ?? []
+        guard let workflows = message.workflowRuns, !workflows.isEmpty else {
+            return rawSteps
+        }
+        return StreamingTurnRow.filteringWorkflowDuplicateTasks(
+            from: rawSteps,
+            workflowRuns: workflows
+        )
     }
 
     private var traceSummary: HCToolTraceSummaryPolicy.Summary {
@@ -512,68 +521,122 @@ struct StepsTraceDisclosure: View {
 }
 
 struct WorkflowSubagentRunsView: View {
+    @Environment(\.chatRowUIState) private var rowUI
+    @Environment(\.chatRowStateScope) private var envStateScope
     let runs: [WorkflowRunSnapshot]
+    let lastActivityByTaskId: [String: TimeInterval]
+    let stateScope: String?
+
+    @State private var selectedRunForDetail: WorkflowRunSnapshot?
+    @State private var localExpandedOverrides: [String: Bool] = [:]
+
+    init(
+        runs: [WorkflowRunSnapshot],
+        lastActivityByTaskId: [String: TimeInterval] = [:],
+        stateScope: String? = nil
+    ) {
+        self.runs = runs
+        self.lastActivityByTaskId = lastActivityByTaskId
+        self.stateScope = stateScope
+    }
+
+    private var effectiveScope: String? {
+        if let stateScope, !stateScope.isEmpty { return stateScope }
+        if let envStateScope, !envStateScope.isEmpty { return envStateScope }
+        return nil
+    }
 
     var body: some View {
-        HCTaskRows(
-            runs.enumerated().map { idx, run in
-                let status: HCTaskItem.Status
-                switch run.status {
-                case "running": status = .running(step: idx + 1)
-                case "completed": status = .completed
-                case "failed", "stopped": status = .failed
-                default: status = .pending(step: idx + 1)
-                }
-                let phases = run.phases.map { phase -> HCTaskItem.Phase in
-                    let phaseAgents = run.agents.filter { $0.phaseIndex == phase.index || $0.phaseTitle == phase.title }
-                    let derivedState: String
-                    if run.status == "completed" {
-                        derivedState = "completed"
-                    } else if phaseAgents.contains(where: { $0.state == "failed" || $0.state == "error" }) {
-                        derivedState = "failed"
-                    } else if phaseAgents.contains(where: { $0.state == "running" }) {
-                        derivedState = "running"
-                    } else if !phaseAgents.isEmpty && phaseAgents.allSatisfy({ $0.state == "completed" || $0.state == "done" }) {
-                        derivedState = "completed"
-                    } else {
-                        derivedState = "pending"
+        let normalizedRuns = HCWorkflowProjection.deduplicate(runs)
+        VStack(alignment: .leading, spacing: HappyClawSpacing.sm.value) {
+            ForEach(normalizedRuns) { run in
+                WorkflowRunCardView(
+                    run: run,
+                    lastActivityAt: lastActivityByTaskId[run.id],
+                    expandedOverride: expandedOverride(for: run),
+                    onToggleExpanded: { next in
+                        setExpandedOverride(next, for: run)
+                    },
+                    onOpenDetail: { tappedRun in
+                        selectedRunForDetail = tappedRun
                     }
-                    return HCTaskItem.Phase(title: phase.title, detail: phase.detail, state: derivedState)
-                }
-                let details = run.agents.map { agent -> HCTaskItem.Detail in
-                    var metaParts: [String] = [agent.state]
-                    if let tools = agent.toolCalls, tools > 0 {
-                        metaParts.append("\(tools) 工具")
-                    }
-                    if let tokens = agent.tokens, tokens > 0 {
-                        metaParts.append("\(tokens) tok")
-                    }
-                    return HCTaskItem.Detail(agent.label, meta: metaParts.joined(separator: " · "))
-                }
-                let progress: Double? = {
-                    if run.status == "completed" { return 1.0 }
-                    if !phases.isEmpty {
-                        let done = phases.filter { $0.state == "completed" }.count
-                        return Double(done) / Double(phases.count)
-                    }
-                    if !run.agents.isEmpty {
-                        let done = run.agents.filter { $0.state == "completed" || $0.state == "done" }.count
-                        return Double(done) / Double(run.agents.count)
-                    }
-                    return nil
-                }()
-                let badge: String? = run.agentCount.map { "\($0) 子代理" }
-                return HCTaskItem(
-                    id: run.id,
-                    title: run.workflowName ?? "Subagent Workflow",
-                    subtitle: run.summary,
-                    badge: badge,
-                    status: status,
-                    progress: progress,
-                    phases: phases,
-                    details: details
                 )
+                .equatable()
             }
-        )
+        }
+        .sheet(item: $selectedRunForDetail) { selected in
+            let liveRun = Self.matchingRun(for: selected, in: normalizedRuns) ?? selected
+            WorkflowRunDetailSheet(
+                run: liveRun,
+                lastActivityAt: lastActivityByTaskId[liveRun.id]
+            )
+        }
+    }
+
+    static func stableDisclosureID(for run: WorkflowRunSnapshot) -> String {
+        if let toolUseId = run.toolUseId?.trimmingCharacters(in: .whitespacesAndNewlines), !toolUseId.isEmpty {
+            return toolUseId
+        }
+        if let runId = run.runId?.trimmingCharacters(in: .whitespacesAndNewlines), !runId.isEmpty {
+            return runId
+        }
+        return run.taskId
+    }
+
+    static func matchingRun(for target: WorkflowRunSnapshot, in runs: [WorkflowRunSnapshot]) -> WorkflowRunSnapshot? {
+        let targetRunId = target.runId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetToolId = target.toolUseId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        func isExecutionCompatible(_ candidate: WorkflowRunSnapshot) -> Bool {
+            if let tRun = targetRunId, !tRun.isEmpty,
+               let cRun = candidate.runId?.trimmingCharacters(in: .whitespacesAndNewlines), !cRun.isEmpty {
+                return tRun == cRun
+            }
+            return true
+        }
+        if let exact = runs.first(where: { $0.taskId == target.taskId && isExecutionCompatible($0) }) {
+            return exact
+        }
+        return runs.first { candidate in
+            guard isExecutionCompatible(candidate) else { return false }
+            if let targetRunId, !targetRunId.isEmpty, candidate.runId == targetRunId {
+                return true
+            }
+            if let targetToolId, !targetToolId.isEmpty,
+               candidate.toolUseId == targetToolId || candidate.taskId == targetToolId {
+                return true
+            }
+            if let candidateToolId = candidate.toolUseId?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !candidateToolId.isEmpty,
+               candidateToolId == target.taskId {
+                return true
+            }
+            return false
+        }
+    }
+
+    private func expandedOverride(for run: WorkflowRunSnapshot) -> Bool? {
+        let primaryKey = Self.stableDisclosureID(for: run)
+        if let rowUI, let scope = effectiveScope {
+            for candidateId in [primaryKey, run.id] {
+                let key = ChatRowUIStateStore.key(scope: scope, part: "workflowCard:\(candidateId)")
+                switch rowUI.choiceValue(key) {
+                case "open": return true
+                case "closed": return false
+                default: continue
+                }
+            }
+            return nil
+        }
+        return localExpandedOverrides[primaryKey] ?? localExpandedOverrides[run.id]
+    }
+
+    private func setExpandedOverride(_ expanded: Bool, for run: WorkflowRunSnapshot) {
+        let primaryKey = Self.stableDisclosureID(for: run)
+        if let rowUI, let scope = effectiveScope {
+            let key = ChatRowUIStateStore.key(scope: scope, part: "workflowCard:\(primaryKey)")
+            rowUI.setChoiceValue(key, expanded ? "open" : "closed")
+        } else {
+            localExpandedOverrides[primaryKey] = expanded
+        }
     }
 }

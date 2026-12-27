@@ -649,6 +649,7 @@ public struct StreamSnapshotPayload: Sendable, Equatable {
     public let turnId: String?
     public let progress: [String]
     public let todos: [TodoItem]
+    public let taskStates: [StreamSnapshotTaskState]?
 
     public init(
         partialText: String = "",
@@ -661,7 +662,8 @@ public struct StreamSnapshotPayload: Sendable, Equatable {
         systemStatus: String? = nil,
         turnId: String? = nil,
         todos: [TodoItem] = [],
-        progress: [String] = []
+        progress: [String] = [],
+        taskStates: [StreamSnapshotTaskState]? = nil
     ) {
         self.partialText = partialText
         self.thinkingText = thinkingText
@@ -674,6 +676,7 @@ public struct StreamSnapshotPayload: Sendable, Equatable {
         self.turnId = turnId
         self.progress = progress
         self.todos = todos
+        self.taskStates = taskStates
     }
 }
 

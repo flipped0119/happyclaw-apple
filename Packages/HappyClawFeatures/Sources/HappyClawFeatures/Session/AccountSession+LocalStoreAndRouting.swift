@@ -562,7 +562,7 @@ extension AppStore: EventRouterProjectionSink {
         var mutated = false
         for payload in batch.events {
             if let runId = payload.runId, !runId.isEmpty {
-                if activeRunIdBySessionKey[chatJid] != runId,
+                if SocketEventProjector(store: self).effectiveActiveRunId(for: chatJid) != runId,
                    startedRunIdsBySessionKey[chatJid]?.contains(runId) == true {
                     continue
                 }
@@ -570,7 +570,7 @@ extension AppStore: EventRouterProjectionSink {
                 reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             }
             accountSession?.handleSubagentStreamEvent(sessionKey: chatJid, payload: payload)
-            if reducer.isInterrupted { continue }
+            if SocketEventProjector(store: self).isInterruptedOrHoldingFrozenBackup(for: chatJid) { continue }
             reducer.apply(payload, nowMs: now().timeIntervalSince1970 * 1000)
             mutated = true
         }
