@@ -138,15 +138,10 @@ struct SocketEventProjector {
                 store.persistCachedMessages(for: chatJid)
             }
             if var queued = store.followUpsBySessionKey[chatJid] {
-                let beforeCount = queued.count
                 queued.removeAll { $0.id == messageId }
                 store.followUpsBySessionKey[chatJid] = queued
-                if queued.count != beforeCount {
-                    noteAuthoritativeFollowUpMutation(for: chatJid)
-                }
-            } else {
-                noteAuthoritativeFollowUpMutation(for: chatJid)
             }
+            noteAuthoritativeFollowUpMutation(for: chatJid, deletedMessageId: messageId)
         case let .messageTrace(chatJid, messageId, turnId):
             scheduleSocketSyncTask { [weak store = self.store] in
                 guard let store, scope.isActive else { return }
@@ -465,8 +460,8 @@ struct SocketEventProjector {
         store.recordLiveMessageArrival(id: transition.id, sendKey: sendKey, for: chatJid)
     }
 
-    private func noteAuthoritativeFollowUpMutation(for chatJid: String) {
-        store.sharedData.threadLedger.bumpFollowUpRevision(for: chatJid)
+    private func noteAuthoritativeFollowUpMutation(for chatJid: String, deletedMessageId: String? = nil) {
+        store.sharedData.threadLedger.bumpFollowUpRevision(for: chatJid, deletedMessageId: deletedMessageId)
         store.apiClient?.invalidateResponseCacheSoon(forMutationPath: "/follow-ups")
     }
 

@@ -190,6 +190,7 @@ extension EventRouter {
         var replayBatches: [LocalMessageUpsert] = []
         var replayDeletions: [LocalMessageDeletion] = []
         var replayDeletedSessionKeys: [String] = []
+        var sessionsRemovedInReplay = Set<String>()
         var replayRecreatedSessionKeys = Set<String>()
         var replayOutboxMatches: [LocalOutboxRemoval] = []
         var eventsToProject: [HappyClawSocketEvent] = []
@@ -213,8 +214,11 @@ extension EventRouter {
                     }
                 }
                 let alreadyInBackfill = seenBufferedMessageIdsBySession[chatJid]?.contains(message.id) == true
+                // After a session removal boundary in this replay, pre-cascade SQLite rows are
+                // about to be wiped by `deletedSessionKeys`; never let pre-cascade SQLite skip a
+                // valid post-recreation message.
                 let alreadyInStore: Bool
-                if !alreadyInBackfill, let store = localStore {
+                if !alreadyInBackfill, !sessionsRemovedInReplay.contains(chatJid), let store = localStore {
                     alreadyInStore = try await store.reader.messageExists(
                         sessionKey: chatJid,
                         serverMessageId: message.id
@@ -250,12 +254,12 @@ extension EventRouter {
                 )
                 if statusEvent.isRemoved {
                     // Removal is an identity boundary: always cascade-delete pre-removal SQLite
-                    // state (even if recreated later in the same buffer) and discard any earlier
-                    // buffered pre-removal message mutations for this session.
+                    // state (even if recreated later in the same buffer) and discard earlier
+                    // pre-removal message mutations while preserving earned outbox acknowledgements.
+                    sessionsRemovedInReplay.insert(sessionKey)
                     replayRecreatedSessionKeys.remove(sessionKey)
                     replayBatches.removeAll { $0.sessionKey == sessionKey }
                     replayDeletions.removeAll { $0.sessionKey == sessionKey }
-                    replayOutboxMatches.removeAll { $0.sessionKey == sessionKey }
                     seenBufferedMessageIdsBySession.removeValue(forKey: sessionKey)
                     if !replayDeletedSessionKeys.contains(sessionKey) {
                         replayDeletedSessionKeys.append(sessionKey)
@@ -275,6 +279,7 @@ extension EventRouter {
         // the gap rather than skipping that history.
         let shouldCommitCursor = failedSessions.isEmpty && !isStopped && !droppedDurableFrame
             && resyncGeneration == generation
+        let finalRemovedSessionKeys = Set(replayDeletedSessionKeys).subtracting(replayRecreatedSessionKeys)
         var replayPendingRemovals: Set<String> = []
         var replayRemovalCommitted = false
         if !replayDeletedSessionKeys.isEmpty {
@@ -286,8 +291,11 @@ extension EventRouter {
             if !replayPendingRemovals.isEmpty {
                 pendingRemovalKeys.subtract(replayPendingRemovals)
                 if replayRemovalCommitted {
-                    for key in replayPendingRemovals {
+                    for key in finalRemovedSessionKeys {
                         recordCommittedSessionRemoval(for: key)
+                    }
+                    for recreated in replayRecreatedSessionKeys {
+                        recordSessionRecreation(for: recreated)
                     }
                 }
             }
@@ -307,8 +315,10 @@ extension EventRouter {
             }
         }
         replayRemovalCommitted = true
-        for recreated in replayRecreatedSessionKeys {
-            recordSessionRecreation(for: recreated)
+        if replayPendingRemovals.isEmpty {
+            for recreated in replayRecreatedSessionKeys {
+                recordSessionRecreation(for: recreated)
+            }
         }
 
         if shouldCommitCursor {

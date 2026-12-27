@@ -152,6 +152,9 @@ struct SessionPagingBookkeeping {
     var nextHeadRefreshSequence: Int = 0
     /// Newest committed head-refresh sequence per workspace.
     var committedHeadRefreshSequence: [String: Int] = [:]
+    /// Monotonic identity epoch per session key bumped on removal so in-flight turn-trace /
+    /// hydration requests from a removed session cannot repopulate a same-ID recreated session.
+    var sessionIdentityEpochByKey: [String: Int] = [:]
 }
 
 /// A workspace's in-flight next-page request. Shared across windows: a second caller awaits it
@@ -362,6 +365,7 @@ enum SessionPagingCoordinator {
             // Evict all conversation-scoped runtime/cache state for the removed session so a
             // same-ID recreation never displays stale messages, follow-ups, streaming state, or traces.
             let deletedKey = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: event.agentId)
+            store.sessionPaging.sessionIdentityEpochByKey[deletedKey, default: 0] += 1
             store.markAuthoritativeMessageReconcile(for: deletedKey)
             store.sharedData.threadLedger.clearSession(deletedKey, at: store.now())
             store.messagesBySessionKey.removeValue(forKey: deletedKey)
@@ -372,6 +376,10 @@ enum SessionPagingCoordinator {
             store.runnerStates.removeValue(forKey: deletedKey)
             store.contextUsageBySessionKey.removeValue(forKey: deletedKey)
             let tracePrefix = "\(store.identityNamespace)::\(deletedKey)::"
+            for (traceKey, entry) in store.turnTraceInFlightTasks where traceKey.hasPrefix(tracePrefix) {
+                entry.task.cancel()
+                store.turnTraceInFlightTasks.removeValue(forKey: traceKey)
+            }
             store.turnTracesByKey = store.turnTracesByKey.filter { !$0.key.hasPrefix(tracePrefix) }
             store.turnTraceLoadingKeys = store.turnTraceLoadingKeys.filter { !$0.hasPrefix(tracePrefix) }
             store.turnTraceFailedKeys = store.turnTraceFailedKeys.filter { !$0.hasPrefix(tracePrefix) }
@@ -405,6 +413,9 @@ enum SessionPagingCoordinator {
         let sorted = SessionOrdering.sort(updated)
         if store.sessionsByWorkspace[jid] != sorted {
             store.sessionsByWorkspace[jid] = sorted
+            if event.isRemoved || !existedBefore {
+                store.saveStateCacheIfChanged("sessions_by_workspace", value: store.sessionsByWorkspace)
+            }
         }
     }
 

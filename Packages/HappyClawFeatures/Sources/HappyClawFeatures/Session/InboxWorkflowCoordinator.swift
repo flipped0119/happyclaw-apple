@@ -240,10 +240,14 @@ enum InboxWorkflowCoordinator {
     static func loadInboxTrace(chatJid: String, turnId: String, store: AppStore) async {
         guard let client = store.apiClient else { return }
         let key = store.turnTraceCacheKey(chatJid: chatJid, turnId: turnId)
+        let sessionEpoch = store.sessionPaging.sessionIdentityEpochByKey[chatJid] ?? 0
         await workflowRequest(
             key: "inboxTrace-" + key, store: store,
             fetch: { try await client.fetchTurnTrace(chatJid: chatJid, turnId: turnId) },
-            apply: { store.turnTracesByKey[key] = $0 }
+            apply: {
+                guard (store.sessionPaging.sessionIdentityEpochByKey[chatJid] ?? 0) == sessionEpoch else { return }
+                store.turnTracesByKey[key] = $0
+            }
         )
     }
 }

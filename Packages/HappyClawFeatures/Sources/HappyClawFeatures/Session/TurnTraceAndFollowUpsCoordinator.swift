@@ -44,6 +44,7 @@ enum TurnTraceAndFollowUpsCoordinator {
         }
 
         let taskId = UUID()
+        let sessionEpoch = store.sessionPaging.sessionIdentityEpochByKey[chatJid] ?? 0
         let task = Task<TurnTraceData?, Never> { [weak store] in
             defer {
                 if let store, !scope.isClosed, store.turnTraceInFlightTasks[cacheKey]?.id == taskId {
@@ -53,12 +54,14 @@ enum TurnTraceAndFollowUpsCoordinator {
             }
             do {
                 let trace = try await client.fetchTurnTrace(chatJid: chatJid, turnId: turnId)
-                guard let store, scope.isActive else { return nil }
+                guard let store, scope.isActive, !Task.isCancelled,
+                      (store.sessionPaging.sessionIdentityEpochByKey[chatJid] ?? 0) == sessionEpoch else { return nil }
                 store.turnTracesByKey[cacheKey] = trace
                 store.turnTraceFailedKeys.remove(cacheKey)
                 return trace
             } catch {
-                guard let store, scope.isActive else { return nil }
+                guard let store, scope.isActive, !Task.isCancelled,
+                      (store.sessionPaging.sessionIdentityEpochByKey[chatJid] ?? 0) == sessionEpoch else { return nil }
                 if !isPrefetch {
                     store.turnTraceFailedKeys.insert(cacheKey)
                 }
@@ -198,7 +201,7 @@ enum TurnTraceAndFollowUpsCoordinator {
 
         // Hold "promoting" from the moment the request is sent: a queue broadcast arriving while it
         // is in flight must not flip the row back. Dropped again unless the server accepts it.
-        let startedFollowUpRevision = store.sharedData.threadLedger.followUpRevision(for: key)
+        let startedRollbackVersion = store.sharedData.threadLedger.followUpRollbackVersion(for: key, messageId: messageId)
         let promotionKey = store.beginFollowUpPromotion(chatJid: key, messageId: messageId, action: effectiveAction)
         var promotionAccepted = false
         defer { if !promotionAccepted { store.endFollowUpPromotion(promotionKey) } }
@@ -218,9 +221,9 @@ enum TurnTraceAndFollowUpsCoordinator {
             guard scope.isActive else { return false }
             if !response.ok {
                 store.endFollowUpPromotion(promotionKey)
-                // Suppress optimistic rollback if an authoritative WS follow-up update or deletion
-                // already superseded the queue while this POST was in flight.
-                if store.sharedData.threadLedger.followUpRevision(for: key) == startedFollowUpRevision {
+                // Suppress optimistic rollback only if a full queue broadcast or a deletion of
+                // THIS message arrived while the POST was in flight; unrelated deletions keep rollback.
+                if store.sharedData.threadLedger.followUpRollbackVersion(for: key, messageId: messageId) == startedRollbackVersion {
                     store.rollbackOptimisticFollowUp(
                         messageId: messageId,
                         previousItem: previousItem,
@@ -240,7 +243,7 @@ enum TurnTraceAndFollowUpsCoordinator {
         } catch {
             guard scope.isActive else { return false }
             store.endFollowUpPromotion(promotionKey)
-            if store.sharedData.threadLedger.followUpRevision(for: key) == startedFollowUpRevision {
+            if store.sharedData.threadLedger.followUpRollbackVersion(for: key, messageId: messageId) == startedRollbackVersion {
                 store.rollbackOptimisticFollowUp(
                     messageId: messageId,
                     previousItem: previousItem,

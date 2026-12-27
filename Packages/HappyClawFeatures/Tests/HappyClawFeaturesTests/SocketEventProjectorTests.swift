@@ -564,6 +564,20 @@ struct SocketEventProjectorTests {
         #expect(loadedIds.contains("s-50"))
         #expect(loadedIds.count == 60)
         #expect(!store.hasMoreSessions(in: wsJid))
+
+        // Clean terminal load-more must keep an unconfirmed WS-only `"main"` row in `liveOnlySessionIds` (#6).
+        SessionPagingCoordinator.applySessionWindow(
+            store: store,
+            workspaceJid: wsJid,
+            sessions: Array(allServerSessions.prefix(50)),
+            state: SessionPageState(total: 60, hasMore: true)
+        )
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: "main", status: "running", name: "UnconfirmedMain"
+        )))
+        #expect(store.sessionPaging.liveOnlySessionIds[wsJid]?.contains("main") == true)
+        _ = await store.loadMoreSessions(workspaceJid: wsJid)
+        #expect(store.sessionPaging.liveOnlySessionIds[wsJid]?.contains("main") == true)
     }
 
     @Test func staleRefreshReplaysNewerAgentStatusMutations() async throws {

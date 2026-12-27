@@ -810,6 +810,74 @@ struct Wave2ChatSupportCoordinatorsTests {
         release2.continuation.finish()
         _ = await action2.value
         #expect(store.followUpsBySessionKey[key]?.map(\.id) == ["fu-ws-gone"])
+
+        // Target message `.messageDeleted` while optimistic cancel emptied local queue MUST suppress rollback (#3).
+        let started3 = AsyncStream.makeStream(of: Void.self)
+        let release3 = AsyncStream.makeStream(of: Void.self)
+        defer { started3.continuation.finish(); release3.continuation.finish() }
+        store.followUpsBySessionKey[key] = [queued]
+        transport.statusBodyHandler = { request in
+            if request.httpMethod == "POST" {
+                started3.continuation.yield(())
+                for await _ in release3.stream { break }
+                return (500, #"{"error":"server error"}"#)
+            }
+            return (500, #"{"error":"reload failed"}"#)
+        }
+        let action3 = Task { await Traces.actOnFollowUp(messageId: "fu-ws-gone", action: .cancel, sessionKey: key, store: store) }
+        let arrived3 = AsyncStream.makeStream(of: Bool.self)
+        let w3 = Task { var it = started3.stream.makeAsyncIterator(); arrived3.continuation.yield(await it.next() != nil) }
+        let t3 = DispatchWorkItem { arrived3.continuation.yield(false) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5), execute: t3)
+        var ait3 = arrived3.stream.makeAsyncIterator()
+        let ok3 = await ait3.next() ?? false
+        t3.cancel(); w3.cancel(); arrived3.continuation.finish()
+        try #require(ok3)
+        // Queue is already empty optimistically, then WS confirms deletion of THIS exact item.
+        #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
+        SocketEventProjector(store: store).applyCommittedSocketEvent(.messageDeleted(chatJid: key, messageId: "fu-ws-gone"))
+        release3.continuation.finish()
+        _ = await action3.value
+        #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
+    }
+
+    @Test func inFlightTurnTraceCannotRepopulateRemovedAndRecreatedSession() async throws {
+        defer { cleanUp() }
+        let wsJid = "web:w"
+        let sid = "recreated"
+        let sessionKey = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
+        let started = AsyncStream.makeStream(of: Void.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        defer { started.continuation.finish(); release.continuation.finish() }
+        transport.statusBodyHandler = { _ in
+            started.continuation.yield(())
+            for await _ in release.stream { break }
+            return (200, #"{"turn_id":"t-old","thinking":"stale-previous-session-trace"}"#)
+        }
+        let msg = ChatMessage(
+            id: "m1", chatJid: sessionKey, sender: "assistant", senderName: "Bot",
+            content: "hi", timestamp: "2026-12-28T00:00:00Z", isFromMe: true, turnId: "t-old", hasTrace: true
+        )
+        let traceTask = Task { await store.loadTurnTrace(for: msg, sessionKey: sessionKey) }
+        let arrived = AsyncStream.makeStream(of: Bool.self)
+        let w = Task { var it = started.stream.makeAsyncIterator(); arrived.continuation.yield(await it.next() != nil) }
+        let t = DispatchWorkItem { arrived.continuation.yield(false) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5), execute: t)
+        var ait = arrived.stream.makeAsyncIterator()
+        let ok = await ait.next() ?? false
+        t.cancel(); w.cancel(); arrived.continuation.finish()
+        try #require(ok)
+
+        let projector = SocketEventProjector(store: store)
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: sid, status: "idle", resultSummary: "__removed__"
+        )))
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: sid, status: "running", name: "Fresh"
+        )))
+        release.continuation.finish()
+        await traceTask.value
+        #expect(store.turnTrace(for: msg, sessionKey: sessionKey) == nil)
     }
 
     @Test func closedStoreCannotClaimBadgeOwnershipOverReplacement() async throws {

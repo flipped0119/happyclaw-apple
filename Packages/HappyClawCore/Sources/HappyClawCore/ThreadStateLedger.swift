@@ -59,6 +59,8 @@ public struct ThreadStateLedger: Sendable {
         var liveWriteSeq: UInt64 = 0
         var followUpFetchSeq: UInt64 = 0
         var followUpAppliedSeq: UInt64 = 0
+        var followUpBroadcastSeq: UInt64 = 0
+        var followUpDeletedSeqByMessageId: [String: UInt64] = [:]
         var entryFence: Date?
         var hasAuthoritativeFetch: Bool = false
     }
@@ -112,10 +114,26 @@ public struct ThreadStateLedger: Sendable {
         return true
     }
 
-    public mutating func bumpFollowUpRevision(for sessionKey: String) {
+    public func followUpRollbackVersion(for sessionKey: String, messageId: String) -> (broadcast: UInt64, deleted: UInt64) {
+        let state = sessions[sessionKey]
+        return (state?.followUpBroadcastSeq ?? 0, state?.followUpDeletedSeqByMessageId[messageId] ?? 0)
+    }
+
+    public mutating func bumpFollowUpRevision(for sessionKey: String, deletedMessageId: String? = nil) {
         var state = sessions[sessionKey] ?? SessionState()
         state.followUpFetchSeq &+= 1
         state.followUpAppliedSeq = state.followUpFetchSeq
+        if let deletedMessageId {
+            state.followUpDeletedSeqByMessageId[deletedMessageId] = state.followUpAppliedSeq
+            if state.followUpDeletedSeqByMessageId.count > 256 {
+                let kept = state.followUpDeletedSeqByMessageId
+                    .sorted { $0.value > $1.value }
+                    .prefix(128)
+                state.followUpDeletedSeqByMessageId = Dictionary(kept.map { ($0.key, $0.value) }, uniquingKeysWith: { _, latest in latest })
+            }
+        } else {
+            state.followUpBroadcastSeq = state.followUpAppliedSeq
+        }
         sessions[sessionKey] = state
     }
 
