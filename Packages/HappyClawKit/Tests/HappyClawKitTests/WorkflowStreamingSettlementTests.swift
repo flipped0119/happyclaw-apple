@@ -343,6 +343,54 @@ struct WorkflowStreamingSettlementTests {
         #expect(aliasReducer.workflowRuns[0].status == "running")
         #expect(aliasReducer.hasActiveWorkflowRuns == true)
 
+        // Delayed failure notification for older distinct execution (earlier startTime) must NOT replace exec-3
+        aliasReducer.apply(
+            StreamEventPayload(
+                eventType: "task_notification",
+                taskId: "wf-done-alias",
+                taskStatus: "failed",
+                summary: "Delayed exec-1 failure",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-done-alias",
+                    runId: "exec-1",
+                    workflowName: "alias-wf",
+                    summary: "Old failure",
+                    status: "failed",
+                    startTime: 1_000
+                )
+            ),
+            nowMs: 7_000
+        )
+        #expect(aliasReducer.workflowRuns[0].runId == "exec-3")
+        #expect(aliasReducer.workflowRuns[0].status == "running")
+
+        // After provisional toolUseId -> canonical taskId promotion, sparse notification carrying only provisional ID in taskId still matches
+        var promoSparse = StreamTurnReducer()
+        promoSparse.apply(
+            StreamEventPayload(
+                eventType: "task_start",
+                toolUseId: "tu-promo-sparse",
+                taskId: "wf-canon-sparse",
+                taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-canon-sparse", workflowName: "promo", summary: "Running", status: "running", toolUseId: "tu-promo-sparse"
+                )
+            ),
+            nowMs: 1_000
+        )
+        promoSparse.apply(
+            StreamEventPayload(
+                eventType: "task_notification",
+                taskId: "tu-promo-sparse",
+                taskStatus: "completed",
+                summary: "Done via provisional ID"
+            ),
+            nowMs: 2_000
+        )
+        #expect(promoSparse.workflowRuns.count == 1)
+        #expect(promoSparse.workflowRuns[0].taskId == "wf-canon-sparse")
+        #expect(promoSparse.workflowRuns[0].status == "completed")
+
         // Snapshot updatedAt restores workflowLastActivityByTaskId
         var snapReducer = StreamTurnReducer()
         snapReducer.applySnapshot(

@@ -175,6 +175,12 @@ extension StreamTurnReducer {
             }
         }
 
+        if let idx = existingIndex,
+           let incomingRun = event.workflowRun,
+           WorkflowRunSnapshot.isOlderDistinctExecution(existing: workflowRuns[idx], incoming: incomingRun) {
+            // Ignore delayed events belonging to an explicitly older distinct execution of the same taskId.
+            return
+        }
         let previousTaskId = existingIndex.map { workflowRuns[$0].taskId }
         let existingWasTerminal = existingIndex.map {
             WorkflowRunSnapshot.isTerminalStatus(workflowRuns[$0].status) && !workflowRuns[$0].isSyntheticallySettled
@@ -643,8 +649,12 @@ extension StreamTurnReducer {
         if let idx = workflowRuns.firstIndex(where: { $0.taskId == taskId }) {
             return idx
         }
-        if let toolUseId, !toolUseId.isEmpty {
-            return workflowRuns.firstIndex(where: { $0.taskId == toolUseId || $0.toolUseId == toolUseId })
+        if let toolUseId, !toolUseId.isEmpty,
+           let idx = workflowRuns.firstIndex(where: { $0.taskId == toolUseId || $0.toolUseId == toolUseId }) {
+            return idx
+        }
+        if let idx = workflowRuns.firstIndex(where: { $0.toolUseId == taskId }) {
+            return idx
         }
         return nil
     }

@@ -240,6 +240,20 @@ extension WorkflowRunSnapshot {
         )
     }
 
+    static func isOlderDistinctExecution(
+        existing: WorkflowRunSnapshot,
+        incoming: WorkflowRunSnapshot
+    ) -> Bool {
+        guard let existingRunId = nonBlank(existing.runId),
+              let incomingRunId = nonBlank(incoming.runId),
+              existingRunId != incomingRunId,
+              let existingStart = existing.startTime, existingStart.isFinite,
+              let incomingStart = incoming.startTime, incomingStart.isFinite else {
+            return false
+        }
+        return normalizedEpochSeconds(incomingStart) < normalizedEpochSeconds(existingStart)
+    }
+
     static func merge(
         existing: WorkflowRunSnapshot,
         incoming: WorkflowRunSnapshot,
@@ -249,6 +263,9 @@ extension WorkflowRunSnapshot {
         nowMs: TimeInterval
     ) -> WorkflowRunSnapshot {
         let resolvedIncomingTaskId = nonBlank(incoming.taskId) ?? nonBlank(fallbackTaskId) ?? incoming.taskId
+        if isOlderDistinctExecution(existing: existing, incoming: incoming) {
+            return existing
+        }
         let isDistinctExecution: Bool = {
             guard let existingRunId = nonBlank(existing.runId),
                   let incomingRunId = nonBlank(incoming.runId) else {
