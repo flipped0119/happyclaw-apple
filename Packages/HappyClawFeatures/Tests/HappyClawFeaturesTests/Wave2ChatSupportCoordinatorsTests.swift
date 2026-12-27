@@ -1,0 +1,455 @@
+import Foundation
+import HappyClawCore
+import HappyClawFeatureSupport
+import HappyClawKit
+import HappyClawSession
+import Testing
+@testable import HappyClawFeatures
+#if canImport(AppKit) && !canImport(UIKit)
+import AppKit
+#endif
+
+/// The handler announces its arrival before suspending. Finishing the release stream
+/// also works if the test releases it just before the handler starts iterating.
+private struct ChatSupportGate: Sendable {
+    private let entered = AsyncStream<Void>.makeStream()
+    private let release = AsyncStream<Void>.makeStream()
+
+    func hold() async {
+        entered.continuation.yield(())
+        entered.continuation.finish()
+        for await _ in release.stream {}
+    }
+
+    func waitForRequest() async {
+        for await _ in entered.stream { return }
+        Issue.record("Operation returned before reaching its request gate")
+    }
+
+    func operationFinished() { entered.continuation.finish() }
+
+    func resume() { release.continuation.finish() }
+}
+
+@MainActor
+private final class RecordingInboxBadge: PendingBadgeAuthorizing {
+    var counts: [Int] = []
+    func requestBadgePermission() async throws -> Bool { true }
+    func setCount(_ count: Int) async throws { counts.append(count) }
+}
+
+@MainActor
+@Suite("Wave 2 chat support coordinators")
+struct Wave2ChatSupportCoordinatorsTests {
+    private typealias Traces = TurnTraceAndFollowUpsCoordinator
+    private typealias Cache = SessionMessageCacheCoordinator
+    private typealias Anchors = ReadAnchorCoordinator
+    private typealias Inbox = InboxWorkflowCoordinator
+
+    private let key = "web:w#agent:s"
+    private let directory: URL
+    private let transport: StubHTTPTransport
+    private let store: AppStore
+
+    init() throws {
+        let name = "chat-support-\(UUID())"
+        let defaults = try #require(TestDefaults.suite(named: name))
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(name, isDirectory: true)
+        let stub = StubHTTPTransport()
+        let app = AppStore(
+            keychain: InMemoryCredentialStore(), userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(), httpTransport: stub,
+            stateCacheDirectory: root, outboxDirectory: root.appendingPathComponent("outbox"),
+            autoRestore: false, enableWebSocket: false
+        )
+        let url = try #require(URL(string: "https://chat.example"))
+        app.activateIdentity(serverURL: url.absoluteString, username: "alice")
+        app.currentUser = UserPublic(id: "alice", username: "alice", role: "member")
+        app.apiClient = app.makeAPIClient(baseURL: url, sessionToken: "test", enableResponseCache: false)
+        app.connectionState = .connected(demo: false)
+        app.selectedWorkspaceJid = "web:w"
+        app.selectedSessionId = "s"
+        directory = root
+        transport = stub
+        store = app
+    }
+
+    private func cleanUp() {
+        store.taskScope.cancelAll()
+        HCStateCache.flush()
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private func message(_ id: String, sender: String = "alice", turn: String? = nil, trace: Bool = true) -> ChatMessage {
+        ChatMessage(id: id, chatJid: key, sender: sender, senderName: sender, content: id,
+                    timestamp: "2026-12-12T15:43:00Z", isFromMe: turn != nil,
+                    turnId: turn, hasTrace: turn != nil && trace)
+    }
+
+    private func queued(_ id: String) -> QueuedFollowUp {
+        QueuedFollowUp(id: id, chatJid: key, sender: "alice", senderName: "alice",
+                       content: "edited", timestamp: "2026-12-12T15:43:00Z", deliveryStatus: "queued")
+    }
+
+    @Test func overlappingTraceLoadsShareOneRequest() async {
+        defer { cleanUp() }
+        let gate = ChatSupportGate()
+        let calls = LockedBox(0)
+        transport.statusBodyHandler = { _ in
+            calls.withLock { $0 += 1 }
+            await gate.hold()
+            return (200, #"{"turn_id":"t","thinking":"done"}"#)
+        }
+        let row = message("m", turn: "t")
+        let cacheKey = store.turnTraceCacheKey(chatJid: key, turnId: "t")
+        let first = Task { @MainActor in
+            defer { gate.operationFinished() }
+            await Traces.loadTurnTrace(for: row, store: store)
+        }
+        await gate.waitForRequest()
+        #expect(store.turnTraceLoadingKeys.contains(cacheKey))
+        #expect(store.turnTraceInFlightTasks[cacheKey] != nil)
+        // The release cannot run on the main actor until the second call suspends.
+        let release = Task { @MainActor in gate.resume() }
+        await Traces.loadTurnTrace(for: row, force: true, store: store)
+        await release.value
+        await first.value
+        #expect(calls.value == 1)
+        #expect(store.turnTracesByKey[cacheKey]?.thinking == "done")
+        #expect(store.turnTraceInFlightTasks.isEmpty)
+        #expect(store.turnTraceLoadingKeys.isEmpty)
+        #expect(store.turnTraceFailedKeys.isEmpty)
+    }
+
+    @Test func prefetchOnlyLoadsEligibleRowsAndFailsSilently() async {
+        defer { cleanUp() }
+        let paths = LockedBox<[String]>([])
+        transport.statusBodyHandler = { request in
+            paths.withLock { $0.append(request.url?.lastPathComponent ?? "") }
+            return (403, #"{"error":"denied"}"#)
+        }
+        let target = message("m", turn: "target")
+        let targetKey = store.turnTraceCacheKey(chatJid: key, turnId: "target")
+        store.turnTracesByKey[store.turnTraceCacheKey(chatJid: key, turnId: "cached")] = TurnTraceData(turnId: "cached")
+        store.turnTraceLoadingKeys.insert(store.turnTraceCacheKey(chatJid: key, turnId: "loading"))
+        store.messagesBySessionKey[key] = [
+            target, message("c", turn: "cached"), message("l", turn: "loading"),
+            message("n", turn: "none", trace: false), message("user")
+        ]
+        Traces.scheduleTurnTracePrefetch(for: key, store: store)
+        await store.tracePrefetchTask?.value
+        #expect(paths.value == ["target"])
+        #expect(store.turnTraceFailedKeys.isEmpty)
+        await Traces.loadTurnTrace(for: target, store: store)
+        #expect(store.turnTraceFailedKeys.contains(targetKey))
+        #expect(!store.turnTraceLoadingKeys.contains(targetKey))
+    }
+
+    @Test func readOnlyInterruptPromotesAsSteerAndSurvivesQueueReload() async throws {
+        defer { cleanUp() }
+        let body = try JSONEncoder().encode(["items": [queued("q")]])
+        transport.handler = { request in
+            if request.url?.lastPathComponent == "action" {
+                return StubHTTPTransport.response(for: request, body: #"{"ok":true,"state":"steered"}"#)
+            }
+            return StubHTTPTransport.response(for: request, data: body)
+        }
+        store.workspaces = [WorkspaceGroup(jid: "web:w", name: "W", folder: "w", canModify: false)]
+        store.messagesBySessionKey[key] = [message("q")]
+        await Traces.loadFollowUps(store: store)
+        #expect(store.followUpsBySessionKey[key]?.first?.id == "q")
+        #expect(store.messagesBySessionKey[key]?.first?.content == "edited")
+        let accepted = await Traces.actOnFollowUp(messageId: "q", action: .interruptAndRun, store: store)
+        #expect(accepted)
+        #expect(store.platformToast == "当前工作区无权中断运行，已改为引导运行")
+        #expect(store.followUpsBySessionKey[key]?.first?.deliveryStatus == "promoting")
+        #expect(store.followUpsBySessionKey[key]?.first?.deliveryMode == FollowUpQueueAction.steer.rawValue)
+        #expect(store.actingFollowUpIds.isEmpty)
+    }
+
+    @Test func successfulCancellationReloadsTheRemainingQueue() async throws {
+        defer { cleanUp() }
+        let remaining = try JSONEncoder().encode(["items": [queued("next")]])
+        store.followUpsBySessionKey[key] = [queued("q")]
+        transport.handler = { request in
+            if request.httpMethod == "POST" {
+                return StubHTTPTransport.response(for: request, body: #"{"ok":true,"state":"cancelled"}"#)
+            }
+            return StubHTTPTransport.response(for: request, data: remaining)
+        }
+        let accepted = await Traces.actOnFollowUp(messageId: "q", action: .cancel, sessionKey: key, store: store)
+        #expect(accepted)
+        #expect(store.followUpsBySessionKey[key]?.map(\.id) == ["next"])
+        #expect(store.actingFollowUpIds.isEmpty)
+    }
+
+    @Test func rejectedCancellationRollsBackWithoutLosingConcurrentChanges() async {
+        defer { cleanUp() }
+        let gate = ChatSupportGate()
+        transport.statusBodyHandler = { request in
+            if request.url?.lastPathComponent == "action" {
+                await gate.hold()
+                return (200, #"{"ok":false,"message":"rejected"}"#)
+            }
+            // A failed reload leaves the local rollback observable.
+            return (403, #"{"error":"offline"}"#)
+        }
+        store.followUpsBySessionKey[key] = [queued("q")]
+        let action = Task { @MainActor in
+            defer { gate.operationFinished() }
+            return await Traces.actOnFollowUp(messageId: "q", action: .cancel, store: store)
+        }
+        await gate.waitForRequest()
+        #expect(store.actingFollowUpIds.contains("q"))
+        #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
+        store.followUpsBySessionKey[key] = [queued("new")]
+        gate.resume()
+        let accepted = await action.value
+        #expect(!accepted)
+        #expect(store.followUpsBySessionKey[key] == [queued("q"), queued("new")])
+        #expect(store.actingFollowUpIds.isEmpty)
+        #expect(store.platformToast == "rejected")
+    }
+
+    @Test func hydrationSeedsOnlyPersistableMessages() async {
+        defer { cleanUp() }
+        let rows = [message("saved"), message("reply-x"), message("pending-x"), message("local-x")]
+        #expect(!Cache.isEphemeralMessage(rows[0]))
+        for row in rows.dropFirst() { #expect(Cache.isEphemeralMessage(row)) }
+        let expected = Cache.sessionMessagesCacheKey(for: key, store: store)
+        let root = store.stateCacheDirectory
+        await Cache.hydrateCachedMessagesAsync(for: key, loader: { cacheKey, directory in
+            guard cacheKey == expected, directory == root else { return nil }
+            return rows
+        }, store: store)
+        #expect(store.messagesBySessionKey[key] == [rows[0]])
+        #expect(store.cachePlaceholderIdsBySessionKey[key] == Set(["saved"]))
+    }
+
+    @Test(arguments: [true, false])
+    func staleHydrationIsDiscarded(changeUser: Bool) async {
+        defer { cleanUp() }
+        let gate = ChatSupportGate()
+        let row = message("stale")
+        let hydration = Task { @MainActor in
+            defer { gate.operationFinished() }
+            await Cache.hydrateCachedMessagesAsync(for: key, loader: { _, _ in
+                await gate.hold()
+                return [row]
+            }, store: store)
+        }
+        await gate.waitForRequest()
+        if changeUser {
+            store.sharedData.messageCacheUserEpoch &+= 1
+        } else {
+            Cache.markAuthoritativeMessageReconcile(for: key, store: store)
+        }
+        gate.resume()
+        await hydration.value
+        #expect(store.messagesBySessionKey[key] == nil)
+        #expect(store.cachePlaceholderIdsBySessionKey[key] == nil)
+    }
+
+    @Test func diskWriteFlushAndEvictionUseLatestSnapshot() {
+        defer { cleanUp() }
+        let cacheKey = Cache.sessionMessagesCacheKey(for: key, store: store)
+        func snapshot() -> [String]? {
+            HCStateCache.flush()
+            return HCStateCache.load(cacheKey, as: [ChatMessage].self, in: store.stateCacheDirectory)?.map(\.id)
+        }
+        store.messagesBySessionKey[key] = [message("first"), message("local-x")]
+        Cache.persistCachedMessages(for: key, store: store)
+        #expect(snapshot() == ["first"])
+        Cache.schedulePersistCachedMessages(for: key, store: store)
+        #expect(store.messageCachePersistTasks[key] != nil)
+        store.messagesBySessionKey[key] = [message("latest")]
+        Cache.flushPendingMessageCachePersist(for: key, store: store)
+        #expect(store.messageCachePersistTasks[key] == nil)
+        #expect(snapshot() == ["latest"])
+        Cache.evictCachedMessages(for: key, store: store)
+        #expect(snapshot() == nil)
+        let now = ContinuousClock.Instant.now
+        #expect(MessageCacheWritePolicy.wait(since: nil, now: now, delay: .seconds(2)) == .seconds(2))
+        #expect(MessageCacheWritePolicy.wait(since: now - .seconds(9), now: now, delay: .seconds(2)) == .seconds(51))
+    }
+
+    @Test func anchorsPersistRefreshHourlyAndIgnoreHiddenRows() {
+        defer { cleanUp() }
+        let start = Date(timeIntervalSinceReferenceDate: 10_000)
+        let defaults = store.userDefaults
+        let storageKey = Anchors.readAnchorsDefaultsKey(for: store)
+        store.messagesBySessionKey[key] = [message("q"), message("last")]
+        Anchors.rememberReadAnchor("q", for: key, now: start, store: store)
+        #expect(Anchors.loadLastReadAnchors(from: defaults, key: storageKey)[key] ==
+                StoredReadAnchor(messageId: "q", updatedAt: start))
+        #expect(Anchors.initialScrollPlacement(for: key, store: store) == .anchor(messageId: "q"))
+        Anchors.rememberReadAnchor("q", for: key, now: start.addingTimeInterval(3599), store: store)
+        #expect(store.lastReadAnchorBySessionKey[key]?.updatedAt == start)
+        let refreshed = start.addingTimeInterval(3600)
+        Anchors.rememberReadAnchor("q", for: key, now: refreshed, store: store)
+        #expect(Anchors.loadLastReadAnchors(from: defaults, key: storageKey)[key]?.updatedAt == refreshed)
+        store.followUpsBySessionKey[key] = [queued("q")]
+        #expect(Anchors.initialScrollPlacement(for: key, store: store) == .bottom)
+        Anchors.rememberReadAnchor(nil, for: key, store: store)
+        #expect(store.lastReadAnchorBySessionKey.isEmpty)
+        #expect(Anchors.loadLastReadAnchors(from: defaults, key: storageKey).isEmpty)
+    }
+
+    @Test func trimKeepsNewestAndLegacyCleanupPreservesScopedData() {
+        defer { cleanUp() }
+        let limit = AppStore.lastReadAnchorsLimit
+        for index in (0..<(limit + 3)).reversed() {
+            store.lastReadAnchorBySessionKey["s-\(index)"] = StoredReadAnchor(
+                messageId: "m", updatedAt: Date(timeIntervalSinceReferenceDate: Double(index))
+            )
+        }
+        Anchors.trimLastReadAnchors(store: store)
+        let times = store.lastReadAnchorBySessionKey.values.map { $0.updatedAt.timeIntervalSinceReferenceDate }
+        #expect(times.count == limit)
+        #expect(times.min() == 3)
+        #expect(times.max() == Double(limit + 2))
+        let defaults = store.userDefaults
+        let legacy = AppStore.lastReadAnchorsDefaultsKey
+        defaults.set(Data([1]), forKey: legacy)
+        Anchors.saveLastReadAnchors(store: store)
+        Anchors.discardLegacyReadAnchors(in: defaults)
+        #expect(defaults.object(forKey: legacy) == nil)
+        #expect(defaults.data(forKey: store.readAnchorsDefaultsKey) != nil)
+        Anchors.clearLastReadAnchors(store: store)
+        #expect(store.lastReadAnchorBySessionKey.isEmpty)
+        #expect(defaults.data(forKey: store.readAnchorsDefaultsKey) == nil)
+    }
+
+    @Test func deletePermissionsAndSocketRemoval() async {
+        defer { cleanUp() }
+        let own = message("own")
+        let other = message("other", sender: "bob")
+        #expect(Inbox.canDeleteMessage(own, store: store))
+        #expect(!Inbox.canDeleteMessage(other, store: store))
+        #expect(!Inbox.canDeleteMessage(message("assistant", turn: "t"), store: store))
+        store.currentUser = UserPublic(id: "alice", username: "alice", role: "admin")
+        #expect(Inbox.canDeleteMessage(other, store: store))
+        store.pendingOutgoing[own.id] = PendingOutgoingMessage(
+            id: own.id, sessionKey: key, content: own.content, attachments: [],
+            mode: .queue, timestamp: own.timestamp, isSending: true
+        )
+        #expect(!Inbox.canDeleteMessage(own, store: store))
+        store.pendingOutgoing = [:]
+        store.messagesBySessionKey[key] = [own, other]
+        transport.statusBodyHandler = { _ in (403, #"{"error":"denied"}"#) }
+        await Inbox.deleteMessage(other, store: store)
+        #expect(store.chatError != nil)
+        #expect(store.messagesBySessionKey[key] == [own, other])
+        transport.statusBodyHandler = { _ in (200, #"{"success":true}"#) }
+        await Inbox.deleteMessage(other, store: store)
+        #expect(store.messagesBySessionKey[key]?.map(\.id) == ["own"])
+    }
+
+    @Test func inboxNavigationRequiresASession() async {
+        defer { cleanUp() }
+        store.chatInboxPresented = true
+        await Inbox.openInboxSession("web:w", store: store)
+        #expect(store.chatInboxPresented)
+        #expect(store.platformToast == "该记录尚未关联会话")
+        store.apiClient = nil
+        store.workspaces = [WorkspaceGroup(jid: "web:b", name: "B", folder: "b")]
+        store.sessionsByWorkspace["web:b"] = [SessionInfo(id: "next", name: "Next", createdAt: "")]
+        await Inbox.openInboxSession("web:b#agent:next", store: store)
+        #expect(!store.chatInboxPresented)
+        #expect(store.activeSessionKey == "web:b#agent:next")
+        #expect(store.selectedTab == .chat)
+    }
+
+    @Test func overlappingRefreshesRunOneFollowUpAndUpdateBadge() async {
+        defer { cleanUp() }
+        let gate = ChatSupportGate()
+        let requests = LockedBox(0)
+        let badge = RecordingInboxBadge()
+        store.badgeAuthorization = badge
+        store.pendingBadgeEnabled = true
+        #if canImport(AppKit) && !canImport(UIKit)
+        let previous = NSApp?.dockTile.badgeLabel
+        defer { NSApp?.dockTile.badgeLabel = previous }
+        #endif
+        transport.statusBodyHandler = { request in
+            switch request.url?.path {
+            case "/api/work-items":
+                requests.withLock { $0 += 1 }
+                await gate.hold()
+                return (200, #"{"items":[{"id":"w","title":"Approve","status":"waiting_human"}]}"#)
+            case "/api/inbox/pending-questions": return (200, #"{"questions":[]}"#)
+            case "/api/groups": return (200, #"{"groups":{}}"#)
+            case "/api/automations": return (200, #"{"automations":[]}"#)
+            default: return (200, #"{"messages":[]}"#)
+            }
+        }
+        let first = Task { @MainActor in
+            defer { gate.operationFinished() }
+            await Inbox.refreshInbox(skipWorkspacesRefresh: true, store: store)
+        }
+        await gate.waitForRequest()
+        #expect(store.isRefreshingInbox)
+        await Inbox.refreshInbox(store: store)
+        await Inbox.refreshInbox(store: store)
+        #expect(store.inboxRefreshPending)
+        gate.resume()
+        await first.value
+        await store.badgeUpdateTask?.value
+        #expect(requests.value == 2)
+        #expect(!store.isRefreshingInbox)
+        #expect(!store.inboxRefreshPending)
+        #expect(Inbox.inboxItems(store: store).map(\.id) == ["approval-w"])
+        #expect(Inbox.pendingInboxCount(store: store) == 1)
+        #if canImport(UIKit)
+        #expect(badge.counts == [1])
+        #elseif canImport(AppKit)
+        if let app = NSApp { #expect(app.dockTile.badgeLabel == "1") }
+        #endif
+    }
+
+    @Test func modelOptionsInboxTraceAndSettledTodos() async {
+        defer { cleanUp() }
+        transport.statusBodyHandler = { request in
+            if request.url?.lastPathComponent == "model-options" {
+                return (200, #"{"options":[{"id":"c","name":"Connection","model":"model-a","models":[{"id":"model-a"}]}]}"#)
+            }
+            return (200, #"{"turn_id":"t","thinking":"reason"}"#)
+        }
+        await Inbox.loadSessionCreationModels(workspaceJid: "web:w", store: store)
+        #expect(store.modelOptionsByWorkspace["web:w"]?.map(\.model) == ["model-a"])
+        await Inbox.loadInboxTrace(chatJid: key, turnId: "t", store: store)
+        let cacheKey = store.turnTraceCacheKey(chatJid: key, turnId: "t")
+        #expect(store.turnTracesByKey[cacheKey]?.thinking == "reason")
+        #expect(store.workflowBusyKeys.isEmpty)
+        let step = StreamingStep(
+            id: "tc-1", kind: .tool, at: 1, status: .done, toolUseId: "tc-1",
+            toolInput: #"{"subject":"Review"}"#, toolName: "TaskCreate",
+            resultPreview: "Task #1 created successfully"
+        )
+        store.messagesBySessionKey[key] = [
+            ChatMessage(id: "m", chatJid: key, sender: "bot", senderName: "Bot",
+                        content: "Plan", timestamp: "today", isFromMe: true, steps: [step])
+        ]
+        #expect(Inbox.activeTodos(store: store) == [TodoItem(id: "1", content: "Review", status: "pending")])
+    }
+
+    @Test func appStoreForwardsAllFourDomains() async {
+        defer { cleanUp() }
+        let row = message("saved", turn: "t")
+        await store.hydrateCachedMessagesAsync(for: key, loader: { _, _ in [row] })
+        #expect(store.messagesBySessionKey[key] == [row])
+        #expect(store.messageCacheKey(for: key) == store.sessionMessagesCacheKey(for: key))
+        store.rememberReadAnchor(row.id, for: key)
+        #expect(store.initialScrollPlacement(for: key) == .anchor(messageId: row.id))
+        transport.statusBodyHandler = { _ in (200, #"{"turn_id":"t","thinking":"loaded"}"#) }
+        await store.loadTurnTrace(for: row)
+        #expect(store.turnTrace(for: row)?.thinking == "loaded")
+        #expect(store.canDeleteMessage(message("mine")))
+        #expect(store.pendingInboxCount == 0)
+        let applied = await store.workflowRequest(key: "smoke", fetch: { 42 }, apply: { value in
+            #expect(value == 42)
+        })
+        #expect(applied)
+    }
+}

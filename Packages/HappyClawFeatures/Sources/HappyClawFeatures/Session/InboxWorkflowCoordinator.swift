@@ -1,0 +1,172 @@
+import Foundation
+import HappyClawChatUI
+import HappyClawCore
+import HappyClawKit
+#if canImport(AppKit) && !canImport(UIKit)
+import AppKit
+#endif
+
+@MainActor
+enum InboxWorkflowCoordinator {
+    /// All workflow responses belong to the login that issued them.
+    @discardableResult
+    static func workflowRequest<Value: Sendable>(
+        key: String, store: AppStore,
+        fetch: () async throws -> Value,
+        apply: (Value) -> Void
+    ) async -> Bool {
+        let scope = store.taskScope
+        guard !store.workflowBusyKeys.contains(key) else { return false }
+        store.workflowBusyKeys.insert(key)
+        store.domainErrors[key] = nil
+        defer { if !scope.isClosed { store.workflowBusyKeys.remove(key) } }
+        do {
+            let value = try await fetch()
+            guard scope.isActive else { return false }
+            apply(value)
+            return true
+        } catch {
+            guard scope.isActive else { return false }
+            if let apiErr = error as? HappyClawAPIError, apiErr.knownCode == .conflict || apiErr.statusCode == 409 {
+                store.domainErrors[key] = "内容已被其他会话修改。请重新加载最新版本后再编辑。"
+            } else {
+                store.domainErrors[key] = WorkspaceFileErrorText.generic(for: error)
+            }
+            return false
+        }
+    }
+
+    static func canDeleteMessage(_ message: ChatMessage, store: AppStore) -> Bool {
+        guard store.pendingOutgoing[message.id] == nil, let user = store.currentUser else { return false }
+        return user.role == "admin" || (!message.isFromMe && message.sender == user.id)
+    }
+
+    static func deleteMessage(_ message: ChatMessage, store: AppStore) async {
+        guard canDeleteMessage(message, store: store) else { store.chatError = "你没有权限删除这条消息"; return }
+        let key = message.chatJid
+        let scope = store.taskScope
+        guard let client = store.apiClient else { store.chatError = "尚未连接服务器"; return }
+        let success = await workflowRequest(
+            key: "deleteMessage", store: store,
+            fetch: { try await client.deleteMessage(chatJid: key, messageId: message.id) },
+            apply: { _ in store.handleSocketEvent(.messageDeleted(chatJid: key, messageId: message.id)) }
+        )
+        guard scope.isActive else { return }
+        if !success, let error = store.domainErrors["deleteMessage"] { store.chatError = error }
+    }
+
+    static func inboxItems(store: AppStore) -> [PendingInboxItem] {
+        var localQuestions: [String: PendingInbox.LocalSettledQuestion] = [:]
+        let traces = store.turnTracesByKey
+        for (key, messages) in store.messagesBySessionKey {
+            localQuestions[key] = PendingInbox.settledQuestion(messages: messages) { traces[store.turnTraceCacheKey(chatJid: key, turnId: $0)]?.resolvedSteps }
+        }
+        let settledQuestions = PendingInbox.mergedSettledQuestions(local: localQuestions,
+            server: store.sharedData.inboxQuestionsStore.serverQuestions, messagesByKey: store.messagesBySessionKey)
+        let ledger = store.sharedData.automationsStore
+        // Only sessions waiting on a question contribute a reducer item; reading just those keeps the
+        // badge observer from re-running on every streamed batch of every other session.
+        let reducers = store.sharedData.waitingQuestionSessionKeys.reduce(into: [String: StreamTurnReducer]()) { $0[$1] = store.reducerBySessionKey[$1] }
+        return PendingInbox.build(workspaces: store.workspaces, sessions: store.sessionsByWorkspace, reducers: reducers,
+            runnerStates: store.runnerStates, workItems: store.sharedData.workItemsStore.items, automations: ledger.items,
+            runs: ledger.runsByID, settledQuestions: settledQuestions,
+            hasSyncedActiveRunSnapshot: store.sharedData.hasSyncedActiveRunSnapshot)
+    }
+
+    static func pendingInboxCount(store: AppStore) -> Int {
+        inboxItems(store: store).filter { $0.kind != .running }.count
+    }
+
+    static func activeTodos(store: AppStore) -> [TodoItem] {
+        if !store.activeReducer.todos.isEmpty { return store.activeReducer.todos }
+        return TodoItem.fromTrailingAssistantMessages(store.activeMessages)
+    }
+
+    static func openInboxSession(_ key: String, store: AppStore) async {
+        let (jid, sid) = SessionAddress.split(key)
+        guard let sid else { store.showToast("该记录尚未关联会话"); return }
+        store.chatInboxPresented = false
+        await store.selectSession(workspaceJid: jid, sessionId: sid, switchToChat: true)
+    }
+
+    static func refreshInbox(
+        skipWorkspacesRefresh: Bool = false,
+        skipMessageSessionKeys: Set<String> = [],
+        store: AppStore
+    ) async {
+        let scope = store.taskScope
+        guard store.apiClient != nil else { return }
+        // A request that arrives mid-refresh used to be dropped and its change lost until the next
+        // trigger. It now leaves one pending follow-up, so a burst of triggers costs exactly one more pass.
+        guard !store.isRefreshingInbox else { store.inboxRefreshPending = true; return }
+        store.isRefreshingInbox = true
+        defer { if !scope.isClosed { store.isRefreshingInbox = false } }
+        await performInboxRefresh(skipWorkspacesRefresh: skipWorkspacesRefresh, skipMessageSessionKeys: skipMessageSessionKeys, store: store)
+        while store.inboxRefreshPending, scope.isActive, store.apiClient != nil {
+            store.inboxRefreshPending = false
+            await performInboxRefresh(skipWorkspacesRefresh: false, skipMessageSessionKeys: [], store: store)
+        }
+    }
+
+    private static func performInboxRefresh(skipWorkspacesRefresh: Bool, skipMessageSessionKeys: Set<String>, store: AppStore) async {
+        let scope = store.taskScope
+        if !skipWorkspacesRefresh {
+            await store.refreshWorkspaces()
+            guard scope.isActive else { return }
+        }
+        await store.loadAutomationsAndWorkItemsIfNeeded(force: true)
+        guard scope.isActive else { return }
+        let ledger = store.sharedData.automationsStore
+        let access = AutomationAccess(store: store)
+        for automation in ledger.items {
+            await ledger.loadRuns(id: automation.id, access: access)
+            guard scope.isActive else { return }
+        }
+        await store.refreshInboxQuestions(skipSessionKeys: skipMessageSessionKeys)
+        guard scope.isActive else { return }
+        updateLocalBadge(count: pendingInboxCount(store: store), store: store)
+    }
+
+    static func updateLocalBadge(count: Int, store: AppStore) {
+        let count = store.pendingBadgeEnabled ? count : 0
+        #if canImport(UIKit)
+        let scope = store.taskScope
+        let generation = scope.id
+        guard store.badgeRequestedCount != count || store.badgeRequestedGeneration != generation else { return }
+        store.badgeRequestedCount = count
+        store.badgeRequestedGeneration = generation
+        let previous = store.badgeUpdateTask
+        store.badgeUpdateTask = store.taskScope.spawnKeyed("badge-update") { [weak store] in
+            await previous?.value
+            guard let store, scope.isActive else { return }
+            do { try await store.badgeAuthorization.setCount(count) }
+            catch {
+                guard scope.isActive else { return }
+                store.badgeRequestedCount = nil
+                store.domainErrors["badge"] = "更新本地角标失败：\(error.localizedDescription)"
+            }
+        }
+        #elseif canImport(AppKit)
+        NSApp?.dockTile.badgeLabel = count > 0 ? String(count) : nil
+        #endif
+    }
+
+    static func loadSessionCreationModels(workspaceJid: String, store: AppStore) async {
+        guard let client = store.apiClient else { store.domainErrors["sessionModels"] = "尚未连接服务器"; return }
+        await workflowRequest(
+            key: "sessionModels", store: store,
+            fetch: { try await client.fetchModelOptions(workspaceJid: workspaceJid) },
+            apply: { store.modelOptionsByWorkspace[workspaceJid] = $0 }
+        )
+    }
+
+    static func loadInboxTrace(chatJid: String, turnId: String, store: AppStore) async {
+        guard let client = store.apiClient else { return }
+        let key = store.turnTraceCacheKey(chatJid: chatJid, turnId: turnId)
+        await workflowRequest(
+            key: "inboxTrace-" + key, store: store,
+            fetch: { try await client.fetchTurnTrace(chatJid: chatJid, turnId: turnId) },
+            apply: { store.turnTracesByKey[key] = $0 }
+        )
+    }
+}
