@@ -432,7 +432,8 @@ extension WorkflowRunSnapshot {
                 resultPreview: agent.resultPreview,
                 tokens: agent.tokens,
                 toolCalls: agent.toolCalls,
-                durationMs: agent.durationMs
+                durationMs: agent.durationMs,
+                hasExplicitIndex: agent.hasExplicitIndex
             )
         }
     }
@@ -699,7 +700,8 @@ extension WorkflowRunSnapshot {
             resultPreview: nonBlank(incoming.resultPreview) ?? nonBlank(existing.resultPreview),
             tokens: maxOptionalInt(existing.tokens, incoming.tokens),
             toolCalls: maxOptionalInt(existing.toolCalls, incoming.toolCalls),
-            durationMs: maxOptionalInt(existing.durationMs, incoming.durationMs)
+            durationMs: maxOptionalInt(existing.durationMs, incoming.durationMs),
+            hasExplicitIndex: incoming.hasExplicitIndex || existing.hasExplicitIndex
         )
     }
 

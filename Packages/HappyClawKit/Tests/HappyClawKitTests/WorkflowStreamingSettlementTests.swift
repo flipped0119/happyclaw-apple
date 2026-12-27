@@ -410,4 +410,54 @@ struct WorkflowStreamingSettlementTests {
         #expect(nestedReducer.isThinkingActive == true)
         #expect(nestedReducer.steps.filter { $0.kind == .task }.isEmpty)
     }
+
+    @Test("Linking frame coalesces separate provisional toolUseId and canonical taskId workflow entries")
+    func linkingFrameCoalescesSeparateProvisionalAndCanonicalRuns() {
+        var reducer = StreamTurnReducer()
+        reducer.apply(
+            StreamEventPayload(
+                eventType: "task_start",
+                toolUseId: "tu-coalesce-1",
+                taskType: "local_workflow",
+                workflowName: "coalesce-wf"
+            ),
+            nowMs: 1_000
+        )
+        reducer.apply(
+            StreamEventPayload(
+                eventType: "task_progress",
+                taskId: "wf-coalesce-canon",
+                taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-coalesce-canon",
+                    workflowName: "coalesce-wf",
+                    summary: "Canonical progress",
+                    status: "running"
+                )
+            ),
+            nowMs: 2_000
+        )
+        #expect(reducer.workflowRuns.count == 2)
+
+        // Linking frame carries BOTH canonical taskId and provisional toolUseId -> must coalesce to 1 run
+        reducer.apply(
+            StreamEventPayload(
+                eventType: "task_progress",
+                toolUseId: "tu-coalesce-1",
+                taskId: "wf-coalesce-canon",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-coalesce-canon",
+                    workflowName: "coalesce-wf",
+                    summary: "Linked",
+                    status: "completed",
+                    toolUseId: "tu-coalesce-1"
+                )
+            ),
+            nowMs: 3_000
+        )
+        #expect(reducer.workflowRuns.count == 1)
+        #expect(reducer.workflowRuns[0].taskId == "wf-coalesce-canon")
+        #expect(reducer.workflowRuns[0].toolUseId == "tu-coalesce-1")
+        #expect(reducer.workflowRuns[0].status == "completed")
+    }
 }

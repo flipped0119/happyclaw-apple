@@ -102,6 +102,13 @@ public enum HCWorkflowProjection {
 
     // MARK: Disclosure Policy
 
+    /// True only when `raw` names an explicit terminal workflow status (excludes blank/`unknown` and active states).
+    public static func hasAuthoritativeTerminalStatus(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty, trimmed != "unknown" else { return false }
+        return HCWorkflowOutcome.normalize(trimmed).isTerminal
+    }
+
     /// Persona-aligned disclosure rule: open while running, collapsed once ended,
     /// while always respecting an explicit user toggle.
     public static func defaultExpanded(for model: HCWorkflowRunCardModel, userOverride: Bool?) -> Bool {

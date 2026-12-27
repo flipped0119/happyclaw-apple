@@ -247,10 +247,12 @@ extension HappyClawWebSocketClient {
                 as: StepResultFacts.self
             )
             let todos = decodeResilientArray(event["todos"], as: TodoItem.self, context: "WS stream_event.todos")?.elements
-            let workflowRun = decode(
+            let outerTaskId = (event["taskId"] as? String) ?? (event["task_id"] as? String)
+            let workflowRunRaw = Self.backfillWorkflowRunTaskId(
                 Self.firstNonNullValue(in: event, keys: "workflowRun", "workflow_run"),
-                as: WorkflowRunSnapshot.self
+                fallbackTaskId: outerTaskId ?? resolvedToolUseId
             )
+            let workflowRun = decode(workflowRunRaw, as: WorkflowRunSnapshot.self)
             let taskPatch = decode(
                 Self.firstNonNullValue(in: event, keys: "taskPatch", "task_patch"),
                 as: StreamTaskPatch.self
@@ -452,8 +454,18 @@ extension HappyClawWebSocketClient {
                     continue
                 }
                 let explicitId = (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                if explicitId?.isEmpty != false {
+                let resolvedEntryId: String
+                if let explicitId, !explicitId.isEmpty {
+                    resolvedEntryId = explicitId
+                } else {
+                    resolvedEntryId = key
                     entry["id"] = key
+                }
+                if let rawRun = entry["workflowRun"] {
+                    entry["workflowRun"] = Self.backfillWorkflowRunTaskId(rawRun, fallbackTaskId: resolvedEntryId)
+                }
+                if let rawRun = entry["workflow_run"] {
+                    entry["workflow_run"] = Self.backfillWorkflowRunTaskId(rawRun, fallbackTaskId: resolvedEntryId)
                 }
                 guard JSONSerialization.isValidJSONObject(entry),
                       let bytes = try? JSONSerialization.data(withJSONObject: entry),
@@ -493,6 +505,20 @@ extension HappyClawWebSocketClient {
             title: "WS stream_snapshot.taskStates ignored: expected object or array"
         )
         return nil
+    }
+
+    private static func backfillWorkflowRunTaskId(_ raw: Any?, fallbackTaskId: String?) -> Any? {
+        guard var dict = raw as? [String: Any],
+              let fallback = fallbackTaskId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !fallback.isEmpty else {
+            return raw
+        }
+        let camelId = (dict["taskId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let snakeId = (dict["task_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if (camelId?.isEmpty ?? true) && (snakeId?.isEmpty ?? true) {
+            dict["taskId"] = fallback
+        }
+        return dict
     }
 
     private static func formatToolInput(_ value: Any?) -> String? {

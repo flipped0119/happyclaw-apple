@@ -91,78 +91,12 @@ struct SocketEventProjector {
                     store.flushPendingStreamDeltas(for: chatJid)
                 }
                 var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
-                var enriched = message
-                let effectiveRunId = message.deliveryRunId ?? store.activeRunIdBySessionKey[chatJid]
-                let preSettledKey = Self.preSettledWorkflowKey(chatJid: chatJid, runId: effectiveRunId)
-                let preSettledLiveRuns = store.sharedData.preSettledSyntheticWorkflowRunsByKey.removeValue(forKey: preSettledKey)
-                let savedFrozen: (runId: String?, runs: [WorkflowRunSnapshot])? = {
-                    guard settlement.settlesActiveRun,
-                          let candidate = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid] else {
-                        return nil
-                    }
-                    if candidate.runId == nil || effectiveRunId == nil || candidate.runId == effectiveRunId {
-                        return store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid)
-                    }
-                    return nil
-                }()
-                if settlement.settlesActiveRun {
-                    if enriched.steps == nil, !reducer.steps.isEmpty {
-                        enriched = enriched.with { $0.steps = reducer.steps }
-                    }
-                    let sourceLiveRuns: [WorkflowRunSnapshot]
-                    if let preSettledLiveRuns, !preSettledLiveRuns.isEmpty {
-                        sourceLiveRuns = preSettledLiveRuns
-                    } else if !reducer.workflowRuns.isEmpty {
-                        sourceLiveRuns = reducer.workflowRuns
-                    } else if let savedFrozen, !savedFrozen.runs.isEmpty {
-                        sourceLiveRuns = savedFrozen.runs
-                    } else {
-                        sourceLiveRuns = []
-                    }
-                    if !sourceLiveRuns.isEmpty {
-                        let settledFromServer = enriched.workflowRuns ?? []
-                        var fallbackReducer = StreamTurnReducer()
-                        fallbackReducer.workflowRuns = sourceLiveRuns
-                        let nowMs = store.now().timeIntervalSince1970 * 1000
-                        if message.isInterruptedPartial {
-                            fallbackReducer.freezeForInterrupt(at: nowMs)
-                        } else {
-                            fallbackReducer.finish(at: nowMs)
-                        }
-                        let preparedLiveRuns: [WorkflowRunSnapshot] = zip(sourceLiveRuns, fallbackReducer.workflowRuns).map { rawLive, defaultSettled in
-                            if WorkflowSubagentRunsView.matchingRun(for: rawLive, in: settledFromServer) != nil {
-                                return rawLive
-                            }
-                            return defaultSettled
-                        }
-                        let mergedRuns = HCWorkflowProjection.merge(
-                            live: preparedLiveRuns,
-                            settled: settledFromServer
-                        )
-                        if !mergedRuns.isEmpty {
-                            enriched = enriched.with { $0.workflowRuns = mergedRuns }
-                        }
-                    }
-                } else if let preSettledLiveRuns, !preSettledLiveRuns.isEmpty,
-                          let settledFromServer = enriched.workflowRuns, !settledFromServer.isEmpty {
-                    let mergedRuns = HCWorkflowProjection.merge(live: preSettledLiveRuns, settled: settledFromServer)
-                    if !mergedRuns.isEmpty {
-                        enriched = enriched.with { $0.workflowRuns = mergedRuns }
-                    }
-                }
-                if settlement.settlesActiveRun || preSettledLiveRuns != nil {
-                    // Replace any synthetically-settled workflowRuns on an existing synthetic reply
-                    // before reconciling so authoritative server outcomes govern agent states.
-                    if let syntheticIdx = ChatMessageReconciler.matchingSyntheticReplyIndex(
-                        for: enriched,
-                        in: store.messagesBySessionKey[chatJid] ?? []
-                    ), var list = store.messagesBySessionKey[chatJid],
-                       enriched.workflowRuns != nil,
-                       preSettledLiveRuns != nil {
-                        list[syntheticIdx] = list[syntheticIdx].with { $0.workflowRuns = nil }
-                        store.messagesBySessionKey[chatJid] = list
-                    }
-                }
+                let enriched = enrichIncomingAssistantWorkflowRuns(
+                    message,
+                    in: chatJid,
+                    settlement: settlement,
+                    reducer: reducer
+                )
                 reconcileIncomingMessage(enriched, in: chatJid)
                 if settlement.finishesReply {
                     store.completedReplyGenerationBySessionKey[chatJid, default: 0] &+= 1
@@ -220,6 +154,13 @@ struct SocketEventProjector {
                 store.messagesBySessionKey[chatJid] = list
             }
         case let .streamEvent(chatJid, payload):
+            // Fence stale run frames before handling interruption so a delayed `status:interrupted`
+            // from an older run never freezes a newly started queued run on the same session.
+            if let runId = payload.runId, !runId.isEmpty,
+               store.activeRunIdBySessionKey[chatJid] != runId,
+               store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true {
+                return
+            }
             if payload.eventType == "status", payload.statusText == "interrupted" {
                 store.flushPendingStreamDeltas(for: chatJid)
                 store.stoppingSessionKeys.remove(chatJid)
@@ -392,9 +333,13 @@ struct SocketEventProjector {
             }
             store.flushPendingStreamDeltas(for: chatJid)
             var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+            let preSettledRuns = reducer.workflowRuns
             reducer.finish()
             let finalText = text.isEmpty ? reducer.partialText : text
             if !finalText.isEmpty || !reducer.steps.isEmpty || !reducer.workflowRuns.isEmpty {
+                if !preSettledRuns.isEmpty {
+                    recordPreSettledWorkflowRuns(preSettledRuns, chatJid: chatJid, runId: runId)
+                }
                 reconcileAgentReply(
                     chatJid: chatJid,
                     text: finalText,
@@ -471,18 +416,27 @@ struct SocketEventProjector {
             store.sharedData.systemAcknowledgedFailureAt.removeValue(forKey: chatJid)
             store.sharedData.systemUnreadCompletedAt.removeValue(forKey: chatJid)
             store.stoppingSessionKeys.remove(chatJid)
-            store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid)
+            let savedFrozen = store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid)
             invalidateInterruptFallback(for: chatJid)
             store.runnerStates[chatJid] = "idle"
             store.flushPendingStreamDeltas(for: chatJid)
             let runId = store.activeRunIdBySessionKey.removeValue(forKey: chatJid)
             var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             reducer.fail(at: store.now().timeIntervalSince1970 * 1000)
+            let errorWorkflowRuns: [WorkflowRunSnapshot]?
+            if !reducer.workflowRuns.isEmpty {
+                errorWorkflowRuns = reducer.workflowRuns
+            } else if let savedFrozen, !savedFrozen.runs.isEmpty,
+                      savedFrozen.runId == nil || runId == nil || savedFrozen.runId == runId {
+                errorWorkflowRuns = savedFrozen.runs
+            } else {
+                errorWorkflowRuns = nil
+            }
             let id = runId.flatMap { $0.isEmpty ? nil : "reply-\($0)" } ?? "reply-\(UUID().uuidString)"
             let failed = ChatMessage(id: id, chatJid: chatJid, sender: "assistant", senderName: "HappyClaw",
                 content: reducer.partialText, timestamp: ChatMessageReconciler.monotonicTimestamp(after: store.messagesBySessionKey[chatJid]?.map(\.displayTimestamp).filter { !$0.isEmpty }.max()),
                 isFromMe: true, turnId: runId, deliveryRunId: runId, steps: reducer.steps,
-                workflowRuns: reducer.workflowRuns.isEmpty ? nil : reducer.workflowRuns)
+                workflowRuns: errorWorkflowRuns)
             appendMessageIfNeeded(failed, to: chatJid)
             store.interruptedReplyErrors[id] = message
             reducer.reset()

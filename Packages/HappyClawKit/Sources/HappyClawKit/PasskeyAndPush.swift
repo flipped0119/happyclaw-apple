@@ -181,7 +181,8 @@ public struct WorkflowAgentSnapshot: Codable, Sendable, Equatable, Identifiable 
         resultPreview: String? = nil,
         tokens: Int? = nil,
         toolCalls: Int? = nil,
-        durationMs: Int? = nil
+        durationMs: Int? = nil,
+        hasExplicitIndex: Bool = true
     ) {
         self.index = index
         self.label = label
@@ -202,7 +203,7 @@ public struct WorkflowAgentSnapshot: Codable, Sendable, Equatable, Identifiable 
         self.tokens = tokens
         self.toolCalls = toolCalls
         self.durationMs = durationMs
-        self.hasExplicitIndex = true
+        self.hasExplicitIndex = hasExplicitIndex
     }
 
     private enum CodingKeys: String, CodingKey {

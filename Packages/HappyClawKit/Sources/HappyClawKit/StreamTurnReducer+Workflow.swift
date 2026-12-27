@@ -102,6 +102,11 @@ extension StreamTurnReducer {
 
         let resolvedToolUseId = WorkflowRunSnapshot.nonBlank(event.workflowRun?.toolUseId)
             ?? WorkflowRunSnapshot.nonBlank(event.toolUseId)
+        coalesceProvisionalAndCanonicalRunsIfNeeded(
+            taskId: resolvedTaskId,
+            toolUseId: resolvedToolUseId,
+            nowMs: nowMs
+        )
         var existingIndex = findWorkflowRunIndex(taskId: resolvedTaskId, toolUseId: resolvedToolUseId)
 
         let isWorkflowEvent = event.workflowRun != nil
@@ -561,6 +566,45 @@ extension StreamTurnReducer {
             buffered.sort { $0.nowMs < $1.nowMs }
         }
         return buffered
+    }
+
+    private mutating func coalesceProvisionalAndCanonicalRunsIfNeeded(
+        taskId: String,
+        toolUseId: String?,
+        nowMs: TimeInterval
+    ) {
+        guard let toolUseId, !toolUseId.isEmpty, toolUseId != taskId,
+              let canonicalIdx = workflowRuns.firstIndex(where: { $0.taskId == taskId }),
+              let provisionalIdx = workflowRuns.firstIndex(where: { $0.taskId == toolUseId || $0.toolUseId == toolUseId }),
+              canonicalIdx != provisionalIdx else {
+            return
+        }
+        let canonical = workflowRuns[canonicalIdx]
+        let provisional = workflowRuns[provisionalIdx]
+        // Only coalesce compatible executions (never combine two distinct non-blank runIds).
+        if let cRun = WorkflowRunSnapshot.nonBlank(canonical.runId),
+           let pRun = WorkflowRunSnapshot.nonBlank(provisional.runId),
+           cRun != pRun {
+            return
+        }
+        let merged = WorkflowRunSnapshot.merge(
+            existing: provisional,
+            incoming: canonical,
+            fallbackTaskId: taskId,
+            fallbackWorkflowName: provisional.workflowName,
+            fallbackToolUseId: toolUseId,
+            nowMs: nowMs
+        )
+        let keepIdx = min(canonicalIdx, provisionalIdx)
+        let dropIdx = max(canonicalIdx, provisionalIdx)
+        workflowRuns[keepIdx] = merged
+        workflowRuns.remove(at: dropIdx)
+        if provisional.taskId != merged.taskId {
+            migrateWorkflowLiveWriteFence(from: provisional.taskId, to: merged.taskId)
+        }
+        if canonical.taskId != merged.taskId {
+            migrateWorkflowLiveWriteFence(from: canonical.taskId, to: merged.taskId)
+        }
     }
 
     private func findWorkflowRunIndex(taskId: String, toolUseId: String?) -> Int? {

@@ -527,4 +527,31 @@ struct WorkflowStreamingModelDecodingTests {
         #expect(reducer.workflowRuns.first?.agents.first?.label == "worker-3")
         #expect(reducer.workflowRuns.first?.agents.first?.state == "done")
     }
+
+    @Test("Live stream_event backfills missing nested workflowRun.taskId from outer taskId before decoding")
+    func backfillsMissingNestedWorkflowRunTaskId() {
+        let frame = #"""
+        {
+          "type": "stream_event",
+          "chatJid": "web:main#agent:sess-1",
+          "event": {
+            "eventType": "task_progress",
+            "taskId": "wf-outer-42",
+            "taskType": "local_workflow",
+            "workflowRun": {
+              "workflowName": "outer-backfill",
+              "summary": "Running agents",
+              "status": "running",
+              "agents": [{ "index": 0, "label": "worker", "state": "running" }]
+            }
+          }
+        }
+        """#
+        guard case let .streamEvent(_, payload) = HappyClawWebSocketClient.parseFrame(frame) else {
+            Issue.record("Expected .streamEvent")
+            return
+        }
+        #expect(payload.workflowRun?.taskId == "wf-outer-42")
+        #expect(payload.workflowRun?.agents.count == 1)
+    }
 }

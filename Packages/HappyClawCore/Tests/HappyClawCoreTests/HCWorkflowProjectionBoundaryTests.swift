@@ -251,5 +251,30 @@ struct HCWorkflowProjectionBoundaryTests {
         let mergedIdx = HCWorkflowProjection.merge(live: [liveWithIndex], settled: [roundTrippedSparse])
         #expect(mergedIdx.first?.agents.first?.index == 3)
         #expect(mergedIdx.first?.agents.first?.state == "done")
+
+        // Two sparse index-omitting merges + round-trip still preserve omitted-index provenance
+        let sparseA = try JSONDecoder().decode(
+            WorkflowRunSnapshot.self,
+            from: Data(#"{"taskId":"wf-two-sparse","summary":"S1","status":"running","agents":[{"agentId":"ag-3","state":"running"}]}"#.utf8)
+        )
+        let sparseB = try JSONDecoder().decode(
+            WorkflowRunSnapshot.self,
+            from: Data(#"{"taskId":"wf-two-sparse","summary":"S2","status":"completed","agents":[{"agentId":"ag-3","state":"done"}]}"#.utf8)
+        )
+        let mergedSparse = HCWorkflowProjection.merge(live: [sparseA], settled: [sparseB])
+        let roundTrippedTwoSparse = try JSONDecoder().decode(
+            WorkflowRunSnapshot.self,
+            from: try JSONEncoder().encode(mergedSparse[0])
+        )
+        #expect(roundTrippedTwoSparse.agents.first?.hasExplicitIndex == false)
+        let populated = WorkflowRunSnapshot(
+            taskId: "wf-two-sparse",
+            summary: "Populated",
+            status: "running",
+            agents: [WorkflowAgentSnapshot(index: 3, label: "w3", agentId: "ag-3", state: "running")]
+        )
+        let finalMerged = HCWorkflowProjection.merge(live: [populated], settled: [roundTrippedTwoSparse])
+        #expect(finalMerged.first?.agents.first?.index == 3)
+        #expect(finalMerged.first?.agents.first?.state == "done")
     }
 }

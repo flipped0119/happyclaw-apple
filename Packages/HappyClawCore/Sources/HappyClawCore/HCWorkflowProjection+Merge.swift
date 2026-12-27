@@ -245,7 +245,8 @@ extension HCWorkflowProjection {
                 resultPreview: agent.resultPreview,
                 tokens: agent.tokens,
                 toolCalls: agent.toolCalls,
-                durationMs: agent.durationMs
+                durationMs: agent.durationMs,
+                hasExplicitIndex: agent.hasExplicitIndex
             )
         }
     }
@@ -383,7 +384,8 @@ extension HCWorkflowProjection {
             resultPreview: nonBlank(winner.resultPreview) ?? nonBlank(loser.resultPreview),
             tokens: maxOptional(primary.tokens, secondary.tokens),
             toolCalls: maxOptional(primary.toolCalls, secondary.toolCalls),
-            durationMs: maxOptional(primary.durationMs, secondary.durationMs)
+            durationMs: maxOptional(primary.durationMs, secondary.durationMs),
+            hasExplicitIndex: primary.hasExplicitIndex || secondary.hasExplicitIndex
         )
     }
 
