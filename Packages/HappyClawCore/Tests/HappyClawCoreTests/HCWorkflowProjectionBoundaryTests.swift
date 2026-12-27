@@ -341,5 +341,14 @@ struct HCWorkflowProjectionBoundaryTests {
         #expect(mergedAfterHydration.first?.agents[0].completedAt == 1_200)
         #expect(mergedAfterHydration.first?.agents[1].state == "failed")
         #expect(mergedAfterHydration.first?.agents[1].completedAt == 8_000)
+
+        // Core merge also replaces synthetic interruption timestamp when server sends explicit terminal agent without agent-level completedAt
+        let authoritativeWithExplicitAgent = WorkflowRunSnapshot(
+            taskId: "wf-cache-prov", summary: "Done", status: "completed", completedAt: 9_500,
+            agents: [WorkflowAgentSnapshot(index: 1, label: "a2", agentId: "ag-2", state: "done", completedAt: nil)]
+        )
+        let mergedExplicit = HCWorkflowProjection.merge(live: [cachedRun], settled: [authoritativeWithExplicitAgent])
+        #expect(mergedExplicit.first?.agents.first(where: { $0.agentId == "ag-2" })?.state == "done")
+        #expect(mergedExplicit.first?.agents.first(where: { $0.agentId == "ag-2" })?.completedAt == 9_500)
     }
 }

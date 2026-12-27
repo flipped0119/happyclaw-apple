@@ -222,7 +222,11 @@ extension HCWorkflowProjection {
 
         let resolvedStatus = primaryRank > 0 ? primary.status : secondary.status
         let resolvedCompletedAt = primary.completedAt ?? secondary.completedAt
-        let combinedAgents = mergeAgents(primary: primary.agents, secondary: secondary.agents)
+        let combinedAgents = mergeAgents(
+            primary: primary.agents,
+            secondary: secondary.agents,
+            authoritativeCompletedAt: primaryRank == 3 ? resolvedCompletedAt : nil
+        )
         let settledAgents: [WorkflowAgentSnapshot]
         if primaryRank == 3 {
             // Authoritative server terminal outcome settles both active agents AND synthetically
@@ -354,7 +358,8 @@ extension HCWorkflowProjection {
 
     private static func mergeAgents(
         primary: [WorkflowAgentSnapshot],
-        secondary: [WorkflowAgentSnapshot]
+        secondary: [WorkflowAgentSnapshot],
+        authoritativeCompletedAt: TimeInterval? = nil
     ) -> [WorkflowAgentSnapshot] {
         if primary.isEmpty { return secondary }
         if secondary.isEmpty { return primary }
@@ -398,7 +403,11 @@ extension HCWorkflowProjection {
 
             if let idx = matchedSecondaryIdx {
                 usedSecondary.insert(idx)
-                let merged = mergeAgentPair(primary: agent, secondary: secondary[idx])
+                let merged = mergeAgentPair(
+                    primary: agent,
+                    secondary: secondary[idx],
+                    authoritativeCompletedAt: authoritativeCompletedAt
+                )
                 if let mergedId = nonBlank(merged.agentId) {
                     seenPrimaryIds.insert(mergedId)
                 }
@@ -420,7 +429,8 @@ extension HCWorkflowProjection {
 
     private static func mergeAgentPair(
         primary: WorkflowAgentSnapshot,
-        secondary: WorkflowAgentSnapshot
+        secondary: WorkflowAgentSnapshot,
+        authoritativeCompletedAt: TimeInterval? = nil
     ) -> WorkflowAgentSnapshot {
         let primaryRank = agentStateRank(primary)
         let secondaryRank = agentStateRank(secondary)
@@ -431,6 +441,12 @@ extension HCWorkflowProjection {
             ? primary.index
             : (secondary.hasExplicitIndex ? secondary.index : primary.index)
         let winnerHasState = agentStateRank(winner) > 0
+        let resolvedCompletedAt: TimeInterval?
+        if loser.inferredTerminalState && !winner.inferredTerminalState && winnerHasState {
+            resolvedCompletedAt = winner.completedAt ?? authoritativeCompletedAt
+        } else {
+            resolvedCompletedAt = winner.completedAt ?? loser.completedAt
+        }
         return WorkflowAgentSnapshot(
             index: resolvedIndex,
             label: nonBlank(primary.label) ?? nonBlank(secondary.label) ?? primary.label,
@@ -442,7 +458,7 @@ extension HCWorkflowProjection {
             state: winnerHasState ? winner.state : loser.state,
             queuedAt: minOptionalTime(primary.queuedAt, secondary.queuedAt),
             startedAt: minOptionalTime(primary.startedAt, secondary.startedAt),
-            completedAt: winner.completedAt ?? loser.completedAt,
+            completedAt: resolvedCompletedAt,
             attempt: maxOptional(primary.attempt, secondary.attempt),
             lastToolName: nonBlank(winner.lastToolName) ?? nonBlank(loser.lastToolName),
             lastToolSummary: nonBlank(winner.lastToolSummary) ?? nonBlank(loser.lastToolSummary),

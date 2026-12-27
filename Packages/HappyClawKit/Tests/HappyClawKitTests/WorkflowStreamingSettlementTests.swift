@@ -573,11 +573,24 @@ struct WorkflowStreamingSettlementTests {
         #expect(rStop.workflowRuns.first?.agents.first?.state == "done")
         #expect(rStop.workflowRuns.first?.agents.first?.completedAt == 9_000)
 
-        // Nested terminal notification without nested completedAt replaces synthetic timestamp, and active taskPatch revives synthetic stop
+        // Sparse nested update with unknown status after synthetic interrupt preserves inferred agent provenance so active patch still revives it
         var rNested = StreamTurnReducer()
         rNested.workflowRuns = [decodedRun]
         rNested.freezeForInterrupt(at: 2_000)
         rNested.start(startedAt: Date(timeIntervalSince1970: 1))
+        rNested.apply(
+            StreamEventPayload(
+                eventType: "task_updated",
+                taskId: "wf-sparse-state",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-sparse-state",
+                    summary: "Sparse",
+                    status: "unknown",
+                    agents: [WorkflowAgentSnapshot(index: 0, label: "worker", state: "running")]
+                )
+            ),
+            nowMs: 3_000
+        )
         rNested.apply(
             StreamEventPayload(
                 eventType: "task_updated",
