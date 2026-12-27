@@ -102,6 +102,16 @@ extension HCWorkflowProjection {
         return false
     }
 
+    /// True when both workflow lists are non-empty and share zero compatible workflow identities,
+    /// indicating they belong to different executions even when reply text happens to match.
+    public static func hasConflictingWorkflowIdentities(
+        _ lhs: [WorkflowRunSnapshot]?,
+        _ rhs: [WorkflowRunSnapshot]?
+    ) -> Bool {
+        guard let lhs, !lhs.isEmpty, let rhs, !rhs.isEmpty else { return false }
+        return !hasCompatibleWorkflowMatch(lhs, rhs)
+    }
+
     // MARK: Private Merge Helpers
 
     private static func deduplicate(_ runs: [WorkflowRunSnapshot]) -> [WorkflowRunSnapshot] {

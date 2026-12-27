@@ -124,7 +124,7 @@ struct SocketEventProjector {
                 let hasPendingForeignSynthetic = Self.hasPendingForeignSynthetic(
                     in: existingList,
                     activeRunId: activeRunId,
-                    isActiveStreaming: activeReducerSnapshot?.isStreaming == true
+                    isActiveStreaming: activeReducerSnapshot?.isStreaming == true || activeReducerSnapshot?.isInterrupted == true
                 )
                 // Require positive matching evidence (turnId/content/prefix — never blind singleton
                 // fallback) before attributing an untagged reply to an earlier synthetic run while

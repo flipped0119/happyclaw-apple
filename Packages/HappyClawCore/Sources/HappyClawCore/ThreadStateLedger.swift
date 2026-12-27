@@ -425,12 +425,6 @@ public struct ThreadStateLedger: Sendable {
                 chosen = mergeMessage(snap, old)
                 if old.id.hasPrefix("reply-") { replacedSyntheticIds.insert(old.id) }
             } else if snap.isFromMe,
-                      let old = bySyntheticContent[snap.content.trimmingCharacters(in: .whitespacesAndNewlines)],
-                      !replacedSyntheticIds.contains(old.id),
-                      canReplaceSynthetic(old, snap) {
-                chosen = mergeMessage(snap, old)
-                replacedSyntheticIds.insert(old.id)
-            } else if snap.isFromMe,
                       !tailSynthetics.isEmpty,
                       let workflowMatch = Self.uniqueWorkflowSyntheticMatch(
                         for: snap,
@@ -440,6 +434,13 @@ public struct ThreadStateLedger: Sendable {
                       ) {
                 chosen = mergeMessage(snap, workflowMatch)
                 replacedSyntheticIds.insert(workflowMatch.id)
+            } else if snap.isFromMe,
+                      let old = bySyntheticContent[snap.content.trimmingCharacters(in: .whitespacesAndNewlines)],
+                      !replacedSyntheticIds.contains(old.id),
+                      canReplaceSynthetic(old, snap),
+                      !HCWorkflowProjection.hasConflictingWorkflowIdentities(old.workflowRuns, snap.workflowRuns) {
+                chosen = mergeMessage(snap, old)
+                replacedSyntheticIds.insert(old.id)
             } else if snap.isFromMe,
                       !tailSynthetics.isEmpty,
                       let prefixMatch = Self.uniquePrefixSyntheticMatch(
@@ -645,7 +646,10 @@ public struct ThreadStateLedger: Sendable {
         let incomingTrimmed = incoming.content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !incomingTrimmed.isEmpty else { return nil }
         let matches = candidates.filter { candidate in
-            guard !replaced.contains(candidate.id), canReplace(candidate, incoming) else { return false }
+            guard !replaced.contains(candidate.id), canReplace(candidate, incoming),
+                  !HCWorkflowProjection.hasConflictingWorkflowIdentities(candidate.workflowRuns, incoming.workflowRuns) else {
+                return false
+            }
             let candidateTrimmed = candidate.content.trimmingCharacters(in: .whitespacesAndNewlines)
             return !candidateTrimmed.isEmpty && (incomingTrimmed.hasPrefix(candidateTrimmed) || candidateTrimmed.hasPrefix(incomingTrimmed))
         }

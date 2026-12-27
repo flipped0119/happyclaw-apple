@@ -745,14 +745,21 @@ struct StreamingTurnWorkflowSettlementTests {
                 payload: StreamEventPayload(eventType: "task_progress", taskId: "wf-keep-B", summary: "step \(i)", runId: "run-keep-B")
             ))
         }
-        // Delayed frame from run-keep-A must STILL be rejected after 10 run-keep-B frames
+        // Delayed frame with observable workflow effect from run-keep-A must STILL be rejected after 10 run-keep-B frames
+        #expect(store.startedRunIdsBySessionKey[key]?.contains("run-keep-A") == true)
+        #expect(store.activeRunIdBySessionKey[key] == "run-keep-B")
         store.handleSocketEvent(.streamEvent(
             chatJid: key,
-            payload: StreamEventPayload(eventType: "task_progress", taskId: "wf-old-A", summary: "stale", runId: "run-keep-A")
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-old-A", runId: "run-keep-A", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-old-A", workflowName: "stale", summary: "stale", status: "running")
+            )
         ))
         #expect(scene.activeWorkflowRuns.map(\.taskId) == ["wf-keep-B"])
+        #expect(store.activeRunIdBySessionKey[key] == "run-keep-B")
 
-        // Interrupt run-keep-B, receive queued-only snapshot, then late same-run delta & old run-keep-A runFinished must leave frozen B intact
+        // Interrupt run-keep-B, receive queued-only snapshot, then late same-run delta, old run-keep-A runFinished,
+        // and untagged REST reply for B must preserve frozen B ownership and NOT replace an earlier synthetic A
         store.handleSocketEvent(.streamEvent(
             chatJid: key,
             payload: StreamEventPayload(eventType: "status", statusText: "interrupted", runId: "run-keep-B")
@@ -767,5 +774,22 @@ struct StreamingTurnWorkflowSettlementTests {
         #expect(scene.activeReducer.isStreaming == false)
         #expect(scene.activeWorkflowRuns.first?.taskId == "wf-keep-B")
         #expect(scene.activeWorkflowRuns.first?.status == "stopped")
+
+        // REST reconciliation with pending synthetic A while B owns frozen reducer must NOT steal A via singleton fallback
+        let synKeepA = ChatMessage(
+            id: "reply-keep-A", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Done", timestamp: "2026-12-28T01:05:00Z", isFromMe: true,
+            deliveryRunId: "run-keep-A",
+            workflowRuns: [WorkflowRunSnapshot(taskId: "wf-keep-A", summary: "A", status: "completed")]
+        )
+        store.messagesBySessionKey[key] = [synKeepA]
+        let restUntaggedB = ChatMessage(
+            id: "msg-rest-keep-B", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Done", timestamp: "2026-12-28T01:06:00Z", isFromMe: true,
+            workflowRuns: [WorkflowRunSnapshot(taskId: "wf-keep-B", summary: "B", status: "stopped")]
+        )
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [restUntaggedB], hasMore: false, for: key)
+        #expect(scene.activeMessages.first(where: { $0.id == "reply-keep-A" })?.workflowRuns?.first?.taskId == "wf-keep-A")
+        #expect(scene.activeMessages.first(where: { $0.id == "msg-rest-keep-B" })?.workflowRuns?.map(\.taskId) == ["wf-keep-B"])
     }
 }

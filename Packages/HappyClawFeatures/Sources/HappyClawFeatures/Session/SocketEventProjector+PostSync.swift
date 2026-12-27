@@ -310,10 +310,11 @@ extension SocketEventProjector {
             inFlightLiveIds = Set(store.recentWebSocketMessageIdsBySessionKey[key] ?? [])
         }
         let now = store.now()
+        let activeReducer = store.reducerBySessionKey[key]
         let allowSingletonSyntheticFallback = !Self.hasPendingForeignSynthetic(
             in: rawExisting,
-            activeRunId: store.activeRunIdBySessionKey[key],
-            isActiveStreaming: store.reducerBySessionKey[key]?.isStreaming == true
+            activeRunId: effectiveActiveRunId(for: key),
+            isActiveStreaming: activeReducer?.isStreaming == true || activeReducer?.isInterrupted == true
         )
         let result = ChatMessageReconciler.reconcileLatestMessagesPage(
             fresh: fresh, hasMore: hasMore, existing: rawExisting, sessionKey: key,

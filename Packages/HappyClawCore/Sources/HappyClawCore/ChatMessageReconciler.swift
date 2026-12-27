@@ -90,19 +90,8 @@ public enum ChatMessageReconciler: Sendable {
             return exactIdentityIdx
         }
 
-        // 2. Exact trimmed content match.
-        let incomingTrimmed = incoming.content.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !incomingTrimmed.isEmpty {
-            if let exactContentIdx = candidateIndices.last(where: { idx in
-                guard Self.canReplaceSyntheticReply(synthetic: list[idx], incoming: incoming) else { return false }
-                let syntheticTrimmed = list[idx].content.trimmingCharacters(in: .whitespacesAndNewlines)
-                return !syntheticTrimmed.isEmpty && syntheticTrimmed == incomingTrimmed
-            }) {
-                return exactContentIdx
-            }
-        }
-
-        // 3. Unique compatible workflow identity match (rejects ambiguous multi-candidate matches).
+        // 2. Unique compatible workflow identity match (takes precedence over identical generic reply text
+        //    such as "Done" and rejects ambiguous multi-candidate matches).
         if let incomingRuns = incoming.workflowRuns, !incomingRuns.isEmpty {
             let workflowMatches = candidateIndices.filter { idx in
                 guard Self.canReplaceSyntheticReply(synthetic: list[idx], incoming: incoming),
@@ -116,10 +105,28 @@ public enum ChatMessageReconciler: Sendable {
             }
         }
 
+        // 3. Exact trimmed content match (refuses matches whose workflow identities conflict).
+        let incomingTrimmed = incoming.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !incomingTrimmed.isEmpty {
+            if let exactContentIdx = candidateIndices.last(where: { idx in
+                guard Self.canReplaceSyntheticReply(synthetic: list[idx], incoming: incoming),
+                      !HCWorkflowProjection.hasConflictingWorkflowIdentities(list[idx].workflowRuns, incoming.workflowRuns) else {
+                    return false
+                }
+                let syntheticTrimmed = list[idx].content.trimmingCharacters(in: .whitespacesAndNewlines)
+                return !syntheticTrimmed.isEmpty && syntheticTrimmed == incomingTrimmed
+            }) {
+                return exactContentIdx
+            }
+        }
+
         // 4. Unique prefix match when streamed text was slightly truncated before final persistence.
         if !incomingTrimmed.isEmpty {
             let prefixMatches = candidateIndices.filter { idx in
-                guard Self.canReplaceSyntheticReply(synthetic: list[idx], incoming: incoming) else { return false }
+                guard Self.canReplaceSyntheticReply(synthetic: list[idx], incoming: incoming),
+                      !HCWorkflowProjection.hasConflictingWorkflowIdentities(list[idx].workflowRuns, incoming.workflowRuns) else {
+                    return false
+                }
                 let syntheticTrimmed = list[idx].content.trimmingCharacters(in: .whitespacesAndNewlines)
                 return !syntheticTrimmed.isEmpty && (incomingTrimmed.hasPrefix(syntheticTrimmed) || syntheticTrimmed.hasPrefix(incomingTrimmed))
             }
@@ -448,7 +455,8 @@ public enum ChatMessageReconciler: Sendable {
             let sTrimmed = synthetic.content.trimmingCharacters(in: .whitespacesAndNewlines)
             if !sTrimmed.isEmpty {
                 let contentMatches = candidateIndices.filter { idx in
-                    list[idx].content.trimmingCharacters(in: .whitespacesAndNewlines) == sTrimmed
+                    !HCWorkflowProjection.hasConflictingWorkflowIdentities(list[idx].workflowRuns, synthetic.workflowRuns)
+                        && list[idx].content.trimmingCharacters(in: .whitespacesAndNewlines) == sTrimmed
                 }
                 if contentMatches.count == 1 { return contentMatches[0] }
             }
