@@ -448,9 +448,10 @@ struct StreamingTurnWorkflowQueuedTests {
             )
         ))
         store.flushAllPendingStreamDeltas()
+        let futureTs = HCISO8601.fractional.string(from: store.now().addingTimeInterval(5))
         let delayedTaggedA = ChatMessage(
             id: "msg-prev-A", chatJid: key, sender: "assistant", senderName: "HappyClaw",
-            content: "Prev A", timestamp: "2026-12-28T02:04:00Z", isFromMe: true,
+            content: "Prev A", timestamp: futureTs, isFromMe: true,
             deliveryRunId: "run-prev-A",
             workflowRuns: [WorkflowRunSnapshot(taskId: "wf-prev-A", summary: "Prev A", status: "completed")]
         )
@@ -459,13 +460,19 @@ struct StreamingTurnWorkflowQueuedTests {
         #expect(scene.activeWorkflowRuns.map(\.taskId) == ["wf-live-untagged-B"])
         #expect(scene.activeMessages.first(where: { $0.id == "msg-prev-A" })?.workflowRuns?.map(\.taskId) == ["wf-prev-A"])
 
-        // Exact-ID replay of msg-prev-A with identical text "Prev A" and conflicting workflow wf-prev-A must stay historical
+        // Exact-ID replay of msg-prev-A with non-historical timestamp, identical text "Prev A", and conflicting workflow wf-prev-A
         let replayPrevA = ChatMessage(
             id: "msg-prev-A", chatJid: key, sender: "assistant", senderName: "HappyClaw",
-            content: "Prev A", timestamp: "2026-12-28T02:04:00Z", isFromMe: true,
+            content: "Prev A", timestamp: futureTs, isFromMe: true,
             workflowRuns: [WorkflowRunSnapshot(taskId: "wf-prev-A", summary: "Prev A", status: "completed")]
         )
         store.handleSocketEvent(.newMessage(chatJid: key, message: replayPrevA))
+        #expect(scene.activeReducer.isStreaming == true)
+        #expect(scene.activeWorkflowRuns.map(\.taskId) == ["wf-live-untagged-B"])
+
+        // Delayed agent_reply and run_finished tagged with earlier run-prev-A must NOT consume untagged live run B
+        store.handleSocketEvent(.agentReply(chatJid: key, text: "Prev A", runId: "run-prev-A"))
+        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-prev-A"))
         #expect(scene.activeReducer.isStreaming == true)
         #expect(scene.activeWorkflowRuns.map(\.taskId) == ["wf-live-untagged-B"])
     }

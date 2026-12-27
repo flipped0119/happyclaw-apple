@@ -445,8 +445,8 @@ struct SocketEventProjector {
             startRun(chatJid: chatJid, runId: runId)
         case let .agentReply(chatJid, text, runId):
             let activeOwner = effectiveActiveRunId(for: chatJid)
-            if let runId, let active = activeOwner, !runId.isEmpty, runId != active {
-                // Persist the older reply without finishing or consuming the active run's steps.
+            if isStaleRunIdForCurrentTurn(runId, chatJid: chatJid) {
+                // Persist the older reply without finishing or consuming the active run's steps/workflows.
                 if !text.isEmpty { reconcileAgentReply(chatJid: chatJid, text: text, runId: runId, steps: nil) }
                 return
             }
@@ -468,11 +468,8 @@ struct SocketEventProjector {
             store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: chatJid)
             store.reducerBySessionKey[chatJid] = reducer
         case let .runFinished(chatJid, runId):
-            let activeOwner = effectiveActiveRunId(for: chatJid)
-            if let runId,
-               let activeId = activeOwner,
-               !runId.isEmpty && !activeId.isEmpty && runId != activeId {
-                // A newer queued run has already started. Leave the active reducer intact,
+            if isStaleRunIdForCurrentTurn(runId, chatJid: chatJid) {
+                // A newer queued run (tagged or untagged) is active. Leave the active reducer intact,
                 // but still sync messages & follow-ups so the finished run's persisted reply lands.
                 schedulePostCompletionSync(for: chatJid, scope: scope)
                 return
@@ -583,6 +580,23 @@ struct SocketEventProjector {
             return store.sharedData.reducerOwnerRunIdBySessionKey[chatJid]
         }
         return nil
+    }
+
+    /// True when `runId` belongs to a different/earlier execution than the session's current live turn
+    /// (including when the live turn is untagged and `runId` is already recorded in run history or messages).
+    private func isStaleRunIdForCurrentTurn(_ runId: String?, chatJid: String) -> Bool {
+        guard let runId, !runId.isEmpty else { return false }
+        if let activeOwner = effectiveActiveRunId(for: chatJid), !activeOwner.isEmpty {
+            return runId != activeOwner
+        }
+        guard let reducer = store.reducerBySessionKey[chatJid],
+              reducer.isStreaming || reducer.isInterrupted else {
+            return false
+        }
+        if store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true {
+            return true
+        }
+        return (store.messagesBySessionKey[chatJid] ?? []).contains(where: { $0.deliveryRunId == runId })
     }
 
     /// REST acknowledgements and WebSocket starts can arrive in either order.
