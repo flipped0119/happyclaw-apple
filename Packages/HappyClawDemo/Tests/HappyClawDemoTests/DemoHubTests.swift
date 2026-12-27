@@ -189,7 +189,11 @@ struct DemoHubTests {
         #expect(!(try await client.fetchPlugins()).isEmpty)
         #expect(!(try await client.fetchChannelAccounts()).isEmpty)
         #expect((try await client.fetchUsageSummary()).totalTokens > 0)
-        #expect((try await client.fetchMonitorStatus()).healthy == true)
+        let monitor = try await client.fetchMonitorStatus()
+        #expect(monitor.healthy)
+        #expect(monitor == HappyClawFixtures.monitorStatus)
+        #expect(monitor.groups.contains { $0.parsedExecutionMode == .host })
+        #expect(monitor.groups.contains { $0.parsedExecutionMode == .container })
 
         let asrStatus = await client.fetchAudioTranscribeStatus()
         #expect(asrStatus.configured == true)

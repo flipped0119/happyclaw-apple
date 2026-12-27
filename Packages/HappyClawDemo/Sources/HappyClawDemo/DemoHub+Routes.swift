@@ -88,7 +88,7 @@ extension DemoHub {
             return encodableOK(url, WorkItemsEnvelope(items: items))
         }
         if rawSegments.count >= 3, rawSegments[0] == "api", rawSegments[1] == "work-items" {
-            return handleWorkItemRoute(method: method, id: rawSegments[2], tail: Array(rawSegments.dropFirst(3)), url: url, query: query)
+            return handleWorkItemRoute(method: method, id: rawSegments[2], tail: Array(rawSegments.dropFirst(3)), url: url, query: query, body: bodyDict)
         }
         if rawSegments.count == 4, rawSegments[0] == "api", rawSegments[1] == "workspaces", rawSegments[3] == "work-items", method == "GET" {
             let wsJid = rawSegments[2]

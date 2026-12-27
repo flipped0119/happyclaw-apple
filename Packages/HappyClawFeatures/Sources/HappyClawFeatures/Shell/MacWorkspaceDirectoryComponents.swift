@@ -168,13 +168,14 @@ private struct MacWorkspaceSection<SessionRow: View>: View {
         let isProtectedHome = (workspace.isHome == true) || (workspace.isMyHome == true)
         let isSearching = !query.isEmpty
         let isExpanded = isSearching || scene.isWorkspaceExpanded(workspace.jid)
-        let sessions = HCWorkspaceDirectoryLayout.matchedSessions(
+        let sessions = HCWorkspaceDirectoryLayout.matchedDirectorySessions(
             in: workspace, sessionsByWorkspace: store.sessionsByWorkspace, trimmedQuery: query,
             isWorkspaceMatchedByQuery: { projection.matchesWorkspaceHeader($0, query: query) }
         )
         let limit = isSearching ? sessions.count : store.visibleSessionLimit(for: workspace.jid)
-        let visible = Array(sessions.prefix(limit))
-        let remaining = max(0, sessions.count - visible.count) + (isSearching ? 0 : store.unloadedSessionCount(in: workspace.jid))
+        let items = HCWorkItemSidebarGroupPolicy.listItems(from: sessions)
+        let visible = HCWorkItemSidebarGroupPolicy.visibleItems(items, conversationLimit: limit)
+        let remaining = max(0, items.count - visible.count) + (isSearching ? 0 : store.unloadedSessionCount(in: workspace.jid))
 
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
@@ -268,8 +269,21 @@ private struct MacWorkspaceSection<SessionRow: View>: View {
             }
 
             if isExpanded {
-                ForEach(visible) { session in
-                    actions.sessionRow(workspace, session, projection.isRunningOrStopping(workspace.jid, session: session))
+                ForEach(visible) { item in
+                    switch item {
+                    case let .session(session):
+                        actions.sessionRow(workspace, session, projection.isRunningOrStopping(workspace.jid, session: session))
+                    case let .workItems(group):
+                        SidebarWorkItemGroupContainerView(
+                            group: group,
+                            activeSessionId: scene.selectedWorkspaceJid == workspace.jid ? scene.selectedSessionId : nil,
+                            isSearching: isSearching, runningOnly: projection.isFiltering && !isSearching,
+                            isCompactDesktop: true,
+                            isRunning: { projection.isRunningOrStopping(workspace.jid, session: $0) }
+                        ) { session in
+                            actions.sessionRow(workspace, session, projection.isRunningOrStopping(workspace.jid, session: session))
+                        }
+                    }
                 }
                 if remaining > 0 {
                     Button {

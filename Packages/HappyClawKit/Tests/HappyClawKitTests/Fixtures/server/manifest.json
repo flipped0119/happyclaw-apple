@@ -58,6 +58,7 @@
     { "path": "resilient/messages.one-malformed.json", "tier": "fault_injection", "route": "GET /api/groups/:jid/messages (R0-4.11 fault injection)" },
     { "path": "resilient/ws.follow-up-update.all-malformed.json", "tier": "fault_injection", "route": "WS follow_up_update all malformed (R0-4.11 fault injection)" },
     { "path": "resilient/ws.follow-up-update.one-malformed.json", "tier": "fault_injection", "route": "WS follow_up_update one malformed (R0-4.11 fault injection)" },
+    { "path": "status.full.json", "tier": "integration", "route": "GET /api/status" },
     { "path": "stream-event-types.json", "tier": "main", "route": "WS stream_event vocabulary (shared/stream-event.ts StreamEventType)" },
     { "path": "turn-trace.full.json", "tier": "main", "route": "GET /api/groups/:jid/turn-traces/:turnId" },
     { "path": "turn-trace.minimal.json", "tier": "main", "route": "GET /api/groups/:jid/turn-traces/:turnId" },

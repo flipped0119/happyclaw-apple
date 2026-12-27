@@ -124,6 +124,37 @@ public struct SessionBackgroundTask: Codable, Sendable, Identifiable, Equatable,
     public let hasLiveOutput: Bool
     public let hasSubagentTrace: Bool
 
+    public static let mcpKindLabel = "MCP 任务"
+    public static let defaultMCPTaskTitle = "后台 MCP 任务"
+
+    public static func isMCPTaskType(_ taskType: String) -> Bool {
+        taskType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("mcp_")
+    }
+
+    public var isMCPTask: Bool { Self.isMCPTaskType(taskType) }
+
+    public static func defaultTitle(for taskType: String) -> String {
+        if isMCPTaskType(taskType) { return defaultMCPTaskTitle }
+        switch taskType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "local_bash": return "后台命令"
+        case "monitor": return "监视器"
+        case let type where type.hasPrefix("monitor_"): return "监视器"
+        case "local_agent", "remote_agent", "in_process_teammate": return "后台子代理"
+        case "local_workflow": return "工作流"
+        default: return "后台任务"
+        }
+    }
+
+    public static func isReplaceableDefaultTitle(_ title: String) -> Bool {
+        ["", "后台命令", "后台任务", "后台子代理", defaultMCPTaskTitle, "监视器", "Task"]
+            .contains(title.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    public var resolvedTitle: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? Self.defaultTitle(for: taskType) : trimmed
+    }
+
     public var isSubagentTask: Bool {
         taskType == "local_agent" || taskType == "remote_agent" || taskType == "in_process_teammate"
     }

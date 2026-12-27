@@ -264,6 +264,16 @@ public struct LocalMessageDeletion: Sendable, Equatable {
     }
 }
 
+public struct LocalOutboxRemoval: Sendable, Equatable {
+    public let sessionKey: String
+    public let clientMessageId: String
+
+    public init(sessionKey: String, clientMessageId: String) {
+        self.sessionKey = sessionKey
+        self.clientMessageId = clientMessageId
+    }
+}
+
 /// Atomic event batch committed in a single SQLite transaction by the single writer (`EventRouter`).
 /// Cursor advancement (`cursorUpdate`) commits together with data mutations and rolls back if any
 /// mutation fails.
@@ -276,6 +286,7 @@ public struct LocalEventWriteBatch: Sendable, Equatable {
     public var deletedMessages: [LocalMessageDeletion]
     public var enqueuedOutbox: [LocalOutboxEntry]
     public var removedOutboxClientMessageIds: [String]
+    public var removedOutboxMatches: [LocalOutboxRemoval]
     public var readAnchorUpdates: [String: LocalReadAnchor?]
     public var cursorUpdate: LocalCursorUpdate?
     public var lastSelectedSessionKeyUpdate: LocalSelectionUpdate?
@@ -289,6 +300,7 @@ public struct LocalEventWriteBatch: Sendable, Equatable {
         deletedMessages: [LocalMessageDeletion] = [],
         enqueuedOutbox: [LocalOutboxEntry] = [],
         removedOutboxClientMessageIds: [String] = [],
+        removedOutboxMatches: [LocalOutboxRemoval] = [],
         readAnchorUpdates: [String: LocalReadAnchor?] = [:],
         cursorUpdate: LocalCursorUpdate? = nil,
         lastSelectedSessionKeyUpdate: LocalSelectionUpdate? = nil
@@ -301,6 +313,7 @@ public struct LocalEventWriteBatch: Sendable, Equatable {
         self.deletedMessages = deletedMessages
         self.enqueuedOutbox = enqueuedOutbox
         self.removedOutboxClientMessageIds = removedOutboxClientMessageIds
+        self.removedOutboxMatches = removedOutboxMatches
         self.readAnchorUpdates = readAnchorUpdates
         self.cursorUpdate = cursorUpdate
         self.lastSelectedSessionKeyUpdate = lastSelectedSessionKeyUpdate
@@ -315,6 +328,7 @@ public struct LocalEventWriteBatch: Sendable, Equatable {
             || !deletedMessages.isEmpty
             || !enqueuedOutbox.isEmpty
             || !removedOutboxClientMessageIds.isEmpty
+            || !removedOutboxMatches.isEmpty
             || !readAnchorUpdates.isEmpty
             || cursorUpdate != nil
             || lastSelectedSessionKeyUpdate != nil

@@ -104,6 +104,20 @@ struct ServerContractW7Tests {
             return dict.values.reduce(into: Set<String>()) { $0.formUnion($1.keys) }
         }
 
+        #expect(try objectKeys("status.full.json") == [
+            "activeContainers", "activeHostProcesses", "activeTotal", "maxConcurrentContainers",
+            "queueLength", "uptime", "adminHostOnlyMode", "deploymentMode", "claudeCodeVersions", "groups",
+        ])
+        #expect(try arrayItemKeys("status.full.json", arrayKey: "groups") == [
+            "jid", "workspaceName", "workspaceFolder", "sessionId", "sessionName", "executionMode",
+            "active", "pendingMessages", "pendingTasks", "containerName", "displayName", "groupFolder",
+            "ownerUsername", "selectedProviderId", "selectedProviderName",
+        ])
+        let statusData = try ServerFixture.payloadData("status.full.json")
+        let status = try #require(try JSONSerialization.jsonObject(with: statusData) as? [String: Any])
+        let versions = try #require(status["claudeCodeVersions"] as? [String: Any])
+        #expect(Set(versions.keys) == ["host", "container", "latest"])
+
         // 1. GET /api/groups envelope + item
         let groupsEnvDecoded: Set<String> = ["groups", "sessions_by_group", "sessions_page_by_group"]
         let groupsEnvIgnored: Set<String> = ["admin_host_only_mode", "workspace_root"]

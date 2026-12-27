@@ -235,6 +235,13 @@ public final class LocalStoreWriter: Sendable {
             )
         }
 
+        for match in batch.removedOutboxMatches {
+            try db.execute(
+                sql: "DELETE FROM outbox WHERE client_message_id = ? AND session_key = ?",
+                arguments: [match.clientMessageId, match.sessionKey]
+            )
+        }
+
         for (sessionKey, anchor) in batch.readAnchorUpdates {
             if let anchor {
                 try db.execute(

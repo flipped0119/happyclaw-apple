@@ -25,6 +25,8 @@ struct SocketEventProjector {
             if store.runnerStates[chatJid] != state { store.runnerStates[chatJid] = state }
         case let .workItemUpdated(item):
             store.sharedData.workItemsStore.merge(item)
+        case let .agentStatus(event):
+            SessionPagingCoordinator.applyAgentStatus(store: store, event: event)
         case let .automationChanged(id, deleted):
             if deleted {
                 store.sharedData.automationsStore.recordDeletion(id: id)
@@ -139,7 +141,7 @@ struct SocketEventProjector {
                 queued.removeAll { $0.id == messageId }
                 store.followUpsBySessionKey[chatJid] = queued
             }
-            store.sharedData.threadLedger.bumpFollowUpRevision(for: chatJid)
+            noteAuthoritativeFollowUpMutation(for: chatJid, deletedMessageId: messageId)
         case let .messageTrace(chatJid, messageId, turnId):
             scheduleSocketSyncTask { [weak store = self.store] in
                 guard let store, scope.isActive else { return }
@@ -263,7 +265,7 @@ struct SocketEventProjector {
             )
             store.reducerBySessionKey[chatJid] = reducer
         case let .followUpUpdate(chatJid, items, transition):
-            store.sharedData.threadLedger.bumpFollowUpRevision(for: chatJid)
+            noteAuthoritativeFollowUpMutation(for: chatJid)
             store.followUpsBySessionKey[chatJid] = store.keepingAcceptedPromotions(items, chatJid: chatJid)
             if let transition {
                 applyFollowUpTransitionToMessages(chatJid: chatJid, transition: transition)
@@ -456,6 +458,11 @@ struct SocketEventProjector {
         store.messagesBySessionKey[chatJid] = updated
         let sendKey = updated.first(where: { $0.id == transition.id })?.sendKey
         store.recordLiveMessageArrival(id: transition.id, sendKey: sendKey, for: chatJid)
+    }
+
+    private func noteAuthoritativeFollowUpMutation(for chatJid: String, deletedMessageId: String? = nil) {
+        store.sharedData.threadLedger.bumpFollowUpRevision(for: chatJid, deletedMessageId: deletedMessageId)
+        store.apiClient?.invalidateResponseCacheSoon(forMutationPath: "/follow-ups")
     }
 
     func applyFetchedFollowUps(_ items: [QueuedFollowUp], ticket: UInt64, for chatJid: String) {

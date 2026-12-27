@@ -54,7 +54,7 @@ extension GlassChatComposer {
                 .fill(palette.accent)
                 .frame(width: 3, height: 30)
             VStack(alignment: .leading, spacing: 1) {
-                Text(replying.isFromMe ? "引用助手回复" : "引用我的消息")
+                Text(HCWorkItemReportCardPolicy.quoteBannerTitle(for: replying))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(palette.accent)
                 Text(replying.content.replacingOccurrences(of: "\n", with: " "))

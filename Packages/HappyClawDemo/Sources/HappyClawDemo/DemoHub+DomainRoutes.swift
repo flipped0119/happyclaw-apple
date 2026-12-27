@@ -149,18 +149,24 @@ extension DemoHub {
         }
     }
 
-    func handleWorkItemRoute(method: String, id: String, tail: [String], url: URL, query: [String: String] = [:]) -> (Data, HTTPURLResponse) {
+    func handleWorkItemRoute(
+        method: String, id: String, tail: [String], url: URL,
+        query: [String: String] = [:], body: [String: Any]? = nil
+    ) -> (Data, HTTPURLResponse) {
+        if tail == ["followup"], method == "POST" {
+            return handleWorkItemFollowupRoute(id: id, url: url, body: body)
+        }
         if tail.isEmpty, method == "GET" {
-            guard let item = lock.withLock({ state.workItems.first(where: { $0.id == id }) }) else {
+            let (item, events) = lock.withLock {
+                (state.workItems.first { $0.id == id }, state.workItemEventsByID[id] ?? [])
+            }
+            guard let item else {
                 return jsonError(url, status: 404, message: "Work item not found")
             }
             let includeMessages = query["includeMessages"] == "1" || query["includeMessages"] == "true"
-            if includeMessages {
-                let limit = min(max(query["messageLimit"].flatMap(Int.init) ?? 10, 1), 30)
-                let recent = Array(HappyClawFixtures.workItemRecentMessages(for: id).suffix(limit))
-                return encodableOK(url, WorkItemDetailPayload(item: item, recentMessages: recent))
-            }
-            return encodableOK(url, WorkItemEnvelope(item: item))
+            let limit = min(max(query["messageLimit"].flatMap(Int.init) ?? 10, 1), 30)
+            let recent = includeMessages ? Array(HappyClawFixtures.workItemRecentMessages(for: id).suffix(limit)) : []
+            return encodableOK(url, WorkItemDetailPayload(item: item, recentMessages: recent, events: events))
         }
         if tail.count == 1, (tail[0] == "approve" || tail[0] == "stop"), method == "POST" {
             let approve = tail[0] == "approve"
@@ -191,18 +197,14 @@ extension DemoHub {
                     effort: old.effort,
                     delegationDepth: old.delegationDepth,
                     lastReport: old.lastReport,
-                    outcome: approve ? nil : "stopped"
+                    outcome: approve ? nil : "stopped",
+                    createdAt: old.createdAt
                 )
                 state.workItems[idx] = next
                 return next
             }
             guard let updated else { return jsonError(url, status: 404, message: "Work item not found") }
-            if let data = try? JSONEncoder().encode(updated),
-               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                var frame: [String: Any] = ["type": "work_item_updated", "item": dict]
-                if let jid = updated.workspaceJid { frame["workspaceJid"] = jid }
-                broadcastWSFrame(frame)
-            }
+            broadcastWorkItemUpdate(updated)
             return encodableOK(url, WorkItemEnvelope(item: updated))
         }
         return jsonError(url, status: 404, message: "Unsupported work item route")

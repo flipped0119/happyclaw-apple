@@ -23,7 +23,7 @@ public enum SessionMessageDiskCachePolicy {
     /// Ephemeral local-only messages (`reply-*` streaming syntheses, `local-*` fallback sends, or
     /// `pending-*` optimistic bubbles) are excluded from the on-disk SWR cache so they never survive launches.
     public static func isEphemeralMessage(_ message: ChatMessage) -> Bool {
-        message.id.hasPrefix("reply-") || message.id.hasPrefix("local-") || message.id.hasPrefix("pending-")
+        message.isEphemeralLocalPlaceholder
     }
 
     public static func cacheKey(

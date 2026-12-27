@@ -208,6 +208,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         var automations: [AutomationItem]
         var automationRunsById: [String: [AutomationRunRecord]]
         var workItems: [WorkItem]
+        var workItemEventsByID = DemoHub.defaultWorkItemEventsByID()
         var backgroundTasksBySessionKey: [String: [SessionBackgroundTask]]
         var backgroundTaskOutputsByKey: [String: BackgroundTaskOutputTail]
         var memoriesByWorkspace: [String: [WorkspaceMemoryItem]]

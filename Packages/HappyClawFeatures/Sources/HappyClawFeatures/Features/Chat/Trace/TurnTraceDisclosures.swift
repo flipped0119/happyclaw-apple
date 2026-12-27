@@ -13,12 +13,18 @@ import HappyClawKit
 struct MessageTurnTraceDisclosure: View {
     @State private var detailStep: StreamingStep?
     @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene: SceneSession?
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatRowUIState) private var rowUI
     @Environment(\.chatRowStateScope) private var rowStateScope
     let message: ChatMessage
     @State private var localExpanded = false
+
+    private var traceSessionKey: String? {
+        if let active = scene?.activeSessionKey, !active.isEmpty { return active }
+        return message.chatJid.isEmpty ? nil : message.chatJid
+    }
 
     /// Kept at list scope by stable `rowStateScope` (`sendKey`), so synthetic → server replacement
     /// and cell recycling reopen with the trace fold state intact.
@@ -28,15 +34,15 @@ struct MessageTurnTraceDisclosure: View {
     private var isExpanded: Bool { expandedBinding.wrappedValue }
 
     private var remoteTrace: TurnTraceData? {
-        store.turnTrace(for: message)
+        store.turnTrace(for: message, sessionKey: traceSessionKey)
     }
 
     private var isLoading: Bool {
-        store.isLoadingTurnTrace(for: message)
+        store.isLoadingTurnTrace(for: message, sessionKey: traceSessionKey)
     }
 
     private var didFail: Bool {
-        store.didFailTurnTrace(for: message)
+        store.didFailTurnTrace(for: message, sessionKey: traceSessionKey)
     }
 
     private var resolvedSteps: [StreamingStep] {
@@ -66,7 +72,7 @@ struct MessageTurnTraceDisclosure: View {
                     expandedBinding.wrappedValue = willExpand
                 }
                 if willExpand, message.hasTrace == true, remoteTrace == nil {
-                    Task { await store.loadTurnTrace(for: message) }
+                    Task { await store.loadTurnTrace(for: message, sessionKey: traceSessionKey) }
                 }
             } label: {
                 HStack(spacing: 6) {
@@ -117,7 +123,7 @@ struct MessageTurnTraceDisclosure: View {
                             .foregroundStyle(palette.textMuted)
                         Spacer()
                         Button("重试") {
-                            Task { await store.loadTurnTrace(for: message, force: true) }
+                            Task { await store.loadTurnTrace(for: message, sessionKey: traceSessionKey, force: true) }
                         }
                         .font(ChatTraceStyle.caption2.weight(.semibold))
                         .foregroundStyle(palette.accent)
@@ -147,7 +153,7 @@ struct MessageTurnTraceDisclosure: View {
         .task(id: isExpanded) {
             // A row rebuilt while expanded refetches a trace the store no longer holds.
             if isExpanded, message.hasTrace == true, remoteTrace == nil, !isLoading, !didFail {
-                await store.loadTurnTrace(for: message)
+                await store.loadTurnTrace(for: message, sessionKey: traceSessionKey)
             }
         }
         .chatTraceContainer(top: 0, bottom: isExpanded ? 11 : 0)

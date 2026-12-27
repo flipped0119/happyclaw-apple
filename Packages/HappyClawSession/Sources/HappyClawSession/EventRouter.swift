@@ -93,6 +93,53 @@ public final class EventRouter: AccountSessionEventRouterHook {
         Set(pendingStreamDeltasBySession.keys)
     }
 
+    /// Monotonic revision bumped synchronously on every WS `agent_status` entering `EventRouter`
+    /// (before SQLite commit) so concurrent REST session upserts cannot overwrite an in-flight or
+    /// recently completed removal. Completed records are retired once no active REST sync holds an
+    /// earlier revision.
+    private var sessionMutationRevision: UInt64 = 0
+    var pendingRemovalKeys: Set<String> = []
+    var completedRemovalRevisionByKey: [String: UInt64] = [:]
+    private var activeSessionSyncRevisions: [UUID: UInt64] = [:]
+    public var onBeforeSessionRemovalPersist: (@MainActor () -> Void)?
+
+    public func currentSessionMutationRevision() -> UInt64 {
+        sessionMutationRevision
+    }
+
+    public func beginSessionSyncRevision() -> (token: UUID, revision: UInt64) {
+        let token = UUID()
+        let rev = sessionMutationRevision
+        activeSessionSyncRevisions[token] = rev
+        return (token, rev)
+    }
+
+    public func endSessionSyncRevision(_ token: UUID) {
+        activeSessionSyncRevisions.removeValue(forKey: token)
+        pruneCompletedRemovalRevisions()
+    }
+
+    private func pruneCompletedRemovalRevisions() {
+        guard let minActive = activeSessionSyncRevisions.values.min() else {
+            completedRemovalRevisionByKey.removeAll(keepingCapacity: false)
+            return
+        }
+        completedRemovalRevisionByKey = completedRemovalRevisionByKey.filter { $0.value > minActive }
+    }
+
+    func recordCommittedSessionRemoval(for sessionKey: String) {
+        sessionMutationRevision &+= 1
+        if !activeSessionSyncRevisions.isEmpty {
+            completedRemovalRevisionByKey[sessionKey] = sessionMutationRevision
+        }
+    }
+
+    func recordSessionRecreation(for sessionKey: String) {
+        sessionMutationRevision &+= 1
+        pendingRemovalKeys.remove(sessionKey)
+        completedRemovalRevisionByKey.removeValue(forKey: sessionKey)
+    }
+
     public init(
         localStore: LocalStore? = nil,
         budget: ResyncBackfillBudget = .default,
@@ -384,6 +431,34 @@ public final class EventRouter: AccountSessionEventRouterHook {
             flushStreamDeltas(for: sessionKey, beforeTerminal: Self.isTerminalEvent(event))
         }
 
+        // Record WS `agent_status` removal/recreation BEFORE suspending on SQLite commit so any
+        // REST snapshot (including one starting while SQLite is suspended) cannot resurrect it.
+        var pendingRemovalKeyForThisEvent: String?
+        var removalCommitted = false
+        if case let .agentStatus(statusEvent) = event {
+            sessionMutationRevision &+= 1
+            let sessionKey = SessionAddress.runtimeJid(
+                workspaceJid: statusEvent.workspaceJid,
+                sessionId: statusEvent.agentId
+            )
+            if statusEvent.isRemoved {
+                pendingRemovalKeys.insert(sessionKey)
+                pendingRemovalKeyForThisEvent = sessionKey
+                onBeforeSessionRemovalPersist?()
+            } else {
+                pendingRemovalKeys.remove(sessionKey)
+                completedRemovalRevisionByKey.removeValue(forKey: sessionKey)
+            }
+        }
+        defer {
+            if let key = pendingRemovalKeyForThisEvent {
+                pendingRemovalKeys.remove(key)
+                if removalCommitted && !activeSessionSyncRevisions.isEmpty {
+                    completedRemovalRevisionByKey[key] = sessionMutationRevision
+                }
+            }
+        }
+
         let cursorUpdate: LocalCursorUpdate? = nextCursor.map {
             LocalCursorUpdate(cursor: $0, streamId: nextStreamId)
         }
@@ -391,6 +466,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
            let batch = Self.makeWriteBatch(for: event, cursorUpdate: cursorUpdate) {
             try await commitBatchSerialized(batch, on: store)
         }
+        removalCommitted = true
 
         // Advance in-memory cursor/streamId ONLY AFTER SQLite transaction commits.
         if let nextCursor {
@@ -540,12 +616,12 @@ public final class EventRouter: AccountSessionEventRouterHook {
     }
 
     static func isEphemeralMessage(_ message: ChatMessage) -> Bool {
-        message.id.hasPrefix("reply-") || message.id.hasPrefix("local-") || message.id.hasPrefix("pending-")
+        message.isEphemeralLocalPlaceholder
     }
 
     static func isPersistentMessageEvent(_ event: HappyClawSocketEvent) -> Bool {
         switch event {
-        case .newMessage, .messageDeleted, .messageTrace, .agentReply, .runFinished, .agentError:
+        case .newMessage, .messageDeleted, .messageTrace, .agentReply, .runFinished, .agentError, .agentStatus:
             return true
         default:
             return false
@@ -621,14 +697,25 @@ public final class EventRouter: AccountSessionEventRouterHook {
                         replaceAll: false
                     )
                 )
-                if !message.isFromMe, let clientId = message.clientMessageId, !clientId.isEmpty {
-                    batch.removedOutboxClientMessageIds.append(clientId)
+                if message.chatJid == chatJid, message.isEligibleForOutgoingEchoMatch,
+                   let clientId = message.clientMessageId, !clientId.isEmpty {
+                    batch.removedOutboxMatches.append(
+                        LocalOutboxRemoval(sessionKey: chatJid, clientMessageId: clientId)
+                    )
                 }
                 hasMutation = true
             }
 
         case let .messageDeleted(chatJid, messageId):
             batch.deletedMessages.append(LocalMessageDeletion(sessionKey: chatJid, serverMessageId: messageId))
+            hasMutation = true
+
+        case let .agentStatus(statusEvent) where statusEvent.isRemoved:
+            let sessionKey = SessionAddress.runtimeJid(
+                workspaceJid: statusEvent.workspaceJid,
+                sessionId: statusEvent.agentId
+            )
+            batch.deletedSessionKeys.append(sessionKey)
             hasMutation = true
 
         default:

@@ -56,6 +56,7 @@ final class WorkItemsStore {
     var items: [WorkItem] { needsMeItems }
 
     private(set) var detailsByID: [String: WorkItem] = [:]
+    private(set) var eventsByID: [String: [WorkItemEvent]] = [:]
     private(set) var recentMessagesByID: [String: [WorkItemMessageExcerpt]] = [:]
     private(set) var itemsByWorkspace: [String: [WorkItem]] = [:]
     private(set) var ungroupedItemsByID: [String: WorkItem] = [:]
@@ -250,6 +251,7 @@ final class WorkItemsStore {
         needsMeItems = []
         detailsByID = [:]
         recentMessagesByID = [:]
+        eventsByID = [:]
         itemsByWorkspace = [:]
         for cell in workspaceRevisionCells.values { cell.bump() }
         ungroupedItemsByID = [:]
@@ -272,9 +274,43 @@ final class WorkItemsStore {
         case failed(String)
     }
 
+    func beginItemRequest(_ id: String) -> Bool {
+        guard busyItemIDs.insert(id).inserted else { return false }
+        detailErrors[id] = nil
+        return true
+    }
+
+    func endItemRequest(_ id: String) {
+        busyItemIDs.remove(id)
+    }
+
+    func setDetailError(_ message: String, for id: String) {
+        detailErrors[id] = message
+    }
+
+    func applyDetailPayload(
+        _ detail: WorkItemDetailPayload, for id: String,
+        preservesExistingMessages: Bool = false, preservesExistingEvents: Bool = false
+    ) {
+        let isStale = detailsByID[id].map { WorkItemPolicy.isStrictlyNewer($0, than: detail.item) } ?? false
+        merge(detail.item)
+        // A newer WS snapshot has neither collection. A late GET can still seed an empty cache.
+        func shouldWrite<T>(_ incoming: [T], over cached: [T]?, preserve: Bool) -> Bool {
+            if isStale { return !incoming.isEmpty && (cached?.isEmpty ?? true) }
+            return !preserve || !incoming.isEmpty
+        }
+        if shouldWrite(detail.recentMessages, over: recentMessagesByID[id], preserve: preservesExistingMessages) {
+            var seen = Set<String>()
+            recentMessagesByID[id] = detail.recentMessages.filter { seen.insert($0.id).inserted }
+        }
+        if shouldWrite(detail.events, over: eventsByID[id], preserve: preservesExistingEvents) {
+            eventsByID[id] = WorkItemEvent.deduplicatedKeepingLatest(detail.events)
+        }
+    }
+
     @discardableResult
     func requestItem(id: String, scope: AccountTaskScope, fetch: @MainActor () async throws -> WorkItem) async -> RequestOutcome {
-        await requestDetail(id: id, scope: scope, preservesExistingMessages: true) {
+        await requestDetail(id: id, scope: scope, preservesExistingMessages: true, preservesExistingEvents: true) {
             WorkItemDetailPayload(item: try await fetch(), recentMessages: [])
         }
     }
@@ -284,30 +320,19 @@ final class WorkItemsStore {
         id: String,
         scope: AccountTaskScope,
         preservesExistingMessages: Bool = false,
+        preservesExistingEvents: Bool = false,
         fetch: @MainActor () async throws -> WorkItemDetailPayload
     ) async -> RequestOutcome {
         guard scope.isActive else { return .notSent }
-        guard busyItemIDs.insert(id).inserted else { return .busy }
-        detailErrors[id] = nil
-        defer { if !scope.isClosed { busyItemIDs.remove(id) } }
+        guard beginItemRequest(id) else { return .busy }
+        defer { if !scope.isClosed { endItemRequest(id) } }
         do {
             let detail = try await fetch()
             guard scope.isActive else { return .notSent }
-            let isStale = detailsByID[id].map { WorkItemPolicy.isStrictlyNewer($0, than: detail.item) } ?? false
-            merge(detail.item)
-            let hasExistingMessages = !(recentMessagesByID[id] ?? []).isEmpty
-            let shouldWriteMessages: Bool
-            if !isStale {
-                shouldWriteMessages = !preservesExistingMessages || !detail.recentMessages.isEmpty
-            } else {
-                // WS updates never carry `recentMessages`: if a WS tick raced the initial detail load,
-                // still seed empty message state without ever letting a stale load overwrite existing messages.
-                shouldWriteMessages = !hasExistingMessages && !detail.recentMessages.isEmpty
-            }
-            if shouldWriteMessages {
-                var seenIDs = Set<String>()
-                recentMessagesByID[id] = detail.recentMessages.filter { seenIDs.insert($0.id).inserted }
-            }
+            applyDetailPayload(
+                detail, for: id, preservesExistingMessages: preservesExistingMessages,
+                preservesExistingEvents: preservesExistingEvents
+            )
             return .succeeded
         } catch is CancellationError {
             return .notSent

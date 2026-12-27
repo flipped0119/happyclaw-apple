@@ -57,6 +57,7 @@ public actor HappyClawAPIClient {
     let transport: any HTTPTransport
     let decoder: JSONDecoder
     private let enableResponseCache: Bool
+    let pendingCacheInvalidations = PendingCacheInvalidationQueue()
     private var cacheGeneration: UInt64 = 0
     private var inFlightGets: [String: InFlightGET] = [:]
     private var responseCache: [String: CachedGETResponse] = [:]
@@ -234,11 +235,10 @@ public actor HappyClawAPIClient {
 
     public struct WorkspacesWithSessions: Sendable {
         public let workspaces: [WorkspaceGroup]
-        /// `nil` when the server does not bundle sessions (older servers ignore `include_sessions`).
         public let sessionsByWorkspace: [String: [SessionInfo]]?
-        /// Paging state per workspace when the server honoured `sessions_limit`; `nil` when the
-        /// bundled lists are complete (no limit requested, or a server without bundle paging).
         public let sessionPagesByWorkspace: [String: BundledSessionPage]?
+        /// Workspaces whose bundled session array was present and decoded with zero dropped elements.
+        public let authoritativeSessionWorkspaces: Set<String>
     }
 
     /// Fetch workspaces and (when supported by the server) workspace sessions in a single
@@ -290,35 +290,25 @@ public actor HappyClawAPIClient {
         }
 
         let bundledSessions: [String: [SessionInfo]]?
+        var droppedCountsByGroup: [String: Int] = [:]
         if let rawSessionsByGroup = envelope.sessions_by_group {
             rawSessionsByGroup.logDroppedIfNeeded(context: "GET /api/groups sessions_by_group")
             var resolved: [String: [SessionInfo]] = [:]
             for (jid, arr) in rawSessionsByGroup.elements {
                 arr.logDroppedIfNeeded(context: "GET /api/groups sessions_by_group[\(jid)]")
                 resolved[jid] = SessionOrdering.sort(arr.elements)
+                droppedCountsByGroup[jid] = arr.droppedCount
             }
             bundledSessions = resolved
         } else {
             bundledSessions = nil
         }
-        let sessionPages: [String: BundledSessionPage]?
-        if bundledSessions != nil, let rawPages = envelope.sessions_page_by_group {
-            sessionPages = rawPages.reduce(into: [:]) { pages, entry in
-                let sessionCount = bundledSessions?[entry.key]?.count ?? 0
-                pages[entry.key] = BundledSessionPage(
-                    total: entry.value.total ?? sessionCount,
-                    limit: entry.value.limit,
-                    hasMore: entry.value.hasMore ?? entry.value.has_more ?? false
-                )
-            }
-        } else {
-            sessionPages = nil
+        let sessionPages: [String: BundledSessionPage]? = bundledSessions == nil ? nil : envelope.sessions_page_by_group?.reduce(into: [:]) { pages, entry in
+            let count = bundledSessions?[entry.key]?.count ?? 0, total = entry.value.total ?? count
+            pages[entry.key] = BundledSessionPage(total: total, limit: entry.value.limit, hasMore: entry.value.hasMore ?? entry.value.has_more ?? (total > count))
         }
-        return WorkspacesWithSessions(
-            workspaces: sortedWorkspaces,
-            sessionsByWorkspace: bundledSessions,
-            sessionPagesByWorkspace: sessionPages
-        )
+        let authoritativeWorkspaces = Self.resolveAuthoritativeBundledWorkspaces(bundledSessions: bundledSessions, droppedCounts: droppedCountsByGroup, pages: sessionPages)
+        return WorkspacesWithSessions(workspaces: sortedWorkspaces, sessionsByWorkspace: bundledSessions, sessionPagesByWorkspace: sessionPages, authoritativeSessionWorkspaces: authoritativeWorkspaces)
     }
 
     /// Pin or unpin a workspace for the current user (`PATCH /api/groups/:jid`).
@@ -363,11 +353,11 @@ public actor HappyClawAPIClient {
         public let sessions: [SessionInfo]
         public let total: Int
         public let hasMore: Bool
+        /// `true` only when the server explicitly returned a session array and every element decoded cleanly.
+        public let isAuthoritativeSnapshot: Bool
 
-        public init(sessions: [SessionInfo], total: Int, hasMore: Bool) {
-            self.sessions = sessions
-            self.total = total
-            self.hasMore = hasMore
+        public init(sessions: [SessionInfo], total: Int, hasMore: Bool, isAuthoritativeSnapshot: Bool = true) {
+            self.sessions = sessions; self.total = total; self.hasMore = hasMore; self.isAuthoritativeSnapshot = isAuthoritativeSnapshot
         }
     }
 
@@ -404,14 +394,9 @@ public actor HappyClawAPIClient {
             path: "/api/groups/\(encoded)/agents",
             queryItems: queryItems
         )
-        let resilient = envelope.agents ?? envelope.sessions ?? ResilientArray()
-        resilient.logDroppedIfNeeded(context: "GET /api/groups/\(workspaceJid)/agents")
-        let items = SessionOrdering.sort(resilient.elements)
-        return SessionsPage(
-            sessions: items,
-            total: envelope.total ?? items.count,
-            hasMore: envelope.hasMore ?? envelope.has_more ?? false
-        )
+        let rawResilient = envelope.agents ?? envelope.sessions
+        rawResilient?.logDroppedIfNeeded(context: "GET /api/groups/\(workspaceJid)/agents")
+        return Self.makeSessionsPage(raw: rawResilient, total: envelope.total, hasMoreFlag: envelope.hasMore ?? envelope.has_more, offset: offset)
     }
 
     public func createSession(workspaceJid: String, name: String? = nil, model: ModelOptionItem? = nil, worktree: Bool = false) async throws -> SessionInfo {
@@ -886,13 +871,12 @@ public actor HappyClawAPIClient {
             urlRequest.setValue(value, forHTTPHeaderField: key)
         }
 
+        drainPendingCacheInvalidations()
         let bypassCacheAndCoalescing = !extraHeaders.isEmpty
         let cacheKey = "\(method):\(url.absoluteString):\(authenticated ? (sessionToken ?? "") : "")"
         let ttl = (method == "GET" && enableResponseCache && !bypassCacheAndCoalescing) ? Self.cacheTTL(for: path) : 0
-
         if method != "GET" {
-            // Write-through invalidation: any mutation clears affected read-through entries immediately.
-            invalidateCache(forMutationPath: path)
+            invalidateResponseCache(forMutationPath: path)
         } else if ttl > 0, let cached = readCachedGET(for: cacheKey) {
             return (try decodePayload(Response.self, data: cached.data, http: cached.http, logTitle: "\(method) \(path) [cache]", elapsed: 0), cached.http)
         }
@@ -946,6 +930,7 @@ public actor HappyClawAPIClient {
                     }
                 }
                 let wire = try await entry.task.value
+                drainPendingCacheInvalidations()
                 let isCacheCurrent = entry.generation == cacheGeneration
                 if wire.http.statusCode == 304, let conditionalEntry = entry.conditionalEntry {
                     data = conditionalEntry.data
@@ -973,7 +958,7 @@ public actor HappyClawAPIClient {
                 logTitle: "\(method) \(path)",
                 transport: transport
             )
-            invalidateCache(forMutationPath: path)
+            invalidateResponseCache(forMutationPath: path)
             data = wire.data
             http = wire.http
         }
@@ -1107,12 +1092,11 @@ public actor HappyClawAPIClient {
         }
     }
 
-    private func invalidateCache(forMutationPath path: String) {
-        if path.hasPrefix("/api/auth") {
-            clearResponseCache()
-            return
-        }
+    public func invalidateResponseCache(forMutationPath path: String) {
+        if path.hasPrefix("/api/auth") { clearResponseCache(); return }
         let matchesPath: (String) -> Bool = { key in
+            if path.contains("/follow-ups") { return key.contains("/follow-ups") }
+            if path.contains("/reset-session") { return key.contains("/api/groups") || key.contains("/follow-ups") }
             if path.contains("/model-selection") { return key.contains("/model-selection") || key.contains("/model-options") }
             if path.contains("/files") { return key.contains("/files") }
             if path.hasPrefix("/api/groups") {
@@ -1130,17 +1114,9 @@ public actor HappyClawAPIClient {
             return false
         }
         cacheGeneration &+= 1
-        for key in inFlightGets.keys.filter(matchesPath) {
-            inFlightGets.removeValue(forKey: key)
-        }
-        for key in responseCache.keys.filter(matchesPath) {
-            responseCache.removeValue(forKey: key)
-            responseCacheOrder.removeAll { $0 == key }
-        }
-        for key in etagCache.keys.filter(matchesPath) {
-            etagCache.removeValue(forKey: key)
-            etagCacheOrder.removeAll { $0 == key }
-        }
+        for key in inFlightGets.keys.filter(matchesPath) { inFlightGets.removeValue(forKey: key) }
+        for key in responseCache.keys.filter(matchesPath) { responseCache.removeValue(forKey: key); responseCacheOrder.removeAll { $0 == key } }
+        for key in etagCache.keys.filter(matchesPath) { etagCache.removeValue(forKey: key); etagCacheOrder.removeAll { $0 == key } }
     }
 
     private static func isTransientNetworkError(_ error: URLError) -> Bool {
