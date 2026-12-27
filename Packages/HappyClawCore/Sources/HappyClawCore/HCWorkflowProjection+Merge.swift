@@ -11,14 +11,15 @@ extension HCWorkflowProjection {
         live: [WorkflowRunSnapshot],
         settled: [WorkflowRunSnapshot]
     ) -> [WorkflowRunSnapshot] {
-        let dedupedSettled = deduplicate(settled)
-        let dedupedLive = deduplicate(live)
-
-        var merged = dedupedSettled
-        for liveRun in dedupedLive {
-            coalesce(liveRun, into: &merged, preferOlderOnBothTerminal: true)
+        var groups: [(run: WorkflowRunSnapshot, aliases: Set<String>)] = []
+        groups.reserveCapacity(settled.count + live.count)
+        for run in settled {
+            coalesce(run, into: &groups, preferOlderOnBothTerminal: false)
         }
-        return merged
+        for run in live {
+            coalesce(run, into: &groups, preferOlderOnBothTerminal: true)
+        }
+        return groups.map(\.run)
     }
 
     /// Merges optional existing (live/synthetic) and incoming (settled/server) workflow run lists
@@ -77,33 +78,28 @@ extension HCWorkflowProjection {
     // MARK: Private Merge Helpers
 
     public static func deduplicate(_ runs: [WorkflowRunSnapshot]) -> [WorkflowRunSnapshot] {
-        var result: [WorkflowRunSnapshot] = []
-        result.reserveCapacity(runs.count)
+        var groups: [(run: WorkflowRunSnapshot, aliases: Set<String>)] = []
+        groups.reserveCapacity(runs.count)
         for run in runs {
-            coalesce(run, into: &result, preferOlderOnBothTerminal: false)
+            coalesce(run, into: &groups, preferOlderOnBothTerminal: false)
         }
-        return result
+        return groups.map(\.run)
     }
 
-    private static func matchesIdentity(_ lhs: WorkflowRunSnapshot, _ rhs: WorkflowRunSnapshot) -> Bool {
-        let lTask = nonBlank(lhs.taskId)
-        let lRun = nonBlank(lhs.runId)
-        let lTool = nonBlank(lhs.toolUseId)
-        let rTask = nonBlank(rhs.taskId)
-        let rRun = nonBlank(rhs.runId)
-        let rTool = nonBlank(rhs.toolUseId)
-        if let lTask, lTask == rTask { return true }
-        if let lRun, lRun == rRun { return true }
-        if let lTool, lTool == rTool || lTool == rTask { return true }
-        if let rTool, rTool == lTask { return true }
-        return false
+    private static func identityAliases(for run: WorkflowRunSnapshot) -> Set<String> {
+        var set: Set<String> = []
+        if let t = nonBlank(run.taskId) { set.insert(t) }
+        if let r = nonBlank(run.runId) { set.insert(r) }
+        if let u = nonBlank(run.toolUseId) { set.insert(u) }
+        return set
     }
 
-    /// Coalesces `incoming` against all matching entries in `runs`, collapsing separate provisional
-    /// and canonical entries into a single entry and guaranteeing unique non-blank `taskId`s across `runs`.
+    /// Order-independent equivalence-class coalescing: each group retains the union of all
+    /// `taskId`/`runId`/`toolUseId` aliases ever seen in that group (even from losing executions),
+    /// guaranteeing the same single winning execution across all input permutations.
     private static func coalesce(
         _ rawIncoming: WorkflowRunSnapshot,
-        into runs: inout [WorkflowRunSnapshot],
+        into groups: inout [(run: WorkflowRunSnapshot, aliases: Set<String>)],
         preferOlderOnBothTerminal: Bool
     ) {
         let incoming: WorkflowRunSnapshot
@@ -132,72 +128,28 @@ extension HCWorkflowProjection {
                 isSyntheticallySettled: rawIncoming.isSyntheticallySettled
             )
         } else {
-            // Drop completely unidentifiable malformed snapshots (blank taskId, runId, and toolUseId).
             return
         }
 
-        let matchedIndices = runs.indices.filter { matchesIdentity(runs[$0], incoming) }
-        guard !matchedIndices.isEmpty else {
-            runs.append(incoming)
+        let incomingAliases = identityAliases(for: incoming)
+        let matchedIndices = groups.indices.filter { !groups[$0].aliases.isDisjoint(with: incomingAliases) }
+        guard let keepIdx = matchedIndices.first else {
+            groups.append((run: incoming, aliases: incomingAliases))
             return
         }
-        let compatibleIndices = matchedIndices.filter { !hasConflictingRunId(runs[$0], incoming) }
-        guard let keepIdx = compatibleIndices.first else {
-            // All matched entries belong to conflicting runIds; fold all matched slots by
-            // execution-age selection so the result is independent of input order.
-            let slot = matchedIndices[0]
-            var winner = mergePair(older: runs[slot], newer: incoming, preferOlderOnBothTerminal: preferOlderOnBothTerminal)
-            for extraIdx in matchedIndices.dropFirst() {
-                winner = mergePair(older: runs[extraIdx], newer: winner, preferOlderOnBothTerminal: preferOlderOnBothTerminal)
-            }
-            runs[slot] = winner
-            for extraIdx in matchedIndices.dropFirst().reversed() {
-                runs.remove(at: extraIdx)
-            }
-            resolveTaskIdCollisions(around: slot, in: &runs, preferOlderOnBothTerminal: preferOlderOnBothTerminal)
-            return
-        }
-        var combined = runs[keepIdx]
-        var removedIndices: [Int] = []
-        for extraIdx in compatibleIndices.dropFirst() {
-            if !hasConflictingRunId(combined, runs[extraIdx]) {
-                combined = mergePair(older: combined, newer: runs[extraIdx], preferOlderOnBothTerminal: preferOlderOnBothTerminal)
-                removedIndices.append(extraIdx)
-            }
-        }
-        runs[keepIdx] = mergePair(older: combined, newer: incoming, preferOlderOnBothTerminal: preferOlderOnBothTerminal)
-        for extraIdx in removedIndices.reversed() {
-            runs.remove(at: extraIdx)
-        }
-        resolveTaskIdCollisions(around: keepIdx, in: &runs, preferOlderOnBothTerminal: preferOlderOnBothTerminal)
-    }
 
-    private static func resolveTaskIdCollisions(
-        around keepIdx: Int,
-        in runs: inout [WorkflowRunSnapshot],
-        preferOlderOnBothTerminal: Bool
-    ) {
-        guard runs.indices.contains(keepIdx),
-              let finalTaskId = nonBlank(runs[keepIdx].taskId) else {
-            return
+        var combinedAliases = incomingAliases
+        var winner = groups[keepIdx].run
+        combinedAliases.formUnion(groups[keepIdx].aliases)
+        for extraIdx in matchedIndices.dropFirst() {
+            combinedAliases.formUnion(groups[extraIdx].aliases)
+            winner = mergePair(older: winner, newer: groups[extraIdx].run, preferOlderOnBothTerminal: preferOlderOnBothTerminal)
         }
-        var currentIdx = keepIdx
-        var scanIdx = 0
-        while scanIdx < runs.count {
-            if scanIdx != currentIdx, nonBlank(runs[scanIdx].taskId) == finalTaskId {
-                let winner = mergePair(
-                    older: runs[scanIdx],
-                    newer: runs[currentIdx],
-                    preferOlderOnBothTerminal: preferOlderOnBothTerminal
-                )
-                let survivor = min(currentIdx, scanIdx)
-                let drop = max(currentIdx, scanIdx)
-                runs[survivor] = winner
-                runs.remove(at: drop)
-                currentIdx = survivor
-            } else {
-                scanIdx += 1
-            }
+        winner = mergePair(older: winner, newer: incoming, preferOlderOnBothTerminal: preferOlderOnBothTerminal)
+        combinedAliases.formUnion(identityAliases(for: winner))
+        groups[keepIdx] = (run: winner, aliases: combinedAliases)
+        for extraIdx in matchedIndices.dropFirst().reversed() {
+            groups.remove(at: extraIdx)
         }
     }
 

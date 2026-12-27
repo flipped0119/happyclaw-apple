@@ -626,6 +626,44 @@ struct WorkflowStreamingSettlementTests {
         #expect(provNewest.workflowRuns[0].status == "running")
         #expect(provNewest.workflowRuns[0].toolUseId == "tu-pn")
 
+        // Reordered [canonical A@2000, stale linking C@1000, newest provisional B@5000]: B reclaims the alias cleanly
+        var reorderedReclaim = StreamTurnReducer()
+        reorderedReclaim.workflowRuns = [
+            WorkflowRunSnapshot(taskId: "wf-rec", runId: "exec-A", summary: "A", status: "running", startTime: 2_000),
+        ]
+        reorderedReclaim.apply(
+            StreamEventPayload(
+                eventType: "task_notification", toolUseId: "tu-rec", taskId: "wf-rec", taskStatus: "failed", summary: "Stale C",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-rec", runId: "exec-C", summary: "C", status: "failed", startTime: 1_000, toolUseId: "tu-rec")
+            ),
+            nowMs: 3_000
+        )
+        reorderedReclaim.apply(
+            StreamEventPayload(
+                eventType: "task_start", toolUseId: "tu-rec", taskId: "tu-rec", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "tu-rec", runId: "exec-B", summary: "Newest B", status: "running", startTime: 5_000, toolUseId: "tu-rec")
+            ),
+            nowMs: 5_000
+        )
+        #expect(reorderedReclaim.workflowRuns.contains(where: { $0.runId == "exec-B" && $0.status == "running" }))
+
+        // RunId-less provisional + newer canonical A@5000 + delayed linking C@1000 must reject stale C and keep A
+        var noRunIdProv = StreamTurnReducer()
+        noRunIdProv.workflowRuns = [
+            WorkflowRunSnapshot(taskId: "wf-nrp", runId: "exec-A", summary: "A newest", status: "running", startTime: 5_000),
+            WorkflowRunSnapshot(taskId: "tu-nrp", runId: nil, summary: "Prov no runId", status: "running", startTime: nil, toolUseId: "tu-nrp"),
+        ]
+        noRunIdProv.apply(
+            StreamEventPayload(
+                eventType: "task_notification", toolUseId: "tu-nrp", taskId: "wf-nrp", taskStatus: "failed", summary: "Stale C",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-nrp", runId: "exec-C", summary: "Stale C", status: "failed", startTime: 1_000, toolUseId: "tu-nrp")
+            ),
+            nowMs: 6_000
+        )
+        #expect(noRunIdProv.workflowRuns.count == 1)
+        #expect(noRunIdProv.workflowRuns[0].runId == "exec-A")
+        #expect(noRunIdProv.workflowRuns[0].status == "running")
+
         // After provisional toolUseId -> canonical taskId promotion, sparse notification carrying only provisional ID in taskId still matches
         var promoSparse = StreamTurnReducer()
         promoSparse.apply(

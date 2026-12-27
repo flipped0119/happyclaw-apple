@@ -41,9 +41,10 @@ public struct StreamTurnReducer: Sendable, Equatable {
     /// Buffered sparse task updates/notifications that arrived before snapshot hydration revealed
     /// whether the referenced `taskId` belongs to a workflow.
     var pendingWorkflowTaskEvents: [String: [PendingWorkflowTaskEvent]] = [:]
-    /// Tool-use IDs belonging to replaced older workflow executions so delayed sparse notifications
-    /// carrying a retired `toolUseId` + reused `taskId` never settle the newer execution.
-    var retiredWorkflowToolUseIds: Set<String> = []
+    /// Retired tool-use aliases mapped to the latest normalized start timestamp (epoch seconds)
+    /// of the retired execution (or `nil` when retired without a start time). Sparse replays are
+    /// rejected, while a demonstrably newer distinct execution (`startTime > retiredAt`) may reclaim it.
+    var retiredWorkflowToolUseIds: [String: TimeInterval] = [:]
     /// Workflow execution `runId`s superseded by newer distinct executions on the same `taskId`,
     /// fencing delayed timestamp-less replays on both live and snapshot paths.
     var retiredWorkflowRunIds: Set<String> = []
@@ -128,7 +129,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
         workflowLastLiveWriteAt = [:]
         workflowActivityAt = [:]
         pendingWorkflowTaskEvents = [:]
-        retiredWorkflowToolUseIds = []
+        retiredWorkflowToolUseIds = [:]
         retiredWorkflowRunIds = []
     }
 

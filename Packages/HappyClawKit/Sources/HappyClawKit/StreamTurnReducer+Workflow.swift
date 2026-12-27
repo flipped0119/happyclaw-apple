@@ -101,18 +101,19 @@ extension StreamTurnReducer {
 
         let resolvedToolUseId = WorkflowRunSnapshot.nonBlank(event.workflowRun?.toolUseId)
             ?? WorkflowRunSnapshot.nonBlank(event.toolUseId)
-        if retiredWorkflowToolUseIds.contains(resolvedTaskId)
-            || (resolvedToolUseId.map { retiredWorkflowToolUseIds.contains($0) } == true) {
-            return false
-        }
         if let incomingRunId = WorkflowRunSnapshot.nonBlank(event.workflowRun?.runId),
            retiredWorkflowRunIds.contains(incomingRunId) {
             let currentActive = findWorkflowRunIndex(taskId: resolvedTaskId, toolUseId: resolvedToolUseId).map { workflowRuns[$0] }
             retireWorkflowAlias(
                 resolvedToolUseId,
                 unlessMatching: currentActive?.toolUseId,
+                retiredStartTime: event.workflowRun?.startTime,
                 removingProvisionalKeepingTaskId: currentActive?.taskId
             )
+            return false
+        }
+        if isAliasBlockedByRetirement(resolvedTaskId, incomingRun: event.workflowRun)
+            || (resolvedToolUseId.map { isAliasBlockedByRetirement($0, incomingRun: event.workflowRun) } == true) {
             return false
         }
         guard coalesceProvisionalAndCanonicalRunsIfNeeded(
@@ -130,6 +131,7 @@ extension StreamTurnReducer {
             retireWorkflowAlias(
                 resolvedToolUseId,
                 unlessMatching: workflowRuns[preCheckIdx].toolUseId,
+                retiredStartTime: incomingRun.startTime,
                 removingProvisionalKeepingTaskId: workflowRuns[preCheckIdx].taskId
             )
             return false
@@ -225,7 +227,11 @@ extension StreamTurnReducer {
             if let idx = existingIndex {
                 if isDistinctExecution {
                     retireWorkflowRunId(workflowRuns[idx].runId, unlessMatching: incomingRun.runId)
-                    retireWorkflowAlias(workflowRuns[idx].toolUseId, unlessMatching: resolvedToolUseId)
+                    retireWorkflowAlias(
+                        workflowRuns[idx].toolUseId,
+                        unlessMatching: resolvedToolUseId,
+                        retiredStartTime: workflowRuns[idx].startTime
+                    )
                 }
                 baseRun = WorkflowRunSnapshot.merge(
                     existing: workflowRuns[idx],
@@ -474,18 +480,19 @@ extension StreamTurnReducer {
         guard let taskStates, !taskStates.isEmpty else { return }
         for taskState in taskStates where taskState.isWorkflowTask {
             let incoming = WorkflowRunSnapshot.from(taskState: taskState, nowMs: nowMs)
-            if retiredWorkflowToolUseIds.contains(incoming.taskId)
-                || (WorkflowRunSnapshot.nonBlank(incoming.toolUseId).map { retiredWorkflowToolUseIds.contains($0) } == true) {
-                continue
-            }
             if let incomingRunId = WorkflowRunSnapshot.nonBlank(incoming.runId),
                retiredWorkflowRunIds.contains(incomingRunId) {
                 let currentActive = findWorkflowRunIndex(taskId: incoming.taskId, toolUseId: incoming.toolUseId).map { workflowRuns[$0] }
                 retireWorkflowAlias(
                     incoming.toolUseId,
                     unlessMatching: currentActive?.toolUseId,
+                    retiredStartTime: incoming.startTime,
                     removingProvisionalKeepingTaskId: currentActive?.taskId
                 )
+                continue
+            }
+            if isAliasBlockedByRetirement(incoming.taskId, incomingRun: incoming)
+                || (WorkflowRunSnapshot.nonBlank(incoming.toolUseId).map { isAliasBlockedByRetirement($0, incomingRun: incoming) } == true) {
                 continue
             }
             guard coalesceProvisionalAndCanonicalRunsIfNeeded(
@@ -502,6 +509,7 @@ extension StreamTurnReducer {
                 retireWorkflowAlias(
                     incoming.toolUseId,
                     unlessMatching: workflowRuns[preCheckIdx].toolUseId,
+                    retiredStartTime: incoming.startTime,
                     removingProvisionalKeepingTaskId: workflowRuns[preCheckIdx].taskId
                 )
                 continue
@@ -572,7 +580,11 @@ extension StreamTurnReducer {
                        let nextRunId = WorkflowRunSnapshot.nonBlank(merged.runId),
                        prevRunId != nextRunId {
                         retireWorkflowRunId(prevRunId, unlessMatching: nextRunId)
-                        retireWorkflowAlias(workflowRuns[idx].toolUseId, unlessMatching: merged.toolUseId)
+                        retireWorkflowAlias(
+                            workflowRuns[idx].toolUseId,
+                            unlessMatching: merged.toolUseId,
+                            retiredStartTime: workflowRuns[idx].startTime
+                        )
                     }
                     workflowRuns[idx] = merged
                     if previousTaskId != merged.taskId {
