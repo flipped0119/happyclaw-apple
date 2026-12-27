@@ -1146,259 +1146,33 @@ extension AppStore {
 
     @discardableResult
     public func sendCurrentDraft(overrideText: String? = nil, mode: FollowUpMode? = nil) async -> Bool {
-        let scope = taskScope
-        let submittedDraftText = overrideText == nil ? composerText : nil
-        let rawText = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
-        let pendingAttachments = overrideText == nil ? composerAttachments : []
-        guard !rawText.isEmpty || !pendingAttachments.isEmpty else { return false }
-        guard !isSending else { return false }
-
-        let quoteKey = activeSessionKey
-        let quotedReply = overrideText == nil ? quoteKey.flatMap { replyingToMessageBySessionKey[$0] } : nil
-        let text: String = {
-            guard let quotedReply else { return rawText }
-            let excerpt = quotedReply.content
-                .replacingOccurrences(of: "\n", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let clipped = excerpt.count > 160 ? String(excerpt.prefix(160)) + "…" : excerpt
-            let author = quotedReply.isFromMe ? "助手" : "我"
-            return rawText.isEmpty
-                ? "> **\(author)**：\(clipped)"
-                : "> **\(author)**：\(clipped)\n\n\(rawText)"
-        }()
-
-        // Resolve target workspace (fall back to the first workspace if none is explicitly selected).
-        let resolvedWorkspaceJid: String
-        if let currentWs = selectedWorkspaceJid {
-            resolvedWorkspaceJid = currentWs
-        } else if let firstWs = workspaces.first?.jid {
-            selectedWorkspaceJid = firstWs
-            resolvedWorkspaceJid = firstWs
-        } else {
-            let msg = "尚无可用工作区，请创建工作区或点击刷新"
-            chatError = msg
-            showToast("发送失败：\(msg)")
-            return false
-        }
-
-        // Resolve target session: reuse selected session, pick existing first session,
-        // or transparently create a fresh session so tapping Send never fails silently.
-        let resolvedSessionId: String
-        var ownsTargetSessionDraft = true
-        var deferredSelectExistingSession = false
-        if let currentSid = selectedSessionId { resolvedSessionId = currentSid }
-        else if let existingSid = sessionsByWorkspace[resolvedWorkspaceJid]?.first?.id {
-            resolvedSessionId = existingSid
-            if draftsBySessionKey[draftKey(SessionAddress.runtimeJid(workspaceJid: resolvedWorkspaceJid, sessionId: existingSid))] != nil {
-                ownsTargetSessionDraft = false; deferredSelectExistingSession = true
-            } else { selectedSessionId = existingSid }
-        } else {
-            let preservedText = overrideText == nil ? composerText : nil
-            let preservedAttachments = overrideText == nil ? composerAttachments : []
-            guard let created = await createSession(in: resolvedWorkspaceJid) else {
-                if scope.isActive { showToast("发送失败：\(chatError ?? "无法自动创建新会话，请稍后重试")") }
-                return false
-            }
-            guard scope.isActive else { return false }
-            if selectedWorkspaceJid == resolvedWorkspaceJid && selectedSessionId == created.id {
-                if let preservedText, composerText.isEmpty { composerText = preservedText } else if composerText != submittedDraftText { ownsTargetSessionDraft = false }
-                let existingAttIds = Set(composerAttachments.map(\.id))
-                composerAttachments += preservedAttachments.filter { !existingAttIds.contains($0.id) }
-            }
-            resolvedSessionId = created.id
-        }
-        let wsJid = resolvedWorkspaceJid, sid = resolvedSessionId
-        let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
-        let effectiveFollowUpMode = mode ?? (activeReducer.isStreaming ? composerFollowUpMode : .queue)
-        if text == "/clear", pendingAttachments.isEmpty { contextResetTarget = key; return false }
-        guard !sendingSessionKeys.contains(key), !stagingSessionKeys.contains(key) else {
-            showToast("此会话正在发送消息，请稍后重试"); return false
-        }
-        if overrideText != nil, let existing = pendingOutgoing.values.first(where: {
-            $0.sessionKey == key && $0.draftText == nil && $0.content == text && $0.mode == effectiveFollowUpMode
-                && $0.matchesAttachments(pendingAttachments) && !$0.isSending
-        }) { return await retryOutboxHead(existing) }
-
-        let submittedDraftUpdatedAt = (overrideText == nil && ownsTargetSessionDraft) ? draftsBySessionKey[draftKey(key)]?.updatedAt : nil
-        let submittedAttachmentIds = Set(pendingAttachments.map(\.id)), submittedQuoteId = quotedReply?.id
-        let currentTime = now()
-        let pending = PendingOutgoingMessage(
-            id: UUID().uuidString.lowercased(), sessionKey: key, content: text, attachments: pendingAttachments,
-            mode: effectiveFollowUpMode, timestamp: HCISO8601.plain.string(from: currentTime), createdAt: currentTime,
-            isSending: false, quotedReply: quotedReply, draftText: submittedDraftText,
-            draftUpdatedAt: submittedDraftUpdatedAt, originWindow: windowID, draftClearedOnPersist: true
-        )
-        return await enqueueOutgoing(pending) { [weak self] in
-            guard let self else { return }
-            let draft = self.draftsBySessionKey[self.draftKey(key)]
-            let safeToSelect = submittedDraftText.map { self.composerText == $0 } ?? self.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            if deferredSelectExistingSession && safeToSelect && self.selectedWorkspaceJid == wsJid && self.selectedSessionId == nil {
-                self.selectedSessionId = sid
-                let existingAtts = self.attachmentsBySessionKey[key] ?? []
-                let existingIds = Set(existingAtts.map(\.id))
-                let merged = existingAtts + self.composerAttachments.filter { !submittedAttachmentIds.contains($0.id) && !existingIds.contains($0.id) }
-                if !merged.isEmpty { self.attachmentsBySessionKey[key] = merged }
-                self.isSwitchingSessionDraft = true
-                self.composerAttachments = merged
-                if submittedDraftText == nil, let preserved = draft?.text, !preserved.isEmpty { self.composerText = preserved }
-                self.isSwitchingSessionDraft = false
-            }
-            if self.activeSessionKey == key { self.composerFollowUpMode = .queue }
-            guard let submitted = submittedDraftText else { return }
-            if let quoteId = submittedQuoteId, self.replyingToMessageBySessionKey[key]?.id == quoteId { self.replyingToMessageBySessionKey[key] = nil }
-            let sameRevision = !ownsTargetSessionDraft || draft == nil || submittedDraftUpdatedAt == draft?.updatedAt
-            if self.activeSessionKey == key {
-                if self.composerText == submitted && (sameRevision || (ownsTargetSessionDraft && !submitted.isEmpty)) {
-                    self.isSwitchingSessionDraft = true
-                    self.composerText = ((!ownsTargetSessionDraft || !sameRevision) ? draft?.text : nil) ?? ""
-                    self.isSwitchingSessionDraft = false
-                }
-                if !submittedAttachmentIds.isEmpty { self.composerAttachments.removeAll { submittedAttachmentIds.contains($0.id) } }
-            } else if !submittedAttachmentIds.isEmpty {
-                self.attachmentsBySessionKey[key]?.removeAll { submittedAttachmentIds.contains($0.id) }
-            }
-            self.appEnvironment?.clearCommittedDraftInScenes(
-                store: self, sessionKey: key, submittedText: submitted, submittedAttachmentIds: submittedAttachmentIds,
-                submittedQuoteId: submittedQuoteId, sameRevision: ownsTargetSessionDraft && sameRevision
-            )
-            let scopedKey = self.draftKey(key)
-            let oversized = submitted.utf8.count > CloudSyncEngine.maxLocalDraftsTotalUTF8Bytes - scopedKey.utf8.count
-            if ownsTargetSessionDraft, sameRevision, let draft,
-               draft.text == submitted || (oversized && submittedDraftUpdatedAt != nil && submitted.hasPrefix(draft.text)) {
-                self.deleteDraft(for: key); self.saveLocalDrafts(); self.pushCloudSnapshotIfEnabled()
-            }
-        }
-    }
-
-    private func outboxHead(for key: String) -> PendingOutgoingMessage? {
-        pendingOutgoing.values.filter { $0.sessionKey == key }
-            .min { ($0.createdAt, $0.timestamp, $0.id) < ($1.createdAt, $1.timestamp, $1.id) }
+        await ChatOutboxCoordinator.forStore(self).sendCurrentDraft(overrideText: overrideText, mode: mode)
     }
 
     public func outboxHead(forSessionKey key: String) -> PendingOutgoingMessage? {
-        outboxHead(for: key)
+        ChatOutboxCoordinator.forStore(self).outboxHead(forSessionKey: key)
     }
 
     /// True when this pending message is queued behind an earlier message in the same session
     /// that stopped auto-retrying (permanent failure or >24h expired).
     public func isPendingBlockedByFailedHead(_ pending: PendingOutgoingMessage) -> Bool {
-        guard let head = outboxHead(for: pending.sessionKey), head.id != pending.id else { return false }
-        return !head.isSending && !head.canAutoRetry && !head.isWaitingAutoRetry
+        ChatOutboxCoordinator.forStore(self).isPendingBlockedByFailedHead(pending)
     }
 
     func enqueueOutgoing(_ message: PendingOutgoingMessage, onPersisted: (() -> Void)? = nil) async -> Bool {
-        let scope = taskScope
-        let key = message.sessionKey
-        guard !stagingSessionKeys.contains(key) else {
-            showToast("此会话正在发送消息，请稍后重试")
-            return false
-        }
-        guard !sharedData.outboxReadFailed else {
-            loadPersistedOutbox()
-            if !sharedData.outboxReadFailed { showToast("已恢复待发消息，请核对后重新发送。") }
-            return false
-        }
-        guard pendingOutgoing.count < HCMessageOutboxStore.maxEntriesPerIdentity else {
-            let error = "待发消息已达 50 条，请先处理已有消息。"
-            chatError = error
-            showToast(error)
-            return false
-        }
-        stagingSessionKeys.insert(key)
-        var holdsStagingGuard = true
-        defer {
-            if holdsStagingGuard && !scope.isClosed {
-                stagingSessionKeys.remove(key)
-            }
-        }
-        var pending = message
-        var stagedRefs: [OutboxAttachmentRef] = []
-        let stagingDir = outboxDirectory
-        defer {
-            if !stagedRefs.isEmpty {
-                HCMessageOutboxStore.releaseStagedAttachments(stagedRefs, in: stagingDir)
-            }
-        }
-        if !pending.attachments.isEmpty && pending.persistedAttachmentRefs.isEmpty, let dir = stagingDir {
-            do {
-                let refs = try await sharedData.stageOutboxAttachments(pending.id, pending.attachments, dir)
-                stagedRefs = refs
-                guard scope.isActive else { return false }
-                pending.persistedAttachmentRefs = refs
-            } catch {
-                guard scope.isActive else { return false }
-                let msg = "待发消息保存失败，请检查设备存储空间后重试。"
-                chatError = msg
-                showToast(msg)
-                return false
-            }
-        }
-        guard pendingOutgoing.count < HCMessageOutboxStore.maxEntriesPerIdentity else {
-            let error = "待发消息已达 50 条，请先处理已有消息。"
-            chatError = error
-            showToast(error)
-            return false
-        }
-        pending.isWaitingAutoRetry = outboxHead(for: key) != nil
-        pendingOutgoing[pending.id] = pending
-        guard persistPendingOutbox() else {
-            pendingOutgoing[pending.id] = nil
-            return false
-        }
-        onPersisted?()
-        requestScrollToBottom()
-        appEnvironment?.requestScrollToBottom(for: key)
-        if pending.isWaitingAutoRetry {
-            if isPendingBlockedByFailedHead(pending) {
-                showToast("已排队，请先处理此会话中更早的失败消息。")
-            } else {
-                showToast("已排队，等待前面的消息发送。")
-            }
-            return false
-        }
-        if holdsStagingGuard && !scope.isClosed {
-            stagingSessionKeys.remove(key)
-            holdsStagingGuard = false
-        }
-        let delivered = await deliverPendingMessage(pending.id)
-        if delivered && scope.isActive {
-            advanceOutbox(for: key)
-        }
-        return delivered
+        await ChatOutboxCoordinator.forStore(self).enqueueOutgoing(message, onPersisted: onPersisted)
     }
 
     func cancelOutboxRetryTask(for sessionKey: String) {
-        sharedData.outboxRetryTasks.removeValue(forKey: sessionKey)?.cancel()
+        ChatOutboxCoordinator.forStore(self).cancelOutboxRetryTask(for: sessionKey)
     }
 
     func cancelAllOutboxTasks() {
-        for task in sharedData.outboxRetryTasks.values {
-            task.cancel()
-        }
-        sharedData.outboxRetryTasks.removeAll()
-        for task in sharedData.outboxDrainTasks.values { task.cancel() }
-        sharedData.outboxDrainTasks.removeAll()
+        ChatOutboxCoordinator.forStore(self).cancelAllOutboxTasks()
     }
 
     func schedulePendingOutboxDrain(forSessionKey key: String? = nil, resetRetryBudget: Bool = false) {
-        let scope = taskScope
-        guard case .connected = connectionState, apiClient != nil else { return }
-        if sharedData.outboxReadFailed { loadPersistedOutbox() }
-        let keys = key.map { Set([$0]) } ?? Set(pendingOutgoing.values.map(\.sessionKey))
-        for session in keys where sharedData.outboxDrainTasks[session] == nil {
-            sharedData.outboxDrainTasks[session] = taskScope.spawnKeyed("outbox-drain:\(session)") { [weak self] in
-                guard let self, scope.isActive else { return }
-                await self.drainPendingOutbox(forSessionKey: session, resetRetryBudget: resetRetryBudget)
-                if !scope.isClosed { self.sharedData.outboxDrainTasks[session] = nil }
-            }
-        }
-    }
-
-    private func advanceOutbox(for key: String) {
-        cancelOutboxRetryTask(for: key)
-        if outboxHead(for: key)?.canAutoRetry == true {
-            schedulePendingOutboxDrain(forSessionKey: key)
-        }
+        ChatOutboxCoordinator.forStore(self).schedulePendingOutboxDrain(forSessionKey: key, resetRetryBudget: resetRetryBudget)
     }
 
     /// Replays persisted/waiting outbox messages in strict FIFO order per session,
@@ -1408,424 +1182,35 @@ extension AppStore {
         resetRetryBudget: Bool = false,
         now overrideNow: (() -> Date)? = nil
     ) async {
-        let scope = taskScope
-        let clock = overrideNow ?? self.now
-        guard !sharedData.outboxReadFailed, case .connected = connectionState, apiClient != nil else { return }
-
-        let sessionKeys: [String]
-        if let targetSessionKey {
-            sessionKeys = [targetSessionKey]
-        } else {
-            sessionKeys = Array(Set(pendingOutgoing.values.map(\.sessionKey))).sorted()
-        }
-
-        if !isNetworkSatisfied() {
-            var changed = false
-            for sessionKey in sessionKeys {
-                guard let head = outboxHead(for: sessionKey), !head.isSending, head.canAutoRetry else { continue }
-                if clock().timeIntervalSince(head.createdAt) >= HCMessageOutboxStore.serverDedupWindow {
-                    pendingOutgoing[head.id]?.canAutoRetry = false
-                    pendingOutgoing[head.id]?.isWaitingAutoRetry = false
-                    pendingOutgoing[head.id]?.error = "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
-                    changed = true
-                } else {
-                    pendingOutgoing[head.id]?.isWaitingAutoRetry = true
-                    pendingOutgoing[head.id]?.error = "网络已断开，恢复连接后将自动重发（已保留原消息编号避免重复）。"
-                    changed = true
-                }
-            }
-            if changed { persistPendingOutbox() }
-            return
-        }
-
-        for sessionKey in sessionKeys {
-            guard scope.isActive else { return }
-            while scope.isActive {
-                guard !sendingSessionKeys.contains(sessionKey) else { break }
-                guard let head = outboxHead(for: sessionKey), !head.isSending else { break }
-                if clock().timeIntervalSince(head.createdAt) >= HCMessageOutboxStore.serverDedupWindow {
-                    pendingOutgoing[head.id]?.canAutoRetry = false
-                    pendingOutgoing[head.id]?.isWaitingAutoRetry = false
-                    pendingOutgoing[head.id]?.error = "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
-                    persistPendingOutbox()
-                    break
-                }
-                guard head.canAutoRetry else { break }
-
-                let delivered = await deliverPendingMessage(head.id, resetRetryBudget: resetRetryBudget, automatic: true, now: clock)
-                if !delivered { break }
-            }
-        }
-    }
-
-    private func scheduleOutboxBackoffRetry(for sessionKey: String, pendingId: String, scope: AccountTaskScope, error: Error? = nil) {
-        cancelOutboxRetryTask(for: sessionKey)
-        guard let current = pendingOutgoing[pendingId],
-              current.canAutoRetry,
-              current.autoRetryCount < outboxRetryDelays.count else { return }
-        let delay = error.map { HappyClawAPIClient.retryDelay(for: $0, fallback: outboxRetryDelays[current.autoRetryCount]) } ?? outboxRetryDelays[current.autoRetryCount]
-        pendingOutgoing[pendingId]?.autoRetryCount += 1
-        pendingOutgoing[pendingId]?.isWaitingAutoRetry = true
-        persistPendingOutbox()
-        sharedData.outboxRetryTasks[sessionKey] = taskScope.spawnKeyed("outbox-retry:\(sessionKey)") { [weak self] in
-            try? await Task.sleep(for: delay)
-            guard let self, scope.isActive else { return }
-            self.sharedData.outboxRetryTasks.removeValue(forKey: sessionKey)
-            guard let item = self.pendingOutgoing[pendingId], !item.isSending, item.canAutoRetry else { return }
-            await self.drainPendingOutbox(forSessionKey: sessionKey, resetRetryBudget: false)
-        }
-    }
-
-    @discardableResult
-    private func deliverPendingMessage(
-        _ id: String,
-        resetRetryBudget: Bool = false,
-        automatic: Bool = false,
-        now overrideNow: (() -> Date)? = nil
-    ) async -> Bool {
-        let scope = taskScope
-        let clock = overrideNow ?? self.now
-        guard var pending = pendingOutgoing[id], !sendingSessionKeys.contains(pending.sessionKey),
-              outboxHead(for: pending.sessionKey)?.id == id else { return false }
-        let key = pending.sessionKey
-        let (wsJid, sessionId) = SessionAddress.split(key)
-        guard let sid = sessionId else { return false }
-        cancelOutboxRetryTask(for: key)
-        let text = pending.content
-        let effectiveFollowUpMode = pending.mode
-        let withinDedupWindowBeforeSend = clock().timeIntervalSince(pending.createdAt) < HCMessageOutboxStore.serverDedupWindow
-        if !isNetworkSatisfied() {
-            let offlineError = withinDedupWindowBeforeSend
-                ? "网络已断开，恢复连接后将自动重发（已保留原消息编号避免重复）。"
-                : "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
-            pending.resetTransientSendState(canAutoRetry: withinDedupWindowBeforeSend, isWaitingAutoRetry: withinDedupWindowBeforeSend, error: offlineError)
-            pendingOutgoing[id] = pending
-            persistPendingOutbox()
-            if activeSessionKey == key { chatError = pending.error }
-            return false
-        }
-        guard let client = apiClient else {
-            let msg = "尚未连接到 HappyClaw 服务器"
-            pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: true, error: msg)
-            persistPendingOutbox()
-            if activeSessionKey == key { chatError = msg }
-            showToast("发送失败：\(msg)")
-            return false
-        }
-        let needsLazyAttachmentLoad = pending.attachments.isEmpty && !pending.persistedAttachmentRefs.isEmpty
-        let wasPreviouslyDispatched = pending.hasDispatched
-        pending.isSending = true
-        pending.hiddenByTextEcho = false
-        pending.isWaitingAutoRetry = false
-        pending.error = nil
-        if !needsLazyAttachmentLoad { pending.hasDispatched = true }
-        if resetRetryBudget {
-            pending.autoRetryCount = 0
-            pending.canAutoRetry = true
-        }
-        pendingOutgoing[id] = pending
-        // Persist synchronously BEFORE transmitting so a crash or force-kill mid-flight keeps `clientMessageId` and `hasDispatched`.
-        guard persistPendingOutbox() else {
-            pendingOutgoing[id]?.hasDispatched = wasPreviouslyDispatched
-            pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: false, error: chatError)
-            return false
-        }
-        sendingSessionKeys.insert(key)
-        if activeSessionKey == key { chatError = nil }
-        defer {
-            if !scope.isClosed {
-                sendingSessionKeys.remove(key)
-                if pendingOutgoing[id]?.isSending == true {
-                    pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: true, error: "发送已中断，请重试；将复用原消息编号避免重复发送。")
-                    persistPendingOutbox()
-                }
-            }
-        }
-
-        let pendingAttachments: [OutgoingImageAttachment]
-        if !pending.attachments.isEmpty {
-            pendingAttachments = pending.attachments
-        } else if !pending.persistedAttachmentRefs.isEmpty {
-            do {
-                let loaded = try await HCMessageOutboxStore.loadAttachments(pending.persistedAttachmentRefs, in: outboxDirectory)
-                guard scope.isActive, pendingOutgoing[id] != nil else { return false }
-                pendingAttachments = loaded
-                pendingOutgoing[id]?.attachments = loaded
-            } catch {
-                guard scope.isActive else { return false }
-                let msg = "本地附件已缺失，无法重发，请删除后重新发送。"
-                pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: false, error: msg)
-                persistPendingOutbox()
-                if activeSessionKey == key { chatError = msg }
-                showToast("发送失败：\(msg)")
-                return false
-            }
-        } else {
-            pendingAttachments = []
-        }
-
-        let pendingTimestamp = pending.timestamp
-        let optimisticAttachments = pendingAttachments.isEmpty
-            ? nil
-            : pendingAttachments.map { $0.asMessageAttachment() }
-
-        // After lazy attachment loading, persist `hasDispatched = true` before the HTTP request leaves.
-        if pendingOutgoing[id]?.hasDispatched == false {
-            pendingOutgoing[id]?.hasDispatched = true
-            guard persistPendingOutbox() else {
-                pendingOutgoing[id]?.hasDispatched = false
-                pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: false, error: chatError)
-                return false
-            }
-        }
-
-        do {
-            let response = try await client.sendMessage(
-                workspaceJid: wsJid,
-                sessionId: sid,
-                content: text,
-                attachments: pendingAttachments,
-                followUpBehavior: effectiveFollowUpMode,
-                clientMessageId: id,
-                // Automatic replays must return to the outbox for a fresh deadline check.
-                retryTransientErrors: !automatic
-            )
-            guard scope.isActive else { return false }
-            acknowledgePendingMessage(id)
-            if response.cleared == true {
-                markAuthoritativeMessageReconcile(for: key)
-                sharedData.threadLedger.clearSession(key, at: now())
-                messagesBySessionKey[key] = []
-                hasMoreMessagesBySessionKey[key] = false
-                recentWebSocketMessageIdsBySessionKey.removeValue(forKey: key)
-                followUpsBySessionKey[key] = []
-                cachePlaceholderIdsBySessionKey.removeValue(forKey: key)
-                serverConfirmedSessions.insert(key)
-                evictCachedMessages(for: key)
-                reducerBySessionKey[key]?.reset()
-                showToast("已清空当前会话上下文")
-                return true
-            }
-            let hasAuthoritativeId = response.messageId.map { !$0.isEmpty } ?? false
-            let messageId = hasAuthoritativeId ? (response.messageId ?? "local-\(UUID().uuidString)") : "local-\(UUID().uuidString)"
-            let timestamp = response.timestamp ?? pendingTimestamp
-            let isQueued = response.disposition == "queued"
-            let confirmed = ChatMessage(
-                id: messageId,
-                chatJid: key,
-                sender: currentUser?.id ?? "me",
-                senderName: currentUser?.displayName ?? currentUser?.username ?? "我",
-                content: text,
-                timestamp: timestamp,
-                isFromMe: false,
-                deliveryStatus: isQueued ? "queued" : nil,
-                deliveryMode: effectiveFollowUpMode.rawValue,
-                clientMessageId: id,
-                attachments: optimisticAttachments
-            )
-            appendMessageIfNeeded(confirmed, to: key)
-            if hasAuthoritativeId {
-                persistCachedMessages(for: key)
-            }
-            if activeSessionKey == key { requestScrollToBottom() }
-            appEnvironment?.requestScrollToBottom(for: key)
-            if response.deduplicated == true {
-                // Server already accepted this `clientMessageId` earlier (e.g. before a restart): refresh history, don't start a spinner.
-                taskScope.spawn { [weak self] in
-                    guard let self, scope.isActive else { return }
-                    let dedupStartLiveGen = self.currentLiveMessageGen(for: key)
-                    let dedupTicket = self.sharedData.threadLedger.beginFetch(for: key, at: self.now())
-                    if self.activeSessionKey == key,
-                       let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid) {
-                        guard scope.isActive else { return }
-                        _ = self.reconcileLatestMessagesPage(
-                            fresh: page.messages, hasMore: page.hasMore, for: key,
-                            startedAtLiveGen: dedupStartLiveGen, ticket: dedupTicket
-                        )
-                    }
-                    await self.loadFollowUps(for: key)
-                }
-            } else if response.disposition == "started" {
-                startRun(chatJid: key, runId: response.runId)
-            } else if isQueued {
-                adoptQueuedRunId(chatJid: key, runId: response.runId)
-                var queue = followUpsBySessionKey[key] ?? []
-                if !queue.contains(where: { $0.id == messageId }) {
-                    queue.append(
-                        QueuedFollowUp(
-                            id: messageId,
-                            chatJid: key,
-                            sender: currentUser?.id ?? "me",
-                            senderName: currentUser?.displayName ?? currentUser?.username ?? "我",
-                            content: text,
-                            timestamp: timestamp,
-                            deliveryStatus: "queued",
-                            deliveryMode: effectiveFollowUpMode.rawValue,
-                            attachments: optimisticAttachments
-                        )
-                    )
-                    followUpsBySessionKey[key] = queue
-                }
-                taskScope.spawn { [weak self] in
-                    guard let self, scope.isActive else { return }
-                    await self.loadFollowUps(for: key)
-                }
-            } else if response.disposition == "steered" {
-                showToast("已插队引导当前对话")
-                taskScope.spawn { [weak self] in
-                    guard let self, scope.isActive else { return }
-                    await self.loadFollowUps(for: key)
-                }
-            }
-            return true
-        } catch {
-            guard scope.isActive else { return false }
-            if case HappyClawAPIError.unauthorized = error {
-                if pendingOutgoing[id] != nil {
-                    pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: true, error: "登录会话已过期，重新登录后将自动补发。")
-                    persistPendingOutbox()
-                }
-                // Preserve the server+user scoped outbox across token expiration so re-authentication replays it.
-                _ = closeAccountSession(
-                    reason: .expired,
-                    authError: "登录会话已过期，请重新登录（待发消息已保留，重新登录后将自动补发）。"
-                )
-                return false
-            }
-            if pendingOutgoing[id] == nil { return true }
-            let withinDedupWindow = clock().timeIntervalSince(pending.createdAt) < HCMessageOutboxStore.serverDedupWindow
-            let retryable = HappyClawAPIClient.isRetryableSendError(error) && withinDedupWindow
-            let errorText = withinDedupWindow
-                ? HCMessageOutboxStore.failureMessage(for: error)
-                : "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
-            pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: retryable, error: errorText)
-
-            if retryable {
-                if !isNetworkSatisfied() {
-                    pendingOutgoing[id]?.isWaitingAutoRetry = true
-                    pendingOutgoing[id]?.error = "网络已断开，恢复连接后将自动重发（已保留原消息编号避免重复）。"
-                    persistPendingOutbox()
-                } else if (pendingOutgoing[id]?.autoRetryCount ?? 0) < outboxRetryDelays.count {
-                    scheduleOutboxBackoffRetry(for: key, pendingId: id, scope: scope, error: error)
-                } else {
-                    persistPendingOutbox()
-                }
-            } else {
-                persistPendingOutbox()
-            }
-
-            if activeSessionKey == key { chatError = error.localizedDescription }
-            showToast("发送失败：\(error.localizedDescription)")
-            return false
-        }
+        await ChatOutboxCoordinator.forStore(self).drainPendingOutbox(forSessionKey: targetSessionKey, resetRetryBudget: resetRetryBudget, now: overrideNow)
     }
 
     func acknowledgePendingMessage(_ id: String) {
-        guard let pending = pendingOutgoing.removeValue(forKey: id) else { return }
-        persistPendingOutbox()
-        mirrorOutboxRemovalToEventRouter(clientMessageId: id)
-        // Clean up any pre-upgrade legacy draft whose revision predates this pending entry.
-        guard !pending.draftClearedOnPersist, let submitted = pending.draftText, !submitted.isEmpty else { return }
-        let key = pending.sessionKey
-        guard let draft = draftsBySessionKey[draftKey(key)], draft.text == submitted,
-              pending.draftUpdatedAt.map({ $0 == draft.updatedAt }) ?? (draft.updatedAt < pending.createdAt.timeIntervalSince1970)
-        else { return }
-        if activeSessionKey == key && composerText == submitted {
-            isSwitchingSessionDraft = true
-            composerText = ""
-            isSwitchingSessionDraft = false
-        }
-        appEnvironment?.clearCommittedDraftInScenes(
-            store: self, sessionKey: key, submittedText: submitted, submittedAttachmentIds: [],
-            submittedQuoteId: pending.quotedReply?.id, sameRevision: true
-        )
-        deleteDraft(for: key)
-        saveLocalDrafts()
-        pushCloudSnapshotIfEnabled()
+        ChatOutboxCoordinator.forStore(self).acknowledgePendingMessage(id)
     }
 
     func reconcilePendingEcho(_ message: ChatMessage) {
-        guard !message.isFromMe, let id = message.clientMessageId,
-              pendingOutgoing[id]?.sessionKey == message.chatJid else { return }
-        let key = message.chatJid
-        let idleHead = !sendingSessionKeys.contains(key) && outboxHead(for: key)?.id == id
-        acknowledgePendingMessage(id)
-        if idleHead { advanceOutbox(for: key) }
+        ChatOutboxCoordinator.forStore(self).reconcilePendingEcho(message)
     }
 
     func retryOutboxHead(_ pending: PendingOutgoingMessage) async -> Bool {
-        let key = pending.sessionKey
-        guard outboxHead(for: key)?.id == pending.id else {
-            showToast("请先处理此会话中更早的待发消息。")
-            return false
-        }
-        guard await deliverPendingMessage(pending.id, resetRetryBudget: true) else { return false }
-        await drainPendingOutbox(forSessionKey: key)
-        return true
+        await ChatOutboxCoordinator.forStore(self).retryOutboxHead(pending)
     }
 
     public func retryPendingMessage(_ id: String) async {
-        guard let pending = pendingOutgoing[id], !pending.isSending else { return }
-        _ = await retryOutboxHead(pending)
+        await ChatOutboxCoordinator.forStore(self).retryPendingMessage(id)
     }
 
     public func editPendingMessage(_ id: String) {
-        ComposerDraftRecoveryCoordinator.editPendingMessage(id: id, store: self)
+        ChatOutboxCoordinator.forStore(self).editPendingMessage(id)
     }
 
     public func discardPendingMessage(_ id: String) {
-        guard let pending = pendingOutgoing[id], !pending.isSending else { return }
-        let wasHead = outboxHead(for: pending.sessionKey)?.id == id
-        pendingOutgoing[id] = nil
-        guard persistPendingOutbox() else {
-            pendingOutgoing[id] = pending
-            return
-        }
-        mirrorOutboxRemovalToEventRouter(clientMessageId: id)
-        if wasHead { advanceOutbox(for: pending.sessionKey) }
+        ChatOutboxCoordinator.forStore(self).discardPendingMessage(id)
     }
 
     public func retryInterruptedReply(_ message: ChatMessage) async {
-        let scope = taskScope
-        let key = message.chatJid
-        guard !sendingSessionKeys.contains(key), activeSessionKey == key || appEnvironment?.isSessionVisibleInAnyScene(key) == true,
-              let userMessage = (messagesBySessionKey[key] ?? []).last(where: {
-                  !$0.isFromMe && !$0.isHiddenFollowUpInTimeline && $0.displayTimestamp <= message.displayTimestamp
-              }) else { return }
-        sendingSessionKeys.insert(key)
-        defer {
-            if !scope.isClosed {
-                sendingSessionKeys.remove(key)
-            }
-        }
-        do {
-            var attachments: [OutgoingImageAttachment] = []
-            for (index, attachment) in (userMessage.attachments ?? []).enumerated() where attachment.isImage {
-                let data: String
-                if attachment.hasOriginal == true {
-                    guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
-                    let original = try await client.fetchOriginalAttachment(chatJid: key, messageId: userMessage.id, index: index)
-                    guard scope.isActive else { return }
-                    data = original.base64EncodedString()
-                } else {
-                    data = attachment.data
-                }
-                attachments.append(OutgoingImageAttachment(data: data, mimeType: attachment.mimeType ?? "image/jpeg", fileName: attachment.name))
-            }
-            let currentTime = now()
-            let pending = PendingOutgoingMessage(id: UUID().uuidString.lowercased(), sessionKey: key,
-                content: userMessage.content, attachments: attachments, mode: .queue,
-                timestamp: HCISO8601.plain.string(from: currentTime), createdAt: currentTime, isSending: false)
-            sendingSessionKeys.remove(key)
-            _ = await enqueueOutgoing(pending)
-        } catch {
-            guard scope.isActive else { return }
-            ComposerDraftRecoveryCoordinator.recoverMessageToTargetDraft(
-                store: self, sessionKey: key, draftText: userMessage.content, content: userMessage.content
-            )
-            if activeSessionKey == key { chatError = error.localizedDescription }
-            showToast("重试失败：\(error.localizedDescription)")
-        }
+        await ChatOutboxCoordinator.forStore(self).retryInterruptedReply(message)
     }
 
     /// Precisely interrupts a specific session (`POST /api/groups/:runtimeJid/interrupt`)
