@@ -872,21 +872,26 @@ struct Wave2ChatSupportCoordinatorsTests {
         t4.cancel(); w4.cancel(); arrived4.continuation.finish()
         try #require(ok4)
 
-        // Authoritative REST commit updates content while promotion is in flight (`keepingAcceptedPromotions` stamps `"promoting"`).
+        // Authoritative REST commit updates content with `deliveryMode: nil` while promotion is in flight
+        // (`keepingAcceptedPromotions` stamps `"promoting"`). Even if another session's queue update runs
+        // after the 10s visual mark expires, our rollback baseline survives until the POST finishes.
         let restTicket = store.sharedData.threadLedger.beginFollowUpFetch(for: key)
         let updatedQueued = QueuedFollowUp(
             id: "fu-ws-gone", chatJid: key, sender: "u1", senderName: "Me",
             content: "edited on server", timestamp: "2026-12-28T00:00:00Z",
-            deliveryStatus: "queued", deliveryMode: "queue"
+            deliveryStatus: "queued", deliveryMode: nil
         )
         SocketEventProjector(store: store).applyFetchedFollowUps([updatedQueued], ticket: restTicket, for: key)
         #expect(store.followUpsBySessionKey[key]?.first?.deliveryStatus == "promoting")
+        let pKey = AppStore.promotionKey(chatJid: key, messageId: "fu-ws-gone")
+        store.sharedData.promotedFollowUpAt[pKey] = (Date().addingTimeInterval(-30), "steer")
+        _ = store.keepingAcceptedPromotions([], chatJid: "web:other#agent:s")
 
         release4.continuation.finish()
         _ = await promoteTask.value
         #expect(store.followUpsBySessionKey[key]?.first?.content == "edited on server")
         #expect(store.followUpsBySessionKey[key]?.first?.deliveryStatus == "queued")
-        #expect(store.followUpsBySessionKey[key]?.first?.deliveryMode == "queue")
+        #expect(store.followUpsBySessionKey[key]?.first?.deliveryMode == nil)
 
         // Server-confirmed `"promoting"` broadcast followed by HTTP timeout must NOT revert `"promoting"` to `"queued"` (#1).
         let started5 = AsyncStream.makeStream(of: Void.self)

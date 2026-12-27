@@ -24,27 +24,32 @@ extension AppStore {
     /// Keeps a just-steered follow-up shown as promoting while the server still lists it as queued
     /// (the run has not picked it up yet), so the row does not flash back to queued. Bounded to 10s.
     func keepingAcceptedPromotions(_ items: [QueuedFollowUp], chatJid: String) -> [QueuedFollowUp] {
+        let prefix = chatJid + "\u{1}"
+        let present = Set(items.map { Self.promotionKey(chatJid: chatJid, messageId: $0.id) })
+        if !sessionPaging.overlaidFollowUpAuthoritativeState.isEmpty {
+            // Retain rollback baselines for in-flight actions independently of the 10s visual expiry;
+            // drop entries belonging to this session only when the item disappeared or the server
+            // itself confirmed `"promoting"`.
+            sessionPaging.overlaidFollowUpAuthoritativeState = sessionPaging.overlaidFollowUpAuthoritativeState.filter { key, _ in
+                !key.hasPrefix(prefix) || present.contains(key)
+            }
+            for item in items where item.deliveryStatus == "promoting" {
+                sessionPaging.overlaidFollowUpAuthoritativeState.removeValue(
+                    forKey: Self.promotionKey(chatJid: chatJid, messageId: item.id)
+                )
+            }
+        }
         let marks = sharedData.promotedFollowUpAt
         guard !marks.isEmpty else { return items }
         let now = Date()
-        let prefix = chatJid + "\u{1}"
-        let present = Set(items.map { Self.promotionKey(chatJid: chatJid, messageId: $0.id) })
         let kept = marks.filter { key, mark in
             now.timeIntervalSince(mark.at) < 10 && (!key.hasPrefix(prefix) || present.contains(key))
         }
         // Only reassign when something was dropped, so frequent queue pushes don't invalidate observers.
         if kept.count != marks.count { sharedData.promotedFollowUpAt = kept }
-        sessionPaging.overlaidFollowUpAuthoritativeState = sessionPaging.overlaidFollowUpAuthoritativeState.filter {
-            kept[$0.key] != nil
-        }
         return items.map { item in
             let pKey = Self.promotionKey(chatJid: chatJid, messageId: item.id)
-            if item.deliveryStatus == "promoting" {
-                // Server itself confirmed `"promoting"`: clear any local-overlay baseline.
-                sessionPaging.overlaidFollowUpAuthoritativeState.removeValue(forKey: pKey)
-                return item
-            }
-            guard let mark = kept[pKey] else { return item }
+            guard item.deliveryStatus != "promoting", let mark = kept[pKey] else { return item }
             sessionPaging.overlaidFollowUpAuthoritativeState[pKey] = (
                 status: item.deliveryStatus,
                 mode: item.deliveryMode
