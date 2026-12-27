@@ -728,5 +728,44 @@ struct StreamingTurnWorkflowSettlementTests {
             workflowRuns: [WorkflowRunSnapshot(taskId: "wf-shared", summary: "Done", status: "completed")]
         )
         #expect(ChatMessageReconciler.matchingSyntheticReplyIndex(for: ambigIncoming, in: [syn1, syn2], allowSingletonFallback: false) == nil)
+
+        // 5. Repeated tagged deltas do not evict prior run history, and late tagged deltas do not restart a frozen interrupted turn
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-keep-A"))
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-keep-B"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-keep-B", runId: "run-keep-B", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-keep-B", workflowName: "wfB", summary: "B", status: "running")
+            )
+        ))
+        for i in 0..<10 {
+            store.handleSocketEvent(.streamEvent(
+                chatJid: key,
+                payload: StreamEventPayload(eventType: "task_progress", taskId: "wf-keep-B", summary: "step \(i)", runId: "run-keep-B")
+            ))
+        }
+        // Delayed frame from run-keep-A must STILL be rejected after 10 run-keep-B frames
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "task_progress", taskId: "wf-old-A", summary: "stale", runId: "run-keep-A")
+        ))
+        #expect(scene.activeWorkflowRuns.map(\.taskId) == ["wf-keep-B"])
+
+        // Interrupt run-keep-B, receive queued-only snapshot, then late same-run delta & old run-keep-A runFinished must leave frozen B intact
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "status", statusText: "interrupted", runId: "run-keep-B")
+        ))
+        store.handleSocketEvent(.activeRunSnapshot(runs: [], queuedChatJids: [key], usageLimitWaits: []))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: "late delta", runId: "run-keep-B")
+        ))
+        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-keep-A"))
+        #expect(scene.activeReducer.isInterrupted == true)
+        #expect(scene.activeReducer.isStreaming == false)
+        #expect(scene.activeWorkflowRuns.first?.taskId == "wf-keep-B")
+        #expect(scene.activeWorkflowRuns.first?.status == "stopped")
     }
 }

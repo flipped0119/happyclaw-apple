@@ -84,8 +84,7 @@ struct SocketEventProjector {
                 }
             } else if message.isFromMe {
                 let activeReducerSnapshot = store.reducerBySessionKey[chatJid]
-                let activeRunId = store.activeRunIdBySessionKey[chatJid]
-                    ?? (activeReducerSnapshot?.isStreaming == true ? store.sharedData.reducerOwnerRunIdBySessionKey[chatJid] : nil)
+                let activeRunId = effectiveActiveRunId(for: chatJid)
                 let existingList = store.messagesBySessionKey[chatJid] ?? []
                 let existingExactMessage = existingList.first(where: { $0.id == message.id })
                 let isHistoricalExactReplay: Bool = {
@@ -561,19 +560,30 @@ struct SocketEventProjector {
         }
     }
 
-    /// Active server-issued run ID owning the session's live turn, falling back to the retained
-    /// streaming reducer owner across queued-only `active_run_snapshot` frames.
+    /// Active server-issued run ID owning the session's live or frozen-interrupted turn,
+    /// falling back to the retained reducer owner across queued-only `active_run_snapshot` frames.
     func effectiveActiveRunId(for chatJid: String) -> String? {
-        store.activeRunIdBySessionKey[chatJid]
-            ?? (store.reducerBySessionKey[chatJid]?.isStreaming == true ? store.sharedData.reducerOwnerRunIdBySessionKey[chatJid] : nil)
+        if let active = store.activeRunIdBySessionKey[chatJid] { return active }
+        if let reducer = store.reducerBySessionKey[chatJid], reducer.isStreaming || reducer.isInterrupted {
+            return store.sharedData.reducerOwnerRunIdBySessionKey[chatJid]
+        }
+        return nil
     }
 
     /// REST acknowledgements and WebSocket starts can arrive in either order.
     func startRun(chatJid: String, runId: String?) {
         let previous = effectiveActiveRunId(for: chatJid)
-        if let runId, !runId.isEmpty,
-           previous != runId,
-           store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true { return }
+        if let runId, !runId.isEmpty, store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true {
+            // Re-attach activeRunId idempotently after a queued-only snapshot when the same
+            // actively streaming owner resumes emitting frames, without mutating run history or
+            // restarting a frozen interrupted reducer.
+            if previous == runId,
+               store.activeRunIdBySessionKey[chatJid] == nil,
+               store.reducerBySessionKey[chatJid]?.isStreaming == true {
+                store.activeRunIdBySessionKey[chatJid] = runId
+            }
+            return
+        }
         store.flushPendingStreamDeltas(for: chatJid)
         var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
         if let runId, !runId.isEmpty {
