@@ -705,29 +705,32 @@ struct WorkflowStreamingSettlementTests {
         #expect(noRunIdProv.workflowRuns.contains(where: { $0.runId == "exec-D" && $0.status == "running" }))
         #expect(noRunIdProv.retiredWorkflowToolUseIds["tu-nrp"] == nil)
 
-        // Inverse canonLink: canonical A@2000 + newer provisional B@5000 + delayed link carrying A's runId
-        // must promote B to canonical taskId, reject/retire A, and allow sparse canonical settlement of B
-        var invCanonLink = StreamTurnReducer()
-        invCanonLink.workflowRuns = [
-            WorkflowRunSnapshot(taskId: "wf-inv", runId: "exec-A", summary: "A old", status: "running", startTime: 2_000),
-            WorkflowRunSnapshot(taskId: "tu-inv", runId: "exec-B", summary: "B newest", status: "running", startTime: 5_000, toolUseId: "tu-inv"),
-        ]
-        invCanonLink.apply(
-            StreamEventPayload(
-                eventType: "task_notification", toolUseId: "tu-inv", taskId: "wf-inv", taskStatus: "failed", summary: "Stale A link",
-                workflowRun: WorkflowRunSnapshot(taskId: "wf-inv", runId: "exec-A", summary: "Stale A", status: "failed", startTime: 2_000, toolUseId: "tu-inv")
-            ),
-            nowMs: 5_500
-        )
-        #expect(invCanonLink.workflowRuns.count == 1)
-        #expect(invCanonLink.workflowRuns[0].taskId == "wf-inv")
-        #expect(invCanonLink.workflowRuns[0].runId == "exec-B")
-        #expect(invCanonLink.workflowRuns[0].status == "running")
-        invCanonLink.apply(
-            StreamEventPayload(eventType: "task_notification", taskId: "wf-inv", taskStatus: "completed", summary: "B done"),
-            nowMs: 6_000
-        )
-        #expect(invCanonLink.workflowRuns[0].status == "completed")
+        // Inverse canonLink (incoming startTime nil -> fallback to canonical A@2000; plus synthesized canonical A@6000
+        // overridden by authoritative incoming A@2000) must promote newer B@5000 to canonical taskId and retire A
+        for (canonStart, incStart) in [(2_000.0, nil as TimeInterval?), (6_000.0, 2_000.0)] {
+            var invCanonLink = StreamTurnReducer()
+            invCanonLink.workflowRuns = [
+                WorkflowRunSnapshot(taskId: "wf-inv", runId: "exec-A", summary: "A old", status: "running", startTime: canonStart),
+                WorkflowRunSnapshot(taskId: "tu-inv", runId: "exec-B", summary: "B newest", status: "running", startTime: 5_000, toolUseId: "tu-inv"),
+            ]
+            invCanonLink.apply(
+                StreamEventPayload(
+                    eventType: "task_notification", toolUseId: "tu-inv", taskId: "wf-inv", taskStatus: "failed", summary: "Stale A link",
+                    workflowRun: WorkflowRunSnapshot(taskId: "wf-inv", runId: "exec-A", summary: "Stale A", status: "failed", startTime: incStart, toolUseId: "tu-inv")
+                ),
+                nowMs: 5_500
+            )
+            #expect(invCanonLink.workflowRuns.count == 1)
+            #expect(invCanonLink.workflowRuns[0].taskId == "wf-inv")
+            #expect(invCanonLink.workflowRuns[0].runId == "exec-B")
+            #expect(invCanonLink.workflowRuns[0].status == "running")
+            #expect(invCanonLink.retiredWorkflowRunIds["exec-A"] == 2_000)
+            invCanonLink.apply(
+                StreamEventPayload(eventType: "task_notification", taskId: "wf-inv", taskStatus: "completed", summary: "B done"),
+                nowMs: 6_000
+            )
+            #expect(invCanonLink.workflowRuns[0].status == "completed")
+        }
 
         // After provisional toolUseId -> canonical taskId promotion, sparse notification carrying only provisional ID in taskId still matches
         var promoSparse = StreamTurnReducer()
