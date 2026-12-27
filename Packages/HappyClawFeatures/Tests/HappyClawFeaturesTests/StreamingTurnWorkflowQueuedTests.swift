@@ -500,5 +500,41 @@ struct StreamingTurnWorkflowQueuedTests {
 
         store.handleSocketEvent(.runStarted(chatJid: key, runId: nil))
         #expect(scene.activeMessages.contains(where: { $0.workflowRuns?.first?.taskId == "wf-live-untagged-B" }))
+
+        // 3. Tagged frozen turn A followed by untagged runStarted(nil) clears A's ownership so delayed A frames cannot consume B
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-tag-A"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-tag-A", runId: "run-tag-A", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-tag-A", workflowName: "A", summary: "A", status: "running")
+            )
+        ))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "status", statusText: "interrupted", runId: "run-tag-A")
+        ))
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: nil))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-untag-B2", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-untag-B2", workflowName: "B2", summary: "B2", status: "running")
+            )
+        ))
+        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-tag-A"))
+        #expect(scene.activeReducer.isStreaming == true)
+        #expect(scene.activeWorkflowRuns.map(\.taskId) == ["wf-untag-B2"])
+
+        // 4. REST-first tagged reply matching untagged live workflow B2 settles B2 cleanly on subsequent WS newMessage
+        let restB2 = ChatMessage(
+            id: "msg-rest-B2", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "B2 done", timestamp: futureTs, isFromMe: true,
+            deliveryRunId: "run-server-B2",
+            workflowRuns: [WorkflowRunSnapshot(taskId: "wf-untag-B2", workflowName: "B2", summary: "Done", status: "completed")]
+        )
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [restB2], hasMore: false, for: key)
+        store.handleSocketEvent(.newMessage(chatJid: key, message: restB2))
+        #expect(scene.activeReducer.isStreaming == false)
     }
 }

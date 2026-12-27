@@ -592,20 +592,36 @@ struct SocketEventProjector {
     }
 
     /// True when `runId` belongs to a different/earlier execution than the session's current live turn
-    /// (including when the live turn is untagged and `runId` is already recorded in run history or messages).
+    /// (including when the live turn is untagged or only its frozen workflow backup remains).
     private func isStaleRunIdForCurrentTurn(_ runId: String?, chatJid: String) -> Bool {
         guard let runId, !runId.isEmpty else { return false }
         if let activeOwner = effectiveActiveRunId(for: chatJid), !activeOwner.isEmpty {
             return runId != activeOwner
         }
-        guard let reducer = store.reducerBySessionKey[chatJid],
-              reducer.isStreaming || reducer.isInterrupted else {
+        let reducer = store.reducerBySessionKey[chatJid]
+        let frozenBackup = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid]
+        let ownsActiveOrFrozenTurn = (reducer?.isStreaming == true)
+            || (reducer?.isInterrupted == true)
+            || (frozenBackup != nil)
+        guard ownsActiveOrFrozenTurn else { return false }
+        if let frozenRunId = frozenBackup?.runId, !frozenRunId.isEmpty {
+            return runId != frozenRunId
+        }
+        let liveWorkflows = (reducer?.workflowRuns.isEmpty == false) ? (reducer?.workflowRuns ?? []) : (frozenBackup?.runs ?? [])
+        let matchingRunMessages = (store.messagesBySessionKey[chatJid] ?? []).filter { $0.deliveryRunId == runId }
+        // Positive workflow identity match on a REST-first persisted row proves `runId` belongs to
+        // the current untagged live workflow rather than an older execution.
+        if !liveWorkflows.isEmpty,
+           matchingRunMessages.contains(where: { msg in
+               guard let runs = msg.workflowRuns, !runs.isEmpty else { return false }
+               return HCWorkflowProjection.hasCompatibleWorkflowMatch(liveWorkflows, runs)
+           }) {
             return false
         }
         if store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true {
             return true
         }
-        return (store.messagesBySessionKey[chatJid] ?? []).contains(where: { $0.deliveryRunId == runId })
+        return !matchingRunMessages.isEmpty
     }
 
     /// REST acknowledgements and WebSocket starts can arrive in either order.
@@ -666,6 +682,11 @@ struct SocketEventProjector {
         }
         if !reducer.isStreaming {
             store.stoppingSessionKeys.remove(chatJid)
+            if runId?.isEmpty ?? true {
+                // Starting a distinct untagged turn must clear any previous tagged run ownership.
+                store.activeRunIdBySessionKey[chatJid] = nil
+                store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: chatJid)
+            }
             if let saved = store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid),
                !saved.runs.isEmpty,
                (saved.runId == nil || runId == nil || saved.runId != runId) {
