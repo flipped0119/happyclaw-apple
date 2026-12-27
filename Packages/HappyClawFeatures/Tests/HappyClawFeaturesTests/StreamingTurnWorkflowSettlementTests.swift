@@ -430,4 +430,91 @@ struct StreamingTurnWorkflowSettlementTests {
         #expect(agents.first(where: { $0.agentId == "ag-1" })?.state == "done")
         #expect(agents.first(where: { $0.agentId == "ag-2" })?.state == "failed")
     }
+
+    @Test("Queued run B untagged reply settles B without stealing A, multi-workflow provenance stays independent, and tagged system markers do not drop synthetics")
+    func queuedRunBSettlementMultiWorkflowProvenanceAndTaggedSystemMarker() throws {
+        let (store, scene, defaults, suite) = try makeScene()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // 1. Queued run A pending synthetic + active run B receiving unrelated untagged reply settles B, keeps A intact
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-A"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: "Answer A", runId: "run-A")
+        ))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-A", runId: "run-A", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-A", workflowName: "wf-A", summary: "A", status: "running")
+            )
+        ))
+        store.flushAllPendingStreamDeltas()
+
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-B"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-B", runId: "run-B", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-B", workflowName: "wf-B", summary: "B", status: "running")
+            )
+        ))
+        let untaggedB = ChatMessage(
+            id: "msg-B", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Completely different answer B", timestamp: "2026-12-28T00:30:00Z", isFromMe: true
+        )
+        store.handleSocketEvent(.newMessage(chatJid: key, message: untaggedB))
+        #expect(scene.activeMessages.first(where: { $0.id == "reply-run-A" })?.workflowRuns?.first?.taskId == "wf-A")
+        #expect(scene.activeMessages.first(where: { $0.id == "msg-B" })?.workflowRuns?.first?.taskId == "wf-B")
+        #expect(scene.activeReducer.isStreaming == false)
+
+        // 2. Tagged REST system marker carrying synthetic's deliveryRunId must NOT drop reply-run-A
+        let taggedSystemMarker = ChatMessage(
+            id: "msg-sys-tagged", chatJid: key, sender: "__system__", senderName: "System",
+            content: "query_interrupted", timestamp: "2026-12-28T00:31:00Z", isFromMe: true,
+            deliveryRunId: "run-A"
+        )
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(
+            fresh: [untaggedB, taggedSystemMarker], hasMore: false, for: key
+        )
+        #expect(scene.activeMessages.contains(where: { $0.id == "reply-run-A" }))
+
+        // 3. Multi-workflow independent provenance: pass 1 fails A, pass 2 fails B -> BOTH remain failed
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-multi"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-M1", runId: "run-multi", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-M1", workflowName: "M1", summary: "M1", status: "running", startTime: 1_760_000_000_000)
+            )
+        ))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-M2", runId: "run-multi", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-M2", workflowName: "M2", summary: "M2", status: "running", startTime: 1_760_000_000_000)
+            )
+        ))
+        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-multi"))
+
+        let pass1 = ChatMessage(
+            id: "msg-multi", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Multi done", timestamp: "2026-12-28T00:32:00Z", isFromMe: true,
+            deliveryRunId: "run-multi",
+            workflowRuns: [WorkflowRunSnapshot(taskId: "wf-M1", workflowName: "M1", summary: "M1 failed", status: "failed")]
+        )
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [untaggedB, pass1], hasMore: false, for: key)
+        let afterPass1 = try #require(scene.activeMessages.first(where: { $0.id == "msg-multi" }))
+        #expect(afterPass1.workflowRuns?.first(where: { $0.taskId == "wf-M1" })?.status == "failed")
+        let m2CompletedAtPass1 = afterPass1.workflowRuns?.first(where: { $0.taskId == "wf-M2" })?.completedAt
+
+        let pass2 = pass1.with {
+            $0.workflowRuns = [WorkflowRunSnapshot(taskId: "wf-M2", workflowName: "M2", summary: "M2 failed", status: "failed")]
+        }
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [untaggedB, pass2], hasMore: false, for: key)
+        let afterPass2 = try #require(scene.activeMessages.first(where: { $0.id == "msg-multi" }))
+        #expect(afterPass2.workflowRuns?.first(where: { $0.taskId == "wf-M1" })?.status == "failed")
+        #expect(afterPass2.workflowRuns?.first(where: { $0.taskId == "wf-M2" })?.status == "failed")
+        #expect(m2CompletedAtPass1 != nil)
+    }
 }

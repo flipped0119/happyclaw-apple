@@ -84,14 +84,41 @@ struct SocketEventProjector {
                 }
             } else if message.isFromMe {
                 let activeRunId = store.activeRunIdBySessionKey[chatJid]
+                let existingList = store.messagesBySessionKey[chatJid] ?? []
+                let existingExactMessage = existingList.first(where: { $0.id == message.id })
+                let isHistoricalExactReplay: Bool = {
+                    guard let existing = existingExactMessage else { return false }
+                    guard let activeRunId, !activeRunId.isEmpty else { return true }
+                    if existing.deliveryRunId == activeRunId || existing.turnId == activeRunId { return false }
+                    if message.deliveryRunId == activeRunId || message.turnId == activeRunId { return false }
+                    if let runStart = store.reducerBySessionKey[chatJid]?.runStartedAt,
+                       let existingDate = HCISO8601.date(from: existing.displayTimestamp),
+                       existingDate.timeIntervalSince1970 < runStart.timeIntervalSince1970 - 1.0 {
+                        return true
+                    }
+                    let activeText = (store.reducerBySessionKey[chatJid]?.partialText ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let existingText = existing.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if activeText.isEmpty || existingText.isEmpty { return true }
+                    return !existingText.hasPrefix(activeText) && !activeText.hasPrefix(existingText)
+                }()
+                let hasPendingForeignSynthetic: Bool = {
+                    guard let activeRunId, !activeRunId.isEmpty else { return false }
+                    return existingList.contains {
+                        $0.id.hasPrefix("reply-") && $0.isFromMe
+                            && ($0.deliveryRunId?.isEmpty == false) && $0.deliveryRunId != activeRunId
+                    }
+                }()
                 // Require positive matching evidence (turnId/content/prefix — never blind singleton
                 // fallback) before attributing an untagged reply to an earlier synthetic run while
-                // another queued run is active, and never misattribute exact-ID replays.
+                // another queued run is active, and never let a historical exact-ID replay reset active run B.
                 let settlementMessage: ChatMessage = {
+                    if isHistoricalExactReplay {
+                        return message.with { $0.deliveryRunId = "__historical_replay__" }
+                    }
                     guard (message.deliveryRunId?.isEmpty ?? true),
                           let activeRunId, !activeRunId.isEmpty,
-                          let existingList = store.messagesBySessionKey[chatJid],
-                          !existingList.contains(where: { $0.id == message.id }),
+                          existingExactMessage == nil,
                           let syntheticIdx = ChatMessageReconciler.matchingSyntheticReplyIndex(
                               for: message, in: existingList, allowSingletonFallback: false
                           ),
@@ -105,6 +132,7 @@ struct SocketEventProjector {
                 let settlement = ChatMessageReconciler.activeRunSettlement(
                     for: settlementMessage, activeRunId: activeRunId
                 )
+                let allowSingletonSyntheticFallback = !hasPendingForeignSynthetic
 
                 if settlement.settlesActiveRun {
                     store.flushPendingStreamDeltas(for: chatJid)
@@ -114,9 +142,15 @@ struct SocketEventProjector {
                     message,
                     in: chatJid,
                     settlement: settlement,
-                    reducer: reducer
+                    reducer: reducer,
+                    isHistoricalExactReplay: isHistoricalExactReplay,
+                    allowSingletonSyntheticFallback: allowSingletonSyntheticFallback
                 )
-                reconcileIncomingMessage(enriched, in: chatJid)
+                reconcileIncomingMessage(
+                    enriched,
+                    in: chatJid,
+                    allowSingletonSyntheticFallback: allowSingletonSyntheticFallback
+                )
                 if settlement.finishesReply {
                     store.completedReplyGenerationBySessionKey[chatJid, default: 0] &+= 1
                 }

@@ -457,7 +457,7 @@ public struct ThreadStateLedger: Sendable {
                 if let clientId = chosen.clientMessageId, !clientId.isEmpty {
                     seenClientIds.insert(clientId)
                 }
-                if chosen.isFromMe {
+                if chosen.isFromMe, !chosen.isSystemMessage {
                     if let runId = chosen.deliveryRunId, !runId.isEmpty { seenAssistantRunIds.insert(runId) }
                     if let turnId = chosen.turnId, !turnId.isEmpty { seenAssistantTurnIds.insert(turnId) }
                     let trimmed = chosen.content.trimmingCharacters(in: .whitespacesAndNewlines)

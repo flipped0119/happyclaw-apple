@@ -112,7 +112,11 @@ extension SocketEventProjector {
         }
     }
 
-    func reconcileIncomingMessage(_ message: ChatMessage, in key: String) {
+    func reconcileIncomingMessage(
+        _ message: ChatMessage,
+        in key: String,
+        allowSingletonSyntheticFallback: Bool = true
+    ) {
         // A tagged echo can advance the outbox only when its routing key matches its embedded session.
         if message.chatJid == key {
             store.reconcilePendingEcho(message)
@@ -120,7 +124,8 @@ extension SocketEventProjector {
         let result = ChatMessageReconciler.reconcileIncomingMessage(
             message, into: store.messagesBySessionKey[key] ?? [],
             currentSyntheticReplyId: store.syntheticReplyIdBySessionKey[key],
-            pendingOutgoing: store.pendingOutgoing, sessionKey: key, currentUserId: store.currentUser?.id
+            pendingOutgoing: store.pendingOutgoing, sessionKey: key, currentUserId: store.currentUser?.id,
+            allowSingletonSyntheticFallback: allowSingletonSyntheticFallback
         )
         if let replacement = result.replacedErrorId { applyErrorIDReplacements([replacement]) }
         applyTracking(result.syntheticReplyIdUpdate, result.unmatchedAssistantMessageIdUpdate, for: key)
@@ -143,11 +148,14 @@ extension SocketEventProjector {
 
     private static let maxPreSettledWorkflowEntries = 32
 
-    private func storePreSettledWorkflowRuns(_ runs: [WorkflowRunSnapshot], under key: String) {
-        guard !runs.isEmpty else { return }
+    private func storePreSettledWorkflowProvenance(
+        _ provenance: HCSharedAppData.PreSettledWorkflowProvenance,
+        under key: String
+    ) {
+        guard !provenance.unresolvedRawRuns.isEmpty else { return }
         store.sharedData.preSettledSyntheticWorkflowRunsOrder.removeAll { $0 == key }
         store.sharedData.preSettledSyntheticWorkflowRunsOrder.append(key)
-        store.sharedData.preSettledSyntheticWorkflowRunsByKey[key] = runs
+        store.sharedData.preSettledSyntheticWorkflowRunsByKey[key] = provenance
         while store.sharedData.preSettledSyntheticWorkflowRunsOrder.count > Self.maxPreSettledWorkflowEntries {
             let evicted = store.sharedData.preSettledSyntheticWorkflowRunsOrder.removeFirst()
             store.sharedData.preSettledSyntheticWorkflowRunsByKey.removeValue(forKey: evicted)
@@ -158,37 +166,61 @@ extension SocketEventProjector {
         _ runs: [WorkflowRunSnapshot],
         chatJid: String,
         runId: String?,
-        messageId: String? = nil
+        messageId: String? = nil,
+        fallbackSettledAtMs: TimeInterval? = nil
     ) {
         guard !runs.isEmpty else { return }
+        let provenance = HCSharedAppData.PreSettledWorkflowProvenance(
+            unresolvedRawRuns: runs,
+            fallbackSettledAtMs: fallbackSettledAtMs ?? (store.now().timeIntervalSince1970 * 1000)
+        )
         if let runId, !runId.isEmpty {
-            storePreSettledWorkflowRuns(runs, under: Self.preSettledWorkflowRunKey(chatJid: chatJid, runId: runId))
+            storePreSettledWorkflowProvenance(provenance, under: Self.preSettledWorkflowRunKey(chatJid: chatJid, runId: runId))
         } else if let messageId, !messageId.isEmpty {
-            storePreSettledWorkflowRuns(runs, under: Self.preSettledWorkflowMessageKey(chatJid: chatJid, messageId: messageId))
+            storePreSettledWorkflowProvenance(provenance, under: Self.preSettledWorkflowMessageKey(chatJid: chatJid, messageId: messageId))
         }
     }
 
-    private func takePreSettledWorkflowRuns(forKey key: String) -> [WorkflowRunSnapshot]? {
-        guard let runs = store.sharedData.preSettledSyntheticWorkflowRunsByKey.removeValue(forKey: key) else {
+    private func takePreSettledWorkflowProvenance(forKey key: String) -> HCSharedAppData.PreSettledWorkflowProvenance? {
+        guard let provenance = store.sharedData.preSettledSyntheticWorkflowRunsByKey.removeValue(forKey: key) else {
             return nil
         }
         store.sharedData.preSettledSyntheticWorkflowRunsOrder.removeAll { $0 == key }
-        return runs
+        return provenance
     }
 
-    /// True only when every live workflow run has a compatible server run carrying an explicit
-    /// authoritative terminal status, meaning pre-settlement provenance is no longer needed.
-    private static func allRunsAuthoritativelySettled(
-        sourceLiveRuns: [WorkflowRunSnapshot],
-        settledFromServer: [WorkflowRunSnapshot]
-    ) -> Bool {
-        guard !sourceLiveRuns.isEmpty else { return true }
-        return sourceLiveRuns.allSatisfy { rawLive in
-            guard let matched = WorkflowSubagentRunsView.matchingRun(for: rawLive, in: settledFromServer) else {
-                return false
-            }
-            return HCWorkflowProjection.hasAuthoritativeTerminalStatus(matched.status)
+    /// Reconciles per-workflow pre-settlement provenance against an incoming server workflow list
+    /// while preserving sibling workflows that already received authoritative terminal outcomes and
+    /// freezing the original fallback completion timestamp for still-unresolved workflows.
+    private static func reconcileProvenanceWorkflowRuns(
+        provenance: HCSharedAppData.PreSettledWorkflowProvenance,
+        existingMergedRuns: [WorkflowRunSnapshot],
+        settledFromServer: [WorkflowRunSnapshot],
+        isInterruptedPartial: Bool
+    ) -> (mergedRuns: [WorkflowRunSnapshot], remainingUnresolved: [WorkflowRunSnapshot]) {
+        // Keep already-authoritative sibling workflows from `existingMergedRuns` that are no longer
+        // in `provenance.unresolvedRawRuns`, so sparse updates for workflow B never overwrite A.
+        let preservedAuthoritativeSiblings = existingMergedRuns.filter { existingRun in
+            WorkflowSubagentRunsView.matchingRun(for: existingRun, in: provenance.unresolvedRawRuns) == nil
         }
+        let combinedServerBaseline = HCWorkflowProjection.mergeWorkflowRuns(
+            existing: preservedAuthoritativeSiblings.isEmpty ? nil : preservedAuthoritativeSiblings,
+            incoming: settledFromServer.isEmpty ? nil : settledFromServer
+        ) ?? settledFromServer
+
+        let merged = mergeAuthoritativeWorkflowRuns(
+            sourceLiveRuns: provenance.unresolvedRawRuns,
+            settledFromServer: combinedServerBaseline,
+            isInterruptedPartial: isInterruptedPartial,
+            nowMs: provenance.fallbackSettledAtMs
+        )
+        let remainingUnresolved = provenance.unresolvedRawRuns.filter { rawLive in
+            guard let matched = WorkflowSubagentRunsView.matchingRun(for: rawLive, in: settledFromServer) else {
+                return true
+            }
+            return !HCWorkflowProjection.hasAuthoritativeTerminalStatus(matched.status)
+        }
+        return (merged, remainingUnresolved)
     }
 
     /// Merges raw live workflow runs with server-supplied runs using a single consistent policy:
@@ -258,7 +290,9 @@ extension SocketEventProjector {
         _ message: ChatMessage,
         in chatJid: String,
         settlement: ChatMessageReconciler.ActiveRunSettlement,
-        reducer: StreamTurnReducer
+        reducer: StreamTurnReducer,
+        isHistoricalExactReplay: Bool = false,
+        allowSingletonSyntheticFallback: Bool = true
     ) -> ChatMessage {
         var enriched = message
         let isEligibleTerminal = !message.isSystemMessage
@@ -266,21 +300,19 @@ extension SocketEventProjector {
             && !settlement.isScheduledResult
         let existingList = store.messagesBySessionKey[chatJid] ?? []
         let existingExactIdx = existingList.firstIndex(where: { $0.id == message.id })
-        let hasActiveOtherRun = (store.activeRunIdBySessionKey[chatJid]?.isEmpty == false) && !settlement.settlesActiveRun
         let syntheticIdx: Int? = (isEligibleTerminal && existingExactIdx == nil)
             ? ChatMessageReconciler.matchingSyntheticReplyIndex(
                 for: message,
                 in: existingList,
-                allowSingletonFallback: !hasActiveOtherRun
+                allowSingletonFallback: allowSingletonSyntheticFallback
             )
             : nil
         let matchedSynthetic = syntheticIdx.map { existingList[$0] }
 
-        var preSettledLiveRuns: [WorkflowRunSnapshot]?
+        var provenance: HCSharedAppData.PreSettledWorkflowProvenance?
         if isEligibleTerminal {
             let candidateKeys: [String]
-            if existingExactIdx != nil {
-                // Replayed exact-ID update: only consult provenance keyed to this exact persisted ID.
+            if isHistoricalExactReplay {
                 candidateKeys = [Self.preSettledWorkflowMessageKey(chatJid: chatJid, messageId: message.id)]
             } else {
                 candidateKeys = candidatePreSettledKeys(
@@ -291,8 +323,8 @@ extension SocketEventProjector {
                 )
             }
             for key in candidateKeys {
-                if let cached = takePreSettledWorkflowRuns(forKey: key) {
-                    preSettledLiveRuns = cached
+                if let cached = takePreSettledWorkflowProvenance(forKey: key) {
+                    provenance = cached
                     break
                 }
             }
@@ -301,7 +333,7 @@ extension SocketEventProjector {
         let effectiveRunId = message.deliveryRunId ?? matchedSynthetic?.deliveryRunId ?? store.activeRunIdBySessionKey[chatJid]
         let savedFrozen: (runId: String?, runs: [WorkflowRunSnapshot])? = {
             guard settlement.settlesActiveRun,
-                  existingExactIdx == nil,
+                  !isHistoricalExactReplay,
                   let candidate = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid] else {
                 return nil
             }
@@ -311,45 +343,53 @@ extension SocketEventProjector {
             return nil
         }()
 
-        if settlement.settlesActiveRun, existingExactIdx == nil, enriched.steps == nil, !reducer.steps.isEmpty {
+        if settlement.settlesActiveRun, !isHistoricalExactReplay, enriched.steps == nil, !reducer.steps.isEmpty {
             enriched = enriched.with { $0.steps = reducer.steps }
         }
 
-        let sourceLiveRuns: [WorkflowRunSnapshot]
-        if let preSettledLiveRuns, !preSettledLiveRuns.isEmpty {
-            sourceLiveRuns = preSettledLiveRuns
-        } else if settlement.settlesActiveRun, existingExactIdx == nil, !reducer.workflowRuns.isEmpty {
-            sourceLiveRuns = reducer.workflowRuns
+        let activeProvenance: HCSharedAppData.PreSettledWorkflowProvenance?
+        if let provenance, !provenance.unresolvedRawRuns.isEmpty {
+            activeProvenance = provenance
+        } else if settlement.settlesActiveRun, !isHistoricalExactReplay, !reducer.workflowRuns.isEmpty {
+            activeProvenance = HCSharedAppData.PreSettledWorkflowProvenance(
+                unresolvedRawRuns: reducer.workflowRuns,
+                fallbackSettledAtMs: store.now().timeIntervalSince1970 * 1000
+            )
         } else if let savedFrozen, !savedFrozen.runs.isEmpty {
-            sourceLiveRuns = savedFrozen.runs
+            activeProvenance = HCSharedAppData.PreSettledWorkflowProvenance(
+                unresolvedRawRuns: savedFrozen.runs,
+                fallbackSettledAtMs: store.now().timeIntervalSince1970 * 1000
+            )
         } else {
-            sourceLiveRuns = []
+            activeProvenance = nil
         }
 
-        if isEligibleTerminal, !sourceLiveRuns.isEmpty {
+        if isEligibleTerminal, let activeProvenance {
             let serverRuns = enriched.workflowRuns ?? []
-            let mergedRuns = Self.mergeAuthoritativeWorkflowRuns(
-                sourceLiveRuns: sourceLiveRuns,
+            let existingMergedRuns = existingExactIdx.flatMap { existingList[$0].workflowRuns } ?? []
+            let reconciled = Self.reconcileProvenanceWorkflowRuns(
+                provenance: activeProvenance,
+                existingMergedRuns: existingMergedRuns,
                 settledFromServer: serverRuns,
-                isInterruptedPartial: message.isInterruptedPartial,
-                nowMs: store.now().timeIntervalSince1970 * 1000
+                isInterruptedPartial: message.isInterruptedPartial
             )
-            if !mergedRuns.isEmpty {
-                enriched = enriched.with { $0.workflowRuns = mergedRuns }
+            if !reconciled.mergedRuns.isEmpty {
+                enriched = enriched.with { $0.workflowRuns = reconciled.mergedRuns }
             }
-            if !Self.allRunsAuthoritativelySettled(sourceLiveRuns: sourceLiveRuns, settledFromServer: serverRuns) {
-                // Keep bounded pre-settlement provenance on the persisted ID until authoritative
-                // terminal workflow statuses arrive on a later WS replay or REST update.
-                storePreSettledWorkflowRuns(
-                    sourceLiveRuns,
+            if !reconciled.remainingUnresolved.isEmpty {
+                storePreSettledWorkflowProvenance(
+                    HCSharedAppData.PreSettledWorkflowProvenance(
+                        unresolvedRawRuns: reconciled.remainingUnresolved,
+                        fallbackSettledAtMs: activeProvenance.fallbackSettledAtMs
+                    ),
                     under: Self.preSettledWorkflowMessageKey(chatJid: chatJid, messageId: message.id)
                 )
             }
-            if let syntheticIdx, preSettledLiveRuns != nil, var list = store.messagesBySessionKey[chatJid],
+            if let syntheticIdx, provenance != nil, var list = store.messagesBySessionKey[chatJid],
                list.indices.contains(syntheticIdx) {
                 list[syntheticIdx] = list[syntheticIdx].with { $0.workflowRuns = nil }
                 store.messagesBySessionKey[chatJid] = list
-            } else if let existingExactIdx, preSettledLiveRuns != nil, var list = store.messagesBySessionKey[chatJid],
+            } else if let existingExactIdx, provenance != nil, var list = store.messagesBySessionKey[chatJid],
                       list.indices.contains(existingExactIdx) {
                 list[existingExactIdx] = list[existingExactIdx].with { $0.workflowRuns = nil }
                 store.messagesBySessionKey[chatJid] = list
@@ -528,7 +568,6 @@ extension SocketEventProjector {
         if !store.sharedData.preSettledSyntheticWorkflowRunsByKey.isEmpty {
             let existingById = Dictionary(rawExisting.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
             let freshById = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-            let nowMs = now.timeIntervalSince1970 * 1000
             var processedTargetIds: Set<String> = []
             for replacement in result.replacedErrorIds where replacement.from.hasPrefix("reply-") {
                 guard let synthetic = existingById[replacement.from],
@@ -548,20 +587,24 @@ extension SocketEventProjector {
                     activeRunId: nil
                 )
                 for cacheKey in candidateKeys {
-                    if let preSettledRuns = takePreSettledWorkflowRuns(forKey: cacheKey), !preSettledRuns.isEmpty {
+                    if let provenance = takePreSettledWorkflowProvenance(forKey: cacheKey),
+                       !provenance.unresolvedRawRuns.isEmpty {
                         let serverRuns = serverMsg.workflowRuns ?? []
-                        let mergedRuns = Self.mergeAuthoritativeWorkflowRuns(
-                            sourceLiveRuns: preSettledRuns,
+                        let reconciled = Self.reconcileProvenanceWorkflowRuns(
+                            provenance: provenance,
+                            existingMergedRuns: [],
                             settledFromServer: serverRuns,
-                            isInterruptedPartial: serverMsg.isInterruptedPartial,
-                            nowMs: nowMs
+                            isInterruptedPartial: serverMsg.isInterruptedPartial
                         )
-                        if !mergedRuns.isEmpty {
-                            reconciledMessages[targetIdx] = reconciledMessages[targetIdx].with { $0.workflowRuns = mergedRuns }
+                        if !reconciled.mergedRuns.isEmpty {
+                            reconciledMessages[targetIdx] = reconciledMessages[targetIdx].with { $0.workflowRuns = reconciled.mergedRuns }
                         }
-                        if !Self.allRunsAuthoritativelySettled(sourceLiveRuns: preSettledRuns, settledFromServer: serverRuns) {
-                            storePreSettledWorkflowRuns(
-                                preSettledRuns,
+                        if !reconciled.remainingUnresolved.isEmpty {
+                            storePreSettledWorkflowProvenance(
+                                HCSharedAppData.PreSettledWorkflowProvenance(
+                                    unresolvedRawRuns: reconciled.remainingUnresolved,
+                                    fallbackSettledAtMs: provenance.fallbackSettledAtMs
+                                ),
                                 under: Self.preSettledWorkflowMessageKey(chatJid: key, messageId: serverMsg.id)
                             )
                         }
@@ -571,22 +614,30 @@ extension SocketEventProjector {
             }
             for serverMsg in fresh where serverMsg.isFromMe && !serverMsg.isSystemMessage && !processedTargetIds.contains(serverMsg.id) {
                 let msgKey = Self.preSettledWorkflowMessageKey(chatJid: key, messageId: serverMsg.id)
-                guard let preSettledRuns = takePreSettledWorkflowRuns(forKey: msgKey), !preSettledRuns.isEmpty,
+                guard let provenance = takePreSettledWorkflowProvenance(forKey: msgKey),
+                      !provenance.unresolvedRawRuns.isEmpty,
                       let targetIdx = reconciledMessages.firstIndex(where: { $0.id == serverMsg.id }) else {
                     continue
                 }
                 let serverRuns = serverMsg.workflowRuns ?? []
-                let mergedRuns = Self.mergeAuthoritativeWorkflowRuns(
-                    sourceLiveRuns: preSettledRuns,
+                let existingMergedRuns = existingById[serverMsg.id]?.workflowRuns ?? []
+                let reconciled = Self.reconcileProvenanceWorkflowRuns(
+                    provenance: provenance,
+                    existingMergedRuns: existingMergedRuns,
                     settledFromServer: serverRuns,
-                    isInterruptedPartial: serverMsg.isInterruptedPartial,
-                    nowMs: nowMs
+                    isInterruptedPartial: serverMsg.isInterruptedPartial
                 )
-                if !mergedRuns.isEmpty {
-                    reconciledMessages[targetIdx] = reconciledMessages[targetIdx].with { $0.workflowRuns = mergedRuns }
+                if !reconciled.mergedRuns.isEmpty {
+                    reconciledMessages[targetIdx] = reconciledMessages[targetIdx].with { $0.workflowRuns = reconciled.mergedRuns }
                 }
-                if !Self.allRunsAuthoritativelySettled(sourceLiveRuns: preSettledRuns, settledFromServer: serverRuns) {
-                    storePreSettledWorkflowRuns(preSettledRuns, under: msgKey)
+                if !reconciled.remainingUnresolved.isEmpty {
+                    storePreSettledWorkflowProvenance(
+                        HCSharedAppData.PreSettledWorkflowProvenance(
+                            unresolvedRawRuns: reconciled.remainingUnresolved,
+                            fallbackSettledAtMs: provenance.fallbackSettledAtMs
+                        ),
+                        under: msgKey
+                    )
                 }
             }
         }

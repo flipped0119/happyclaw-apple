@@ -284,5 +284,19 @@ struct HCWorkflowProjectionBoundaryTests {
         let pausedRun = WorkflowRunSnapshot(taskId: "wf-p", summary: "Paused", status: "paused")
         let mergedPaused = HCWorkflowProjection.merge(live: [failedRun], settled: [pausedRun])
         #expect(mergedPaused.first?.status == "failed")
+
+        // Cold persisted terminal workflow normalizes active/unknown agents to terminal outcome while preserving done agents
+        let coldFailed = WorkflowRunSnapshot(
+            taskId: "wf-cold-fail",
+            summary: "Failed",
+            status: "failed",
+            agents: [
+                WorkflowAgentSnapshot(index: 0, label: "done-ag", state: "done"),
+                WorkflowAgentSnapshot(index: 1, label: "unknown-ag", state: "unknown"),
+                WorkflowAgentSnapshot(index: 2, label: "running-ag", state: "running"),
+            ]
+        )
+        let coldRows = HCWorkflowProjection.project(coldFailed).phases.flatMap(\.agents)
+        #expect(coldRows.map(\.state) == [.done, .failed, .failed])
     }
 }

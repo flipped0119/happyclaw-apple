@@ -338,7 +338,7 @@ extension HappyClawWebSocketClient {
                   let snap = json["snapshot"] as? [String: Any] else {
                 return nil
             }
-            let runId = json["runId"] as? String
+            let runId = (json["runId"] as? String) ?? (json["run_id"] as? String)
             var tools: [StreamSnapshotActiveTool] = []
             if let rawTools = snap["activeTools"] as? [[String: Any]] {
                 for item in rawTools {

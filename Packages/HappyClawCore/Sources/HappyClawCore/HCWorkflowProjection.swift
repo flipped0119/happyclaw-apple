@@ -37,7 +37,13 @@ public enum HCWorkflowProjection {
         let toolUseId = nonBlank(resolvedExtras.toolUseId)
         let errorHeadline = firstNonBlankLine(resolvedExtras.error)
 
-        let projectedAgents = projectAgents(run.agents, agentExtrasById: agentExtrasById, runIsRunning: isRunning, now: normalizedNow)
+        let projectedAgents = projectAgents(
+            run.agents,
+            agentExtrasById: agentExtrasById,
+            runRawStatus: run.status,
+            runOutcome: outcome,
+            now: normalizedNow
+        )
         let phaseGrouping = buildPhaseBlocks(declaredPhases: run.phases, projectedAgents: projectedAgents, runOutcome: outcome)
 
         let doneCount = projectedAgents.reduce(into: 0) { if $1.row.state == .done { $0 += 1 } }
@@ -274,16 +280,32 @@ public enum HCWorkflowProjection {
     private static func projectAgents(
         _ agents: [WorkflowAgentSnapshot],
         agentExtrasById: [String: HCWorkflowAgentExtras],
-        runIsRunning: Bool,
+        runRawStatus: String,
+        runOutcome: HCWorkflowOutcome,
         now: TimeInterval?
     ) -> [ProjectedAgentEntry] {
+        let runIsRunning = runOutcome.isRunning
+        let settleActiveForTerminalRun = hasAuthoritativeTerminalStatus(runRawStatus)
+            && runOutcome != .running
+            && runOutcome != .stalled
         var seenIds: Set<String> = []
         var projected: [ProjectedAgentEntry] = []
         projected.reserveCapacity(agents.count)
 
         for (position, agent) in agents.enumerated() {
             let extras = resolveAgentExtras(for: agent, in: agentExtrasById)
-            let state = HCWorkflowAgentState.normalize(agent.state)
+            let rawState = HCWorkflowAgentState.normalize(agent.state)
+            let state: HCWorkflowAgentState
+            if settleActiveForTerminalRun, rawState.isActive {
+                switch runOutcome {
+                case .completed: state = .done
+                case .stopped: state = .skipped
+                case .failed: state = .failed
+                case .running, .stalled: state = rawState
+                }
+            } else {
+                state = rawState
+            }
             let fallbackNumber = (agent.index >= 0 && agent.index < Int.max) ? (agent.index + 1) : (position + 1)
             let label = collapseToSingleLine(agent.label) ?? nonBlank(agent.agentId) ?? "Agent \(fallbackNumber)"
             let baseId = nonBlank(agent.agentId) ?? "\(agent.index)-\(label)"

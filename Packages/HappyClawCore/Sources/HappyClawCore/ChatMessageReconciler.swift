@@ -281,7 +281,8 @@ public enum ChatMessageReconciler: Sendable {
 
     public static func reconcileIncomingMessage(
         _ message: ChatMessage, into existing: [ChatMessage], currentSyntheticReplyId: String?,
-        pendingOutgoing: [String: PendingOutgoingMessage], sessionKey: String, currentUserId: String?
+        pendingOutgoing: [String: PendingOutgoingMessage], sessionKey: String, currentUserId: String?,
+        allowSingletonSyntheticFallback: Bool = true
     ) -> IncomingReconciliationResult {
         var list = existing
         var replacement: IDReplacement?
@@ -292,7 +293,11 @@ public enum ChatMessageReconciler: Sendable {
             list[index] = mergeMessage(incoming: message, existing: list[index])
         } else if message.isFromMe {
             let terminal = isTerminalAssistantSourceKind(message.sourceKind)
-            if terminal, let index = matchingSyntheticReplyIndex(for: message, in: list) {
+            if terminal, let index = matchingSyntheticReplyIndex(
+                for: message,
+                in: list,
+                allowSingletonFallback: allowSingletonSyntheticFallback
+            ) {
                 let oldId = list[index].id
                 replacement = IDReplacement(from: oldId, to: message.id)
                 list[index] = mergeMessage(incoming: message, existing: list[index])

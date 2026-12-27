@@ -578,5 +578,20 @@ struct WorkflowStreamingModelDecodingTests {
             return
         }
         #expect(snap.taskStates?.first?.workflowRun?.taskId == "wf-arr-7")
+
+        // Snake_case run_id on stream_snapshot is decoded so stale-run fencing rejects mismatched snapshots
+        let snakeRunSnapshot = #"""
+        {
+          "type": "stream_snapshot",
+          "chatJid": "web:main#agent:sess-1",
+          "run_id": "run-old-A",
+          "snapshot": { "partialText": "", "thinkingText": "" }
+        }
+        """#
+        guard case let .streamSnapshot(_, decodedRunId, _) = HappyClawWebSocketClient.parseFrame(snakeRunSnapshot) else {
+            Issue.record("Expected snake run_id .streamSnapshot")
+            return
+        }
+        #expect(decodedRunId == "run-old-A")
     }
 }
