@@ -130,6 +130,28 @@ extension HCWorkflowProjection {
         for extraIdx in removedIndices.reversed() {
             runs.remove(at: extraIdx)
         }
+        // Guarantee unique `taskId` across `runs`: if promotion gave `runs[keepIdx]` the same
+        // canonical `taskId` as another conflicting-runId entry, keep only the winning execution.
+        if let finalTaskId = nonBlank(runs[keepIdx].taskId) {
+            var currentIdx = keepIdx
+            var scanIdx = 0
+            while scanIdx < runs.count {
+                if scanIdx != currentIdx, nonBlank(runs[scanIdx].taskId) == finalTaskId {
+                    let winner = mergePair(
+                        older: runs[scanIdx],
+                        newer: runs[currentIdx],
+                        preferOlderOnBothTerminal: preferOlderOnBothTerminal
+                    )
+                    let survivor = min(currentIdx, scanIdx)
+                    let drop = max(currentIdx, scanIdx)
+                    runs[survivor] = winner
+                    runs.remove(at: drop)
+                    currentIdx = survivor
+                } else {
+                    scanIdx += 1
+                }
+            }
+        }
     }
 
     private static func isProvisionalTaskId(_ run: WorkflowRunSnapshot, resolvedToolUseId: String?) -> Bool {

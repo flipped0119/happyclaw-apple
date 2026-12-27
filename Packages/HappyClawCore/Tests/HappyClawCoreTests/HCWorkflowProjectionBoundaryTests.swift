@@ -383,5 +383,15 @@ struct HCWorkflowProjectionBoundaryTests {
         #expect(oneSided?.count == 1)
         #expect(oneSided?.first?.taskId == "task-link-1")
         #expect(oneSided?.first?.status == "completed")
+
+        // Promotion across conflicting executions resolves taskId collision cleanly (no duplicate ForEach IDs)
+        let provNew = WorkflowRunSnapshot(taskId: "tool-A", runId: "new", summary: "Prov new", status: "running", startTime: 5_000)
+        let canonOld = WorkflowRunSnapshot(taskId: "task-B", runId: "old", summary: "Old B", status: "failed", startTime: 1_000)
+        let linkNew = WorkflowRunSnapshot(taskId: "task-B", runId: "new", summary: "Link new", status: "completed", startTime: 5_000, toolUseId: "tool-A")
+        let resolvedCollision = HCWorkflowProjection.deduplicate([provNew, canonOld, linkNew])
+        #expect(resolvedCollision.count == 1)
+        #expect(resolvedCollision[0].taskId == "task-B")
+        #expect(resolvedCollision[0].runId == "new")
+        #expect(resolvedCollision[0].status == "completed")
     }
 }
