@@ -472,7 +472,7 @@ extension StreamTurnReducer {
             guard WorkflowRunSnapshot.isActiveStatus(run.status) || normalized.isEmpty || normalized == "unknown" else {
                 continue
             }
-            workflowRuns[idx] = run.settled(terminalStatus: "stopped", terminalAgentState: "stopped", at: nowMs)
+            workflowRuns[idx] = run.settled(terminalStatus: "stopped", terminalAgentState: "stopped", at: nowMs, synthetic: true)
         }
     }
 
@@ -494,7 +494,7 @@ extension StreamTurnReducer {
             guard WorkflowRunSnapshot.isActiveStatus(run.status) || normalized.isEmpty || normalized == "unknown" else {
                 continue
             }
-            workflowRuns[idx] = run.settled(terminalStatus: "failed", terminalAgentState: "failed", at: nowMs)
+            workflowRuns[idx] = run.settled(terminalStatus: "failed", terminalAgentState: "failed", at: nowMs, synthetic: true)
         }
     }
 

@@ -116,7 +116,15 @@ public enum ChatMessageReconciler: Sendable {
         }
         let lhsText = lhs.content.trimmingCharacters(in: .whitespacesAndNewlines)
         let rhsText = rhs.content.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !lhsText.isEmpty && lhsText == rhsText
+        if !lhsText.isEmpty && lhsText == rhsText {
+            return true
+        }
+        if let lhsRuns = lhs.workflowRuns, !lhsRuns.isEmpty,
+           let rhsRuns = rhs.workflowRuns, !rhsRuns.isEmpty,
+           HCWorkflowProjection.hasCompatibleWorkflowMatch(lhsRuns, rhsRuns) {
+            return true
+        }
+        return false
     }
 
     public static func mergeMessage(incoming: ChatMessage, existing: ChatMessage) -> ChatMessage {
@@ -386,6 +394,26 @@ public enum ChatMessageReconciler: Sendable {
                 messages: list, syntheticMessage: synthetic, outcome: .mergedIntoUnmatched(existingId: unmatchedId),
                 replacedErrorId: syntheticId == unmatchedId ? nil : IDReplacement(from: syntheticId, to: unmatchedId),
                 syntheticReplyIdUpdate: .unchanged, unmatchedAssistantMessageIdUpdate: .clear,
+                shouldPersistCache: true, shouldRecordLiveArrival: false
+            )
+        }
+
+        // REST-first settlement: if REST already persisted a matching terminal assistant row
+        // after the last user message before `run_finished` / `agent_reply` arrived, merge
+        // directly into that persisted row instead of appending a throwaway synthetic.
+        let lastUserIndex = list.lastIndex(where: { !$0.isFromMe }) ?? -1
+        if let persistedIndex = list.indices.last(where: { idx in
+            idx > lastUserIndex
+                && !list[idx].id.hasPrefix("reply-")
+                && Self.canReplaceSyntheticReply(synthetic: synthetic, incoming: list[idx])
+                && messagesRepresentSameAssistantReply(list[idx], synthetic)
+        }) {
+            let persistedId = list[persistedIndex].id
+            list[persistedIndex] = mergeMessage(incoming: list[persistedIndex], existing: synthetic)
+            return AgentReplyReconciliationResult(
+                messages: list, syntheticMessage: synthetic, outcome: .mergedIntoUnmatched(existingId: persistedId),
+                replacedErrorId: syntheticId == persistedId ? nil : IDReplacement(from: syntheticId, to: persistedId),
+                syntheticReplyIdUpdate: .unchanged, unmatchedAssistantMessageIdUpdate: .unchanged,
                 shouldPersistCache: true, shouldRecordLiveArrival: false
             )
         }

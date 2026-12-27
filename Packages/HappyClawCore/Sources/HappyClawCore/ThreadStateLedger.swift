@@ -432,6 +432,16 @@ public struct ThreadStateLedger: Sendable {
                 replacedSyntheticIds.insert(old.id)
             } else if snap.isFromMe,
                       !tailSynthetics.isEmpty,
+                      let workflowMatch = Self.uniqueWorkflowSyntheticMatch(
+                        for: snap,
+                        in: tailSynthetics,
+                        replaced: replacedSyntheticIds,
+                        canReplace: canReplaceSynthetic
+                      ) {
+                chosen = mergeMessage(snap, workflowMatch)
+                replacedSyntheticIds.insert(workflowMatch.id)
+            } else if snap.isFromMe,
+                      !tailSynthetics.isEmpty,
                       let prefixMatch = Self.uniquePrefixSyntheticMatch(
                         for: snap,
                         in: tailSynthetics,
@@ -609,6 +619,21 @@ public struct ThreadStateLedger: Sendable {
             workflowRuns: HCWorkflowProjection.mergeWorkflowRuns(existing: existing.workflowRuns, incoming: incoming.workflowRuns),
             ingestSequence: incoming.ingestSequence ?? existing.ingestSequence
         )
+    }
+
+    private static func uniqueWorkflowSyntheticMatch(
+        for incoming: ChatMessage,
+        in candidates: [ChatMessage],
+        replaced: Set<String>,
+        canReplace: (ChatMessage, ChatMessage) -> Bool
+    ) -> ChatMessage? {
+        guard let incomingRuns = incoming.workflowRuns, !incomingRuns.isEmpty else { return nil }
+        let matches = candidates.filter { candidate in
+            guard !replaced.contains(candidate.id), canReplace(candidate, incoming),
+                  let candidateRuns = candidate.workflowRuns, !candidateRuns.isEmpty else { return false }
+            return HCWorkflowProjection.hasCompatibleWorkflowMatch(candidateRuns, incomingRuns)
+        }
+        return matches.count == 1 ? matches[0] : nil
     }
 
     private static func uniquePrefixSyntheticMatch(

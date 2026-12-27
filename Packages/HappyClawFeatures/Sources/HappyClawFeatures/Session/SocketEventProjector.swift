@@ -89,16 +89,15 @@ struct SocketEventProjector {
                 let existingExactMessage = existingList.first(where: { $0.id == message.id })
                 let isHistoricalExactReplay: Bool = {
                     guard let existing = existingExactMessage else { return false }
-                    let existingRunId = existing.deliveryRunId ?? existing.turnId
-                    let incomingRunId = message.deliveryRunId ?? message.turnId
-                    // Conflicting persisted run ownership ALWAYS identifies a historical replay.
+                    // Use ONLY deliveryRunId (not turnId) as conclusive run ownership; turnId and
+                    // deliveryRunId are distinct namespaces on HappyClaw server messages.
                     if let activeRunId, !activeRunId.isEmpty,
-                       let existingRunId, !existingRunId.isEmpty,
-                       existingRunId != activeRunId {
+                       let existingDeliveryRunId = existing.deliveryRunId, !existingDeliveryRunId.isEmpty,
+                       existingDeliveryRunId != activeRunId {
                         return true
                     }
                     if let activeRunId, !activeRunId.isEmpty,
-                       existingRunId == activeRunId || incomingRunId == activeRunId {
+                       existing.deliveryRunId == activeRunId || message.deliveryRunId == activeRunId {
                         return false
                     }
                     // Workflow-only REST-first reply matching an active live workflow belongs to the active run.
@@ -552,7 +551,9 @@ struct SocketEventProjector {
 
     /// REST acknowledgements and WebSocket starts can arrive in either order.
     func startRun(chatJid: String, runId: String?) {
+        let reducerIsCurrentlyStreaming = store.reducerBySessionKey[chatJid]?.isStreaming == true
         let previous = store.activeRunIdBySessionKey[chatJid]
+            ?? (reducerIsCurrentlyStreaming ? store.sharedData.systemLastRunIDs[chatJid] : nil)
         if let runId, !runId.isEmpty, store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true { return }
         store.flushPendingStreamDeltas(for: chatJid)
         var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()

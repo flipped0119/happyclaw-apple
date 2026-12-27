@@ -572,4 +572,67 @@ struct StreamingTurnWorkflowSettlementTests {
         #expect(landedB.workflowRuns?.first?.status == "failed")
         #expect(landedB.workflowRuns?.first?.agents.first?.state == "failed")
     }
+
+    @Test("Delayed workflow-only reply matches synthetic A, REST-first before run_finished enriches persisted row, and queued-only reconnect isolates runs")
+    func workflowOnlyMatchingRestBeforeRunFinishedAndQueuedReconnectIsolation() throws {
+        let (store, scene, defaults, suite) = try makeScene()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // 1. Workflow-only run A + queued run B: delayed untagged workflow-only new_message for A settles A, keeps B running
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-wfa"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-only-A", runId: "run-wfa", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-only-A", workflowName: "wf-A", summary: "A", status: "running")
+            )
+        ))
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-wfb"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-only-B", runId: "run-wfb", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-only-B", workflowName: "wf-B", summary: "B", status: "running")
+            )
+        ))
+        let delayedA = ChatMessage(
+            id: "msg-wfa", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "", timestamp: "2026-12-28T00:45:00Z", isFromMe: true,
+            workflowRuns: [WorkflowRunSnapshot(taskId: "wf-only-A", workflowName: "wf-A", summary: "Done A", status: "completed")]
+        )
+        store.handleSocketEvent(.newMessage(chatJid: key, message: delayedA))
+        #expect(scene.activeReducer.isStreaming == true)
+        #expect(scene.activeWorkflowRuns.first?.taskId == "wf-only-B")
+        #expect(scene.activeMessages.contains(where: { $0.id == "msg-wfa" }))
+        #expect(!scene.activeMessages.contains(where: { $0.id == "reply-run-wfa" }))
+
+        // 2. Queued-only active_run_snapshot followed by run-wfc isolates run-wfb's workflows onto reply-run-wfb
+        store.handleSocketEvent(.activeRunSnapshot(runs: [], queuedChatJids: [key], usageLimitWaits: []))
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-wfc"))
+        #expect(scene.activeWorkflowRuns.isEmpty)
+        #expect(scene.activeMessages.first(where: { $0.id == "reply-run-wfb" })?.workflowRuns?.first?.taskId == "wf-only-B")
+
+        // 3. REST-first inserts persisted row (with turnId != deliveryRunId) BEFORE run_finished -> run_finished enriches persisted row directly
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-only-C", runId: "run-wfc", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-only-C", workflowName: "wf-C", summary: "C", status: "running",
+                    phases: [WorkflowPhaseSnapshot(index: 0, title: "Scan", detail: "Rich live phase")]
+                )
+            )
+        ))
+        let restFirstC = ChatMessage(
+            id: "msg-wfc", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "", timestamp: "2026-12-28T00:50:00Z", isFromMe: true,
+            turnId: "input-c", deliveryRunId: "run-wfc",
+            workflowRuns: [WorkflowRunSnapshot(taskId: "wf-only-C", workflowName: "wf-C", summary: "Done C", status: "completed")]
+        )
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [delayedA, restFirstC], hasMore: false, for: key)
+        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-wfc"))
+        let enrichedC = try #require(scene.activeMessages.first(where: { $0.id == "msg-wfc" }))
+        #expect(enrichedC.workflowRuns?.first?.phases.first?.detail == "Rich live phase")
+        #expect(!scene.activeMessages.contains(where: { $0.id == "reply-run-wfc" }))
+    }
 }

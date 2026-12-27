@@ -77,6 +77,31 @@ extension HCWorkflowProjection {
         }
     }
 
+    /// True when two workflow lists share at least one execution-compatible workflow identity
+    /// (`taskId`, `runId`, or provisional `toolUseId` cross-match without conflicting non-blank `runId`s).
+    public static func hasCompatibleWorkflowMatch(
+        _ lhs: [WorkflowRunSnapshot],
+        _ rhs: [WorkflowRunSnapshot]
+    ) -> Bool {
+        guard !lhs.isEmpty, !rhs.isEmpty else { return false }
+        for a in lhs {
+            let aTask = nonBlank(a.taskId)
+            let aRun = nonBlank(a.runId)
+            let aTool = nonBlank(a.toolUseId)
+            for b in rhs {
+                if hasConflictingRunId(a, b) { continue }
+                let bTask = nonBlank(b.taskId)
+                let bRun = nonBlank(b.runId)
+                let bTool = nonBlank(b.toolUseId)
+                if let aTask, aTask == bTask { return true }
+                if let aRun, aRun == bRun { return true }
+                if let aTool, aTool == bTool || aTool == bTask { return true }
+                if let bTool, bTool == aTask { return true }
+            }
+        }
+        return false
+    }
+
     // MARK: Private Merge Helpers
 
     private static func deduplicate(_ runs: [WorkflowRunSnapshot]) -> [WorkflowRunSnapshot] {

@@ -209,6 +209,7 @@ public struct WorkflowAgentSnapshot: Codable, Sendable, Equatable, Identifiable 
         case tokens
         case toolCalls
         case durationMs
+        case inferredTerminalState = "_hcInferredTerminalState"
     }
 
     private enum SnakeKeys: String, CodingKey {
@@ -233,7 +234,7 @@ public struct WorkflowAgentSnapshot: Codable, Sendable, Equatable, Identifiable 
         let decodedIndex = container.decodeLossyInt(forKey: .index)
         index = decodedIndex ?? 0
         hasExplicitIndex = decodedIndex != nil
-        inferredTerminalState = false
+        inferredTerminalState = (try? container.decodeIfPresent(Bool.self, forKey: .inferredTerminalState)) ?? false
         label = (try? container.decodeIfPresent(String.self, forKey: .label)) ?? ""
         phaseIndex = container.decodeLossyInt(forKey: .phaseIndex)
             ?? snake.decodeLossyInt(forKey: .phase_index)
@@ -290,6 +291,9 @@ public struct WorkflowAgentSnapshot: Codable, Sendable, Equatable, Identifiable 
         try container.encodeIfPresent(tokens, forKey: .tokens)
         try container.encodeIfPresent(toolCalls, forKey: .toolCalls)
         try container.encodeIfPresent(durationMs, forKey: .durationMs)
+        if inferredTerminalState {
+            try container.encode(true, forKey: .inferredTerminalState)
+        }
     }
 }
 
@@ -366,6 +370,7 @@ public struct WorkflowRunSnapshot: Codable, Sendable, Equatable, Identifiable {
         case toolUseId
         case phases
         case agents
+        case isSyntheticallySettled = "_hcSyntheticallySettled"
     }
 
     private enum SnakeKeys: String, CodingKey {
@@ -414,7 +419,7 @@ public struct WorkflowRunSnapshot: Codable, Sendable, Equatable, Identifiable {
             ?? (try? snake.decodeIfPresent(String.self, forKey: .tool_use_id))
         phases = (try? container.decodeIfPresent(ResilientArray<WorkflowPhaseSnapshot>.self, forKey: .phases))?.elements ?? []
         agents = (try? container.decodeIfPresent(ResilientArray<WorkflowAgentSnapshot>.self, forKey: .agents))?.elements ?? []
-        isSyntheticallySettled = false
+        isSyntheticallySettled = (try? container.decodeIfPresent(Bool.self, forKey: .isSyntheticallySettled)) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -434,6 +439,9 @@ public struct WorkflowRunSnapshot: Codable, Sendable, Equatable, Identifiable {
         try container.encodeIfPresent(toolUseId, forKey: .toolUseId)
         try container.encode(phases, forKey: .phases)
         try container.encode(agents, forKey: .agents)
+        if isSyntheticallySettled {
+            try container.encode(true, forKey: .isSyntheticallySettled)
+        }
     }
 }
 
