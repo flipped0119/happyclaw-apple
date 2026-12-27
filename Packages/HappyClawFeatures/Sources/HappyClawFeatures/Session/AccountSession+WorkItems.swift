@@ -193,6 +193,34 @@ extension AccountSession {
     }
 
     @discardableResult
+    func followupWorkItem(id: String, message: String, steer: Bool = true) async -> WorkItemsStore.RequestOutcome {
+        guard taskScope.isActive, !isClosed else { return .notSent }
+        let outcome = WorkItemRequestOutcomeBox()
+        let action = taskScope.spawn { [weak self] in
+            guard let self else { return }
+            outcome.value = await self.workItemsStore.followupItem(
+                id: id, message: message, steer: steer, scope: self.taskScope,
+                send: { text, isSteer in
+                    guard self.apiClient != nil else { throw WorkItemsStore.RequestError.disconnected }
+                    return try await self.withManagementClient {
+                        try await $0.followupWorkItem(id: id, message: text, steer: isSteer)
+                    }
+                },
+                refreshDetail: {
+                    try await self.withManagementClient {
+                        try await $0.fetchWorkItemDetail(id: id, includeMessages: true, messageLimit: 10, forceFresh: true)
+                    }
+                }
+            )
+            if outcome.value == .succeeded, !self.isClosed {
+                self.store.showToast(steer ? "已插话引导" : "已排队跟进")
+            }
+        }
+        await action.value
+        return outcome.value
+    }
+
+    @discardableResult
     func actOnWorkItem(_ item: WorkItem, approve: Bool) async -> WorkItemsStore.RequestOutcome {
         await actOnWorkItem(id: item.id, approve: approve)
     }

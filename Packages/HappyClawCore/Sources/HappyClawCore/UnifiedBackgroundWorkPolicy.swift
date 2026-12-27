@@ -284,6 +284,7 @@ public enum UnifiedBackgroundWorkPolicy {
     }
 
     public static func sdkKindLabel(for taskType: String) -> String {
+        if SessionBackgroundTask.isMCPTaskType(taskType) { return SessionBackgroundTask.mcpKindLabel }
         if taskType == "local_bash" { return "命令" }
         if taskType == "monitor" || taskType.hasPrefix("monitor_") { return "监视器" }
         if taskType == "local_workflow" { return "工作流" }
@@ -294,6 +295,7 @@ public enum UnifiedBackgroundWorkPolicy {
     }
 
     public static func sdkKindSymbolName(for taskType: String) -> String {
+        if SessionBackgroundTask.isMCPTaskType(taskType) { return "powerplug" }
         if taskType == "local_bash" { return "terminal" }
         if taskType == "monitor" || taskType.hasPrefix("monitor_") { return "dot.radiowaves.left.and.right" }
         if taskType == "local_workflow" { return "point.3.connected.trianglepath.dotted" }
@@ -379,9 +381,7 @@ public enum UnifiedBackgroundWorkPolicy {
         } else {
             subtitle = nil
         }
-        let resolvedTitle = task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? sdkKindLabel(for: task.taskType)
-            : task.title
+        let resolvedTitle = task.resolvedTitle
         return UnifiedBackgroundItem(
             key: "sdk:\(task.id)",
             kind: .sdk,

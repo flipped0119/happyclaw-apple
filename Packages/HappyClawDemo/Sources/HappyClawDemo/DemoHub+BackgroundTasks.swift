@@ -1,5 +1,6 @@
 import Foundation
 import HappyClawKit
+import HappyClawCore
 
 private struct DemoBackgroundTasksEnvelope: Encodable {
     let tasks: [SessionBackgroundTask]
@@ -7,6 +8,7 @@ private struct DemoBackgroundTasksEnvelope: Encodable {
 
 extension DemoHub {
     static let demoHomeSessionKey = SessionAddress.runtimeJid(workspaceJid: "web:home", sessionId: "main")
+    static let demoRunningMCPTaskId = "demo-bg-mcp-03"
     static let demoRunningBashTaskId = "demo-bg-bash-01"
     static let demoCompletedAgentTaskId = "demo-bg-agent-02"
 
@@ -45,6 +47,11 @@ extension DemoHub {
                 usage: SessionBackgroundTaskUsage(totalTokens: 11_850, toolUses: 5, durationMs: 45_000),
                 subagentType: "Explore",
                 hasSubagentTrace: true
+            ),
+            SessionBackgroundTask(
+                id: demoRunningMCPTaskId, taskType: "mcp_task", title: "", status: .running,
+                startedAt: runningStarted, updatedAt: nowMs,
+                summary: "正在通过原生 MCP 后台任务拉取工具索引…"
             ),
         ]
         return [demoHomeSessionKey: tasks]
@@ -186,5 +193,70 @@ extension DemoHub {
         state.backgroundTaskOutputsByKey = state.backgroundTaskOutputsByKey.filter {
             !$0.key.hasPrefix("\(key)::")
         }
+    }
+
+    func broadcastWorkItemUpdate(_ updated: WorkItem) {
+        if let data = try? JSONEncoder().encode(updated),
+           let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            var frame: [String: Any] = ["type": "work_item_updated", "item": dict]
+            if let jid = updated.workspaceJid { frame["workspaceJid"] = jid }
+            broadcastWSFrame(frame)
+        }
+    }
+
+    static func defaultWorkItemEventsByID() -> [String: [WorkItemEvent]] {
+        let events: [WorkItemEvent] = [
+            .init(id: 1, workItemId: "wi-1", kind: "report", state: "ready",
+                  text: "构建验证通过，等待批准。", createdAt: "2026-12-05T11:25:00Z"),
+            .init(id: 2, workItemId: "wi-2", kind: "ack",
+                  text: "收到 MCP 诊断接口同步任务。", createdAt: "2026-12-05T11:20:00Z"),
+            .init(id: 3, workItemId: "wi-2", kind: "input",
+                  text: "请同时核对 iOS 字段映射。", createdAt: "2026-12-05T11:23:00Z"),
+            .init(id: 4, workItemId: "wi-2", kind: "report", state: "progress",
+                  text: "已获取接口响应，正在核对模型。", createdAt: "2026-12-05T11:28:00Z"),
+            .init(id: 5, workItemId: "wi-3", kind: "report", state: "ready",
+                  text: "用量报表已归档。", createdAt: "2026-12-05T10:15:00Z"),
+            .init(id: 6, workItemId: "wi-4", kind: "report", state: "waiting",
+                  text: "请确认低电量模式下的高亮策略。", createdAt: "2026-12-05T11:20:00Z"),
+        ]
+        return Dictionary(grouping: events, by: \.workItemId)
+    }
+
+    func handleWorkItemFollowupRoute(id: String, url: URL, body: [String: Any]?) -> (Data, HTTPURLResponse) {
+        let text = (body?["message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let steer = (body?["steer"] as? Bool) ?? true
+        var updated: WorkItem?
+        let response = lock.withLock {
+            guard let index = state.workItems.firstIndex(where: { $0.id == id }) else {
+                return jsonError(url, status: 404, message: "Work item not found")
+            }
+            let old = state.workItems[index]
+            guard old.isDelegated else { return jsonError(url, status: 400, message: "仅支持对派发任务跟进") }
+            guard !WorkItemPolicy.isEnded(old) else { return jsonError(url, status: 409, message: "工作项已经结束") }
+            guard !text.isEmpty else { return jsonError(url, status: 400, message: "跟进内容不能为空") }
+            guard text.count <= WorkItemPreviewPolicy.maxFollowupCharacters else {
+                return jsonError(url, status: 400, message: "跟进内容不能超过 4000 字")
+            }
+            let now = isoNow()
+            let item = WorkItem(
+                id: id, title: old.title, status: old.status, workspaceName: old.workspaceName,
+                summary: old.summary, updatedAt: now, workspaceJid: old.workspaceJid, agentId: old.agentId,
+                stage: "working", attention: nil, origin: old.origin, originAgentId: old.originAgentId,
+                endedAt: old.endedAt, seq: old.seq, lastEvidence: old.lastEvidence,
+                evidenceStatus: old.evidenceStatus, artifacts: old.artifacts, originSessionName: old.originSessionName,
+                model: old.model, effort: old.effort, delegationDepth: old.delegationDepth,
+                lastReport: old.lastReport == "blocked" ? "progress" : old.lastReport,
+                outcome: old.outcome, createdAt: old.createdAt
+            )
+            state.workItems[index] = item
+            updated = item
+            let nextId = (state.workItemEventsByID.values.joined().map(\.id).max() ?? 0) + 1
+            state.workItemEventsByID[id, default: []].append(
+                WorkItemEvent(id: nextId, workItemId: id, kind: "input", text: text, createdAt: now)
+            )
+            return encodableOK(url, WorkItemFollowupResponse(item: item, delivery: steer ? .steered : .queued))
+        }
+        if let updated { broadcastWorkItemUpdate(updated) }
+        return response
     }
 }
