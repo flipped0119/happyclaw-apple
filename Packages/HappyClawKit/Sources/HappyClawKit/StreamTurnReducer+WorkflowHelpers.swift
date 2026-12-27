@@ -7,7 +7,7 @@ extension StreamTurnReducer {
     // MARK: - Private Helpers
 
     mutating func recordWorkflowLiveWrite(taskId: String, nowMs: TimeInterval) {
-        let seconds = WorkflowRunSnapshot.normalizedEpochSeconds(nowMs)
+        let seconds = nowMs / 1_000.0
         let writeDate = Date(timeIntervalSince1970: seconds)
         if let prev = workflowLastLiveWriteAt[taskId], prev >= writeDate {
             recordWorkflowActivity(taskId: taskId, epochSeconds: seconds)
@@ -231,17 +231,14 @@ extension StreamTurnReducer {
                 }
                 return incomingRun?.startTime ?? provisional.startTime
             }()
-            let provForCompare = (pRun != nil && pRun == incRun)
-                ? Self.withReconciledStartTime(provisional, startTime: bStart)
-                : provisional
-            let incForCompare = incomingRun.map {
-                (pRun != nil && pRun == incRun) ? Self.withReconciledStartTime($0, startTime: bStart) : $0
-            }
-            let incomingIsOlderThanCanon = incForCompare.map {
-                WorkflowRunSnapshot.isOlderDistinctExecution(existing: canonical, incoming: $0)
-            } ?? false
-            if WorkflowRunSnapshot.isOlderDistinctExecution(existing: canonical, incoming: provForCompare)
-                || incomingIsOlderThanCanon {
+            let bForCompare = WorkflowRunSnapshot(
+                taskId: taskId,
+                runId: effectiveNewRun,
+                summary: provisional.summary,
+                status: provisional.status,
+                startTime: bStart
+            )
+            if WorkflowRunSnapshot.isOlderDistinctExecution(existing: canonical, incoming: bForCompare) {
                 let canonicalToolId = WorkflowRunSnapshot.nonBlank(canonical.toolUseId)
                 workflowRuns.remove(at: provisionalIdx)
                 retireWorkflowRunId(effectiveNewRun, unlessMatching: cRun, startTime: bStart)

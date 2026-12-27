@@ -312,7 +312,17 @@ extension WorkflowRunSnapshot {
             resolvedStatus = "unknown"
         }
 
-        let resolvedStartTime = earliestTimestamp(existing.startTime, incoming.startTime)
+        let resolvedStartTime: TimeInterval? = {
+            let existingRunId = nonBlank(existing.runId)
+            let incomingRunId = nonBlank(incoming.runId)
+            if existingRunId != nil && incomingRunId == nil {
+                return existing.startTime ?? incoming.startTime
+            }
+            if existingRunId == nil && incomingRunId != nil {
+                return incoming.startTime ?? existing.startTime
+            }
+            return earliestTimestamp(existing.startTime, incoming.startTime)
+        }()
 
         let resolvedTaskId = promotedTaskId(
             existingTaskId: existing.taskId,

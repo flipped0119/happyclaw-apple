@@ -587,5 +587,54 @@ struct WorkflowStreamingExecutionIsolationTests {
             nowMs: 6_200
         )
         #expect(rRunIdLessLink.workflowRuns.contains(where: { $0.runId == "exec-D" && $0.status == "running" }))
+
+        // Case 4b: Canonical A@5000 + identified provisional B(startTime: nil) + runId-less link@2000 ->
+        // applies fallback bStart (2000) to B before comparing, so A@5000 stays active and B is retired at 2000.
+        var rNilProvStart = StreamTurnReducer()
+        rNilProvStart.workflowRuns = [
+            WorkflowRunSnapshot(taskId: "wf-np", runId: "exec-A", summary: "A canon", status: "running", startTime: 5_000),
+            WorkflowRunSnapshot(taskId: "tu-np", runId: "exec-B", summary: "B no ts", status: "running", startTime: nil, toolUseId: "tu-np"),
+        ]
+        rNilProvStart.applySnapshot(
+            StreamSnapshotPayload(
+                taskStates: [StreamSnapshotTaskState(
+                    id: "wf-np", title: "Link 2000", status: "failed", taskType: "local_workflow",
+                    workflowRun: WorkflowRunSnapshot(taskId: "wf-np", runId: nil, summary: "Link", status: "failed", startTime: 2_000, toolUseId: "tu-np")
+                )]
+            ),
+            nowMs: 6_000
+        )
+        #expect(rNilProvStart.workflowRuns.count == 1)
+        #expect(rNilProvStart.workflowRuns[0].runId == "exec-A")
+        #expect(rNilProvStart.retiredWorkflowRunIds["exec-B"] == 2_000)
+
+        // Case 4c: Canonical A@5000 + winning provisional B@6000 + runId-less link@2000 ->
+        // promotes B and preserves B.startTime == 6000 through final merge so delayed C@4000 cannot supersede B.
+        var rWinProvPreserve = StreamTurnReducer()
+        rWinProvPreserve.workflowRuns = [
+            WorkflowRunSnapshot(taskId: "wf-wp", runId: "exec-A", summary: "A old", status: "running", startTime: 5_000),
+            WorkflowRunSnapshot(taskId: "tu-wp", runId: "exec-B", summary: "B newest", status: "running", startTime: 6_000, toolUseId: "tu-wp"),
+        ]
+        rWinProvPreserve.applySnapshot(
+            StreamSnapshotPayload(
+                taskStates: [StreamSnapshotTaskState(
+                    id: "wf-wp", title: "Link 2000", status: "running", taskType: "local_workflow",
+                    workflowRun: WorkflowRunSnapshot(taskId: "wf-wp", runId: nil, summary: "Link", status: "running", startTime: 2_000, toolUseId: "tu-wp")
+                )]
+            ),
+            nowMs: 6_500
+        )
+        #expect(rWinProvPreserve.workflowRuns.count == 1)
+        #expect(rWinProvPreserve.workflowRuns[0].runId == "exec-B")
+        #expect(rWinProvPreserve.workflowRuns[0].startTime == 6_000)
+        rWinProvPreserve.apply(
+            StreamEventPayload(
+                eventType: "task_notification", taskId: "wf-wp", taskStatus: "failed", summary: "Delayed C",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-wp", runId: "exec-C", summary: "C old", status: "failed", startTime: 4_000)
+            ),
+            nowMs: 7_000
+        )
+        #expect(rWinProvPreserve.workflowRuns[0].runId == "exec-B")
+        #expect(rWinProvPreserve.workflowRuns[0].status == "running")
     }
 }
