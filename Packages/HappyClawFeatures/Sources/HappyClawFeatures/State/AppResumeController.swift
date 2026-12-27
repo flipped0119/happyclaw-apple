@@ -412,11 +412,12 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     var deletedSessionKeys: [String] = []
                     let commitNow = store.now()
                     for (jid, sessions) in bundled {
+                        let rawPage = snapshot.sessionPagesByWorkspace?[jid]
                         let pageState = SessionListPaging.interpretBundled(
                             sessions: sessions,
-                            page: snapshot.sessionPagesByWorkspace?[jid]
+                            page: rawPage
                         )
-                        let isAuth = snapshot.authoritativeSessionWorkspaces.contains(jid)
+                        let isAuth = snapshot.authoritativeSessionWorkspaces.contains(jid) && !(pageState == nil && rawPage?.hasMore == true)
                         let startedRev = bulkFetch.revisions[jid] ?? 0
                         guard store.applyRefreshedSessionHead(
                             workspaceJid: jid,
@@ -437,7 +438,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                         for stale in sessions where !reconciledIds.contains(stale.id) {
                             deletedSessionKeys.append(SessionAddress.runtimeJid(workspaceJid: jid, sessionId: stale.id))
                         }
-                        if isAuth && pageState == nil {
+                        if isAuth && pageState == nil && rawPage?.hasMore != true {
                             replacedWorkspaceJids.insert(jid)
                         }
                         rowsToCommit.append(contentsOf: reconciled.map {

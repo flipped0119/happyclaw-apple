@@ -324,8 +324,12 @@ extension EventRouter {
                 let isCompletedNewerRemoval = sinceSessionMutationRevision.flatMap { sinceRev in
                     completedRemovalRevisionByKey[row.sessionKey].map { $0 > sinceRev }
                 } ?? false
-                if isPendingRemoval || isCompletedNewerRemoval {
+                if isCompletedNewerRemoval {
                     effectiveDeleted.append(row.sessionKey)
+                } else if isPendingRemoval {
+                    // Suppress stale upsert while removal transaction is in flight without
+                    // independently cascading an uncommitted deletion.
+                    continue
                 } else {
                     kept.append(row)
                 }

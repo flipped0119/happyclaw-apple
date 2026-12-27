@@ -40,12 +40,12 @@ extension AppStore {
                 if let bundledSessions {
                     var replaced: Set<String> = []
                     for (jid, sessions) in bundledSessions {
-                        let state = SessionListPaging.interpretBundled(sessions: sessions, page: snapshot.sessionPagesByWorkspace?[jid])
-                        let isAuth = snapshot.authoritativeSessionWorkspaces.contains(jid)
+                        let rawPage = snapshot.sessionPagesByWorkspace?[jid], state = SessionListPaging.interpretBundled(sessions: sessions, page: rawPage)
+                        let isAuth = snapshot.authoritativeSessionWorkspaces.contains(jid) && !(state == nil && rawPage?.hasMore == true)
                         if self.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: state, sinceAgentStatusRevision: bulkFetch.revisions[jid] ?? 0, headSequence: bulkFetch.headSequence, isAuthoritative: isAuth) {
                             let accepted = SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: jid, rawServerSessions: sessions, sinceAgentStatusRevision: bulkFetch.revisions[jid] ?? 0)
                             self.reconcileServerSessionPins(workspaceJid: jid, sessions: accepted)
-                            if isAuth && state == nil { replaced.insert(jid) }
+                            if isAuth && state == nil && rawPage?.hasMore != true { replaced.insert(jid) }
                         }
                     }
                     self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
@@ -73,8 +73,8 @@ extension AppStore {
                 // SceneSession-persisted UserDefaults when managed by AppEnvironment.
                 var hydratedSessionKeys: Set<String> = []
                 let initialLoadedJids = bundledSessions != nil
-                    ? Set(list.map(\.jid))
-                    : Set([priorityJid].compactMap { $0 })
+                    ? Set(list.map(\.jid).filter { !self.sessionPaging.degradedPagingWorkspaces.contains($0) })
+                    : Set([priorityJid].compactMap { $0 }.filter { !self.sessionPaging.degradedPagingWorkspaces.contains($0) })
                 guard await SceneSession.reconcileSelectionAfterWorkspacesRefresh(
                     store: self,
                     priorityJid: priorityJid,

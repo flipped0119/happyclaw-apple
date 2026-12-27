@@ -720,6 +720,38 @@ struct EventRouterTests {
         let persisted = try await localStore.reader.fetchSessions()
         #expect(persisted.first(where: { $0.session.id == "doomed" }) == nil)
         #expect(router.completedRemovalRevisionByKey.isEmpty)
+
+        // M24: A failed removal transaction (closed store) must NOT record a completed removal,
+        // and a pending removal suppresses stale upserts without cascading an uncommitted deletion.
+        let survivor = SessionInfo(id: "survivor", name: "Survivor", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:02:00Z")
+        try await router.commitWorkspacesAndSessions(
+            workspaces: nil,
+            sessions: [LocalSessionRow(workspaceJid: wsJid, session: survivor, updatedAt: Date())]
+        )
+        let survivorKey = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: "survivor")
+        router.pendingRemovalKeys.insert(survivorKey)
+        router.enqueueWorkspacesAndSessionsCommit(
+            workspaces: nil,
+            sessions: [LocalSessionRow(workspaceJid: wsJid, session: survivor, updatedAt: Date())],
+            sinceSessionMutationRevision: router.currentSessionMutationRevision()
+        )
+        router.pendingRemovalKeys.remove(survivorKey)
+        await router.drainPendingWrites()
+        // Pending removal suppressed the stale upsert without independently deleting `survivor`.
+        #expect((try await localStore.reader.fetchSessions()).contains(where: { $0.session.id == "survivor" }))
+
+        let failedSync = router.beginSessionSyncRevision()
+        try localStore.close()
+        let failRemove = AgentStatusEvent(workspaceJid: wsJid, agentId: "survivor", status: "idle", resultSummary: "__removed__")
+        do {
+            _ = try await router.route(frame: SequencedSocketFrame(event: .agentStatus(failRemove)))
+            Issue.record("Expected closed-store failure")
+        } catch {
+            // Expected failure
+        }
+        #expect(router.pendingRemovalKeys.isEmpty)
+        #expect(router.completedRemovalRevisionByKey[survivorKey] == nil)
+        router.endSessionSyncRevision(failedSync.token)
     }
 }
 

@@ -421,6 +421,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
         // Record WS `agent_status` removal/recreation BEFORE suspending on SQLite commit so any
         // REST snapshot (including one starting while SQLite is suspended) cannot resurrect it.
         var pendingRemovalKeyForThisEvent: String?
+        var removalCommitted = false
         if case let .agentStatus(statusEvent) = event {
             sessionMutationRevision &+= 1
             let sessionKey = SessionAddress.runtimeJid(
@@ -439,7 +440,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
         defer {
             if let key = pendingRemovalKeyForThisEvent {
                 pendingRemovalKeys.remove(key)
-                if !activeSessionSyncRevisions.isEmpty {
+                if removalCommitted && !activeSessionSyncRevisions.isEmpty {
                     completedRemovalRevisionByKey[key] = sessionMutationRevision
                 }
             }
@@ -452,6 +453,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
            let batch = Self.makeWriteBatch(for: event, cursorUpdate: cursorUpdate) {
             try await commitBatchSerialized(batch, on: store)
         }
+        removalCommitted = true
 
         // Advance in-memory cursor/streamId ONLY AFTER SQLite transaction commits.
         if let nextCursor {

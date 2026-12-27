@@ -48,7 +48,7 @@ extension HappyClawAPIClient {
         var authoritative: Set<String> = []
         for (jid, sessions) in bundledSessions where (droppedCounts[jid] ?? 1) == 0 {
             if let page = pages?[jid] {
-                if !page.hasMore && page.total <= sessions.count { authoritative.insert(jid) }
+                if page.hasMore || page.total <= sessions.count { authoritative.insert(jid) }
             } else {
                 authoritative.insert(jid)
             }

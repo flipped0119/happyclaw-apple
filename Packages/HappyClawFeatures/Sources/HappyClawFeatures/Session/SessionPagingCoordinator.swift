@@ -128,6 +128,10 @@ struct SessionPagingBookkeeping {
     /// Workspaces whose actual server response established complete, authoritative coverage
     /// (collection present, zero dropped malformed rows, `hasMore == false`, consistent `total`).
     var serverConfirmedCompleteWorkspaces: Set<String> = []
+    /// Workspaces whose current paging sequence encountered at least one non-authoritative page
+    /// (missing collection or dropped malformed rows), preventing a later terminal page from
+    /// declaring complete coverage until a clean authoritative refresh succeeds.
+    var degradedPagingWorkspaces: Set<String> = []
     /// Bumped whenever a refresh or structural WS removal applies, so a load-more that started
     /// earlier does not merge rows fetched against an outdated offset.
     var refreshEpoch: [String: Int] = [:]
@@ -183,24 +187,28 @@ enum SessionPagingCoordinator {
     ) async throws -> (sessions: [SessionInfo], state: SessionPageState?, isAuthoritative: Bool) {
         var collected: [SessionInfo] = []
         var offset = 0
-        var authoritative = true
+        var decodingClean = true
         for _ in 0..<SessionListPaging.maxPagesPerLoad {
             let limit = SessionListPaging.refreshLimit(loadedCount: minimumCount - collected.count)
             let page = try await client.fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset)
-            if !page.isAuthoritativeSnapshot { authoritative = false }
+            if !page.isAuthoritativeSnapshot { decodingClean = false }
             let window = SessionListPaging.interpret(page, limit: limit, offset: offset)
             if offset == 0 {
                 collected = window.sessions
             } else {
                 collected = SessionListPaging.merge(collected, window.sessions)
             }
-            guard let state = window.state else { return (collected, nil, authoritative) }
+            // Explicit `hasMore == true` must never authorize destructive replacement even when an
+            // oversized page (`sessions.count > limit`) clears UI paging state.
+            guard let state = window.state else {
+                return (collected, nil, decodingClean && !page.hasMore)
+            }
             offset += window.sessions.count
             if collected.count >= minimumCount || window.sessions.isEmpty {
-                return (collected, state, authoritative)
+                return (collected, state, decodingClean)
             }
         }
-        return (collected, SessionPageState(total: max(collected.count + 1, offset), hasMore: true), authoritative)
+        return (collected, SessionPageState(total: max(collected.count + 1, offset), hasMore: true), decodingClean)
     }
 
     @inline(never)
@@ -339,6 +347,14 @@ enum SessionPagingCoordinator {
             if existedBefore && !wasLiveOnly {
                 store.sessionPaging.refreshEpoch[jid, default: 0] += 1
             }
+            // Invalidate any in-flight optimistic pin mutation and tombstone persisted pin state
+            // so a pre-removal pin completion/rollback cannot mutate a same-ID recreated session.
+            let pinKey = "\(jid)#agent:\(event.agentId)"
+            if let existingPin = store.pinnedSessionsByKey[pinKey] {
+                let tombstoneTs = max(store.now().timeIntervalSince1970, existingPin.updatedAt + 0.001)
+                store.pinnedSessionsByKey[pinKey] = SyncedSessionPin(pinned: false, pinnedAt: nil, updatedAt: tombstoneTs)
+                store.saveLocalPinnedSessions()
+            }
         } else if !existedBefore {
             store.sessionPaging.liveOnlySessionIds[jid, default: []].insert(event.agentId)
         }
@@ -447,12 +463,24 @@ enum SessionPagingCoordinator {
         let current = store.sessionsByWorkspace[workspaceJid] ?? []
         let liveOnly = store.sessionPaging.liveOnlySessionIds[workspaceJid] ?? []
         let confirmedCurrent = liveOnly.isEmpty ? current : current.filter { !liveOnly.contains($0.id) }
-        let merged = SessionListPaging.mergeRefreshedHead(
-            current: confirmedCurrent,
-            head: head,
-            headState: state,
-            keepTail: keepTail
-        )
+        if isAuthoritative {
+            store.sessionPaging.degradedPagingWorkspaces.remove(workspaceJid)
+        } else {
+            store.sessionPaging.degradedPagingWorkspaces.insert(workspaceJid)
+        }
+        // When decoding was non-authoritative (missing collection or dropped malformed rows), merge
+        // newly decoded rows into existing confirmed rows instead of replacing/clearing them, so
+        // active window selections and composer state are never wiped by malformed payloads.
+        let merged: [SessionInfo] = if !isAuthoritative {
+            SessionListPaging.merge(confirmedCurrent, head)
+        } else {
+            SessionListPaging.mergeRefreshedHead(
+                current: confirmedCurrent,
+                head: head,
+                headState: state,
+                keepTail: keepTail
+            )
+        }
         let resolvedState: SessionPageState?
         if let state, keepTail, merged.count > head.count {
             if merged.count >= state.total {
@@ -467,7 +495,7 @@ enum SessionPagingCoordinator {
         // can authorize destructive SQLite replacement or sole-session monitor fallback.
         let serverResponseAuthoritativeComplete = isAuthoritative && state == nil
         let serverIds = Set(merged.map(\.id))
-        let preservedLiveOnly = state == nil ? [] : current.filter { liveOnly.contains($0.id) && !serverIds.contains($0.id) }
+        let preservedLiveOnly = (state == nil && isAuthoritative) ? [] : current.filter { liveOnly.contains($0.id) && !serverIds.contains($0.id) }
         let combined = preservedLiveOnly.isEmpty ? merged : SessionOrdering.sort(merged + preservedLiveOnly)
         store.sessionPaging.refreshEpoch[workspaceJid, default: 0] += 1
         applySessionWindow(
@@ -551,11 +579,18 @@ enum SessionPagingCoordinator {
                 guard scope.isActive else { return .skipped }
                 guard epoch == (store.sessionPaging.refreshEpoch[workspaceJid] ?? 0) else { continue }
                 let window = SessionListPaging.interpret(page, limit: limit, offset: offset)
+                if !page.isAuthoritativeSnapshot {
+                    store.sessionPaging.degradedPagingWorkspaces.insert(workspaceJid)
+                }
                 let current = store.sessionsByWorkspace[workspaceJid] ?? []
-                let merged = window.state == nil && offset == 0
+                let merged = window.state == nil && offset == 0 && page.isAuthoritativeSnapshot && !page.hasMore
                     ? window.sessions
                     : SessionListPaging.merge(current, window.sessions)
                 store.sessionPaging.pagedThisRun.insert(workspaceJid)
+                let cumulativeComplete = page.isAuthoritativeSnapshot
+                    && !page.hasMore
+                    && window.state == nil
+                    && !store.sessionPaging.degradedPagingWorkspaces.contains(workspaceJid)
                 applySessionWindow(
                     store: store,
                     workspaceJid: workspaceJid,
@@ -563,7 +598,7 @@ enum SessionPagingCoordinator {
                     state: window.state,
                     sinceAgentStatusRevision: fetch.revision,
                     serverConfirmedIds: Set(window.sessions.map(\.id)),
-                    isAuthoritativeComplete: page.isAuthoritativeSnapshot && window.state == nil
+                    isAuthoritativeComplete: cumulativeComplete
                 )
                 let accepted = acceptedServerSessionsForPinReconciliation(
                     store: store,

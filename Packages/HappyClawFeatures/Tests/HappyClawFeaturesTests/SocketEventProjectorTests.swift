@@ -743,6 +743,31 @@ struct SocketEventProjectorTests {
         #expect(reborn.createdAt == HCISO8601.plain.string(from: fixedDate))
         // Overlay is pruned empty once the active fetch completes.
         #expect(store.sessionPaging.agentStatusOverlay[wsJid] == nil)
+
+        // m22: An in-flight pin mutation started before WS remove+recreate cannot mutate the replacement session.
+        let pinStarted = AsyncStream.makeStream(of: Void.self)
+        let pinRelease = AsyncStream.makeStream(of: Void.self)
+        defer {
+            pinStarted.continuation.finish()
+            pinRelease.continuation.finish()
+        }
+        transport.statusBodyHandler = { _ in
+            pinStarted.continuation.yield(())
+            for await _ in pinRelease.stream { break }
+            return (200, #"{"pinned_at":"2026-12-28T02:00:00Z"}"#)
+        }
+        let pinTask = Task { await store.togglePinSession(workspaceJid: wsJid, session: reborn) }
+        try #require(await awaitBounded(pinStarted.stream))
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: "reborn", status: "idle", resultSummary: "__removed__"
+        )))
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: "reborn", status: "running", name: "Replacement"
+        )))
+        pinRelease.continuation.finish()
+        await pinTask.value
+        let replacement = try #require(store.sessionsByWorkspace[wsJid]?.first(where: { $0.id == "reborn" }))
+        #expect(!replacement.isPinned)
     }
 
     @Test func failedPinRollbackPreservesConcurrentWebSocketUpdatesAndRemovals() async throws {
@@ -1030,6 +1055,36 @@ struct SocketEventProjectorTests {
         #expect(!SessionPagingCoordinator.hasConfirmedCompleteSessionList(store: store, in: wsJid))
         let afterPartialTailMerge = Set((try await localStore.reader.fetchSessions()).map(\.session.id))
         #expect(afterPartialTailMerge.contains("existing-cached"))
+
+        // 2d. Oversized partial `/agents` page (51 rows for limit=50, `hasMore: true`, `total: 100`) must NOT destructively replace SQLite (M22).
+        let oversizedRows = (0..<51).map { idx in
+            #"{"id":"ov-\#(idx)","name":"OV \#(idx)","kind":"conversation","status":"idle","created_at":"2026-12-28T00:00:00Z"}"#
+        }.joined(separator: ",")
+        transport.statusBodyHandler = { request in
+            if request.url?.path.hasSuffix("/agents") == true {
+                return (200, #"{"agents":[\#(oversizedRows)],"total":100,"hasMore":true}"#)
+            }
+            return (200, #"{"messages":[],"hasMore":false,"items":[]}"#)
+        }
+        await store.refreshSessions(workspaceJid: wsJid)
+        await router.drainPendingWrites()
+        #expect(!SessionPagingCoordinator.hasConfirmedCompleteSessionList(store: store, in: wsJid))
+        let afterOversizedPartial = Set((try await localStore.reader.fetchSessions()).map(\.session.id))
+        #expect(afterOversizedPartial.contains("existing-cached"))
+
+        // 2e. All-malformed refresh preserves existing in-memory sessions instead of wiping them (M23).
+        store.sessionsByWorkspace[wsJid] = [
+            SessionInfo(id: "active-conv", name: "Active", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:10:00Z"),
+        ]
+        transport.statusBodyHandler = { request in
+            if request.url?.path.hasSuffix("/agents") == true {
+                return (200, #"{"agents":[{"bad":true}],"total":1,"hasMore":false}"#)
+            }
+            return (200, #"{"messages":[],"hasMore":false,"items":[]}"#)
+        }
+        await store.refreshSessions(workspaceJid: wsJid)
+        #expect(store.sessionsByWorkspace[wsJid]?.contains(where: { $0.id == "active-conv" }) == true)
+        #expect(!SessionPagingCoordinator.hasConfirmedCompleteSessionList(store: store, in: wsJid))
 
         // 3. Legitimate empty authoritative `/agents` response (`agents: []`, `total: 0`, `hasMore: false`) DOES prune obsolete rows.
         transport.statusBodyHandler = { request in
