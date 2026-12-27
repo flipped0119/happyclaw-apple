@@ -176,6 +176,10 @@ extension SocketEventProjector {
         if let reducer = store.reducerBySessionKey[chatJid], reducer.isStreaming || reducer.isInterrupted {
             return store.sharedData.reducerOwnerRunIdBySessionKey[chatJid]
         }
+        if let frozenRunId = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid]?.runId,
+           !frozenRunId.isEmpty {
+            return frozenRunId
+        }
         return nil
     }
 

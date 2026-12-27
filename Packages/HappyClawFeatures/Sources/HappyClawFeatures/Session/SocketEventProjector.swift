@@ -157,7 +157,10 @@ struct SocketEventProjector {
                     ) {
                         return true
                     }
-                    guard activeReducerSnapshot?.isStreaming == true || (activeRunId?.isEmpty == false),
+                    guard activeReducerSnapshot?.isStreaming == true
+                            || activeReducerSnapshot?.isInterrupted == true
+                            || !ownedLiveWorkflows.isEmpty
+                            || (activeRunId?.isEmpty == false),
                           let syntheticIdx = ChatMessageReconciler.matchingSyntheticReplyIndex(
                               for: message, in: existingList, allowSingletonFallback: false
                           ) else {

@@ -748,6 +748,7 @@ struct StreamingTurnWorkflowQueuedTests {
             )
         ))
         store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "status", statusText: "interrupted", runId: "run-wf-D-frozen")))
+        store.handleSocketEvent(.activeRunSnapshot(runs: [], queuedChatJids: [key], usageLimitWaits: []))
         var legacyResetD = store.reducerBySessionKey[key] ?? StreamTurnReducer()
         legacyResetD.reset()
         store.reducerBySessionKey[key] = legacyResetD
@@ -760,5 +761,33 @@ struct StreamingTurnWorkflowQueuedTests {
         let synAAfterFrozenRest = try #require(scene.activeMessages.first(where: { $0.id == "reply-text-A" }))
         #expect(synAAfterFrozenRest.workflowRuns == nil)
         #expect(scene.activeMessages.first(where: { $0.id == "msg-D-frozen" })?.workflowRuns?.map(\.taskId) == ["wf-D-frozen"])
+        // Subsequent sparse WS replay inherits frozen backup's runId even after queued-only snapshot + legacy reset
+        store.handleSocketEvent(.newMessage(chatJid: key, message: restDFrozen.with { $0.workflowRuns = nil }))
+        #expect(scene.activeMessages.first(where: { $0.id == "msg-D-frozen" })?.deliveryRunId == "run-wf-D-frozen")
+
+        // 12. Untagged frozen workflow B is protected from a delayed sparse reply matching earlier synthetic A's turnId
+        let synTurnA = ChatMessage(
+            id: "reply-turn-A", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Turn A", timestamp: futureTs, isFromMe: true, turnId: "turn-A-only"
+        )
+        store.messagesBySessionKey[key] = [synTurnA]
+        store.syntheticReplyIdBySessionKey[key] = synTurnA.id
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: nil))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-untagged-frozen-B", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-untagged-frozen-B", workflowName: "B", summary: "B", status: "running")
+            )
+        ))
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "status", statusText: "interrupted")))
+        let delayedSparseTurnA = ChatMessage(
+            id: "msg-turn-A", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Turn A", timestamp: futureTs, isFromMe: true, turnId: "turn-A-only"
+        )
+        store.handleSocketEvent(.newMessage(chatJid: key, message: delayedSparseTurnA))
+        #expect(scene.activeReducer.isInterrupted == true)
+        #expect(scene.activeWorkflowRuns.map(\.taskId) == ["wf-untagged-frozen-B"])
+        #expect(scene.activeMessages.first(where: { $0.id == "msg-turn-A" })?.workflowRuns == nil)
     }
 }
