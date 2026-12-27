@@ -203,20 +203,20 @@ extension HCWorkflowProjection {
             return (runId: rId, run: merged, preferOlder: allPreferOlder, aliases: aliases)
         }
 
-        // Reconcile unattributed linking snapshots into timestamp-less provisional executions BEFORE
-        // comparing distinct executions so an authoritative linking startTime participates in ordering.
+        // Attribute uniquely tool-matched unattributed records to their execution (and reconcile
+        // task-only linking timestamps into timestamp-less buckets) BEFORE selecting the winner so
+        // losing executions' metadata/failures cannot leak onto the winning execution.
         var consumedUnattributed = Set<Int>()
         for (uIdx, uEntry) in unattributed.enumerated() {
-            guard uEntry.run.authoritativeStartTime != nil else { continue }
             let linkToolId = nonBlank(uEntry.run.toolUseId)
             let linkTaskId = nonBlank(uEntry.run.taskId)
             let toolMatches = linkToolId.map { toolId in
                 buckets.indices.filter { buckets[$0].aliases.contains(toolId) }
             } ?? []
             let targetIdx: Int?
-            if toolMatches.count == 1, buckets[toolMatches[0]].run.authoritativeStartTime == nil {
+            if toolMatches.count == 1 {
                 targetIdx = toolMatches[0]
-            } else if let linkTaskId {
+            } else if uEntry.run.authoritativeStartTime != nil, let linkTaskId {
                 let taskMatches = buckets.indices.filter {
                     buckets[$0].aliases.contains(linkTaskId) && buckets[$0].run.authoritativeStartTime == nil
                 }
