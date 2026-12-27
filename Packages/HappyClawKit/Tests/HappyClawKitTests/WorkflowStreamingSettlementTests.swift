@@ -425,6 +425,37 @@ struct WorkflowStreamingSettlementTests {
         #expect(snapOlder.workflowRuns.first(where: { $0.taskId == "wf-fresh-canon" })?.runId == "exec-new-2")
         #expect(snapOlder.workflowRuns.first(where: { $0.taskId == "wf-fresh-canon" })?.status == "running")
 
+        // Snapshot replacing older execution retires its toolUseId, AND linking provisional B against canonical A collapses to 1 clean B entry
+        var snapRetire = StreamTurnReducer()
+        snapRetire.workflowRuns = [
+            WorkflowRunSnapshot(taskId: "wf-sr", runId: "exec-A", summary: "Old A", status: "failed", startTime: 1_000, error: "Old boom", toolUseId: "tu-A"),
+            WorkflowRunSnapshot(taskId: "tu-B", runId: nil, summary: "Prov B", status: "running", startTime: 5_000, toolUseId: "tu-B"),
+        ]
+        snapRetire.applySnapshot(
+            StreamSnapshotPayload(
+                taskStates: [
+                    StreamSnapshotTaskState(
+                        id: "wf-sr", title: "New B", status: "running", taskType: "local_workflow",
+                        workflowRun: WorkflowRunSnapshot(
+                            taskId: "wf-sr", runId: "exec-B", summary: "Running B", status: "running",
+                            startTime: 5_000, toolUseId: "tu-B"
+                        )
+                    ),
+                ]
+            ),
+            nowMs: 5_500
+        )
+        #expect(snapRetire.workflowRuns.count == 1)
+        #expect(snapRetire.workflowRuns[0].taskId == "wf-sr")
+        #expect(snapRetire.workflowRuns[0].runId == "exec-B")
+        #expect(snapRetire.workflowRuns[0].error == nil)
+        // Delayed sparse notification carrying retired tu-A + reused wf-sr must be rejected
+        snapRetire.apply(
+            StreamEventPayload(eventType: "task_notification", toolUseId: "tu-A", taskId: "wf-sr", taskStatus: "failed", summary: "Old A fail"),
+            nowMs: 6_000
+        )
+        #expect(snapRetire.workflowRuns[0].status == "running")
+
         // After provisional toolUseId -> canonical taskId promotion, sparse notification carrying only provisional ID in taskId still matches
         var promoSparse = StreamTurnReducer()
         promoSparse.apply(

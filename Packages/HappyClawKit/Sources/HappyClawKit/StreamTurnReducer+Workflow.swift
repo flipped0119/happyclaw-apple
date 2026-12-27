@@ -115,6 +115,7 @@ extension StreamTurnReducer {
         coalesceProvisionalAndCanonicalRunsIfNeeded(
             taskId: resolvedTaskId,
             toolUseId: resolvedToolUseId,
+            incomingRunId: event.workflowRun?.runId,
             nowMs: nowMs
         )
         var existingIndex = findWorkflowRunIndex(taskId: resolvedTaskId, toolUseId: resolvedToolUseId)
@@ -461,6 +462,7 @@ extension StreamTurnReducer {
             coalesceProvisionalAndCanonicalRunsIfNeeded(
                 taskId: incoming.taskId,
                 toolUseId: incoming.toolUseId,
+                incomingRunId: incoming.runId,
                 nowMs: nowMs
             )
             if let idx = findWorkflowRunIndex(taskId: incoming.taskId, toolUseId: incoming.toolUseId) {
@@ -487,6 +489,13 @@ extension StreamTurnReducer {
                         fallbackToolUseId: nil,
                         nowMs: nowMs
                     )
+                }
+                if let prevRunId = WorkflowRunSnapshot.nonBlank(workflowRuns[idx].runId),
+                   let nextRunId = WorkflowRunSnapshot.nonBlank(merged.runId),
+                   prevRunId != nextRunId,
+                   let oldToolId = WorkflowRunSnapshot.nonBlank(workflowRuns[idx].toolUseId),
+                   oldToolId != WorkflowRunSnapshot.nonBlank(merged.toolUseId) {
+                    retiredWorkflowToolUseIds.insert(oldToolId)
                 }
                 workflowRuns[idx] = merged
                 if previousTaskId != merged.taskId {
@@ -632,6 +641,7 @@ extension StreamTurnReducer {
     private mutating func coalesceProvisionalAndCanonicalRunsIfNeeded(
         taskId: String,
         toolUseId: String?,
+        incomingRunId: String? = nil,
         nowMs: TimeInterval
     ) {
         guard let toolUseId, !toolUseId.isEmpty, toolUseId != taskId,
@@ -642,12 +652,46 @@ extension StreamTurnReducer {
         }
         let canonical = workflowRuns[canonicalIdx]
         let provisional = workflowRuns[provisionalIdx]
-        // Only coalesce compatible executions (never combine two distinct non-blank runIds).
-        if let cRun = WorkflowRunSnapshot.nonBlank(canonical.runId),
-           let pRun = WorkflowRunSnapshot.nonBlank(provisional.runId),
-           cRun != pRun {
+        let cRun = WorkflowRunSnapshot.nonBlank(canonical.runId)
+        let pRun = WorkflowRunSnapshot.nonBlank(provisional.runId)
+        let incRun = WorkflowRunSnapshot.nonBlank(incomingRunId)
+
+        // When canonical belongs to execution A while incoming/provisional belong to a distinct
+        // superseding execution B, drop canonical A cleanly (retiring its toolUseId) and promote
+        // provisional B to `taskId` without merging any of A's fields into B.
+        if let cRun, let effectiveNewRun = incRun ?? pRun, cRun != effectiveNewRun {
+            if let pRun, let incRun, pRun != incRun { return }
+            if let oldToolId = WorkflowRunSnapshot.nonBlank(canonical.toolUseId), oldToolId != toolUseId {
+                retiredWorkflowToolUseIds.insert(oldToolId)
+            }
+            let promotedProvisional = WorkflowRunSnapshot(
+                taskId: taskId,
+                runId: pRun ?? incRun,
+                workflowName: provisional.workflowName,
+                summary: provisional.summary,
+                status: provisional.status,
+                startTime: provisional.startTime,
+                completedAt: provisional.completedAt,
+                durationMs: provisional.durationMs,
+                agentCount: provisional.agentCount,
+                totalTokens: provisional.totalTokens,
+                totalToolCalls: provisional.totalToolCalls,
+                error: provisional.error,
+                toolUseId: toolUseId,
+                phases: provisional.phases,
+                agents: provisional.agents,
+                isSyntheticallySettled: provisional.isSyntheticallySettled
+            )
+            let keepIdx = min(canonicalIdx, provisionalIdx)
+            let dropIdx = max(canonicalIdx, provisionalIdx)
+            workflowRuns[keepIdx] = promotedProvisional
+            workflowRuns.remove(at: dropIdx)
+            if provisional.taskId != taskId {
+                migrateWorkflowLiveWriteFence(from: provisional.taskId, to: taskId)
+            }
             return
         }
+
         let merged = WorkflowRunSnapshot.merge(
             existing: provisional,
             incoming: canonical,
