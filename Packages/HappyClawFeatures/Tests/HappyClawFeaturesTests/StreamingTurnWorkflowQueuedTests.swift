@@ -728,10 +728,37 @@ struct StreamingTurnWorkflowQueuedTests {
         let keptSynAAfterRest = try #require(scene.activeMessages.first(where: { $0.id == "reply-text-A" }))
         #expect(keptSynAAfterRest.deliveryRunId == "run-text-A")
         #expect(keptSynAAfterRest.workflowRuns == nil)
-        store.handleSocketEvent(.newMessage(chatJid: key, message: restCWithSameText))
+        // Subsequent SPARSE WS replay (omitting workflowRuns) still inherits active deliveryRunId onto persisted row
+        let sparseWsC = restCWithSameText.with { $0.workflowRuns = nil }
+        store.handleSocketEvent(.newMessage(chatJid: key, message: sparseWsC))
         #expect(scene.activeReducer.isStreaming == false)
         let landedRestC = try #require(scene.activeMessages.first(where: { $0.id == "msg-C-rest-same-text" }))
         #expect(landedRestC.deliveryRunId == "run-wf-C-rest")
         #expect(landedRestC.workflowRuns?.map(\.taskId) == ["wf-C-rest"])
+
+        // 11. Frozen backup ownership after legacy reducer reset prevents REST page from attaching frozen workflow to text-only synthetic A
+        store.messagesBySessionKey[key] = [textOnlySynA]
+        store.syntheticReplyIdBySessionKey[key] = textOnlySynA.id
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-wf-D-frozen"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-D-frozen", runId: "run-wf-D-frozen", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-D-frozen", workflowName: "D", summary: "D", status: "running")
+            )
+        ))
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "status", statusText: "interrupted", runId: "run-wf-D-frozen")))
+        var legacyResetD = store.reducerBySessionKey[key] ?? StreamTurnReducer()
+        legacyResetD.reset()
+        store.reducerBySessionKey[key] = legacyResetD
+        let restDFrozen = ChatMessage(
+            id: "msg-D-frozen", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Done", timestamp: futureTs, isFromMe: true,
+            workflowRuns: [WorkflowRunSnapshot(taskId: "wf-D-frozen", workflowName: "D", summary: "Stopped", status: "stopped")]
+        )
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [restDFrozen], hasMore: false, for: key)
+        let synAAfterFrozenRest = try #require(scene.activeMessages.first(where: { $0.id == "reply-text-A" }))
+        #expect(synAAfterFrozenRest.workflowRuns == nil)
+        #expect(scene.activeMessages.first(where: { $0.id == "msg-D-frozen" })?.workflowRuns?.map(\.taskId) == ["wf-D-frozen"])
     }
 }

@@ -158,6 +158,17 @@ extension SocketEventProjector {
         }
     }
 
+    /// Active or frozen-backup workflow runs owned by the session's in-flight/interrupted turn
+    /// (survives legacy `AppStore.scheduleInterruptFallback` reducer resets until the independent fallback settles).
+    func activeOrFrozenWorkflowRuns(for chatJid: String) -> [WorkflowRunSnapshot] {
+        if let reducer = store.reducerBySessionKey[chatJid],
+           reducer.isStreaming || reducer.isInterrupted,
+           !reducer.workflowRuns.isEmpty {
+            return reducer.workflowRuns
+        }
+        return store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid]?.runs ?? []
+    }
+
     /// Active server-issued run ID owning the session's live or frozen-interrupted turn,
     /// falling back to the retained reducer owner across queued-only `active_run_snapshot` frames.
     func effectiveActiveRunId(for chatJid: String) -> String? {
@@ -384,9 +395,7 @@ extension SocketEventProjector {
             activeRunId: effectiveActiveRunId(for: key),
             isActiveStreaming: activeReducer?.isStreaming == true || activeReducer?.isInterrupted == true
         )
-        let activeWorkflowRunsForOwnership = (activeReducer?.isStreaming == true || activeReducer?.isInterrupted == true)
-            ? (activeReducer?.workflowRuns ?? [])
-            : []
+        let activeWorkflowRunsForOwnership = activeOrFrozenWorkflowRuns(for: key)
         let result = ChatMessageReconciler.reconcileLatestMessagesPage(
             fresh: fresh, hasMore: hasMore, existing: rawExisting, sessionKey: key,
             ledger: &store.sharedData.threadLedger, requestedAt: ticket?.requestedAt ?? now, now: now,

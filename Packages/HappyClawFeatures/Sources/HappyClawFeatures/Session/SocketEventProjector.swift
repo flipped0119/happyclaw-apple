@@ -87,6 +87,7 @@ struct SocketEventProjector {
             } else if message.isFromMe {
                 let activeReducerSnapshot = store.reducerBySessionKey[chatJid]
                 let activeRunId = effectiveActiveRunId(for: chatJid)
+                let ownedLiveWorkflows = activeOrFrozenWorkflowRuns(for: chatJid)
                 let existingList = store.messagesBySessionKey[chatJid] ?? []
                 let existingExactMessage = existingList.first(where: { $0.id == message.id })
                 let isHistoricalExactReplay: Bool = {
@@ -102,14 +103,14 @@ struct SocketEventProjector {
                        existing.deliveryRunId == activeRunId || message.deliveryRunId == activeRunId {
                         return false
                     }
-                    // Workflow-only REST-first reply matching an active live workflow belongs to the active run,
+                    // Workflow-only REST-first reply matching an active/frozen workflow belongs to the active run,
                     // while explicitly conflicting workflow identities prove a historical replay.
-                    if let activeRuns = activeReducerSnapshot?.workflowRuns, !activeRuns.isEmpty {
+                    if !ownedLiveWorkflows.isEmpty {
                         let candidateRuns = (existing.workflowRuns ?? []) + (message.workflowRuns ?? [])
-                        if activeRuns.contains(where: { WorkflowSubagentRunsView.matchingRun(for: $0, in: candidateRuns) != nil }) {
+                        if ownedLiveWorkflows.contains(where: { WorkflowSubagentRunsView.matchingRun(for: $0, in: candidateRuns) != nil }) {
                             return false
                         }
-                        if HCWorkflowProjection.hasConflictingWorkflowIdentities(activeRuns, candidateRuns) {
+                        if HCWorkflowProjection.hasConflictingWorkflowIdentities(ownedLiveWorkflows, candidateRuns) {
                             return true
                         }
                     }
@@ -130,14 +131,15 @@ struct SocketEventProjector {
                 let hasPendingForeignSynthetic = Self.hasPendingForeignSynthetic(
                     in: existingList,
                     activeRunId: activeRunId,
-                    isActiveStreaming: activeReducerSnapshot?.isStreaming == true || activeReducerSnapshot?.isInterrupted == true
+                    isActiveStreaming: activeReducerSnapshot?.isStreaming == true
+                        || activeReducerSnapshot?.isInterrupted == true
+                        || !ownedLiveWorkflows.isEmpty
                 )
                 let matchesActiveLiveWorkflow: Bool = {
-                    guard let activeRuns = activeReducerSnapshot?.workflowRuns, !activeRuns.isEmpty,
-                          let msgRuns = message.workflowRuns, !msgRuns.isEmpty else {
-                        return false
-                    }
-                    return HCWorkflowProjection.hasCompatibleWorkflowMatch(activeRuns, msgRuns)
+                    guard !ownedLiveWorkflows.isEmpty else { return false }
+                    let candidateRuns = (message.workflowRuns ?? []) + (existingExactMessage?.workflowRuns ?? [])
+                    guard !candidateRuns.isEmpty else { return false }
+                    return HCWorkflowProjection.hasCompatibleWorkflowMatch(ownedLiveWorkflows, candidateRuns)
                 }()
                 let matchesEarlierSyntheticForDifferentTurn: Bool = {
                     guard !isHistoricalExactReplay,
@@ -150,7 +152,7 @@ struct SocketEventProjector {
                     // conflicting workflow identities or a positive match against a pending
                     // synthetic proves this delayed reply belongs to an earlier turn.
                     if HCWorkflowProjection.hasConflictingWorkflowIdentities(
-                        activeReducerSnapshot?.workflowRuns,
+                        ownedLiveWorkflows,
                         message.workflowRuns
                     ) {
                         return true
