@@ -1,6 +1,9 @@
 import Foundation
 
 extension StreamTurnReducer {
+    private static let maxPendingWorkflowTaskIds = 64
+    private static let maxPendingEventsPerTaskId = 8
+
     // MARK: - Private Helpers
 
     mutating func recordWorkflowLiveWrite(taskId: String, nowMs: TimeInterval) {

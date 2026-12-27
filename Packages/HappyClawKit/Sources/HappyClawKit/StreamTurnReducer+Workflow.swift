@@ -6,9 +6,6 @@ struct PendingWorkflowTaskEvent: Sendable, Equatable {
 }
 
 extension StreamTurnReducer {
-    private static let maxPendingWorkflowTaskIds = 64
-    private static let maxPendingEventsPerTaskId = 8
-
     /// Task IDs currently projected as first-class `WorkflowRunSnapshot` cards in this turn.
     public var workflowRunTaskIds: Set<String> {
         Set(workflowRuns.map(\.taskId))
