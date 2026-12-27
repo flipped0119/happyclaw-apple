@@ -140,7 +140,7 @@ struct PlatformHubView: View {
         HStack {
             Label("待处理收件箱", systemImage: "tray")
             Spacer()
-            Text("\(store.pendingInboxBadgeCount)").monospacedDigit()
+            Text("\(PendingInbox.badgeText(for: store.pendingInboxBadgeCount) ?? "0")").monospacedDigit()
         }
         // 合成一个元素：否则标签会落到图标、文字和数字上各读一遍。
         .accessibilityElement(children: .ignore)

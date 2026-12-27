@@ -30,8 +30,37 @@ final class WorkspaceMemoryScreenModel {
     @ObservationIgnored private var dreamRequestID: UUID?
     @ObservationIgnored private var dreamUnavailable = false
 
+    enum DreamActionKind { case updatingConfig, previewing, running, undoing }
+
+    private(set) var activeDreamAction: DreamActionKind?
+    var isMutatingDream: Bool { activeDreamAction != nil }
+    private(set) var dreamActionNotice: String?
+    private(set) var dreamActionError: String?
+    private(set) var blockedRun: MemoryDreamRunRecord?
+    var dryRunPreview: MemoryDreamRunResult?
+    private weak var dreamAccount: AccountSession?
+    private var writesDenied = false
+    @ObservationIgnored private var mutationID: UUID?
+
+    var canWriteDream: Bool {
+        guard !writesDenied, dreamStatus != nil, let target else { return false }
+        return dreamAccount?.canManageWorkspaceMemoryDream(workspaceJid: target.workspaceJid) == true
+    }
+
+    var latestUndoableRun: MemoryDreamRunRecord? {
+        dreamStatus?.runs.first { $0.status == .changed && $0.undoState == .available }
+    }
+
     private func resetForTarget(_ nextTarget: Target?) {
         target = nextTarget
+        mutationID = nil
+        activeDreamAction = nil
+        dreamAccount = nil
+        writesDenied = false
+        dreamActionError = nil
+        dreamActionNotice = nil
+        dryRunPreview = nil
+        blockedRun = nil
         requestID = nil
         items = []
         isLoading = false
@@ -111,6 +140,8 @@ final class WorkspaceMemoryScreenModel {
                 forceFresh: true
             )
             guard dreamRequestID == request, target == currentTarget, account.taskScope.isActive else { return }
+            guard !Task.isCancelled else { return }
+            dreamAccount = account
             dreamStatus = fetched
             dreamUnavailable = (fetched == nil)
         } catch is CancellationError {
@@ -120,6 +151,131 @@ final class WorkspaceMemoryScreenModel {
             // Non-blocking degradation: never overwrite `errorMessage` for the main memory list.
             if dreamStatus == nil {
                 dreamUnavailable = false
+            }
+        }
+    }
+
+    func updateDreamConfig(for account: AccountSession?, workspaceJid: String?,
+                           enabled: Bool? = nil, mode: MemoryDreamMode? = nil) async {
+        await mutate(.updatingConfig, account, workspaceJid) { account, jid in
+            .config(try await account.updateWorkspaceMemoryDreamConfig(workspaceJid: jid, enabled: enabled, mode: mode))
+        }
+    }
+
+    func previewDream(for account: AccountSession?, workspaceJid: String?) async {
+        await mutate(.previewing, account, workspaceJid) { account, jid in
+            .run(try await account.runWorkspaceMemoryDream(workspaceJid: jid, dryRun: true))
+        }
+    }
+
+    func runDreamNow(for account: AccountSession?, workspaceJid: String?, allowHighChurn: Bool = false) async {
+        await mutate(.running, account, workspaceJid) { account, jid in
+            .run(try await account.runWorkspaceMemoryDream(workspaceJid: jid, allowHighChurn: allowHighChurn))
+        }
+    }
+
+    func undoDreamRun(runId: String, for account: AccountSession?, workspaceJid: String?) async {
+        await mutate(.undoing, account, workspaceJid) { account, jid in
+            .undo(try await account.undoWorkspaceMemoryDreamRun(workspaceJid: jid, runId: runId))
+        }
+    }
+
+    private enum Response {
+        case config(MemoryDreamConfig)
+        case run(MemoryDreamRunResult)
+        case undo(MemoryDreamUndoResult)
+    }
+
+    private func mutate(_ kind: DreamActionKind, _ account: AccountSession?, _ workspaceJid: String?,
+                        perform: (AccountSession, String) async throws -> Response) async {
+        guard !Task.isCancelled, !isMutatingDream, canWriteDream, let account, account === dreamAccount,
+              let jid = workspaceJid, let target, target == Target(account: account, workspaceJid: jid) else { return }
+        let token = UUID()
+        mutationID = token
+        activeDreamAction = kind
+        dreamActionNotice = nil
+        dreamActionError = nil
+        blockedRun = nil
+        dryRunPreview = nil
+        defer {
+            if mutationID == token {
+                activeDreamAction = nil
+                mutationID = nil
+            }
+        }
+
+        do {
+            let response = try await perform(account, jid)
+            guard !Task.isCancelled, mutationID == token, account.taskScope.isActive else { return }
+            switch response {
+            case .config(let config):
+                guard let status = dreamStatus else { return }
+                // An earlier status request may still carry the pre-PATCH config.
+                dreamRequestID = nil
+                isLoadingDreamStatus = false
+                dreamStatus = WorkspaceMemoryDreamStatus(workspaceJid: jid, config: config, state: status.state,
+                                                         metrics: status.metrics, runs: status.runs)
+                dreamActionNotice = "已更新自动整理设置"
+                return
+            case .undo(let result):
+                dreamActionNotice = "已撤回整理，恢复 \(result.restoredCount) 条记忆"
+            case .run(let result):
+                if result.skipped {
+                    dreamActionNotice = result.skipReason.flatMap(MemoryAutoDreamBannerPresentation.localizedGateReason)
+                        ?? "已跳过本次整理"
+                    return
+                }
+                if let run = result.run, run.status == .blocked {
+                    blockedRun = run
+                    let reason = run.reason == "circuit_breaker" ? nil : run.reason
+                    dreamActionError = "变动过大，已触发保护。\(reason ?? "请先预览并审阅变更。")"
+                    await loadDreamStatus(for: account, workspaceJid: jid, force: true)
+                    return
+                }
+                if result.run?.status == .failed {
+                    dreamActionError = result.run?.reason ?? "整理失败，请稍后重试"
+                    await loadDreamStatus(for: account, workspaceJid: jid, force: true)
+                    return
+                }
+                if kind == .previewing {
+                    dryRunPreview = result
+                    return
+                }
+                guard result.run?.status == .changed else {
+                    dreamActionNotice = result.run?.summary ?? "本次没有记忆变更"
+                    await loadDreamStatus(for: account, workspaceJid: jid, force: true)
+                    return
+                }
+                dreamActionNotice = result.run?.summary ?? "已完成整理"
+            }
+            await loadDreamStatus(for: account, workspaceJid: jid, force: true)
+            guard mutationID == token, !Task.isCancelled, account.taskScope.isActive else { return }
+            await load(for: account, workspaceJid: jid, force: true)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, mutationID == token, account.taskScope.isActive else { return }
+            switch MemoryDreamActionError.from(error) {
+            case .unsupportedOrForbidden(503):
+                dreamActionError = "服务器处于待机状态，请稍后重试"
+            case .unsupportedOrForbidden:
+                writesDenied = true
+                dreamActionNotice = "当前仅可查看自动整理状态"
+            case .undoConflict:
+                dreamActionError = "部分记忆在整理后被手动编辑。为避免覆盖后续修改，已取消撤回。"
+                await loadDreamStatus(for: account, workspaceJid: jid, force: true)
+            case .undoExpired:
+                dreamActionError = "该批次已超过 45 天撤回期限"
+                await loadDreamStatus(for: account, workspaceJid: jid, force: true)
+            case .undoUnavailable:
+                dreamActionError = "该批次已无法撤回"
+                await loadDreamStatus(for: account, workspaceJid: jid, force: true)
+            case .alreadyRunning:
+                dreamActionError = "已有整理任务在运行，请稍后重试"
+            case .modelUnavailable:
+                dreamActionError = "整理模型不可用，请在 Web 中检查模型配置"
+            case .serverError(let message):
+                dreamActionError = "操作失败：\(message)"
             }
         }
     }

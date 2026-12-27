@@ -79,7 +79,7 @@ struct MacSettingsSidebarView: View {
             Text("待处理收件箱")
             Spacer(minLength: 4)
             if store.pendingInboxBadgeCount > 0 {
-                Text("\(store.pendingInboxBadgeCount)")
+                Text("\(PendingInbox.badgeText(for: store.pendingInboxBadgeCount) ?? "0")")
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)

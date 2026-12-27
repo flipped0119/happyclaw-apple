@@ -1,0 +1,83 @@
+import SwiftUI
+import HappyClawDesignSystem
+import HappyClawKit
+
+struct MemoryAutoDreamPreviewSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let result: MemoryDreamRunResult
+
+    var body: some View {
+        let operations = result.run?.operations ?? []
+        NavigationStack {
+            List {
+                Section("预览摘要") {
+                    if result.run?.stats?.circuitBroken == true {
+                        Label("变动量超过保护阈值，直接运行将被拦截。请先在 Web 中审阅。", systemImage: "exclamationmark.triangle")
+                            .hcFont(.meta, weight: .semibold)
+                    }
+                    if let summary = result.run?.summary { Text(summary).hcFont(.meta) }
+                    if let stats = result.run?.stats {
+                        LabeledContent("已扫描会话", value: String(stats.sessionsScanned))
+                    }
+                    LabeledContent("建议变更", value: String(max(operations.count, result.run?.stats?.proposed ?? 0)))
+                }
+                if operations.isEmpty {
+                    ContentUnavailableView("本次预览未发现需要整理的新变更", systemImage: "checkmark.circle")
+                } else {
+                    Section("拟议变更") {
+                        // A preview is immutable. Even identical proposals have distinct positions.
+                        ForEach(Array(operations.enumerated()), id: \.offset) { _, operation in
+                            DreamOperationRow(operation: operation)
+                        }
+                    }
+                }
+            }
+            .hcGroupedListStyle()
+            .navigationTitle("预览整理")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct DreamOperationRow: View {
+    let operation: MemoryDreamPlannedOperation
+
+    private var badge: HCStatusBadge {
+        switch operation.op {
+        case .create: HCStatusBadge("新增", tone: .success)
+        case .update: HCStatusBadge("更新", tone: .accent)
+        case .supersede: HCStatusBadge("替代", tone: .warning)
+        case .forget: HCStatusBadge("遗忘", tone: .danger)
+        case .unknown: HCStatusBadge("其他")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                badge
+                if let kind = operation.kind ?? operation.beforeKind { HCStatusBadge(kind.displayName) }
+            }
+            if operation.beforeTitle != nil || operation.beforeContent != nil {
+                Text("整理前").hcFont(.caption, weight: .semibold)
+                if let title = operation.beforeTitle { Text(title) }
+                if let content = operation.beforeContent { Text(content).foregroundStyle(.secondary) }
+                if operation.op != .forget { Text("整理后").hcFont(.caption, weight: .semibold) }
+            }
+            if let title = operation.title { Text(title).hcFont(.meta, weight: .semibold) }
+            if let content = operation.content { Text(content) }
+            if let reason = operation.reason {
+                Label(reason, systemImage: "lightbulb").foregroundStyle(.secondary)
+            }
+            ForEach(Array((operation.evidence ?? []).enumerated()), id: \.offset) { _, evidence in
+                Label(evidence.quote, systemImage: "text.quote").foregroundStyle(.secondary)
+            }
+        }
+        .hcFont(.caption)
+        .padding(.vertical, 4)
+    }
+}

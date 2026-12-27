@@ -210,9 +210,10 @@ extension DemoHub {
         return jsonError(url, status: 404, message: "Unsupported work item route")
     }
 
-    func handleMemoryRoute(workspaceJid: String, tail: [String], url: URL, query: [String: String]) -> (Data, HTTPURLResponse) {
-        if tail == ["dream"] {
-            return encodableOK(url, HappyClawFixtures.memoryDreamStatus(workspaceJid: workspaceJid))
+    func handleMemoryRoute(method: String, workspaceJid: String, tail: [String], url: URL,
+                           query: [String: String], rawBody: Data?) -> (Data, HTTPURLResponse) {
+        if tail.first == "dream" {
+            return handleDream(method: method, jid: workspaceJid, tail: tail, url: url, body: decodeJSONBody(rawBody))
         }
         guard tail.first == "items" else { return jsonError(url, status: 404, message: "Memory route not found") }
         let items = lock.withLock { state.memoriesByWorkspace[workspaceJid] ?? HappyClawFixtures.memories }
@@ -373,9 +374,10 @@ extension DemoHub {
         return (data, http)
     }
 
-    func jsonError(_ url: URL, status: Int, message: String, code: String? = nil) -> (Data, HTTPURLResponse) {
+    func jsonError(_ url: URL, status: Int, message: String, code: String? = nil, explanation: String? = nil) -> (Data, HTTPURLResponse) {
         var obj: [String: Any] = ["error": message]
         if let code { obj["code"] = code }
+        if let explanation { obj["message"] = explanation }
         let data = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)
         let http = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
         return (data, http)

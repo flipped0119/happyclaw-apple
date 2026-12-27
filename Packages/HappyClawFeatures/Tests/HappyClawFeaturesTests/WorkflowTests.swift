@@ -311,3 +311,28 @@ struct WorkflowTests {
     }
 
 }
+
+extension WorkflowTests {
+    @Test func inboxCountsOneBrokenAutomationAndClearsItInOneAction() async {
+        let store = makeStore()
+        let account = AccountSession(transports: store.transports, store: store)
+        transport.statusBodyHandler = { request in
+            #expect(request.url?.path == "/api/automations/a/runs/read")
+            let body = try? JSONDecoder().decode([String: [String]].self, from: request.httpBody ?? Data())
+            #expect(body?["runIds"]?.sorted() == ["r1", "r2"])
+            return (200, "{}")
+        }
+        store.handleSocketEvent(.runnerState(chatJid: "web:w#agent:s", state: "running"))
+        #expect(store.pendingInboxCount == 0)
+        account.automationsStore.replaceItems([AutomationItem(id: "a", name: "检查")])
+        for id in ["r1", "r2"] {
+            store.handleSocketEvent(.automationRunUpdated(id: "a", run: AutomationRunRecord(id: id, status: "failed")))
+        }
+        #expect(store.pendingInboxCount == 1)
+        #expect(store.inboxItems.first?.occurrenceCount == 2)
+        await account.markAutomationFailuresRead(id: "a")
+        #expect(store.pendingInboxCount == 0)
+        #expect(store.inboxItems.map(\.kind) == [.running])
+        await account.close(reason: .cancelled).value
+    }
+}

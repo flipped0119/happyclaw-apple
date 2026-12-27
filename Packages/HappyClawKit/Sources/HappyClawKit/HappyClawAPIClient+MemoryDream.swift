@@ -28,3 +28,42 @@ public extension HappyClawAPIClient {
         }
     }
 }
+
+private struct DreamConfigResponse: Decodable {
+    let config: MemoryDreamConfig
+    enum CodingKeys: CodingKey { case config }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        config = try c.decodeIfPresent(MemoryDreamConfig.self, forKey: .config) ?? MemoryDreamConfig(from: decoder)
+    }
+}
+
+public extension HappyClawAPIClient {
+    func updateMemoryDreamConfig(workspaceJid: String, enabled: Bool? = nil, mode: MemoryDreamMode? = nil) async throws -> MemoryDreamConfig {
+        struct Patch: Encodable {
+            let enabled: Bool?
+            let mode: MemoryDreamMode?
+        }
+        let response: DreamConfigResponse = try await request(
+            "PATCH", path: "/api/memory/workspaces/\(encodePathSegment(workspaceJid))/dream/config",
+            body: Patch(enabled: enabled, mode: mode)
+        )
+        return response.config
+    }
+
+    func runMemoryDream(workspaceJid: String, dryRun: Bool = false, force: Bool = true,
+                        allowHighChurn: Bool = false) async throws -> MemoryDreamRunResult {
+        struct Options: Encodable {
+            let dryRun: Bool
+            let force: Bool
+            let allowHighChurn: Bool
+        }
+        return try await request("POST", path: "/api/memory/workspaces/\(encodePathSegment(workspaceJid))/dream/run",
+                                 body: Options(dryRun: dryRun, force: force, allowHighChurn: allowHighChurn))
+    }
+
+    func undoMemoryDreamRun(workspaceJid: String, runId: String) async throws -> MemoryDreamUndoResult {
+        try await request("POST", path: "/api/memory/workspaces/\(encodePathSegment(workspaceJid))/dream/runs/\(encodePathSegment(runId))/undo")
+    }
+}

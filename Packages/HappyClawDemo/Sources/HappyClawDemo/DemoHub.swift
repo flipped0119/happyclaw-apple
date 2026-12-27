@@ -211,6 +211,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         var workItemEventsByID = DemoHub.defaultWorkItemEventsByID()
         var backgroundTasksBySessionKey: [String: [SessionBackgroundTask]]
         var backgroundTaskOutputsByKey: [String: BackgroundTaskOutputTail]
+        var dreamsByWorkspace: [String: WorkspaceMemoryDreamStatus] = [:]
         var memoriesByWorkspace: [String: [WorkspaceMemoryItem]]
         var skills: [SkillItem]
         var mcpServers: [McpServerItem]

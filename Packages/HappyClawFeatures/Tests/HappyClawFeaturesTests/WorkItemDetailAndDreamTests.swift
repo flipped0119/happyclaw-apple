@@ -510,3 +510,189 @@ struct WorkItemDetailAndDreamTests {
         #expect(pNever.lastConsolidatedText == "尚未整理")
     }
 }
+
+extension WorkItemDetailAndDreamTests {
+    private func owner(_ transport: StubHTTPTransport) throws -> AccountSession {
+        let defaults = try #require(TestDefaults.suite(named: "dream-write-\(UUID())"))
+        let account = try makeAccount(transport: transport, defaults: defaults)
+        account.store.currentUser = UserPublic(id: "owner", username: "owner")
+        return account
+    }
+
+    @Test func dreamConfigPreviewApplyUndoRefresh() async throws {
+        let transport = StubHTTPTransport()
+        let phase = LockedBox("initial")
+        let reads = LockedBox(0)
+        transport.statusBodyHandler = { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/config") { return (200, #"{"config":{"enabled":true,"mode":"auto"}}"#) }
+            if path.hasSuffix("/run") {
+                let body = try? JSONDecoder().decode([String: Bool].self, from: request.httpBody ?? Data())
+                if body?["dryRun"] == true {
+                    return (200, #"{"skipped":false,"run":{"id":"p","status":"dry_run","operations":[{"op":"create","title":"新"}]}}"#)
+                }
+                phase.withLock { $0 = "available" }
+                return (200, #"{"skipped":false,"run":{"id":"r","status":"changed"}}"#)
+            }
+            if path.hasSuffix("/undo") {
+                phase.withLock { $0 = "undone" }
+                return (200, #"{"run":{"id":"r","undoState":"undone"},"restoredCount":1}"#)
+            }
+            if path.hasSuffix("/items") {
+                reads.withLock { $0 += 1 }
+                return (200, #"{"items":[{"id":"\#(phase.value)","kind":"fact","title":"标题","content":"正文"}]}"#)
+            }
+            return (200, #"{"workspaceJid":"w","runs":[{"id":"r","status":"changed","undoState":"\#(phase.value)"}]}"#)
+        }
+        let account = try owner(transport)
+        let model = WorkspaceMemoryScreenModel()
+        await model.load(for: account, workspaceJid: "w")
+        await model.loadDreamStatus(for: account, workspaceJid: "w")
+        #expect(model.canWriteDream)
+        await model.updateDreamConfig(for: account, workspaceJid: "w", enabled: true, mode: .auto)
+        #expect(model.dreamStatus?.config.enabled == true)
+        #expect(model.dreamStatus?.config.mode == .auto)
+        await model.previewDream(for: account, workspaceJid: "w")
+        #expect(model.dryRunPreview?.run?.operations.first?.title == "新")
+        #expect(model.items.first?.id == "initial")
+        #expect(reads.value == 1)
+        await model.runDreamNow(for: account, workspaceJid: "w")
+        #expect(model.latestUndoableRun?.id == "r")
+        #expect(model.items.first?.id == "available")
+        await model.undoDreamRun(runId: "r", for: account, workspaceJid: "w")
+        #expect(model.latestUndoableRun == nil)
+        #expect(model.dreamStatus?.latestRun?.undoState == .undone)
+        #expect(model.items.first?.id == "undone")
+        #expect(reads.value == 3)
+        #expect(model.dreamActionNotice != nil)
+        await account.close(reason: .cancelled).value
+    }
+
+    @Test(arguments: [MemoryDreamRunStatus.blocked, .failed])
+    func dreamRunErrorRefreshesStatus(status: MemoryDreamRunStatus) async throws {
+        let transport = StubHTTPTransport()
+        let didRun = LockedBox(false)
+        let run = #"{"id":"b","status":"\#(status.rawValue)","reason":"服务端提示"}"#
+        transport.statusBodyHandler = { request in
+            if request.url?.path.hasSuffix("/run") == true {
+                didRun.withLock { $0 = true }
+                return (200, #"{"skipped":false,"run":\#(run)}"#)
+            }
+            return (200, didRun.value ? #"{"runs":[\#(run)]}"# : #"{"runs":[]}"#)
+        }
+        let account = try owner(transport)
+        let model = WorkspaceMemoryScreenModel()
+        await model.loadDreamStatus(for: account, workspaceJid: "w")
+        #expect(model.dreamStatus?.effectiveStatus == nil)
+        await model.runDreamNow(for: account, workspaceJid: "w")
+        #expect(model.dreamStatus?.effectiveStatus == status)
+        #expect(model.dreamActionError?.contains("服务端提示") == true)
+        if status == .blocked { #expect(model.blockedRun?.id == "b") }
+        await account.close(reason: .cancelled).value
+    }
+
+    @Test(arguments: ["undo_expired", "undo_unavailable"])
+    func dreamRejectedUndoRefreshesAvailability(code: String) async throws {
+        let transport = StubHTTPTransport()
+        let state = LockedBox("available")
+        let updatedState: MemoryDreamUndoState = code == "undo_expired" ? .expired : .none
+        transport.statusBodyHandler = { request in
+            if request.url?.path.hasSuffix("/undo") == true {
+                state.withLock { $0 = updatedState.rawValue }
+                return (409, #"{"error":"\#(code)","message":"无法撤回"}"#)
+            }
+            return (200, #"{"runs":[{"id":"r","status":"changed","undoState":"\#(state.value)"}]}"#)
+        }
+        let account = try owner(transport)
+        let model = WorkspaceMemoryScreenModel()
+        await model.loadDreamStatus(for: account, workspaceJid: "w")
+        #expect(model.latestUndoableRun?.id == "r")
+        await model.undoDreamRun(runId: "r", for: account, workspaceJid: "w")
+        #expect(model.dreamStatus?.latestRun?.undoState == updatedState)
+        #expect(model.latestUndoableRun == nil)
+        #expect(model.dreamActionError != nil)
+        await account.close(reason: .cancelled).value
+    }
+
+    @Test func dreamProtectionAndConflict() async throws {
+        let transport = StubHTTPTransport()
+        let conflict = LockedBox(false)
+        transport.statusBodyHandler = { request in
+            if request.url?.path.hasSuffix("/run") == true {
+                return (200, #"{"skipped":false,"run":{"id":"b","status":"blocked","reason":"超出阈值"}}"#)
+            }
+            if request.url?.path.hasSuffix("/undo") == true {
+                conflict.withLock { $0 = true }
+                return (409, #"{"error":"undo_conflict","message":"已编辑"}"#)
+            }
+            let state = conflict.value ? "conflict" : "available"
+            return (200, #"{"runs":[{"id":"r","status":"changed","undoState":"\#(state)"}]}"#)
+        }
+        let account = try owner(transport)
+        let model = WorkspaceMemoryScreenModel()
+        await model.loadDreamStatus(for: account, workspaceJid: "w")
+        await model.runDreamNow(for: account, workspaceJid: "w")
+        #expect(model.blockedRun?.id == "b")
+        #expect(model.dreamActionError?.contains("超出阈值") == true)
+        #expect(model.latestUndoableRun?.id == "r")
+        await model.undoDreamRun(runId: "r", for: account, workspaceJid: "w")
+        #expect(model.dreamActionError?.contains("避免覆盖") == true)
+        #expect(model.dreamStatus?.latestRun?.undoState == .conflict)
+        #expect(model.latestUndoableRun == nil)
+        #expect(model.errorMessage == nil)
+        await account.close(reason: .cancelled).value
+    }
+
+    @Test(arguments: [403, 404, 405, 501, 503])
+    func dreamWritePermissions(status: Int) async throws {
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { request in
+            request.httpMethod == "GET" ? (200, "{}") : (status, #"{"error":"unavailable"}"#)
+        }
+        let account = try owner(transport)
+        let model = WorkspaceMemoryScreenModel()
+        await model.loadDreamStatus(for: account, workspaceJid: "w")
+        account.store.currentUser = UserPublic(id: "g", username: "g", role: "guest")
+        #expect(!model.canWriteDream)
+        account.store.currentUser = UserPublic(id: "u", username: "u")
+        account.store.workspaces = [.init(jid: "w", name: "W", folder: "w", canModify: false)]
+        #expect(!model.canWriteDream)
+        account.store.workspaces = [.init(jid: "w", name: "W", folder: "w", readOnly: true)]
+        #expect(!model.canWriteDream)
+        account.store.workspaces = []
+        #expect(model.canWriteDream)
+        await model.previewDream(for: account, workspaceJid: "w")
+        await model.loadDreamStatus(for: account, workspaceJid: "w", force: true)
+        #expect(model.canWriteDream == (status == 503))
+        #expect(model.dreamStatus != nil)
+        await account.close(reason: .cancelled).value
+        #expect(!model.canWriteDream)
+    }
+
+    @Test(arguments: [true, false])
+    func staleDreamMutation(cancel: Bool) async throws {
+        let transport = StubHTTPTransport()
+        let started = AsyncStream.makeStream(of: Void.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        transport.statusBodyHandler = { request in
+            if request.httpMethod == "GET" { return (200, "{}") }
+            started.continuation.yield(())
+            for await _ in release.stream { break }
+            return (200, #"{"skipped":false,"run":{"id":"old","status":"dry_run"}}"#)
+        }
+        let account = try owner(transport)
+        let model = WorkspaceMemoryScreenModel()
+        await model.loadDreamStatus(for: account, workspaceJid: "a")
+        let task = Task { await model.previewDream(for: account, workspaceJid: "a") }
+        var iterator = started.stream.makeAsyncIterator()
+        _ = await iterator.next()
+        #expect(model.activeDreamAction == .previewing)
+        if cancel { task.cancel() } else { await model.loadDreamStatus(for: account, workspaceJid: "b") }
+        release.continuation.finish()
+        await task.value
+        #expect(model.dryRunPreview == nil)
+        #expect(!model.isMutatingDream)
+        #expect(model.dreamActionError == nil)
+        await account.close(reason: .cancelled).value
+    }
+}
