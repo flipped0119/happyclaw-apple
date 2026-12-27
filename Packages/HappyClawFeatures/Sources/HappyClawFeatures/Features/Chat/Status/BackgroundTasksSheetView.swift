@@ -18,6 +18,7 @@ struct BackgroundTasksSheetView: View {
     @State private var navigationPath: [String] = []
     @State private var didApplyInitialFocus = false
     @State private var endedManualOpen: Bool?
+    @State private var previewTarget: WorkItemPreviewTarget?
     @State private var itemPendingStop: WorkItem?
     @State private var activeRefreshCount = 0
     @State private var cachedSections: UnifiedBackgroundPanelSections = .empty
@@ -107,6 +108,19 @@ struct BackgroundTasksSheetView: View {
                 navigationPath = [focusTaskId]
             }
             await refreshAll(force: false)
+        }
+        .sheet(item: $previewTarget) { target in
+            WorkItemPreviewSheet(
+                itemId: target.id, fallbackItem: target.item,
+                onOpenWorkerSession: { workspace, worker in
+                    dismiss()
+                    Task { await scene.selectSession(workspaceJid: workspace, sessionId: worker, switchToChat: true) }
+                },
+                onOpenFullQueue: {
+                    dismiss()
+                    scene.openPlatformDestination(.workItems)
+                }
+            )
         }
         .confirmationDialog(
             "停止后台任务「\(itemPendingStop?.title ?? "")」？",
@@ -246,10 +260,14 @@ struct BackgroundTasksSheetView: View {
                         .monospacedDigit()
                         .foregroundStyle(palette.textMuted)
                 }
-                Text(entry.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(2)
+                Button(entry.title) {
+                    HCHaptics.light()
+                    previewTarget = WorkItemPreviewTarget(item: item)
+                }
+                .buttonStyle(.plain)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(2)
                 Spacer(minLength: 4)
                 if !UnifiedBackgroundWorkPolicy.isBlockedWaitingInput(item) {
                     HCStatusBadge(entry.statusLabel, tone: tone, showDot: presentation.showsActivityDot)
@@ -287,7 +305,18 @@ struct BackgroundTasksSheetView: View {
                     .lineLimit(3)
             }
 
+            if WorkItemPreviewPolicy.canFollowup(item) {
+                WorkerFollowupFormView(workItemId: item.id, isBusy: isBusy, compact: true)
+            }
+
             HStack(spacing: 12) {
+                Button("详情") {
+                    HCHaptics.light()
+                    previewTarget = WorkItemPreviewTarget(item: item)
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.accent)
+                .buttonStyle(.plain)
                 if let workerSessionId = item.agentId {
                     let wsJid = item.workspaceJid ?? request.workspaceJid
                     Button("查看会话") {

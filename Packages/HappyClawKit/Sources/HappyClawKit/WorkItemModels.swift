@@ -94,18 +94,77 @@ public struct WorkItemMessageExcerpt: Codable, Sendable, Identifiable, Equatable
     }
 }
 
+public struct WorkItemEvent: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public let id: Int
+    public let workItemId: String
+    public let kind: String
+    public let state: String?
+    public let text: String
+    public let triggerMessageId: String?
+    public let createdAt: String
+
+    public init(
+        id: Int, workItemId: String, kind: String, state: String? = nil,
+        text: String = "", triggerMessageId: String? = nil, createdAt: String
+    ) {
+        self.id = id
+        self.workItemId = workItemId
+        self.kind = kind
+        self.state = state
+        self.text = text
+        self.triggerMessageId = triggerMessageId
+        self.createdAt = createdAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, workItemId, kind, state, text, triggerMessageId, createdAt
+    }
+
+    private enum LegacyKeys: String, CodingKey {
+        case workItemId = "work_item_id"
+        case triggerMessageId = "trigger_message_id"
+        case createdAt = "created_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+        if let integer = try? c.decode(Int.self, forKey: .id) {
+            id = integer
+        } else {
+            let number = try c.decode(Double.self, forKey: .id)
+            guard number.isFinite, let integer = Int(exactly: number.rounded(.towardZero)) else {
+                throw DecodingError.dataCorruptedError(forKey: .id, in: c, debugDescription: "Invalid event id")
+            }
+            id = integer
+        }
+        workItemId = try c.decodeIfPresent(String.self, forKey: .workItemId)
+            ?? legacy.decode(String.self, forKey: .workItemId)
+        kind = try c.decode(String.self, forKey: .kind)
+        state = try c.decodeIfPresent(String.self, forKey: .state)
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        triggerMessageId = try c.decodeIfPresent(String.self, forKey: .triggerMessageId)
+            ?? legacy.decodeIfPresent(String.self, forKey: .triggerMessageId)
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
+            ?? legacy.decode(String.self, forKey: .createdAt)
+    }
+}
+
 /// Detail envelope returned by `GET /api/work-items/:id?includeMessages=1&messageLimit=...`.
 public struct WorkItemDetailPayload: Codable, Sendable, Equatable {
     public let item: WorkItem
     public let recentMessages: [WorkItemMessageExcerpt]
 
-    public init(item: WorkItem, recentMessages: [WorkItemMessageExcerpt] = []) {
+    public let events: [WorkItemEvent]
+
+    public init(item: WorkItem, recentMessages: [WorkItemMessageExcerpt] = [], events: [WorkItemEvent] = []) {
+        self.events = events
         self.item = item
         self.recentMessages = recentMessages
     }
 
     enum CodingKeys: String, CodingKey {
-        case item
+        case item, events
         case recentMessages
         case recentMessagesSnake = "recent_messages"
     }
@@ -116,6 +175,10 @@ public struct WorkItemDetailPayload: Codable, Sendable, Equatable {
         let resilient = (try? c.decodeIfPresent(ResilientArray<WorkItemMessageExcerpt>.self, forKey: .recentMessages))
             ?? (try? c.decodeIfPresent(ResilientArray<WorkItemMessageExcerpt>.self, forKey: .recentMessagesSnake))
         resilient?.logDroppedIfNeeded(context: "GET /api/work-items/:id recentMessages")
+        let timeline = try? c.decode(ResilientArray<WorkItemEvent>.self, forKey: .events)
+        timeline?.logDroppedIfNeeded(context: "GET /api/work-items/:id events")
+        var eventIDs = Set<Int>()
+        events = (timeline?.elements ?? []).filter { eventIDs.insert($0.id).inserted }
         var seen = Set<String>()
         recentMessages = (resilient?.elements ?? []).filter { seen.insert($0.id).inserted }
     }
@@ -123,6 +186,7 @@ public struct WorkItemDetailPayload: Codable, Sendable, Equatable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(item, forKey: .item)
+        if !events.isEmpty { try c.encode(events, forKey: .events) }
         if !recentMessages.isEmpty {
             try c.encode(recentMessages, forKey: .recentMessages)
         }
@@ -136,6 +200,7 @@ public struct WorkItem: Codable, Sendable, Identifiable, Equatable {
     public let workspaceName: String?
     public let summary: String?
     public let updatedAt: String?
+    public var createdAt: String? = nil
     public var workspaceJid: String? = nil
     public var agentId: String? = nil
     public var stage: String? = nil
@@ -182,6 +247,7 @@ public struct WorkItem: Codable, Sendable, Identifiable, Equatable {
     public func preservingExecutionMetadata(from previous: WorkItem) -> WorkItem {
         var merged = self
         if merged.originSessionName == nil { merged.originSessionName = previous.originSessionName }
+        if merged.createdAt == nil { merged.createdAt = previous.createdAt }
         if merged.model == nil { merged.model = previous.model }
         if merged.effort == nil { merged.effort = previous.effort }
         if merged.delegationDepth == nil { merged.delegationDepth = previous.delegationDepth }
@@ -241,13 +307,15 @@ public struct WorkItem: Codable, Sendable, Identifiable, Equatable {
         effort: String? = nil,
         delegationDepth: Int? = nil,
         lastReport: String? = nil,
-        outcome: String? = nil
+        outcome: String? = nil,
+        createdAt: String? = nil
     ) {
         self.id = id
         self.title = title
         self.status = status
         self.workspaceName = workspaceName
         self.summary = summary
+        self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.workspaceJid = workspaceJid
         self.agentId = agentId
@@ -292,6 +360,8 @@ public struct WorkItem: Codable, Sendable, Identifiable, Equatable {
         case parentSessionIdSnake = "parent_session_id"
         case lastSummarySnake = "last_summary"
         case endedAtSnake = "ended_at"
+        case createdAt
+        case createdAtSnake = "created_at"
         case updatedAtSnake = "updated_at"
         case lastEvidenceSnake = "last_evidence"
         case evidenceStatusSnake = "evidence_status"
@@ -313,6 +383,8 @@ public struct WorkItem: Codable, Sendable, Identifiable, Equatable {
         summary = try c.decodeIfPresent(String.self, forKey: .lastSummary)
             ?? c.decodeIfPresent(String.self, forKey: .lastSummarySnake)
             ?? c.decodeIfPresent(String.self, forKey: .summary)
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
+            ?? c.decodeIfPresent(String.self, forKey: .createdAtSnake)
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
             ?? c.decodeIfPresent(String.self, forKey: .updatedAtSnake)
         workspaceJid = try c.decodeIfPresent(String.self, forKey: .workspaceJid)
@@ -374,6 +446,7 @@ public struct WorkItem: Codable, Sendable, Identifiable, Equatable {
         try c.encode(status, forKey: .status)
         try c.encodeIfPresent(workspaceName, forKey: .workspaceName)
         try c.encodeIfPresent(summary, forKey: .summary)
+        try c.encodeIfPresent(createdAt, forKey: .createdAt)
         try c.encodeIfPresent(updatedAt, forKey: .updatedAt)
         try c.encodeIfPresent(workspaceJid, forKey: .workspaceJid)
         try c.encodeIfPresent(agentId, forKey: .agentId)
