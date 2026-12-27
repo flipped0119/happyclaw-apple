@@ -593,9 +593,30 @@ public enum HappyClawFixtures {
     public static let monitorStatus = MonitorSystemStatus(
         healthy: true,
         version: "HappyClaw v2.6.0",
-        activeSessions: 4,
-        activeContainers: 2,
-        uptimeDisplay: "连续运行 14 天 6 小时"
+        activeSessions: 2,
+        activeContainers: 1,
+        uptimeDisplay: "连续运行 14 天 6 小时",
+        activeHostProcesses: 1,
+        activeTotal: 2,
+        maxConcurrentContainers: 4,
+        queueLength: 1,
+        uptimeSeconds: 1_231_200,
+        adminHostOnlyMode: false,
+        deploymentMode: "multi-user",
+        claudeCodeVersions: .init(host: "2.1.40", container: "2.1.39", latest: "2.1.40"),
+        groups: [
+            .init(jid: "web:home", workspaceName: "HappyClaw Home", workspaceFolder: "home",
+                  sessionId: "main", sessionName: "主对话 · 架构设计与联调", executionMode: "host"),
+            .init(jid: "web:ios-redesign#agent:sess-design", workspaceName: "iOS 26 Liquid Glass",
+                  workspaceFolder: "happyclaw-ios", sessionId: "sess-design", sessionName: "Liquid Glass 视觉验收",
+                  executionMode: "host", active: true, containerName: "host-ios", selectedProviderName: "Claude"),
+            .init(jid: "feishu:oc_ops_daily", workspaceName: "研发运维群 · 飞书", workspaceFolder: "ops-feishu",
+                  sessionId: "main", sessionName: "主对话 · 架构设计与联调", executionMode: "container",
+                  active: true, containerName: "ops-runner", ownerUsername: "demo"),
+            .init(jid: "web:ios-redesign#agent:main", workspaceName: "iOS 26 Liquid Glass",
+                  workspaceFolder: "happyclaw-ios", sessionId: "main", sessionName: "主对话 · 架构设计与联调",
+                  executionMode: "host", pendingMessages: true, pendingTasks: 2),
+        ]
     )
 
     public static let files: [WorkspaceFileEntry] = [
