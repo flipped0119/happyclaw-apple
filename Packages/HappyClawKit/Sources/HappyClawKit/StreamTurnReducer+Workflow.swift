@@ -287,7 +287,12 @@ extension StreamTurnReducer {
 
         if let patch = event.taskPatch {
             if let mapped = WorkflowRunSnapshot.status(fromPatchStatus: patch.status),
-               !(WorkflowRunSnapshot.isTerminalStatus(status) && !WorkflowRunSnapshot.isTerminalStatus(mapped)) {
+               !(existingWasTerminal && !WorkflowRunSnapshot.isTerminalStatus(mapped)) {
+                if baseRun.isSyntheticallySettled && WorkflowRunSnapshot.isActiveStatus(mapped) {
+                    completedAt = nil
+                } else if baseRun.isSyntheticallySettled && WorkflowRunSnapshot.isTerminalStatus(mapped) && patch.endTime == nil {
+                    completedAt = nowMs
+                }
                 status = mapped
             }
             if let endTime = patch.endTime, (!preserveTerminalData || completedAt == nil) {

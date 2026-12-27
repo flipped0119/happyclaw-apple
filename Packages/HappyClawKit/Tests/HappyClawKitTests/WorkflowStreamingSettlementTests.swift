@@ -572,5 +572,41 @@ struct WorkflowStreamingSettlementTests {
         #expect(rStop.workflowRuns.first?.completedAt == 9_000)
         #expect(rStop.workflowRuns.first?.agents.first?.state == "done")
         #expect(rStop.workflowRuns.first?.agents.first?.completedAt == 9_000)
+
+        // Nested terminal notification without nested completedAt replaces synthetic timestamp, and active taskPatch revives synthetic stop
+        var rNested = StreamTurnReducer()
+        rNested.workflowRuns = [decodedRun]
+        rNested.freezeForInterrupt(at: 2_000)
+        rNested.start(startedAt: Date(timeIntervalSince1970: 1))
+        rNested.apply(
+            StreamEventPayload(
+                eventType: "task_updated",
+                taskId: "wf-sparse-state",
+                taskPatch: StreamTaskPatch(status: "running")
+            ),
+            nowMs: 4_000
+        )
+        #expect(rNested.workflowRuns.first?.status == "running")
+        #expect(rNested.workflowRuns.first?.completedAt == nil)
+        #expect(rNested.hasActiveWorkflowRuns == true)
+
+        rNested.freezeForInterrupt(at: 5_000)
+        rNested.start(startedAt: Date(timeIntervalSince1970: 1))
+        rNested.apply(
+            StreamEventPayload(
+                eventType: "task_notification",
+                taskId: "wf-sparse-state",
+                taskStatus: "completed",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-sparse-state",
+                    summary: "Nested done",
+                    status: "completed"
+                )
+            ),
+            nowMs: 11_000
+        )
+        #expect(rNested.workflowRuns.first?.completedAt == 11_000)
+        #expect(rNested.workflowRuns.first?.agents.first?.state == "done")
+        #expect(rNested.workflowRuns.first?.agents.first?.completedAt == 11_000)
     }
 }

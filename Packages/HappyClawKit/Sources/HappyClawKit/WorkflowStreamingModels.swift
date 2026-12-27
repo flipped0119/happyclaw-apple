@@ -542,9 +542,16 @@ extension WorkflowRunSnapshot {
             existingToolUseId: existing.toolUseId,
             incomingTaskId: resolvedIncomingTaskId
         )
-        let resolvedCompletedAt = revivingSynthetic
-            ? incoming.completedAt
-            : (preserveTerminalAuthority ? (existing.completedAt ?? incoming.completedAt) : (incoming.completedAt ?? existing.completedAt))
+        let resolvedCompletedAt: TimeInterval?
+        if revivingSynthetic {
+            resolvedCompletedAt = incoming.completedAt
+        } else if existing.isSyntheticallySettled && incomingIsTerminal {
+            resolvedCompletedAt = incoming.completedAt ?? nowMs
+        } else if preserveTerminalAuthority {
+            resolvedCompletedAt = existing.completedAt ?? incoming.completedAt
+        } else {
+            resolvedCompletedAt = incoming.completedAt ?? existing.completedAt
+        }
         let resolvedDurationMs = preserveTerminalAuthority
             ? (existing.durationMs ?? incoming.durationMs)
             : (incoming.durationMs ?? existing.durationMs)
