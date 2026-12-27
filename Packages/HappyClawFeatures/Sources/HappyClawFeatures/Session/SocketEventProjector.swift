@@ -187,7 +187,7 @@ struct SocketEventProjector {
                 var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
                 var enriched = message
                 if settlesActiveRun {
-                    let effectiveRunId = message.deliveryRunId ?? activeRunId
+                    let effectiveRunId = (message.deliveryRunId?.isEmpty == false ? message.deliveryRunId : nil) ?? activeRunId
                     let savedFrozen: (runId: String?, runs: [WorkflowRunSnapshot])? = {
                         guard let candidate = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid] else {
                             return nil
@@ -339,8 +339,9 @@ struct SocketEventProjector {
                    store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true { return }
                 startRun(chatJid: chatJid, runId: runId)
             }
-            // Keep a stopped card frozen until its terminal message arrives or a new run starts.
-            if store.reducerBySessionKey[chatJid]?.isInterrupted == true {
+            // Keep a stopped card (or frozen backup after legacy reducer reset) frozen until its
+            // terminal message arrives or a new run starts.
+            if isInterruptedOrHoldingFrozenBackup(for: chatJid) {
                 return
             }
             store.flushPendingStreamDeltas(for: chatJid)

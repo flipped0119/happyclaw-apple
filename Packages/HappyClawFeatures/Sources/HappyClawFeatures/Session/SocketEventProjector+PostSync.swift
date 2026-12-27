@@ -235,6 +235,15 @@ extension SocketEventProjector {
         return !matchingRunMessages.isEmpty
     }
 
+    /// True while a turn is frozen for interruption or holding a frozen workflow backup after a
+    /// legacy `AppStore.scheduleInterruptFallback` reducer reset (blocking late deltas from resurrecting it).
+    func isInterruptedOrHoldingFrozenBackup(for chatJid: String) -> Bool {
+        if store.reducerBySessionKey[chatJid]?.isInterrupted == true { return true }
+        guard let backup = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid],
+              !backup.runs.isEmpty else { return false }
+        return store.reducerBySessionKey[chatJid]?.isStreaming != true
+    }
+
     func invalidateInterruptFallback(for key: String) {
         store.sharedData.interruptFallbackGenerationBySessionKey[key, default: 0] &+= 1
         store.cancelInterruptFallback(for: key)
@@ -329,20 +338,24 @@ extension SocketEventProjector {
         allowFrozenFallback: Bool = true
     ) -> String {
         let resolvedWorkflowRuns: [WorkflowRunSnapshot]?
+        let resolvedRunId: String?
         if let workflowRuns, !workflowRuns.isEmpty {
             store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: key)
             resolvedWorkflowRuns = workflowRuns
+            resolvedRunId = runId
         } else if allowFrozenFallback,
                   let saved = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[key],
                   !saved.runs.isEmpty,
-                  saved.runId == nil || runId == nil || saved.runId == runId {
+                  saved.runId == nil || (runId?.isEmpty ?? true) || saved.runId == runId {
             store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: key)
             resolvedWorkflowRuns = saved.runs
+            resolvedRunId = (runId?.isEmpty == false) ? runId : saved.runId
         } else {
             resolvedWorkflowRuns = workflowRuns
+            resolvedRunId = runId
         }
         let result = ChatMessageReconciler.reconcileAgentReply(
-            chatJid: key, text: text, runId: runId, steps: steps, workflowRuns: resolvedWorkflowRuns,
+            chatJid: key, text: text, runId: resolvedRunId, steps: steps, workflowRuns: resolvedWorkflowRuns,
             into: store.messagesBySessionKey[key] ?? [],
             unmatchedAssistantMessageId: store.unmatchedAssistantMessageIdBySessionKey[key]
         )

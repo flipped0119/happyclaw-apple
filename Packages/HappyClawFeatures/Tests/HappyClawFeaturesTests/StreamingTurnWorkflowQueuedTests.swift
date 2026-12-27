@@ -761,9 +761,29 @@ struct StreamingTurnWorkflowQueuedTests {
         let synAAfterFrozenRest = try #require(scene.activeMessages.first(where: { $0.id == "reply-text-A" }))
         #expect(synAAfterFrozenRest.workflowRuns == nil)
         #expect(scene.activeMessages.first(where: { $0.id == "msg-D-frozen" })?.workflowRuns?.map(\.taskId) == ["wf-D-frozen"])
-        // Subsequent sparse WS replay inherits frozen backup's runId even after queued-only snapshot + legacy reset
-        store.handleSocketEvent(.newMessage(chatJid: key, message: restDFrozen.with { $0.workflowRuns = nil }))
+        // Late delta for frozen run-wf-D-frozen after queued-only snapshot + legacy reset must NOT resurrect the reducer
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: "late resurrection", runId: "run-wf-D-frozen")
+        ))
+        store.flushAllPendingStreamDeltas()
+        #expect(scene.activeReducer.partialText.isEmpty)
+
+        // Subsequent sparse WS replay with empty deliveryRunId ("") still consumes frozen backup and inherits runId
+        store.handleSocketEvent(.newMessage(chatJid: key, message: restDFrozen.with { $0.workflowRuns = nil; $0.deliveryRunId = "" }))
         #expect(scene.activeMessages.first(where: { $0.id == "msg-D-frozen" })?.deliveryRunId == "run-wf-D-frozen")
+        #expect(store.sharedData.frozenInterruptWorkflowRunsBySessionKey[key] == nil)
+
+        // Legacy fallback calling reconcileAgentReply(runId: nil) inherits frozen backup's runId
+        store.sharedData.frozenInterruptWorkflowRunsBySessionKey[key] = (
+            runId: "run-frozen-id-carry",
+            runs: [WorkflowRunSnapshot(taskId: "wf-carry", summary: "Stopped", status: "stopped")]
+        )
+        let carriedId = SocketEventProjector(store: store).reconcileAgentReply(
+            chatJid: key, text: "Partial", runId: nil, steps: nil
+        )
+        #expect(carriedId == "reply-run-frozen-id-carry")
+        #expect(scene.activeMessages.first(where: { $0.id == "reply-run-frozen-id-carry" })?.deliveryRunId == "run-frozen-id-carry")
 
         // 12. Untagged frozen workflow B is protected from a delayed sparse reply matching earlier synthetic A's turnId
         let synTurnA = ChatMessage(

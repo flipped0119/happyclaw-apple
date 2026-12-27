@@ -570,7 +570,7 @@ extension AppStore: EventRouterProjectionSink {
                 reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             }
             accountSession?.handleSubagentStreamEvent(sessionKey: chatJid, payload: payload)
-            if reducer.isInterrupted { continue }
+            if SocketEventProjector(store: self).isInterruptedOrHoldingFrozenBackup(for: chatJid) { continue }
             reducer.apply(payload, nowMs: now().timeIntervalSince1970 * 1000)
             mutated = true
         }
