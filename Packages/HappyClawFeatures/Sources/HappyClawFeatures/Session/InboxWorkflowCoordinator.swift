@@ -1,7 +1,9 @@
 import Foundation
 import HappyClawChatUI
 import HappyClawCore
+import HappyClawFeatureSupport
 import HappyClawKit
+import HappyClawSession
 #if canImport(AppKit) && !canImport(UIKit)
 import AppKit
 #endif
@@ -189,11 +191,17 @@ enum InboxWorkflowCoordinator {
             authorization: any PendingBadgeAuthorizing
         ) async {
             let sinkKey = key(for: authorization)
-            await previousBadgeTask?.value
-            let priorTail = channels[sinkKey]?.tailTask
-            if let priorTail { await priorTail.value }
-            guard (channels[sinkKey]?.generation ?? 0) == expectedGeneration else { return }
-            try? await authorization.setCount(0)
+            var channel = channels[sinkKey] ?? Channel()
+            let previous = channel.tailTask
+            let clearTask = Task<Void, Never> { @MainActor in
+                await previousBadgeTask?.value
+                await previous?.value
+                guard (channels[sinkKey]?.generation ?? 0) == expectedGeneration else { return }
+                try? await authorization.setCount(0)
+            }
+            channel.tailTask = clearTask
+            channels[sinkKey] = channel
+            await clearTask.value
         }
     }
 

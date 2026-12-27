@@ -307,11 +307,13 @@ extension EventRouter {
     public func enqueueWorkspacesAndSessionsCommit(
         workspaces: [WorkspaceGroup]? = nil,
         sessions: [LocalSessionRow],
-        replacedWorkspaceJids: Set<String> = []
+        replacedWorkspaceJids: Set<String> = [],
+        deletedSessionKeys: [String] = []
     ) {
         guard !isStopped, let store = localStore else { return }
         let batch = LocalEventWriteBatch(
             upsertedSessions: sessions,
+            deletedSessionKeys: deletedSessionKeys,
             replacedWorkspaceJids: replacedWorkspaceJids,
             workspacesSnapshotUpdate: workspaces
         )

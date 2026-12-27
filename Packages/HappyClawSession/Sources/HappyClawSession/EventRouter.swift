@@ -631,6 +631,14 @@ public final class EventRouter: AccountSessionEventRouterHook {
             batch.deletedMessages.append(LocalMessageDeletion(sessionKey: chatJid, serverMessageId: messageId))
             hasMutation = true
 
+        case let .agentStatus(statusEvent) where statusEvent.isRemoved:
+            let sessionKey = SessionAddress.runtimeJid(
+                workspaceJid: statusEvent.workspaceJid,
+                sessionId: statusEvent.agentId
+            )
+            batch.deletedSessionKeys.append(sessionKey)
+            hasMutation = true
+
         default:
             break
         }

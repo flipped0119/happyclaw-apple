@@ -24,21 +24,17 @@ extension AppStore {
     }
 
     @inline(never)
-    nonisolated static func fetchSessionWindowResult(
-        client: HappyClawAPIClient,
-        workspaceJid: String,
-        minimumCount: Int,
-        agentStatusRevision: Int = 0
-    ) async -> SessionWindowFetchResult {
-        await SessionPagingCoordinator.fetchSessionWindowResult(client: client, workspaceJid: workspaceJid, minimumCount: minimumCount, agentStatusRevision: agentStatusRevision)
+    nonisolated static func fetchSessionWindowResult(client: HappyClawAPIClient, workspaceJid: String, minimumCount: Int, agentStatusRevision: Int = 0, headSequence: Int? = nil) async -> SessionWindowFetchResult {
+        await SessionPagingCoordinator.fetchSessionWindowResult(client: client, workspaceJid: workspaceJid, minimumCount: minimumCount, agentStatusRevision: agentStatusRevision, headSequence: headSequence)
     }
 
     func applySessionWindow(workspaceJid: String, sessions: [SessionInfo], state: SessionPageState?, sinceAgentStatusRevision: Int? = nil) {
         SessionPagingCoordinator.applySessionWindow(store: self, workspaceJid: workspaceJid, sessions: sessions, state: state, sinceAgentStatusRevision: sinceAgentStatusRevision)
     }
 
-    func applyRefreshedSessionHead(workspaceJid: String, head: [SessionInfo], state: SessionPageState?, sinceAgentStatusRevision: Int? = nil) {
-        SessionPagingCoordinator.applyRefreshedSessionHead(store: self, workspaceJid: workspaceJid, head: head, state: state, sinceAgentStatusRevision: sinceAgentStatusRevision)
+    @discardableResult
+    func applyRefreshedSessionHead(workspaceJid: String, head: [SessionInfo], state: SessionPageState?, sinceAgentStatusRevision: Int? = nil, headSequence: Int? = nil) -> Bool {
+        SessionPagingCoordinator.applyRefreshedSessionHead(store: self, workspaceJid: workspaceJid, head: head, state: state, sinceAgentStatusRevision: sinceAgentStatusRevision, headSequence: headSequence)
     }
 
     public func hasMoreSessions(in workspaceJid: String) -> Bool {

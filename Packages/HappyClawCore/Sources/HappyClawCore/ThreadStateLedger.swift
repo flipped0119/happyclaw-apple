@@ -494,7 +494,7 @@ public struct ThreadStateLedger: Sendable {
             let liveAfterFetch = Self.isLiveAfter(old, requestedAt: requestedAt, state: state)
                 || extraInFlightLiveIds.contains(old.id)
 
-            if old.id.hasPrefix("reply-") {
+            if old.isFromMe && old.isEphemeralLocalPlaceholder && old.id.hasPrefix("reply-") {
                 if replacedSyntheticIds.contains(old.id) { continue }
                 if let runId = old.deliveryRunId, !runId.isEmpty, seenAssistantRunIds.contains(runId) { continue }
                 if let turnId = old.turnId, !turnId.isEmpty, seenAssistantTurnIds.contains(turnId) { continue }

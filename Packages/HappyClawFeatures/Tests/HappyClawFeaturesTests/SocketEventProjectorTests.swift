@@ -794,6 +794,130 @@ struct SocketEventProjectorTests {
         #expect(byId["c"]?.status == "running")
     }
 
+    @Test func overlappingHeadRefreshesRejectOlderStaleCompletion() async throws {
+        let wsJid = "web:main"
+        let firstStarted = AsyncStream.makeStream(of: Void.self)
+        let releaseFirst = AsyncStream.makeStream(of: Void.self)
+        defer {
+            firstStarted.continuation.finish()
+            releaseFirst.continuation.finish()
+        }
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { request in
+            let path = request.url?.path ?? ""
+            if path == "/api/groups" {
+                firstStarted.continuation.yield(())
+                for await _ in releaseFirst.stream { break }
+                return (200, """
+                {"groups":{"web:main":{"name":"Main","folder":"main","is_home":true}},
+                 "sessions_by_group":{"web:main":[
+                   {"id":"s-old","name":"Stale Bundled","kind":"conversation","status":"idle","created_at":"2026-12-28T00:00:00Z"}
+                 ]}}
+                """)
+            }
+            if path.hasSuffix("/agents") {
+                return (200, """
+                {"agents":[
+                  {"id":"s-new","name":"Fresh Individual","kind":"conversation","status":"running","created_at":"2026-12-28T00:05:00Z"}
+                ],"total":1,"hasMore":false}
+                """)
+            }
+            return (200, #"{"messages":[],"hasMore":false,"items":[]}"#)
+        }
+        let store = try makeStore(transport: transport)
+        store.apiClient = HappyClawAPIClient(
+            baseURL: try #require(URL(string: "https://claw.example")),
+            sessionToken: "tok",
+            transport: transport
+        )
+
+        // Start bundled refresh A first and suspend it.
+        let bundledRefresh = Task { await store.refreshWorkspaces() }
+        var it = firstStarted.stream.makeAsyncIterator()
+        try #require(await it.next() != nil)
+
+        // Start and finish newer individual refresh B while A is still suspended.
+        await store.refreshSessions(workspaceJid: wsJid)
+        #expect(store.sessionsByWorkspace[wsJid]?.map(\.id) == ["s-new"])
+
+        // Release older bundled refresh A: its stale snapshot must NOT overwrite B.
+        releaseFirst.continuation.finish()
+        await bundledRefresh.value
+        #expect(store.sessionsByWorkspace[wsJid]?.map(\.id) == ["s-new"])
+    }
+
+    @Test func reconnectPersistsReconciledSessionsAndDeletesRemovedRowsFromLocalStore() async throws {
+        let wsJid = "web:main"
+        let started = AsyncStream.makeStream(of: Void.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            release.continuation.finish()
+        }
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { request in
+            guard request.url?.path == "/api/groups" else {
+                return (200, #"{"messages":[],"hasMore":false,"items":[]}"#)
+            }
+            started.continuation.yield(())
+            for await _ in release.stream { break }
+            return (200, """
+            {"groups":{"web:main":{"name":"Main","folder":"main","is_home":true}},
+             "sessions_by_group":{"web:main":[
+               {"id":"removed-worker","name":"Gone","kind":"conversation","status":"idle","created_at":"2026-12-28T00:01:00Z","source_kind":"work_item"},
+               {"id":"cleared-worker","name":"Cleared","kind":"conversation","status":"idle","created_at":"2026-12-28T00:02:00Z","source_kind":"work_item"}
+             ]}}
+            """)
+        }
+        let store = try makeStore(transport: transport)
+        store.apiClient = HappyClawAPIClient(
+            baseURL: try #require(URL(string: "https://claw.example")),
+            sessionToken: "tok",
+            transport: transport
+        )
+        let identity = try AccountIdentityKey(serverURL: "https://claw.example", userId: "u1")
+        let localStore = try LocalStore.openInMemory(account: identity)
+        defer { try? localStore.close() }
+        let router = EventRouter(localStore: localStore)
+        store.sharedData.eventRouter = router
+        try await router.commitWorkspacesAndSessions(
+            workspaces: [WorkspaceGroup(jid: wsJid, name: "Main", folder: "main", isHome: true)],
+            sessions: [
+                LocalSessionRow(
+                    workspaceJid: wsJid,
+                    session: SessionInfo(id: "removed-worker", name: "Gone", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:01:00Z", sourceKind: "work_item"),
+                    updatedAt: Date()
+                ),
+            ]
+        )
+
+        let executor = AppStoreSyncExecutor(store: store)
+        let resyncTask = Task {
+            await executor.resync(domains: [.workspacesAndSessions], visibleSessionKeys: [key], resumeID: UUID())
+        }
+        var it = started.stream.makeAsyncIterator()
+        try #require(await it.next() != nil)
+
+        // While reconnect is suspended, WS removes `removed-worker` and clears `sourceKind` on `cleared-worker`.
+        let projector = SocketEventProjector(store: store)
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: "removed-worker", status: "idle", resultSummary: "__removed__"
+        )))
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: "cleared-worker", status: "idle", sourceKindPatch: .clear
+        )))
+
+        release.continuation.finish()
+        await resyncTask.value
+        await router.drainPendingWrites()
+
+        let persisted = try await localStore.reader.fetchSessions()
+        let persistedById = Dictionary(persisted.map { ($0.session.id, $0.session) }, uniquingKeysWith: { _, latest in latest })
+        #expect(persistedById["removed-worker"] == nil)
+        #expect(persistedById["cleared-worker"] != nil)
+        #expect(persistedById["cleared-worker"]?.sourceKind == nil)
+    }
+
     @Test func showMoreSessionsFetchesImmediatelyWhenWorkersDominateLoadedWindow() async throws {
         let wsJid = "web:main"
         let fetched = AsyncStream.makeStream(of: Void.self)

@@ -12,7 +12,6 @@ struct SessionCloseTeardown {
     let previousBadgeTask: Task<Void, Never>?
     let badgeAuthorization: any PendingBadgeAuthorizing
     let badgeOwnerGeneration: UInt64
-    let shouldClearBadge: Bool
     let oldSocket: HappyClawWebSocketClient?
     let oldClient: HappyClawAPIClient?
     let oldRegistration: Task<APNsRegistrationResult, Never>?
@@ -22,13 +21,11 @@ struct SessionCloseTeardown {
 
     func disconnectSocket() async {
         await previousCleanup?.value
-        if shouldClearBadge {
-            await InboxWorkflowCoordinator.LocalBadgeOwner.clearOnTeardown(
-                expectedGeneration: badgeOwnerGeneration,
-                previousBadgeTask: previousBadgeTask,
-                authorization: badgeAuthorization
-            )
-        }
+        await InboxWorkflowCoordinator.LocalBadgeOwner.clearOnTeardown(
+            expectedGeneration: badgeOwnerGeneration,
+            previousBadgeTask: previousBadgeTask,
+            authorization: badgeAuthorization
+        )
         if let oldSocket {
             await oldSocket.disconnect()
         }
@@ -83,7 +80,6 @@ extension AppStore {
         let previousBadgeTask = badgeUpdateTask
         let badgeAuth = badgeAuthorization
         let badgeOwnerGeneration = InboxWorkflowCoordinator.LocalBadgeOwner.currentGeneration(for: badgeAuth)
-        let shouldClearBadge = (badgeRequestedCount ?? 0) > 0 || previousBadgeTask != nil
         taskScope.cancelAll()
         cancelAllStoreTasks()
 
@@ -134,7 +130,6 @@ extension AppStore {
             previousBadgeTask: previousBadgeTask,
             badgeAuthorization: badgeAuth,
             badgeOwnerGeneration: badgeOwnerGeneration,
-            shouldClearBadge: shouldClearBadge,
             oldSocket: oldSocket,
             oldClient: oldClient,
             oldRegistration: oldRegistration,

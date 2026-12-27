@@ -449,9 +449,11 @@ struct Wave2ChatSupportCoordinatorsTests {
     func loadFollowUpsRejectsStaleAndCoalescedResponsesAfterWebSocketMutation(useDeletion: Bool) async throws {
         defer { cleanUp() }
         let firstStarted = AsyncStream.makeStream(of: Void.self)
+        let secondStarted = AsyncStream.makeStream(of: Bool.self)
         let releaseFirst = AsyncStream.makeStream(of: Void.self)
         defer {
             firstStarted.continuation.finish()
+            secondStarted.continuation.finish()
             releaseFirst.continuation.finish()
         }
         let queued = QueuedFollowUp(
@@ -474,6 +476,7 @@ struct Wave2ChatSupportCoordinatorsTests {
                 for await _ in releaseFirst.stream { break }
                 return (200, #"{"items":[{"id":"fu-stale","chat_jid":"web:w#agent:s","sender":"u1","sender_name":"Me","content":"queued item","timestamp":"2026-12-28T00:00:00Z","delivery_status":"queued","delivery_mode":"queue"}]}"#)
             }
+            secondStarted.continuation.yield(true)
             return (200, #"{"items":[]}"#)
         }
         let firstFetch = Task { await Traces.loadFollowUps(for: key, store: store) }
@@ -499,13 +502,13 @@ struct Wave2ChatSupportCoordinatorsTests {
         #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
 
         // Second caller must issue a fresh GET instead of coalescing onto the suspended pre-WS GET.
-        // Bound the wait with cooperative yields so any coalescing regression fails deterministically
-        // instead of hanging forever.
+        // A DispatchWorkItem bounds the wait deterministically without scheduler-dependent yield loops.
         let secondFetch = Task { await Traces.loadFollowUps(for: key, store: store) }
-        for _ in 0..<5_000 where attempts.value < 2 {
-            await Task.yield()
-        }
-        let issuedFreshSecondGET = attempts.value >= 2
+        let timeoutWork = DispatchWorkItem { secondStarted.continuation.yield(false) }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .seconds(2), execute: timeoutWork)
+        var secondIt = secondStarted.stream.makeAsyncIterator()
+        let issuedFreshSecondGET = await secondIt.next() ?? false
+        timeoutWork.cancel()
         releaseFirst.continuation.finish()
         await secondFetch.value
         await firstFetch.value
@@ -591,9 +594,52 @@ struct Wave2ChatSupportCoordinatorsTests {
 
         await teardown.disconnectSocket()
         #expect(badge.counts.last == 5)
+
+        // Pre-existing OS badge (no local updateLocalBadge call yet) is still cleared on sign-out,
+        // and a suspended teardown clear serializes BEFORE a replacement store's positive badge write.
+        final class SuspendingBadge: PendingBadgeAuthorizing {
+            var counts: [Int] = []
+            let zeroStarted = AsyncStream.makeStream(of: Void.self)
+            let releaseZero = AsyncStream.makeStream(of: Void.self)
+            func requestBadgePermission() async throws -> Bool { true }
+            func setCount(_ count: Int) async throws {
+                if count == 0 {
+                    zeroStarted.continuation.yield(())
+                    for await _ in releaseZero.stream { break }
+                }
+                counts.append(count)
+            }
+        }
+        let suspending = SuspendingBadge()
+        defer {
+            suspending.zeroStarted.continuation.finish()
+            suspending.releaseZero.continuation.finish()
+        }
+        let priorSuite = "hc-badge-prior-\(UUID().uuidString)"
+        let priorDefaults = try #require(TestDefaults.suite(named: priorSuite))
+        defer { priorDefaults.removePersistentDomain(forName: priorSuite) }
+        let priorStore = AppStore(
+            keychain: InMemoryCredentialStore(), userDefaults: priorDefaults,
+            cloudStore: InMemoryKeyValueCloudStore(), httpTransport: StubHTTPTransport(),
+            autoRestore: false, enableWebSocket: false, enableMessageDiskCache: false, persistsSessionState: false
+        )
+        priorStore.badgeAuthorization = suspending
+        let priorTeardown = priorStore.prepareForSessionClose(reason: .signOut())
+        let teardownTask = Task { await priorTeardown.disconnectSocket() }
+        var zeroIt = suspending.zeroStarted.stream.makeAsyncIterator()
+        try #require(await zeroIt.next() != nil)
+
+        // While priorStore's setCount(0) is suspended, replacement claims badge = 7.
+        replacement.badgeAuthorization = suspending
+        replacement.pendingBadgeEnabled = true
+        Inbox.updateLocalBadge(count: 7, store: replacement)
+        suspending.releaseZero.continuation.finish()
+        await teardownTask.value
+        await replacement.badgeUpdateTask?.value
+        #expect(suspending.counts == [0, 7])
     }
 
-    @Test func offlineHydrationAndDeltaKeepPrefixedWorkItemReports() async {
+    @Test func offlineHydrationDeltaAndLedgerReconciliationKeepPrefixedWorkItemReports() async {
         defer { cleanUp() }
         let reports = [
             ChatMessage(id: "local-rep-1", chatJid: key, sender: "w", senderName: "Worker",
@@ -615,6 +661,40 @@ struct Wave2ChatSupportCoordinatorsTests {
         #expect(AppStoreSyncExecutor.deltaCursor(existing: reports + [ephemeral], hasPlaceholders: false) == 12)
         let merged = AppStoreSyncExecutor.mergeDelta(existing: reports + [ephemeral], delta: [])
         #expect(merged.map(\.id) == ["local-rep-1", "pending-rep-2", "reply-rep-3"])
+
+        // Paginated latest-page ledger reconciliation preserves an older `reply-*` report outside the refreshed head.
+        let headMsg = ChatMessage(
+            id: "srv-head-1", chatJid: key, sender: "assistant", senderName: "Bot",
+            content: "R3", timestamp: "2026-12-28T00:00:05Z", isFromMe: true, ingestSequence: 14
+        )
+        var ledger = ThreadStateLedger()
+        let t1 = Date(timeIntervalSince1970: 1_767_000_000)
+        let ticket = ledger.beginFetch(for: key, at: t1)
+        let reconciled = ledger.reconcileSnapshot(
+            prev: reports + [headMsg],
+            snapshot: [reports[2], headMsg],
+            requestedAt: t1,
+            for: key,
+            hasMore: true,
+            ticket: ticket
+        )
+        #expect(reconciled.messages.map(\.id).contains("reply-rep-3"))
+        // Even when `reply-rep-3` is strictly older than the refreshed head window, it is kept with overlapping history.
+        let t2 = Date(timeIntervalSince1970: 1_767_000_010)
+        let olderTicket = ledger.beginFetch(for: key, at: t2)
+        let olderHead = ChatMessage(
+            id: "srv-head-2", chatJid: key, sender: "assistant", senderName: "Bot",
+            content: "newer", timestamp: "2026-12-28T00:00:06Z", isFromMe: true, ingestSequence: 15
+        )
+        let preserved = ledger.reconcileSnapshot(
+            prev: [reports[2], headMsg],
+            snapshot: [headMsg, olderHead],
+            requestedAt: t2,
+            for: key,
+            hasMore: true,
+            ticket: olderTicket
+        )
+        #expect(preserved.messages.map(\.id) == ["reply-rep-3", "srv-head-1", "srv-head-2"])
     }
 
     @Test func turnTraceUsesExplicitSessionKeyAcrossMultiWindowSelections() async throws {

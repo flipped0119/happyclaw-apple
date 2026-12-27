@@ -10,13 +10,22 @@ struct SessionWindowFetchResult: Sendable {
     let state: SessionPageState?
     let errorMessage: String?
     let agentStatusRevision: Int
+    let headSequence: Int?
 
-    init(workspaceJid: String, sessions: [SessionInfo]?, state: SessionPageState?, errorMessage: String?, agentStatusRevision: Int = 0) {
+    init(
+        workspaceJid: String,
+        sessions: [SessionInfo]?,
+        state: SessionPageState?,
+        errorMessage: String?,
+        agentStatusRevision: Int = 0,
+        headSequence: Int? = nil
+    ) {
         self.workspaceJid = workspaceJid
         self.sessions = sessions
         self.state = state
         self.errorMessage = errorMessage
         self.agentStatusRevision = agentStatusRevision
+        self.headSequence = headSequence
     }
 }
 
@@ -124,6 +133,11 @@ struct SessionPagingBookkeeping {
     var activeFetchRevisionsByWorkspace: [String: [UUID: Int]] = [:]
     /// Active bulk `/api/groups?include_sessions=1` fetches keyed by token → snapshot of starting revisions.
     var activeBulkFetchRevisions: [UUID: [String: Int]] = [:]
+    /// Monotonic sequence assigned to each head-refresh request so overlapping head refreshes cannot
+    /// commit out of order.
+    var nextHeadRefreshSequence: Int = 0
+    /// Newest committed head-refresh sequence per workspace.
+    var committedHeadRefreshSequence: [String: Int] = [:]
 }
 
 /// A workspace's in-flight next-page request. Shared across windows: a second caller awaits it
@@ -182,13 +196,14 @@ enum SessionPagingCoordinator {
         client: HappyClawAPIClient,
         workspaceJid: String,
         minimumCount: Int,
-        agentStatusRevision: Int = 0
+        agentStatusRevision: Int = 0,
+        headSequence: Int? = nil
     ) async -> SessionWindowFetchResult {
         do {
             let window = try await fetchSessionWindow(client: client, workspaceJid: workspaceJid, minimumCount: minimumCount)
-            return SessionWindowFetchResult(workspaceJid: workspaceJid, sessions: window.sessions, state: window.state, errorMessage: nil, agentStatusRevision: agentStatusRevision)
+            return SessionWindowFetchResult(workspaceJid: workspaceJid, sessions: window.sessions, state: window.state, errorMessage: nil, agentStatusRevision: agentStatusRevision, headSequence: headSequence)
         } catch {
-            return SessionWindowFetchResult(workspaceJid: workspaceJid, sessions: nil, state: nil, errorMessage: error.localizedDescription, agentStatusRevision: agentStatusRevision)
+            return SessionWindowFetchResult(workspaceJid: workspaceJid, sessions: nil, state: nil, errorMessage: error.localizedDescription, agentStatusRevision: agentStatusRevision, headSequence: headSequence)
         }
     }
 
@@ -203,11 +218,12 @@ enum SessionPagingCoordinator {
         store.sessionPaging.serverConfirmedWorkspaces.contains(workspaceJid) && !hasMoreSessions(store: store, in: workspaceJid)
     }
 
-    static func beginWorkspaceSessionFetch(store: AppStore, workspaceJid: String) -> (token: UUID, revision: Int) {
+    static func beginWorkspaceSessionFetch(store: AppStore, workspaceJid: String) -> (token: UUID, revision: Int, headSequence: Int) {
         let token = UUID()
         let revision = store.sessionPaging.agentStatusRevision[workspaceJid] ?? 0
         store.sessionPaging.activeFetchRevisionsByWorkspace[workspaceJid, default: [:]][token] = revision
-        return (token, revision)
+        store.sessionPaging.nextHeadRefreshSequence += 1
+        return (token, revision, store.sessionPaging.nextHeadRefreshSequence)
     }
 
     static func endWorkspaceSessionFetch(store: AppStore, workspaceJid: String, token: UUID) {
@@ -218,11 +234,12 @@ enum SessionPagingCoordinator {
         pruneOverlay(store: store, for: workspaceJid)
     }
 
-    static func beginBulkSessionFetch(store: AppStore) -> (token: UUID, revisions: [String: Int]) {
+    static func beginBulkSessionFetch(store: AppStore) -> (token: UUID, revisions: [String: Int], headSequence: Int) {
         let token = UUID()
         let revisions = store.sessionPaging.agentStatusRevision
         store.sessionPaging.activeBulkFetchRevisions[token] = revisions
-        return (token, revisions)
+        store.sessionPaging.nextHeadRefreshSequence += 1
+        return (token, revisions, store.sessionPaging.nextHeadRefreshSequence)
     }
 
     static func endBulkSessionFetch(store: AppStore, token: UUID) {
@@ -366,13 +383,23 @@ enum SessionPagingCoordinator {
 
     /// Applies a refreshed head window: merges it into the list as it is now (not as it was when the
     /// request started), so pages loaded meanwhile survive, and invalidates in-flight load-mores.
+    /// Rejects stale overlapping head refreshes whose `headSequence` predates a newer committed head.
+    @discardableResult
     static func applyRefreshedSessionHead(
         store: AppStore,
         workspaceJid: String,
         head: [SessionInfo],
         state: SessionPageState?,
-        sinceAgentStatusRevision: Int? = nil
-    ) {
+        sinceAgentStatusRevision: Int? = nil,
+        headSequence: Int? = nil
+    ) -> Bool {
+        if let headSequence,
+           headSequence <= (store.sessionPaging.committedHeadRefreshSequence[workspaceJid] ?? 0) {
+            return false
+        }
+        if let headSequence {
+            store.sessionPaging.committedHeadRefreshSequence[workspaceJid] = headSequence
+        }
         let keepTail = store.sessionPaging.pagedThisRun.contains(workspaceJid)
         let current = store.sessionsByWorkspace[workspaceJid] ?? []
         let liveOnly = store.sessionPaging.liveOnlySessionIds[workspaceJid] ?? []
@@ -405,6 +432,7 @@ enum SessionPagingCoordinator {
             sinceAgentStatusRevision: sinceAgentStatusRevision,
             serverConfirmedIds: serverIds
         )
+        return true
     }
 
     static func hasMoreSessions(store: AppStore, in workspaceJid: String) -> Bool {

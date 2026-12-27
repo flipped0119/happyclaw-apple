@@ -404,17 +404,34 @@ final class AppStoreSyncExecutor: SyncExecuting {
                 if let bundled = snapshot.sessionsByWorkspace {
                     var pinsMutated = false
                     var rowsToCommit: [LocalSessionRow] = []
+                    var replacedWorkspaceJids: Set<String> = []
+                    var deletedSessionKeys: [String] = []
+                    let commitNow = store.now()
                     for (jid, sessions) in bundled {
                         let pageState = SessionListPaging.interpretBundled(
                             sessions: sessions,
                             page: snapshot.sessionPagesByWorkspace?[jid]
                         )
-                        store.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: pageState, sinceAgentStatusRevision: bulkFetch.revisions[jid] ?? 0)
+                        guard store.applyRefreshedSessionHead(
+                            workspaceJid: jid,
+                            head: sessions,
+                            state: pageState,
+                            sinceAgentStatusRevision: bulkFetch.revisions[jid] ?? 0,
+                            headSequence: bulkFetch.headSequence
+                        ) else { continue }
                         let pinsBefore = store.pinnedSessionsByKey
                         store.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions)
                         if store.pinnedSessionsByKey != pinsBefore { pinsMutated = true }
-                        rowsToCommit.append(contentsOf: sessions.map {
-                            LocalSessionRow(workspaceJid: jid, session: $0, updatedAt: store.now())
+                        let reconciled = store.sessionsByWorkspace[jid] ?? []
+                        let reconciledIds = Set(reconciled.map(\.id))
+                        for stale in sessions where !reconciledIds.contains(stale.id) {
+                            deletedSessionKeys.append(SessionAddress.runtimeJid(workspaceJid: jid, sessionId: stale.id))
+                        }
+                        if !store.hasMoreSessions(in: jid) {
+                            replacedWorkspaceJids.insert(jid)
+                        }
+                        rowsToCommit.append(contentsOf: reconciled.map {
+                            LocalSessionRow(workspaceJid: jid, session: $0, updatedAt: commitNow)
                         })
                     }
                     if pinsMutated {
@@ -423,7 +440,9 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     store.saveStateCacheIfChanged("sessions_by_workspace", value: store.sessionsByWorkspace)
                     store.activeEventRouter.enqueueWorkspacesAndSessionsCommit(
                         workspaces: list.isEmpty ? nil : list,
-                        sessions: rowsToCommit
+                        sessions: rowsToCommit,
+                        replacedWorkspaceJids: replacedWorkspaceJids,
+                        deletedSessionKeys: deletedSessionKeys
                     )
                 } else {
                     // Older server without bundled sessions: refresh only workspaces visible in scenes.
@@ -439,13 +458,27 @@ final class AppStoreSyncExecutor: SyncExecuting {
                                 minimumCount: store.sessionRefreshTarget(in: jid)
                             )
                             guard scope.isActive, store.apiClient === client else { return false }
-                            store.applyRefreshedSessionHead(workspaceJid: jid, head: window.sessions, state: window.state, sinceAgentStatusRevision: fetch.revision)
+                            guard store.applyRefreshedSessionHead(
+                                workspaceJid: jid,
+                                head: window.sessions,
+                                state: window.state,
+                                sinceAgentStatusRevision: fetch.revision,
+                                headSequence: fetch.headSequence
+                            ) else { continue }
                             store.reconcileServerSessionPins(workspaceJid: jid, sessions: window.sessions)
+                            let reconciled = store.sessionsByWorkspace[jid] ?? []
+                            let reconciledIds = Set(reconciled.map(\.id))
+                            let deleted = window.sessions
+                                .filter { !reconciledIds.contains($0.id) }
+                                .map { SessionAddress.runtimeJid(workspaceJid: jid, sessionId: $0.id) }
+                            let commitNow = store.now()
                             store.activeEventRouter.enqueueWorkspacesAndSessionsCommit(
                                 workspaces: list.isEmpty ? nil : list,
-                                sessions: window.sessions.map {
-                                    LocalSessionRow(workspaceJid: jid, session: $0, updatedAt: store.now())
-                                }
+                                sessions: reconciled.map {
+                                    LocalSessionRow(workspaceJid: jid, session: $0, updatedAt: commitNow)
+                                },
+                                replacedWorkspaceJids: store.hasMoreSessions(in: jid) ? [] : [jid],
+                                deletedSessionKeys: deleted
                             )
                         } catch {
                             HCDiagnosticSink.record(

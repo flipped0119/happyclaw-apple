@@ -47,11 +47,9 @@ extension AppStore {
                             sessions: sessions,
                             page: snapshot.sessionPagesByWorkspace?[jid]
                         )
-                        self.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: state, sinceAgentStatusRevision: bulkFetch.revisions[jid] ?? 0)
-                        // Pins sort first, so the head holds every pinned session up to the page
-                        // size; pin reconciliation only updates the sessions it is given and never
-                        // unpins ones that are not loaded yet.
-                        self.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions)
+                        if self.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: state, sinceAgentStatusRevision: bulkFetch.revisions[jid] ?? 0, headSequence: bulkFetch.headSequence) {
+                            self.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions)
+                        }
                     }
                     self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
                     self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list)
@@ -61,8 +59,9 @@ extension AppStore {
                         defer { SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: priorityJid, token: fetch.token) }
                         let window = try await Self.fetchSessionWindow(client: client, workspaceJid: priorityJid, minimumCount: self.sessionRefreshTarget(in: priorityJid))
                         guard scope.isActive else { return false }
-                        self.applyRefreshedSessionHead(workspaceJid: priorityJid, head: window.sessions, state: window.state, sinceAgentStatusRevision: fetch.revision)
-                        self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: window.sessions)
+                        if self.applyRefreshedSessionHead(workspaceJid: priorityJid, head: window.sessions, state: window.state, sinceAgentStatusRevision: fetch.revision, headSequence: fetch.headSequence) {
+                            self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: window.sessions)
+                        }
                         self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
                         self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list, workspaceJid: priorityJid)
                     } catch {
@@ -94,24 +93,25 @@ extension AppStore {
                         guard scope.isActive else { return }
                         while nextIndex < min(maxConcurrent, remainingJids.count) {
                             let jid = remainingJids[nextIndex]; nextIndex += 1
-                            let minimum = self.sessionRefreshTarget(in: jid), rev = self.sessionPaging.agentStatusRevision[jid] ?? 0
+                            let minimum = self.sessionRefreshTarget(in: jid), rev = self.sessionPaging.agentStatusRevision[jid] ?? 0, seq = bulkFetch.headSequence
                             group.addTask {
-                                await Self.fetchSessionWindowResult(client: client, workspaceJid: jid, minimumCount: minimum, agentStatusRevision: rev)
+                                await Self.fetchSessionWindowResult(client: client, workspaceJid: jid, minimumCount: minimum, agentStatusRevision: rev, headSequence: seq)
                             }
                         }
                         for await result in group {
                             guard scope.isActive else { group.cancelAll(); break }
                             if let sessions = result.sessions {
-                                self.applyRefreshedSessionHead(workspaceJid: result.workspaceJid, head: sessions, state: result.state, sinceAgentStatusRevision: result.agentStatusRevision)
-                                self.reconcileServerSessionPins(workspaceJid: result.workspaceJid, sessions: sessions)
+                                if self.applyRefreshedSessionHead(workspaceJid: result.workspaceJid, head: sessions, state: result.state, sinceAgentStatusRevision: result.agentStatusRevision, headSequence: result.headSequence) {
+                                    self.reconcileServerSessionPins(workspaceJid: result.workspaceJid, sessions: sessions)
+                                }
                             } else if let errorMessage = result.errorMessage, firstError == nil {
                                 firstError = errorMessage
                             }
                             if nextIndex < remainingJids.count {
                                 let nextJid = remainingJids[nextIndex]; nextIndex += 1
-                                let minimum = self.sessionRefreshTarget(in: nextJid), rev = self.sessionPaging.agentStatusRevision[nextJid] ?? 0
+                                let minimum = self.sessionRefreshTarget(in: nextJid), rev = self.sessionPaging.agentStatusRevision[nextJid] ?? 0, seq = bulkFetch.headSequence
                                 group.addTask {
-                                    await Self.fetchSessionWindowResult(client: client, workspaceJid: nextJid, minimumCount: minimum, agentStatusRevision: rev)
+                                    await Self.fetchSessionWindowResult(client: client, workspaceJid: nextJid, minimumCount: minimum, agentStatusRevision: rev, headSequence: seq)
                                 }
                             }
                         }
@@ -337,10 +337,9 @@ extension AppStore {
             let fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: self, workspaceJid: workspaceJid)
             defer { SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: workspaceJid, token: fetch.token) }
             let window = try await Self.fetchSessionWindow(client: client, workspaceJid: workspaceJid, minimumCount: sessionRefreshTarget(in: workspaceJid))
-            guard scope.isActive else { return }
-            applyRefreshedSessionHead(workspaceJid: workspaceJid, head: window.sessions, state: window.state, sinceAgentStatusRevision: fetch.revision)
+            guard scope.isActive, applyRefreshedSessionHead(workspaceJid: workspaceJid, head: window.sessions, state: window.state, sinceAgentStatusRevision: fetch.revision, headSequence: fetch.headSequence) else { return }
             reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: window.sessions)
-            mirrorWorkspacesAndSessionsToEventRouter(workspaceJid: workspaceJid)
+            mirrorWorkspacesAndSessionsToEventRouter(workspaceJid: workspaceJid, replacedWorkspaceJids: hasMoreSessions(in: workspaceJid) ? [] : [workspaceJid])
         } catch {
             guard scope.isActive else { return }
             chatError = error.localizedDescription
