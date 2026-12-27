@@ -380,11 +380,16 @@ extension WorkflowRunSnapshot {
         _ agents: [WorkflowAgentSnapshot],
         terminalAgentState: String,
         at nowMs: TimeInterval,
-        inferred: Bool = false
+        inferred: Bool = false,
+        replaceInferred: Bool = false
     ) -> [WorkflowAgentSnapshot] {
         agents.map { agent -> WorkflowAgentSnapshot in
             let normalized = agent.state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard isActiveAgentState(agent.state) || normalized.isEmpty || normalized == "unknown" else {
+            let shouldSettle = isActiveAgentState(agent.state)
+                || normalized.isEmpty
+                || normalized == "unknown"
+                || (replaceInferred && agent.inferredTerminalState)
+            guard shouldSettle else {
                 return agent
             }
             return WorkflowAgentSnapshot(
@@ -557,7 +562,9 @@ extension WorkflowRunSnapshot {
             ? settleAgents(
                 mergedAgents,
                 terminalAgentState: terminalAgentState(forWorkflowStatus: resolvedStatus),
-                at: resolvedCompletedAt ?? nowMs
+                at: resolvedCompletedAt ?? nowMs,
+                inferred: false,
+                replaceInferred: incomingIsTerminal
             )
             : mergedAgents
 

@@ -615,10 +615,15 @@ struct StreamingTurnWorkflowQueuedTests {
             runs: [ActiveRunEntry(chatJid: key, runId: "run-revive", startedAt: futureTs)],
             queuedChatJids: [], usageLimitWaits: []
         ))
-        // Sparse task_updated arriving before stream_snapshot must preserve synthetic provenance so snapshot still revives
+        // Establish deterministic reconnect timestamp so sparse events advance `workflowHasNewerLiveWrite == true`
+        store.sharedData.lastWebSocketConnectedAt = store.now().addingTimeInterval(-1)
         store.handleSocketEvent(.streamEvent(
             chatJid: key,
             payload: StreamEventPayload(eventType: "task_updated", taskId: "wf-revive", summary: "Reconnected", runId: "run-revive")
+        ))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "task_progress", taskId: "wf-revive", summary: "Progressing", runId: "run-revive")
         ))
         store.handleSocketEvent(.streamSnapshot(
             chatJid: key, runId: "run-revive",
@@ -639,5 +644,18 @@ struct StreamingTurnWorkflowQueuedTests {
         #expect(scene.activeWorkflowRuns.first?.agents.first(where: { $0.agentId == "ag-1" })?.state == "done")
         #expect(scene.activeWorkflowRuns.first?.agents.first(where: { $0.agentId == "ag-2" })?.state == "running")
         #expect(scene.activeWorkflowRuns.first?.agents.first(where: { $0.agentId == "ag-2" })?.completedAt == nil)
+
+        // Synthetic stop followed by sparse update + authoritative completed notification replaces inferred agent state
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "status", statusText: "interrupted", runId: "run-revive")))
+        store.handleSocketEvent(.activeRunSnapshot(
+            runs: [ActiveRunEntry(chatJid: key, runId: "run-revive", startedAt: futureTs)],
+            queuedChatJids: [], usageLimitWaits: []
+        ))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "task_notification", taskId: "wf-revive", taskStatus: "completed", summary: "All done", runId: "run-revive")
+        ))
+        #expect(scene.activeWorkflowRuns.first?.status == "completed")
+        #expect(scene.activeWorkflowRuns.first?.agents.first(where: { $0.agentId == "ag-2" })?.state == "done")
     }
 }

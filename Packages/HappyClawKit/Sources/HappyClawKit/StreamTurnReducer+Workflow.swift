@@ -148,7 +148,8 @@ extension StreamTurnReducer {
                             error: existing.error,
                             toolUseId: existing.toolUseId ?? resolvedToolUseId,
                             phases: existing.phases,
-                            agents: existing.agents
+                            agents: existing.agents,
+                            isSyntheticallySettled: existing.isSyntheticallySettled
                         )
                         if promoted != existing.taskId {
                             migrateWorkflowLiveWriteFence(from: existing.taskId, to: promoted)
@@ -361,7 +362,9 @@ extension StreamTurnReducer {
             ? WorkflowRunSnapshot.settleAgents(
                 baseRun.agents,
                 terminalAgentState: WorkflowRunSnapshot.terminalAgentState(forWorkflowStatus: status),
-                at: completedAt ?? nowMs
+                at: completedAt ?? nowMs,
+                inferred: false,
+                replaceInferred: isTerminalEvent
             )
             : baseRun.agents
         let resolvedSyntheticallySettled = WorkflowRunSnapshot.isTerminalStatus(status)
@@ -425,9 +428,9 @@ extension StreamTurnReducer {
                     workflowLastLiveWriteAt[previousTaskId].map { $0 > req }
                 } ?? false
                 let merged: WorkflowRunSnapshot
-                let existingIsRevivableSynthetic = workflowRuns[idx].isSyntheticallySettled
-                    && WorkflowRunSnapshot.isActiveStatus(incoming.status)
-                if workflowHasNewerLiveWrite && !existingIsRevivableSynthetic {
+                let existingIsOverridableSynthetic = workflowRuns[idx].isSyntheticallySettled
+                    && (WorkflowRunSnapshot.isActiveStatus(incoming.status) || WorkflowRunSnapshot.isTerminalStatus(incoming.status))
+                if workflowHasNewerLiveWrite && !existingIsOverridableSynthetic {
                     merged = WorkflowRunSnapshot.merge(
                         existing: incoming,
                         incoming: workflowRuns[idx],
