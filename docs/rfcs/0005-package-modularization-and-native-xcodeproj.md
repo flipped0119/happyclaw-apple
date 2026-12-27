@@ -46,34 +46,34 @@
 
 1. **测试与增量编译长尾瓶颈**：`ci/run_all_tests.sh:21` 已明确注释 *“HappyClawFeatures alone takes as long as the other seven packages together, so it gets a lane of its own”*。更关键的是 `ci/affected_packages.py` 以 `Packages/<Name>` 为粒度计算变更闭包——修改任意一个小页面（如 `Features/Agents` 或 `Features/Auth`）1 行代码，都会触发 5.8 万行源码 + 3.7 万行测试的全量重编，以及整套 iOS Simulator `xcodebuild test -scheme HappyClawFeatures`。
 2. **模块边界停留在脚本事后扫描**：下层 7 包已具备编译器级隔离，但 `HappyClawFeatures` 内 8 个 Feature + `Shell` + `Services` + `Session` + `State` 同处一个 Swift module，`Chat` 独占 `HappyClawVoice`、禁止跨 Feature 互相引用、禁止触碰 `LocalStore` 写门面仍依赖 `ci/check_architecture_guards.sh`（正则/awk）而非编译器 `import` / `internal` 强约束。值得注意的是，`ci/check_architecture_guards.sh:731-739` 已提前内置 `Packages/*Feature` 与 `Packages/HappyClawFeatures/Sources/*Feature` 守卫钩子，与 RFC-0001 修订 1 §2 的目标架构完全一致。
-3. **拆包并不需要等待 `#83`（彻底删除 `AppStore`）归零**：对 `HappyClawFeatures` 子目录做 `AppStore` 引用审计显示，大量高体积模块早已接近或完全零耦合：
+3. **拆包并不需要等待 `#83`（彻底删除 `AppStore`）归零**：对 `HappyClawFeatures` 子目录做 `AppStore` 引用审计（按字符串出现行数统计）显示，大量高体积模块早已接近或完全零耦合：
 
-| `HappyClawFeatures` 子目录 | 源码文件 | 源码行数 | `AppStore` 引用数 | 拆包就绪度 |
+| `HappyClawFeatures` 子目录 | 源码文件 | 源码行数 | `AppStore` 引用行 | 拆包就绪度 |
 | --- | ---: | ---: | ---: | --- |
-| `Features/WorkItems` | 2 | 464 | **0** | 立即可拆（试点） |
-| `Features/Agents` | 2 | 393 | **0** | 立即可拆（试点） |
-| `Features/Chat/Collection` | 10 | 1,931 | **0** | 立即可拆（`ChatUI`） |
-| `Features/Chat/NativeProse` | 3 | 1,194 | **0** | 立即可拆（`ChatUI`） |
-| `Features/Chat/Scroll` | 17 | 3,047 | **0** | 立即可拆（`ChatUI`） |
-| `Features/Chat/Status` | 1 | 372 | **0** | 立即可拆（`ChatUI`） |
-| `Features/Chat/Composer` | 10 | 2,404 | 1 | 轻量解耦后进 `ChatUI` |
-| `Features/Chat/FollowUps` | 1 | 346 | 1 | 轻量解耦后进 `ChatUI` |
-| `Features/Chat/Trace` | 5 | 1,270 | 2 | 轻量解耦后进 `ChatUI` |
-| `Features/Chat/Messages` | 13 | 3,051 | 4 | 轻量解耦后进 `ChatUI` |
-| `Features/Chat`（顶层文件） | 53 | 12,584 | 30 | 纯渲染器先入 `ChatUI`，状态编排随 `#91` 入 `ChatFeature` |
-| `Features/Automations` | 2 | 699 | 1 | 轻量解耦可拆 |
+| `Features/WorkItems` | 2 | 464 | **0** | 非 UI 领域 Store：纯刷新触发器下沉 `Core`，`WorkItemsStore` 归口 `HappyClawSession`（非 UI Feature） |
+| `Features/Agents` | 2 | 393 | **0** | `AgentDirectory` 仍引用 `HappyClawFeatures/Session` 内的 `AccountSession`/`SceneSession` 及 `account.store`，须先加窄端口协议或随 `#83` 解耦后再拆 |
+| `Features/Chat/Collection` | 10 | 1,931 | **0** | 9 文件立即可入 `ChatUI`（`ChatStressAutopilot` 等 1 文件含 `SceneSession` 留宿主） |
+| `Features/Chat/NativeProse` | 3 | 1,194 | **0** | 立即可入 `ChatUI` |
+| `Features/Chat/Scroll` | 17 | 3,047 | **0** | 立即可入 `ChatUI` |
+| `Features/Chat/Status` | 1 | 372 | **0** | 含 `SceneSession` 引用，暂留宿主（Wave A3 收口） |
+| `Features/Chat/Composer` | 10 | 2,404 | 1 | 8 个纯组件文件直接入 `ChatUI`，`GlassChatComposer` 留宿主 |
+| `Features/Chat/FollowUps` | 1 | 346 | 1 | 依赖 `AppStore`/`SceneSession`，留宿主（Wave A3） |
+| `Features/Chat/Trace` | 5 | 1,270 | 2 | 3 个纯渲染文件直接入 `ChatUI`，流式行留宿主 |
+| `Features/Chat/Messages` | 13 | 3,051 | 4 | 10 个纯渲染文件直接入 `ChatUI`，主消息行留宿主 |
+| `Features/Chat`（顶层文件） | 53 | 12,584 | 30 | 约 32 个纯渲染器/辅助文件直接入 `ChatUI`，状态编排随 `#91` 入 `ChatFeature` |
+| `Features/Automations` | 2 | 699 | 1 | 随 `#83` 拆出 |
 | `Features/Workspaces` | 2 | 651 | 4 | 随 `#93` 拆出 |
 | `Features/Auth` | 4 | 1,471 | 5 | 随 `#98` 拆出 |
 | `Features/Sessions` | 7 | 1,916 | 5 | 随 `#92` 拆出 |
 | `Features/Platform` | 15 | 2,928 | 11 | 随管理页收敛拆出 |
-| `Services` | 17 | 2,726 | 19 | 纯策略下沉 `Core`/`Session`，UI 支撑拆 `FeatureSupport` |
+| `Services` | 17 | 2,726 | 19 | 纯无 UI 策略下沉 `Core`，跨 Feature UI/系统服务拆 `FeatureSupport`（`PendingBadgeAuthorization` 含 `UserNotifications`/`#if os(`，入 `FeatureSupport`） |
 | `Shell` | 20 | 5,676 | 21 | 随 `#103` 独立为 `HappyClawShell` |
 | `Session` | 16 | 5,994 | 50 | 与 `State` 随 `#83` 收敛进 `HappyClawSession` |
-| `State` | 24 | 8,854 | 65 | `AppStore*.swift`（约 6,906 行）归口 `#83` 逐步消解 |
+| `State` | 24 | 8,854 | 65 | 纯策略/Outbox 下沉 `Core`/`Session`；`AppStore*.swift`（约 6,906 行）归口 `#83` 逐步消解 |
 
 ### 1.2 XcodeGen（`project.yml`）在 HappyClaw Apple 中的实际摩擦与特殊约束
 
-当前仓库通过 `project.yml`（204 行）+ `Apps/iOS/default-entitlements.yml` + `Apps/iOS/system-extensions.yml` + `ci/generate_project.rb`（75 行）生成 `HappyClaw.xcodeproj`（gitignored），并为此维护了 `ci/test_project_capabilities.rb`（135 行）和 `ci/check_test_plans.py`（381 行）等配套脚本。
+当前仓库通过 `project.yml`（203 行）+ `Apps/iOS/default-entitlements.yml` + `Apps/iOS/system-extensions.yml` + `ci/generate_project.rb`（74 行）生成 `HappyClaw.xcodeproj`（gitignored），并为此维护了 `ci/test_project_capabilities.rb`（134 行）和 `ci/check_test_plans.py`（380 行）等配套脚本。
 
 #### 痛点证据
 1. **破坏增量构建缓存与 Xcode 状态**：PR `#313` 引入 `ci/stable_mtimes.py` 按 git blob 稳定 mtime 以保住自建 runner 增量编译缓存，但 `.dev.json`、CI 和本地每次构建都要先执行 `ruby ci/generate_project.rb` 重吐 `HappyClaw.xcodeproj/project.pbxproj` 与 `*.generated.entitlements`，刷新工程 mtime 并冲掉 Xcode GUI 里的本地签名、断点、Scheme 环境变量和索引状态。
@@ -93,7 +93,7 @@
 
 ### 目标
 1. **Track A — 深化本地 Swift Packages（高优先、纯正收益、与 Track B 完全解耦）**：
-   - 打破 `HappyClawFeatures` 9.5 万行单体瓶颈，先抽离零/低 `AppStore` 依赖的聊天渲染与组件层（`HappyClawChatUI`）、共享 UI 支撑层（`HappyClawFeatureSupport`）以及零耦合叶子 Feature 试点（`WorkItemsFeature`、`AgentsFeature`）。
+   - 打破 `HappyClawFeatures` 9.5 万行单体瓶颈：Wave A1 先下沉零 UI/零 `AppStore` 纯策略与 `MessageOutboxStore` 至 `HappyClawCore` / `HappyClawSession` 并抽离共享 UI/系统服务包 `HappyClawFeatureSupport`；Wave A2 抽离零 `AppStore` 依赖的聊天渲染与组件包 `HappyClawChatUI`；Wave A3 随 `#83`/`#91`/`#92`/`#103` 拆出其余叶子 Feature 与 `HappyClawChatFeature` / `HappyClawShell`。
    - 用 Swift 编译器 `import` 依赖图取代易漏的文本扫描，逐步落地 RFC-0001 修订 1 §2 目标模块拓扑。
    - 缩小 `ci/affected_packages.py` 与增量编译半径，显著降低非 Chat 改动时的本地 `ci/run_all_tests.sh` 与 CI 测试耗时。
 2. **Track B — 原生 Xcode Synchronized Folders + 极薄 `.xcodeproj`（独立轨道、可控演进）**：
@@ -130,13 +130,13 @@ flowchart TB
     Shell["HappyClawShell（终态独立包）"]
     ChatF["HappyClawChatFeature（独占 HappyClawVoice）"]
     ChatUI["HappyClawChatUI（独立包：纯聊天渲染/滚动/输入组件）"]
-    LeafTargets["HappyClawFeatures（同包多 Target：Agents/WorkItems/Auth/Sessions/Workspaces/Automations/Platform）"]
+    LeafTargets["HappyClawFeatures（同包多 Target：Agents/Auth/Sessions/Workspaces/Automations/Platform）"]
     Support["HappyClawFeatureSupport（独立包：跨 Feature UI 支撑与系统服务）"]
     DS["HappyClawDesignSystem / HappyClawDesignTokens"]
   end
 
   subgraph DomainAndBase["领域与基础层（无 SwiftUI）"]
-    Session["HappyClawSession（GRDB / EventRouter / LocalStore）"]
+    Session["HappyClawSession（GRDB / EventRouter / LocalStore / 非 UI 领域 Store）"]
     Core["HappyClawCore（纯策略与缓存）"]
     Kit["HappyClawKit（REST / WS / 模型 / Keychain）"]
     Voice["HappyClawVoice"]
@@ -149,7 +149,7 @@ flowchart TB
   Shell --> ChatF & LeafTargets & Support
   ChatF --> ChatUI & Support & Voice & Session
   LeafTargets --> Support & Session
-  ChatUI --> DS & Core & Kit
+  ChatUI --> Support & DS & Session & Core & Kit
   Support --> DS & Session & Core & Kit
   DS --> Core
   Session --> Core & Kit
@@ -162,15 +162,18 @@ flowchart TB
 
 | 模块 | 载体形态 | 职责边界 | 为什么选这种形态 |
 | --- | --- | --- | --- |
-| `HappyClawChatUI` | 独立本地 Package（`Packages/HappyClawChatUI`） | 零 `AppStore` 依赖的聊天组件：`Collection`、`Scroll`、`NativeProse`、`Status`、无状态 Markdown/Diff/Mermaid/代码高亮/附件渲染器、纯视图态 `Composer`/`MessageRow` | 聊天模块占 `HappyClawFeatures` 45.2%（26.2k 行）；独立本地 Package 可直接被 `ci/affected_packages.py` 与 `ci/run_all_tests.sh` 独立分 lane 并行测试，改动非 Chat 代码时完全跳过 1.3–1.6 万行聊天 UI 编译与测试 |
-| `HappyClawFeatureSupport` | 独立本地 Package（`Packages/HappyClawFeatureSupport`） | 跨 Feature 复用的非业务 UI 支撑与系统集成：`HCToastWindow`、`HCClipboard`、`AppLockCoordinator`/`AppLockGateViews`、`PreferencesStore`、`APNsPushCenter`、`MarkdownImageStore`、`ShareFiles` 等 | 向上为所有 Feature 提供稳定的公共 UI 基础设施；同时将 `Services/` 与 `State/` 中纯策略文件（`HCDraftPersistencePolicy`、`HCCoalescedWrite`、`PendingBadgeAuthorization`、`SessionMessageDiskCachePolicy`、`FollowUpPromotions`、`ActiveMessagesMemo`、`InboxBadgeCount`、`ReadAnchorPersistence`、`ChatRunAdoption` 等）直接下沉至 `HappyClawCore` / `HappyClawSession`，走无 UI 秒级 `swift test` |
-| 小型叶子 Feature（`WorkItemsFeature`、`AgentsFeature`、`AutomationsFeature`、`WorkspacesFeature`、`AuthFeature`、`SessionsFeature`、`PlatformFeature`） | `Packages/HappyClawFeatures` 内的独立 SwiftPM Targets | 每个目录各自成为独立 `.target` 与 `.testTarget`，严禁彼此 `import`，跨 Feature 跳转统一走 `HappyClawSession.FeatureRouter` | 合计约 8.5k 行、每个仅 0.4k–2.9k 行；作为同包多 Target 共享一份 `Package.swift` / `Package.resolved`，避免 7 份冗余清单，同时获得 100% 编译器边界隔离与增量编译半径收缩，且直接命中 `ci/check_architecture_guards.sh:736-739` 已预置的 `*Feature` 守卫 |
+| `HappyClawChatUI` | 独立本地 Package（`Packages/HappyClawChatUI`） | 零 `AppStore` 依赖的聊天组件：`Collection`、`Scroll`、`NativeProse`、无状态 Markdown/Diff/Mermaid/代码高亮/附件渲染器、纯视图态 `Composer`/`Messages`/`Trace` 组件（通过窄协议与宿主解耦） | 聊天模块占 `HappyClawFeatures` 45.2%（26.2k 行）；独立本地 Package 可直接被 `ci/affected_packages.py` 与 `ci/run_all_tests.sh` 独立分 lane 并行测试，改动非 Chat 代码时完全跳过约 1.6 万行聊天 UI 编译与测试 |
+| `HappyClawFeatureSupport` | 独立本地 Package（`Packages/HappyClawFeatureSupport`） | 跨 Feature 复用的非业务 UI 支撑与系统集成：`HCToastWindow`、`HCClipboard`、`AppLockCoordinator`/`AppLockGateViews`、`PreferencesStore`、`APNsPushCenter`、`MarkdownImageStore`、`PendingBadgeAuthorization`、`VoicePreferencesPersistence`、`HCInteractionTiming`、`ChatImageCodec` 等（严格只依赖 `Kit`/`Core`/`Session`/`DesignSystem`） | 向上为所有 Feature 提供稳定的公共 UI 基础设施；同时将 `Services/` 与 `State/` 中严格零 UI、零 `UserNotifications`、零 `#if os(` 的纯策略文件（`HCDraftPersistencePolicy`、`HCCoalescedWrite`、`PersistenceDefaultsKeys`、`SessionMessageDiskCachePolicy`、`ActiveMessagesMemo`、`PendingOutgoingMessage`、`ShareFiles`、`WorkItemsMessageRefreshTrigger` 等）下沉 `HappyClawCore`，将 `MessageOutboxStore` 等非 UI 持久化 Store 下沉 `HappyClawSession`，走无 UI 秒级 `swift test` |
+| 小型叶子 Feature（`AgentsFeature`、`AutomationsFeature`、`WorkspacesFeature`、`AuthFeature`、`SessionsFeature`、`PlatformFeature`；注：`WorkItemsStore` 为纯非 UI Store，终态归口 `HappyClawSession`） | `Packages/HappyClawFeatures` 内的独立 SwiftPM Targets（随 Wave A3 与 `#83` 端口解耦后拆分） | 每个 UI Feature 各自成为独立 `.target` 与 `.testTarget`，严禁彼此 `import`，跨 Feature 跳转统一走 `HappyClawSession.FeatureRouter`；在 `AccountSession`/`SceneSession` 仍位于 `HappyClawFeatures` 期间不强拆以免制造环依赖 | 合计约 8k 行、每个仅 0.4k–2.9k 行；作为同包多 Target 共享一份 `Package.swift` / `Package.resolved`，避免多份冗余清单，同时获得 100% 编译器边界隔离与增量编译半径收缩，且直接命中 `ci/check_architecture_guards.sh:736-739` 已预置的 `*Feature` 守卫 |
 | `HappyClawChatFeature` & `HappyClawShell` | 终态独立本地 Package（Wave A3，随 `#83` / `#91` / `#103` 收口） | `HappyClawChatFeature` 封装聊天状态编排并独占 `HappyClawVoice` 依赖；`HappyClawShell` 封装 iPhone/iPad/macOS 导航壳层与 `FeatureRouter` 装配 | 编译器级锁死“仅 Chat 可引用 `HappyClawVoice`”和“Shell 汇总装配、Feature 互不可见”，并把快照测试（`swift-snapshot-testing`）隔离在 `Shell` 测试中，不再拖慢其他包解析 |
 
-#### CI 与测试脚本同步升级
-1. `ci/run_all_tests.sh`：将新增独立 Package（`HappyClawFeatureSupport`、`HappyClawChatUI` 等）按耗时均衡分配到 `SWIFT_LANES`；iOS Simulator 测试（第 4 步）扩展为只对含 `UIKit` 条件编译的 UI 包运行（或并行分包运行），并接入 `affected_packages.py` 结果避免无关 PR 重跑全量 iOS 模拟器测试。
-2. `ci/affected_packages.py`：自动扫描 `Packages/*/Package.swift` 已有天然支持；对新独立 Package 零手工配置即可精准跳过无关测试。
-3. `ci/check_architecture_guards.sh`：新增 `HappyClawChatUI`、`HappyClawFeatureSupport` 的 `check_allowed_imports` 白名单（禁止 `GRDB`、`HappyClawDemo`、`HappyClawVoice`、`LocalStoreWriter`）；待 `HappyClawChatFeature` 独立后移除迁移期正则规则，彻底交给编译器把关。
+#### CI、测试脚本与既有架构守卫同步升级
+1. `ci/run_all_tests.sh` 与 `.github/workflows/ios-ci.yml`：将新增独立 Package（`HappyClawFeatureSupport`、`HappyClawChatUI` 等）按耗时均衡分配到 `SWIFT_LANES` 并同步更新 `ios-ci.yml` 中硬编码的包测试列表与 Release `-O` 覆盖；第 4 步 iOS Simulator 测试必须覆盖全部含 `UIKit` 条件编译的 UI 包（`HappyClawFeatureSupport`、`HappyClawChatUI`、`HappyClawFeatures`），确保 `ci/local_ci_gate.py` 产出的 `local-ci` 凭证与远端 `SwiftPM Unit Tests` 严格等价。
+2. `ci/affected_packages.py`：自动扫描 `Packages/*/Package.swift` 已有天然支持；对新独立 Package 零手工配置即可在 PR CI 中精准跳过无关包测试。
+3. `ci/check_architecture_guards.sh`、`ci/architecture-baseline.txt`、`ci/state-owners.txt` 与 `ci/audit_regression_test.rb`：
+   - 新增 `HappyClawFeatureSupport`、`HappyClawChatUI` 的严格 `check_allowed_imports` 白名单（禁止 `GRDB`、`HappyClawDemo`、`HappyClawVoice`）与 `check_no_local_store_writer`；
+   - 同步扩展既有路径强绑定守卫，避免文件迁出 `Packages/HappyClawFeatures` 后守卫静默失效：包括聊天滚动 `Task.sleep` 禁令（覆盖 `HappyClawChatUI/Sources/HappyClawChatUI/Scroll`）、`view_api_client` / `require_in_type` / `require_in_dir`、以及 Wave A3 时在 `check_split_feature_target` 中同时放行 `HappyClawChatFeature` 的 `HappyClawVoice` 权限；
+   - 移出 `State/` 的文件同步清理 `ci/state-owners.txt`；迁出含 `#if os(` 文件时在 `ci/architecture-baseline.txt` 做严格 1:1 预算转移（总 `if_os` 只降不升）。
 
 ---
 
@@ -182,41 +185,48 @@ flowchart TB
 
 ```text
 Apps/Config/
-├── Base.xcconfig                  # SWIFT_VERSION=6.0, SWIFT_STRICT_CONCURRENCY=complete, 版本号, 默认值, #include? "../../Config.xcconfig"
-├── iOSApp.xcconfig                # TARGETED_DEVICE_FAMILY=1,2, INFOPLIST_FILE, ASSETCATALOG_*, PRODUCT_NAME, BUNDLE_ID
-├── iOSAppFull.xcconfig            # #include "iOSApp.xcconfig" + HAPPYCLAW_EXTENSIONS_ENABLED=YES + App/Keychain Group
+├── Base.xcconfig                  # SWIFT_VERSION=6.0, SWIFT_STRICT_CONCURRENCY=complete, GENERATE_INFOPLIST_FILE=NO, CODE_SIGN_STYLE=Automatic, ENABLE_USER_SCRIPT_SANDBOXING=YES（无本地 Config.xcconfig include）
+├── iOSApp.xcconfig                # TARGETED_DEVICE_FAMILY=1,2, INFOPLIST_FILE, ASSETCATALOG_*, PRODUCT_NAME, BUNDLE_ID, HAPPYCLAW_IOS_ENTITLEMENTS=Apps/iOS/Entitlements/Base.entitlements, CODE_SIGN_ENTITLEMENTS=$(HAPPYCLAW_IOS_ENTITLEMENTS)
+├── iOSAppFull.xcconfig            # #include "iOSApp.xcconfig" + HAPPYCLAW_IOS_ENTITLEMENTS=Apps/iOS/Entitlements/Extensions.entitlements + HAPPYCLAW_EXTENSIONS_ENABLED=YES + App/Keychain Group
 ├── iOSTests.xcconfig              # TEST_HOST, BUNDLE_LOADER, GENERATE_INFOPLIST_FILE=YES
 ├── iOSUITests.xcconfig            # TEST_TARGET_NAME, GENERATE_INFOPLIST_FILE=YES
 ├── macOSApp.xcconfig              # INFOPLIST_FILE, CODE_SIGN_ENTITLEMENTS=Apps/macOS/HappyClawMac.entitlements, BUNDLE_ID
-├── Widgets.xcconfig               # APPLICATION_EXTENSION_API_ONLY=YES, SKIP_INSTALL=YES, HAPPYCLAW_SHARED_APP_GROUP
-├── ShareExtension.xcconfig        # APPLICATION_EXTENSION_API_ONLY=YES, SKIP_INSTALL=YES
+├── Widgets.xcconfig               # APPLICATION_EXTENSION_API_ONLY=YES, SKIP_INSTALL=YES, CODE_SIGN_ENTITLEMENTS=Apps/Widgets/HappyClawWidgets.entitlements, HAPPYCLAW_SHARED_APP_GROUP
+├── ShareExtension.xcconfig        # APPLICATION_EXTENSION_API_ONLY=YES, SKIP_INSTALL=YES, CODE_SIGN_ENTITLEMENTS=Apps/ShareExtension/HappyClawShare.entitlements
 └── Capabilities/
-    ├── Default.xcconfig           # APNS=NO, ICLOUD_KVS=NO, CODE_SIGN_ENTITLEMENTS=Apps/iOS/Entitlements/Base.entitlements
-    ├── APNs.xcconfig              # APNS=YES, ICLOUD_KVS=NO
-    ├── iCloudKVS.xcconfig         # APNS=NO, ICLOUD_KVS=YES
-    └── APNs+iCloudKVS.xcconfig    # APNS=YES, ICLOUD_KVS=YES（TestFlight 默认）
+    ├── Default.xcconfig           # APNS=NO, ICLOUD_KVS=NO, HAPPYCLAW_IOS_ENTITLEMENTS=Apps/iOS/Entitlements/Base.entitlements
+    ├── APNs.xcconfig              # APNS=YES, ICLOUD_KVS=NO, HAPPYCLAW_IOS_ENTITLEMENTS=Apps/iOS/Entitlements/APNs.entitlements
+    ├── iCloudKVS.xcconfig         # APNS=NO, ICLOUD_KVS=YES, HAPPYCLAW_IOS_ENTITLEMENTS=Apps/iOS/Entitlements/iCloud.entitlements
+    └── APNs+iCloudKVS.xcconfig    # APNS=YES, ICLOUD_KVS=YES, HAPPYCLAW_IOS_ENTITLEMENTS=Apps/iOS/Entitlements/APNs+iCloud.entitlements（TestFlight 默认）
 ```
 
-> **本地签名配置向后兼容**：根目录 `Config.defaults.xcconfig` 可作为兼容薄壳 `#include "Apps/Config/Base.xcconfig"`（或直接由 `Base.xcconfig` `#include? "../../Config.xcconfig"`），已有开发者的本地 `Config.xcconfig`（gitignored）无需任何修改即可继续生效。
+> **fail-closed 优先级与 CI `awk` 兼容**：根 `Config.defaults.xcconfig` 先 `#include "Apps/Config/Base.xcconfig"`、保留默认 Bundle ID / App Group / `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`（兼容 `ios-ci.yml` 与 `release.yml` 直接 `awk` 读取 `Config.defaults.xcconfig`），随后 `#include? "Config.xcconfig"`，**最后**再显式重置 `HAPPYCLAW_EXTENSIONS_ENABLED = NO`、`HAPPYCLAW_ICLOUD_KVS_ENABLED = NO`、`HAPPYCLAW_APNS_ENABLED = NO` 与空共享组变量。这样既保持本地 `Config.xcconfig`（gitignored）无需任何修改即可生效，又确保本地配置绝不会在无签名/默认构建中误开启能力标志。
 
 #### 2. 3 维能力开关（`2³ = 8` 组合）的零生成原生方案
 
 | 能力维度 | 迁移前（XcodeGen + `generate_project.rb`） | 迁移后（纯原生 `.xcodeproj` + `.xcconfig`） |
 | --- | --- | --- |
-| `HAPPYCLAW_ICLOUD_KVS`（YES/NO） | Ruby 拼装 YAML 写 `HappyClaw.generated.entitlements` + 注入 `HAPPYCLAW_ICLOUD_KVS_ENABLED` | 选择静态 `Apps/iOS/Entitlements/*.entitlements` + 传 `-xcconfig` 或 `xcodebuild` 构建参数（`CODE_SIGN_ENTITLEMENTS` / `HAPPYCLAW_ICLOUD_KVS_ENABLED`） |
-| `HAPPYCLAW_APNS`（YES/NO） | 同上，写 `aps-environment` + `HAPPYCLAW_APNS_ENABLED` | 同上，零文件生成、零工作树污染 |
+| `HAPPYCLAW_ICLOUD_KVS`（YES/NO） | Ruby 拼装 YAML 写 `HappyClaw.generated.entitlements` + 注入 `HAPPYCLAW_ICLOUD_KVS_ENABLED` | 选择静态 `Apps/iOS/Entitlements/*.entitlements`，经专属变量 `HAPPYCLAW_IOS_ENTITLEMENTS=<静态路径>` + `HAPPYCLAW_ICLOUD_KVS_ENABLED=YES\|NO` 传给 `xcodebuild`（**严禁**直接传全局 `CODE_SIGN_ENTITLEMENTS=...`，避免覆写 `Widgets`/`Share`/`Tests`/`UITests` 等 sibling targets） |
+| `HAPPYCLAW_APNS`（YES/NO） | 同上，写 `aps-environment` + `HAPPYCLAW_APNS_ENABLED` | 同上，经 `HAPPYCLAW_IOS_ENTITLEMENTS` + `HAPPYCLAW_APNS_ENABLED=YES\|NO` 传递，零文件生成、零工作树污染 |
 | `HAPPYCLAW_SYSTEM_EXTENSIONS`（YES/NO） | 条件 `include: Apps/iOS/system-extensions.yml` 切换是否嵌入 `.appex` 与 App/Keychain Group | 在同一薄 `.xcodeproj` 中保留双极薄 iOS App Target：`HappyClaw`（默认 App-only，不嵌入扩展）与 `HappyClawFull`（共享同一组 Synchronized Folders / Packages / `iOSApp.xcconfig`，仅多嵌入 `HappyClawWidgets` + `HappyClawShare` 及扩展版 Entitlements），配 `HappyClaw` 与 `HappyClawFull` 两个 Shared Scheme |
 
 静态 Entitlements 目录（`Apps/iOS/Entitlements/`，共 8 份，每份 5–22 行，清晰可审阅）：
 - App-only：`Base.entitlements`、`APNs.entitlements`、`iCloud.entitlements`、`APNs+iCloud.entitlements`
 - With Extensions（含 `application-groups` + `keychain-access-groups`）：`Extensions.entitlements`、`Extensions+APNs.entitlements`、`Extensions+iCloud.entitlements`、`Extensions+APNs+iCloud.entitlements`
-- 扩展自身静态清单：`Apps/Widgets/HappyClawWidgets.entitlements`（去 `.generated`）、`Apps/ShareExtension/HappyClawShare.entitlements`
+- 扩展自身静态清单：`Apps/Widgets/HappyClawWidgets.entitlements`（去 `.generated`；同步更新 `ci/audit_regression_test.rb` 中原禁止该静态文件的历史断言）、`Apps/ShareExtension/HappyClawShare.entitlements`
 
-同时提供一个无副作用的纯查询 helper（例如 `ci/resolve_capability_args.rb`），输入环境变量 `HAPPYCLAW_SYSTEM_EXTENSIONS` / `HAPPYCLAW_ICLOUD_KVS` / `HAPPYCLAW_APNS`，仅向 stdout 输出对应的 `-scheme` 与 `xcodebuild` build settings 参数（`CODE_SIGN_ENTITLEMENTS=... HAPPYCLAW_APNS_ENABLED=... HAPPYCLAW_ICLOUD_KVS_ENABLED=...`），**完全不改写工作树内任何文件**。
+同时提供一个无副作用的纯查询 helper（`ci/resolve_capability_args.rb`），输入环境变量 `HAPPYCLAW_SYSTEM_EXTENSIONS` / `HAPPYCLAW_ICLOUD_KVS` / `HAPPYCLAW_APNS`，仅向 stdout 输出对应的 `-scheme` 与 `xcodebuild` build settings 参数（`HAPPYCLAW_IOS_ENTITLEMENTS=... HAPPYCLAW_APNS_ENABLED=... HAPPYCLAW_ICLOUD_KVS_ENABLED=... HAPPYCLAW_EXTENSIONS_ENABLED=... HAPPYCLAW_SHARED_APP_GROUP=... HAPPYCLAW_SHARED_KEYCHAIN_GROUP=...`），**绝不传递裸 `CODE_SIGN_ENTITLEMENTS`**，且**完全不改写工作树内任何文件**。
 
-#### 3. 极薄 `HappyClaw.xcodeproj` 骨架规范（Synchronized Folders）
+#### 3. 双 iOS App Target 与 TestPlans / DerivedData 隔离规约
 
-- **格式版本**：Xcode 16+/27 原生 `objectVersion = 77`，所有目录均使用 `PBXFileSystemSynchronizedRootGroup`：
+`HappyClaw` 与 `HappyClawFull` 均保持 `PRODUCT_NAME = HappyClaw` 与 `PRODUCT_BUNDLE_IDENTIFIER = $(HAPPYCLAW_BUNDLE_ID)`，确保 `release.yml` 导出的 `HappyClaw.ipa` 名称与历史发布流程完全一致。为避免 `xcodebuild` 重复产出冲突与残留 `.appex` 污染，执行以下明确规约：
+1. **避免同图双 Target 产出 `HappyClaw.app`**：`HappyClawTests`（`TEST_HOST`）与 `HappyClawUITests`（`TEST_TARGET_NAME`）均绑定 `HappyClaw` Target；因此 `ios-ci.yml` 中验证系统扩展的 `Xcode 27 Build` 拆分为 `xcodebuild build -scheme HappyClawFull`（编译并验证 `Widgets` + `Share` 嵌入与 Info.plist/Entitlements 展开）+ `xcodebuild build-for-testing -scheme HappyClaw`（编译单测/UI 测试包），不在单次 `build-for-testing` 图中同时拉起 `HappyClaw` 与 `HappyClawFull`。
+2. **DerivedData 隔离防残留 `.appex`**：当同一台机器在 `HappyClawFull` 与 `HappyClaw` 之间切换构建时（如 CI `Xcode 27 Build` 与 `ui-tests`），两者使用独立子目录或测试前清理 `HappyClaw.app/PlugIns`，确保 App-only 产物不会残留旧扩展包。
+3. **UI 测试与系统扩展覆盖边界**：`ui-tests` 默认沿用 `HappyClaw`（App-only）执行主流程 Smoke/Full 回归；若 `ENABLE_SYSTEM_EXTENSIONS=YES` 需校验扩展存在性，由构建阶段直接核验 `HappyClawFull.app/PlugIns/{HappyClawWidgets,HappyClawShare}.appex` 及其 Info.plist/Entitlements。
+
+#### 4. 极薄 `HappyClaw.xcodeproj` 骨架规范（Synchronized Folders）
+
+- **格式版本**：Xcode 16+/27 原生 `objectVersion = 77`，全部 7 个源码目录使用 `PBXFileSystemSynchronizedRootGroup`：
   - `Apps/Shared`（同时挂载到 `HappyClaw`、`HappyClawFull`、`HappyClawMac`）
   - `Apps/iOS/Sources`（挂载到 `HappyClaw`、`HappyClawFull`）
   - `Apps/macOS/Sources`（挂载到 `HappyClawMac`）
@@ -224,15 +234,18 @@ Apps/Config/
   - `Apps/iOS/UITests`（挂载到 `HappyClawUITests`）
   - `Apps/Widgets/Sources`（挂载到 `HappyClawWidgets`）
   - `Apps/ShareExtension/Sources`（挂载到 `HappyClawShare`）
+- **共享非 Swift 资源与 `Package.resolved`**：
+  - `Apps/iOS/Assets.xcassets`、`Apps/iOS/AppIcon.icon` 与各 `Info.plist` / `.xcconfig` 以显式非 `.swift` `PBXFileReference` 挂载（受 `check_xcodeproj_hygiene.rb` 放行，仅禁止 `.swift` 散落引用）；
+  - `HappyClaw.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/`（含自动生成的 `Package.resolved`）列入 `.gitignore`，保持单向以各 `Packages/*/Package.swift` 为真相源，避免本地打开 Xcode 产生无关脏树；同步更新 `ios-ci.yml` / `release.yml` 缓存哈希键与 `ci/affected_packages.py`（加入 `^HappyClaw\.xcodeproj/` 到 `NO_PACKAGE_EFFECT`）。
 - **Shared Schemes 入库**：`HappyClaw.xcodeproj/xcshareddata/xcschemes/{HappyClaw,HappyClawFull,HappyClawMac}.xcscheme`，固定关联 `Apps/iOS/TestPlans/Full.xctestplan`（默认）与 `Smoke.xctestplan`。
 - **`.gitignore` 精细化**：
-  - 将 `*.xcodeproj` 替换为仅忽略用户态与临时工程：`HappyClaw.xcodeproj/xcuserdata/`、`HappyClaw.xcodeproj/project.xcworkspace/xcuserdata/`、`*.xcworkspace`（保留 `HappyClaw.xcodeproj/project.pbxproj` 与 `xcshareddata/` 入库）。
-  - 移除已废弃的 `Apps/iOS/HappyClaw.generated.entitlements`、`Apps/Widgets/HappyClawWidgets.generated.entitlements` 条目。
+  - 将 `*.xcodeproj` 替换为仅忽略用户态与 SwiftPM 工作区状态（`*.xcodeproj/xcuserdata/`、`*.xcodeproj/project.xcworkspace/xcuserdata/`、`*.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/`、`*.xcworkspace`），保留 `HappyClaw.xcodeproj/project.pbxproj`、`project.xcworkspace/contents.xcworkspacedata` 与 `xcshareddata/xcschemes/*.xcscheme` 入库。
+  - Wave B3 移除已废弃的 `Apps/iOS/HappyClaw.generated.entitlements`、`Apps/Widgets/HappyClawWidgets.generated.entitlements` 条目。
 - **增量缓存收益**：`HappyClaw.xcodeproj/project.pbxproj` 与静态 `.entitlements` 进入 git 后，`ci/stable_mtimes.py` 自动为其赋予内容哈希 mtime，自建 runner 跨 job 构建不再因重新生成工程而失效缓存。
 
-#### 4. `pbxproj` 卫生守卫（把长期负收益压到最低）
+#### 5. `pbxproj` 卫生守卫（把长期负收益压到最低）
 
-针对 `.xcodeproj` 入库后的两项已知代价（AI/人工误改 `pbxproj`、Xcode GUI 顺手写入噪音），新增 `ci/check_xcodeproj_hygiene.rb` 并接入 `ci/run_all_tests.sh` 与 Linux `Repository checks`（仅需 Ruby/Python 解析 plist/文本，无需 macOS）：
+针对 `.xcodeproj` 入库后的两项已知代价（AI/人工误改 `pbxproj`、Xcode GUI 顺手写入噪音），新增零外部依赖的纯 Ruby OpenStep plist/section 解析守卫 `ci/check_xcodeproj_hygiene.rb`（不依赖 macOS 专有 `plutil`，可在 Linux `Repository checks` 与本地 `ci/run_all_tests.sh` 无缝运行）：
 
 1. **禁止散落源码文件引用**：`Apps/*` 下不允许新增 `PBXFileReference` 指向 `.swift` 文件，强制走 `PBXFileSystemSynchronizedRootGroup`。
 2. **禁止业务 Build Settings 回流 `pbxproj`**：Target / Project `buildSettings` 中只允许保留 Xcode 必需的少量结构键（如 `INFOPLIST_FILE` 或 `baseConfigurationReference` 指向 `Apps/Config/*.xcconfig`），版本号、Bundle ID、Swift 版本、并发模式、Capability 标志、Signing Team 严禁写进 `pbxproj`。
@@ -288,8 +301,8 @@ Apps/Config/
 | 阶段 | 建议 PR 主题 | 涉及主要文件 | 依赖关系 |
 | --- | --- | --- | --- |
 | **Phase 0** | `docs(rfc): add RFC-0005 for Swift package modularization and native xcodeproj` | `docs/rfcs/0005-*.md`、`docs/rfcs/README.md` | 无 |
-| **Wave A1** | 下沉纯策略至 `Core`/`Session`；拆出 `Packages/HappyClawFeatureSupport` + 试点 `WorkItemsFeature` / `AgentsFeature` Target | `Packages/HappyClawFeatureSupport/`、`Packages/HappyClawFeatures/`、`ci/run_all_tests.sh`、`ci/check_architecture_guards.sh` | 无 |
-| **Wave A2** | 拆出 `Packages/HappyClawChatUI`（Collection / Scroll / NativeProse / Status / 纯渲染组件与单测） | `Packages/HappyClawChatUI/`、`Packages/HappyClawFeatures/`、`project.yml`（或 `HappyClaw.xcodeproj`）、`ci/run_all_tests.sh` | Wave A1 |
+| **Wave A1** | 下沉纯无 UI 策略至 `Core`、Outbox 至 `Session`；拆出 `Packages/HappyClawFeatureSupport` | `Packages/HappyClawFeatureSupport/`、`Packages/HappyClawCore/`、`Packages/HappyClawSession/`、`Packages/HappyClawFeatures/`、`ci/run_all_tests.sh`、`ci/check_architecture_guards.sh` | 无 |
+| **Wave A2** | 拆出 `Packages/HappyClawChatUI`（Collection / Scroll / NativeProse / 纯渲染组件与单测） | `Packages/HappyClawChatUI/`、`Packages/HappyClawFeatures/`、`project.yml`（或 `HappyClaw.xcodeproj`）、`ci/run_all_tests.sh` | Wave A1 |
 | **Wave A3** | 联动 RFC-0001 `#83`/`#91`/`#92`/`#103`，拆出其余 `*Feature` Target、`Packages/HappyClawChatFeature` 与 `Packages/HappyClawShell` | `Packages/HappyClawChatFeature/`、`Packages/HappyClawShell/`、`Packages/HappyClawFeatures/` | `#83` / `#91` / `#92` / `#103` |
 | **Wave B1** | 抽取 `Apps/Config/*.xcconfig` 与 `Apps/iOS/Entitlements/*.entitlements` + `ci/resolve_capability_args.rb`，与现有 `project.yml` 对拍等价 | `Apps/Config/`、`Apps/iOS/Entitlements/`、`ci/resolve_capability_args.rb` | 无（与 Track A 并行） |
 | **Wave B2** | 入库原生极薄 `HappyClaw.xcodeproj`（Synchronized Folders + Shared Schemes）+ `ci/check_xcodeproj_hygiene.rb`，更新 `.dev.json`、`ci/*`、`.github/workflows/*`、`.gitignore` | `HappyClaw.xcodeproj/`、`ci/check_xcodeproj_hygiene.rb`、`ci/check_test_plans.py`、`ci/test_project_capabilities.rb`、`ci/audit_regression_test.rb`、`.dev.json`、`.github/workflows/*` | Wave B1 |
@@ -321,7 +334,7 @@ Apps/Config/
 
 | 轨道 | 指标 | 基线（`c982bc9`） | 目标 |
 | --- | --- | --- | --- |
-| Track A | `HappyClawFeatures` 单体源码行数 | 57,971 | Wave A2 `≤ 30,000`；Wave A3 `≤ 15,000` |
+| Track A | `HappyClawFeatures` 单体源码行数 | 57,971 | Wave A2 `≤ 40,000`（实测 38,150）；Wave A3 `≤ 15,000` |
 | Track A | 非 Chat PR 触发的 `ci/run_all_tests.sh` 耗时 | 全量重编 95.5k 行 | 下降 `≥ 35%` |
 | Track A | `Chat` 独占 `HappyClawVoice` / 跨 Feature 隔离 | 靠 bash/awk 扫描 | Swift 编译器强制拦截 |
 | Track B | `Apps/` 增删 `.swift` 文件产生的 `pbxproj` diff | N/A（全量重生成） | **0 行** |
