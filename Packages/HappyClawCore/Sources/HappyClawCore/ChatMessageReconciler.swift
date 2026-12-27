@@ -74,16 +74,49 @@ public enum ChatMessageReconciler: Sendable {
         }
         guard !candidateIndices.isEmpty else { return nil }
 
-        // 1. Exact match by deliveryRunId, turnId, or trimmed content across all unreplaced synthetics.
-        if let exactIdx = candidateIndices.last(where: { idx in
-            Self.canReplaceSyntheticReply(synthetic: list[idx], incoming: incoming)
-                && messagesRepresentSameAssistantReply(list[idx], incoming)
+        // 1. Exact identity match by deliveryRunId or turnId.
+        if let exactIdentityIdx = candidateIndices.last(where: { idx in
+            guard Self.canReplaceSyntheticReply(synthetic: list[idx], incoming: incoming) else { return false }
+            if let lhsRun = list[idx].deliveryRunId, !lhsRun.isEmpty,
+               let rhsRun = incoming.deliveryRunId, !rhsRun.isEmpty,
+               lhsRun == rhsRun {
+                return true
+            }
+            if let lhsTurn = list[idx].turnId, !lhsTurn.isEmpty, lhsTurn == incoming.turnId {
+                return true
+            }
+            return false
         }) {
-            return exactIdx
+            return exactIdentityIdx
         }
 
-        // 2. Unique prefix match when streamed text was slightly truncated before final persistence.
+        // 2. Exact trimmed content match.
         let incomingTrimmed = incoming.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !incomingTrimmed.isEmpty {
+            if let exactContentIdx = candidateIndices.last(where: { idx in
+                guard Self.canReplaceSyntheticReply(synthetic: list[idx], incoming: incoming) else { return false }
+                let syntheticTrimmed = list[idx].content.trimmingCharacters(in: .whitespacesAndNewlines)
+                return !syntheticTrimmed.isEmpty && syntheticTrimmed == incomingTrimmed
+            }) {
+                return exactContentIdx
+            }
+        }
+
+        // 3. Unique compatible workflow identity match (rejects ambiguous multi-candidate matches).
+        if let incomingRuns = incoming.workflowRuns, !incomingRuns.isEmpty {
+            let workflowMatches = candidateIndices.filter { idx in
+                guard Self.canReplaceSyntheticReply(synthetic: list[idx], incoming: incoming),
+                      let syntheticRuns = list[idx].workflowRuns, !syntheticRuns.isEmpty else {
+                    return false
+                }
+                return HCWorkflowProjection.hasCompatibleWorkflowMatch(syntheticRuns, incomingRuns)
+            }
+            if workflowMatches.count == 1 {
+                return workflowMatches[0]
+            }
+        }
+
+        // 4. Unique prefix match when streamed text was slightly truncated before final persistence.
         if !incomingTrimmed.isEmpty {
             let prefixMatches = candidateIndices.filter { idx in
                 guard Self.canReplaceSyntheticReply(synthetic: list[idx], incoming: incoming) else { return false }
@@ -95,7 +128,7 @@ public enum ChatMessageReconciler: Sendable {
             }
         }
 
-        // 3. Single-synthetic fallback: only safe when there is exactly ONE unreplaced synthetic
+        // 5. Single-synthetic fallback: only safe when there is exactly ONE unreplaced synthetic
         //    after the last user message (refuses blind tail replacement across consecutive runs).
         if allowSingletonFallback,
            candidateIndices.count == 1,
@@ -116,15 +149,7 @@ public enum ChatMessageReconciler: Sendable {
         }
         let lhsText = lhs.content.trimmingCharacters(in: .whitespacesAndNewlines)
         let rhsText = rhs.content.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !lhsText.isEmpty && lhsText == rhsText {
-            return true
-        }
-        if let lhsRuns = lhs.workflowRuns, !lhsRuns.isEmpty,
-           let rhsRuns = rhs.workflowRuns, !rhsRuns.isEmpty,
-           HCWorkflowProjection.hasCompatibleWorkflowMatch(lhsRuns, rhsRuns) {
-            return true
-        }
-        return false
+        return !lhsText.isEmpty && lhsText == rhsText
     }
 
     public static func mergeMessage(incoming: ChatMessage, existing: ChatMessage) -> ChatMessage {
@@ -385,40 +410,36 @@ public enum ChatMessageReconciler: Sendable {
             workflowRuns: workflowRuns
         )
 
-        if let unmatchedId = unmatchedAssistantMessageId,
-           let existingIndex = list.lastIndex(where: { $0.id == unmatchedId }),
-           Self.canReplaceSyntheticReply(synthetic: synthetic, incoming: list[existingIndex]),
-           messagesRepresentSameAssistantReply(list[existingIndex], synthetic) {
-            list[existingIndex] = mergeMessage(incoming: list[existingIndex], existing: synthetic)
-            return AgentReplyReconciliationResult(
-                messages: list, syntheticMessage: synthetic, outcome: .mergedIntoUnmatched(existingId: unmatchedId),
-                replacedErrorId: syntheticId == unmatchedId ? nil : IDReplacement(from: syntheticId, to: unmatchedId),
-                syntheticReplyIdUpdate: .unchanged, unmatchedAssistantMessageIdUpdate: .clear,
-                shouldPersistCache: true, shouldRecordLiveArrival: false
-            )
-        }
-
-        // REST-first settlement: if REST already persisted a matching terminal assistant row
-        // after the last user message before `run_finished` / `agent_reply` arrived, merge
-        // directly into that persisted row instead of appending a throwaway synthetic.
-        // Prefer exact deliveryRunId/turnId matches before unique workflow/content fallbacks.
+        // Ranked persisted-row search (covering both unmatchedAssistantMessageId and REST-first
+        // persisted tail rows): exact deliveryRunId/turnId matches ALWAYS outrank weaker unique
+        // workflow or content matches so an unmatched hint cannot override an exact execution match.
         let lastUserIndex = list.lastIndex(where: { !$0.isFromMe }) ?? -1
-        let tailPersistedIndices = list.indices.filter { idx in
-            idx > lastUserIndex
-                && !list[idx].id.hasPrefix("reply-")
-                && Self.canReplaceSyntheticReply(synthetic: synthetic, incoming: list[idx])
+        var candidateIndices: [Int] = []
+        var seenIndices: Set<Int> = []
+        if let unmatchedId = unmatchedAssistantMessageId,
+           let unmatchedIdx = list.lastIndex(where: { $0.id == unmatchedId }),
+           !list[unmatchedIdx].id.hasPrefix("reply-"),
+           Self.canReplaceSyntheticReply(synthetic: synthetic, incoming: list[unmatchedIdx]) {
+            seenIndices.insert(unmatchedIdx)
+            candidateIndices.append(unmatchedIdx)
+        }
+        for idx in list.indices where idx > lastUserIndex {
+            guard !list[idx].id.hasPrefix("reply-"),
+                  Self.canReplaceSyntheticReply(synthetic: synthetic, incoming: list[idx]),
+                  seenIndices.insert(idx).inserted else { continue }
+            candidateIndices.append(idx)
         }
         let matchedPersistedIndex: Int? = {
             if let sRun = synthetic.deliveryRunId, !sRun.isEmpty,
-               let idx = tailPersistedIndices.last(where: { list[$0].deliveryRunId == sRun }) {
+               let idx = candidateIndices.last(where: { list[$0].deliveryRunId == sRun }) {
                 return idx
             }
             if let sTurn = synthetic.turnId, !sTurn.isEmpty,
-               let idx = tailPersistedIndices.last(where: { list[$0].turnId == sTurn }) {
+               let idx = candidateIndices.last(where: { list[$0].turnId == sTurn }) {
                 return idx
             }
             if let sRuns = synthetic.workflowRuns, !sRuns.isEmpty {
-                let wfMatches = tailPersistedIndices.filter { idx in
+                let wfMatches = candidateIndices.filter { idx in
                     guard let pRuns = list[idx].workflowRuns, !pRuns.isEmpty else { return false }
                     return HCWorkflowProjection.hasCompatibleWorkflowMatch(pRuns, sRuns)
                 }
@@ -426,7 +447,7 @@ public enum ChatMessageReconciler: Sendable {
             }
             let sTrimmed = synthetic.content.trimmingCharacters(in: .whitespacesAndNewlines)
             if !sTrimmed.isEmpty {
-                let contentMatches = tailPersistedIndices.filter { idx in
+                let contentMatches = candidateIndices.filter { idx in
                     list[idx].content.trimmingCharacters(in: .whitespacesAndNewlines) == sTrimmed
                 }
                 if contentMatches.count == 1 { return contentMatches[0] }
@@ -436,10 +457,11 @@ public enum ChatMessageReconciler: Sendable {
         if let persistedIndex = matchedPersistedIndex {
             let persistedId = list[persistedIndex].id
             list[persistedIndex] = mergeMessage(incoming: list[persistedIndex], existing: synthetic)
+            let clearsUnmatched: FieldUpdate<String> = (persistedId == unmatchedAssistantMessageId) ? .clear : .unchanged
             return AgentReplyReconciliationResult(
                 messages: list, syntheticMessage: synthetic, outcome: .mergedIntoUnmatched(existingId: persistedId),
                 replacedErrorId: syntheticId == persistedId ? nil : IDReplacement(from: syntheticId, to: persistedId),
-                syntheticReplyIdUpdate: .unchanged, unmatchedAssistantMessageIdUpdate: .unchanged,
+                syntheticReplyIdUpdate: .unchanged, unmatchedAssistantMessageIdUpdate: clearsUnmatched,
                 shouldPersistCache: true, shouldRecordLiveArrival: false
             )
         }

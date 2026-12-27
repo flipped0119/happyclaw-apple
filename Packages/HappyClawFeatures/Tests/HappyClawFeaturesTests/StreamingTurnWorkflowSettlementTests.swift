@@ -668,6 +668,18 @@ struct StreamingTurnWorkflowSettlementTests {
             )
         ))
         store.handleSocketEvent(.activeRunSnapshot(runs: [], queuedChatJids: [key], usageLimitWaits: []))
+        // Retained reducer owner (run-real-2) still accepts its own tagged workflow progress AND fences delayed run-real-1 terminal frames
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_progress", taskId: "wf-real-2", summary: "Run 2 progressed", runId: "run-real-2"
+            )
+        ))
+        #expect(scene.activeWorkflowRuns.first?.summary == "Run 2 progressed")
+        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-real-1"))
+        #expect(scene.activeReducer.isStreaming == true)
+        #expect(scene.activeWorkflowRuns.first?.taskId == "wf-real-2")
+
         let delayedReal1 = ChatMessage(
             id: "msg-real-1", chatJid: key, sender: "assistant", senderName: "HappyClaw",
             content: "Adopted", timestamp: "2026-12-28T00:55:00Z", isFromMe: true
@@ -677,7 +689,11 @@ struct StreamingTurnWorkflowSettlementTests {
         #expect(scene.activeWorkflowRuns.first?.taskId == "wf-real-2")
         #expect(scene.activeMessages.first(where: { $0.id == "msg-real-1" })?.workflowRuns?.first?.taskId == "wf-adopt")
 
-        // 3. REST-first settlement prefers exact deliveryRunId match over later untagged identical-text row
+        // Queued-only snapshot followed by idle snapshot preserves retained owner runId on synthetic reply
+        store.handleSocketEvent(.activeRunSnapshot(runs: [], queuedChatJids: [], usageLimitWaits: []))
+        #expect(scene.activeMessages.first(where: { $0.id == "reply-run-real-2" })?.workflowRuns?.first?.taskId == "wf-real-2")
+
+        // 3. REST-first settlement prefers exact deliveryRunId match even when unmatchedAssistantMessageId points to an untagged same-text row
         let taggedExact = ChatMessage(
             id: "msg-exact", chatJid: key, sender: "assistant", senderName: "HappyClaw",
             content: "Same text", timestamp: "2026-12-28T01:00:00Z", isFromMe: true,
@@ -690,9 +706,27 @@ struct StreamingTurnWorkflowSettlementTests {
         let reconciled = ChatMessageReconciler.reconcileAgentReply(
             chatJid: key, text: "Same text", runId: "run-exact", steps: nil,
             workflowRuns: [WorkflowRunSnapshot(taskId: "wf-exact", summary: "Done", status: "completed")],
-            into: [taggedExact, untaggedLater], unmatchedAssistantMessageId: nil
+            into: [taggedExact, untaggedLater], unmatchedAssistantMessageId: "msg-untagged"
         )
         #expect(reconciled.messages.first(where: { $0.id == "msg-exact" })?.workflowRuns?.first?.taskId == "wf-exact")
         #expect(reconciled.messages.first(where: { $0.id == "msg-untagged" })?.workflowRuns == nil)
+
+        // 4. Ambiguous workflow matches among two pending synthetics sharing taskId are rejected
+        let syn1 = ChatMessage(
+            id: "reply-ambig-1", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "", timestamp: "2026-12-28T01:01:00Z", isFromMe: true,
+            workflowRuns: [WorkflowRunSnapshot(taskId: "wf-shared", summary: "1", status: "completed")]
+        )
+        let syn2 = ChatMessage(
+            id: "reply-ambig-2", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "", timestamp: "2026-12-28T01:02:00Z", isFromMe: true,
+            workflowRuns: [WorkflowRunSnapshot(taskId: "wf-shared", summary: "2", status: "completed")]
+        )
+        let ambigIncoming = ChatMessage(
+            id: "msg-ambig", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "", timestamp: "2026-12-28T01:03:00Z", isFromMe: true,
+            workflowRuns: [WorkflowRunSnapshot(taskId: "wf-shared", summary: "Done", status: "completed")]
+        )
+        #expect(ChatMessageReconciler.matchingSyntheticReplyIndex(for: ambigIncoming, in: [syn1, syn2], allowSingletonFallback: false) == nil)
     }
 }

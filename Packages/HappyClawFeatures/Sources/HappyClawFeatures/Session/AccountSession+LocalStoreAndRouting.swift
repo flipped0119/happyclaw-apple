@@ -562,7 +562,7 @@ extension AppStore: EventRouterProjectionSink {
         var mutated = false
         for payload in batch.events {
             if let runId = payload.runId, !runId.isEmpty {
-                if activeRunIdBySessionKey[chatJid] != runId,
+                if SocketEventProjector(store: self).effectiveActiveRunId(for: chatJid) != runId,
                    startedRunIdsBySessionKey[chatJid]?.contains(runId) == true {
                     continue
                 }
