@@ -558,5 +558,34 @@ struct WorkflowStreamingExecutionIsolationTests {
         #expect(rNoCanonRunId.workflowRuns[0].runId == "exec-B")
         #expect(rNoCanonRunId.workflowRuns[0].status == "running")
         #expect(rNoCanonRunId.retiredWorkflowRunIds["exec-C"] == 3_000)
+
+        // Case 4: Canonical A@5000 + identified provisional B@2000 + runId-less link with synthesized startTime 6000 ->
+        // preserves B's known startTime (2000) when retiring B and tu-rl, so exec-D@5500 can reclaim tu-rl.
+        var rRunIdLessLink = StreamTurnReducer()
+        rRunIdLessLink.workflowRuns = [
+            WorkflowRunSnapshot(taskId: "wf-rl", runId: "exec-A", summary: "A canon", status: "running", startTime: 5_000),
+            WorkflowRunSnapshot(taskId: "tu-rl", runId: "exec-B", summary: "B prov", status: "running", startTime: 2_000, toolUseId: "tu-rl"),
+        ]
+        rRunIdLessLink.applySnapshot(
+            StreamSnapshotPayload(
+                taskStates: [StreamSnapshotTaskState(
+                    id: "wf-rl", title: "Link no runId", status: "failed", taskType: "local_workflow",
+                    workflowRun: WorkflowRunSnapshot(taskId: "wf-rl", runId: nil, summary: "Link", status: "failed", startTime: 6_000, toolUseId: "tu-rl")
+                )]
+            ),
+            nowMs: 6_000
+        )
+        #expect(rRunIdLessLink.workflowRuns.count == 1)
+        #expect(rRunIdLessLink.workflowRuns[0].runId == "exec-A")
+        #expect(rRunIdLessLink.retiredWorkflowRunIds["exec-B"] == 2_000)
+        #expect(rRunIdLessLink.retiredWorkflowToolUseIds["tu-rl"] == 2_000)
+        rRunIdLessLink.apply(
+            StreamEventPayload(
+                eventType: "task_start", toolUseId: "tu-rl", taskId: "tu-rl", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "tu-rl", runId: "exec-D", summary: "D reclaim", status: "running", startTime: 5_500, toolUseId: "tu-rl")
+            ),
+            nowMs: 6_200
+        )
+        #expect(rRunIdLessLink.workflowRuns.contains(where: { $0.runId == "exec-D" && $0.status == "running" }))
     }
 }

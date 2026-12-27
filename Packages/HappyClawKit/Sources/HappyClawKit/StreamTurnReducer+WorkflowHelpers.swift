@@ -220,11 +220,17 @@ extension StreamTurnReducer {
                 return true
             }
 
-            // Case 3: 2-way canonical A vs provisional/incoming B (pRun == nil or pRun == incRun).
+            // Case 3: 2-way canonical A vs provisional/incoming B (pRun == nil, incRun == nil, or pRun == incRun).
             let effectiveNewRun = incRun.flatMap { $0 != cRun ? $0 : nil } ?? pRun ?? cRun
-            let bStart: TimeInterval? = (pRun != nil && pRun == incRun)
-                ? Self.minFiniteEpochSeconds(provisional.startTime, incomingRun?.startTime)
-                : (incomingRun?.startTime ?? provisional.startTime)
+            let bStart: TimeInterval? = {
+                if pRun != nil && pRun == incRun {
+                    return Self.minFiniteEpochSeconds(provisional.startTime, incomingRun?.startTime)
+                }
+                if pRun != nil && incRun == nil {
+                    return provisional.startTime ?? incomingRun?.startTime
+                }
+                return incomingRun?.startTime ?? provisional.startTime
+            }()
             let provForCompare = (pRun != nil && pRun == incRun)
                 ? Self.withReconciledStartTime(provisional, startTime: bStart)
                 : provisional
