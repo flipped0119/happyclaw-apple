@@ -120,7 +120,36 @@ extension StreamTurnReducer {
             let earlier = buffered.filter { $0.nowMs <= nowMs }
             deferredLaterEvents = buffered.filter { $0.nowMs > nowMs }
             if !earlier.isEmpty {
-                if existingIndex == nil {
+                if let idx = existingIndex {
+                    let existing = workflowRuns[idx]
+                    let promoted = WorkflowRunSnapshot.promotedTaskId(
+                        existingTaskId: existing.taskId,
+                        existingToolUseId: existing.toolUseId ?? resolvedToolUseId,
+                        incomingTaskId: resolvedTaskId
+                    )
+                    if promoted != existing.taskId || (existing.toolUseId == nil && resolvedToolUseId != nil) {
+                        workflowRuns[idx] = WorkflowRunSnapshot(
+                            taskId: promoted,
+                            runId: existing.runId,
+                            workflowName: existing.workflowName,
+                            summary: existing.summary,
+                            status: existing.status,
+                            startTime: existing.startTime,
+                            completedAt: existing.completedAt,
+                            durationMs: existing.durationMs,
+                            agentCount: existing.agentCount,
+                            totalTokens: existing.totalTokens,
+                            totalToolCalls: existing.totalToolCalls,
+                            error: existing.error,
+                            toolUseId: existing.toolUseId ?? resolvedToolUseId,
+                            phases: existing.phases,
+                            agents: existing.agents
+                        )
+                        if promoted != existing.taskId {
+                            migrateWorkflowLiveWriteFence(from: existing.taskId, to: promoted)
+                        }
+                    }
+                } else {
                     let seed = WorkflowRunSnapshot(
                         taskId: resolvedTaskId,
                         workflowName: WorkflowRunSnapshot.nonBlank(event.workflowRun?.workflowName)
@@ -156,6 +185,7 @@ extension StreamTurnReducer {
                 baseRun = WorkflowRunSnapshot.merge(
                     existing: workflowRuns[idx],
                     incoming: incomingRun,
+                    fallbackTaskId: resolvedTaskId,
                     fallbackWorkflowName: event.workflowName,
                     fallbackToolUseId: resolvedToolUseId,
                     nowMs: nowMs
@@ -271,6 +301,10 @@ extension StreamTurnReducer {
 
         switch event.eventType {
         case "task_start", "task_started":
+            let trimmedStartStatus = status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if trimmedStartStatus.isEmpty || trimmedStartStatus == "unknown" {
+                status = "running"
+            }
             if summary.isEmpty,
                let fallback = WorkflowRunSnapshot.nonBlank(event.summary)
                 ?? WorkflowRunSnapshot.nonBlank(event.taskDescription) {

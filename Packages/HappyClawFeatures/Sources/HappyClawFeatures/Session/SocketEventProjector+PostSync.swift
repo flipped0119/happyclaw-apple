@@ -133,23 +133,55 @@ extension SocketEventProjector {
         store.schedulePersistCachedMessages(for: key)
     }
 
+    static func preSettledWorkflowKey(chatJid: String, runId: String?) -> String {
+        "\(chatJid)|\(runId ?? "")"
+    }
+
+    func recordPreSettledWorkflowRuns(_ runs: [WorkflowRunSnapshot], chatJid: String, runId: String?) {
+        guard !runs.isEmpty else { return }
+        if store.sharedData.preSettledSyntheticWorkflowRunsByKey.count >= 16 {
+            store.sharedData.preSettledSyntheticWorkflowRunsByKey.removeAll(keepingCapacity: true)
+        }
+        store.sharedData.preSettledSyntheticWorkflowRunsByKey[Self.preSettledWorkflowKey(chatJid: chatJid, runId: runId)] = runs
+    }
+
+    func invalidateInterruptFallback(for key: String) {
+        store.sharedData.interruptFallbackGenerationBySessionKey[key, default: 0] &+= 1
+        store.cancelInterruptFallback(for: key)
+    }
+
     func scheduleInterruptFallback(
         for key: String,
         scope: AccountTaskScope,
         delay: Duration = .seconds(10)
     ) {
+        store.sharedData.interruptFallbackGenerationBySessionKey[key, default: 0] &+= 1
+        let expectedGeneration = store.sharedData.interruptFallbackGenerationBySessionKey[key] ?? 0
         // Schedule on an independent taskScope key (`workflow-interrupt-fallback:*`) so a later
         // REST interrupt acknowledgement calling frozen `AppStore.scheduleInterruptFallback` (which
-        // replaces `store.interruptFallbackTasks[key]`) cannot cancel workflow-card preservation.
+        // replaces `store.interruptFallbackTasks[key]`) cannot cancel workflow-card preservation,
+        // while `expectedGeneration` fences this task strictly to the interrupted execution.
         _ = store.taskScope.spawnKeyed("workflow-interrupt-fallback:\(key)") { [weak store = self.store] in
             try? await Task.sleep(for: delay)
             guard let store, scope.isActive else { return }
-            await SocketEventProjector(store: store).runInterruptFallbackCleanup(for: key, scope: scope)
+            await SocketEventProjector(store: store).runInterruptFallbackCleanup(
+                for: key,
+                scope: scope,
+                expectedGeneration: expectedGeneration
+            )
         }
     }
 
-    func runInterruptFallbackCleanup(for key: String, scope: AccountTaskScope) async {
-        store.interruptFallbackTasks.removeValue(forKey: key)?.cancel()
+    func runInterruptFallbackCleanup(
+        for key: String,
+        scope: AccountTaskScope,
+        expectedGeneration: UInt64? = nil
+    ) async {
+        if let expectedGeneration,
+           store.sharedData.interruptFallbackGenerationBySessionKey[key] != expectedGeneration {
+            return
+        }
+        invalidateInterruptFallback(for: key)
         let wasStopping = store.stoppingSessionKeys.remove(key) != nil
         let isFrozen = store.reducerBySessionKey[key]?.isInterrupted == true
         let savedFrozenWorkflows = store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: key)

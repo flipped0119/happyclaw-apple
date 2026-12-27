@@ -126,11 +126,36 @@ extension HCWorkflowProjection {
         return taskId == toolId
     }
 
+    private static func hasConflictingRunId(_ lhs: WorkflowRunSnapshot, _ rhs: WorkflowRunSnapshot) -> Bool {
+        guard let lRun = nonBlank(lhs.runId), let rRun = nonBlank(rhs.runId) else {
+            return false
+        }
+        return lRun != rRun
+    }
+
+    private static func pickDistinctExecution(
+        older: WorkflowRunSnapshot,
+        newer: WorkflowRunSnapshot,
+        preferOlderOnTie: Bool
+    ) -> WorkflowRunSnapshot {
+        let olderStart = normalizeEpochSeconds(older.startTime)
+        let newerStart = normalizeEpochSeconds(newer.startTime)
+        switch (olderStart, newerStart) {
+        case let (o?, n?) where o != n:
+            return n > o ? newer : older
+        default:
+            return preferOlderOnTie ? older : newer
+        }
+    }
+
     private static func mergePair(
         older: WorkflowRunSnapshot,
         newer: WorkflowRunSnapshot,
         preferOlderOnBothTerminal: Bool
     ) -> WorkflowRunSnapshot {
+        if hasConflictingRunId(older, newer) {
+            return pickDistinctExecution(older: older, newer: newer, preferOlderOnTie: preferOlderOnBothTerminal)
+        }
         let olderRank = runStatusRank(older.status)
         let newerRank = runStatusRank(newer.status)
 
@@ -336,8 +361,11 @@ extension HCWorkflowProjection {
         let winner = secondaryRank > primaryRank ? secondary : primary
         let loser = secondaryRank > primaryRank ? primary : secondary
 
+        let resolvedIndex = primary.hasExplicitIndex
+            ? primary.index
+            : (secondary.hasExplicitIndex ? secondary.index : primary.index)
         return WorkflowAgentSnapshot(
-            index: primary.index,
+            index: resolvedIndex,
             label: nonBlank(primary.label) ?? nonBlank(secondary.label) ?? primary.label,
             phaseIndex: primary.phaseIndex ?? secondary.phaseIndex,
             phaseTitle: nonBlank(primary.phaseTitle) ?? nonBlank(secondary.phaseTitle),

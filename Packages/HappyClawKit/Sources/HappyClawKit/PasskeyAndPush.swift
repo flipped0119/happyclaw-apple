@@ -138,7 +138,7 @@ public struct WorkflowAgentSnapshot: Codable, Sendable, Equatable, Identifiable 
     public let toolCalls: Int?
     public let durationMs: Int?
     /// Tracks whether `index` was explicitly supplied (not defaulted to `0` by a sparse JSON update).
-    let hasExplicitIndex: Bool
+    public let hasExplicitIndex: Bool
 
     public static func == (lhs: WorkflowAgentSnapshot, rhs: WorkflowAgentSnapshot) -> Bool {
         lhs.index == rhs.index
@@ -284,7 +284,9 @@ public struct WorkflowAgentSnapshot: Codable, Sendable, Equatable, Identifiable 
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(index, forKey: .index)
+        if hasExplicitIndex {
+            try container.encode(index, forKey: .index)
+        }
         try container.encode(label, forKey: .label)
         try container.encodeIfPresent(phaseIndex, forKey: .phaseIndex)
         try container.encodeIfPresent(phaseTitle, forKey: .phaseTitle)

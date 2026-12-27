@@ -308,6 +308,17 @@ struct WorkflowRunCardViewTests {
         let completedPhases = pres.filteredPhases(for: .completed)
         #expect(completedPhases.map(\.title) == ["Scan"])
         #expect(completedPhases[0].agents.map(\.label) == ["a-done"])
+
+        // Stalled workflow keeps running filter count consistent with filteredPhases results
+        let stalledPres = WorkflowRunPresentation.make(
+            from: makeRun(
+                status: "stalled",
+                phases: [WorkflowPhaseSnapshot(index: 0, title: "Scan")],
+                agents: [makeAgent(index: 0, label: "a-stuck", phaseIndex: 0, state: "running")]
+            )
+        )
+        #expect(stalledPres.model.outcome == .stalled)
+        #expect(stalledPres.agentCount(for: .running) == stalledPres.filteredPhases(for: .running).flatMap(\.agents).count)
     }
 
     @Test("ChatRowUIStateStore persists tri-state workflow disclosure choices by row scope")

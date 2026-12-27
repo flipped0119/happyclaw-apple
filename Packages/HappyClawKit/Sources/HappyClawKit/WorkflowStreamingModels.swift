@@ -501,10 +501,12 @@ extension WorkflowRunSnapshot {
     static func merge(
         existing: WorkflowRunSnapshot,
         incoming: WorkflowRunSnapshot,
+        fallbackTaskId: String? = nil,
         fallbackWorkflowName: String?,
         fallbackToolUseId: String?,
         nowMs: TimeInterval
     ) -> WorkflowRunSnapshot {
+        let resolvedIncomingTaskId = nonBlank(incoming.taskId) ?? nonBlank(fallbackTaskId) ?? incoming.taskId
         let isDistinctExecution: Bool = {
             guard let existingRunId = nonBlank(existing.runId),
                   let incomingRunId = nonBlank(incoming.runId) else {
@@ -518,7 +520,7 @@ extension WorkflowRunSnapshot {
                 fallbackTaskId: promotedTaskId(
                     existingTaskId: existing.taskId,
                     existingToolUseId: existing.toolUseId,
-                    incomingTaskId: incoming.taskId
+                    incomingTaskId: resolvedIncomingTaskId
                 ),
                 fallbackWorkflowName: nonBlank(fallbackWorkflowName) ?? existing.workflowName,
                 fallbackToolUseId: nonBlank(fallbackToolUseId) ?? existing.toolUseId,
@@ -551,7 +553,7 @@ extension WorkflowRunSnapshot {
         let resolvedTaskId = promotedTaskId(
             existingTaskId: existing.taskId,
             existingToolUseId: existing.toolUseId,
-            incomingTaskId: incoming.taskId
+            incomingTaskId: resolvedIncomingTaskId
         )
         let resolvedCompletedAt = preserveTerminalAuthority
             ? (existing.completedAt ?? incoming.completedAt)

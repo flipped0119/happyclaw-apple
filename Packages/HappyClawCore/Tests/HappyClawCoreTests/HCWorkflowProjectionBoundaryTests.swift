@@ -195,4 +195,61 @@ struct HCWorkflowProjectionBoundaryTests {
         #expect(merged.first?.status == "failed")
         #expect(merged.first?.agents.first?.state == "failed")
     }
+
+    @Test("Core merge isolates conflicting runId executions and preserves omitted agent index from sparse JSON")
+    func distinctRunIsolationAndSparseIndexPreservation() throws {
+        let oldFailed = WorkflowRunSnapshot(
+            taskId: "wf-retry",
+            runId: "exec-1",
+            workflowName: "audit",
+            summary: "Old failure",
+            status: "failed",
+            startTime: 1_760_000_000_000,
+            completedAt: 1_760_000_010_000,
+            error: "Old boom",
+            agents: [WorkflowAgentSnapshot(index: 0, label: "old", state: "failed")]
+        )
+        let freshRunning = WorkflowRunSnapshot(
+            taskId: "wf-retry",
+            runId: "exec-2",
+            workflowName: "audit",
+            summary: "Fresh attempt",
+            status: "running",
+            startTime: 1_760_000_050_000,
+            agents: []
+        )
+        let merged = HCWorkflowProjection.merge(live: [freshRunning], settled: [oldFailed])
+        #expect(merged.count == 1)
+        #expect(merged[0].runId == "exec-2")
+        #expect(merged[0].status == "running")
+        #expect(merged[0].error == nil)
+        #expect(merged[0].completedAt == nil)
+        #expect(merged[0].agents.isEmpty)
+
+        // Sparse terminal JSON omitting "index" preserves live index 3 even after encode/decode round-trip
+        let sparseSettled = try JSONDecoder().decode(
+            WorkflowRunSnapshot.self,
+            from: Data(#"""
+            {
+              "taskId": "wf-sparse-idx",
+              "summary": "Done",
+              "status": "completed",
+              "agents": [{ "agentId": "ag-3", "state": "done", "resultPreview": "ok" }]
+            }
+            """#.utf8)
+        )
+        let roundTrippedSparse = try JSONDecoder().decode(
+            WorkflowRunSnapshot.self,
+            from: try JSONEncoder().encode(sparseSettled)
+        )
+        let liveWithIndex = WorkflowRunSnapshot(
+            taskId: "wf-sparse-idx",
+            summary: "Running",
+            status: "running",
+            agents: [WorkflowAgentSnapshot(index: 3, label: "worker-3", agentId: "ag-3", state: "running")]
+        )
+        let mergedIdx = HCWorkflowProjection.merge(live: [liveWithIndex], settled: [roundTrippedSparse])
+        #expect(mergedIdx.first?.agents.first?.index == 3)
+        #expect(mergedIdx.first?.agents.first?.state == "done")
+    }
 }

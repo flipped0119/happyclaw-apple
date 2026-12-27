@@ -22,12 +22,12 @@ public struct StreamTurnReducer: Sendable, Equatable {
     private var textNeedsBlockBreak = false
     public internal(set) var steps: [StreamingStep] = []
     public var workflowRuns: [WorkflowRunSnapshot] = []
-    public private(set) var statusText: String?
-    public private(set) var isStreaming: Bool = false
-    public private(set) var isInterrupted: Bool = false
-    public private(set) var interruptedAt: Date?
+    public internal(set) var statusText: String?
+    public internal(set) var isStreaming: Bool = false
+    public internal(set) var isInterrupted: Bool = false
+    public internal(set) var interruptedAt: Date?
     public private(set) var runStartedAt: Date?
-    public private(set) var awaitingModel: Bool = false
+    public internal(set) var awaitingModel: Bool = false
     /// Timestamp of the most recent live `apply(_:)` write (for snapshot recency fencing).
     public private(set) var lastLiveWriteAt: Date?
 
@@ -310,7 +310,8 @@ public struct StreamTurnReducer: Sendable, Equatable {
         if isNestedEvent {
             switch event.eventType {
             case "text_delta", "thinking_start", "thinking_delta", "thinking_end", "commentary",
-                 "tool_use_start", "tool_progress", "tool_use_end", "tool_result", "permission_denied":
+                 "tool_use_start", "tool_progress", "tool_use_end", "tool_result", "permission_denied",
+                 "task_start", "task_started", "task_progress", "task_updated", "task_notification":
                 return
             default:
                 break
@@ -539,8 +540,8 @@ public struct StreamTurnReducer: Sendable, Equatable {
                     kind: .task,
                     at: nowMs,
                     status: .running,
-                    toolUseId: stepToolUseId,
                     title: stepTitle,
+                    toolUseId: stepToolUseId,
                     summary: stepSummary,
                     taskId: taskId
                 )

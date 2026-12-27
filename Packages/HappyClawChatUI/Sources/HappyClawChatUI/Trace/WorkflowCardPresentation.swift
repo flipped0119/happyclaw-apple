@@ -228,9 +228,8 @@ public struct WorkflowRunPresentation: Equatable, Sendable {
     public func agentCount(for filter: WorkflowAgentFilter) -> Int {
         switch filter {
         case .all: allAgents.count
-        case .running: tally.running
-        case .failed: tally.failed
-        case .completed: tally.done
+        case .running, .failed, .completed:
+            allAgents.filter { filter.matches($0.state) }.count
         }
     }
 

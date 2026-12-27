@@ -622,4 +622,94 @@ struct StreamingTurnWorkflowWiringTests {
         #expect(WorkflowSubagentRunsView.stableDisclosureID(for: provisional) == WorkflowSubagentRunsView.stableDisclosureID(for: promoted))
         #expect(WorkflowSubagentRunsView.matchingRun(for: provisional, in: [promoted])?.taskId == "wf-canonical-1")
     }
+
+    @Test("run_finished synthetic reply followed by authoritative failed new_message settles unfinished agents as failed while preserving done agents")
+    func syntheticFinishThenAuthoritativeFailedMessageFixesAgentStates() throws {
+        let (store, scene, defaults, suite) = try makeScene()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-syn-fail"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start",
+                taskId: "wf-sf-1",
+                runId: "run-syn-fail",
+                taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-sf-1",
+                    workflowName: "verify",
+                    summary: "Running",
+                    status: "running",
+                    agents: [
+                        WorkflowAgentSnapshot(index: 0, label: "a1", agentId: "ag-1", state: "done"),
+                        WorkflowAgentSnapshot(index: 1, label: "a2", agentId: "ag-2", state: "running"),
+                    ]
+                )
+            )
+        ))
+        // run_finished creates synthetic reply first
+        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-syn-fail"))
+        #expect(scene.activeMessages.last(where: { $0.id == "reply-run-syn-fail" }) != nil)
+
+        // Authoritative failed server message arrives without agents
+        let failedPersisted = ChatMessage(
+            id: "msg-syn-fail",
+            chatJid: key,
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: "Workflow failed.",
+            timestamp: "2026-12-28T00:09:00Z",
+            isFromMe: true,
+            deliveryRunId: "run-syn-fail",
+            workflowRuns: [
+                WorkflowRunSnapshot(taskId: "wf-sf-1", workflowName: "verify", summary: "Failed", status: "failed", agents: []),
+            ]
+        )
+        store.handleSocketEvent(.newMessage(chatJid: key, message: failedPersisted))
+
+        let finalMsg = try #require(scene.activeMessages.last(where: { $0.id == "msg-syn-fail" }))
+        let agents = try #require(finalMsg.workflowRuns?.first?.agents)
+        #expect(finalMsg.workflowRuns?.first?.status == "failed")
+        #expect(agents.first(where: { $0.agentId == "ag-1" })?.state == "done")
+        #expect(agents.first(where: { $0.agentId == "ag-2" })?.state == "failed")
+    }
+
+    @Test("Interrupt fallback generation fence prevents run A cleanup from mutating run B, and queued run B preserves run A's frozen workflows")
+    func interruptFallbackGenerationAndQueuedTransitionRetention() async throws {
+        let (store, scene, defaults, suite) = try makeScene()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-A"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start",
+                taskId: "wf-A",
+                runId: "run-A",
+                taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-A", workflowName: "wf-A", summary: "Running", status: "running")
+            )
+        ))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "status", statusText: "interrupted", runId: "run-A")
+        ))
+        let staleGen = store.sharedData.interruptFallbackGenerationBySessionKey[key] ?? 0
+
+        // Queued run B starts before run A's interrupt_partial lands -> run A's frozen workflow is preserved
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-B"))
+        store.stoppingSessionKeys.insert(key)
+        let preservedA = try #require(scene.activeMessages.last(where: { $0.id == "reply-run-A" }))
+        #expect(preservedA.workflowRuns?.first?.taskId == "wf-A")
+        #expect(preservedA.workflowRuns?.first?.status == "stopped")
+
+        // Stale delayed cleanup from run A must NOT clear run B's stopping flag
+        await SocketEventProjector(store: store).runInterruptFallbackCleanup(
+            for: key,
+            scope: store.taskScope,
+            expectedGeneration: staleGen
+        )
+        #expect(store.stoppingSessionKeys.contains(key))
+    }
 }

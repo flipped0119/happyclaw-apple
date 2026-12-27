@@ -332,4 +332,82 @@ struct WorkflowStreamingSettlementTests {
         )
         #expect(snapReducer.workflowLastActivityByTaskId["wf-snap-act"] == 1_760_000_042)
     }
+
+    @Test("Monotonic provisional promotion replays earlier buffered failure, sparse starts default to running, and nested task events are ignored")
+    func monotonicPromotionSparseStartAndNestedTaskGuard() {
+        var reducer = StreamTurnReducer()
+        // Monotonically increasing timestamps: 1000 -> 2000 -> 3000
+        reducer.apply(
+            StreamEventPayload(
+                eventType: "task_start",
+                toolUseId: "tu-mono-1",
+                taskType: "local_workflow",
+                workflowName: "mono-wf"
+            ),
+            nowMs: 1_000
+        )
+        reducer.apply(
+            StreamEventPayload(
+                eventType: "task_notification",
+                taskId: "wf-mono-canon",
+                taskStatus: "failed",
+                summary: "Failed earlier"
+            ),
+            nowMs: 2_000
+        )
+        // Linking frame arrives LATER (3000ms) with blank nested taskId and outer taskId
+        reducer.apply(
+            StreamEventPayload(
+                eventType: "task_progress",
+                toolUseId: "tu-mono-1",
+                taskId: "wf-mono-canon",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "",
+                    workflowName: "mono-wf",
+                    summary: "Working",
+                    status: "running",
+                    toolUseId: "tu-mono-1"
+                )
+            ),
+            nowMs: 3_000
+        )
+        #expect(reducer.workflowRuns.count == 1)
+        #expect(reducer.workflowRuns[0].taskId == "wf-mono-canon")
+        #expect(reducer.workflowRuns[0].status == "failed")
+
+        // Sparse task_start with unknown nested status defaults to running
+        var startReducer = StreamTurnReducer()
+        startReducer.apply(
+            StreamEventPayload(
+                eventType: "task_start",
+                taskId: "wf-sparse-start",
+                taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-sparse-start",
+                    summary: "Starting",
+                    status: "unknown"
+                )
+            ),
+            nowMs: 1_000
+        )
+        #expect(startReducer.workflowRuns.first?.status == "running")
+
+        // Nested child task events must NOT mutate main reducer workflows or steps
+        var nestedReducer = StreamTurnReducer()
+        nestedReducer.apply(StreamEventPayload(eventType: "thinking_start"), nowMs: 1_000)
+        nestedReducer.apply(
+            StreamEventPayload(
+                eventType: "task_started",
+                taskId: "wf-child-1",
+                parentToolUseId: "toolu_parent",
+                isNested: true,
+                taskType: "local_workflow",
+                workflowName: "child-wf"
+            ),
+            nowMs: 1_500
+        )
+        #expect(nestedReducer.workflowRuns.isEmpty)
+        #expect(nestedReducer.isThinkingActive == true)
+        #expect(nestedReducer.steps.filter { $0.kind == .task }.isEmpty)
+    }
 }
