@@ -646,6 +646,7 @@ struct SocketEventProjector {
         if let runId, !runId.isEmpty {
             store.activeRunIdBySessionKey[chatJid] = runId
             store.sharedData.reducerOwnerRunIdBySessionKey[chatJid] = runId
+            store.unmatchedAssistantMessageIdBySessionKey[chatJid] = nil
             var recent = store.startedRunIdsBySessionKey[chatJid, default: []]
             recent.append(runId)
             store.startedRunIdsBySessionKey[chatJid] = Array(recent.suffix(8))
