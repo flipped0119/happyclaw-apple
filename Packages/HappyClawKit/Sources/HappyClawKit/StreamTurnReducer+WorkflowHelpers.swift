@@ -105,11 +105,19 @@ extension StreamTurnReducer {
         // When canonical belongs to execution A while incoming/provisional belong to a distinct
         // execution B (or three-way A/B/C), resolve order-independently by execution age so the
         // newest execution always survives and losing distinct runIds/aliases are retired cleanly.
-        if let cRun, let effectiveNewRun = incRun ?? pRun, cRun != effectiveNewRun {
+        if let cRun,
+           (pRun != nil && pRun != cRun) || (incRun != nil && incRun != cRun) {
+            let effectiveNewRun = incRun.flatMap { $0 != cRun ? $0 : nil } ?? pRun ?? cRun
             if let pRun, let incRun, pRun != incRun {
-                let incOlderThanProv = incomingRun.map {
-                    WorkflowRunSnapshot.isOlderDistinctExecution(existing: provisional, incoming: $0)
-                } ?? false
+                let incOlderThanProv: Bool = {
+                    if let incomingRun, WorkflowRunSnapshot.isOlderDistinctExecution(existing: provisional, incoming: incomingRun) {
+                        return true
+                    }
+                    if incRun == cRun {
+                        return WorkflowRunSnapshot.isOlderDistinctExecution(existing: provisional, incoming: canonical)
+                    }
+                    return false
+                }()
                 let incOlderThanCanon = incomingRun.map {
                     WorkflowRunSnapshot.isOlderDistinctExecution(existing: canonical, incoming: $0)
                 } ?? false
@@ -117,9 +125,8 @@ extension StreamTurnReducer {
 
                 if incOlderThanProv && !provOlderThanCanon {
                     // Provisional B is newest: promote B to canonical taskId and retire both A and C.
-                    retireWorkflowRunId(cRun, unlessMatching: pRun, startTime: canonical.startTime)
-                    retireWorkflowRunId(incRun, unlessMatching: pRun, startTime: incomingRun?.startTime)
-                    retireWorkflowAlias(canonical.toolUseId, unlessMatching: toolUseId, retiredStartTime: canonical.startTime, retiredRunId: cRun)
+                    retireWorkflowRunId(cRun, unlessMatching: pRun, startTime: canonical.startTime ?? incomingRun?.startTime)
+                    retireWorkflowRunId(incRun, unlessMatching: pRun, startTime: incomingRun?.startTime ?? canonical.startTime)
                     let promotedB = WorkflowRunSnapshot(
                         taskId: taskId, runId: pRun, workflowName: provisional.workflowName,
                         summary: provisional.summary, status: provisional.status, startTime: provisional.startTime,
@@ -133,6 +140,7 @@ extension StreamTurnReducer {
                     let dropIdx = max(canonicalIdx, provisionalIdx)
                     workflowRuns[keepIdx] = promotedB
                     workflowRuns.remove(at: dropIdx)
+                    retireWorkflowAlias(canonical.toolUseId, unlessMatching: toolUseId, retiredStartTime: canonical.startTime, retiredRunId: cRun)
                     if provisional.taskId != taskId {
                         migrateWorkflowLiveWriteFence(from: provisional.taskId, to: taskId)
                     }
@@ -148,9 +156,10 @@ extension StreamTurnReducer {
                     retireWorkflowAlias(toolUseId, unlessMatching: canonicalToolId, retiredStartTime: incomingRun?.startTime ?? provisional.startTime, retiredRunId: incRun)
                     return false
                 }
-                // Incoming C is newest: retire provisional B and remove it; caller replaces canonical A with C.
-                retireWorkflowRunId(pRun, unlessMatching: incRun, startTime: provisional.startTime)
+                // Incoming (C or newer canonical A) is newest: remove provisional B and retire B; caller applies incoming.
                 workflowRuns.remove(at: provisionalIdx)
+                retireWorkflowRunId(pRun, unlessMatching: incRun, startTime: provisional.startTime)
+                retireWorkflowAlias(provisional.toolUseId, unlessMatching: toolUseId, retiredStartTime: provisional.startTime, retiredRunId: pRun)
                 return true
             }
             let incomingIsOlderThanCanon = incomingRun.map {
