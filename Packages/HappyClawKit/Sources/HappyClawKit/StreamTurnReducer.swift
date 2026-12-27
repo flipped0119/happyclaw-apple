@@ -41,6 +41,9 @@ public struct StreamTurnReducer: Sendable, Equatable {
     /// Buffered sparse task updates/notifications that arrived before snapshot hydration revealed
     /// whether the referenced `taskId` belongs to a workflow.
     var pendingWorkflowTaskEvents: [String: [PendingWorkflowTaskEvent]] = [:]
+    /// Tool-use IDs belonging to replaced older workflow executions so delayed sparse notifications
+    /// carrying a retired `toolUseId` + reused `taskId` never settle the newer execution.
+    var retiredWorkflowToolUseIds: Set<String> = []
 
     public init() {}
 
@@ -122,6 +125,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
         workflowLastLiveWriteAt = [:]
         workflowActivityAt = [:]
         pendingWorkflowTaskEvents = [:]
+        retiredWorkflowToolUseIds = []
     }
 
     public mutating func start(startedAt: Date = Date()) {

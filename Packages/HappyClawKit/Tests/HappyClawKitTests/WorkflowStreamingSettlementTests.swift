@@ -391,9 +391,39 @@ struct WorkflowStreamingSettlementTests {
             StreamEventPayload(eventType: "task_notification", taskId: "tu-old-exec", taskStatus: "failed", summary: "Old failed"),
             nowMs: 6_000
         )
+        // Delayed sparse notification carrying BOTH reused canonical taskId AND retired old toolUseId must also be rejected
+        reuseReducer.apply(
+            StreamEventPayload(
+                eventType: "task_notification", toolUseId: "tu-old-exec", taskId: "wf-reuse", taskStatus: "failed", summary: "Old sparse fail"
+            ),
+            nowMs: 6_500
+        )
         #expect(reuseReducer.workflowRuns[0].runId == "exec-new")
         #expect(reuseReducer.workflowRuns[0].status == "running")
         #expect(reuseReducer.workflowRuns[0].toolUseId == nil)
+
+        // Delayed snapshot for older distinct execution linking a failed provisional run must NOT mutate newer running execution
+        var snapOlder = StreamTurnReducer()
+        snapOlder.workflowRuns = [
+            WorkflowRunSnapshot(taskId: "tu-stale-prov", summary: "Failed prov", status: "failed", toolUseId: "tu-stale-prov"),
+            WorkflowRunSnapshot(taskId: "wf-fresh-canon", runId: "exec-new-2", summary: "Running new", status: "running", startTime: 5_000),
+        ]
+        snapOlder.applySnapshot(
+            StreamSnapshotPayload(
+                taskStates: [
+                    StreamSnapshotTaskState(
+                        id: "wf-fresh-canon", title: "Old snap", status: "failed", taskType: "local_workflow",
+                        workflowRun: WorkflowRunSnapshot(
+                            taskId: "wf-fresh-canon", runId: "exec-old-1", summary: "Old failed", status: "failed",
+                            startTime: 1_000, toolUseId: "tu-stale-prov"
+                        )
+                    ),
+                ]
+            ),
+            nowMs: 6_000
+        )
+        #expect(snapOlder.workflowRuns.first(where: { $0.taskId == "wf-fresh-canon" })?.runId == "exec-new-2")
+        #expect(snapOlder.workflowRuns.first(where: { $0.taskId == "wf-fresh-canon" })?.status == "running")
 
         // After provisional toolUseId -> canonical taskId promotion, sparse notification carrying only provisional ID in taskId still matches
         var promoSparse = StreamTurnReducer()

@@ -102,6 +102,9 @@ extension StreamTurnReducer {
 
         let resolvedToolUseId = WorkflowRunSnapshot.nonBlank(event.workflowRun?.toolUseId)
             ?? WorkflowRunSnapshot.nonBlank(event.toolUseId)
+        if let resolvedToolUseId, retiredWorkflowToolUseIds.contains(resolvedToolUseId) {
+            return
+        }
         if let incomingRun = event.workflowRun,
            let preCheckIdx = findWorkflowRunIndex(taskId: resolvedTaskId, toolUseId: resolvedToolUseId),
            WorkflowRunSnapshot.isOlderDistinctExecution(existing: workflowRuns[preCheckIdx], incoming: incomingRun) {
@@ -203,6 +206,11 @@ extension StreamTurnReducer {
         let baseRun: WorkflowRunSnapshot
         if let incomingRun = event.workflowRun {
             if let idx = existingIndex {
+                if isDistinctExecution,
+                   let oldToolId = WorkflowRunSnapshot.nonBlank(workflowRuns[idx].toolUseId),
+                   oldToolId != resolvedToolUseId {
+                    retiredWorkflowToolUseIds.insert(oldToolId)
+                }
                 baseRun = WorkflowRunSnapshot.merge(
                     existing: workflowRuns[idx],
                     incoming: incomingRun,
@@ -442,6 +450,14 @@ extension StreamTurnReducer {
         guard let taskStates, !taskStates.isEmpty else { return }
         for taskState in taskStates where taskState.isWorkflowTask {
             let incoming = WorkflowRunSnapshot.from(taskState: taskState, nowMs: nowMs)
+            if let toolId = WorkflowRunSnapshot.nonBlank(incoming.toolUseId),
+               retiredWorkflowToolUseIds.contains(toolId) {
+                continue
+            }
+            if let preCheckIdx = findWorkflowRunIndex(taskId: incoming.taskId, toolUseId: incoming.toolUseId),
+               WorkflowRunSnapshot.isOlderDistinctExecution(existing: workflowRuns[preCheckIdx], incoming: incoming) {
+                continue
+            }
             coalesceProvisionalAndCanonicalRunsIfNeeded(
                 taskId: incoming.taskId,
                 toolUseId: incoming.toolUseId,
