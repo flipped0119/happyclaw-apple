@@ -31,9 +31,9 @@ extension HCWorkflowProjection {
         case let (existingRuns?, incomingRuns?) where !existingRuns.isEmpty && !incomingRuns.isEmpty:
             return merge(live: existingRuns, settled: incomingRuns)
         case let (_, incomingRuns?) where !incomingRuns.isEmpty:
-            return incomingRuns
+            return deduplicate(incomingRuns)
         case let (existingRuns?, _) where !existingRuns.isEmpty:
-            return existingRuns
+            return deduplicate(existingRuns)
         default:
             return incoming ?? existing
         }
@@ -76,7 +76,7 @@ extension HCWorkflowProjection {
 
     // MARK: Private Merge Helpers
 
-    private static func deduplicate(_ runs: [WorkflowRunSnapshot]) -> [WorkflowRunSnapshot] {
+    public static func deduplicate(_ runs: [WorkflowRunSnapshot]) -> [WorkflowRunSnapshot] {
         var result: [WorkflowRunSnapshot] = []
         result.reserveCapacity(runs.count)
         for run in runs {

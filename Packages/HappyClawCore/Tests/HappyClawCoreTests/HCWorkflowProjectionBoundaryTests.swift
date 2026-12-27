@@ -377,5 +377,11 @@ struct HCWorkflowProjectionBoundaryTests {
         #expect(coalesced[0].toolUseId == "tool-link-1")
         #expect(coalesced[0].status == "completed")
         #expect(coalesced[0].phases.first?.detail == "Provisional detail")
+
+        // One-sided mergeWorkflowRuns also deduplicates standalone persisted lists
+        let oneSided = HCWorkflowProjection.mergeWorkflowRuns(existing: nil, incoming: [settledProv, settledCanon, liveLinking])
+        #expect(oneSided?.count == 1)
+        #expect(oneSided?.first?.taskId == "task-link-1")
+        #expect(oneSided?.first?.status == "completed")
     }
 }

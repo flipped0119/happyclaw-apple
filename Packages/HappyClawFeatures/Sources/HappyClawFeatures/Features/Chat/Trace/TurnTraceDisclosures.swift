@@ -547,8 +547,9 @@ struct WorkflowSubagentRunsView: View {
     }
 
     var body: some View {
+        let normalizedRuns = HCWorkflowProjection.deduplicate(runs)
         VStack(alignment: .leading, spacing: HappyClawSpacing.sm.value) {
-            ForEach(runs) { run in
+            ForEach(normalizedRuns) { run in
                 WorkflowRunCardView(
                     run: run,
                     lastActivityAt: lastActivityByTaskId[run.id],
@@ -564,7 +565,7 @@ struct WorkflowSubagentRunsView: View {
             }
         }
         .sheet(item: $selectedRunForDetail) { selected in
-            let liveRun = Self.matchingRun(for: selected, in: runs) ?? selected
+            let liveRun = Self.matchingRun(for: selected, in: normalizedRuns) ?? selected
             WorkflowRunDetailSheet(
                 run: liveRun,
                 lastActivityAt: lastActivityByTaskId[liveRun.id]
