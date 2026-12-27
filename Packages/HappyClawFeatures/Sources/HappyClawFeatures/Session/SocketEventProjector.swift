@@ -1,0 +1,504 @@
+import Foundation
+import HappyClawCore
+import HappyClawDesignSystem
+import HappyClawDiagnostics
+import HappyClawKit
+import HappyClawSession
+
+@MainActor
+struct SocketEventProjector {
+    let store: AppStore
+
+    init(store: AppStore) {
+        self.store = store
+    }
+
+    func applyCommittedSocketEvent(_ event: HappyClawSocketEvent) {
+        let scope = store.taskScope
+        defer { store.schedulePendingBadgeRefresh() }
+        switch event {
+        case let .usageLimitWait(wait):
+            store.usageLimitWaits[wait.sessionKey] = wait.resumeAt == nil ? nil : wait
+        case let .contextUsage(chatJid, usage):
+            store.contextUsageBySessionKey[chatJid] = usage
+        case let .runnerState(chatJid, state):
+            if store.runnerStates[chatJid] != state { store.runnerStates[chatJid] = state }
+        case let .workItemUpdated(item):
+            store.sharedData.workItemsStore.merge(item)
+        case let .automationChanged(id, deleted):
+            if deleted {
+                store.sharedData.automationsStore.recordDeletion(id: id)
+            } else {
+                scheduleSocketSyncTask { [weak store = self.store] in
+                    guard let store, scope.isActive else { return }
+                    await store.sharedData.automationsStore.loadOverview(access: AutomationAccess(store: store), force: true, afterCurrent: true)
+                }
+            }
+        case let .automationRunUpdated(id, run):
+            store.sharedData.automationsStore.recordRun(id: id, run: run)
+        case .channelAccountStatus, .backgroundTasksUpdated:
+            // 渠道状态只在 Web 查看；保持兼容解码，但不触发原生管理页请求。
+            break
+
+        case let .connected(resuming):
+            store.recentWebSocketMessageIdsBySessionKey = [:]
+            store.sharedData.lastWebSocketConnectedAt = store.now()
+            store.wsConnected = true
+            HCDiagnosticsLog.shared.record(category: .websocket, level: .info, title: "WebSocket 已连接")
+            // The handshake outcome decides any pull (SyncCoordinator); nothing is fetched here.
+            store.resume.handle(.socketConnected(resuming: resuming))
+        case let .disconnected(_, closeCode):
+            store.wsConnected = false
+            store.sharedData.hasSyncedActiveRunSnapshot = false
+            store.recentWebSocketMessageIdsBySessionKey = [:]
+            if HappyClawWebSocketClient.isAuthFailureCloseCode(closeCode), case .connected(demo: false) = store.connectionState {
+                HCDiagnosticsLog.shared.record(category: .websocket, level: .warning, title: "WebSocket 鉴权失效（\(closeCode ?? 0)）")
+                _ = store.closeAccountSession(reason: .expired, authError: store.pendingOutgoing.isEmpty ? "登录会话已失效，请重新登录。" : "登录会话已失效，请重新登录（未发送的消息已保留）。")
+            } else { HCDiagnosticsLog.shared.record(category: .websocket, level: .warning, title: "WebSocket 断开，准备重连") }
+        case let .resumed(replayed, gap):
+            if gap {
+                store.recentWebSocketMessageIdsBySessionKey = [:]
+            }
+            HCDiagnosticsLog.shared.record(
+                category: .websocket,
+                level: gap ? .warning : .info,
+                title: gap ? "WS 断点续传存在缺口（已补发 \(replayed) 帧）" : "WS 无损断点续传（补发 \(replayed) 帧）"
+            )
+            store.resume.handle(.socketResumed(gap: gap))
+        case let .newMessage(chatJid, message):
+            recordRecentWebSocketMessage(id: message.id, for: chatJid)
+            store.recordLiveMessageArrival(id: message.id, sendKey: message.sendKey, for: chatJid)
+            if message.hasTrace == true, let turn = message.turnId {
+                scheduleSocketSyncTask { [weak store = self.store] in
+                    guard let store, scope.isActive else { return }
+                    await store.loadInboxTrace(chatJid: chatJid, turnId: turn)
+                }
+            }
+            if message.isSystemMessage {
+                reconcileIncomingMessage(message, in: chatJid)
+                if message.content == "query_interrupted" {
+                    store.stoppingSessionKeys.remove(chatJid)
+                    store.runnerStates[chatJid] = "idle"
+                    let (wsJid, sid) = SessionAddress.split(chatJid)
+                    if let sid { store.markSessionIdleLocally(workspaceJid: wsJid, sessionId: sid) }
+                }
+            } else if message.isFromMe {
+                let settlement = ChatMessageReconciler.activeRunSettlement(
+                    for: message, activeRunId: store.activeRunIdBySessionKey[chatJid]
+                )
+
+                if settlement.settlesActiveRun {
+                    store.flushPendingStreamDeltas(for: chatJid)
+                }
+                var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+                let enriched: ChatMessage
+                if message.steps == nil, !reducer.steps.isEmpty, settlement.settlesActiveRun {
+                    enriched = message.with { $0.steps = reducer.steps }
+                } else {
+                    enriched = message
+                }
+                reconcileIncomingMessage(enriched, in: chatJid)
+                if settlement.finishesReply {
+                    store.completedReplyGenerationBySessionKey[chatJid, default: 0] &+= 1
+                }
+                if settlement.settlesActiveRun {
+                    // Cancel ONLY the delayed retry polling loop — Pass 0's follow-ups and
+                    // context-usage requests run in an independent socketSyncTask so they finish
+                    // updating the queued tray and context meter even when WS new_message wins the race.
+                    store.postCompletionRetryTasksBySessionKey.removeValue(forKey: chatJid)?.cancel()
+                    store.stoppingSessionKeys.remove(chatJid)
+                    store.cancelInterruptFallback(for: chatJid)
+                    if chatJid == store.activeSessionKey && !message.isInterruptedPartial {
+                        HCHaptics.success()
+                    }
+                    reducer.reset()
+                    store.reducerBySessionKey[chatJid] = reducer
+                    store.activeRunIdBySessionKey[chatJid] = nil
+                    store.runnerStates[chatJid] = "idle"
+                    let (wsJid, sid) = SessionAddress.split(chatJid)
+                    if let sid { store.markSessionIdleLocally(workspaceJid: wsJid, sessionId: sid) }
+                }
+            } else {
+                reconcileIncomingMessage(message, in: chatJid)
+            }
+        case let .messageDeleted(chatJid, messageId):
+            store.sharedData.threadLedger.addTombstone(messageId, for: chatJid, at: store.now())
+            if var recent = store.recentWebSocketMessageIdsBySessionKey[chatJid] {
+                recent.removeAll { $0 == messageId }
+                store.recentWebSocketMessageIdsBySessionKey[chatJid] = recent
+            }
+            store.sharedData.liveMessageArrivalGenBySessionKey[chatJid]?.removeValue(forKey: messageId)
+            if var list = store.messagesBySessionKey[chatJid] {
+                list.removeAll { $0.id == messageId }
+                store.messagesBySessionKey[chatJid] = list
+                store.markAuthoritativeMessageReconcile(for: chatJid)
+                store.serverConfirmedSessions.insert(chatJid)
+                store.persistCachedMessages(for: chatJid)
+            }
+            if var queued = store.followUpsBySessionKey[chatJid] {
+                queued.removeAll { $0.id == messageId }
+                store.followUpsBySessionKey[chatJid] = queued
+            }
+            store.sharedData.threadLedger.bumpFollowUpRevision(for: chatJid)
+        case let .messageTrace(chatJid, messageId, turnId):
+            scheduleSocketSyncTask { [weak store = self.store] in
+                guard let store, scope.isActive else { return }
+                await store.loadInboxTrace(chatJid: chatJid, turnId: turnId)
+            }
+            if var list = store.messagesBySessionKey[chatJid],
+               let idx = list.firstIndex(where: { $0.id == messageId }) {
+                list[idx] = list[idx].with {
+                    $0.turnId = $0.turnId ?? turnId
+                    $0.hasTrace = true
+                }
+                store.messagesBySessionKey[chatJid] = list
+            }
+        case let .streamEvent(chatJid, payload):
+            if payload.eventType == "status", payload.statusText == "interrupted" {
+                store.flushPendingStreamDeltas(for: chatJid)
+                store.stoppingSessionKeys.remove(chatJid)
+                store.runnerStates[chatJid] = "idle"
+                let (wsJid, sid) = SessionAddress.split(chatJid)
+                if let sid { store.markSessionIdleLocally(workspaceJid: wsJid, sessionId: sid) }
+                var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+                if reducer.isStreaming || !reducer.partialText.isEmpty || !reducer.steps.isEmpty {
+                    reducer.freezeForInterrupt()
+                    store.reducerBySessionKey[chatJid] = reducer
+                    store.scheduleInterruptFallback(for: chatJid, scope: scope)
+                } else {
+                    store.cancelInterruptFallback(for: chatJid)
+                }
+                return
+            }
+            if let runId = payload.runId, !runId.isEmpty {
+                // The standard server labels deltas with the exact run ID. Adopt a
+                // new run before applying its first delta, even if run_started is late.
+                if store.activeRunIdBySessionKey[chatJid] != runId,
+                   store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true { return }
+                startRun(chatJid: chatJid, runId: runId)
+            }
+            // Keep a stopped card frozen until its terminal message arrives or a new run starts.
+            if store.reducerBySessionKey[chatJid]?.isInterrupted == true {
+                return
+            }
+            store.flushPendingStreamDeltas(for: chatJid)
+            var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+            reducer.apply(payload, nowMs: store.now().timeIntervalSince1970 * 1000)
+            store.reducerBySessionKey[chatJid] = reducer
+        case let .activeRunSnapshot(runs, queuedChatJids, waits):
+            // Flush before replacing run ids, or late deltas of a finished run are dropped.
+            store.flushAllPendingStreamDeltas()
+            store.usageLimitWaits = Dictionary(waits.filter { $0.resumeAt != nil }.map { ($0.sessionKey, $0) }, uniquingKeysWith: { _, latest in latest })
+            let previouslyActiveRunIds = store.activeRunIdBySessionKey
+            let previouslyActiveKeys = Set(previouslyActiveRunIds.keys)
+            var nextRunnerStates = Dictionary(runs.map { ($0.chatJid, "running") }, uniquingKeysWith: { _, latest in latest })
+            for (jid, sessions) in store.sessionsByWorkspace {
+                for session in sessions where session.isRunning {
+                    let key = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: session.id)
+                    if nextRunnerStates[key] == nil { nextRunnerStates[key] = "idle" }
+                }
+            }
+            if store.runnerStates != nextRunnerStates { store.runnerStates = nextRunnerStates }
+            if !store.sharedData.hasSyncedActiveRunSnapshot { store.sharedData.hasSyncedActiveRunSnapshot = true }
+            let activeMap = Dictionary(runs.map { ($0.chatJid, $0) }, uniquingKeysWith: { _, latest in latest })
+            let activeOrQueued = Set(runs.map(\.chatJid)).union(queuedChatJids)
+
+            for run in runs {
+                let parsedStart = run.startedAt.flatMap(HCISO8601.date(from:)) ?? Date()
+                startRun(chatJid: run.chatJid, runId: run.runId)
+                var reducer = store.reducerBySessionKey[run.chatJid] ?? StreamTurnReducer()
+                reducer.start(startedAt: parsedStart)
+                store.reducerBySessionKey[run.chatJid] = reducer
+            }
+            store.activeRunIdBySessionKey = Dictionary(runs.map { ($0.chatJid, $0.runId) }, uniquingKeysWith: { _, latest in latest })
+            let candidateKeys = previouslyActiveKeys.union(store.reducerBySessionKey.keys)
+            var idleTransitionKeys: [String] = []
+            for key in candidateKeys {
+                // Keep a frozen interrupted turn untouched so its `interrupt_partial` message
+                // or 10s interrupt fallback handles settlement cleanly.
+                if store.reducerBySessionKey[key]?.isInterrupted == true {
+                    continue
+                }
+                let wasStreaming = store.reducerBySessionKey[key]?.isStreaming == true || previouslyActiveKeys.contains(key)
+                if wasStreaming && !activeOrQueued.contains(key) && activeMap[key] == nil {
+                    store.flushPendingStreamDeltas(for: key)
+                    if var reducer = store.reducerBySessionKey[key] {
+                        reducer.finish()
+                        let pendingText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !pendingText.isEmpty {
+                            reconcileAgentReply(
+                                chatJid: key,
+                                text: reducer.partialText,
+                                runId: previouslyActiveRunIds[key],
+                                steps: reducer.steps.isEmpty ? nil : reducer.steps
+                            )
+                            reducer.reset()
+                        }
+                        store.reducerBySessionKey[key] = reducer
+                    }
+                    idleTransitionKeys.append(key)
+                }
+            }
+            // Prioritize the currently visible session and cap background post-completion syncs
+            // so reconnecting after many idle background runs does not trigger an N*3 request burst.
+            let keysToSync = ChatMessageReconciler.selectIdleTransitionSyncKeys(
+                idleTransitionKeys: idleTransitionKeys, activeSessionKey: store.activeSessionKey
+            )
+            for key in keysToSync {
+                schedulePostCompletionSync(for: key, scope: scope)
+            }
+        case let .streamSnapshot(chatJid, runId, snapshot):
+            guard ChatMessageReconciler.shouldRestoreStreamSnapshot(
+                runId: runId,
+                activeRunId: store.activeRunIdBySessionKey[chatJid],
+                runnerState: store.runnerStates[chatJid]
+            ) else { return }
+            store.flushPendingStreamDeltas(for: chatJid)
+            startRun(chatJid: chatJid, runId: runId)
+            var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+            reducer.applySnapshot(
+                snapshot,
+                requestedAt: store.sharedData.lastWebSocketConnectedAt,
+                nowMs: store.now().timeIntervalSince1970 * 1000
+            )
+            store.reducerBySessionKey[chatJid] = reducer
+        case let .followUpUpdate(chatJid, items, transition):
+            store.sharedData.threadLedger.bumpFollowUpRevision(for: chatJid)
+            store.followUpsBySessionKey[chatJid] = store.keepingAcceptedPromotions(items, chatJid: chatJid)
+            if let transition {
+                applyFollowUpTransitionToMessages(chatJid: chatJid, transition: transition)
+            }
+            syncFollowUpContentIntoMessages(chatJid: chatJid, items: items, recordAsLiveWrite: true)
+            if let transition, transition.deliveryStatus == "released" {
+                let list = store.messagesBySessionKey[chatJid] ?? []
+                if !list.contains(where: { $0.id == transition.id }), let client = store.apiClient {
+                    let (wsJid, sid) = SessionAddress.split(chatJid)
+                    if let sid {
+                        scheduleSocketSyncTask { [weak store = self.store] in
+                            guard scope.isActive, store?.apiClient === client,
+                                  let liveGen = store?.currentLiveMessageGen(for: chatJid),
+                                  let now = store?.now(),
+                                  let ticket = store?.sharedData.threadLedger.beginFetch(for: chatJid, at: now) else { return }
+                            if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid),
+                               let store, scope.isActive, store.apiClient === client {
+                                SocketEventProjector(store: store).reconcileLatestMessagesPage(
+                                    fresh: page.messages, hasMore: page.hasMore, for: chatJid,
+                                    startedAtLiveGen: liveGen, ticket: ticket
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        case let .runStarted(chatJid, runId):
+            store.usageLimitWaits[chatJid] = nil
+            if store.runnerStates[chatJid] != "running" { store.runnerStates[chatJid] = "running" }
+            startRun(chatJid: chatJid, runId: runId)
+        case let .agentReply(chatJid, text, runId):
+            if let runId, let active = store.activeRunIdBySessionKey[chatJid], !runId.isEmpty, runId != active {
+                // Persist the older reply without finishing or consuming the active run's steps.
+                if !text.isEmpty { reconcileAgentReply(chatJid: chatJid, text: text, runId: runId, steps: nil) }
+                return
+            }
+            store.flushPendingStreamDeltas(for: chatJid)
+            var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+            reducer.finish()
+            let finalText = text.isEmpty ? reducer.partialText : text
+            if !finalText.isEmpty || !reducer.steps.isEmpty {
+                reconcileAgentReply(
+                    chatJid: chatJid,
+                    text: finalText,
+                    runId: runId,
+                    steps: reducer.steps.isEmpty ? nil : reducer.steps
+                )
+            }
+            reducer.reset()
+            store.reducerBySessionKey[chatJid] = reducer
+        case let .runFinished(chatJid, runId):
+            if let runId,
+               let activeId = store.activeRunIdBySessionKey[chatJid],
+               !runId.isEmpty && !activeId.isEmpty && runId != activeId {
+                // A newer queued run has already started. Leave the active reducer intact,
+                // but still sync messages & follow-ups so the finished run's persisted reply lands.
+                schedulePostCompletionSync(for: chatJid, scope: scope)
+                return
+            }
+            store.flushPendingStreamDeltas(for: chatJid)
+            store.stoppingSessionKeys.remove(chatJid)
+            store.cancelInterruptFallback(for: chatJid)
+            store.activeRunIdBySessionKey[chatJid] = nil
+            if store.runnerStates[chatJid] != "idle" { store.runnerStates[chatJid] = "idle" }
+            let (finishedWsJid, finishedSid) = SessionAddress.split(chatJid)
+            if let finishedSid { store.markSessionIdleLocally(workspaceJid: finishedWsJid, sessionId: finishedSid) }
+            // Server often emits `run_finished` slightly before `new_message` / `agent_reply`.
+            // Promote any un-committed streamed text/steps into a synthetic reply instead of
+            // blanking the screen, then reconcile with the persisted DB record on fetch.
+            if var reducer = store.reducerBySessionKey[chatJid] {
+                let wasInterrupted = reducer.isInterrupted
+                reducer.finish()
+                let pendingText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !pendingText.isEmpty {
+                    reconcileAgentReply(
+                        chatJid: chatJid,
+                        text: reducer.partialText,
+                        runId: runId,
+                        steps: reducer.steps.isEmpty ? nil : reducer.steps
+                    )
+                    reducer.reset()
+                } else if wasInterrupted {
+                    reducer.reset()
+                }
+                store.reducerBySessionKey[chatJid] = reducer
+            }
+            if store.sharedData.systemRunFailures[chatJid] != true {
+                store.sharedData.systemRunFailureAt.removeValue(forKey: chatJid)
+                let isCurrentlyViewing = (store.activeSessionKey == chatJid && store.selectedTab == .chat)
+                    || (store.sharedData.resume.sceneRegistry?.visibleSessionKeys.contains(chatJid) == true)
+                if !isCurrentlyViewing {
+                    store.sharedData.systemUnreadCompletedAt[chatJid] = store.now()
+                }
+            }
+            schedulePostCompletionSync(for: chatJid, scope: scope)
+        case let .agentError(chatJid, message):
+            store.sharedData.systemRunFailures[chatJid] = true
+            store.sharedData.systemRunFailureAt[chatJid] = store.now()
+            store.sharedData.systemAcknowledgedFailureAt.removeValue(forKey: chatJid)
+            store.sharedData.systemUnreadCompletedAt.removeValue(forKey: chatJid)
+            store.stoppingSessionKeys.remove(chatJid)
+            store.cancelInterruptFallback(for: chatJid)
+            store.runnerStates[chatJid] = "idle"
+            store.flushPendingStreamDeltas(for: chatJid)
+            let runId = store.activeRunIdBySessionKey.removeValue(forKey: chatJid)
+            var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+            reducer.finish()
+            let id = runId.flatMap { $0.isEmpty ? nil : "reply-\($0)" } ?? "reply-\(UUID().uuidString)"
+            let failed = ChatMessage(id: id, chatJid: chatJid, sender: "assistant", senderName: "HappyClaw",
+                content: reducer.partialText, timestamp: ChatMessageReconciler.monotonicTimestamp(after: store.messagesBySessionKey[chatJid]?.map(\.displayTimestamp).filter { !$0.isEmpty }.max()),
+                isFromMe: true, turnId: runId, deliveryRunId: runId, steps: reducer.steps)
+            appendMessageIfNeeded(failed, to: chatJid)
+            store.interruptedReplyErrors[id] = message
+            reducer.reset()
+            store.reducerBySessionKey[chatJid] = reducer
+            if chatJid == store.activeSessionKey {
+                store.chatError = message
+            }
+        }
+    }
+
+    func scheduleSocketSyncTask(_ operation: @escaping @MainActor () async -> Void) {
+        let scope = store.taskScope
+        let taskId = UUID()
+        store.socketSyncTasks[taskId] = store.taskScope.spawn { [weak store = self.store] in
+            defer { store?.socketSyncTasks.removeValue(forKey: taskId) }
+            guard store != nil, scope.isActive else { return }
+            await operation()
+        }
+    }
+
+    /// REST acknowledgements and WebSocket starts can arrive in either order.
+    func startRun(chatJid: String, runId: String?) {
+        let previous = store.activeRunIdBySessionKey[chatJid]
+        if let runId, !runId.isEmpty, store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true { return }
+        store.flushPendingStreamDeltas(for: chatJid)
+        var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+        if let runId, !runId.isEmpty {
+            store.activeRunIdBySessionKey[chatJid] = runId
+            var recent = store.startedRunIdsBySessionKey[chatJid, default: []]
+            recent.append(runId)
+            store.startedRunIdsBySessionKey[chatJid] = Array(recent.suffix(8))
+            if let previous, !previous.isEmpty, previous != runId {
+                // Back-to-back queued run started before `run_finished`/`new_message` of the
+                // previous run arrived: preserve the previous run's streamed text instead of
+                // discarding it on reset (unless it was already frozen for interrupt).
+                if !reducer.isInterrupted {
+                    let previousText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !previousText.isEmpty {
+                        reconcileAgentReply(
+                            chatJid: chatJid,
+                            text: reducer.partialText,
+                            runId: previous,
+                            steps: reducer.steps.isEmpty ? nil : reducer.steps
+                        )
+                    }
+                }
+                reducer.reset()
+            }
+        }
+        if !reducer.isStreaming {
+            store.stoppingSessionKeys.remove(chatJid)
+            store.cancelInterruptFallback(for: chatJid)
+            store.sharedData.systemLastRunIDs[chatJid] = runId ?? UUID().uuidString
+            store.sharedData.systemRunFailures[chatJid] = false
+            store.sharedData.systemRunFailureAt.removeValue(forKey: chatJid)
+            store.sharedData.systemAcknowledgedFailureAt.removeValue(forKey: chatJid)
+            store.sharedData.systemUnreadCompletedAt.removeValue(forKey: chatJid)
+            reducer.reset()
+            reducer.start()
+        } else if let runId { store.sharedData.systemLastRunIDs[chatJid] = runId }
+        store.reducerBySessionKey[chatJid] = reducer
+    }
+
+    func appendMessageIfNeeded(_ message: ChatMessage, to key: String) {
+        let result = ChatMessageReconciler.appendMessageIfNeeded(message, to: store.messagesBySessionKey[key] ?? [])
+        if result.shouldClearAssistantTracking {
+            store.syntheticReplyIdBySessionKey[key] = nil
+            store.unmatchedAssistantMessageIdBySessionKey[key] = nil
+        }
+        if result.appended {
+            store.messagesBySessionKey[key] = result.messages
+            store.recordLiveMessageArrival(id: message.id, sendKey: message.sendKey, for: key)
+        }
+    }
+
+    func applyFollowUpTransitionToMessages(chatJid: String, transition: FollowUpTransition) {
+        guard let messages = store.messagesBySessionKey[chatJid],
+              let updated = ChatMessageReconciler.applyFollowUpTransition(transition, to: messages) else { return }
+        store.messagesBySessionKey[chatJid] = updated
+        let sendKey = updated.first(where: { $0.id == transition.id })?.sendKey
+        store.recordLiveMessageArrival(id: transition.id, sendKey: sendKey, for: chatJid)
+    }
+
+    func applyFetchedFollowUps(_ items: [QueuedFollowUp], ticket: UInt64, for chatJid: String) {
+        guard store.sharedData.threadLedger.commitFollowUpFetch(ticket, for: chatJid) else { return }
+        let kept = store.keepingAcceptedPromotions(items, chatJid: chatJid)
+        if store.followUpsBySessionKey[chatJid] != kept {
+            store.followUpsBySessionKey[chatJid] = kept
+        }
+        syncFollowUpContentIntoMessages(chatJid: chatJid, items: kept)
+    }
+
+    func syncFollowUpContentIntoMessages(chatJid: String, items: [QueuedFollowUp], recordAsLiveWrite: Bool = false) {
+        guard let messages = store.messagesBySessionKey[chatJid],
+              let updated = ChatMessageReconciler.syncFollowUpContent(items, into: messages) else { return }
+        store.messagesBySessionKey[chatJid] = updated
+        if recordAsLiveWrite {
+            let itemIds = Set(items.map(\.id))
+            for message in updated where itemIds.contains(message.id) {
+                store.recordLiveMessageArrival(id: message.id, sendKey: message.sendKey, for: chatJid)
+            }
+        }
+    }
+
+    func recordRecentWebSocketMessage(id: String, for chatJid: String) {
+        let recent = store.recentWebSocketMessageIdsBySessionKey[chatJid] ?? []
+        store.recentWebSocketMessageIdsBySessionKey[chatJid] = ChatMessageReconciler.recordRecentWebSocketMessage(id: id, in: recent)
+    }
+
+    func latestPersistedTerminalAssistantMessageId(for chatJid: String) -> String? {
+        ChatMessageReconciler.latestPersistedTerminalAssistantMessageId(in: store.messagesBySessionKey[chatJid] ?? [])
+    }
+
+    func mergeMessage(incoming: ChatMessage, existing: ChatMessage) -> ChatMessage {
+        applyErrorIDReplacements([.init(from: existing.id, to: incoming.id)])
+        return ChatMessageReconciler.mergeMessage(incoming: incoming, existing: existing)
+    }
+
+    func applyErrorIDReplacements(_ replacements: [ChatMessageReconciler.IDReplacement]) {
+        for replacement in replacements {
+            guard replacement.from != replacement.to else { continue }
+            if let error = store.interruptedReplyErrors.removeValue(forKey: replacement.from) {
+                store.interruptedReplyErrors[replacement.to] = error
+            }
+        }
+    }
+}

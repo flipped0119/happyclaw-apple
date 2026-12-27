@@ -1,0 +1,535 @@
+import Foundation
+import HappyClawKit
+
+/// Value-only reconciliation decisions shared by live events and REST snapshots.
+public enum ChatMessageReconciler: Sendable {
+    public struct IDReplacement: Sendable, Equatable {
+        public let from: String
+        public let to: String
+
+        public init(from: String, to: String) {
+            self.from = from
+            self.to = to
+        }
+    }
+
+    public enum FieldUpdate<Value: Sendable & Equatable>: Sendable, Equatable {
+        case unchanged
+        case set(Value)
+        case clear
+    }
+
+    /// The server pushes `stream_snapshot` right after `active_run_snapshot` on every (re)connect, but its
+    /// snapshot map can outlive the run (e.g. `run_finished` whose runId no longer matched the server's
+    /// projection). Restoring such a snapshot revived a finished conversation as "正在思考与生成回复…"
+    /// until the next reconnect or the 30-minute server-side expiry. Only restore a run the server has just
+    /// reported live: its runId must be the active run; without a runId the runner must be running.
+    public static func shouldRestoreStreamSnapshot(runId: String?, activeRunId: String?, runnerState: String?) -> Bool {
+        if let runId, !runId.isEmpty {
+            return activeRunId == runId
+        }
+        return runnerState == "running"
+    }
+
+    public static func isTerminalAssistantSourceKind(_ sourceKind: String?) -> Bool {
+        guard let sourceKind, !sourceKind.isEmpty else { return true }
+        switch sourceKind {
+        case "sdk_final",
+             "proactive_sdk_fallback",
+             "interrupt_partial",
+             "overflow_partial",
+             "compact_partial",
+             "scheduled_task_result",
+             "legacy":
+            return true
+        default:
+            return false
+        }
+    }
+
+    public static func canReplaceSyntheticReply(synthetic: ChatMessage, incoming: ChatMessage) -> Bool {
+        guard incoming.isFromMe, Self.isTerminalAssistantSourceKind(incoming.sourceKind) else {
+            return false
+        }
+        // Scheduled task results are independent out-of-band messages and must never swallow a live turn's synthetic reply.
+        if incoming.sourceKind == "scheduled_task_result" {
+            return false
+        }
+        if let sRun = synthetic.deliveryRunId, !sRun.isEmpty,
+           let iRun = incoming.deliveryRunId, !iRun.isEmpty,
+           sRun != iRun {
+            return false
+        }
+        return true
+    }
+
+    public static func matchingSyntheticReplyIndex(for incoming: ChatMessage, in list: [ChatMessage]) -> Int? {
+        let lastUserIndex = list.lastIndex(where: { !$0.isFromMe }) ?? -1
+        let candidateIndices = list.indices.filter { idx in
+            idx > lastUserIndex && list[idx].isFromMe && list[idx].id.hasPrefix("reply-")
+        }
+        guard !candidateIndices.isEmpty else { return nil }
+
+        // 1. Exact match by deliveryRunId, turnId, or trimmed content across all unreplaced synthetics.
+        if let exactIdx = candidateIndices.last(where: { idx in
+            Self.canReplaceSyntheticReply(synthetic: list[idx], incoming: incoming)
+                && messagesRepresentSameAssistantReply(list[idx], incoming)
+        }) {
+            return exactIdx
+        }
+
+        // 2. Unique prefix match when streamed text was slightly truncated before final persistence.
+        let incomingTrimmed = incoming.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !incomingTrimmed.isEmpty {
+            let prefixMatches = candidateIndices.filter { idx in
+                guard Self.canReplaceSyntheticReply(synthetic: list[idx], incoming: incoming) else { return false }
+                let syntheticTrimmed = list[idx].content.trimmingCharacters(in: .whitespacesAndNewlines)
+                return !syntheticTrimmed.isEmpty && (incomingTrimmed.hasPrefix(syntheticTrimmed) || syntheticTrimmed.hasPrefix(incomingTrimmed))
+            }
+            if prefixMatches.count == 1 {
+                return prefixMatches[0]
+            }
+        }
+
+        // 3. Single-synthetic fallback: only safe when there is exactly ONE unreplaced synthetic
+        //    after the last user message (refuses blind tail replacement across consecutive runs).
+        if candidateIndices.count == 1,
+           Self.canReplaceSyntheticReply(synthetic: list[candidateIndices[0]], incoming: incoming) {
+            return candidateIndices[0]
+        }
+
+        return nil
+    }
+
+    public static func messagesRepresentSameAssistantReply(_ lhs: ChatMessage, _ rhs: ChatMessage) -> Bool {
+        if let lhsRun = lhs.deliveryRunId, !lhsRun.isEmpty,
+           let rhsRun = rhs.deliveryRunId, !rhsRun.isEmpty {
+            return lhsRun == rhsRun
+        }
+        if let lhsTurn = lhs.turnId, !lhsTurn.isEmpty, lhsTurn == rhs.turnId {
+            return true
+        }
+        let lhsText = lhs.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rhsText = rhs.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !lhsText.isEmpty && lhsText == rhsText
+    }
+
+    public static func mergeMessage(incoming: ChatMessage, existing: ChatMessage) -> ChatMessage {
+        let resolvedSteps: [StreamingStep]?
+        if let incomingSteps = incoming.steps, !incomingSteps.isEmpty {
+            resolvedSteps = incomingSteps
+        } else {
+            resolvedSteps = existing.steps
+        }
+        let resolvedAttachments: [MessageAttachment]?
+        if let incomingAttachments = incoming.attachments, !incomingAttachments.isEmpty {
+            resolvedAttachments = incomingAttachments
+        } else {
+            resolvedAttachments = existing.attachments
+        }
+        return ChatMessage(
+            id: incoming.id,
+            chatJid: incoming.chatJid,
+            sender: incoming.sender,
+            senderName: incoming.senderName,
+            content: incoming.content.isEmpty ? existing.content : incoming.content,
+            timestamp: incoming.timestamp,
+            isFromMe: incoming.isFromMe,
+            turnId: incoming.turnId ?? existing.turnId,
+            hasTrace: incoming.hasTrace ?? existing.hasTrace,
+            deliveryStatus: incoming.deliveryStatus ?? existing.deliveryStatus,
+            deliveryMode: incoming.deliveryMode ?? existing.deliveryMode,
+            deliveryUpdatedAt: incoming.deliveryUpdatedAt ?? existing.deliveryUpdatedAt,
+            deliveryRunId: incoming.deliveryRunId ?? existing.deliveryRunId,
+            clientMessageId: incoming.clientMessageId ?? existing.clientMessageId,
+            sourceKind: incoming.sourceKind ?? existing.sourceKind,
+            finalizationReason: incoming.finalizationReason ?? existing.finalizationReason,
+            steps: resolvedSteps,
+            attachments: resolvedAttachments,
+            workflowRuns: incoming.workflowRuns ?? existing.workflowRuns,
+            ingestSequence: incoming.ingestSequence ?? existing.ingestSequence
+        )
+    }
+
+    /// Generates an ISO-8601 UTC timestamp guaranteed to sort strictly after `latestExisting`
+    /// even when the device clock lags behind the server clock.
+    public static func monotonicTimestamp(after latestExisting: String?, now: Date = Date()) -> String {
+        let fractional = HCISO8601.fractional
+        var target = now
+        if let latestExisting, !latestExisting.isEmpty {
+            if let parsed = HCISO8601.date(from: latestExisting) {
+                let minNext = parsed.addingTimeInterval(0.001)
+                if minNext.timeIntervalSinceReferenceDate > target.timeIntervalSinceReferenceDate {
+                    target = minNext
+                }
+            }
+        }
+        return fractional.string(from: target)
+    }
+
+    public static func recordRecentWebSocketMessage(id: String, in recent: [String], maxCount: Int = 16) -> [String] {
+        var recent = recent
+        if let idx = recent.firstIndex(of: id) {
+            recent.remove(at: idx)
+        }
+        recent.append(id)
+        return Array(recent.suffix(max(0, maxCount)))
+    }
+
+    public static func latestPersistedTerminalAssistantMessageId(in messages: [ChatMessage]) -> String? {
+        messages.last(where: { msg in
+            msg.isFromMe
+                && !msg.id.hasPrefix("reply-")
+                && Self.isTerminalAssistantSourceKind(msg.sourceKind)
+        })?.id
+    }
+
+    public struct ActiveRunSettlement: Sendable, Equatable {
+        public let finishesReply: Bool
+        public let isScheduledResult: Bool
+        public let matchesCurrentRun: Bool
+        public let settlesActiveRun: Bool
+    }
+
+    public static func activeRunSettlement(for message: ChatMessage, activeRunId: String?) -> ActiveRunSettlement {
+        let terminal = isTerminalAssistantSourceKind(message.sourceKind)
+        let scheduled = message.sourceKind == "scheduled_task_result"
+        let matches = activeRunId == nil || message.deliveryRunId == nil
+            || message.deliveryRunId?.isEmpty == true || activeRunId == message.deliveryRunId
+        return ActiveRunSettlement(
+            finishesReply: terminal, isScheduledResult: scheduled, matchesCurrentRun: matches,
+            settlesActiveRun: terminal && !scheduled && matches
+        )
+    }
+
+    public static func selectIdleTransitionSyncKeys(
+        idleTransitionKeys: [String], activeSessionKey: String?, backgroundLimit: Int = 3
+    ) -> [String] {
+        var keys: [String] = []
+        if let activeSessionKey, idleTransitionKeys.contains(activeSessionKey) {
+            keys.append(activeSessionKey)
+        }
+        keys += idleTransitionKeys.filter { $0 != activeSessionKey }.sorted().prefix(max(0, backgroundLimit))
+        return keys
+    }
+
+    public static func applyFollowUpTransition(_ transition: FollowUpTransition, to messages: [ChatMessage]) -> [ChatMessage]? {
+        var list = messages
+        guard let idx = list.firstIndex(where: { $0.id == transition.id }) else { return nil }
+        list[idx] = list[idx].with {
+            $0.deliveryStatus = transition.deliveryStatus
+            $0.deliveryUpdatedAt = transition.deliveryUpdatedAt
+            $0.deliveryRunId = transition.deliveryRunId ?? $0.deliveryRunId
+        }
+        return list
+    }
+
+    public static func syncFollowUpContent(_ items: [QueuedFollowUp], into messages: [ChatMessage]) -> [ChatMessage]? {
+        guard !items.isEmpty, !messages.isEmpty else { return nil }
+        var list = messages
+        let byId = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        var changed = false
+        for idx in list.indices {
+            let old = list[idx]
+            guard let item = byId[old.id] else { continue }
+            if old.content != item.content || old.deliveryStatus != item.deliveryStatus || old.attachments != item.attachments {
+                list[idx] = old.with {
+                    $0.content = item.content
+                    $0.deliveryStatus = item.deliveryStatus
+                    $0.deliveryMode = item.deliveryMode ?? old.deliveryMode
+                    $0.deliveryUpdatedAt = item.deliveryUpdatedAt ?? old.deliveryUpdatedAt
+                    $0.attachments = item.attachments ?? old.attachments
+                }
+                changed = true
+            }
+        }
+        return changed ? list : nil
+    }
+
+    public struct AppendMessageResult: Sendable, Equatable {
+        public let messages: [ChatMessage]
+        public let appended: Bool
+        public let shouldClearAssistantTracking: Bool
+    }
+
+    public static func appendMessageIfNeeded(_ message: ChatMessage, to messages: [ChatMessage]) -> AppendMessageResult {
+        let append = !messages.contains { $0.id == message.id }
+        return AppendMessageResult(
+            messages: append ? messages + [message] : messages,
+            appended: append, shouldClearAssistantTracking: !message.isFromMe
+        )
+    }
+
+    public struct IncomingReconciliationResult: Sendable, Equatable {
+        public enum OutboxAction: Sendable, Equatable {
+            case none
+            case acknowledge(clientMessageId: String)
+            case hideUntaggedEcho(pendingId: String)
+        }
+
+        public let messages: [ChatMessage]
+        public let replacedErrorId: IDReplacement?
+        public let syntheticReplyIdUpdate: FieldUpdate<String>
+        public let unmatchedAssistantMessageIdUpdate: FieldUpdate<String>
+        public let outboxAction: OutboxAction
+    }
+
+    public static func reconcileIncomingMessage(
+        _ message: ChatMessage, into existing: [ChatMessage], currentSyntheticReplyId: String?,
+        pendingOutgoing: [String: PendingOutgoingMessage], sessionKey: String, currentUserId: String?
+    ) -> IncomingReconciliationResult {
+        var list = existing
+        var replacement: IDReplacement?
+        var synthetic: FieldUpdate<String> = .unchanged
+        var unmatched: FieldUpdate<String> = .unchanged
+        var action: IncomingReconciliationResult.OutboxAction = .none
+        if let index = list.firstIndex(where: { $0.id == message.id }) {
+            list[index] = mergeMessage(incoming: message, existing: list[index])
+        } else if message.isFromMe {
+            let terminal = isTerminalAssistantSourceKind(message.sourceKind)
+            if terminal, let index = matchingSyntheticReplyIndex(for: message, in: list) {
+                let oldId = list[index].id
+                replacement = IDReplacement(from: oldId, to: message.id)
+                list[index] = mergeMessage(incoming: message, existing: list[index])
+                if currentSyntheticReplyId == oldId {
+                    let remaining = list.last { $0.isFromMe && $0.id.hasPrefix("reply-") }
+                    synthetic = remaining.map { .set($0.id) } ?? .clear
+                }
+            } else {
+                list.append(message)
+                if terminal && message.sourceKind != "scheduled_task_result" {
+                    unmatched = .set(message.id)
+                }
+            }
+        } else {
+            synthetic = .clear
+            unmatched = .clear
+            if let id = message.clientMessageId, !id.isEmpty,
+               let index = list.firstIndex(where: { $0.id.hasPrefix("local-") && $0.clientMessageId == id }) {
+                replacement = IDReplacement(from: list[index].id, to: message.id)
+                list[index] = mergeMessage(incoming: message, existing: list[index])
+            } else {
+                if let id = message.clientMessageId, !id.isEmpty {
+                    if pendingOutgoing[id]?.sessionKey == sessionKey, message.chatJid == sessionKey {
+                        action = .acknowledge(clientMessageId: id)
+                    }
+                } else if let id = PendingOutgoingMessage.matchUntaggedEcho(
+                    message, in: pendingOutgoing, sessionKey: sessionKey, currentUserId: currentUserId
+                ) {
+                    action = .hideUntaggedEcho(pendingId: id)
+                }
+                list.append(message)
+            }
+        }
+        return IncomingReconciliationResult(
+            messages: list, replacedErrorId: replacement, syntheticReplyIdUpdate: synthetic,
+            unmatchedAssistantMessageIdUpdate: unmatched, outboxAction: action
+        )
+    }
+
+    public struct AgentReplyReconciliationResult: Sendable, Equatable {
+        public enum Outcome: Sendable, Equatable {
+            case mergedIntoUnmatched(existingId: String)
+            case updatedExistingSynthetic(id: String)
+            case appendedSynthetic(id: String)
+        }
+
+        public let messages: [ChatMessage]
+        public let syntheticMessage: ChatMessage
+        public let outcome: Outcome
+        public let replacedErrorId: IDReplacement?
+        public let syntheticReplyIdUpdate: FieldUpdate<String>
+        public let unmatchedAssistantMessageIdUpdate: FieldUpdate<String>
+        public let shouldPersistCache: Bool
+        public let shouldRecordLiveArrival: Bool
+    }
+
+    public static func reconcileAgentReply(
+        chatJid key: String, text: String, runId: String?, steps: [StreamingStep]?,
+        into existing: [ChatMessage], unmatchedAssistantMessageId: String?,
+        fallbackSyntheticId: String? = nil, now: Date = Date()
+    ) -> AgentReplyReconciliationResult {
+        var list = existing
+        let syntheticId = runId.flatMap { $0.isEmpty ? nil : "reply-\($0)" } ?? fallbackSyntheticId ?? "reply-\(UUID().uuidString)"
+        let syntheticTimestamp = Self.monotonicTimestamp(after: list.map(\.displayTimestamp).filter { !$0.isEmpty }.max(), now: now)
+        let synthetic = ChatMessage(
+            id: syntheticId,
+            chatJid: key,
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: text,
+            timestamp: syntheticTimestamp,
+            isFromMe: true,
+            turnId: runId,
+            deliveryRunId: runId,
+            steps: steps
+        )
+
+        if let unmatchedId = unmatchedAssistantMessageId,
+           let existingIndex = list.lastIndex(where: { $0.id == unmatchedId }),
+           Self.canReplaceSyntheticReply(synthetic: synthetic, incoming: list[existingIndex]),
+           messagesRepresentSameAssistantReply(list[existingIndex], synthetic) {
+            list[existingIndex] = mergeMessage(incoming: list[existingIndex], existing: synthetic)
+            return AgentReplyReconciliationResult(
+                messages: list, syntheticMessage: synthetic, outcome: .mergedIntoUnmatched(existingId: unmatchedId),
+                replacedErrorId: syntheticId == unmatchedId ? nil : IDReplacement(from: syntheticId, to: unmatchedId),
+                syntheticReplyIdUpdate: .unchanged, unmatchedAssistantMessageIdUpdate: .clear,
+                shouldPersistCache: true, shouldRecordLiveArrival: false
+            )
+        }
+
+        let outcome: AgentReplyReconciliationResult.Outcome
+        if let existingIndex = list.firstIndex(where: { $0.id == synthetic.id }) {
+            list[existingIndex] = mergeMessage(incoming: synthetic, existing: list[existingIndex])
+            outcome = .updatedExistingSynthetic(id: syntheticId)
+        } else {
+            list.append(synthetic)
+            outcome = .appendedSynthetic(id: syntheticId)
+        }
+        return AgentReplyReconciliationResult(
+            messages: list, syntheticMessage: synthetic, outcome: outcome, replacedErrorId: nil,
+            syntheticReplyIdUpdate: .set(syntheticId), unmatchedAssistantMessageIdUpdate: .unchanged,
+            shouldPersistCache: false, shouldRecordLiveArrival: true
+        )
+    }
+
+    public struct LatestPageReconciliationResult: Sendable, Equatable {
+        public enum CacheDirective: Sendable, Equatable {
+            case persist
+            case evictAndReplaceAll
+        }
+
+        public let messages: [ChatMessage]
+        public let isStale: Bool
+        public let dropped: [String]
+        public let lostMessages: [ChatMessage]
+        public let replacedErrorIds: [IDReplacement]
+        public let nextRecentWebSocketMessageIds: [String]?
+        public let shouldClearSyntheticReplyId: Bool
+        public let shouldClearUnmatchedAssistantMessageId: Bool
+        public let nextHasMore: Bool
+        public let cacheDirective: CacheDirective
+        public let shouldEnqueuePageCommit: Bool
+    }
+
+    public static func reconcileLatestMessagesPage(
+        fresh: [ChatMessage], hasMore: Bool, existing: [ChatMessage], sessionKey: String,
+        ledger: inout ThreadStateLedger, requestedAt: Date, now: Date,
+        ticket: ThreadStateLedger.FetchTicket? = nil, placeholderIds: Set<String> = [],
+        activeSyntheticId: String? = nil, unmatchedAssistantMessageId: String? = nil,
+        recentWebSocketMessageIds: [String] = [], inFlightLiveIds: Set<String> = [], previousHasMore: Bool? = nil
+    ) -> LatestPageReconciliationResult {
+        let extraLiveIds = fresh.isEmpty ? inFlightLiveIds : inFlightLiveIds.union(recentWebSocketMessageIds)
+        var replacements: [IDReplacement] = []
+        let result = ledger.reconcileSnapshot(
+            prev: existing, snapshot: fresh, requestedAt: requestedAt, for: sessionKey,
+            hasMore: hasMore, placeholderIds: placeholderIds, ticket: ticket,
+            activeSyntheticId: activeSyntheticId, extraInFlightLiveIds: extraLiveIds,
+            canReplaceSynthetic: canReplaceSyntheticReply,
+            mergeMessage: { mergeRecordingReplacement($0, $1, into: &replacements) }
+        )
+        if result.isStale {
+            return LatestPageReconciliationResult(
+                messages: existing, isStale: true, dropped: [], lostMessages: [], replacedErrorIds: [],
+                nextRecentWebSocketMessageIds: recentWebSocketMessageIds.isEmpty ? nil : recentWebSocketMessageIds,
+                shouldClearSyntheticReplyId: false, shouldClearUnmatchedAssistantMessageId: false,
+                nextHasMore: previousHasMore ?? false, cacheDirective: .persist, shouldEnqueuePageCommit: false
+            )
+        }
+        let lost = ledger.findIllegitimatelyLostMessages(prev: existing, next: result.messages, for: sessionKey, now: now)
+        let merged = result.messages
+        let mergedIds = Set(merged.map(\.id))
+        let freshIds = Set(fresh.map(\.id))
+
+        let recent = recentWebSocketMessageIds.filter { fresh.isEmpty ? mergedIds.contains($0) : !freshIds.contains($0) }
+        let evict = fresh.isEmpty && !merged.contains { !SessionMessageDiskCachePolicy.isEphemeralMessage($0) }
+        let nextHasMore = !fresh.isEmpty && hasMore && retainsPagination(
+            fresh: fresh, freshIds: freshIds, existing: existing, placeholderIds: placeholderIds, previousHasMore: previousHasMore
+        )
+        return LatestPageReconciliationResult(
+            messages: merged, isStale: false, dropped: result.dropped, lostMessages: lost, replacedErrorIds: replacements,
+            nextRecentWebSocketMessageIds: recent.isEmpty ? nil : recent,
+            shouldClearSyntheticReplyId: activeSyntheticId.map { !mergedIds.contains($0) } ?? false,
+            shouldClearUnmatchedAssistantMessageId: unmatchedAssistantMessageId.map { !mergedIds.contains($0) } ?? false,
+            nextHasMore: nextHasMore, cacheDirective: evict ? .evictAndReplaceAll : .persist,
+            shouldEnqueuePageCommit: !fresh.isEmpty || evict
+        )
+    }
+
+    private static func retainsPagination(
+        fresh: [ChatMessage], freshIds: Set<String>, existing: [ChatMessage],
+        placeholderIds: Set<String>, previousHasMore: Bool?
+    ) -> Bool {
+        let nonEmptyFreshTs = fresh.map(\.displayTimestamp).filter { !$0.isEmpty }
+        let oldestFreshTs = nonEmptyFreshTs.min()
+        let newestFreshTs = nonEmptyFreshTs.max()
+        let existingNonPlaceholder = existing.filter { !(placeholderIds.contains($0.id) && !freshIds.contains($0.id)) }
+        let existingHasOverlap = existingNonPlaceholder.contains { old in
+            guard !SessionMessageDiskCachePolicy.isEphemeralMessage(old) else { return false }
+            if freshIds.contains(old.id) { return true }
+            if let oldestFreshTs, let newestFreshTs {
+                return old.displayTimestamp >= oldestFreshTs && old.displayTimestamp <= newestFreshTs
+            }
+            return false
+        }
+        let existingHadOlderHistory = oldestFreshTs.map { oldest in
+            existingNonPlaceholder.contains { !SessionMessageDiskCachePolicy.isEphemeralMessage($0) && $0.displayTimestamp < oldest }
+        } ?? false
+        return existingHasOverlap && existingHadOlderHistory ? (previousHasMore ?? true) : true
+    }
+
+    private static func mergeRecordingReplacement(
+        _ incoming: ChatMessage, _ existing: ChatMessage, into replacements: inout [IDReplacement]
+    ) -> ChatMessage {
+        if existing.id != incoming.id {
+            replacements.append(IDReplacement(from: existing.id, to: incoming.id))
+        }
+        return mergeMessage(incoming: incoming, existing: existing)
+    }
+
+    public struct MergeMessageListsResult: Sendable, Equatable {
+        public let messages: [ChatMessage]
+        public let replacedErrorIds: [IDReplacement]
+        public let clearedSyntheticSessionKeys: [String]
+    }
+
+    public static func mergeMessageLists(
+        fresh: [ChatMessage], existing: [ChatMessage], hasMore: Bool? = nil, sessionKey: String? = nil,
+        inFlightLiveIds: Set<String> = [], hasAuthoritativeLiveGen: Bool = false, ledger: ThreadStateLedger,
+        now: Date, recentWebSocketMessageIds: [String] = [], syntheticReplyIdBySessionKey: [String: String] = [:]
+    ) -> MergeMessageListsResult {
+        if fresh.isEmpty && hasMore == nil {
+            return MergeMessageListsResult(messages: existing, replacedErrorIds: [], clearedSyntheticSessionKeys: [])
+        }
+        var replacements: [IDReplacement] = []
+        let recentWsIds = sessionKey == nil ? [] : recentWebSocketMessageIds
+        let targetKey = sessionKey ?? "__merge_ephemeral__"
+        let activeSyntheticId = sessionKey.flatMap { syntheticReplyIdBySessionKey[$0] }
+            ?? syntheticReplyIdBySessionKey.values.first
+        var scratch = ledger
+        let result = scratch.reconcileSnapshot(
+            prev: existing,
+            snapshot: fresh,
+            requestedAt: now,
+            for: targetKey,
+            hasMore: hasMore,
+            activeSyntheticId: activeSyntheticId,
+            extraInFlightLiveIds: inFlightLiveIds.union(recentWsIds),
+            preserveNewerByTimestamp: !hasAuthoritativeLiveGen,
+            canReplaceSynthetic: canReplaceSyntheticReply,
+            mergeMessage: { mergeRecordingReplacement($0, $1, into: &replacements) }
+        )
+        let seenIds = Set(result.messages.map(\.id))
+        let cleared = syntheticReplyIdBySessionKey.compactMap { key, id -> String? in
+            guard sessionKey == nil || sessionKey == key else { return nil }
+            return seenIds.contains(id) ? nil : key
+        }.sorted()
+        let sorted = result.messages.sorted { lhs, rhs in
+            if lhs.displayTimestamp == rhs.displayTimestamp {
+                return lhs.id < rhs.id
+            }
+            return lhs.displayTimestamp < rhs.displayTimestamp
+        }
+        return MergeMessageListsResult(messages: sorted, replacedErrorIds: replacements, clearedSyntheticSessionKeys: cleared)
+    }
+}

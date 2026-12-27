@@ -57,6 +57,8 @@ public struct ThreadStateLedger: Sendable {
         var fetchSeq: UInt64 = 0
         var appliedSeq: UInt64 = 0
         var liveWriteSeq: UInt64 = 0
+        var followUpFetchSeq: UInt64 = 0
+        var followUpAppliedSeq: UInt64 = 0
         var entryFence: Date?
         var hasAuthoritativeFetch: Bool = false
     }
@@ -88,6 +90,33 @@ public struct ThreadStateLedger: Sendable {
 
     public func entryFence(for sessionKey: String) -> Date? {
         sessions[sessionKey]?.entryFence
+    }
+
+    public func followUpRevision(for sessionKey: String) -> UInt64 {
+        sessions[sessionKey]?.followUpAppliedSeq ?? 0
+    }
+
+    public mutating func beginFollowUpFetch(for sessionKey: String) -> UInt64 {
+        var state = sessions[sessionKey] ?? SessionState()
+        state.followUpFetchSeq &+= 1
+        let ticket = state.followUpFetchSeq
+        sessions[sessionKey] = state
+        return ticket
+    }
+
+    public mutating func commitFollowUpFetch(_ ticket: UInt64, for sessionKey: String) -> Bool {
+        var state = sessions[sessionKey] ?? SessionState()
+        guard ticket > state.followUpAppliedSeq else { return false }
+        state.followUpAppliedSeq = ticket
+        sessions[sessionKey] = state
+        return true
+    }
+
+    public mutating func bumpFollowUpRevision(for sessionKey: String) {
+        var state = sessions[sessionKey] ?? SessionState()
+        state.followUpFetchSeq &+= 1
+        state.followUpAppliedSeq = state.followUpFetchSeq
+        sessions[sessionKey] = state
     }
 
     public func appliedFetchSeq(for sessionKey: String) -> UInt64 {
@@ -172,6 +201,8 @@ public struct ThreadStateLedger: Sendable {
         var state = sessions[sessionKey] ?? SessionState()
         state.fetchSeq &+= 1
         state.appliedSeq = state.fetchSeq
+        state.followUpFetchSeq &+= 1
+        state.followUpAppliedSeq = state.followUpFetchSeq
         state.liveWrites.removeAll()
         state.pathDropped.removeAll()
         state.hasAuthoritativeFetch = true
@@ -373,7 +404,8 @@ public struct ThreadStateLedger: Sendable {
         for snap in dedupedSnapshot {
             let chosen: ChatMessage
             if let live = prevById[snap.id] {
-                if Self.isLiveAfter(live, requestedAt: requestedAt, state: state) {
+                if Self.isLiveAfter(live, requestedAt: requestedAt, state: state)
+                    || extraInFlightLiveIds.contains(live.id) {
                     // Live copy is newer than this fetch: keep live content while folding snapshot metadata.
                     chosen = mergeMessage(live, snap)
                 } else {

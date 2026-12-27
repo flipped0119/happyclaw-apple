@@ -23,22 +23,34 @@ struct GlassChatComposer: View {
     @Environment(\.hcPalette) var palette
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
+    #if canImport(UIKit)
+    @Environment(\.horizontalSizeClass) var horizontalSizeClass
+    #endif
     var isComposerFocused: Binding<Bool>
     var isKeyboardActive: Bool
 
     @Namespace var composerActionNS
-    @State private var autocompleteSelection = 0
-    @State private var dismissedAutocompleteKey: String?
+    @State var autocompleteSelection = 0
+    @State var dismissedAutocompleteKey: String?
+    @State var composerCaretSelection: HCComposerCaretSelection = .endOfText
     #if !canImport(UIKit)
     @FocusState private var textFieldFocused: Bool
+    @State var macCaretRestoreGeneration: UInt64 = 0
     #endif
-    @State private var showModelPicker = false
+    @State var showModelPicker = false
     @State var showPhotoPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State var showFileImporter = false
     // RFC-0003 P0-1: run state derives from the reducer and changes every streaming flush;
     // a leaf observer republishes it so the composer body re-renders only on transitions.
     @State private var runState = ComposerRunState()
+    /// Holds `.card` presentation briefly after sending on phone so transient focus jitter
+    /// during draft clear never flashes Capsule → Card.
+    @State var holdCardAfterSend = false
+    @State var postSendHoldGeneration: UInt64 = 0
+    @State var postSendHoldTask: Task<Void, Never>?
+    @State var liveKeyboardActive = false
+    @State var composerSelectionResetGeneration: UInt64 = 0
     var voiceDictation: ComposerVoiceDictation { scene.voiceDictation }
     #if os(iOS)
     @State var showCameraPicker = false
@@ -51,11 +63,94 @@ struct GlassChatComposer: View {
     /// The long-draft page editor (persona's full-page composer).
     @State var showPageEditor = false
     #if canImport(UIKit)
-    @State private var compositionCommitter = HCComposerCompositionCommitter()
+    @State var compositionCommitter = HCComposerCompositionCommitter()
     #endif
 
-    private func triggerSendDraft(mode: FollowUpMode? = nil) {
+    var isDesktopLayout: Bool {
+        #if canImport(UIKit)
+        UIDevice.current.userInterfaceIdiom != .phone
+        #else
+        true
+        #endif
+    }
+
+    var isCompactWidth: Bool {
+        #if canImport(UIKit)
+        horizontalSizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
+    @discardableResult
+    func armPostSendCardHold() -> UInt64 {
+        postSendHoldGeneration &+= 1
+        let generation = postSendHoldGeneration
+        holdCardAfterSend = true
+        postSendHoldTask?.cancel()
+        postSendHoldTask = Task { @MainActor in
+            try? await Task.sleep(for: HCComposerPostSendHoldPolicy.holdDuration)
+            guard !Task.isCancelled, postSendHoldGeneration == generation else { return }
+            holdCardAfterSend = false
+            postSendHoldTask = nil
+        }
+        return generation
+    }
+
+    func releasePostSendCardHold() {
+        postSendHoldGeneration &+= 1
+        postSendHoldTask?.cancel()
+        postSendHoldTask = nil
+        if holdCardAfterSend {
+            holdCardAfterSend = false
+        }
+    }
+
+    #if !canImport(UIKit) && canImport(AppKit)
+    private var hasMacMarkedText: Bool {
+        (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+    }
+
+    func syncMacCaretSelection(for text: String, expectedTextView: NSTextView? = nil) {
+        guard HCComposerAutocompleteTrigger.containsTriggerCandidate(text) else {
+            if composerCaretSelection != .endOfText {
+                composerCaretSelection = .endOfText
+            }
+            return
+        }
+        guard textFieldFocused,
+              let textView = NSApp.keyWindow?.firstResponder as? NSTextView,
+              expectedTextView == nil || textView === expectedTextView,
+              textView.string == text else {
+            if composerCaretSelection != .endOfText {
+                composerCaretSelection = .endOfText
+            }
+            return
+        }
+        let range = textView.selectedRange()
+        let nextSelection: HCComposerCaretSelection = range.length == 0
+            ? .caret(utf16Offset: range.location)
+            : .rangeSelection
+        if composerCaretSelection != nextSelection {
+            composerCaretSelection = nextSelection
+        }
+    }
+    #endif
+
+    func triggerSendDraft(mode: FollowUpMode? = nil) {
         guard let submissionToken = scene.beginDraftSubmission() else { return }
+        let wasFocused = isComposerFocused.wrappedValue
+        let originSessionKey = scene.activeSessionKey
+        let holdGeneration: UInt64?
+        if HCComposerPostSendHoldPolicy.shouldHoldCardOnSend(
+            isDesktop: isDesktopLayout,
+            isKeyboardActive: isKeyboardActive,
+            isComposerFocused: wasFocused
+        ) {
+            holdGeneration = armPostSendCardHold()
+        } else {
+            holdGeneration = nil
+        }
         #if canImport(UIKit)
         compositionCommitter.commit()
         #elseif canImport(AppKit)
@@ -77,6 +172,20 @@ struct GlassChatComposer: View {
         let timingToken = HCInteractionTiming.begin(.messageSend, scope: scope)
         Task {
             let didSend = await scene.sendCurrentDraft(mode: mode, submissionToken: submissionToken)
+            if didSend,
+               let holdGeneration,
+               holdCardAfterSend,
+               postSendHoldGeneration == holdGeneration,
+               scene.activeSessionKey == originSessionKey,
+               liveKeyboardActive,
+               HCComposerPostSendHoldPolicy.shouldRestoreFocusAfterSend(
+                   isDesktop: isDesktopLayout,
+                   isKeyboardActive: liveKeyboardActive,
+                   wasComposerFocused: wasFocused
+               ),
+               !isComposerFocused.wrappedValue {
+                isComposerFocused.wrappedValue = true
+            }
             let latestTail = scene.activeMessages.last
             if HCInteractionTimingPolicy.shouldCancelMessageSendAfterCompletion(
                 didSend: didSend,
@@ -92,7 +201,7 @@ struct GlassChatComposer: View {
         }
     }
 
-    private var activeModelLabel: String {
+    var activeModelLabel: String {
         if let selection = scene.activeModelSelection {
             return selection.triggerLabel
         }
@@ -106,52 +215,6 @@ struct GlassChatComposer: View {
 
     private var remainingImageSlots: Int {
         max(1, 10 - scene.composerAttachments.count)
-    }
-
-    private var activeAutocompleteTrigger: ComposerAutocompleteTrigger? {
-        let raw = ComposerAutocompleteTrigger.detect(in: scene.composerText)
-        return ComposerAutocompletePolicy.isVisible(
-            trigger: raw,
-            dismissedKey: dismissedAutocompleteKey,
-            isComposerFocused: isComposerFocused.wrappedValue
-        ) ? raw : nil
-    }
-
-    private func moveCompletion(_ offset: Int) -> KeyPress.Result {
-        let trigger = activeAutocompleteTrigger
-        let options = ComposerAutocompleteOverlay.choices(trigger: trigger, store: store, scene: scene)
-        guard ComposerAutocompletePolicy.canNavigateChoices(trigger: trigger, optionsCount: options.count) else {
-            return .ignored
-        }
-        autocompleteSelection = HCKeyboardSelection.move(autocompleteSelection, by: offset, count: options.count)
-        HCHaptics.selection()
-        return .handled
-    }
-    private func dismissCompletion(hasMarkedText: Bool = false) -> Bool {
-        let trigger = activeAutocompleteTrigger
-        let optionsCount = ComposerAutocompleteOverlay.choices(trigger: trigger, store: store, scene: scene).count
-        guard let trigger,
-              ComposerAutocompletePolicy.canDismissWithEscape(
-                trigger: trigger,
-                optionsCount: optionsCount,
-                hasMarkedText: hasMarkedText
-              ) else {
-            return false
-        }
-        dismissedAutocompleteKey = trigger.dismissKey
-        HCHaptics.light()
-        return true
-    }
-    private func applyCompletion() -> Bool {
-        guard let trigger = activeAutocompleteTrigger else { return false }
-        let options = ComposerAutocompleteOverlay.choices(trigger: trigger, store: store, scene: scene)
-        guard options.indices.contains(autocompleteSelection) else { return false }
-        let range: Range<String.Index>
-        switch trigger { case let .slash(_, r), let .file(_, r): range = r }
-        HCHaptics.light()
-        scene.composerText.replaceSubrange(range, with: options[autocompleteSelection].replacement)
-        dismissedAutocompleteKey = nil
-        return true
     }
 
     private func trackPasteboardImages() async {
@@ -185,122 +248,47 @@ struct GlassChatComposer: View {
             trigger: autocompleteTrigger,
             optionsCount: autocompleteOptionsCount
         )
-        #if canImport(UIKit)
-        let isDesktop = UIDevice.current.userInterfaceIdiom != .phone
-        #else
-        let isDesktop = true
-        #endif
+        let escapeCommandActive = showsAutocompleteOverlay || scene.replyingToMessage != nil || (streaming && !stopping)
+        let isDesktop = isDesktopLayout
         let presentation = HCComposerPresentation.resolve(
             isDesktop: isDesktop,
             focused: isKeyboardActive || isComposerFocused.wrappedValue,
             hasDraft: hasText,
             hasAttachments: hasAttachments || scene.replyingToMessage != nil,
-            hasQueuedItems: !queuedItems.isEmpty
+            hasQueuedItems: !queuedItems.isEmpty,
+            holdingCardAfterSend: holdCardAfterSend
         )
         let isCapsule = presentation == .capsule
+        let toolbarLayout = HCComposerToolbarPolicy.resolve(
+            isCompactWidth: isCompactWidth,
+            isKeyboardActive: isKeyboardActive,
+            isStreaming: streaming,
+            isStopping: stopping,
+            hasDraft: canSend,
+            isSteerMode: scene.composerFollowUpMode == .steer
+        )
 
         VStack(spacing: isKeyboardActive ? 0 : 6) {
-            if let error = voiceDictation.errorMessage {
-                Button {
-                    HCHaptics.light()
-                    voiceDictation.dismissError()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .font(.caption.weight(.semibold))
-                        Text(error)
-                            .font(.caption.weight(.medium))
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                        Image(systemName: "xmark")
-                            .font(.caption2.weight(.semibold))
-                            .opacity(0.75)
-                    }
-                    .foregroundStyle(palette.danger)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(
-                        Capsule()
-                            .fill(palette.danger.opacity(palette.isDark ? 0.18 : 0.11))
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(palette.danger.opacity(0.28), lineWidth: 0.6)
-                            )
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("听写错误：\(error)，轻点关闭")
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-            if voiceDictation.state != .idle {
-                HStack(spacing: 10) {
-                    if voiceDictation.isRecording {
-                        HCLiveAudioWaveform(level: voiceDictation.audioLevel, color: palette.danger)
-                        Text("正在录音 · \(voiceDictation.elapsedSeconds)s")
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(palette.danger)
-                        if let hint = micHoldHint {
-                            Text(hint)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.textSecondary)
-                        }
-                    } else {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(palette.accent)
-                        Text(voiceDictation.state == .requestingPermission ? "正在准备录音…" : "正在转写…")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.accent)
-                    }
-
-                    if !voiceDictation.activeEngineBadge.isEmpty {
-                        Text(voiceDictation.activeEngineBadge)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(palette.textSecondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(palette.surface))
-                    }
-
-                    Spacer()
-
-                    Button("取消") {
-                        HCHaptics.light()
-                        voiceDictation.cancel()
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.textSecondary)
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(
-                    Capsule()
-                        .fill(palette.elevated)
-                        .overlay(
-                            Capsule().strokeBorder(
-                                (voiceDictation.isRecording ? palette.danger : palette.accent).opacity(0.35),
-                                lineWidth: 0.8
-                            )
-                        )
-                )
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+            ComposerVoiceStatusBar(
+                voiceDictation: voiceDictation,
+                micHoldHint: micHoldHint
+            )
 
             if showsAutocompleteOverlay, let autocompleteTrigger {
+                let capturedDismissKey = autocompleteTrigger.dismissKey
+                let capturedSessionKey = scene.activeSessionKey
                 ComposerAutocompleteOverlay(
                     trigger: autocompleteTrigger,
                     options: autocompleteOptions,
                     selection: autocompleteSelection,
                     maxHeight: ComposerAutocompletePolicy.maxHeight(isKeyboardActive: isKeyboardActive, isPhone: !isDesktop),
                     onDismiss: { _ = dismissCompletion() }
-                ) { replacement, range in
-                    var updated = scene.composerText
-                    if range.lowerBound >= updated.startIndex && range.upperBound <= updated.endIndex {
-                        updated.replaceSubrange(range, with: replacement)
-                        scene.composerText = updated
-                        dismissedAutocompleteKey = nil
-                    }
+                ) { replacement, _ in
+                    _ = applyAutocompleteReplacement(
+                        replacement,
+                        expectedDismissKey: capturedDismissKey,
+                        expectedSessionKey: capturedSessionKey
+                    )
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -345,6 +333,12 @@ struct GlassChatComposer: View {
                             withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
                                 scene.removePastedTextBlock(id: id)
                             }
+                        },
+                        onExpandToComposer: { block in
+                            withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
+                                _ = scene.expandPastedTextBlockToComposer(id: block.id)
+                            }
+                            isComposerFocused.wrappedValue = true
                         }
                     )
 
@@ -386,7 +380,26 @@ struct GlassChatComposer: View {
                             withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) { scene.addPastedTextBlock(text) }
                         },
                         onImagePaste: { pasteComposerImages() },
-                        compositionCommitter: compositionCommitter
+                        compositionCommitter: compositionCommitter,
+                        escapeCommandActive: escapeCommandActive,
+                        onCommandReturn: {
+                            _ = handleKeyboardShortcut(.commandReturn, canSend: canSend, streaming: streaming, stopping: stopping)
+                        },
+                        onCommandShiftReturn: {
+                            _ = handleKeyboardShortcut(.commandShiftReturn, canSend: canSend, streaming: streaming, stopping: stopping)
+                        },
+                        onTabCompletion: {
+                            _ = handleKeyboardShortcut(.tab, canSend: canSend, streaming: streaming, stopping: stopping)
+                        },
+                        onEscape: {
+                            _ = handleKeyboardShortcut(.escape, canSend: canSend, streaming: streaming, stopping: stopping)
+                        },
+                        onSelectionChange: { selection in
+                            if composerCaretSelection != selection {
+                                composerCaretSelection = selection
+                            }
+                        },
+                        selectionResetGeneration: composerSelectionResetGeneration
                     )
                     .overlay(alignment: .topTrailing) {
                         if !isCapsule, HCComposerPagePolicy.offersPage(scene.composerText) {
@@ -406,38 +419,101 @@ struct GlassChatComposer: View {
                     .focusEffectDisabled()
                     .focused($textFieldFocused).accessibilityIdentifier("chat-composer-input")
                     .composerImagePasteMonitor(isActive: textFieldFocused) { pasteComposerImages() }
-                    .onChange(of: textFieldFocused) { _, value in isComposerFocused.wrappedValue = value }
+                    .onChange(of: textFieldFocused) { _, value in
+                        isComposerFocused.wrappedValue = value
+                        #if canImport(AppKit)
+                        if value { syncMacCaretSelection(for: scene.composerText) }
+                        #endif
+                    }
                     .onChange(of: isComposerFocused.wrappedValue) { _, value in textFieldFocused = value }
+                    #if canImport(AppKit)
+                    .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { note in
+                        guard textFieldFocused,
+                              let textView = note.object as? NSTextView,
+                              let activeResponder = NSApp.keyWindow?.firstResponder as? NSTextView,
+                              textView === activeResponder,
+                              textView.string == scene.composerText else { return }
+                        syncMacCaretSelection(for: scene.composerText, expectedTextView: textView)
+                    }
+                    #endif
                     .lineLimit(textLineLimit)
                     .frame(minHeight: isCapsule ? 44 : textMinHeight, alignment: .topLeading)
                     .font(.body)
                     .foregroundStyle(palette.textPrimary)
                     .submitLabel(scene.environment.preferences.appearance.returnKeySendsMessage ? .send : .return)
-                    .onKeyPress(.downArrow) { moveCompletion(1) }
-                    .onKeyPress(.upArrow) { moveCompletion(-1) }
-                    .onKeyPress(.escape) {
+                    .onKeyPress(.downArrow) {
                         #if canImport(AppKit)
-                        let hasMarkedText = (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+                        guard !hasMacMarkedText else { return .ignored }
+                        syncMacCaretSelection(for: scene.composerText)
+                        #endif
+                        return moveCompletion(1)
+                    }
+                    .onKeyPress(.upArrow) {
+                        #if canImport(AppKit)
+                        guard !hasMacMarkedText else { return .ignored }
+                        syncMacCaretSelection(for: scene.composerText)
+                        #endif
+                        return moveCompletion(-1)
+                    }
+                    .onKeyPress(.tab) {
+                        #if canImport(AppKit)
+                        let hasMarkedText = hasMacMarkedText
+                        syncMacCaretSelection(for: scene.composerText)
                         #else
                         let hasMarkedText = false
                         #endif
-                        return dismissCompletion(hasMarkedText: hasMarkedText) ? .handled : .ignored
+                        return handleKeyboardShortcut(
+                            .tab,
+                            hasMarkedText: hasMarkedText,
+                            canSend: canSend,
+                            streaming: streaming,
+                            stopping: stopping
+                        ) ? .handled : .ignored
+                    }
+                    .onKeyPress(.escape) {
+                        #if canImport(AppKit)
+                        let hasMarkedText = hasMacMarkedText
+                        syncMacCaretSelection(for: scene.composerText)
+                        #else
+                        let hasMarkedText = false
+                        #endif
+                        return handleKeyboardShortcut(
+                            .escape,
+                            hasMarkedText: hasMarkedText,
+                            canSend: canSend,
+                            streaming: streaming,
+                            stopping: stopping
+                        ) ? .handled : .ignored
                     }
                     .onSubmit {
+                        #if canImport(AppKit)
+                        guard !hasMacMarkedText else { return }
+                        syncMacCaretSelection(for: scene.composerText)
+                        #endif
                         if applyCompletion() { return }
                         guard scene.environment.preferences.appearance.returnKeySendsMessage, canSend && !scene.isSending else { return }
                         triggerSendDraft()
                     }
                     #if os(macOS)
                     .onKeyPress(.return, phases: .down) { press in
+                        let hasMarkedText = hasMacMarkedText
                         if press.modifiers.contains(.command) {
-                            if canSend && !scene.isSending {
-                                triggerSendDraft(mode: press.modifiers.contains(.shift) ? .steer : nil)
-                            }
+                            guard !hasMarkedText else { return .ignored }
+                            _ = handleKeyboardShortcut(
+                                press.modifiers.contains(.shift) ? .commandShiftReturn : .commandReturn,
+                                hasMarkedText: false,
+                                canSend: canSend,
+                                streaming: streaming,
+                                stopping: stopping
+                            )
                             return .handled
                         }
-                        if applyCompletion() { return .handled }
-                        let hasMarkedText = (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+                        if !hasMarkedText,
+                           !press.modifiers.contains(.shift),
+                           !press.modifiers.contains(.option) {
+                            syncMacCaretSelection(for: scene.composerText)
+                            if applyCompletion() { return .handled }
+                        }
                         let action = HCComposerReturnPolicy.macReturnAction(
                             returnKeySendsMessage: scene.environment.preferences.appearance.returnKeySendsMessage,
                             shiftPressed: press.modifiers.contains(.shift),
@@ -464,19 +540,64 @@ struct GlassChatComposer: View {
                     #endif
                     #endif
                     }
-                    .onChange(of: scene.composerText) { _, newValue in
+                    .onChange(of: scene.composerText) { oldValue, newValue in
                         autocompleteSelection = 0
-                        dismissedAutocompleteKey = ComposerAutocompletePolicy.dismissedKey(afterTextChange: newValue, current: dismissedAutocompleteKey)
+                        #if !canImport(UIKit) && canImport(AppKit)
+                        syncMacCaretSelection(for: newValue)
+                        #else
+                        if !HCComposerAutocompleteTrigger.containsTriggerCandidate(newValue) {
+                            composerCaretSelection = .endOfText
+                        }
+                        #endif
+                        dismissedAutocompleteKey = ComposerAutocompletePolicy.dismissedKey(
+                            afterTextChange: newValue,
+                            selection: composerCaretSelection,
+                            current: dismissedAutocompleteKey
+                        )
+                        voiceDictation.handleComposerTextChanged(from: oldValue, to: newValue)
+                        // A composer error clears once you type (Hermex #1695).
+                        if voiceDictation.errorMessage != nil, newValue.count > oldValue.count, voiceDictation.state == .idle {
+                            voiceDictation.dismissError()
+                        }
+                    }
+                    .onChange(of: composerCaretSelection) { _, newSelection in
+                        autocompleteSelection = 0
+                        dismissedAutocompleteKey = ComposerAutocompletePolicy.dismissedKey(
+                            afterTextChange: scene.composerText,
+                            selection: newSelection,
+                            current: dismissedAutocompleteKey
+                        )
                     }
                     .onChange(of: isComposerFocused.wrappedValue) { _, focused in
                         dismissedAutocompleteKey = ComposerAutocompletePolicy.dismissedKey(afterFocusChange: focused, current: dismissedAutocompleteKey)
+                    }
+                    .onChange(of: scene.activeSessionKey) { _, _ in
+                        releasePostSendCardHold()
+                        dismissedAutocompleteKey = nil
+                        composerCaretSelection = .endOfText
+                        composerSelectionResetGeneration &+= 1
+                        #if canImport(UIKit)
+                        compositionCommitter.pendingSelectionUTF16Offset = nil
+                        #else
+                        macCaretRestoreGeneration &+= 1
+                        #endif
+                    }
+                    .onChange(of: isKeyboardActive, initial: true) { oldValue, newValue in
+                        liveKeyboardActive = newValue
+                        if HCComposerPostSendHoldPolicy.shouldReleaseHold(
+                            isKeyboardActive: newValue,
+                            wasKeyboardActive: oldValue,
+                            manualDismiss: false
+                        ) {
+                            releasePostSendCardHold()
+                        }
                     }
                         // The UIKit field carries its own insets (composerTextInsets); the SwiftUI
                         // TextField (Mac) keeps the outer padding.
                         .padding(.horizontal, isCapsule || !HCPlatform.isMac ? 0 : 14)
                         .padding(.top, isCapsule || !HCPlatform.isMac ? 0 : (hasAttachments ? 4 : (queuedItems.isEmpty ? 12 : 9)))
                         if isCapsule {
-                            trailingActions(streaming: streaming, stopping: stopping, canSend: canSend, compact: true)
+                            trailingActions(streaming: streaming, stopping: stopping, canSend: canSend, compact: true, layout: toolbarLayout)
                                 .transition(.opacity)
                         }
                     }
@@ -486,13 +607,13 @@ struct GlassChatComposer: View {
                     if !isCapsule {
                         HStack(spacing: 4) {
                             plusMenu()
-                            if isKeyboardActive {
+                            if toolbarLayout.showsDismissKeyboardButton {
                                 dismissKeyboardButton
                                     .transition(.opacity)
                             }
-                            modelControl
+                            modelControl(layout: toolbarLayout)
                             Spacer(minLength: 4)
-                            trailingActions(streaming: streaming, stopping: stopping, canSend: canSend, compact: false)
+                            trailingActions(streaming: streaming, stopping: stopping, canSend: canSend, compact: false, layout: toolbarLayout)
                         }
                         .padding(.horizontal, HCComposerMetrics.rowInset)
                         .padding(.top, 4)
@@ -541,15 +662,8 @@ struct GlassChatComposer: View {
             maxSelectionCount: remainingImageSlots,
             matching: .images
         )
-        .animation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion), value: voiceDictation.errorMessage)
-        .onChange(of: scene.composerText) { oldValue, newValue in
-            voiceDictation.handleComposerTextChanged(from: oldValue, to: newValue)
-            // A composer error clears once you type (Hermex #1695).
-            if voiceDictation.errorMessage != nil, newValue.count > oldValue.count, voiceDictation.state == .idle {
-                voiceDictation.dismissError()
-            }
-        }
         .onDisappear {
+            releasePostSendCardHold()
             voiceDictation.cancel()
         }
         .onChange(of: selectedPhotoItems) { _, items in
@@ -619,130 +733,6 @@ struct GlassChatComposer: View {
                     store.chatError = "选择文件失败：\(message)"
                 }
             }
-        }
-    }
-
-    // MARK: - Composer pieces shared by the capsule and card shapes
-
-    @ViewBuilder
-    private var modelControl: some View {
-        // Quiet Claude/ChatGPT borderless model selector
-        Button {
-            HCHaptics.light()
-            isComposerFocused.wrappedValue = false
-            showModelPicker = true
-        } label: {
-            HStack(spacing: 4) {
-                Text(activeModelLabel)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(palette.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Image(systemName: "chevron.down")
-                    .hcScaledFont(size: 9, weight: .semibold)
-                    .foregroundStyle(palette.textMuted)
-            }
-            .padding(.horizontal, 6)
-            .frame(minHeight: HCComposerHitTarget.minimum)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .layoutPriority(1)
-        .accessibilityLabel("选择模型：\(activeModelLabel)")
-
-        if let selection = scene.activeModelSelection, !selection.effortSwitchTargets.isEmpty {
-            effortSelectorControl(selection: selection)
-        }
-    }
-
-    private func trailingActions(streaming: Bool, stopping: Bool, canSend: Bool, compact: Bool) -> some View {
-        HCGlassEffectGroup(spacing: 0) {
-            HStack(spacing: 0) {
-                // Follow-up mode while a reply runs: one labelled capsule that toggles 排队 ⇄ 插队
-                // (was an unlabeled 30pt glyph behind a menu).
-                if streaming || scene.composerFollowUpMode == .steer {
-                    followUpModeToggle
-                        .transition(.hcComposerSwap(reduceMotion: reduceMotion))
-                }
-
-                if !canSend && !streaming || voiceDictation.state != .idle {
-                    micControl
-                        .hcGlassMorphID("composer-mic", in: composerActionNS)
-                }
-
-                // Primary Action Buttons:
-                // Always allow sending when user has typed text or attached images, even while streaming.
-                if streaming || stopping {
-                    Button {
-                        HCHaptics.medium()
-                        Task { await scene.stopActiveSession() }
-                    } label: {
-                        Group {
-                            if stopping {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                    .tint(.white)
-                            } else {
-                                Image(systemName: "stop.fill")
-                                    .hcScaledFont(size: 12, weight: .bold)
-                                    .foregroundStyle(palette.isDark ? Color.black : Color.white)
-                            }
-                        }
-                        .frame(width: HCComposerMetrics.well, height: HCComposerMetrics.well)
-                        .background(Circle().fill(stopping ? palette.warning : palette.textPrimary))
-                        .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-                        .contentShape(Circle())
-                    }
-                    .buttonStyle(HCComposerPressStyle())
-                    .disabled(stopping)
-                    .hcGlassMorphID("composer-stop", in: composerActionNS)
-                    .transition(.hcComposerSwap(reduceMotion: reduceMotion))
-                    .accessibilityLabel(stopping ? "正在停止生成" : "停止生成")
-                }
-
-                if canSend || (HCPlatform.isMac && !(streaming || stopping)) {
-                    Button {
-                        triggerSendDraft()
-                    } label: {
-                        Group {
-                            if scene.isSending {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(palette.onAccent)
-                            } else {
-                                Image(systemName: "arrow.up")
-                                    .hcScaledFont(size: 17, weight: .bold)
-                                    .foregroundStyle(canSend ? palette.onAccent : palette.textMuted)
-                                    .hcSymbolReplace()
-                            }
-                        }
-                        .frame(width: HCComposerMetrics.well, height: HCComposerMetrics.well)
-                        .background(
-                            Circle()
-                                .fill(canSend ? palette.accent : (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
-                        )
-                        .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-                        .contentShape(Circle())
-                    }
-                    .buttonStyle(HCComposerPressStyle())
-                    .disabled(!canSend || scene.isSending)
-                    #if os(macOS)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .help("发送消息（⌘↩）")
-                    #endif
-                    .hcGlassMorphID("composer-send", in: composerActionNS)
-                    .contextMenu {
-                        if streaming, canSend {
-                            Button { triggerSendDraft(mode: .steer) } label: { Label("插队发送（打断当前回复）", systemImage: "bolt.fill") }
-                            Button { triggerSendDraft(mode: .queue) } label: { Label("排队发送", systemImage: "text.line.last.and.arrowtriangle.forward") }
-                        }
-                    }
-                    .transition(.hcComposerSwap(reduceMotion: reduceMotion))
-                    .accessibilityLabel(streaming ? "发送追问消息" : "发送消息").accessibilityIdentifier("chat-send-button")
-                }
-            }
-            .animation(HCMotion.resolve(HCComposerMotion.swap, reduceMotion: reduceMotion), value: streaming)
-            .animation(HCMotion.resolve(HCComposerMotion.swap, reduceMotion: reduceMotion), value: canSend)
         }
     }
 }

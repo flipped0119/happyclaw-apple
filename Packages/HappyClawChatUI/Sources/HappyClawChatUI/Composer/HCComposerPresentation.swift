@@ -23,6 +23,43 @@ public enum HCComposerPresentation: Equatable, Sendable {
         if isDesktop || focused || hasDraft || hasAttachments || hasQueuedItems { return .card }
         return .capsule
     }
+
+    public static func resolve(
+        isDesktop: Bool,
+        focused: Bool,
+        hasDraft: Bool,
+        hasAttachments: Bool,
+        hasQueuedItems: Bool,
+        holdingCardAfterSend: Bool
+    ) -> HCComposerPresentation {
+        if holdingCardAfterSend { return .card }
+        return resolve(
+            isDesktop: isDesktop, focused: focused, hasDraft: hasDraft,
+            hasAttachments: hasAttachments, hasQueuedItems: hasQueuedItems
+        )
+    }
+}
+
+public enum HCComposerPostSendHoldPolicy {
+    public static let holdDuration: Duration = .milliseconds(350)
+
+    public static func shouldHoldCardOnSend(
+        isDesktop: Bool, isKeyboardActive: Bool, isComposerFocused: Bool
+    ) -> Bool {
+        !isDesktop && (isKeyboardActive || isComposerFocused)
+    }
+
+    public static func shouldReleaseHold(
+        isKeyboardActive: Bool, wasKeyboardActive: Bool, manualDismiss: Bool
+    ) -> Bool {
+        manualDismiss || (wasKeyboardActive && !isKeyboardActive)
+    }
+
+    public static func shouldRestoreFocusAfterSend(
+        isDesktop: Bool, isKeyboardActive: Bool, wasComposerFocused: Bool
+    ) -> Bool {
+        !isDesktop && (isKeyboardActive || wasComposerFocused)
+    }
 }
 
 public enum HCComposerMotion {

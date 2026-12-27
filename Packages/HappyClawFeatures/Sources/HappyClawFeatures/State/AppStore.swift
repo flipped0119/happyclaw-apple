@@ -1338,23 +1338,15 @@ public final class AppStore {
     }
 
     public static func favoriteModelKey(configId: String?, model: String) -> String {
-        "\(configId ?? "default")::\(model)"
+        SessionModelSelectionStore.favoriteModelKey(configId: configId, model: model)
     }
 
     public func isFavoriteModel(_ option: ModelOptionItem) -> Bool {
-        favoriteModelKeys.contains(Self.favoriteModelKey(configId: option.modelConfigId, model: option.model))
+        SessionModelSelectionStore.bridged(to: self).isFavoriteModel(option)
     }
 
     public func toggleFavoriteModel(_ option: ModelOptionItem) {
-        let key = Self.favoriteModelKey(configId: option.modelConfigId, model: option.model)
-        if let idx = favoriteModelKeys.firstIndex(of: key) {
-            favoriteModelKeys.remove(at: idx)
-            HCHaptics.light()
-        } else {
-            favoriteModelKeys.insert(key, at: 0)
-            HCHaptics.medium()
-        }
-        if persistsSessionState { userDefaults.set(favoriteModelKeys, forKey: scopedDefaultsKey(Self.favoriteModelsDefaultsKey)) }
+        SessionModelSelectionStore.bridged(to: self).toggleFavoriteModel(option)
     }
 
     /// Handle incoming `happyclaw://pair?server=...&code=...` URLs from Camera, Safari, or Messages.

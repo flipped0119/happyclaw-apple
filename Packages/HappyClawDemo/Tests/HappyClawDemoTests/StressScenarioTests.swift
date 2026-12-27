@@ -1,3 +1,5 @@
+// Stress fixtures and DemoHub.LongReplyScript are DEBUG-only, and release CI runs tests with -O.
+#if DEBUG
 import Foundation
 import HappyClawKit
 import Testing
@@ -86,3 +88,4 @@ struct StressScenarioTests {
         #expect(script.toolCallOffsets.count == 1)
     }
 }
+#endif

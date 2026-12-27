@@ -1,0 +1,341 @@
+import Foundation
+import HappyClawCore
+import HappyClawKit
+import HappyClawSession
+import HappyClawFeatureSupport
+
+@MainActor
+extension ChatOutboxCoordinator {
+    /// Replays persisted/waiting outbox messages in strict FIFO order per session,
+    /// reusing each entry's original `clientMessageId` so HappyClaw never executes duplicates.
+    public func drainPendingOutbox(
+        forSessionKey targetSessionKey: String? = nil,
+        resetRetryBudget: Bool = false,
+        now overrideNow: (() -> Date)? = nil
+    ) async {
+        guard let store = deliveryStore else { return }
+        let scope = store.taskScope
+        let clock = overrideNow ?? store.now
+        guard !store.sharedData.outboxReadFailed, case .connected = store.connectionState, store.apiClient != nil else { return }
+
+        let sessionKeys: [String]
+        if let targetSessionKey {
+            sessionKeys = [targetSessionKey]
+        } else {
+            sessionKeys = Array(Set(store.pendingOutgoing.values.map(\.sessionKey))).sorted()
+        }
+
+        if !store.isNetworkSatisfied() {
+            var changed = false
+            for sessionKey in sessionKeys {
+                guard let head = outboxHead(forSessionKey: sessionKey), !head.isSending, head.canAutoRetry else { continue }
+                if clock().timeIntervalSince(head.createdAt) >= HCMessageOutboxStore.serverDedupWindow {
+                    store.pendingOutgoing[head.id]?.canAutoRetry = false
+                    store.pendingOutgoing[head.id]?.isWaitingAutoRetry = false
+                    store.pendingOutgoing[head.id]?.error = "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
+                    changed = true
+                } else {
+                    store.pendingOutgoing[head.id]?.isWaitingAutoRetry = true
+                    store.pendingOutgoing[head.id]?.error = "网络已断开，恢复连接后将自动重发（已保留原消息编号避免重复）。"
+                    changed = true
+                }
+            }
+            if changed { store.persistPendingOutbox() }
+            return
+        }
+
+        for sessionKey in sessionKeys {
+            guard scope.isActive else { return }
+            while scope.isActive {
+                guard !store.sendingSessionKeys.contains(sessionKey) else { break }
+                guard let head = outboxHead(forSessionKey: sessionKey), !head.isSending else { break }
+                if clock().timeIntervalSince(head.createdAt) >= HCMessageOutboxStore.serverDedupWindow {
+                    store.pendingOutgoing[head.id]?.canAutoRetry = false
+                    store.pendingOutgoing[head.id]?.isWaitingAutoRetry = false
+                    store.pendingOutgoing[head.id]?.error = "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
+                    store.persistPendingOutbox()
+                    break
+                }
+                guard head.canAutoRetry else { break }
+
+                let delivered = await deliverPendingMessage(head.id, resetRetryBudget: resetRetryBudget, automatic: true, now: clock)
+                if !delivered { break }
+            }
+        }
+    }
+
+    func scheduleOutboxBackoffRetry(for sessionKey: String, pendingId: String, scope: AccountTaskScope, error: (any Error)? = nil) {
+        guard let store = deliveryStore else { return }
+        cancelOutboxRetryTask(for: sessionKey)
+        guard let current = store.pendingOutgoing[pendingId],
+              current.canAutoRetry,
+              store.outboxRetryDelays.indices.contains(current.autoRetryCount) else { return }
+        let delay = error.map { HappyClawAPIClient.retryDelay(for: $0, fallback: store.outboxRetryDelays[current.autoRetryCount]) } ?? store.outboxRetryDelays[current.autoRetryCount]
+        store.pendingOutgoing[pendingId]?.autoRetryCount += 1
+        store.pendingOutgoing[pendingId]?.isWaitingAutoRetry = true
+        store.persistPendingOutbox()
+        store.sharedData.outboxRetryTasks[sessionKey] = store.taskScope.spawnKeyed("outbox-retry:\(sessionKey)") { [weak store] in
+            try? await Task.sleep(for: delay)
+            guard let store, scope.isActive else { return }
+            store.sharedData.outboxRetryTasks.removeValue(forKey: sessionKey)
+            guard let item = store.pendingOutgoing[pendingId], !item.isSending, item.canAutoRetry else { return }
+            await ChatOutboxCoordinator.forStore(store).drainPendingOutbox(forSessionKey: sessionKey, resetRetryBudget: false)
+        }
+    }
+
+    @discardableResult
+    func deliverPendingMessage(
+        _ id: String,
+        resetRetryBudget: Bool = false,
+        automatic: Bool = false,
+        now overrideNow: (() -> Date)? = nil
+    ) async -> Bool {
+        guard let store = deliveryStore else { return false }
+        let scope = store.taskScope
+        let clock = overrideNow ?? store.now
+        guard var pending = store.pendingOutgoing[id], !store.sendingSessionKeys.contains(pending.sessionKey),
+              outboxHead(forSessionKey: pending.sessionKey)?.id == id else { return false }
+        let key = pending.sessionKey
+        let (wsJid, sessionId) = SessionAddress.split(key)
+        guard let sid = sessionId else { return false }
+        cancelOutboxRetryTask(for: key)
+        let text = pending.content
+        let effectiveFollowUpMode = pending.mode
+        let withinDedupWindowBeforeSend = clock().timeIntervalSince(pending.createdAt) < HCMessageOutboxStore.serverDedupWindow
+        if !store.isNetworkSatisfied() {
+            let offlineError = withinDedupWindowBeforeSend
+                ? "网络已断开，恢复连接后将自动重发（已保留原消息编号避免重复）。"
+                : "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
+            pending.resetTransientSendState(canAutoRetry: withinDedupWindowBeforeSend, isWaitingAutoRetry: withinDedupWindowBeforeSend, error: offlineError)
+            store.pendingOutgoing[id] = pending
+            store.persistPendingOutbox()
+            if store.activeSessionKey == key { store.chatError = pending.error }
+            return false
+        }
+        guard let client = store.apiClient else {
+            let msg = "尚未连接到 HappyClaw 服务器"
+            store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: true, error: msg)
+            store.persistPendingOutbox()
+            if store.activeSessionKey == key { store.chatError = msg }
+            store.showToast("发送失败：\(msg)")
+            return false
+        }
+        let needsLazyAttachmentLoad = pending.attachments.isEmpty && !pending.persistedAttachmentRefs.isEmpty
+        let wasPreviouslyDispatched = pending.hasDispatched
+        pending.isSending = true
+        pending.hiddenByTextEcho = false
+        pending.isWaitingAutoRetry = false
+        pending.error = nil
+        if !needsLazyAttachmentLoad { pending.hasDispatched = true }
+        if resetRetryBudget {
+            pending.autoRetryCount = 0
+            pending.canAutoRetry = true
+        }
+        store.pendingOutgoing[id] = pending
+        // Persist synchronously BEFORE transmitting so a crash or force-kill mid-flight keeps `clientMessageId` and `hasDispatched`.
+        guard store.persistPendingOutbox() else {
+            store.pendingOutgoing[id]?.hasDispatched = wasPreviouslyDispatched
+            store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: false, error: store.chatError)
+            return false
+        }
+        store.sendingSessionKeys.insert(key)
+        if store.activeSessionKey == key { store.chatError = nil }
+        defer {
+            if !scope.isClosed {
+                store.sendingSessionKeys.remove(key)
+                if store.pendingOutgoing[id]?.isSending == true {
+                    store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: true, error: "发送已中断，请重试；将复用原消息编号避免重复发送。")
+                    store.persistPendingOutbox()
+                }
+            }
+        }
+
+        let pendingAttachments: [OutgoingImageAttachment]
+        if !pending.attachments.isEmpty {
+            pendingAttachments = pending.attachments
+        } else if !pending.persistedAttachmentRefs.isEmpty {
+            do {
+                let loaded = try await HCMessageOutboxStore.loadAttachments(pending.persistedAttachmentRefs, in: store.outboxDirectory)
+                guard scope.isActive, store.pendingOutgoing[id] != nil else { return false }
+                pendingAttachments = loaded
+                store.pendingOutgoing[id]?.attachments = loaded
+            } catch {
+                guard scope.isActive else { return false }
+                let msg = "本地附件已缺失，无法重发，请删除后重新发送。"
+                store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: false, error: msg)
+                store.persistPendingOutbox()
+                if store.activeSessionKey == key { store.chatError = msg }
+                store.showToast("发送失败：\(msg)")
+                return false
+            }
+        } else {
+            pendingAttachments = []
+        }
+
+        let pendingTimestamp = pending.timestamp
+        let optimisticAttachments = pendingAttachments.isEmpty
+            ? nil
+            : pendingAttachments.map { $0.asMessageAttachment() }
+
+        // After lazy attachment loading, persist `hasDispatched = true` before the HTTP request leaves.
+        if store.pendingOutgoing[id]?.hasDispatched == false {
+            store.pendingOutgoing[id]?.hasDispatched = true
+            guard store.persistPendingOutbox() else {
+                store.pendingOutgoing[id]?.hasDispatched = false
+                store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: false, error: store.chatError)
+                return false
+            }
+        }
+
+        do {
+            let response = try await client.sendMessage(
+                workspaceJid: wsJid,
+                sessionId: sid,
+                content: text,
+                attachments: pendingAttachments,
+                followUpBehavior: effectiveFollowUpMode,
+                clientMessageId: id,
+                // Automatic replays must return to the outbox for a fresh deadline check.
+                retryTransientErrors: !automatic
+            )
+            guard scope.isActive else { return false }
+            acknowledgePendingMessage(id)
+            if response.cleared == true {
+                store.markAuthoritativeMessageReconcile(for: key)
+                store.sharedData.threadLedger.clearSession(key, at: store.now())
+                store.messagesBySessionKey[key] = []
+                store.hasMoreMessagesBySessionKey[key] = false
+                store.recentWebSocketMessageIdsBySessionKey.removeValue(forKey: key)
+                store.followUpsBySessionKey[key] = []
+                store.cachePlaceholderIdsBySessionKey.removeValue(forKey: key)
+                store.serverConfirmedSessions.insert(key)
+                store.evictCachedMessages(for: key)
+                store.reducerBySessionKey[key]?.reset()
+                store.showToast("已清空当前会话上下文")
+                return true
+            }
+            let hasAuthoritativeId = response.messageId.map { !$0.isEmpty } ?? false
+            let messageId = hasAuthoritativeId ? (response.messageId ?? "local-\(UUID().uuidString)") : "local-\(UUID().uuidString)"
+            let timestamp = response.timestamp ?? pendingTimestamp
+            let isQueued = response.disposition == "queued"
+            let confirmed = ChatMessage(
+                id: messageId,
+                chatJid: key,
+                sender: store.currentUser?.id ?? "me",
+                senderName: store.currentUser?.displayName ?? store.currentUser?.username ?? "我",
+                content: text,
+                timestamp: timestamp,
+                isFromMe: false,
+                deliveryStatus: isQueued ? "queued" : nil,
+                deliveryMode: effectiveFollowUpMode.rawValue,
+                clientMessageId: id,
+                attachments: optimisticAttachments
+            )
+            store.appendMessageIfNeeded(confirmed, to: key)
+            if hasAuthoritativeId {
+                store.persistCachedMessages(for: key)
+            }
+            if store.activeSessionKey == key { store.requestScrollToBottom() }
+            store.appEnvironment?.requestScrollToBottom(for: key)
+            if response.deduplicated == true {
+                // Server already accepted this `clientMessageId` earlier (e.g. before a restart): refresh history, don't start a spinner.
+                scheduleReceiptRefresh(for: key, scope: scope, historyClient: client)
+            } else if response.disposition == "started" {
+                store.startRun(chatJid: key, runId: response.runId)
+            } else if isQueued {
+                store.adoptQueuedRunId(chatJid: key, runId: response.runId)
+                var queue = store.followUpsBySessionKey[key] ?? []
+                if !queue.contains(where: { $0.id == messageId }) {
+                    queue.append(
+                        QueuedFollowUp(
+                            id: messageId,
+                            chatJid: key,
+                            sender: store.currentUser?.id ?? "me",
+                            senderName: store.currentUser?.displayName ?? store.currentUser?.username ?? "我",
+                            content: text,
+                            timestamp: timestamp,
+                            deliveryStatus: "queued",
+                            deliveryMode: effectiveFollowUpMode.rawValue,
+                            attachments: optimisticAttachments
+                        )
+                    )
+                    store.followUpsBySessionKey[key] = queue
+                }
+                scheduleReceiptRefresh(for: key, scope: scope)
+            } else if response.disposition == "steered" {
+                store.showToast("已插队引导当前对话")
+                scheduleReceiptRefresh(for: key, scope: scope)
+            }
+            return true
+        } catch {
+            guard scope.isActive else { return false }
+            if case HappyClawAPIError.unauthorized = error {
+                if store.pendingOutgoing[id] != nil {
+                    store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: true, error: "登录会话已过期，重新登录后将自动补发。")
+                    store.persistPendingOutbox()
+                }
+                // Preserve the server+user scoped outbox across token expiration so re-authentication replays it.
+                _ = store.closeAccountSession(
+                    reason: .expired,
+                    authError: "登录会话已过期，请重新登录（待发消息已保留，重新登录后将自动补发）。"
+                )
+                return false
+            }
+            if store.pendingOutgoing[id] == nil { return true }
+            let withinDedupWindow = clock().timeIntervalSince(pending.createdAt) < HCMessageOutboxStore.serverDedupWindow
+            let retryable = HappyClawAPIClient.isRetryableSendError(error) && withinDedupWindow
+            let errorText = withinDedupWindow
+                ? HCMessageOutboxStore.failureMessage(for: error)
+                : "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
+            store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: retryable, error: errorText)
+
+            if retryable {
+                if !store.isNetworkSatisfied() {
+                    store.pendingOutgoing[id]?.isWaitingAutoRetry = true
+                    store.pendingOutgoing[id]?.error = "网络已断开，恢复连接后将自动重发（已保留原消息编号避免重复）。"
+                    store.persistPendingOutbox()
+                } else if (store.pendingOutgoing[id]?.autoRetryCount ?? 0) < store.outboxRetryDelays.count {
+                    scheduleOutboxBackoffRetry(for: key, pendingId: id, scope: scope, error: error)
+                } else {
+                    store.persistPendingOutbox()
+                }
+            } else {
+                store.persistPendingOutbox()
+            }
+
+            if store.activeSessionKey == key { store.chatError = error.localizedDescription }
+            store.showToast("发送失败：\(error.localizedDescription)")
+            return false
+        }
+    }
+
+    private func scheduleReceiptRefresh(
+        for key: String, scope: AccountTaskScope, historyClient: HappyClawAPIClient? = nil
+    ) {
+        guard let store = deliveryStore else { return }
+        store.taskScope.spawn { [weak store] in
+            guard let store, scope.isActive else { return }
+            await ChatOutboxCoordinator.forStore(store).refreshReceipt(
+                for: key, scope: scope, historyClient: historyClient
+            )
+        }
+    }
+
+    private func refreshReceipt(for key: String, scope: AccountTaskScope, historyClient: HappyClawAPIClient?) async {
+        guard let store = deliveryStore else { return }
+        if let historyClient {
+            let (workspace, session) = SessionAddress.split(key)
+            let generation = store.currentLiveMessageGen(for: key)
+            let ticket = store.sharedData.threadLedger.beginFetch(for: key, at: store.now())
+            if store.activeSessionKey == key, let session,
+               let page = try? await historyClient.fetchMessagesPage(workspaceJid: workspace, sessionId: session) {
+                guard scope.isActive else { return }
+                _ = store.reconcileLatestMessagesPage(
+                    fresh: page.messages, hasMore: page.hasMore, for: key,
+                    startedAtLiveGen: generation, ticket: ticket
+                )
+            }
+        }
+        await store.loadFollowUps(for: key)
+    }
+}
