@@ -493,5 +493,54 @@ struct StreamingTurnWorkflowFrozenTests {
         store.handleSocketEvent(.newMessage(chatJid: key, message: taggedSettlement))
         #expect(scene.activeMessages.first(where: { $0.id == "msg-snap-empty" })?.workflowRuns?.map(\.taskId) == ["wf-snap-empty"])
         #expect(store.sharedData.frozenInterruptWorkflowRunsBySessionKey[key] == nil)
+
+        // 3. Untagged workflow adopting its first runId on status:interrupted fences subsequent same-run deltas
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: nil))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-adopt-int", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-adopt-int", workflowName: "adopt-int", summary: "Running", status: "running")
+            )
+        ))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "status", statusText: "interrupted", runId: "run-adopted-int")
+        ))
+        #expect(store.sharedData.frozenInterruptWorkflowRunsBySessionKey[key]?.runId == "run-adopted-int")
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: "late after adopt", runId: "run-adopted-int")
+        ))
+        store.flushAllPendingStreamDeltas()
+        #expect(scene.activeReducer.isInterrupted == true)
+        #expect(scene.activeReducer.isStreaming == false)
+        #expect(scene.activeReducer.partialText.isEmpty)
+
+        // 4. Tagged text-only settlement ("Done") for active workflow B does NOT replace untagged synthetic A ("Done")
+        let untaggedSynA = ChatMessage(
+            id: "reply-untagged-A", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Done", timestamp: futureTs, isFromMe: true
+        )
+        store.messagesBySessionKey[key] = [untaggedSynA]
+        store.syntheticReplyIdBySessionKey[key] = untaggedSynA.id
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-tagged-B"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-tagged-B", runId: "run-tagged-B", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-tagged-B", workflowName: "B", summary: "B", status: "running")
+            )
+        ))
+        let taggedTextOnlyB = ChatMessage(
+            id: "msg-tagged-B", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Done", timestamp: futureTs, isFromMe: true, deliveryRunId: "run-tagged-B"
+        )
+        store.handleSocketEvent(.newMessage(chatJid: key, message: taggedTextOnlyB))
+        let preservedUntaggedA = try #require(scene.activeMessages.first(where: { $0.id == "reply-untagged-A" }))
+        #expect(preservedUntaggedA.workflowRuns == nil)
+        let settledTaggedB = try #require(scene.activeMessages.first(where: { $0.id == "msg-tagged-B" }))
+        #expect(settledTaggedB.deliveryRunId == "run-tagged-B")
+        #expect(settledTaggedB.workflowRuns?.map(\.taskId) == ["wf-tagged-B"])
     }
 }

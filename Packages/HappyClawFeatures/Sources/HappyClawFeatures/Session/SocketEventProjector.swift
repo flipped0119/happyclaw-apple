@@ -223,11 +223,13 @@ struct SocketEventProjector {
                         }
                     }
                 }
+                let matchesActiveRunId = (activeRunId?.isEmpty == false)
+                    && (Self.normalizedRunId(message.deliveryRunId) == activeRunId)
                 reconcileIncomingMessage(
                     enriched,
                     in: chatJid,
                     allowSingletonSyntheticFallback: allowSingletonSyntheticFallback,
-                    allowSyntheticReplacement: !(settlesActiveRun && matchesActiveLiveWorkflow && hasPendingForeignSynthetic)
+                    allowSyntheticReplacement: !(settlesActiveRun && hasPendingForeignSynthetic && (matchesActiveLiveWorkflow || matchesActiveRunId))
                 )
                 if rawSettlement.finishesReply {
                     store.completedReplyGenerationBySessionKey[chatJid, default: 0] &+= 1
@@ -310,11 +312,21 @@ struct SocketEventProjector {
                 if let sid { store.markSessionIdleLocally(workspaceJid: wsJid, sessionId: sid) }
                 var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
                 if reducer.isStreaming || !reducer.partialText.isEmpty || !reducer.steps.isEmpty || !reducer.workflowRuns.isEmpty {
+                    let adoptedInterruptRunId = Self.normalizedRunId(effectiveActiveRun) ?? Self.normalizedRunId(payload.runId)
+                    if let adoptedInterruptRunId {
+                        store.activeRunIdBySessionKey[chatJid] = adoptedInterruptRunId
+                        store.sharedData.reducerOwnerRunIdBySessionKey[chatJid] = adoptedInterruptRunId
+                        var recent = store.startedRunIdsBySessionKey[chatJid, default: []]
+                        if !recent.contains(adoptedInterruptRunId) {
+                            recent.append(adoptedInterruptRunId)
+                            store.startedRunIdsBySessionKey[chatJid] = Array(recent.suffix(8))
+                        }
+                    }
                     reducer.freezeForInterrupt(at: store.now().timeIntervalSince1970 * 1000)
                     store.reducerBySessionKey[chatJid] = reducer
                     if !reducer.workflowRuns.isEmpty {
                         store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid] = (
-                            runId: Self.normalizedRunId(effectiveActiveRun),
+                            runId: adoptedInterruptRunId,
                             runs: reducer.workflowRuns
                         )
                     } else {
