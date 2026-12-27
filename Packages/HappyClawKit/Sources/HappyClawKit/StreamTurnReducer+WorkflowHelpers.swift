@@ -159,7 +159,7 @@ extension StreamTurnReducer {
             if WorkflowRunSnapshot.isOlderDistinctExecution(existing: canonical, incoming: provisional)
                 || incomingIsOlderThanCanon {
                 let canonicalToolId = WorkflowRunSnapshot.nonBlank(canonical.toolUseId)
-                let staleStartTime = provisional.startTime ?? incomingRun?.startTime
+                let staleStartTime = incomingRun?.startTime ?? provisional.startTime
                 retireWorkflowRunId(provisional.runId, unlessMatching: canonical.runId, startTime: staleStartTime)
                 retireWorkflowRunId(incomingRun?.runId, unlessMatching: canonical.runId, startTime: staleStartTime)
                 retireWorkflowAlias(provisional.toolUseId, unlessMatching: canonicalToolId, retiredStartTime: staleStartTime, retiredRunId: provisional.runId ?? incomingRun?.runId)
@@ -255,6 +255,7 @@ extension StreamTurnReducer {
            let incomingStart = incomingRun.startTime, incomingStart.isFinite,
            WorkflowRunSnapshot.normalizedEpochSeconds(incomingStart) > retiredSec {
             retiredWorkflowToolUseIds.removeValue(forKey: alias)
+            pendingWorkflowTaskEvents.removeValue(forKey: alias)
             return false
         }
         return true
@@ -302,6 +303,7 @@ extension StreamTurnReducer {
         steps.removeAll { step in
             step.kind == .task && (step.taskId == alias || step.toolUseId == alias || step.id == alias)
         }
+        pendingWorkflowTaskEvents.removeValue(forKey: alias)
         if let keepingTaskId {
             workflowRuns.removeAll { run in
                 run.taskId == alias && run.taskId != keepingTaskId

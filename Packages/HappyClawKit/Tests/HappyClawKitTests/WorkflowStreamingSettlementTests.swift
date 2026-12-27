@@ -192,8 +192,8 @@ struct WorkflowStreamingSettlementTests {
             StreamSnapshotPayload(
                 partialText: "",
                 thinkingText: "deep thought",
-                isThinking: true,
-                thinkingStartedAt: 1e20
+                thinkingStartedAt: 1e20,
+                isThinking: true
             ),
             nowMs: 1_760_000_000_000
         )
@@ -495,11 +495,11 @@ struct WorkflowStreamingSettlementTests {
             nowMs: 6_000
         )
         snapRetire.apply(
-            StreamEventPayload(eventType: "task_start", taskId: "tu-A", taskType: "local_workflow", summary: "Ghost start A"),
+            StreamEventPayload(eventType: "task_start", taskId: "tu-A", summary: "Ghost start A", taskType: "local_workflow"),
             nowMs: 6_050
         )
         snapRetire.apply(
-            StreamEventPayload(eventType: "task_progress", taskId: "tu-A", taskType: "local_workflow", summary: "Ghost A"),
+            StreamEventPayload(eventType: "task_progress", taskId: "tu-A", summary: "Ghost A", taskType: "local_workflow"),
             nowMs: 6_100
         )
         snapRetire.applySnapshot(
@@ -532,7 +532,7 @@ struct WorkflowStreamingSettlementTests {
             nowMs: 6_000
         )
         olderProvLink.apply(
-            StreamEventPayload(eventType: "task_start", taskId: "tu-older", taskType: "local_workflow", summary: "Ghost replay"),
+            StreamEventPayload(eventType: "task_start", taskId: "tu-older", summary: "Ghost replay", taskType: "local_workflow"),
             nowMs: 6_100
         )
         #expect(olderProvLink.workflowRuns.count == 1)
@@ -626,11 +626,18 @@ struct WorkflowStreamingSettlementTests {
         #expect(provNewest.workflowRuns[0].status == "running")
         #expect(provNewest.workflowRuns[0].toolUseId == "tu-pn")
 
-        // Reordered [canonical A@2000, stale linking C@1000, newest provisional B@5000]: B reclaims the alias cleanly
+        // Reordered [canonical A@2000, sparse fail on tu-rec, stale linking C@1000, newest provisional B@5000]:
+        // retiring tu-rec purges the buffered sparse fail so B reclaims tu-rec cleanly and stays running
         var reorderedReclaim = StreamTurnReducer()
         reorderedReclaim.workflowRuns = [
             WorkflowRunSnapshot(taskId: "wf-rec", runId: "exec-A", summary: "A", status: "running", startTime: 2_000),
         ]
+        reorderedReclaim.apply(
+            StreamEventPayload(
+                eventType: "task_notification", toolUseId: "tu-rec", taskId: "tu-rec", taskStatus: "failed", summary: "Sparse C fail"
+            ),
+            nowMs: 2_500
+        )
         reorderedReclaim.apply(
             StreamEventPayload(
                 eventType: "task_notification", toolUseId: "tu-rec", taskId: "wf-rec", taskStatus: "failed", summary: "Stale C",
@@ -646,7 +653,7 @@ struct WorkflowStreamingSettlementTests {
             nowMs: 5_000
         )
         #expect(reorderedReclaim.workflowRuns.contains(where: { $0.runId == "exec-B" && $0.status == "running" }))
-        // Replaying retired C (both with and without startTime, live and via snapshot) AFTER B reclaimed tu-rec
+        // Replaying retired C (without startTime, live and via snapshot) AFTER B reclaimed tu-rec
         // must NOT delete B or re-retire tu-rec
         reorderedReclaim.apply(
             StreamEventPayload(
@@ -656,10 +663,12 @@ struct WorkflowStreamingSettlementTests {
             nowMs: 5_500
         )
         reorderedReclaim.applySnapshot(
-            StreamSnapshotFrame(
-                chatJid: "c1", runId: "r1",
+            StreamSnapshotPayload(
                 taskStates: [StreamSnapshotTaskState(
-                    taskId: "wf-rec", toolUseId: "tu-rec", taskType: "local_workflow", status: "failed",
+                    id: "wf-rec",
+                    title: "C snap",
+                    status: "failed",
+                    taskType: "local_workflow",
                     workflowRun: WorkflowRunSnapshot(taskId: "wf-rec", runId: "exec-C", summary: "C snap", status: "failed", startTime: nil, toolUseId: "tu-rec")
                 )]
             ),
@@ -668,12 +677,12 @@ struct WorkflowStreamingSettlementTests {
         #expect(reorderedReclaim.workflowRuns.contains(where: { $0.runId == "exec-B" && $0.status == "running" }))
         #expect(reorderedReclaim.retiredWorkflowToolUseIds["tu-rec"] == nil)
 
-        // RunId-less provisional + newer canonical A@5000 + delayed linking C@1000 must reject stale C, keep A,
-        // and retire tu-nrp at C's timestamp (1000) so a newer distinct execution at 6000 can still reclaim tu-nrp
+        // RunId-less provisional (even with a newer local startTime 7000) + newer canonical A@5000 + delayed linking C@1000
+        // must reject stale C, keep A, and retire tu-nrp at C's known timestamp (1000) so D@6000 can still reclaim tu-nrp
         var noRunIdProv = StreamTurnReducer()
         noRunIdProv.workflowRuns = [
             WorkflowRunSnapshot(taskId: "wf-nrp", runId: "exec-A", summary: "A newest", status: "running", startTime: 5_000),
-            WorkflowRunSnapshot(taskId: "tu-nrp", runId: nil, summary: "Prov no runId", status: "running", startTime: nil, toolUseId: "tu-nrp"),
+            WorkflowRunSnapshot(taskId: "tu-nrp", runId: nil, summary: "Prov no runId", status: "running", startTime: 7_000, toolUseId: "tu-nrp"),
         ]
         noRunIdProv.apply(
             StreamEventPayload(
