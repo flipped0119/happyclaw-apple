@@ -91,7 +91,11 @@ enum SessionPagingCoordinator {
 
     /// Replaces a workspace's list with a complete list or a page-built window and records its paging state.
     static func applySessionWindow(store: AppStore, workspaceJid: String, sessions: [SessionInfo], state: SessionPageState?) {
-        store.sessionsByWorkspace[workspaceJid] = sessions
+        let previous = store.sessionsByWorkspace[workspaceJid] ?? []
+        store.sessionsByWorkspace[workspaceJid] = HCAgentStatusSessionMergePolicy.mergeLoadedSessions(
+            sessions,
+            preservingFrom: previous
+        )
         if let state {
             store.sessionPageStateByWorkspace[workspaceJid] = state
             store.sessionPaging.pagedThisRun.insert(workspaceJid)
@@ -213,14 +217,12 @@ enum SessionPagingCoordinator {
         let jids = (workspaceJids ?? store.workspaces.map(\.jid)).filter { hasMoreSessions(store: store, in: $0) }
         guard !jids.isEmpty else { return }
         let maxConcurrent = 3
-        await withTaskGroup(of: Void.self) { [weak store] group in
-            guard let store else { return }
+        await withTaskGroup(of: Void.self) { group in
             var nextIndex = 0
             while nextIndex < min(maxConcurrent, jids.count) {
                 let jid = jids[nextIndex]
                 nextIndex += 1
-                group.addTask { @MainActor [weak store] in
-                    guard let store else { return }
+                group.addTask {
                     await loadRemainingSessionPages(store: store, workspaceJid: jid, scope: scope)
                 }
             }
@@ -232,8 +234,7 @@ enum SessionPagingCoordinator {
                 if nextIndex < jids.count {
                     let jid = jids[nextIndex]
                     nextIndex += 1
-                    group.addTask { @MainActor [weak store] in
-                        guard let store else { return }
+                    group.addTask {
                         await loadRemainingSessionPages(store: store, workspaceJid: jid, scope: scope)
                     }
                 }

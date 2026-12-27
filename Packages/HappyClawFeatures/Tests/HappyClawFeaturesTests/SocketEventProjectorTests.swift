@@ -10,11 +10,11 @@ import Testing
 struct SocketEventProjectorTests {
     private let key = "web:main#agent:visible"
 
-    private func makeStore(transport: StubHTTPTransport? = nil) throws -> AppStore {
+    private func makeStore(transport: StubHTTPTransport? = nil, now: (@Sendable () -> Date)? = nil) throws -> AppStore {
         let defaults = try #require(TestDefaults.suite(named: "socket-projector-\(UUID().uuidString)"))
         let store = AppStore(
             keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
-            httpTransport: transport, autoRestore: false, enableWebSocket: false,
+            httpTransport: transport, now: now, autoRestore: false, enableWebSocket: false,
             enableMessageDiskCache: false, persistsSessionState: false
         )
         store.selectedWorkspaceJid = "web:main"
@@ -340,5 +340,70 @@ struct SocketEventProjectorTests {
 
         #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
         #expect(store.messagesBySessionKey[key]?.first(where: { $0.id == "fu-1" })?.deliveryStatus == "released")
+    }
+
+    @Test func agentStatusUpdatesWorkspaceSessionsAndPagingPreservesSourceKind() throws {
+        let fixedDate = Date(timeIntervalSince1970: 1_767_000_000)
+        let store = try makeStore(now: { fixedDate })
+        let projector = SocketEventProjector(store: store)
+        let wsJid = "web:main"
+
+        // 1. Insert new work_item session via agent_status with sourceKindPatch = .set("work_item")
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid,
+            agentId: "worker-1",
+            status: "running",
+            name: "Worker One",
+            kind: "conversation",
+            sourceKindPatch: .set("work_item")
+        )))
+        let inserted = try #require(store.sessionsByWorkspace[wsJid]?.first(where: { $0.id == "worker-1" }))
+        #expect(inserted.sourceKind == "work_item")
+        #expect(inserted.status == "running")
+        #expect(inserted.createdAt == HCISO8601.plain.string(from: fixedDate))
+
+        // 2. REST refresh omitting source_kind preserves work_item via SessionPagingCoordinator
+        let refreshedWithoutSourceKind = SessionInfo(
+            id: "worker-1",
+            name: "Worker One Renamed",
+            kind: "conversation",
+            status: "idle",
+            createdAt: "2026-12-28T00:00:00Z"
+        )
+        SessionPagingCoordinator.applyRefreshedSessionHead(
+            store: store,
+            workspaceJid: wsJid,
+            head: [refreshedWithoutSourceKind],
+            state: nil
+        )
+        let preserved = try #require(store.sessionsByWorkspace[wsJid]?.first(where: { $0.id == "worker-1" }))
+        #expect(preserved.name == "Worker One Renamed")
+        #expect(preserved.sourceKind == "work_item")
+
+        // 3. Explicit source_kind from REST overrides previously preserved sourceKind
+        SessionPagingCoordinator.applySessionWindow(
+            store: store,
+            workspaceJid: wsJid,
+            sessions: [refreshedWithoutSourceKind.withSourceKind("team_router")],
+            state: nil
+        )
+        #expect(store.sessionsByWorkspace[wsJid]?.first?.sourceKind == "team_router")
+
+        // 4. Clearing sourceKind and removing via __removed__
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid,
+            agentId: "worker-1",
+            status: "idle",
+            sourceKindPatch: .clear
+        )))
+        #expect(store.sessionsByWorkspace[wsJid]?.first?.sourceKind == nil)
+
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid,
+            agentId: "worker-1",
+            status: "idle",
+            resultSummary: "__removed__"
+        )))
+        #expect(store.sessionsByWorkspace[wsJid]?.isEmpty == true)
     }
 }
