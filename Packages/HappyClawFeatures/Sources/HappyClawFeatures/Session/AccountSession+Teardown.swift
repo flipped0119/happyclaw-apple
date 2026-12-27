@@ -93,6 +93,7 @@ extension AppStore {
 
         ChatImageMemoryCache.shared.removeAll()
         ParsedTextCaches.removeAll()
+        WorkspaceChunkHighlightCache.shared.removeAll()
         ChatPlainLinkDetector.clearCache()
         HCMermaidParseMemo.removeAll()
         HCMermaidRenderer.shared.clearAllCaches(clearDisk: wasPersistent)
@@ -271,6 +272,7 @@ extension AppStore {
         if let cacheDir = stateCacheDirectory {
             HCStateCache.clearAll(in: cacheDir)
         }
+        WorkspaceChunkHighlightCache.shared.removeAll()
         HCMermaidParseMemo.removeAll()
         HCMermaidRenderer.shared.clearAllCaches(clearDisk: persistsSessionState)
         messagesBySessionKey.removeAll()

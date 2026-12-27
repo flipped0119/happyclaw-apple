@@ -1,5 +1,7 @@
 import Foundation
 import HappyClawChatUI
+import HappyClawDesignSystem
+import HappyClawSession
 import Testing
 import HappyClawCore
 import HappyClawDemo
@@ -691,5 +693,18 @@ struct FileAttachmentPreviewTests {
         let (_, jsonResp) = try await hub.send(jsonReq)
         #expect(csvResp.statusCode == 200)
         #expect(jsonResp.statusCode == 200)
+    }
+
+    @Test("Account teardown purges WorkspaceChunkHighlightCache to prevent cross-account memory leakage")
+    func accountTeardownPurgesWorkspaceChunkHighlightCache() async {
+        let store = makeStore()
+        let palette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false)
+        let sample = "let secretToken = \"account-a-only-\(UUID().uuidString)\""
+
+        _ = WorkspaceChunkHighlightCache.shared.highlighted(text: sample, language: "swift", palette: palette)
+        #expect(WorkspaceChunkHighlightCache.shared.contains(text: sample, language: "swift", palette: palette))
+
+        _ = store.prepareForSessionClose(reason: .signOut())
+        #expect(!WorkspaceChunkHighlightCache.shared.contains(text: sample, language: "swift", palette: palette))
     }
 }

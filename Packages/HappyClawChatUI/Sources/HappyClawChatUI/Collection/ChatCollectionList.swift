@@ -90,7 +90,8 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
 
     public func frame(ofMessage id: String, part: Int) -> CGRect? {
         let key = resolveRowKey(id)
-        return frame(of: .row(ofMessage: key, part: part)) ?? frame(ofMessage: key)
+        return frame(of: .row(ofMessage: key, part: part))
+            ?? ChatCollectionMessageFrames.frame(ofMessage: key, parts: rowPartsOfMessage(key)) { frame(of: $0) }
     }
 
     public func frame(of item: ChatCollectionItemID) -> CGRect? {

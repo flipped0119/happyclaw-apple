@@ -356,12 +356,9 @@ struct WorkspaceMermaidPreviewView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(palette.canvas)
             case .source:
-                ScrollView {
-                    NumberedCodeView(code: source, language: "mermaid")
-                        .padding()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(palette.codeBackground)
+                NumberedCodeView(code: source, language: "mermaid")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(palette.codeBackground)
             }
         }
     }
