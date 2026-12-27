@@ -657,5 +657,24 @@ struct StreamingTurnWorkflowQueuedTests {
         ))
         #expect(scene.activeWorkflowRuns.first?.status == "completed")
         #expect(scene.activeWorkflowRuns.first?.agents.first(where: { $0.agentId == "ag-2" })?.state == "done")
+
+        // Legacy fallback reset followed by same-run active_run_snapshot restores frozen backup into reducer before clearing
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-restore-bk"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-restore-bk", runId: "run-restore-bk", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-restore-bk", workflowName: "bk", summary: "Working", status: "running")
+            )
+        ))
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "status", statusText: "interrupted", runId: "run-restore-bk")))
+        var cleared = store.reducerBySessionKey[key] ?? StreamTurnReducer()
+        cleared.reset()
+        store.reducerBySessionKey[key] = cleared
+        store.handleSocketEvent(.activeRunSnapshot(
+            runs: [ActiveRunEntry(chatJid: key, runId: "run-restore-bk", startedAt: futureTs)],
+            queuedChatJids: [], usageLimitWaits: []
+        ))
+        #expect(scene.activeWorkflowRuns.map(\.taskId) == ["wf-restore-bk"])
     }
 }

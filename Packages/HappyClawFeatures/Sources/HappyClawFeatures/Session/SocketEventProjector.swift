@@ -349,9 +349,14 @@ struct SocketEventProjector {
                 let parsedStart = run.startedAt.flatMap(HCISO8601.date(from:)) ?? Date()
                 startRun(chatJid: run.chatJid, runId: run.runId)
                 var reducer = store.reducerBySessionKey[run.chatJid] ?? StreamTurnReducer()
+                if let saved = store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: run.chatJid),
+                   reducer.workflowRuns.isEmpty,
+                   !saved.runs.isEmpty,
+                   (saved.runId == nil || saved.runId == run.runId) {
+                    reducer.workflowRuns = saved.runs
+                }
                 reducer.start(startedAt: parsedStart)
                 store.reducerBySessionKey[run.chatJid] = reducer
-                store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: run.chatJid)
                 invalidateInterruptFallback(for: run.chatJid)
             }
             store.activeRunIdBySessionKey = Dictionary(runs.map { ($0.chatJid, $0.runId) }, uniquingKeysWith: { _, latest in latest })

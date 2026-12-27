@@ -221,11 +221,16 @@ extension HCWorkflowProjection {
         }
 
         let resolvedStatus = primaryRank > 0 ? primary.status : secondary.status
-        let resolvedCompletedAt = primary.completedAt ?? secondary.completedAt
+        let authoritativeRunCompletedAt: TimeInterval? = primaryRank == 3
+            ? (primary.completedAt ?? (secondary.isSyntheticallySettled ? nil : secondary.completedAt))
+            : nil
+        let resolvedCompletedAt: TimeInterval? = primaryRank == 3
+            ? authoritativeRunCompletedAt
+            : (primary.completedAt ?? secondary.completedAt)
         let combinedAgents = mergeAgents(
             primary: primary.agents,
             secondary: secondary.agents,
-            authoritativeCompletedAt: primaryRank == 3 ? resolvedCompletedAt : nil
+            authoritativeCompletedAt: authoritativeRunCompletedAt
         )
         let settledAgents: [WorkflowAgentSnapshot]
         if primaryRank == 3 {

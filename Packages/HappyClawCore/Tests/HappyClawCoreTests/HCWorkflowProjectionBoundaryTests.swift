@@ -350,5 +350,14 @@ struct HCWorkflowProjectionBoundaryTests {
         let mergedExplicit = HCWorkflowProjection.merge(live: [cachedRun], settled: [authoritativeWithExplicitAgent])
         #expect(mergedExplicit.first?.agents.first(where: { $0.agentId == "ag-2" })?.state == "done")
         #expect(mergedExplicit.first?.agents.first(where: { $0.agentId == "ag-2" })?.completedAt == 9_500)
+
+        // When BOTH server run and explicit agent omit completedAt, synthetic interruption timestamp is NOT inherited
+        let authoritativeNoTimestamps = WorkflowRunSnapshot(
+            taskId: "wf-cache-prov", summary: "Done", status: "completed", completedAt: nil,
+            agents: [WorkflowAgentSnapshot(index: 1, label: "a2", agentId: "ag-2", state: "done", completedAt: nil)]
+        )
+        let mergedNoTs = HCWorkflowProjection.merge(live: [cachedRun], settled: [authoritativeNoTimestamps])
+        #expect(mergedNoTs.first?.completedAt == nil)
+        #expect(mergedNoTs.first?.agents.first(where: { $0.agentId == "ag-2" })?.completedAt == nil)
     }
 }
