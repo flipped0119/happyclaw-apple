@@ -558,7 +558,8 @@ struct WorkflowStreamingSettlementTests {
         #expect(snapPreserve.workflowRuns.first?.agents.first(where: { $0.agentId == "ag-2" })?.state == "done")
         #expect(snapPreserve.workflowRuns.first?.agents.first(where: { $0.agentId == "ag-2" })?.completedAt == 5_000)
 
-        // Authoritative notification after synthetic interrupt replaces inferred agent completedAt with authoritative time
+        // Reconnect resumes the reducer; authoritative notification then replaces synthetic completedAt with authoritative time
+        rStop.start(startedAt: Date(timeIntervalSince1970: 1))
         rStop.apply(
             StreamEventPayload(
                 eventType: "task_notification",
@@ -568,6 +569,7 @@ struct WorkflowStreamingSettlementTests {
             ),
             nowMs: 9_000
         )
+        #expect(rStop.workflowRuns.first?.completedAt == 9_000)
         #expect(rStop.workflowRuns.first?.agents.first?.state == "done")
         #expect(rStop.workflowRuns.first?.agents.first?.completedAt == 9_000)
     }

@@ -319,7 +319,7 @@ struct HCWorkflowProjectionBoundaryTests {
                 summary: "Running",
                 status: "running",
                 agents: [
-                    WorkflowAgentSnapshot(index: 0, label: "a1", agentId: "ag-1", state: "done"),
+                    WorkflowAgentSnapshot(index: 0, label: "a1", agentId: "ag-1", state: "done", completedAt: 1_200),
                     WorkflowAgentSnapshot(index: 1, label: "a2", agentId: "ag-2", state: "running"),
                 ]
             ),
@@ -332,10 +332,14 @@ struct HCWorkflowProjectionBoundaryTests {
         #expect(cachedRun.isSyntheticallySettled == true)
         #expect(cachedRun.agents[0].inferredTerminalState == false)
         #expect(cachedRun.agents[1].inferredTerminalState == true)
-        let authoritativeFailed = WorkflowRunSnapshot(taskId: "wf-cache-prov", summary: "Failed", status: "failed", agents: [])
+        let authoritativeFailed = WorkflowRunSnapshot(
+            taskId: "wf-cache-prov", summary: "Failed", status: "failed", completedAt: 8_000, agents: []
+        )
         let mergedAfterHydration = HCWorkflowProjection.merge(live: [cachedRun], settled: [authoritativeFailed])
         #expect(mergedAfterHydration.first?.status == "failed")
         #expect(mergedAfterHydration.first?.agents[0].state == "done")
+        #expect(mergedAfterHydration.first?.agents[0].completedAt == 1_200)
         #expect(mergedAfterHydration.first?.agents[1].state == "failed")
+        #expect(mergedAfterHydration.first?.agents[1].completedAt == 8_000)
     }
 }

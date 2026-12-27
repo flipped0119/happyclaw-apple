@@ -348,7 +348,9 @@ extension StreamTurnReducer {
             } else if !WorkflowRunSnapshot.isTerminalStatus(status) {
                 status = "failed"
             }
-            completedAt = completedAt ?? nowMs
+            completedAt = (baseRun.isSyntheticallySettled && event.workflowRun?.completedAt == nil)
+                ? nowMs
+                : (completedAt ?? nowMs)
             if WorkflowRunSnapshot.nonBlank(event.workflowRun?.summary) == nil,
                let notifySummary = WorkflowRunSnapshot.nonBlank(event.summary) {
                 summary = notifySummary
