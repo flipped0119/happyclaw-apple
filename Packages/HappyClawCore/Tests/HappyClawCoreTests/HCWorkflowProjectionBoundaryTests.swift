@@ -445,5 +445,43 @@ struct HCWorkflowProjectionBoundaryTests {
         let dedupedOrder = HCWorkflowProjection.deduplicate([identifiedB, unattributedLink, delayedC])
         #expect(dedupedOrder.count == 1)
         #expect(dedupedOrder[0].runId == "exec-B")
+
+        // Trimming whitespace-padded taskId preserves isStartTimeSynthesized so live synthesized B@6000
+        // loses the timestamp-less tie to settled A@5000.
+        let settledA = WorkflowRunSnapshot(taskId: "task-pad", runId: "exec-A", summary: "A", status: "completed", startTime: 5_000)
+        let paddedSynthB = WorkflowRunSnapshot(
+            taskId: "  task-pad  ", runId: "exec-B", summary: "B synth", status: "running",
+            startTime: 6_000, isStartTimeSynthesized: true
+        )
+        let mergedPadded = HCWorkflowProjection.merge(live: [paddedSynthB], settled: [settledA])
+        #expect(mergedPadded.count == 1)
+        #expect(mergedPadded[0].runId == "exec-A")
+        #expect(mergedPadded[0].status == "completed")
+
+        // Core equivalent of Case 4b across all 6 permutations: canonical A@5000 + provisional B@synth6000 +
+        // runId-less linking snapshot@2000 reconciles B's authoritative startTime=2000 BEFORE picking the winner -> A wins.
+        let canonA5000 = WorkflowRunSnapshot(taskId: "wf-c4b", runId: "exec-A", summary: "A", status: "running", startTime: 5_000)
+        let provBSynth = WorkflowRunSnapshot(
+            taskId: "tu-c4b", runId: "exec-B", summary: "B synth", status: "running",
+            startTime: 6_000, toolUseId: "tu-c4b", isStartTimeSynthesized: true
+        )
+        let linkAt2000 = WorkflowRunSnapshot(
+            taskId: "wf-c4b", runId: nil, summary: "Link fail", status: "failed",
+            startTime: 2_000, toolUseId: "tu-c4b"
+        )
+        let c4bPerms: [[WorkflowRunSnapshot]] = [
+            [canonA5000, provBSynth, linkAt2000],
+            [canonA5000, linkAt2000, provBSynth],
+            [provBSynth, canonA5000, linkAt2000],
+            [provBSynth, linkAt2000, canonA5000],
+            [linkAt2000, canonA5000, provBSynth],
+            [linkAt2000, provBSynth, canonA5000],
+        ]
+        for perm in c4bPerms {
+            let resolved = HCWorkflowProjection.deduplicate(perm)
+            #expect(resolved.count == 1)
+            #expect(resolved[0].runId == "exec-A")
+            #expect(resolved[0].status == "running")
+        }
     }
 }

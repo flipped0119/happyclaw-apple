@@ -11,7 +11,7 @@ extension HCWorkflowProjection {
         live: [WorkflowRunSnapshot],
         settled: [WorkflowRunSnapshot]
     ) -> [WorkflowRunSnapshot] {
-        var groups: [(run: WorkflowRunSnapshot, aliases: Set<String>)] = []
+        var groups: [CoalesceGroup] = []
         groups.reserveCapacity(settled.count + live.count)
         for run in settled {
             coalesce(run, into: &groups, preferOlderOnBothTerminal: false)
@@ -19,7 +19,7 @@ extension HCWorkflowProjection {
         for run in live {
             coalesce(run, into: &groups, preferOlderOnBothTerminal: true)
         }
-        return groups.map(\.run)
+        return groups.compactMap(resolveGroup)
     }
 
     /// Merges optional existing (live/synthetic) and incoming (settled/server) workflow run lists
@@ -77,13 +77,23 @@ extension HCWorkflowProjection {
 
     // MARK: Private Merge Helpers
 
+    private struct CoalesceEntry {
+        let run: WorkflowRunSnapshot
+        let preferOlder: Bool
+    }
+
+    private struct CoalesceGroup {
+        var entries: [CoalesceEntry]
+        var aliases: Set<String>
+    }
+
     public static func deduplicate(_ runs: [WorkflowRunSnapshot]) -> [WorkflowRunSnapshot] {
-        var groups: [(run: WorkflowRunSnapshot, aliases: Set<String>)] = []
+        var groups: [CoalesceGroup] = []
         groups.reserveCapacity(runs.count)
         for run in runs {
             coalesce(run, into: &groups, preferOlderOnBothTerminal: false)
         }
-        return groups.map(\.run)
+        return groups.compactMap(resolveGroup)
     }
 
     private static func identityAliases(for run: WorkflowRunSnapshot) -> Set<String> {
@@ -94,12 +104,12 @@ extension HCWorkflowProjection {
         return set
     }
 
-    /// Order-independent equivalence-class coalescing: each group retains the union of all
-    /// `taskId`/`runId`/`toolUseId` aliases ever seen in that group (even from losing executions),
-    /// guaranteeing the same single winning execution across all input permutations.
+    /// Order-independent equivalence-class coalescing: each group retains every normalized record and
+    /// the union of all `taskId`/`runId`/`toolUseId` aliases ever seen in that class before resolving
+    /// execution winners once, guaranteeing identical results across all input permutations.
     private static func coalesce(
         _ rawIncoming: WorkflowRunSnapshot,
-        into groups: inout [(run: WorkflowRunSnapshot, aliases: Set<String>)],
+        into groups: inout [CoalesceGroup],
         preferOlderOnBothTerminal: Bool
     ) {
         let incoming: WorkflowRunSnapshot
@@ -114,7 +124,8 @@ extension HCWorkflowProjection {
                     agentCount: rawIncoming.agentCount, totalTokens: rawIncoming.totalTokens,
                     totalToolCalls: rawIncoming.totalToolCalls, error: rawIncoming.error,
                     toolUseId: rawIncoming.toolUseId, phases: rawIncoming.phases, agents: rawIncoming.agents,
-                    isSyntheticallySettled: rawIncoming.isSyntheticallySettled
+                    isSyntheticallySettled: rawIncoming.isSyntheticallySettled,
+                    isStartTimeSynthesized: rawIncoming.isStartTimeSynthesized
                 )
             }
         } else if let fallbackId = nonBlank(rawIncoming.runId) ?? nonBlank(rawIncoming.toolUseId) {
@@ -125,7 +136,8 @@ extension HCWorkflowProjection {
                 agentCount: rawIncoming.agentCount, totalTokens: rawIncoming.totalTokens,
                 totalToolCalls: rawIncoming.totalToolCalls, error: rawIncoming.error,
                 toolUseId: rawIncoming.toolUseId, phases: rawIncoming.phases, agents: rawIncoming.agents,
-                isSyntheticallySettled: rawIncoming.isSyntheticallySettled
+                isSyntheticallySettled: rawIncoming.isSyntheticallySettled,
+                isStartTimeSynthesized: rawIncoming.isStartTimeSynthesized
             )
         } else {
             return
@@ -133,24 +145,109 @@ extension HCWorkflowProjection {
 
         let incomingAliases = identityAliases(for: incoming)
         let matchedIndices = groups.indices.filter { !groups[$0].aliases.isDisjoint(with: incomingAliases) }
+        let entry = CoalesceEntry(run: incoming, preferOlder: preferOlderOnBothTerminal)
         guard let keepIdx = matchedIndices.first else {
-            groups.append((run: incoming, aliases: incomingAliases))
+            groups.append(CoalesceGroup(entries: [entry], aliases: incomingAliases))
             return
         }
 
-        var combinedAliases = incomingAliases
-        var winner = groups[keepIdx].run
-        combinedAliases.formUnion(groups[keepIdx].aliases)
+        var combinedEntries = groups[keepIdx].entries
+        var combinedAliases = groups[keepIdx].aliases.union(incomingAliases)
         for extraIdx in matchedIndices.dropFirst() {
+            combinedEntries.append(contentsOf: groups[extraIdx].entries)
             combinedAliases.formUnion(groups[extraIdx].aliases)
-            winner = mergePair(older: winner, newer: groups[extraIdx].run, preferOlderOnBothTerminal: preferOlderOnBothTerminal)
         }
-        winner = mergePair(older: winner, newer: incoming, preferOlderOnBothTerminal: preferOlderOnBothTerminal)
-        combinedAliases.formUnion(identityAliases(for: winner))
-        groups[keepIdx] = (run: winner, aliases: combinedAliases)
+        combinedEntries.append(entry)
+        groups[keepIdx] = CoalesceGroup(entries: combinedEntries, aliases: combinedAliases)
         for extraIdx in matchedIndices.dropFirst().reversed() {
             groups.remove(at: extraIdx)
         }
+    }
+
+    private static func resolveGroup(_ group: CoalesceGroup) -> WorkflowRunSnapshot? {
+        guard let first = group.entries.first else { return nil }
+        var orderedRunIds: [String] = []
+        var byRunId: [String: [CoalesceEntry]] = [:]
+        var unattributed: [CoalesceEntry] = []
+
+        for entry in group.entries {
+            if let rId = nonBlank(entry.run.runId) {
+                if byRunId[rId] == nil {
+                    orderedRunIds.append(rId)
+                }
+                byRunId[rId, default: []].append(entry)
+            } else {
+                unattributed.append(entry)
+            }
+        }
+
+        if orderedRunIds.count <= 1 {
+            var acc = first.run
+            for entry in group.entries.dropFirst() {
+                acc = mergePair(older: acc, newer: entry.run, preferOlderOnBothTerminal: entry.preferOlder)
+            }
+            return acc
+        }
+
+        // Fold each distinct execution ID into one reconciled snapshot first.
+        var buckets: [(runId: String, run: WorkflowRunSnapshot, preferOlder: Bool, aliases: Set<String>)] = orderedRunIds.compactMap { rId in
+            guard let items = byRunId[rId], let head = items.first else { return nil }
+            var merged = head.run
+            var aliases = identityAliases(for: head.run)
+            var allPreferOlder = head.preferOlder
+            for item in items.dropFirst() {
+                merged = mergePair(older: merged, newer: item.run, preferOlderOnBothTerminal: item.preferOlder)
+                aliases.formUnion(identityAliases(for: item.run))
+                allPreferOlder = allPreferOlder && item.preferOlder
+            }
+            return (runId: rId, run: merged, preferOlder: allPreferOlder, aliases: aliases)
+        }
+
+        // Reconcile unattributed linking snapshots into timestamp-less provisional executions BEFORE
+        // comparing distinct executions so an authoritative linking startTime participates in ordering.
+        var consumedUnattributed = Set<Int>()
+        for (uIdx, uEntry) in unattributed.enumerated() {
+            guard uEntry.run.authoritativeStartTime != nil else { continue }
+            let linkToolId = nonBlank(uEntry.run.toolUseId)
+            let linkTaskId = nonBlank(uEntry.run.taskId)
+            let toolMatches = linkToolId.map { toolId in
+                buckets.indices.filter { buckets[$0].aliases.contains(toolId) }
+            } ?? []
+            let targetIdx: Int?
+            if toolMatches.count == 1, buckets[toolMatches[0]].run.authoritativeStartTime == nil {
+                targetIdx = toolMatches[0]
+            } else if let linkTaskId {
+                let taskMatches = buckets.indices.filter {
+                    buckets[$0].aliases.contains(linkTaskId) && buckets[$0].run.authoritativeStartTime == nil
+                }
+                targetIdx = taskMatches.count == 1 ? taskMatches[0] : nil
+            } else {
+                targetIdx = nil
+            }
+            if let idx = targetIdx {
+                let b = buckets[idx]
+                let reconciled = mergePair(older: b.run, newer: uEntry.run, preferOlderOnBothTerminal: uEntry.preferOlder)
+                buckets[idx] = (runId: b.runId, run: reconciled, preferOlder: b.preferOlder, aliases: b.aliases.union(identityAliases(for: uEntry.run)))
+                consumedUnattributed.insert(uIdx)
+            }
+        }
+
+        guard var winner = buckets.first else { return first.run }
+        for candidate in buckets.dropFirst() {
+            let chosen = pickDistinctExecution(older: winner.run, newer: candidate.run, preferOlderOnTie: candidate.preferOlder)
+            if nonBlank(chosen.runId) == candidate.runId {
+                winner = candidate
+            }
+        }
+
+        var result = winner.run
+        for (uIdx, uEntry) in unattributed.enumerated() where !consumedUnattributed.contains(uIdx) {
+            let uAliases = identityAliases(for: uEntry.run)
+            if !winner.aliases.isDisjoint(with: uAliases) {
+                result = mergePair(older: result, newer: uEntry.run, preferOlderOnBothTerminal: uEntry.preferOlder)
+            }
+        }
+        return result
     }
 
     private static func isProvisionalTaskId(_ run: WorkflowRunSnapshot, resolvedToolUseId: String?) -> Bool {
