@@ -1,3 +1,5 @@
+import HappyClawFeatureSupport
+import HappyClawCore
 #if DEBUG
 import Foundation
 import XCTest

@@ -2,6 +2,7 @@ import Foundation
 import HappyClawCore
 import HappyClawKit
 import HappyClawSession
+import HappyClawFeatureSupport
 
 /// Login, passkey and QR-pairing flows (RFC-0001 M8, #98). The flows run against one
 /// account-scoped `AppStore`; it keeps only thin forwarders so these steps no longer live in it.

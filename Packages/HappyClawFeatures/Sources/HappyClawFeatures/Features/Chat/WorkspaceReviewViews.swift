@@ -1,4 +1,5 @@
 import SwiftUI
+import HappyClawChatUI
 import PDFKit
 import QuickLook
 import UniformTypeIdentifiers
@@ -6,6 +7,7 @@ import HappyClawCore
 import HappyClawKit
 import HappyClawDesignSystem
 import HappyClawSession
+import HappyClawFeatureSupport
 #if os(iOS)
 import UIKit
 #elseif os(macOS)

@@ -3,6 +3,7 @@ import HappyClawCore
 import HappyClawKit
 import Testing
 @testable import HappyClawFeatures
+import HappyClawFeatureSupport
 
 private struct WorkItemsFixtureCredentials: CredentialStoring {
     func load() -> ServerCredentials? { nil }

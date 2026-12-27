@@ -3,6 +3,7 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
+import HappyClawFeatureSupport
 
 #if os(iOS)
 import UIKit

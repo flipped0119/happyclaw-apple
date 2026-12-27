@@ -1,4 +1,5 @@
 import CoreGraphics
+import HappyClawChatUI
 import Testing
 import HappyClawCore
 import HappyClawDesignSystem

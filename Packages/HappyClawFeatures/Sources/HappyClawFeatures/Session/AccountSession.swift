@@ -3,6 +3,7 @@ import Observation
 import HappyClawCore
 import HappyClawKit
 import HappyClawSession
+import HappyClawFeatureSupport
 
 /// Single-account runtime scope shared by all windows of the process (RFC-0001 §3.2 / #82).
 ///

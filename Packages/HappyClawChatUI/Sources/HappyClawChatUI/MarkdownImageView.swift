@@ -1,0 +1,479 @@
+import SwiftUI
+import HappyClawCore
+import HappyClawDesignSystem
+import HappyClawDesignTokens
+import HappyClawSession
+import HappyClawFeatureSupport
+
+/// Thumbnail for a Markdown `![alt](source)` block; tapping opens the shared image lightbox.
+public struct MarkdownImageView: View {
+    public enum DisplayStyle: Equatable {
+        /// Standalone image in chat prose: balanced aspect-aware card with subtle border, shadow and optional caption.
+        case standard
+        /// Compact square tile inside a multi-image 2-column gallery.
+        case gridTile
+        /// Compact thumbnail inside a Markdown table cell.
+        case tableCell
+    }
+
+    @Environment(\.chatUIHost) private var chatUIHost
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.markdownImageSessionKey) private var sessionKey
+    @Environment(\.markdownImageBaseDirectory) private var baseDirectory
+    @Environment(\.chatImagePreviewHandler) private var imagePreviewHandler
+    public let alt: String
+    public let source: MarkdownImageSource
+    public var displayStyle: DisplayStyle = .standard
+
+    public init(alt: String, source: MarkdownImageSource, displayStyle: DisplayStyle = .standard) {
+        self.alt = alt
+        self.source = source
+        self.displayStyle = displayStyle
+    }
+
+    private enum Phase { case loading, awaitingConsent(String), loaded(Data, ChatBitmap, slot: String), failed(String), unsupported(String) }
+    @State private var phase: Phase = .loading
+    /// Remote images wait for a tap: auto-loading would let any URL in a reply track the reader.
+    /// Consent is bound to the exact image it was given for: a reused view whose block now
+    /// points at another URL must ask again.
+    @State private var approvedIdentity: String?
+    private var remoteAllowed: Bool { approvedIdentity == identity }
+    @State private var attempt = 0
+    @State private var presented: LoadedImage?
+
+    public struct LoadedImage: Identifiable {
+        public let data: Data
+        public let bitmap: ChatBitmap
+        public let identity: String
+        public let saveKey: String
+        public var id: String { identity }
+    }
+
+    /// Resolves relative workspace paths against the enclosing Markdown document's directory when set.
+    private var resolvedSource: MarkdownImageSource {
+        guard case .workspace(let path) = source,
+              let base = baseDirectory?.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")),
+              !base.isEmpty,
+              !path.hasPrefix(base + "/") else { return source }
+        if let combined = MarkdownImageSource.resolve(base + "/" + path) {
+            return combined
+        }
+        return source
+    }
+
+    private var identity: String {
+        switch resolvedSource {
+        case .remote(let url): url.absoluteString
+        case .workspace(let path): "workspace:" + path
+        }
+    }
+
+    public var body: some View {
+        let accountToken = chatUIHost?.accountToken ?? "none"
+        let generationToken = chatUIHost?.loginGeneration.uuidString ?? "none"
+        content
+            .task(id: slot + "|" + accountToken + "|" + generationToken + (remoteAllowed ? "|allowed" : "") + "|\(attempt)") {
+                await load()
+            }
+            .onChange(of: slot) {
+                phase = .loading
+                attempt = 0
+                presented = nil
+            }
+            .hcImageViewerCover(item: $presented) { item in
+                MarkdownImageLightboxView(data: item.data, bitmap: item.bitmap, identity: item.identity, saveKey: item.saveKey, alt: alt)
+            }
+    }
+
+    private var slot: String { (sessionKey ?? "") + "|" + identity }
+
+    /// The phase to draw now. While the stored phase is still `.loading` (a freshly built or
+    /// recycled row) the decision is made synchronously from the account caches, so the row's
+    /// first frame already has its final height instead of growing once `.task` finishes.
+    private var displayPhase: Phase {
+        if case .loaded(_, _, let shown) = phase, shown == slot { return phase }
+        let isLoading: Bool
+        if case .loading = phase { isLoading = true } else { isLoading = false }
+        guard let images = chatUIHost?.markdownImageStore else { return phase }
+        switch images.firstFrame(resolvedSource, slot: slot, remoteApproved: remoteAllowed) {
+        case .restored(let hit): return .loaded(hit.data, hit.bitmap, slot: slot)
+        case .askConsent(let host): return isLoading ? .awaitingConsent(host) : phase
+        case .unsupported(let reason): return isLoading ? .unsupported(reason) : phase
+        case .loading: return phase
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        let shape = RoundedRectangle(cornerRadius: displayStyle == .tableCell ? 10 : 14, style: .continuous)
+        let borderOpacity: Double = palette.isDark ? 0.8 : 0.95
+        switch displayPhase {
+        case .loaded(let data, let bitmap, let slot):
+            VStack(alignment: .leading, spacing: 5) {
+                Button {
+                    HCHaptics.light()
+                    let saveKey = "md:" + slot
+                    if let imagePreviewHandler {
+                        imagePreviewHandler.present(.markdown(
+                            data: data,
+                            bitmap: bitmap,
+                            identity: identity,
+                            saveKey: saveKey,
+                            alt: alt
+                        ))
+                    } else {
+                        presented = LoadedImage(data: data, bitmap: bitmap, identity: identity, saveKey: saveKey)
+                    }
+                } label: {
+                    Group {
+                        if displayStyle == .gridTile {
+                            Color.clear
+                                .aspectRatio(1, contentMode: .fit)
+                                .overlay {
+                                    bitmap.image
+                                        .resizable()
+                                        .scaledToFill()
+                                }
+                                .clipped()
+                        } else {
+                            let size = Self.fittedDisplaySize(
+                                pixelWidth: CGFloat(bitmap.cgImage.width),
+                                pixelHeight: CGFloat(bitmap.cgImage.height),
+                                style: displayStyle
+                            )
+                            bitmap.image
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: size.width, height: size.height)
+                        }
+                    }
+                    .background(palette.surface.opacity(0.45))
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(palette.border.opacity(borderOpacity), lineWidth: 0.75))
+                    .shadow(color: Color.black.opacity(palette.isDark ? 0.28 : 0.08), radius: 6, x: 0, y: 2)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                    .contentShape(.interaction, Rectangle())
+                }
+                .buttonStyle(HCTactileButtonStyle(.thumbnail))
+                .contextMenu {
+                    Button {
+                        if HCChatImageShareHelper.copyImageDataToPasteboard(data) {
+                            HCHaptics.success(); chatUIHost?.showToast("已复制图片到剪贴板")
+                        } else { chatUIHost?.showToast("复制图片失败") }
+                    } label: { Label("复制图片", systemImage: "doc.on.doc") }
+                    if HCPhotoLibrarySaver.isSupported {
+                        Button {
+                            let host = chatUIHost
+                            let showToast: @MainActor (String) -> Void = { host?.showToast($0) }
+                            Task { await HCPhotoLibrarySaver.saveOnce(key: "md:" + slot, toast: showToast) { (data, false) } }
+                        } label: { Label("保存到相册", systemImage: "square.and.arrow.down") }
+                    }
+                    ShareLink(item: MarkdownImageLightboxView.transfer(data: data, identity: identity),
+                              preview: SharePreview("HappyClaw 图片")) {
+                        Label("分享图片", systemImage: "square.and.arrow.up")
+                    }
+                }
+                .accessibilityLabel(alt.isEmpty ? "查看图片" : alt)
+
+                if displayStyle == .standard, let caption = Self.cleanCaption(alt) {
+                    Text(caption)
+                        .font(.caption2)
+                        .foregroundStyle(palette.textMuted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 240, alignment: .leading)
+                        .accessibilityHidden(true)
+                }
+            }
+        case .loading:
+            placeholder
+                .accessibilityLabel("正在加载图片")
+        case .awaitingConsent(let host):
+            Button {
+                approvedIdentity = identity
+            } label: {
+                if displayStyle == .gridTile {
+                    gridStateCard(icon: "photo", text: "加载外部图片\n\(host)")
+                } else {
+                    Label("点击加载外部图片 · " + host, systemImage: "photo")
+                        .font(.footnote)
+                        .foregroundStyle(palette.textMuted)
+                        .frame(minHeight: 44, alignment: .leading)
+                        .contentShape(.interaction, Rectangle())
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(alt.isEmpty ? "加载外部图片" : "加载外部图片：" + alt)
+        case .unsupported(let reason):
+            if displayStyle == .gridTile {
+                gridStateCard(icon: "photo.badge.exclamationmark", text: alt.isEmpty ? reason : alt)
+            } else {
+                Label(alt.isEmpty ? reason : alt + " · " + reason, systemImage: "photo.badge.exclamationmark")
+                    .font(.footnote)
+                    .foregroundStyle(palette.textMuted)
+            }
+        case .failed(let reason):
+            Button { attempt += 1 } label: {
+                if displayStyle == .gridTile {
+                    gridStateCard(icon: "arrow.clockwise", text: "加载失败\n点击重试")
+                } else {
+                    Label((alt.isEmpty ? reason : alt + " · " + reason) + " · 点击重试", systemImage: "photo.badge.exclamationmark")
+                        .font(.footnote)
+                        .foregroundStyle(palette.textMuted)
+                        .frame(minHeight: 44, alignment: .leading)
+                        .contentShape(.interaction, Rectangle())
+                }
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func gridStateCard(icon: String, text: String) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .background(palette.surface.opacity(0.65), in: shape)
+            .overlay(shape.strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75))
+            .overlay {
+                VStack(spacing: 6) {
+                    Image(systemName: icon)
+                        .font(.callout)
+                        .foregroundStyle(palette.textMuted)
+                    Text(text)
+                        .font(.caption2)
+                        .foregroundStyle(palette.textMuted)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(3)
+                        .padding(.horizontal, 8)
+                }
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(.interaction, Rectangle())
+    }
+
+    /// Reserves the loaded thumbnail's exact frame (including min 44 pt hit height and standard
+    /// caption height) when this slot's image size is known, so the row does not jump when it arrives.
+    @ViewBuilder
+    private var placeholder: some View {
+        let shape = RoundedRectangle(cornerRadius: displayStyle == .tableCell ? 10 : 14, style: .continuous)
+        if displayStyle == .gridTile {
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .background(palette.surface.opacity(0.6), in: shape)
+                .overlay(ProgressView().controlSize(.small))
+        } else {
+            let box: CGSize = {
+                if let size = chatUIHost?.markdownImageStore?.pixelSize(forKey: slot),
+                   Self.placeholderAspectRatio(pixelSize: size) != nil {
+                    return Self.fittedDisplaySize(pixelWidth: size.width, pixelHeight: size.height, style: displayStyle)
+                }
+                return CGSize(
+                    width: displayStyle == .tableCell ? 110 : 160,
+                    height: displayStyle == .tableCell ? 80 : 110
+                )
+            }()
+            VStack(alignment: .leading, spacing: 5) {
+                shape.fill(palette.surface.opacity(0.6))
+                    .frame(width: box.width, height: box.height)
+                    .overlay(ProgressView().controlSize(.small))
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                if displayStyle == .standard, let caption = Self.cleanCaption(alt) {
+                    Text(caption)
+                        .font(.caption2)
+                        .foregroundStyle(palette.textMuted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 240, alignment: .leading)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+    }
+
+    public nonisolated static let gridTileSide: CGFloat = 136
+
+    /// Aspect-aware display size so square/tall images stay compact (~200x220) while wide charts
+    /// keep up to 260pt width without dominating the chat screen.
+    public nonisolated static func fittedDisplaySize(pixelWidth: CGFloat, pixelHeight: CGFloat, style: DisplayStyle) -> CGSize {
+        let bounds: (maxW: CGFloat, maxH: CGFloat)
+        switch style {
+        case .gridTile:
+            return CGSize(width: gridTileSide, height: gridTileSide)
+        case .tableCell:
+            bounds = (128, 96)
+        case .standard:
+            let isWide = pixelWidth > 0 && pixelHeight > 0 && (pixelWidth / pixelHeight) > 1.25
+            bounds = isWide ? (260, 180) : (200, 220)
+        }
+        guard pixelWidth > 0, pixelHeight > 0, pixelWidth.isFinite, pixelHeight.isFinite else {
+            return CGSize(width: min(160, bounds.maxW), height: min(110, bounds.maxH))
+        }
+        let fitScale = min(bounds.maxW / pixelWidth, bounds.maxH / pixelHeight)
+        let scale = max(pixelWidth, pixelHeight) < 120 ? min(fitScale, 1.5) : min(fitScale, 1.0)
+        return CGSize(
+            width: max(1, (pixelWidth * scale).rounded()),
+            height: max(1, (pixelHeight * scale).rounded())
+        )
+    }
+
+    public nonisolated static func cleanCaption(_ alt: String) -> String? {
+        let trimmed = alt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 80 else { return nil }
+        let lower = trimmed.lowercased()
+        if lower == "image" || lower == "img" || lower == "图片" { return nil }
+        return trimmed
+    }
+
+    /// Width / height of a known image, or nil when the size is unusable.
+    public static func placeholderAspectRatio(pixelSize: CGSize) -> CGFloat? {
+        guard pixelSize.width > 0, pixelSize.height > 0, pixelSize.width.isFinite, pixelSize.height.isFinite else { return nil }
+        return pixelSize.width / pixelSize.height
+    }
+
+    private var phaseIsLoaded: Bool { if case .loaded = phase { true } else { false } }
+
+    private func load() async {
+        guard let host = chatUIHost, let images = host.markdownImageStore else { phase = .failed("图片无法加载"); return }
+        let slot = self.slot
+        let effectiveSource = self.resolvedSource
+        // A decoded or byte-cache hit means this URL was already approved in this account
+        // session, so it shows without asking again; keep both keys URL-derived for that reason.
+        let cachedBytes: Bool
+        if case .remote(let url) = effectiveSource {
+            cachedBytes = images.cachedData(forKey: MarkdownImageStore.remoteCacheKey(url)) != nil
+        } else { cachedBytes = false }
+        switch MarkdownImageStore.loadGate(effectiveSource, remoteApproved: remoteAllowed,
+                                           hasDecoded: images.decoded(forKey: slot) != nil, hasCachedBytes: cachedBytes) {
+        case .askConsent(let host): phase = .awaitingConsent(host); return
+        case .unsupported(let reason): phase = .unsupported(reason); return
+        case .proceed: break
+        }
+        if let restored = images.decoded(forKey: slot) {
+            phase = .loaded(restored.data, restored.bitmap, slot: slot)
+            // Shown from cache without a fresh tap: never contact the remote host again on our own.
+            if !MarkdownImageStore.refreshesAfterRestore(effectiveSource, remoteApproved: remoteAllowed) { return }
+        } else {
+            let alreadyShown: Bool
+            if case .loaded(_, _, let shown) = phase { alreadyShown = shown == slot } else { alreadyShown = false }
+            if !alreadyShown { phase = .loading }
+        }
+        var fetched = await host.loadMarkdownImage(effectiveSource, sessionKey: sessionKey)
+        // If a subdirectory document referenced a workspace-root path (e.g. `![a](/assets/a.png)` or
+        // a `customCwd` absolute path), fall back from `baseDirectory + path` to the unprefixed source.
+        if fetched == nil, effectiveSource != source, !Task.isCancelled {
+            fetched = await host.loadMarkdownImage(source, sessionKey: sessionKey)
+        }
+        guard let data = fetched else {
+            // A failed refresh keeps a still-valid image that was restored for this slot.
+            if !Task.isCancelled, !phaseIsLoaded { phase = .failed("图片无法加载") }
+            return
+        }
+        // Unchanged bytes: the shown bitmap is still right, so skip hashing and decoding again.
+        if case .loaded(let shownData, _, let shown) = phase, shown == slot, shownData.count == data.count, shownData == data { return }
+        // Decoded bitmaps live only in the store's account-scoped cache (no second shared copy).
+        let bitmap = await OffMainWork.run(priority: .userInitiated) {
+            ChatImageCodec.bitmap(from: data, cacheKey: nil, maxDimension: 2048)
+        }
+        guard !Task.isCancelled else { return }
+        guard let bitmap else { phase = .failed("图片格式不受支持"); return }
+        images.storeDecoded(.init(data: data, bitmap: bitmap), forKey: slot)
+        phase = .loaded(data, bitmap, slot: slot)
+    }
+}
+
+public struct MarkdownImageLightboxView: View {
+    @Environment(\.chatUIHost) private var chatUIHost
+    @Environment(\.dismiss) private var dismiss
+    public let data: Data
+    public let bitmap: ChatBitmap
+    public let identity: String
+    /// Session-scoped (same path in two sessions is two different images).
+    public let saveKey: String
+    public let alt: String
+
+    public init(data: Data, bitmap: ChatBitmap, identity: String, saveKey: String, alt: String) {
+        self.data = data
+        self.bitmap = bitmap
+        self.identity = identity
+        self.saveKey = saveKey
+        self.alt = alt
+    }
+
+    public static func transfer(data: Data, identity: String) -> HCShareableImageTransfer {
+        let format = HCShareableImageTransfer.Format.sniff(data)
+        let ext = format.fileExtension
+        let file = HCChatImageShareHelper.contentScopedFileName(identity: "markdown:" + identity, ext: ext)
+        let name = file.hasSuffix("." + ext) ? String(file.dropLast(ext.count + 1)) : file
+        return HCShareableImageTransfer(data: data, format: format, suggestedName: name)
+    }
+
+    public var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            HCZoomableLightboxImage(bitmap: bitmap)
+        }
+        .hcLightboxChrome(status: alt.isEmpty ? nil : .caption(alt), dismiss: { HCHaptics.light(); dismiss() }) {
+            Button {
+                if HCChatImageShareHelper.copyImageDataToPasteboard(data) {
+                    HCHaptics.success(); chatUIHost?.showToast("已复制图片到剪贴板")
+                } else { chatUIHost?.showToast("复制图片失败") }
+            } label: { HCLightboxIconLabel(systemName: "doc.on.doc") }
+            .buttonStyle(HCTactileButtonStyle(.icon))
+            .accessibilityLabel("复制图片")
+
+            if HCPhotoLibrarySaver.isSupported {
+                Button {
+                    let host = chatUIHost
+                    let showToast: @MainActor (String) -> Void = { host?.showToast($0) }
+                    Task { await HCPhotoLibrarySaver.saveOnce(key: saveKey, toast: showToast) { (data, false) } }
+                } label: { HCLightboxIconLabel(systemName: "square.and.arrow.down") }
+                .buttonStyle(HCTactileButtonStyle(.icon))
+                .accessibilityLabel("保存到相册")
+            }
+
+            ShareLink(item: Self.transfer(data: data, identity: identity), preview: SharePreview("HappyClaw 图片")) {
+                HCLightboxIconLabel(systemName: "square.and.arrow.up")
+            }
+            .accessibilityLabel("分享图片")
+        }
+        .onChange(of: chatUIHost?.loginGeneration) { _, _ in dismiss() }
+    }
+}
+
+/// Renders 2 or more consecutive Markdown image blocks as a compact responsive 2-column grid
+/// (capped at 280 pt wide, shrinking smoothly inside narrow nested quotes) instead of stacking tall cards.
+public struct MarkdownImageGalleryView: View, Equatable {
+    public let blocks: [MarkdownBlock]
+
+    public nonisolated static func == (lhs: MarkdownImageGalleryView, rhs: MarkdownImageGalleryView) -> Bool {
+        lhs.blocks == rhs.blocks
+    }
+
+    private var items: [(id: Int, alt: String, source: MarkdownImageSource)] {
+        blocks.compactMap { block in
+            guard case let .image(id, alt, source) = block else { return nil }
+            return (id, alt, source)
+        }
+    }
+
+    public var body: some View {
+        let cols = [
+            GridItem(.flexible(minimum: 80, maximum: MarkdownImageView.gridTileSide), spacing: 8),
+            GridItem(.flexible(minimum: 80, maximum: MarkdownImageView.gridTileSide), spacing: 8),
+        ]
+        LazyVGrid(columns: cols, alignment: .leading, spacing: 8) {
+            ForEach(items, id: \.id) { item in
+                MarkdownImageView(alt: item.alt, source: item.source, displayStyle: .gridTile)
+            }
+        }
+        .frame(maxWidth: MarkdownImageView.gridTileSide * 2 + 8, alignment: .leading)
+    }
+}
+
+extension EnvironmentValues {
+    /// Session address of the message whose Markdown is rendered; relative image paths resolve
+    /// against that session's workspace instead of whatever session is currently selected.
+    @Entry public var markdownImageSessionKey: String? = nil
+    /// Enclosing subdirectory of a Markdown file being previewed (e.g. `docs` for `docs/guide.md`).
+    @Entry public var markdownImageBaseDirectory: String? = nil
+}

@@ -1,8 +1,10 @@
 import CoreGraphics
+import HappyClawChatUI
 import Foundation
 import HappyClawKit
 import Testing
 @testable import HappyClawFeatures
+import HappyClawFeatureSupport
 #if canImport(UIKit)
 import SwiftUI
 import UIKit

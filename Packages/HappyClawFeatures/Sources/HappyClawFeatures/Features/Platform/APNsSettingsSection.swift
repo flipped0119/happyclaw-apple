@@ -2,6 +2,7 @@ import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
+import HappyClawFeatureSupport
 
 /// Settings section displaying truthful APNs push status and `.notDetermined` vs `.denied` actions.
 /// Refreshes authorization status whenever the scene returns to `.active` (e.g. after returning from

@@ -25,7 +25,10 @@ let package = Package(
         ),
         .testTarget(
             name: "HappyClawCoreTests",
-            dependencies: ["HappyClawCore"],
+            dependencies: [
+                "HappyClawCore",
+                .product(name: "HappyClawKit", package: "HappyClawKit"),
+            ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]

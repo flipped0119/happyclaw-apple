@@ -1,8 +1,10 @@
 import SwiftUI
+import HappyClawChatUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
+import HappyClawFeatureSupport
 
 /// The scroll surface of the conversation, drawn by the engine `HCChatListEnginePolicy` picks:
 /// the SwiftUI `LazyVStack` list, the Mac's AppKit table or the iOS `UICollectionView`. All

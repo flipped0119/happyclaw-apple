@@ -1,29 +1,10 @@
 import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
+import HappyClawChatUI
 import HappyClawDesignSystem
 import HappyClawKit
-
-/// Image lightbox request lifted out of chat list cells (`UICollectionView` `UIHostingConfiguration`
-/// / `NSTableView` cells) to list scope so full-screen presentation never depends on a hosted cell.
-enum ChatImagePreviewRequest: Identifiable {
-    case attachment(chatJid: String, messageId: String, attachmentIndex: Int, attachment: MessageAttachment)
-    case markdown(data: Data, bitmap: ChatBitmap, identity: String, saveKey: String, alt: String)
-
-    var id: String {
-        switch self {
-        case let .attachment(chatJid, messageId, index, attachment):
-            "att|\(chatJid)|\(messageId)|\(index)|\(attachment.id)"
-        case let .markdown(_, _, identity, saveKey, _):
-            "md|\(saveKey)|\(identity)"
-        }
-    }
-}
-
-/// Sends a row's image-preview intent to the list that presents it.
-struct ChatImagePreviewHandler {
-    let present: @MainActor (ChatImagePreviewRequest) -> Void
-}
+import HappyClawFeatureSupport
 
 /// A sheet or dialog a chat row asks for. Rows only emit these intents; the message list owns
 /// the single `.sheet` / `.confirmationDialog` / `.quickLookPreview` / `.fileExporter` set, so a
@@ -66,8 +47,6 @@ struct ChatRowActionHandler {
 extension EnvironmentValues {
     /// Set by the chat message list; nil elsewhere, where rows' sheet actions do nothing.
     @Entry var chatRowActionHandler: ChatRowActionHandler? = nil
-    /// Set by the chat message list; nil outside the list (where image views fall back to local covers).
-    @Entry var chatImagePreviewHandler: ChatImagePreviewHandler? = nil
 }
 
 /// Presents every row's sheet, image lightbox, file download/QuickLook/export, and dialog once, at list scope.

@@ -1,4 +1,5 @@
 import Foundation
+import HappyClawChatUI
 import HappyClawCore
 import HappyClawDemo
 @testable import HappyClawFeatures

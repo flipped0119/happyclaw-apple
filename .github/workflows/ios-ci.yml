@@ -375,8 +375,9 @@ jobs:
           ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${@+"$@"}
           if [ -n "$FULL" ]; then ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${@+"$@"} -c release; fi
 
-      - name: Run supporting package unit tests (Diagnostics, Core, Demo, Session, Voice, DesignSystem)
+      - name: Run supporting package unit tests (Diagnostics, Core, Demo, Session, Voice, DesignSystem, FeatureSupport, ChatUI)
         env:
+          FULL: ${{ inputs.full && '1' || '' }}
           HC_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
@@ -387,6 +388,8 @@ jobs:
             Packages/HappyClawSession
             Packages/HappyClawVoice
             Packages/HappyClawDesignSystem
+            Packages/HappyClawFeatureSupport
+            Packages/HappyClawChatUI
           )
           if [ -n "$HC_PACKAGES" ] && [ "$HC_PACKAGES" != "all" ]; then
             selected=()
@@ -407,11 +410,17 @@ jobs:
             if [ "$jobs" -gt 0 ]; then
               args+=(-j "$jobs")
             fi
+            local nice_cmd=()
             if [ "$HC_RUNNER_ENVIRONMENT" = "self-hosted" ]; then
-              (cd "$pkg_path" && nice -n 10 swift test ${args[@]+"${args[@]}"})
-            else
-              (cd "$pkg_path" && swift test ${args[@]+"${args[@]}"})
+              nice_cmd=(nice -n 10)
             fi
+            (
+              cd "$pkg_path"
+              ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${args[@]+"${args[@]}"}
+              if [ -n "$FULL" ]; then
+                ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${args[@]+"${args[@]}"} -c release
+              fi
+            )
           }
           if [ "$HC_RUNNER_ENVIRONMENT" != "self-hosted" ]; then
             for pkg_path in "${pkgs[@]}"; do

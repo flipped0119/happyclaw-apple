@@ -1,4 +1,5 @@
 import SwiftUI
+import HappyClawChatUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawKit
@@ -138,6 +139,11 @@ extension ChatFeatureView {
                 ) else { return false }
                 isComposerFocused = false
                 return true
+            },
+            collectionViewDidAttach: { collectionView in
+                #if DEBUG
+                ChatStressAutopilot.shared.collectionView = collectionView
+                #endif
             }
         )
     }

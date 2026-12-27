@@ -17,16 +17,17 @@ if [ "${CI:-false}" = "true" ] || [ "${1:-}" = "--include-keychain-selftest" ]; 
   INCLUDE_KEYCHAIN_SELFTEST=true
 fi
 
-# The SwiftPM suites build and test in lanes that start now, alongside the script checks below:
-# HappyClawFeatures alone takes as long as the other seven packages together, so it gets a lane of
-# its own and the rest share three. Each lane runs its packages one after another at low priority
-# (nice) so the machine stays responsive; HC_TEST_LANES=1 runs every package in one lane.
+# The SwiftPM suites build and test in 5 lanes that start now, alongside the script checks below:
+# HappyClawFeatures and HappyClawChatUI each get a lane of their own, and the remaining eight
+# packages share three. Each lane runs its packages one after another at low priority (nice) so
+# the machine stays responsive; HC_TEST_LANES=1 runs every package in one lane.
 # Each package's output is printed in full, in the usual order, once all lanes are done.
 SWIFT_LANES=(
   "Packages/HappyClawFeatures"
+  "Packages/HappyClawChatUI"
   "Packages/HappyClawSession Packages/HappyClawVoice"
   "Packages/HappyClawKit Packages/HappyClawDiagnostics Packages/HappyClawDemo"
-  "Packages/HappyClawCore Packages/HappyClawDesignSystem"
+  "Packages/HappyClawCore Packages/HappyClawDesignSystem Packages/HappyClawFeatureSupport"
 )
 SWIFT_PACKAGES=(
   Packages/HappyClawKit
@@ -36,6 +37,8 @@ SWIFT_PACKAGES=(
   Packages/HappyClawSession
   Packages/HappyClawVoice
   Packages/HappyClawDesignSystem
+  Packages/HappyClawFeatureSupport
+  Packages/HappyClawChatUI
   Packages/HappyClawFeatures
 )
 # Every package is tested, in exactly one lane.
@@ -163,11 +166,12 @@ if [ "$swift_failed" -ne 0 ]; then
   exit 1
 fi
 
-# SwiftPM on macOS skips every `#if canImport(UIKit)` test, so HappyClawFeatures also runs on an
-# iOS simulator: UIKit-only tests and iOS-only crash paths (e.g. UNUserNotificationCenter in a
-# hostless runner) are otherwise never compiled or run before release. HC_SKIP_IOS_TESTS=1 skips it.
+# SwiftPM on macOS skips every `#if canImport(UIKit)` / `#if os(iOS)` test, so HappyClawFeatureSupport,
+# HappyClawChatUI, and HappyClawFeatures also run on an iOS simulator: UIKit-only tests and iOS-only
+# crash paths (e.g. UNUserNotificationCenter in a hostless runner) are otherwise never compiled or run
+# before release. HC_SKIP_IOS_TESTS=1 skips it.
 echo ""
-echo "=== 4. HappyClawFeatures on iOS Simulator ==="
+echo "=== 4. HappyClawFeatureSupport, HappyClawChatUI & HappyClawFeatures on iOS Simulator ==="
 IOS_SKIPPED=1
 if [ "${HC_SKIP_IOS_TESTS:-0}" = "1" ]; then
   echo "Skipped (HC_SKIP_IOS_TESTS=1)."
@@ -184,21 +188,24 @@ print(devs[0]["udid"] if devs else "")
   if [ -z "$IOS_SIM" ]; then
     echo "Skipped: no available iPhone simulator."
   else
-    IOS_LOG=$(mktemp)
-    # Per-run build directory, deleted afterwards (test DerivedData must not pile up on the Mac).
-    IOS_DD=$(mktemp -d)
-    if (cd Packages/HappyClawFeatures && nice -n 10 xcodebuild test -scheme HappyClawFeatures \
-          -destination "platform=iOS Simulator,id=$IOS_SIM" -derivedDataPath "$IOS_DD") > "$IOS_LOG" 2>&1; then
-      # Summary only; under pipefail a grep with no match must not end the script.
-      { grep -E "Test run with" "$IOS_LOG" || echo "iOS tests passed."; } | tail -1
-      rm -rf "$IOS_LOG" "$IOS_DD"
-      IOS_SKIPPED=0
-    else
-      { grep -E "error:|✘|Terminating app|Test run with|TEST FAILED" "$IOS_LOG" || tail -40 "$IOS_LOG"; } | sort -u | head -40 >&2
-      rm -rf "$IOS_DD"
-      echo "iOS HappyClawFeatures tests failed (full log kept for inspection: $IOS_LOG)." >&2
-      exit 1
-    fi
+    IOS_PKGS=(HappyClawFeatureSupport HappyClawChatUI HappyClawFeatures)
+    for ios_pkg in "${IOS_PKGS[@]}"; do
+      IOS_LOG=$(mktemp)
+      # Per-run build directory, deleted afterwards (test DerivedData must not pile up on the Mac).
+      IOS_DD=$(mktemp -d)
+      if (cd "Packages/${ios_pkg}" && nice -n 10 xcodebuild test -scheme "${ios_pkg}" \
+            -destination "platform=iOS Simulator,id=$IOS_SIM" -derivedDataPath "$IOS_DD") > "$IOS_LOG" 2>&1; then
+        # Summary only; under pipefail a grep with no match must not end the script.
+        printf '[%s] %s\n' "$ios_pkg" "$({ grep -E "Test run with" "$IOS_LOG" || echo "iOS tests passed."; } | tail -1)"
+        rm -rf "$IOS_LOG" "$IOS_DD"
+      else
+        { grep -E "error:|✘|Terminating app|Test run with|TEST FAILED" "$IOS_LOG" || tail -40 "$IOS_LOG"; } | sort -u | head -40 >&2
+        rm -rf "$IOS_DD"
+        echo "iOS ${ios_pkg} tests failed (full log kept for inspection: $IOS_LOG)." >&2
+        exit 1
+      fi
+    done
+    IOS_SKIPPED=0
   fi
 fi
 

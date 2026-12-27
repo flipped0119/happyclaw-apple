@@ -4,6 +4,7 @@ import HappyClawDemo
 import HappyClawKit
 import Testing
 @testable import HappyClawFeatures
+import HappyClawFeatureSupport
 
 private struct SystemTestCredentials: CredentialStoring {
     func save(_ credentials: ServerCredentials) throws {}

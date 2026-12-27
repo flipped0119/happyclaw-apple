@@ -3,6 +3,7 @@ import SwiftUI
 import HappyClawDiagnostics
 import HappyClawFeatures
 import HappyClawKit
+import HappyClawFeatureSupport
 
 #if os(iOS)
 import UIKit

@@ -8,14 +8,12 @@
 # ci/check_architecture_guards.sh fails on unowned files, unowned MARKs, invalid issue refs,
 # duplicates, or stale entries whose file/MARK was removed.
 
-file	ActiveMessagesMemo.swift	#91	Chat active-messages memoization (M1 ChatStore)
 file	AppResumeController.swift	#80	Resume controller handed off from #109 to SyncCoordinator (#80b)
 file	AppStore+FollowUpsAndTraces.swift	#91	Historical turn traces & queued follow-ups (M1 ChatStore)
 file	AppStore+ImBindings.swift	#83	Residual HCImBindingTarget enum scheduled for removal in #83
 file	AppStore+MessageCache.swift	#91,#113	Per-session SWR message disk cache hydration & persistence (M1 ChatStore / N5 LocalStore)
 file	AppStore+PlatformDomains.swift	#95,#97	Platform overview, work items, memory, observability, workspace files (#93/#95/#97)
 file	AppStore+ReadAnchors.swift	#91	Per-session read anchors (M1 ChatStore / N5 LocalStore)
-file	PlatformDomainKey.swift	#95,#97	Shared domainErrors keys for the platform hub and its loaders
 file	ReadAnchorPersistence.swift	#91	Read-anchor persistence switch (demo/UI-test restore)
 file	AppStore+Review.swift	#93	Workspace review state (M3 WorkspacesStore)
 file	AppStore+SessionPaging.swift	#92	Session list paging (M2 SessionsStore)
@@ -28,9 +26,6 @@ file	AppStore.swift	#82,#83	AppStore facade retired after AccountSession (#82) a
 file	HCSharedAppData.swift	#82,#83	Shared cross-window data migrated to AppEnvironment / AccountSession (#82) and retired (#83)
 file	InboxQuestionsSync.swift	#94	Inbox open questions: server list or bounded recent-session scan (M4)
 file	InboxBadgeCount.swift	#167	RFC-0003 P0-1 inbox badge republished as a stored value
-file	MessageOutboxStore.swift	#91	Pending outgoing message persistence (M1 ChatStore / N5 LocalStore)
-file	PendingOutgoingMessage.swift	#91	Pending outgoing message model (M1 ChatStore)
-file	SessionMessageDiskCachePolicy.swift	#91,#113	Pure SWR message disk-cache key & ephemeral-filter policy (M1 ChatStore / N5 LocalStore)
 
 mark	AppResumeController.swift	// MARK: - Scene phases (the only scenePhase consumer is HappyClawSceneView)	#80
 mark	AppResumeController.swift	// MARK: - Triggers	#80

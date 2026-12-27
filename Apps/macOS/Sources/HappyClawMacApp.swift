@@ -4,6 +4,7 @@ import HappyClawDesignSystem
 import HappyClawDiagnostics
 import HappyClawFeatures
 import HappyClawKit
+import HappyClawFeatureSupport
 
 #if os(macOS)
 import AppKit

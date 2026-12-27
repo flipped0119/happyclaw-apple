@@ -3,6 +3,7 @@ import Testing
 import HappyClawCore
 import HappyClawKit
 @testable import HappyClawFeatures
+import HappyClawFeatureSupport
 
 private struct MultiplatformFixTestCredentials: CredentialStoring {
     func save(_ credentials: ServerCredentials) throws {}

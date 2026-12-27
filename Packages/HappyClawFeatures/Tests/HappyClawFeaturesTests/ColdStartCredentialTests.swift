@@ -5,6 +5,7 @@ import HappyClawSession
 import Security
 import Testing
 @testable import HappyClawFeatures
+import HappyClawFeatureSupport
 
 /// RFC-0001 R0-6.4 / R0-6.5 (#98): a cold start reads the credentials once, and an unreadable
 /// Keychain keeps restoring instead of signing out.

@@ -1,4 +1,5 @@
 import Foundation
+import HappyClawChatUI
 import HappyClawCore
 import HappyClawDemo
 import os
@@ -7,6 +8,7 @@ import HappyClawKit
 import LocalAuthentication
 import SwiftUI
 import Testing
+import HappyClawFeatureSupport
 
 final class InMemoryCredentialStore: CredentialStoring, @unchecked Sendable {
     private let lock = NSLock()

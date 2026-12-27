@@ -1,4 +1,5 @@
 import PhotosUI
+import HappyClawChatUI
 import SwiftUI
 import UniformTypeIdentifiers
 import HappyClawCore
@@ -6,6 +7,7 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 import HappyClawSession
+import HappyClawFeatureSupport
 #if canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)

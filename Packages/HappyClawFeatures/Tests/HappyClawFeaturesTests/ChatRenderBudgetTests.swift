@@ -1,6 +1,7 @@
 // RenderProbe is compiled out of Release builds, and release CI also runs the tests with -O.
 #if DEBUG
 import Foundation
+import HappyClawChatUI
 import HappyClawCore
 @testable import HappyClawFeatures
 import HappyClawKit

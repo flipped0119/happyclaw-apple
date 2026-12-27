@@ -1,8 +1,10 @@
 import Foundation
+import HappyClawChatUI
 import Testing
 import HappyClawCore
 import HappyClawKit
 @testable import HappyClawFeatures
+import HappyClawFeatureSupport
 
 private final class ReviewCredentials: CredentialStoring, @unchecked Sendable {
     func save(_ credentials: ServerCredentials) throws {}

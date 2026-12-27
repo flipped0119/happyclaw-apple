@@ -4,6 +4,7 @@ import HappyClawCore
 import HappyClawDiagnostics
 import HappyClawKit
 import HappyClawSession
+import HappyClawFeatureSupport
 
 /// What the resume facade asks the app to do. Backed by `AppStoreSyncExecutor` in production;
 /// unit tests inject deterministic counting fakes.

@@ -1,6 +1,7 @@
 import AppIntents
 import HappyClawCore
 import HappyClawFeatures
+import HappyClawFeatureSupport
 
 @MainActor
 enum HappyClawIntentRouter {

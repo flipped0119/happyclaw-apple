@@ -1,8 +1,0 @@
-import Foundation
-
-/// Shared `UserDefaults` keys referenced by both `AppStore` and `UITestAuthReset` so
-/// test cleanup stays statically locked to production persistence keys.
-enum PersistenceDefaultsKeys {
-    static let bookmarkDeletions = "happyclaw.bookmark_deletions.v1"
-    static let draftDeletions = "happyclaw.draft_deletions.v1"
-}

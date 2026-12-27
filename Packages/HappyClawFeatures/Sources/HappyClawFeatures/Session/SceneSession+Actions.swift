@@ -1,7 +1,9 @@
 import Foundation
+import HappyClawChatUI
 import HappyClawCore
 import HappyClawKit
 import HappyClawSession
+import HappyClawFeatureSupport
 
 @MainActor
 extension SceneSession {

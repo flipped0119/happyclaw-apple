@@ -5,6 +5,7 @@ import HappyClawKit
 import HappyClawSession
 import Testing
 @testable import HappyClawFeatures
+import HappyClawFeatureSupport
 
 private final class SessionTestCredentials: CredentialStoring, @unchecked Sendable {
     private let lock = NSLock()

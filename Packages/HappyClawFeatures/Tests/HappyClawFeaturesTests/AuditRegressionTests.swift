@@ -1,9 +1,11 @@
 import Foundation
+import HappyClawChatUI
 import HappyClawCore
 import HappyClawDemo
 import HappyClawKit
 import Testing
 @testable import HappyClawFeatures
+import HappyClawFeatureSupport
 
 private final class AuditCredentials: CredentialStoring, @unchecked Sendable {
     private let lock = NSLock()

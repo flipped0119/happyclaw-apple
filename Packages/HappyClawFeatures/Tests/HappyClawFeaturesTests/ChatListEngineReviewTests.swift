@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import HappyClawCore
 @testable import HappyClawFeatures
+import HappyClawChatUI
 import HappyClawKit
 import SwiftUI
 import Testing
@@ -34,7 +35,7 @@ struct ChatScrollEventRelayTests {
     private static func sample(bucket: Int, underTopBar: Bool = false) -> ScrollSample {
         ScrollSample(
             isContentUnderTopBar: underTopBar,
-            band: ChatFeatureView.VisibleBand(top: bucket * 10, bottom: bucket * 10 + 100, contentHeight: 1_000),
+            band: ChatVisibleBand(top: bucket * 10, bottom: bucket * 10 + 100, contentHeight: 1_000),
             bucket: nil
         )
     }
