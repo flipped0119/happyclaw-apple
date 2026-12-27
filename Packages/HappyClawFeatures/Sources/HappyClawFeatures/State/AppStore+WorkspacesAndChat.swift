@@ -591,8 +591,8 @@ extension AppStore {
             sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(list)
 
             let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
-            markAuthoritativeMessageReconcile(for: key)
-            sharedData.threadLedger.clearSession(key, at: now())
+            markAuthoritativeMessageReconcile(for: key); sharedData.threadLedger.clearSession(key, at: now())
+            apiClient?.invalidateResponseCacheSoon(forMutationPath: "/follow-ups")
             messagesBySessionKey[key] = []
             hasMoreMessagesBySessionKey[key] = false
             reducerBySessionKey[key] = StreamTurnReducer()
@@ -646,8 +646,8 @@ extension AppStore {
             try await client.deleteSession(workspaceJid: workspaceJid, sessionId: sessionId)
             guard scope.isActive else { return }
             let deletedKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
-            markAuthoritativeMessageReconcile(for: deletedKey)
-            sharedData.threadLedger.clearSession(deletedKey, at: now())
+            markAuthoritativeMessageReconcile(for: deletedKey); sharedData.threadLedger.clearSession(deletedKey, at: now())
+            apiClient?.invalidateResponseCacheSoon(forMutationPath: "/follow-ups")
             messagesBySessionKey.removeValue(forKey: deletedKey)
             cachePlaceholderIdsBySessionKey.removeValue(forKey: deletedKey)
             serverConfirmedSessions.insert(deletedKey)
@@ -818,8 +818,8 @@ extension AppStore {
         do {
             try await client.resetSession(workspaceJid: wsJid, sessionId: sid)
             guard scope.isActive else { return }
-            markAuthoritativeMessageReconcile(for: key)
-            sharedData.threadLedger.clearSession(key, at: now())
+            markAuthoritativeMessageReconcile(for: key); sharedData.threadLedger.clearSession(key, at: now())
+            apiClient?.invalidateResponseCacheSoon(forMutationPath: "/follow-ups")
             if !queued.isEmpty {
                 pendingOutgoing = pendingOutgoing.filter { $0.value.sessionKey != key }
                 persistPendingOutbox()

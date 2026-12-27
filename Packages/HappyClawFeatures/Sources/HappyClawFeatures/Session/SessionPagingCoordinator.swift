@@ -155,6 +155,11 @@ struct SessionPagingBookkeeping {
     /// Monotonic identity epoch per session key bumped on removal so in-flight turn-trace /
     /// hydration requests from a removed session cannot repopulate a same-ID recreated session.
     var sessionIdentityEpochByKey: [String: Int] = [:]
+    /// Authoritative `(deliveryStatus, deliveryMode)` saved whenever `keepingAcceptedPromotions`
+    /// overlays a local `"promoting"` status onto a non-promoting server follow-up row. Absent
+    /// when the server itself confirmed `"promoting"`, so failed-action cleanup never overwrites
+    /// server-confirmed promotion state.
+    var overlaidFollowUpAuthoritativeState: [String: (status: String, mode: String)] = [:]
 }
 
 /// A workspace's in-flight next-page request. Shared across windows: a second caller awaits it

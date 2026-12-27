@@ -244,13 +244,16 @@ enum TurnTraceAndFollowUpsCoordinator {
                         for: key
                     )
                 } else if effectiveAction == .steer || effectiveAction == .interruptAndRun {
-                    clearStuckPromotingOverlay(messageId: messageId, for: key, store: store)
+                    clearStuckPromotingOverlay(promotionKey: promotionKey, messageId: messageId, for: key, store: store)
                 }
                 await loadFollowUps(for: key, store: store)
                 guard scope.isActive,
                       (store.sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return false }
                 store.showToast(response.message ?? response.error ?? "排队消息操作失败")
                 return false
+            }
+            if let promotionKey {
+                store.sessionPaging.overlaidFollowUpAuthoritativeState.removeValue(forKey: promotionKey)
             }
             await loadFollowUps(for: key, store: store)
             guard scope.isActive,
@@ -271,7 +274,7 @@ enum TurnTraceAndFollowUpsCoordinator {
                     for: key
                 )
             } else if effectiveAction == .steer || effectiveAction == .interruptAndRun {
-                clearStuckPromotingOverlay(messageId: messageId, for: key, store: store)
+                clearStuckPromotingOverlay(promotionKey: promotionKey, messageId: messageId, for: key, store: store)
             }
             store.showToast(error.localizedDescription)
             await loadFollowUps(for: key, store: store)
@@ -281,8 +284,12 @@ enum TurnTraceAndFollowUpsCoordinator {
         }
     }
 
-    private static func clearStuckPromotingOverlay(messageId: String, for key: String, store: AppStore) {
-        guard var list = store.followUpsBySessionKey[key],
+    private static func clearStuckPromotingOverlay(promotionKey: String?, messageId: String, for key: String, store: AppStore) {
+        // Only strip our local overlay when `keepingAcceptedPromotions` actually overlaid a
+        // non-promoting authoritative server row; preserve server-confirmed `"promoting"` rows.
+        guard let promotionKey,
+              let authoritative = store.sessionPaging.overlaidFollowUpAuthoritativeState.removeValue(forKey: promotionKey),
+              var list = store.followUpsBySessionKey[key],
               let idx = list.firstIndex(where: { $0.id == messageId && $0.deliveryStatus == "promoting" }) else {
             return
         }
@@ -290,7 +297,7 @@ enum TurnTraceAndFollowUpsCoordinator {
         list[idx] = QueuedFollowUp(
             id: item.id, chatJid: item.chatJid, sender: item.sender, senderName: item.senderName,
             content: item.content, timestamp: item.timestamp,
-            deliveryStatus: "queued", deliveryMode: item.deliveryMode,
+            deliveryStatus: authoritative.status, deliveryMode: authoritative.mode,
             deliveryUpdatedAt: item.deliveryUpdatedAt, attachments: item.attachments
         )
         store.followUpsBySessionKey[key] = list

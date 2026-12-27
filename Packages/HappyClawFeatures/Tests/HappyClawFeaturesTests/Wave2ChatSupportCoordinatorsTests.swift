@@ -806,7 +806,11 @@ struct Wave2ChatSupportCoordinatorsTests {
         let ok2 = await ait2.next() ?? false
         t2.cancel(); w2.cancel(); arrived2.continuation.finish()
         try #require(ok2)
-        SocketEventProjector(store: store).applyCommittedSocketEvent(.messageDeleted(chatJid: key, messageId: "unrelated-history-msg"))
+        // High-volume (300) unrelated `.messageDeleted` events during a pending cancel must NOT
+        // suppress rollback when the cancel POST fails (#3).
+        for idx in 0..<300 {
+            SocketEventProjector(store: store).applyCommittedSocketEvent(.messageDeleted(chatJid: key, messageId: "unrelated-history-\(idx)"))
+        }
         release2.continuation.finish()
         _ = await action2.value
         #expect(store.followUpsBySessionKey[key]?.map(\.id) == ["fu-ws-gone"])
@@ -882,6 +886,43 @@ struct Wave2ChatSupportCoordinatorsTests {
         _ = await promoteTask.value
         #expect(store.followUpsBySessionKey[key]?.first?.content == "edited on server")
         #expect(store.followUpsBySessionKey[key]?.first?.deliveryStatus == "queued")
+        #expect(store.followUpsBySessionKey[key]?.first?.deliveryMode == "queue")
+
+        // Server-confirmed `"promoting"` broadcast followed by HTTP timeout must NOT revert `"promoting"` to `"queued"` (#1).
+        let started5 = AsyncStream.makeStream(of: Void.self)
+        let release5 = AsyncStream.makeStream(of: Void.self)
+        defer { started5.continuation.finish(); release5.continuation.finish() }
+        store.followUpsBySessionKey[key] = [queued]
+        transport.statusBodyHandler = { request in
+            if request.httpMethod == "POST" {
+                started5.continuation.yield(())
+                for await _ in release5.stream { break }
+                throw URLError(.timedOut)
+            }
+            return (500, #"{"error":"reload failed"}"#)
+        }
+        let promoteTask5 = Task { await Traces.actOnFollowUp(messageId: "fu-ws-gone", action: .steer, sessionKey: key, store: store) }
+        let arrived5 = AsyncStream.makeStream(of: Bool.self)
+        let w5 = Task { var it = started5.stream.makeAsyncIterator(); arrived5.continuation.yield(await it.next() != nil) }
+        let t5 = DispatchWorkItem { arrived5.continuation.yield(false) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5), execute: t5)
+        var ait5 = arrived5.stream.makeAsyncIterator()
+        let ok5 = await ait5.next() ?? false
+        t5.cancel(); w5.cancel(); arrived5.continuation.finish()
+        try #require(ok5)
+
+        let serverConfirmedPromoting = QueuedFollowUp(
+            id: "fu-ws-gone", chatJid: key, sender: "u1", senderName: "Me",
+            content: "queued item", timestamp: "2026-12-28T00:00:00Z",
+            deliveryStatus: "promoting", deliveryMode: "steer"
+        )
+        SocketEventProjector(store: store).applyCommittedSocketEvent(
+            .followUpUpdate(chatJid: key, items: [serverConfirmedPromoting], transition: nil)
+        )
+        release5.continuation.finish()
+        _ = await promoteTask5.value
+        #expect(store.followUpsBySessionKey[key]?.first?.deliveryStatus == "promoting")
+        #expect(store.followUpsBySessionKey[key]?.first?.deliveryMode == "steer")
     }
 
     @Test func inFlightTurnTraceCannotRepopulateRemovedAndRecreatedSession() async throws {

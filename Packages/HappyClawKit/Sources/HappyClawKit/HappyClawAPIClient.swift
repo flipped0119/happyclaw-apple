@@ -1096,6 +1096,7 @@ public actor HappyClawAPIClient {
         if path.hasPrefix("/api/auth") { clearResponseCache(); return }
         let matchesPath: (String) -> Bool = { key in
             if path.contains("/follow-ups") { return key.contains("/follow-ups") }
+            if path.contains("/reset-session") { return key.contains("/api/groups") || key.contains("/follow-ups") }
             if path.contains("/model-selection") { return key.contains("/model-selection") || key.contains("/model-options") }
             if path.contains("/files") { return key.contains("/files") }
             if path.hasPrefix("/api/groups") {
@@ -1114,14 +1115,8 @@ public actor HappyClawAPIClient {
         }
         cacheGeneration &+= 1
         for key in inFlightGets.keys.filter(matchesPath) { inFlightGets.removeValue(forKey: key) }
-        for key in responseCache.keys.filter(matchesPath) {
-            responseCache.removeValue(forKey: key)
-            responseCacheOrder.removeAll { $0 == key }
-        }
-        for key in etagCache.keys.filter(matchesPath) {
-            etagCache.removeValue(forKey: key)
-            etagCacheOrder.removeAll { $0 == key }
-        }
+        for key in responseCache.keys.filter(matchesPath) { responseCache.removeValue(forKey: key); responseCacheOrder.removeAll { $0 == key } }
+        for key in etagCache.keys.filter(matchesPath) { etagCache.removeValue(forKey: key); etagCacheOrder.removeAll { $0 == key } }
     }
 
     private static func isTransientNetworkError(_ error: URLError) -> Bool {

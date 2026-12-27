@@ -12,7 +12,9 @@ extension AppStore {
     }
 
     func endFollowUpPromotion(_ key: String?) {
-        if let key { sharedData.promotedFollowUpAt[key] = nil }
+        if let key {
+            sharedData.promotedFollowUpAt[key] = nil
+        }
     }
 
     static func promotionKey(chatJid: String, messageId: String) -> String {
@@ -32,10 +34,21 @@ extension AppStore {
         }
         // Only reassign when something was dropped, so frequent queue pushes don't invalidate observers.
         if kept.count != marks.count { sharedData.promotedFollowUpAt = kept }
+        sessionPaging.overlaidFollowUpAuthoritativeState = sessionPaging.overlaidFollowUpAuthoritativeState.filter {
+            kept[$0.key] != nil
+        }
         return items.map { item in
-            guard item.deliveryStatus != "promoting",
-                  let mark = kept[Self.promotionKey(chatJid: chatJid, messageId: item.id)]
-            else { return item }
+            let pKey = Self.promotionKey(chatJid: chatJid, messageId: item.id)
+            if item.deliveryStatus == "promoting" {
+                // Server itself confirmed `"promoting"`: clear any local-overlay baseline.
+                sessionPaging.overlaidFollowUpAuthoritativeState.removeValue(forKey: pKey)
+                return item
+            }
+            guard let mark = kept[pKey] else { return item }
+            sessionPaging.overlaidFollowUpAuthoritativeState[pKey] = (
+                status: item.deliveryStatus,
+                mode: item.deliveryMode
+            )
             return QueuedFollowUp(
                 id: item.id, chatJid: item.chatJid, sender: item.sender, senderName: item.senderName,
                 content: item.content, timestamp: item.timestamp, deliveryStatus: "promoting",
