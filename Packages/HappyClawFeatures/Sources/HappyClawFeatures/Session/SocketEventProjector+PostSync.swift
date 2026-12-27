@@ -1,0 +1,242 @@
+import Foundation
+import HappyClawCore
+import HappyClawDiagnostics
+import HappyClawKit
+import HappyClawSession
+
+@MainActor
+extension SocketEventProjector {
+    /// Low-latency post-completion sync:
+    /// 1. Pass 0 runs in an independent `socketSyncTasks` entry (never cancelled by a racing WS
+    ///    `new_message`) and fires `/messages`, `/follow-ups`, and `/context-usage` concurrently,
+    ///    applying `/messages` first for minimal latency while still completing `/follow-ups` and
+    ///    `/context-usage` updates.
+    /// 2. Only the delayed retry loop lives in `postCompletionRetryTasksBySessionKey[chatJid]`, so
+    ///    an incoming terminal WS `new_message` cancels redundant retry polling without aborting
+    ///    Pass 0's `/follow-ups` or `/context-usage` refresh.
+    func schedulePostCompletionSync(for chatJid: String, scope: AccountTaskScope? = nil) {
+        let scope = scope ?? store.taskScope
+        guard let client = store.apiClient else { return }
+        let (wsJid, sid) = SessionAddress.split(chatJid)
+        guard let sid else { return }
+
+        let startingReplyGen = store.completedReplyGenerationBySessionKey[chatJid, default: 0]
+        let startingPersistedAssistantId = latestPersistedTerminalAssistantMessageId(for: chatJid)
+
+        // Keep only the fetch fences across suspension, so the task cannot keep its store alive.
+        @MainActor
+        func beginFetch(_ store: AppStore?) -> (UInt64, ThreadStateLedger.FetchTicket)? {
+            guard let store, scope.isActive, store.apiClient === client else { return nil }
+            let generation = store.currentLiveMessageGen(for: chatJid)
+            let ticket = store.sharedData.threadLedger.beginFetch(for: chatJid, at: store.now())
+            return (generation, ticket)
+        }
+
+        @MainActor
+        func applyMessagesPage(
+            _ page: (messages: [ChatMessage], hasMore: Bool)?, to store: AppStore?,
+            startedAtLiveGen: UInt64,
+            ticket: ThreadStateLedger.FetchTicket
+        ) {
+            guard let store, let page, scope.isActive, store.apiClient === client else { return }
+            _ = SocketEventProjector(store: store).reconcileLatestMessagesPage(
+                fresh: page.messages, hasMore: page.hasMore, for: chatJid,
+                startedAtLiveGen: startedAtLiveGen, ticket: ticket
+            )
+        }
+
+        @MainActor
+        func applyFollowUps(_ rawItems: [QueuedFollowUp]?, to store: AppStore?) {
+            guard let store, let rawItems, scope.isActive, store.apiClient === client else { return }
+            store.followUpsBySessionKey[chatJid] = store.keepingAcceptedPromotions(rawItems, chatJid: chatJid)
+            SocketEventProjector(store: store).syncFollowUpContentIntoMessages(chatJid: chatJid, items: store.followUpsBySessionKey[chatJid] ?? [])
+        }
+
+        @MainActor
+        func isSettled(_ store: AppStore?) -> Bool {
+            guard let store else { return true }
+            if store.completedReplyGenerationBySessionKey[chatJid, default: 0] != startingReplyGen {
+                return true
+            }
+            if store.syntheticReplyIdBySessionKey[chatJid] != nil {
+                return false
+            }
+            return SocketEventProjector(store: store).latestPersistedTerminalAssistantMessageId(for: chatJid) != startingPersistedAssistantId
+        }
+
+        // Pass 0: tracked under `store.taskScope` & `store.socketSyncTasks` so only session close cancels it.
+        let pass0TaskId = UUID()
+        let pass0Task = store.taskScope.spawn { [weak store = self.store] in
+            defer { store?.socketSyncTasks.removeValue(forKey: pass0TaskId) }
+            guard let (pass0LiveGen, pass0Ticket) = beginFetch(store) else { return }
+
+            async let pageTask = try? client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid)
+            async let followUpsTask = try? client.fetchFollowUps(chatJid: chatJid)
+            async let contextTask = try? client.fetchContextUsage(workspaceJid: wsJid, sessionId: sid)
+
+            applyMessagesPage(await pageTask, to: store, startedAtLiveGen: pass0LiveGen, ticket: pass0Ticket)
+            applyFollowUps(await followUpsTask, to: store)
+            if let ctx = await contextTask, let store, scope.isActive, store.apiClient === client {
+                store.contextUsageBySessionKey[chatJid] = ctx
+            }
+        }
+        store.socketSyncTasks[pass0TaskId] = pass0Task
+
+        // Delayed retry loop: cancelled immediately when WS `new_message` settles the reply.
+        store.postCompletionRetryTasksBySessionKey.removeValue(forKey: chatJid)?.cancel()
+        store.postCompletionRetryTasksBySessionKey[chatJid] = store.taskScope.spawnKeyed("post-completion:\(chatJid)") { [weak store = self.store] in
+            defer {
+                if !Task.isCancelled {
+                    store?.postCompletionRetryTasksBySessionKey[chatJid] = nil
+                }
+            }
+
+            await pass0Task.value
+            guard scope.isActive, store?.apiClient === client, !isSettled(store),
+                  let delays = store?.completionSyncDelays else { return }
+
+            // Bounded follow-up passes when `run_finished` raced ahead of DB write / WS `new_message`.
+            for delay in delays {
+                try? await Task.sleep(for: delay)
+                guard scope.isActive, store?.apiClient === client, !isSettled(store),
+                      let (retryLiveGen, retryTicket) = beginFetch(store) else { return }
+
+                async let retryPage = try? client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid)
+                async let retryFollowUps = try? client.fetchFollowUps(chatJid: chatJid)
+                applyMessagesPage(await retryPage, to: store, startedAtLiveGen: retryLiveGen, ticket: retryTicket)
+                applyFollowUps(await retryFollowUps, to: store)
+                if isSettled(store) { return }
+            }
+        }
+    }
+
+    func reconcileIncomingMessage(_ message: ChatMessage, in key: String) {
+        // A tagged echo can advance the outbox even for a duplicate or local row.
+        store.reconcilePendingEcho(message)
+        let result = ChatMessageReconciler.reconcileIncomingMessage(
+            message, into: store.messagesBySessionKey[key] ?? [],
+            currentSyntheticReplyId: store.syntheticReplyIdBySessionKey[key],
+            pendingOutgoing: store.pendingOutgoing, sessionKey: key, currentUserId: store.currentUser?.id
+        )
+        if let replacement = result.replacedErrorId { applyErrorIDReplacements([replacement]) }
+        applyTracking(result.syntheticReplyIdUpdate, result.unmatchedAssistantMessageIdUpdate, for: key)
+        switch result.outboxAction {
+        case .none: break
+        case let .acknowledge(id): store.acknowledgePendingMessage(id)
+        case let .hideUntaggedEcho(id): store.pendingOutgoing[id]?.hiddenByTextEcho = true
+        }
+        store.messagesBySessionKey[key] = result.messages
+        store.schedulePersistCachedMessages(for: key)
+    }
+
+    func reconcileAgentReply(chatJid key: String, text: String, runId: String?, steps: [StreamingStep]?) {
+        let result = ChatMessageReconciler.reconcileAgentReply(
+            chatJid: key, text: text, runId: runId, steps: steps, into: store.messagesBySessionKey[key] ?? [],
+            unmatchedAssistantMessageId: store.unmatchedAssistantMessageIdBySessionKey[key]
+        )
+        if let replacement = result.replacedErrorId { applyErrorIDReplacements([replacement]) }
+        store.messagesBySessionKey[key] = result.messages
+        applyTracking(result.syntheticReplyIdUpdate, result.unmatchedAssistantMessageIdUpdate, for: key)
+        if result.shouldPersistCache { store.schedulePersistCachedMessages(for: key) }
+        if result.shouldRecordLiveArrival {
+            let message = result.syntheticMessage
+            store.recordLiveMessageArrival(id: message.id, sendKey: message.sendKey, for: key)
+        }
+    }
+
+    private func applyTracking(
+        _ synthetic: ChatMessageReconciler.FieldUpdate<String>,
+        _ unmatched: ChatMessageReconciler.FieldUpdate<String>, for key: String
+    ) {
+        switch synthetic {
+        case .unchanged: break
+        case .set(let id): store.syntheticReplyIdBySessionKey[key] = id
+        case .clear: store.syntheticReplyIdBySessionKey[key] = nil
+        }
+        switch unmatched {
+        case .unchanged: break
+        case .set(let id): store.unmatchedAssistantMessageIdBySessionKey[key] = id
+        case .clear: store.unmatchedAssistantMessageIdBySessionKey[key] = nil
+        }
+    }
+
+    /// Reconciles an authoritative latest message page from the server (`/hydrate` or `/messages`)
+    /// through `ThreadStateLedger.reconcileSnapshot` (timestamp recency fence + out-of-order
+    /// `FetchTicket` rejection + tombstone & live-write protection).
+    @discardableResult
+    func reconcileLatestMessagesPage(
+        fresh: [ChatMessage],
+        hasMore: Bool,
+        for key: String,
+        startedAtLiveGen: UInt64? = nil,
+        ticket: ThreadStateLedger.FetchTicket? = nil
+    ) -> [ChatMessage] {
+        let rawExisting = store.messagesBySessionKey[key] ?? []
+        let inFlightLiveIds: Set<String>
+        if let startedAtLiveGen {
+            let arrivals = store.sharedData.liveMessageArrivalGenBySessionKey[key] ?? [:]
+            inFlightLiveIds = Set(arrivals.compactMap { $0.value > startedAtLiveGen ? $0.key : nil })
+        } else {
+            inFlightLiveIds = Set(store.recentWebSocketMessageIdsBySessionKey[key] ?? [])
+        }
+        let now = store.now()
+        let result = ChatMessageReconciler.reconcileLatestMessagesPage(
+            fresh: fresh, hasMore: hasMore, existing: rawExisting, sessionKey: key,
+            ledger: &store.sharedData.threadLedger, requestedAt: ticket?.requestedAt ?? now, now: now,
+            ticket: ticket, placeholderIds: store.cachePlaceholderIdsBySessionKey[key] ?? [],
+            activeSyntheticId: store.syntheticReplyIdBySessionKey[key],
+            unmatchedAssistantMessageId: store.unmatchedAssistantMessageIdBySessionKey[key],
+            recentWebSocketMessageIds: store.recentWebSocketMessageIdsBySessionKey[key] ?? [],
+            inFlightLiveIds: inFlightLiveIds, previousHasMore: store.hasMoreMessagesBySessionKey[key]
+        )
+        guard !result.isStale else { return rawExisting }
+        applyErrorIDReplacements(result.replacedErrorIds)
+        for message in fresh { store.reconcilePendingEcho(message) }
+        let lost = result.lostMessages
+        if !lost.isEmpty {
+            HCDiagnosticSink.record(category: .websocket, level: .warning, title: "ThreadStateLedger VanishGuard triggered",
+                                    detail: "session=\(key) lost=\(lost.map(\.id).joined(separator: ","))")
+        }
+
+        store.markAuthoritativeMessageReconcile(for: key)
+        store.cachePlaceholderIdsBySessionKey.removeValue(forKey: key)
+        store.serverConfirmedSessions.insert(key)
+        store.recentWebSocketMessageIdsBySessionKey[key] = result.nextRecentWebSocketMessageIds
+        if result.shouldClearSyntheticReplyId { store.syntheticReplyIdBySessionKey[key] = nil }
+        if result.shouldClearUnmatchedAssistantMessageId { store.unmatchedAssistantMessageIdBySessionKey[key] = nil }
+        store.messagesBySessionKey[key] = result.messages
+        if result.shouldEnqueuePageCommit && !fresh.isEmpty {
+            store.activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: fresh)
+        }
+        store.hasMoreMessagesBySessionKey[key] = result.nextHasMore
+        switch result.cacheDirective {
+        case .persist:
+            store.persistCachedMessages(for: key)
+        case .evictAndReplaceAll:
+            store.evictCachedMessages(for: key)
+            store.activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: [], replaceAll: true)
+        }
+        return result.messages
+    }
+
+    func mergeMessageLists(
+        fresh: [ChatMessage],
+        existing: [ChatMessage],
+        hasMore: Bool? = nil,
+        sessionKey: String? = nil,
+        inFlightLiveIds: Set<String> = [],
+        hasAuthoritativeLiveGen: Bool = false
+    ) -> [ChatMessage] {
+        for message in fresh { store.reconcilePendingEcho(message) }
+        let result = ChatMessageReconciler.mergeMessageLists(
+            fresh: fresh, existing: existing, hasMore: hasMore, sessionKey: sessionKey,
+            inFlightLiveIds: inFlightLiveIds, hasAuthoritativeLiveGen: hasAuthoritativeLiveGen,
+            ledger: store.sharedData.threadLedger, now: store.now(),
+            recentWebSocketMessageIds: sessionKey.flatMap { store.recentWebSocketMessageIdsBySessionKey[$0] } ?? [],
+            syntheticReplyIdBySessionKey: store.syntheticReplyIdBySessionKey
+        )
+        applyErrorIDReplacements(result.replacedErrorIds)
+        for key in result.clearedSyntheticSessionKeys { store.syntheticReplyIdBySessionKey[key] = nil }
+        return result.messages
+    }
+}
