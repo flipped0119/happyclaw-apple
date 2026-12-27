@@ -83,9 +83,10 @@ struct SocketEventProjector {
                     if let sid { store.markSessionIdleLocally(workspaceJid: wsJid, sessionId: sid) }
                 }
             } else if message.isFromMe {
-                let activeRunId = store.activeRunIdBySessionKey[chatJid]
-                let existingList = store.messagesBySessionKey[chatJid] ?? []
                 let activeReducerSnapshot = store.reducerBySessionKey[chatJid]
+                let activeRunId = store.activeRunIdBySessionKey[chatJid]
+                    ?? (activeReducerSnapshot?.isStreaming == true ? store.sharedData.reducerOwnerRunIdBySessionKey[chatJid] : nil)
+                let existingList = store.messagesBySessionKey[chatJid] ?? []
                 let existingExactMessage = existingList.first(where: { $0.id == message.id })
                 let isHistoricalExactReplay: Bool = {
                     guard let existing = existingExactMessage else { return false }
@@ -209,6 +210,7 @@ struct SocketEventProjector {
                     reducer.reset()
                     store.reducerBySessionKey[chatJid] = reducer
                     store.activeRunIdBySessionKey[chatJid] = nil
+                    store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: chatJid)
                     store.runnerStates[chatJid] = "idle"
                     let (wsJid, sid) = SessionAddress.split(chatJid)
                     if let sid { store.markSessionIdleLocally(workspaceJid: wsJid, sessionId: sid) }
@@ -352,6 +354,7 @@ struct SocketEventProjector {
                                 workflowRuns: reducer.workflowRuns.isEmpty ? nil : reducer.workflowRuns
                             )
                             reducer.reset()
+                            store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: key)
                         }
                         store.reducerBySessionKey[key] = reducer
                     }
@@ -444,6 +447,7 @@ struct SocketEventProjector {
                 )
             }
             reducer.reset()
+            store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: chatJid)
             store.reducerBySessionKey[chatJid] = reducer
         case let .runFinished(chatJid, runId):
             if let runId,
@@ -457,8 +461,9 @@ struct SocketEventProjector {
             store.flushPendingStreamDeltas(for: chatJid)
             store.stoppingSessionKeys.remove(chatJid)
             invalidateInterruptFallback(for: chatJid)
-            let effectiveRunId = (runId?.isEmpty == false) ? runId : store.activeRunIdBySessionKey[chatJid]
+            let effectiveRunId = (runId?.isEmpty == false) ? runId : (store.activeRunIdBySessionKey[chatJid] ?? store.sharedData.reducerOwnerRunIdBySessionKey[chatJid])
             store.activeRunIdBySessionKey[chatJid] = nil
+            store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: chatJid)
             if store.runnerStates[chatJid] != "idle" { store.runnerStates[chatJid] = "idle" }
             let (finishedWsJid, finishedSid) = SessionAddress.split(chatJid)
             if let finishedSid { store.markSessionIdleLocally(workspaceJid: finishedWsJid, sessionId: finishedSid) }
@@ -513,6 +518,8 @@ struct SocketEventProjector {
             store.runnerStates[chatJid] = "idle"
             store.flushPendingStreamDeltas(for: chatJid)
             let runId = store.activeRunIdBySessionKey.removeValue(forKey: chatJid)
+                ?? store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: chatJid)
+            store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: chatJid)
             var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             reducer.fail(at: store.now().timeIntervalSince1970 * 1000)
             let errorWorkflowRuns: [WorkflowRunSnapshot]?
@@ -553,12 +560,13 @@ struct SocketEventProjector {
     func startRun(chatJid: String, runId: String?) {
         let reducerIsCurrentlyStreaming = store.reducerBySessionKey[chatJid]?.isStreaming == true
         let previous = store.activeRunIdBySessionKey[chatJid]
-            ?? (reducerIsCurrentlyStreaming ? store.sharedData.systemLastRunIDs[chatJid] : nil)
+            ?? (reducerIsCurrentlyStreaming ? store.sharedData.reducerOwnerRunIdBySessionKey[chatJid] : nil)
         if let runId, !runId.isEmpty, store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true { return }
         store.flushPendingStreamDeltas(for: chatJid)
         var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
         if let runId, !runId.isEmpty {
             store.activeRunIdBySessionKey[chatJid] = runId
+            store.sharedData.reducerOwnerRunIdBySessionKey[chatJid] = runId
             var recent = store.startedRunIdsBySessionKey[chatJid, default: []]
             recent.append(runId)
             store.startedRunIdsBySessionKey[chatJid] = Array(recent.suffix(8))

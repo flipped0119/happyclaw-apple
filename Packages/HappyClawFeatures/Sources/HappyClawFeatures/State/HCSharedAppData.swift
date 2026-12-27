@@ -229,6 +229,10 @@ final class HCSharedAppData {
     var sendingSessionKeys: Set<String> = []
     var stagingSessionKeys: Set<String> = []
     var stoppingSessionKeys: Set<String> = []
+    /// Server-issued `runId` owning the currently streaming reducer for each session (never a
+    /// synthetic UUID). Retained across queued-only `active_run_snapshot` frames until the reducer
+    /// itself is reset, so delayed replies and queued transitions never misattribute executions.
+    @ObservationIgnored var reducerOwnerRunIdBySessionKey: [String: String] = [:]
     var interruptFallbackTasks: [String: Task<Void, Never>] = [:]
     /// Monotonic per-session generation scoping independent workflow interrupt fallback tasks to
     /// the exact interrupted execution so a delayed task from run A never mutates run B.

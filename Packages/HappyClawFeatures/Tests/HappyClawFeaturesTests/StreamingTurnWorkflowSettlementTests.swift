@@ -635,4 +635,64 @@ struct StreamingTurnWorkflowSettlementTests {
         #expect(enrichedC.workflowRuns?.first?.phases.first?.detail == "Rich live phase")
         #expect(!scene.activeMessages.contains(where: { $0.id == "reply-run-wfc" }))
     }
+
+    @Test("Late real runId adoption keeps untagged live workflow intact, queued reconnect preserves ownership for delayed replies, and REST-first prefers exact deliveryRunId")
+    func lateRunIdAdoptionQueuedDelayedReplyAndExactDeliveryMatch() throws {
+        let (store, scene, defaults, suite) = try makeScene()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // 1. Untagged start (runId == nil) + workflow followed by first real runId adopts it without resetting
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: nil))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-adopt", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-adopt", workflowName: "adopt", summary: "Working", status: "running")
+            )
+        ))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: "Adopted", runId: "run-real-1")
+        ))
+        store.flushAllPendingStreamDeltas()
+        #expect(scene.activeWorkflowRuns.first?.taskId == "wf-adopt")
+        #expect(!scene.activeMessages.contains(where: { $0.id.hasPrefix("reply-") }))
+
+        // 2. Queued-only reconnect snapshot followed by delayed reply for earlier synthetic A keeps B streaming
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-real-2"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-real-2", runId: "run-real-2", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-real-2", workflowName: "wf2", summary: "Run 2", status: "running")
+            )
+        ))
+        store.handleSocketEvent(.activeRunSnapshot(runs: [], queuedChatJids: [key], usageLimitWaits: []))
+        let delayedReal1 = ChatMessage(
+            id: "msg-real-1", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Adopted", timestamp: "2026-12-28T00:55:00Z", isFromMe: true
+        )
+        store.handleSocketEvent(.newMessage(chatJid: key, message: delayedReal1))
+        #expect(scene.activeReducer.isStreaming == true)
+        #expect(scene.activeWorkflowRuns.first?.taskId == "wf-real-2")
+        #expect(scene.activeMessages.first(where: { $0.id == "msg-real-1" })?.workflowRuns?.first?.taskId == "wf-adopt")
+
+        // 3. REST-first settlement prefers exact deliveryRunId match over later untagged identical-text row
+        let taggedExact = ChatMessage(
+            id: "msg-exact", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Same text", timestamp: "2026-12-28T01:00:00Z", isFromMe: true,
+            deliveryRunId: "run-exact"
+        )
+        let untaggedLater = ChatMessage(
+            id: "msg-untagged", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Same text", timestamp: "2026-12-28T01:00:01Z", isFromMe: true
+        )
+        let reconciled = ChatMessageReconciler.reconcileAgentReply(
+            chatJid: key, text: "Same text", runId: "run-exact", steps: nil,
+            workflowRuns: [WorkflowRunSnapshot(taskId: "wf-exact", summary: "Done", status: "completed")],
+            into: [taggedExact, untaggedLater], unmatchedAssistantMessageId: nil
+        )
+        #expect(reconciled.messages.first(where: { $0.id == "msg-exact" })?.workflowRuns?.first?.taskId == "wf-exact")
+        #expect(reconciled.messages.first(where: { $0.id == "msg-untagged" })?.workflowRuns == nil)
+    }
 }

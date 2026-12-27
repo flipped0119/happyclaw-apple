@@ -210,6 +210,7 @@ extension SocketEventProjector {
                 )
             }
             reducer.reset()
+            store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: key)
             store.reducerBySessionKey[key] = reducer
         } else if let savedFrozenWorkflows, !savedFrozenWorkflows.runs.isEmpty {
             // Even if frozen `AppStore.scheduleInterruptFallback` already reset the reducer on a

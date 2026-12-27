@@ -401,13 +401,39 @@ public enum ChatMessageReconciler: Sendable {
         // REST-first settlement: if REST already persisted a matching terminal assistant row
         // after the last user message before `run_finished` / `agent_reply` arrived, merge
         // directly into that persisted row instead of appending a throwaway synthetic.
+        // Prefer exact deliveryRunId/turnId matches before unique workflow/content fallbacks.
         let lastUserIndex = list.lastIndex(where: { !$0.isFromMe }) ?? -1
-        if let persistedIndex = list.indices.last(where: { idx in
+        let tailPersistedIndices = list.indices.filter { idx in
             idx > lastUserIndex
                 && !list[idx].id.hasPrefix("reply-")
                 && Self.canReplaceSyntheticReply(synthetic: synthetic, incoming: list[idx])
-                && messagesRepresentSameAssistantReply(list[idx], synthetic)
-        }) {
+        }
+        let matchedPersistedIndex: Int? = {
+            if let sRun = synthetic.deliveryRunId, !sRun.isEmpty,
+               let idx = tailPersistedIndices.last(where: { list[$0].deliveryRunId == sRun }) {
+                return idx
+            }
+            if let sTurn = synthetic.turnId, !sTurn.isEmpty,
+               let idx = tailPersistedIndices.last(where: { list[$0].turnId == sTurn }) {
+                return idx
+            }
+            if let sRuns = synthetic.workflowRuns, !sRuns.isEmpty {
+                let wfMatches = tailPersistedIndices.filter { idx in
+                    guard let pRuns = list[idx].workflowRuns, !pRuns.isEmpty else { return false }
+                    return HCWorkflowProjection.hasCompatibleWorkflowMatch(pRuns, sRuns)
+                }
+                if wfMatches.count == 1 { return wfMatches[0] }
+            }
+            let sTrimmed = synthetic.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !sTrimmed.isEmpty {
+                let contentMatches = tailPersistedIndices.filter { idx in
+                    list[idx].content.trimmingCharacters(in: .whitespacesAndNewlines) == sTrimmed
+                }
+                if contentMatches.count == 1 { return contentMatches[0] }
+            }
+            return nil
+        }()
+        if let persistedIndex = matchedPersistedIndex {
             let persistedId = list[persistedIndex].id
             list[persistedIndex] = mergeMessage(incoming: list[persistedIndex], existing: synthetic)
             return AgentReplyReconciliationResult(
