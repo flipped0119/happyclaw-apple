@@ -1108,15 +1108,41 @@ struct SocketEventProjectorTests {
         #expect(!SessionPagingCoordinator.hasConfirmedCompleteSessionList(store: store, in: wsJid))
         #expect(Set((try await localStore.reader.fetchSessions()).map(\.session.id)).contains("existing-cached"))
 
-        // 2g. WS removal clears previous conversation messages/ledger before same-ID recreation (#3).
+        // 2g. Underreported total (`total: 1` for 2 distinct rows, `hasMore: false`) must NOT authorize replacement (#7).
+        transport.statusBodyHandler = { request in
+            if request.url?.path.hasSuffix("/agents") == true {
+                return (200, """
+                {"agents":[
+                  {"id":"u-1","name":"U1","kind":"conversation","status":"idle","created_at":"2026-12-28T00:01:00Z"},
+                  {"id":"u-2","name":"U2","kind":"conversation","status":"idle","created_at":"2026-12-28T00:02:00Z"}
+                ],"total":1,"hasMore":false}
+                """)
+            }
+            return (200, #"{"messages":[],"hasMore":false,"items":[]}"#)
+        }
+        await store.refreshSessions(workspaceJid: wsJid)
+        await router.drainPendingWrites()
+        #expect(!SessionPagingCoordinator.hasConfirmedCompleteSessionList(store: store, in: wsJid))
+        #expect(Set((try await localStore.reader.fetchSessions()).map(\.session.id)).contains("existing-cached"))
+
+        // 2h. WS removal clears conversation messages, follow-ups, active runs, and turn traces before recreation (#4).
         let doomedKey = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: "active-conv")
         store.messagesBySessionKey[doomedKey] = [
             ChatMessage(id: "old-msg", chatJid: doomedKey, sender: "u1", senderName: "Me", content: "secret", timestamp: "2026-12-28T00:10:00Z", isFromMe: false)
         ]
+        store.followUpsBySessionKey[doomedKey] = [
+            QueuedFollowUp(id: "fq-1", chatJid: doomedKey, sender: "u1", senderName: "Me", content: "q", timestamp: "2026-12-28T00:10:00Z", deliveryStatus: "queued", deliveryMode: "queue")
+        ]
+        store.activeRunIdBySessionKey[doomedKey] = "run-old"
+        let traceKey = store.turnTraceCacheKey(chatJid: doomedKey, turnId: "t1")
+        store.turnTracesByKey[traceKey] = TurnTraceData(turnId: "t1", thinking: "old", thinkingDurationMs: nil, steps: [])
         SocketEventProjector(store: store).applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
             workspaceJid: wsJid, agentId: "active-conv", status: "idle", resultSummary: "__removed__"
         )))
         #expect(store.messagesBySessionKey[doomedKey] == nil)
+        #expect(store.followUpsBySessionKey[doomedKey] == nil)
+        #expect(store.activeRunIdBySessionKey[doomedKey] == nil)
+        #expect(store.turnTracesByKey[traceKey] == nil)
 
         // 3. Legitimate empty authoritative `/agents` response (`agents: []`, `total: 0`, `hasMore: false`) DOES prune obsolete rows.
         transport.statusBodyHandler = { request in

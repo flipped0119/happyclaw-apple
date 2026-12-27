@@ -200,6 +200,18 @@ extension EventRouter {
 
             switch frame.event {
             case let .newMessage(chatJid, message):
+                // Evaluate session-qualified echo acknowledgement independently of message
+                // insertion deduplication so a message already committed by REST backfill still
+                // clears its durable SQLite outbox entry.
+                if !Self.isEphemeralMessage(message),
+                   message.chatJid == chatJid,
+                   message.isEligibleForOutgoingEchoMatch,
+                   let clientId = message.clientMessageId, !clientId.isEmpty {
+                    let match = LocalOutboxRemoval(sessionKey: chatJid, clientMessageId: clientId)
+                    if !replayOutboxMatches.contains(match) {
+                        replayOutboxMatches.append(match)
+                    }
+                }
                 let alreadyInBackfill = seenBufferedMessageIdsBySession[chatJid]?.contains(message.id) == true
                 let alreadyInStore: Bool
                 if !alreadyInBackfill, let store = localStore {
@@ -224,12 +236,6 @@ extension EventRouter {
                             replaceAll: false
                         )
                     )
-                    if message.chatJid == chatJid, message.isEligibleForOutgoingEchoMatch,
-                       let clientId = message.clientMessageId, !clientId.isEmpty {
-                        replayOutboxMatches.append(
-                            LocalOutboxRemoval(sessionKey: chatJid, clientMessageId: clientId)
-                        )
-                    }
                 }
                 eventsToProject.append(frame.event)
 
@@ -243,12 +249,18 @@ extension EventRouter {
                     sessionId: statusEvent.agentId
                 )
                 if statusEvent.isRemoved {
+                    // Removal is an identity boundary: always cascade-delete pre-removal SQLite
+                    // state (even if recreated later in the same buffer) and discard any earlier
+                    // buffered pre-removal message mutations for this session.
                     replayRecreatedSessionKeys.remove(sessionKey)
+                    replayBatches.removeAll { $0.sessionKey == sessionKey }
+                    replayDeletions.removeAll { $0.sessionKey == sessionKey }
+                    replayOutboxMatches.removeAll { $0.sessionKey == sessionKey }
+                    seenBufferedMessageIdsBySession.removeValue(forKey: sessionKey)
                     if !replayDeletedSessionKeys.contains(sessionKey) {
                         replayDeletedSessionKeys.append(sessionKey)
                     }
                 } else {
-                    replayDeletedSessionKeys.removeAll { $0 == sessionKey }
                     replayRecreatedSessionKeys.insert(sessionKey)
                 }
                 eventsToProject.append(frame.event)

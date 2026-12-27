@@ -138,10 +138,15 @@ struct SocketEventProjector {
                 store.persistCachedMessages(for: chatJid)
             }
             if var queued = store.followUpsBySessionKey[chatJid] {
+                let beforeCount = queued.count
                 queued.removeAll { $0.id == messageId }
                 store.followUpsBySessionKey[chatJid] = queued
+                if queued.count != beforeCount {
+                    noteAuthoritativeFollowUpMutation(for: chatJid)
+                }
+            } else {
+                noteAuthoritativeFollowUpMutation(for: chatJid)
             }
-            noteAuthoritativeFollowUpMutation(for: chatJid)
         case let .messageTrace(chatJid, messageId, turnId):
             scheduleSocketSyncTask { [weak store = self.store] in
                 guard let store, scope.isActive else { return }

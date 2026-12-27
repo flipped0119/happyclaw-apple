@@ -783,6 +783,33 @@ struct Wave2ChatSupportCoordinatorsTests {
         let succeeded = await actionTask.value
         #expect(!succeeded)
         #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
+
+        // Unrelated historical message deletion must NOT suppress rollback of a failed follow-up cancel (#5).
+        let started2 = AsyncStream.makeStream(of: Void.self)
+        let release2 = AsyncStream.makeStream(of: Void.self)
+        defer { started2.continuation.finish(); release2.continuation.finish() }
+        store.followUpsBySessionKey[key] = [queued]
+        transport.statusBodyHandler = { request in
+            if request.httpMethod == "POST" {
+                started2.continuation.yield(())
+                for await _ in release2.stream { break }
+                return (500, #"{"error":"server error"}"#)
+            }
+            return (500, #"{"error":"reload failed"}"#)
+        }
+        let action2 = Task { await Traces.actOnFollowUp(messageId: "fu-ws-gone", action: .cancel, sessionKey: key, store: store) }
+        let arrived2 = AsyncStream.makeStream(of: Bool.self)
+        let w2 = Task { var it = started2.stream.makeAsyncIterator(); arrived2.continuation.yield(await it.next() != nil) }
+        let t2 = DispatchWorkItem { arrived2.continuation.yield(false) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5), execute: t2)
+        var ait2 = arrived2.stream.makeAsyncIterator()
+        let ok2 = await ait2.next() ?? false
+        t2.cancel(); w2.cancel(); arrived2.continuation.finish()
+        try #require(ok2)
+        SocketEventProjector(store: store).applyCommittedSocketEvent(.messageDeleted(chatJid: key, messageId: "unrelated-history-msg"))
+        release2.continuation.finish()
+        _ = await action2.value
+        #expect(store.followUpsBySessionKey[key]?.map(\.id) == ["fu-ws-gone"])
     }
 
     @Test func closedStoreCannotClaimBadgeOwnershipOverReplacement() async throws {
@@ -790,7 +817,8 @@ struct Wave2ChatSupportCoordinatorsTests {
         let badge = RecordingInboxBadge()
         store.badgeAuthorization = badge
         store.pendingBadgeEnabled = true
-        await store.closeAccountSession(reason: .signOut()).value
+        store.taskScope.cancelAll()
+        #expect(!store.taskScope.isActive)
         let replacementSuite = "hc-badge-closed-\(UUID().uuidString)"
         let replacementDefaults = try #require(TestDefaults.suite(named: replacementSuite))
         defer { replacementDefaults.removePersistentDomain(forName: replacementSuite) }
@@ -802,7 +830,7 @@ struct Wave2ChatSupportCoordinatorsTests {
         replacement.badgeAuthorization = badge
         replacement.pendingBadgeEnabled = true
         Inbox.updateLocalBadge(count: 4, store: replacement)
-        // Late update on closed store must NOT bump generation or suppress replacement write.
+        // Late update on genuinely closed scope must NOT bump generation or suppress replacement write.
         Inbox.updateLocalBadge(count: 9, store: store)
         await replacement.badgeUpdateTask?.value
         #expect(badge.counts.last == 4)

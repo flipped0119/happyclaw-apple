@@ -36,7 +36,7 @@ extension AppStore {
                 }
 
                 // Fast path: server returned `sessions_by_group` in the same round trip (1 RTT total).
-                var firstError: String?
+                var firstError: String?, priorityLoaded = false
                 if let bundledSessions {
                     var replaced: Set<String> = []
                     for (jid, sessions) in bundledSessions {
@@ -57,8 +57,7 @@ extension AppStore {
                         let window = try await Self.fetchSessionWindow(client: client, workspaceJid: priorityJid, minimumCount: self.sessionRefreshTarget(in: priorityJid))
                         guard scope.isActive else { return false }
                         if self.applyRefreshedSessionHead(workspaceJid: priorityJid, head: window.sessions, state: window.state, sinceAgentStatusRevision: fetch.revision, headSequence: fetch.headSequence, isAuthoritative: window.isAuthoritative) {
-                            let accepted = SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: priorityJid, rawServerSessions: window.sessions, sinceAgentStatusRevision: fetch.revision)
-                            self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: accepted)
+                            priorityLoaded = window.isAuthoritative; self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: priorityJid, rawServerSessions: window.sessions, sinceAgentStatusRevision: fetch.revision))
                             self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
                             let replaced: Set<String> = (window.isAuthoritative && window.state == nil) ? [priorityJid] : []
                             self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list, workspaceJid: priorityJid, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: prioSync.revision)
@@ -73,7 +72,7 @@ extension AppStore {
                 // SceneSession-persisted UserDefaults when managed by AppEnvironment.
                 var hydratedSessionKeys: Set<String> = []
                 let initialLoadedJids = bundledSessions.map { Set($0.keys).filter { !self.sessionPaging.degradedPagingWorkspaces.contains($0) } }
-                    ?? Set([priorityJid].compactMap { $0 }.filter { !self.sessionPaging.degradedPagingWorkspaces.contains($0) })
+                    ?? (priorityLoaded ? Set([priorityJid].compactMap { $0 }) : [])
                 guard await SceneSession.reconcileSelectionAfterWorkspacesRefresh(
                     store: self,
                     priorityJid: priorityJid,

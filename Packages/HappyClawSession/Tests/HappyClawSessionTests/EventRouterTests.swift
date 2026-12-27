@@ -756,21 +756,28 @@ struct EventRouterTests {
         await router.drainPendingWrites()
         #expect((try await localStore.reader.fetchMessages(sessionKey: sessionKey)).map(\.id) == ["m1"])
 
-        // Blocker #1: Establish cursor=1, then trigger a sequence gap with an `agent_status` removal at seq=5.
+        // Blocker #1 + #2: Establish cursor=1, trigger a sequence gap with a pre-removal message (seq=4),
+        // `agent_status` removal (seq=5), and same-ID recreation (seq=6) — removal acts as an identity
+        // boundary so pre-removal messages are wiped and NOT reinserted after recreation.
         _ = try await router.route(frame: SequencedSocketFrame(seq: 1, streamId: "s1", event: .newMessage(
             chatJid: sessionKey,
             message: ChatMessage(id: "m2", chatJid: sessionKey, sender: "u1", senderName: "Me", content: "seed", timestamp: "2026-12-28T00:01:01Z", isFromMe: false, ingestSequence: 2)
         )))
-        let removeEvent = AgentStatusEvent(workspaceJid: wsJid, agentId: "gap-victim", status: "idle", resultSummary: "__removed__")
-        let gapClass = try await router.route(frame: SequencedSocketFrame(seq: 5, streamId: "s1", event: .agentStatus(removeEvent)))
+        let preRemovalMsg = ChatMessage(id: "m-pre-remove", chatJid: sessionKey, sender: "u1", senderName: "Me", content: "stale", timestamp: "2026-12-28T00:01:02Z", isFromMe: false, ingestSequence: 3)
+        let gapClass = try await router.route(frame: SequencedSocketFrame(seq: 4, streamId: "s1", event: .newMessage(chatJid: sessionKey, message: preRemovalMsg)))
         if case .gap = gapClass {} else { Issue.record("Expected gap classification") }
+        let removeEvent = AgentStatusEvent(workspaceJid: wsJid, agentId: "gap-victim", status: "idle", resultSummary: "__removed__")
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 5, streamId: "s1", event: .agentStatus(removeEvent)))
+        let recreateEvent = AgentStatusEvent(workspaceJid: wsJid, agentId: "gap-victim", status: "running", name: "Reborn")
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 6, streamId: "s1", event: .agentStatus(recreateEvent)))
         _ = try await router.performResyncBackfill(
             sessions: [],
-            fetchPage: { _, _ in ResyncBackfillPage(messages: [], hasMore: false) }
+            fetchPage: { key, _ in ResyncBackfillPage(sessionKey: key, messages: [], hasMore: false) }
         )
         await router.drainPendingWrites()
+        #expect((try await localStore.reader.fetchMessages(sessionKey: sessionKey)).isEmpty)
         #expect((try await localStore.reader.fetchSessions()).first(where: { $0.session.id == "gap-victim" }) == nil)
-        #expect(try await localStore.reader.fetchSyncState().cursor == 5)
+        #expect(try await localStore.reader.fetchSyncState().cursor == 6)
     }
 
     @Test("Pending router removal blocks equal-revision REST upsert and retires completed removal records")

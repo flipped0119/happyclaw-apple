@@ -204,7 +204,7 @@ enum SessionPagingCoordinator {
             // `total` (e.g. overlapping/duplicate pages omitting a row) must never authorize
             // destructive SQLite replacement.
             guard let state = window.state else {
-                let completeAndConsistent = decodingClean && !page.hasMore && collected.count >= maxReportedTotal
+                let completeAndConsistent = decodingClean && !page.hasMore && collected.count == maxReportedTotal
                 return (collected, nil, completeAndConsistent)
             }
             offset += window.sessions.count
@@ -359,13 +359,22 @@ enum SessionPagingCoordinator {
                 store.pinnedSessionsByKey[pinKey] = SyncedSessionPin(pinned: false, pinnedAt: nil, updatedAt: tombstoneTs)
                 store.saveLocalPinnedSessions()
             }
-            // Evict conversation-scoped runtime/cache state for the removed session so a same-ID
-            // recreation never displays the previous conversation or lets an old hydration win.
+            // Evict all conversation-scoped runtime/cache state for the removed session so a
+            // same-ID recreation never displays stale messages, follow-ups, streaming state, or traces.
             let deletedKey = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: event.agentId)
             store.markAuthoritativeMessageReconcile(for: deletedKey)
             store.sharedData.threadLedger.clearSession(deletedKey, at: store.now())
             store.messagesBySessionKey.removeValue(forKey: deletedKey)
             store.cachePlaceholderIdsBySessionKey.removeValue(forKey: deletedKey)
+            store.followUpsBySessionKey.removeValue(forKey: deletedKey)
+            store.reducerBySessionKey.removeValue(forKey: deletedKey)
+            store.activeRunIdBySessionKey.removeValue(forKey: deletedKey)
+            store.runnerStates.removeValue(forKey: deletedKey)
+            store.contextUsageBySessionKey.removeValue(forKey: deletedKey)
+            let tracePrefix = "\(store.identityNamespace)::\(deletedKey)::"
+            store.turnTracesByKey = store.turnTracesByKey.filter { !$0.key.hasPrefix(tracePrefix) }
+            store.turnTraceLoadingKeys = store.turnTraceLoadingKeys.filter { !$0.hasPrefix(tracePrefix) }
+            store.turnTraceFailedKeys = store.turnTraceFailedKeys.filter { !$0.hasPrefix(tracePrefix) }
             store.serverConfirmedSessions.insert(deletedKey)
             store.evictCachedMessages(for: deletedKey)
             if store.appEnvironment == nil, store.selectedWorkspaceJid == jid, store.selectedSessionId == event.agentId {
@@ -373,8 +382,15 @@ enum SessionPagingCoordinator {
             }
             if let env = store.appEnvironment {
                 let scope = store.taskScope
-                scope.spawn { [weak env] in
-                    await env?.handleDeletedSession(workspaceJid: jid, sessionId: event.agentId)
+                let removedRevision = nextRevision
+                scope.spawn { [weak env, weak store] in
+                    guard let env, let store, scope.isActive else { return }
+                    // Guard against same-ID recreation arriving before async scene cleanup executes.
+                    let recreated = store.sessionsByWorkspace[jid]?.contains(where: { $0.id == event.agentId }) == true
+                    if recreated && (store.sessionPaging.agentStatusRevision[jid] ?? 0) > removedRevision {
+                        return
+                    }
+                    await env.handleDeletedSession(workspaceJid: jid, sessionId: event.agentId)
                 }
             }
         } else if !existedBefore {
@@ -416,12 +432,11 @@ enum SessionPagingCoordinator {
             store.sessionPaging.serverConfirmedCompleteWorkspaces.remove(workspaceJid)
         }
         let confirmedIds = serverConfirmedIds ?? Set(sessions.map(\.id))
-        if authoritativeComplete {
-            store.sessionPaging.liveOnlySessionIds.removeValue(forKey: workspaceJid)
-        } else if var liveOnly = store.sessionPaging.liveOnlySessionIds[workspaceJid] {
-            // Never promote unconfirmed WS-only rows to confirmed on terminal or degraded pages;
-            // only IDs actually returned by REST leave `liveOnlySessionIds`.
+        if var liveOnly = store.sessionPaging.liveOnlySessionIds[workspaceJid] {
+            // Only IDs actually confirmed by REST (or discarded from `merged`) leave `liveOnlySessionIds`;
+            // unconfirmed WS-only rows retained across terminal or degraded pages stay live-only.
             liveOnly.subtract(confirmedIds)
+            liveOnly.formIntersection(Set(merged.map(\.id)))
             store.sessionPaging.liveOnlySessionIds[workspaceJid] = liveOnly.isEmpty ? nil : liveOnly
         }
 
