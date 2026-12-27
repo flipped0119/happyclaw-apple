@@ -345,7 +345,11 @@ extension WorkflowRunSnapshot {
             incoming: incoming.agents,
             authoritativeCompletedAt: incomingIsTerminal ? resolvedCompletedAt : nil
         )
-        let resolvedSyntheticallySettled = existing.isSyntheticallySettled && !incomingIsTerminal && !revivingSynthetic
+        let incomingIsAuthoritativeTerminal = incomingIsTerminal && !incoming.isSyntheticallySettled
+        let resolvedSyntheticallySettled = isTerminalStatus(resolvedStatus)
+            && !existingIsTerminal
+            && !incomingIsAuthoritativeTerminal
+            && (existing.isSyntheticallySettled || incoming.isSyntheticallySettled)
         let settledAgents: [WorkflowAgentSnapshot]
         if isTerminalStatus(resolvedStatus) {
             settledAgents = settleAgents(
@@ -353,7 +357,7 @@ extension WorkflowRunSnapshot {
                 terminalAgentState: terminalAgentState(forWorkflowStatus: resolvedStatus),
                 at: resolvedCompletedAt ?? nowMs,
                 inferred: resolvedSyntheticallySettled,
-                replaceInferred: incomingIsTerminal
+                replaceInferred: incomingIsAuthoritativeTerminal
             )
         } else if revivingSynthetic {
             settledAgents = reviveInferredAgents(mergedAgents)

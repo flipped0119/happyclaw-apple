@@ -492,6 +492,14 @@ extension StreamTurnReducer {
                 let workflowHasNewerLiveWrite = requestedAt.flatMap { req in
                     workflowLastLiveWriteAt[previousTaskId].map { $0 > req }
                 } ?? false
+                if isInterrupted
+                    && workflowRuns[idx].isSyntheticallySettled
+                    && WorkflowRunSnapshot.isActiveStatus(incoming.status) {
+                    // Never let an active reconnect snapshot revive a frozen interrupted workflow
+                    // regardless of per-workflow live-write timing, while keeping synthetic provenance
+                    // intact so a subsequent authoritative terminal snapshot can still settle it.
+                    continue
+                }
                 let merged: WorkflowRunSnapshot
                 let existingIsOverridableSynthetic = workflowRuns[idx].isSyntheticallySettled
                     && (WorkflowRunSnapshot.isTerminalStatus(incoming.status)

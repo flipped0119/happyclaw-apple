@@ -310,7 +310,8 @@ struct WorkflowStreamingExecutionIsolationTests {
         #expect(rSparseProgress.workflowRuns.first?.agents.first?.state == "running")
         #expect(rSparseProgress.workflowRuns.first?.agents.first?.completedAt == nil)
 
-        // Stale running snapshot requested before interruption must NOT revive an interrupted workflow
+        // Stale running snapshot (whether requested before OR after the workflow's last write) must NOT revive
+        // an interrupted workflow, must preserve `isSyntheticallySettled`, and must still allow authoritative completion
         var rStaleSnap = StreamTurnReducer()
         rStaleSnap.start(startedAt: Date(timeIntervalSince1970: 1))
         rStaleSnap.apply(
@@ -318,9 +319,10 @@ struct WorkflowStreamingExecutionIsolationTests {
                 eventType: "task_start", taskId: "wf-int-snap", taskType: "local_workflow",
                 workflowRun: WorkflowRunSnapshot(taskId: "wf-int-snap", summary: "Running", status: "running")
             ),
-            nowMs: 2_000
+            nowMs: 1_000
         )
         rStaleSnap.freezeForInterrupt(at: 2_500)
+        // Snapshot requested at T2=2.0s (AFTER workflow's T1=1.0s write, BEFORE T4=2.5s interrupt)
         rStaleSnap.applySnapshot(
             StreamSnapshotPayload(
                 taskStates: [
@@ -330,10 +332,26 @@ struct WorkflowStreamingExecutionIsolationTests {
                     ),
                 ]
             ),
-            requestedAt: Date(timeIntervalSince1970: 1.5),
+            requestedAt: Date(timeIntervalSince1970: 2.0),
             nowMs: 3_000
         )
         #expect(rStaleSnap.workflowRuns.first?.status == "stopped")
+        #expect(rStaleSnap.workflowRuns.first?.isSyntheticallySettled == true)
+        // Subsequent authoritative completed snapshot still overrides the synthetic stop
+        rStaleSnap.applySnapshot(
+            StreamSnapshotPayload(
+                taskStates: [
+                    StreamSnapshotTaskState(
+                        id: "wf-int-snap", title: "Done", status: "completed", taskType: "local_workflow",
+                        workflowRun: WorkflowRunSnapshot(taskId: "wf-int-snap", summary: "Authoritative done", status: "completed", completedAt: 4_000)
+                    ),
+                ]
+            ),
+            requestedAt: Date(timeIntervalSince1970: 0.5),
+            nowMs: 4_000
+        )
+        #expect(rStaleSnap.workflowRuns.first?.status == "completed")
+        #expect(rStaleSnap.workflowRuns.first?.isSyntheticallySettled == false)
 
         // Single event carrying authoritative terminal workflowRun + stale running taskPatch keeps terminal status
         var rPatchTerm = StreamTurnReducer()
