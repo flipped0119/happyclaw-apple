@@ -100,11 +100,15 @@ struct SocketEventProjector {
                        existing.deliveryRunId == activeRunId || message.deliveryRunId == activeRunId {
                         return false
                     }
-                    // Workflow-only REST-first reply matching an active live workflow belongs to the active run.
+                    // Workflow-only REST-first reply matching an active live workflow belongs to the active run,
+                    // while explicitly conflicting workflow identities prove a historical replay.
                     if let activeRuns = activeReducerSnapshot?.workflowRuns, !activeRuns.isEmpty {
                         let candidateRuns = (existing.workflowRuns ?? []) + (message.workflowRuns ?? [])
                         if activeRuns.contains(where: { WorkflowSubagentRunsView.matchingRun(for: $0, in: candidateRuns) != nil }) {
                             return false
+                        }
+                        if HCWorkflowProjection.hasConflictingWorkflowIdentities(activeRuns, candidateRuns) {
+                            return true
                         }
                     }
                     guard activeReducerSnapshot?.isStreaming == true || (activeRunId?.isEmpty == false) else {
@@ -129,7 +133,7 @@ struct SocketEventProjector {
                 let matchesEarlierSyntheticForDifferentTurn: Bool = {
                     guard !isHistoricalExactReplay,
                           existingExactMessage == nil,
-                          (message.deliveryRunId?.isEmpty ?? true) else {
+                          ((message.deliveryRunId?.isEmpty ?? true) || (activeRunId?.isEmpty ?? true)) else {
                         return false
                     }
                     // Even when an active streaming turn has not yet adopted a server runId,

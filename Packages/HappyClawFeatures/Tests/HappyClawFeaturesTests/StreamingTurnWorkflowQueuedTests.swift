@@ -425,10 +425,12 @@ struct StreamingTurnWorkflowQueuedTests {
         )
         #expect(scene.activeMessages.contains(where: { $0.id == "reply-shared-rt" }))
 
-        // 2. Untagged live run B (activeRunId == nil) stays streaming when delayed untagged reply matching synthetic A arrives
+        // 2. Untagged live run B (activeRunId == nil) stays streaming when delayed untagged OR tagged reply matching synthetic A arrives,
+        //    and when an exact-ID replay carries conflicting workflow identities with identical text
         let synA = ChatMessage(
             id: "reply-prev-A", chatJid: key, sender: "assistant", senderName: "HappyClaw",
             content: "Prev A", timestamp: "2026-12-28T02:03:00Z", isFromMe: true,
+            deliveryRunId: "run-prev-A",
             workflowRuns: [WorkflowRunSnapshot(taskId: "wf-prev-A", summary: "Prev A", status: "completed")]
         )
         store.messagesBySessionKey[key] = [synA]
@@ -436,19 +438,35 @@ struct StreamingTurnWorkflowQueuedTests {
         store.handleSocketEvent(.runStarted(chatJid: key, runId: nil))
         store.handleSocketEvent(.streamEvent(
             chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: "Prev A")
+        ))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
             payload: StreamEventPayload(
                 eventType: "task_start", taskId: "wf-live-untagged-B", taskType: "local_workflow",
                 workflowRun: WorkflowRunSnapshot(taskId: "wf-live-untagged-B", workflowName: "B", summary: "Live B", status: "running")
             )
         ))
-        let delayedA = ChatMessage(
+        store.flushAllPendingStreamDeltas()
+        let delayedTaggedA = ChatMessage(
+            id: "msg-prev-A", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Prev A", timestamp: "2026-12-28T02:04:00Z", isFromMe: true,
+            deliveryRunId: "run-prev-A",
+            workflowRuns: [WorkflowRunSnapshot(taskId: "wf-prev-A", summary: "Prev A", status: "completed")]
+        )
+        store.handleSocketEvent(.newMessage(chatJid: key, message: delayedTaggedA))
+        #expect(scene.activeReducer.isStreaming == true)
+        #expect(scene.activeWorkflowRuns.map(\.taskId) == ["wf-live-untagged-B"])
+        #expect(scene.activeMessages.first(where: { $0.id == "msg-prev-A" })?.workflowRuns?.map(\.taskId) == ["wf-prev-A"])
+
+        // Exact-ID replay of msg-prev-A with identical text "Prev A" and conflicting workflow wf-prev-A must stay historical
+        let replayPrevA = ChatMessage(
             id: "msg-prev-A", chatJid: key, sender: "assistant", senderName: "HappyClaw",
             content: "Prev A", timestamp: "2026-12-28T02:04:00Z", isFromMe: true,
             workflowRuns: [WorkflowRunSnapshot(taskId: "wf-prev-A", summary: "Prev A", status: "completed")]
         )
-        store.handleSocketEvent(.newMessage(chatJid: key, message: delayedA))
+        store.handleSocketEvent(.newMessage(chatJid: key, message: replayPrevA))
         #expect(scene.activeReducer.isStreaming == true)
         #expect(scene.activeWorkflowRuns.map(\.taskId) == ["wf-live-untagged-B"])
-        #expect(scene.activeMessages.first(where: { $0.id == "msg-prev-A" })?.workflowRuns?.map(\.taskId) == ["wf-prev-A"])
     }
 }
