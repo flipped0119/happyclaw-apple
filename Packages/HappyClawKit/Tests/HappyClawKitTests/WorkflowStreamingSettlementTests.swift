@@ -515,5 +515,60 @@ struct WorkflowStreamingSettlementTests {
         rStop.workflowRuns = [decodedRun]
         rStop.freezeForInterrupt(at: 2_000)
         #expect(rStop.workflowRuns.first?.agents.first?.state == "stopped")
+
+        // Terminal reconnect snapshot with stale running agent preserves live genuinely-failed agent
+        // AND authoritative terminal notification replaces inferred agent's completedAt timestamp
+        var snapPreserve = StreamTurnReducer()
+        snapPreserve.workflowRuns = [
+            WorkflowRunSnapshot(
+                taskId: "wf-snap-preserve",
+                summary: "Running",
+                status: "running",
+                agents: [
+                    WorkflowAgentSnapshot(index: 0, label: "a1", agentId: "ag-1", state: "failed", completedAt: 1_500),
+                    WorkflowAgentSnapshot(index: 1, label: "a2", agentId: "ag-2", state: "running"),
+                ]
+            ),
+        ]
+        snapPreserve.applySnapshot(
+            StreamSnapshotPayload(
+                taskStates: [
+                    StreamSnapshotTaskState(
+                        id: "wf-snap-preserve",
+                        title: "Done",
+                        status: "completed",
+                        taskType: "local_workflow",
+                        workflowRun: WorkflowRunSnapshot(
+                            taskId: "wf-snap-preserve",
+                            summary: "Completed",
+                            status: "completed",
+                            completedAt: 5_000,
+                            agents: [
+                                WorkflowAgentSnapshot(index: 0, label: "a1", agentId: "ag-1", state: "running"),
+                                WorkflowAgentSnapshot(index: 1, label: "a2", agentId: "ag-2", state: "running"),
+                            ]
+                        )
+                    ),
+                ]
+            ),
+            nowMs: 5_000
+        )
+        #expect(snapPreserve.workflowRuns.first?.agents.first(where: { $0.agentId == "ag-1" })?.state == "failed")
+        #expect(snapPreserve.workflowRuns.first?.agents.first(where: { $0.agentId == "ag-1" })?.completedAt == 1_500)
+        #expect(snapPreserve.workflowRuns.first?.agents.first(where: { $0.agentId == "ag-2" })?.state == "done")
+        #expect(snapPreserve.workflowRuns.first?.agents.first(where: { $0.agentId == "ag-2" })?.completedAt == 5_000)
+
+        // Authoritative notification after synthetic interrupt replaces inferred agent completedAt with authoritative time
+        rStop.apply(
+            StreamEventPayload(
+                eventType: "task_notification",
+                taskId: "wf-sparse-state",
+                taskStatus: "completed",
+                summary: "Authoritative done"
+            ),
+            nowMs: 9_000
+        )
+        #expect(rStop.workflowRuns.first?.agents.first?.state == "done")
+        #expect(rStop.workflowRuns.first?.agents.first?.completedAt == 9_000)
     }
 }

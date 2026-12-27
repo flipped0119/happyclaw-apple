@@ -392,6 +392,9 @@ extension WorkflowRunSnapshot {
             guard shouldSettle else {
                 return agent
             }
+            let resolvedCompletedAt = (replaceInferred && agent.inferredTerminalState)
+                ? nowMs
+                : (agent.completedAt ?? nowMs)
             return WorkflowAgentSnapshot(
                 index: agent.index,
                 label: agent.label,
@@ -403,7 +406,7 @@ extension WorkflowRunSnapshot {
                 state: terminalAgentState,
                 queuedAt: agent.queuedAt,
                 startedAt: agent.startedAt,
-                completedAt: agent.completedAt ?? nowMs,
+                completedAt: resolvedCompletedAt,
                 attempt: agent.attempt,
                 lastToolName: agent.lastToolName,
                 lastToolSummary: agent.lastToolSummary,
@@ -662,16 +665,17 @@ extension WorkflowRunSnapshot {
         existing: WorkflowAgentSnapshot,
         incoming: WorkflowAgentSnapshot
     ) -> WorkflowAgentSnapshot {
-        let existingRank = existing.inferredTerminalState ? 0 : agentStateRank(existing.state)
-        let incomingRank = agentStateRank(incoming.state)
-        let incomingWinsState = incomingRank >= existingRank && incomingRank > 0
+        let baseExistingRank = agentStateRank(existing.state)
+        let baseIncomingRank = agentStateRank(incoming.state)
+        let existingRank = baseExistingRank == 3 ? (existing.inferredTerminalState ? 3 : 4) : baseExistingRank
+        let incomingRank = baseIncomingRank == 3 ? (incoming.inferredTerminalState ? 3 : 4) : baseIncomingRank
+        let revivingExistingInferred = existing.inferredTerminalState && isActiveAgentState(incoming.state)
+        let incomingWinsState = revivingExistingInferred || (incomingRank >= existingRank && incomingRank > 0)
         let resolvedState = incomingWinsState ? incoming.state : existing.state
         let resolvedInferred = incomingWinsState ? incoming.inferredTerminalState : existing.inferredTerminalState
-
-        let revivingInferredAgent = existing.inferredTerminalState && isActiveAgentState(resolvedState)
-        let resolvedAgentCompletedAt = revivingInferredAgent
+        let resolvedAgentCompletedAt = revivingExistingInferred
             ? incoming.completedAt
-            : (incoming.completedAt ?? existing.completedAt)
+            : (incomingWinsState ? (incoming.completedAt ?? existing.completedAt) : (existing.completedAt ?? incoming.completedAt))
 
         return WorkflowAgentSnapshot(
             index: incoming.hasExplicitIndex ? incoming.index : existing.index,
@@ -719,7 +723,8 @@ extension WorkflowRunSnapshot {
                 ? settleAgents(
                     run.agents,
                     terminalAgentState: terminalAgentState(forWorkflowStatus: resolvedStatus),
-                    at: resolvedCompletedAt ?? nowMs
+                    at: resolvedCompletedAt ?? nowMs,
+                    inferred: true
                 )
                 : run.agents
 

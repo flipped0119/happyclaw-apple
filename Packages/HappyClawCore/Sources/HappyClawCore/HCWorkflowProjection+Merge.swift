@@ -287,6 +287,9 @@ extension HCWorkflowProjection {
             let shouldSettle = HCWorkflowAgentState.normalize(agent.state).isActive
                 || (replaceInferred && agent.inferredTerminalState)
             guard shouldSettle else { return agent }
+            let resolvedCompletedAt = (replaceInferred && agent.inferredTerminalState)
+                ? (completedAt ?? agent.completedAt)
+                : (agent.completedAt ?? completedAt)
             return WorkflowAgentSnapshot(
                 index: agent.index,
                 label: agent.label,
@@ -298,7 +301,7 @@ extension HCWorkflowProjection {
                 state: terminalState,
                 queuedAt: agent.queuedAt,
                 startedAt: agent.startedAt,
-                completedAt: agent.completedAt ?? completedAt,
+                completedAt: resolvedCompletedAt,
                 attempt: agent.attempt,
                 lastToolName: agent.lastToolName,
                 lastToolSummary: agent.lastToolSummary,
