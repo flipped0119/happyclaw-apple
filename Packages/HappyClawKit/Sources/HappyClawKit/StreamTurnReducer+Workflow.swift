@@ -483,7 +483,7 @@ extension StreamTurnReducer {
             guard WorkflowRunSnapshot.isActiveStatus(run.status) || normalized.isEmpty || normalized == "unknown" else {
                 continue
             }
-            workflowRuns[idx] = run.settled(terminalStatus: "completed", terminalAgentState: "done", at: nowMs)
+            workflowRuns[idx] = run.settled(terminalStatus: "completed", terminalAgentState: "done", at: nowMs, synthetic: true)
         }
     }
 

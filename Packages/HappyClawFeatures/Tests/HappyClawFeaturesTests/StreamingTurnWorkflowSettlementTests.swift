@@ -517,4 +517,59 @@ struct StreamingTurnWorkflowSettlementTests {
         #expect(afterPass2.workflowRuns?.first(where: { $0.taskId == "wf-M2" })?.status == "failed")
         #expect(m2CompletedAtPass1 != nil)
     }
+
+    @Test("REST-first queued reply does not steal pending synthetic A, and REST-first authoritative failure survives sparse WS replay")
+    func restFirstQueuedIsolationAndAuthoritativeOutcomePreservation() throws {
+        let (store, scene, defaults, suite) = try makeScene()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Pending synthetic A + active run B
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-A"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: "Answer A", runId: "run-A")
+        ))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-A", runId: "run-A", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-A", workflowName: "wf-A", summary: "A", status: "running")
+            )
+        ))
+        store.flushAllPendingStreamDeltas()
+
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-B"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-B", runId: "run-B", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-B", workflowName: "wf-B", summary: "B", status: "running",
+                    agents: [WorkflowAgentSnapshot(index: 0, label: "b1", agentId: "bg-1", state: "running")]
+                )
+            )
+        ))
+
+        // REST delivers B's unrelated untagged workflow-only reply BEFORE WS new_message -> must NOT steal A!
+        let restB = ChatMessage(
+            id: "msg-rest-B", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "", timestamp: "2026-12-28T00:40:00Z", isFromMe: true,
+            workflowRuns: [
+                WorkflowRunSnapshot(taskId: "wf-B", workflowName: "wf-B", summary: "B failed", status: "failed", agents: []),
+            ]
+        )
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [restB], hasMore: false, for: key)
+        #expect(scene.activeMessages.first(where: { $0.id == "reply-run-A" })?.workflowRuns?.first?.taskId == "wf-A")
+
+        // Subsequent sparse WS new_message for exact ID msg-rest-B settles B and preserves REST-first failure
+        let sparseWsB = ChatMessage(
+            id: "msg-rest-B", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "", timestamp: "2026-12-28T00:40:00Z", isFromMe: true, workflowRuns: nil
+        )
+        store.handleSocketEvent(.newMessage(chatJid: key, message: sparseWsB))
+        #expect(scene.activeReducer.isStreaming == false)
+        let landedB = try #require(scene.activeMessages.first(where: { $0.id == "msg-rest-B" }))
+        #expect(landedB.workflowRuns?.first?.status == "failed")
+        #expect(landedB.workflowRuns?.first?.agents.first?.state == "failed")
+    }
 }

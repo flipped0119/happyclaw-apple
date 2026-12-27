@@ -156,13 +156,13 @@ extension HCWorkflowProjection {
         if hasConflictingRunId(older, newer) {
             return pickDistinctExecution(older: older, newer: newer, preferOlderOnTie: preferOlderOnBothTerminal)
         }
-        let olderRank = runStatusRank(older.status)
-        let newerRank = runStatusRank(newer.status)
+        let olderRank = runStatusRank(older)
+        let newerRank = runStatusRank(newer)
 
         let olderWins: Bool
         if olderRank != newerRank {
             olderWins = olderRank > newerRank
-        } else if olderRank == 2 {
+        } else if olderRank >= 2 {
             olderWins = preferOlderOnBothTerminal
         } else {
             olderWins = false
@@ -170,6 +170,8 @@ extension HCWorkflowProjection {
 
         let primary = olderWins ? older : newer
         let secondary = olderWins ? newer : older
+        let primaryRank = runStatusRank(primary)
+        let resolvedSynthetic = primaryRank == 2
 
         let resolvedToolUseId = nonBlank(primary.toolUseId) ?? nonBlank(secondary.toolUseId)
         let primaryTaskId = nonBlank(primary.taskId)
@@ -183,12 +185,31 @@ extension HCWorkflowProjection {
             resolvedTaskId = primaryTaskId ?? secondaryTaskId ?? primary.taskId
         }
 
-        let resolvedStatus = runStatusRank(primary.status) > 0 ? primary.status : secondary.status
+        let resolvedStatus = primaryRank > 0 ? primary.status : secondary.status
         let resolvedCompletedAt = primary.completedAt ?? secondary.completedAt
         let combinedAgents = mergeAgents(primary: primary.agents, secondary: secondary.agents)
-        let settledAgents = runStatusRank(resolvedStatus) == 2
-            ? settleActiveAgents(combinedAgents, forTerminalStatus: resolvedStatus, completedAt: resolvedCompletedAt)
-            : combinedAgents
+        let settledAgents: [WorkflowAgentSnapshot]
+        if primaryRank == 3 {
+            // Authoritative server terminal outcome settles both active agents AND synthetically
+            // inferred agents while leaving genuinely completed/failed/stopped agents untouched.
+            settledAgents = settleAgents(
+                combinedAgents,
+                forTerminalStatus: resolvedStatus,
+                completedAt: resolvedCompletedAt,
+                replaceInferred: true,
+                markInferred: false
+            )
+        } else if primaryRank == 2 {
+            settledAgents = settleAgents(
+                combinedAgents,
+                forTerminalStatus: resolvedStatus,
+                completedAt: resolvedCompletedAt,
+                replaceInferred: false,
+                markInferred: true
+            )
+        } else {
+            settledAgents = combinedAgents
+        }
 
         return WorkflowRunSnapshot(
             taskId: resolvedTaskId,
@@ -208,14 +229,17 @@ extension HCWorkflowProjection {
             error: nonBlank(primary.error) ?? nonBlank(secondary.error),
             toolUseId: resolvedToolUseId,
             phases: mergePhases(primary: primary.phases, secondary: secondary.phases),
-            agents: settledAgents
+            agents: settledAgents,
+            isSyntheticallySettled: resolvedSynthetic
         )
     }
 
-    private static func settleActiveAgents(
+    private static func settleAgents(
         _ agents: [WorkflowAgentSnapshot],
         forTerminalStatus status: String,
-        completedAt: TimeInterval?
+        completedAt: TimeInterval?,
+        replaceInferred: Bool,
+        markInferred: Bool
     ) -> [WorkflowAgentSnapshot] {
         let outcome = HCWorkflowOutcome.normalize(status)
         let terminalState: String
@@ -225,7 +249,9 @@ extension HCWorkflowProjection {
         case .failed, .stalled, .running: terminalState = "failed"
         }
         return agents.map { agent in
-            guard HCWorkflowAgentState.normalize(agent.state).isActive else { return agent }
+            let shouldSettle = HCWorkflowAgentState.normalize(agent.state).isActive
+                || (replaceInferred && agent.inferredTerminalState)
+            guard shouldSettle else { return agent }
             return WorkflowAgentSnapshot(
                 index: agent.index,
                 label: agent.label,
@@ -246,7 +272,8 @@ extension HCWorkflowProjection {
                 tokens: agent.tokens,
                 toolCalls: agent.toolCalls,
                 durationMs: agent.durationMs,
-                hasExplicitIndex: agent.hasExplicitIndex
+                hasExplicitIndex: agent.hasExplicitIndex,
+                inferredTerminalState: markInferred
             )
         }
     }
@@ -357,14 +384,15 @@ extension HCWorkflowProjection {
         primary: WorkflowAgentSnapshot,
         secondary: WorkflowAgentSnapshot
     ) -> WorkflowAgentSnapshot {
-        let primaryRank = agentStateRank(primary.state)
-        let secondaryRank = agentStateRank(secondary.state)
+        let primaryRank = agentStateRank(primary)
+        let secondaryRank = agentStateRank(secondary)
         let winner = secondaryRank > primaryRank ? secondary : primary
         let loser = secondaryRank > primaryRank ? primary : secondary
 
         let resolvedIndex = primary.hasExplicitIndex
             ? primary.index
             : (secondary.hasExplicitIndex ? secondary.index : primary.index)
+        let winnerHasState = agentStateRank(winner) > 0
         return WorkflowAgentSnapshot(
             index: resolvedIndex,
             label: nonBlank(primary.label) ?? nonBlank(secondary.label) ?? primary.label,
@@ -373,7 +401,7 @@ extension HCWorkflowProjection {
             agentId: nonBlank(primary.agentId) ?? nonBlank(secondary.agentId),
             model: nonBlank(primary.model) ?? nonBlank(secondary.model),
             fallbackModel: nonBlank(primary.fallbackModel) ?? nonBlank(secondary.fallbackModel),
-            state: agentStateRank(winner.state) > 0 ? winner.state : loser.state,
+            state: winnerHasState ? winner.state : loser.state,
             queuedAt: minOptionalTime(primary.queuedAt, secondary.queuedAt),
             startedAt: minOptionalTime(primary.startedAt, secondary.startedAt),
             completedAt: winner.completedAt ?? loser.completedAt,
@@ -385,7 +413,8 @@ extension HCWorkflowProjection {
             tokens: maxOptional(primary.tokens, secondary.tokens),
             toolCalls: maxOptional(primary.toolCalls, secondary.toolCalls),
             durationMs: maxOptional(primary.durationMs, secondary.durationMs),
-            hasExplicitIndex: primary.hasExplicitIndex || secondary.hasExplicitIndex
+            hasExplicitIndex: primary.hasExplicitIndex || secondary.hasExplicitIndex,
+            inferredTerminalState: winnerHasState ? winner.inferredTerminalState : loser.inferredTerminalState
         )
     }
 
@@ -403,10 +432,10 @@ extension HCWorkflowProjection {
         }
     }
 
-    private static func runStatusRank(_ raw: String) -> Int {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    private static func runStatusRank(_ run: WorkflowRunSnapshot) -> Int {
+        let trimmed = run.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if HCWorkflowProjection.authoritativeTerminalStatuses.contains(trimmed) {
-            return 2
+            return run.isSyntheticallySettled ? 2 : 3
         }
         switch trimmed {
         case "running", "in_progress", "in-progress", "active", "working", "queued", "pending", "started", "starting", "backgrounded":
@@ -416,13 +445,13 @@ extension HCWorkflowProjection {
         }
     }
 
-    private static func agentStateRank(_ raw: String) -> Int {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    private static func agentStateRank(_ agent: WorkflowAgentSnapshot) -> Int {
+        let trimmed = agent.state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if trimmed.isEmpty || trimmed == "unknown" { return 0 }
         switch HCWorkflowAgentState.normalize(trimmed) {
         case .queued: return 1
         case .running: return 2
-        case .done, .failed, .skipped: return 3
+        case .done, .failed, .skipped: return agent.inferredTerminalState ? 3 : 4
         }
     }
 

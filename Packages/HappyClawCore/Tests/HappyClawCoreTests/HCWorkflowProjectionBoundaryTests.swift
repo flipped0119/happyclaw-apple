@@ -298,5 +298,17 @@ struct HCWorkflowProjectionBoundaryTests {
         )
         let coldRows = HCWorkflowProjection.project(coldFailed).phases.flatMap(\.agents)
         #expect(coldRows.map(\.state) == [.done, .failed, .failed])
+
+        // Explicitly persisted "stalled" settles unfinished agents to .failed, while inferred inactivity stall keeps them
+        let persistedStalled = WorkflowRunSnapshot(
+            taskId: "wf-persisted-stalled",
+            summary: "Stalled",
+            status: "stalled",
+            agents: [
+                WorkflowAgentSnapshot(index: 0, label: "a1", state: "done"),
+                WorkflowAgentSnapshot(index: 1, label: "a2", state: "running"),
+            ]
+        )
+        #expect(HCWorkflowProjection.project(persistedStalled).phases.flatMap(\.agents).map(\.state) == [.done, .failed])
     }
 }

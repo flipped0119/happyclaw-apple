@@ -139,28 +139,9 @@ public struct WorkflowAgentSnapshot: Codable, Sendable, Equatable, Identifiable 
     public let durationMs: Int?
     /// Tracks whether `index` was explicitly supplied (not defaulted to `0` by a sparse JSON update).
     public let hasExplicitIndex: Bool
-
-    public static func == (lhs: WorkflowAgentSnapshot, rhs: WorkflowAgentSnapshot) -> Bool {
-        lhs.index == rhs.index
-            && lhs.label == rhs.label
-            && lhs.phaseIndex == rhs.phaseIndex
-            && lhs.phaseTitle == rhs.phaseTitle
-            && lhs.agentId == rhs.agentId
-            && lhs.model == rhs.model
-            && lhs.fallbackModel == rhs.fallbackModel
-            && lhs.state == rhs.state
-            && lhs.queuedAt == rhs.queuedAt
-            && lhs.startedAt == rhs.startedAt
-            && lhs.completedAt == rhs.completedAt
-            && lhs.attempt == rhs.attempt
-            && lhs.lastToolName == rhs.lastToolName
-            && lhs.lastToolSummary == rhs.lastToolSummary
-            && lhs.promptPreview == rhs.promptPreview
-            && lhs.resultPreview == rhs.resultPreview
-            && lhs.tokens == rhs.tokens
-            && lhs.toolCalls == rhs.toolCalls
-            && lhs.durationMs == rhs.durationMs
-    }
+    /// In-memory provenance flag: `true` when this agent's terminal state was inferred synthetically
+    /// on local `run_finished`/`agent_reply` settlement before an authoritative server outcome arrived.
+    public let inferredTerminalState: Bool
 
     public init(
         index: Int,
@@ -182,7 +163,8 @@ public struct WorkflowAgentSnapshot: Codable, Sendable, Equatable, Identifiable 
         tokens: Int? = nil,
         toolCalls: Int? = nil,
         durationMs: Int? = nil,
-        hasExplicitIndex: Bool = true
+        hasExplicitIndex: Bool = true,
+        inferredTerminalState: Bool = false
     ) {
         self.index = index
         self.label = label
@@ -204,6 +186,7 @@ public struct WorkflowAgentSnapshot: Codable, Sendable, Equatable, Identifiable 
         self.toolCalls = toolCalls
         self.durationMs = durationMs
         self.hasExplicitIndex = hasExplicitIndex
+        self.inferredTerminalState = inferredTerminalState
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -250,6 +233,7 @@ public struct WorkflowAgentSnapshot: Codable, Sendable, Equatable, Identifiable 
         let decodedIndex = container.decodeLossyInt(forKey: .index)
         index = decodedIndex ?? 0
         hasExplicitIndex = decodedIndex != nil
+        inferredTerminalState = false
         label = (try? container.decodeIfPresent(String.self, forKey: .label)) ?? ""
         phaseIndex = container.decodeLossyInt(forKey: .phaseIndex)
             ?? snake.decodeLossyInt(forKey: .phase_index)
@@ -326,6 +310,9 @@ public struct WorkflowRunSnapshot: Codable, Sendable, Equatable, Identifiable {
     public let toolUseId: String?
     public let phases: [WorkflowPhaseSnapshot]
     public let agents: [WorkflowAgentSnapshot]
+    /// In-memory provenance flag: `true` when this run's terminal status was synthetically inferred
+    /// locally before an authoritative server terminal snapshot arrived.
+    public let isSyntheticallySettled: Bool
 
     public init(
         taskId: String,
@@ -342,7 +329,8 @@ public struct WorkflowRunSnapshot: Codable, Sendable, Equatable, Identifiable {
         error: String? = nil,
         toolUseId: String? = nil,
         phases: [WorkflowPhaseSnapshot] = [],
-        agents: [WorkflowAgentSnapshot] = []
+        agents: [WorkflowAgentSnapshot] = [],
+        isSyntheticallySettled: Bool = false
     ) {
         self.taskId = taskId
         self.runId = runId
@@ -359,6 +347,7 @@ public struct WorkflowRunSnapshot: Codable, Sendable, Equatable, Identifiable {
         self.toolUseId = toolUseId
         self.phases = phases
         self.agents = agents
+        self.isSyntheticallySettled = isSyntheticallySettled
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -425,6 +414,7 @@ public struct WorkflowRunSnapshot: Codable, Sendable, Equatable, Identifiable {
             ?? (try? snake.decodeIfPresent(String.self, forKey: .tool_use_id))
         phases = (try? container.decodeIfPresent(ResilientArray<WorkflowPhaseSnapshot>.self, forKey: .phases))?.elements ?? []
         agents = (try? container.decodeIfPresent(ResilientArray<WorkflowAgentSnapshot>.self, forKey: .agents))?.elements ?? []
+        isSyntheticallySettled = false
     }
 
     public func encode(to encoder: Encoder) throws {

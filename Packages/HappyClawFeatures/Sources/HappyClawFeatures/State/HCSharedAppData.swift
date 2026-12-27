@@ -236,14 +236,6 @@ final class HCSharedAppData {
     /// Frozen workflow snapshots captured when `status:interrupted` arrives so workflow-only turns
     /// survive fallback settlement regardless of REST-vs-WS interrupt acknowledgement order.
     @ObservationIgnored var frozenInterruptWorkflowRunsBySessionKey: [String: (runId: String?, runs: [WorkflowRunSnapshot])] = [:]
-    /// Bounded per-workflow pre-settlement provenance retained across `run_finished` / `agent_reply`
-    /// -> persisted WS/REST updates until each workflow receives an explicit authoritative terminal status.
-    struct PreSettledWorkflowProvenance {
-        let unresolvedRawRuns: [WorkflowRunSnapshot]
-        let fallbackSettledAtMs: TimeInterval
-    }
-    @ObservationIgnored var preSettledSyntheticWorkflowRunsByKey: [String: PreSettledWorkflowProvenance] = [:]
-    @ObservationIgnored var preSettledSyntheticWorkflowRunsOrder: [String] = []
     @ObservationIgnored var outboxRetryTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var outboxDrainTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var stageOutboxAttachments: @Sendable (String, [OutgoingImageAttachment], URL?) async throws -> [OutboxAttachmentRef] = { messageId, attachments, directory in

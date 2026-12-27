@@ -429,7 +429,8 @@ public enum ChatMessageReconciler: Sendable {
         ledger: inout ThreadStateLedger, requestedAt: Date, now: Date,
         ticket: ThreadStateLedger.FetchTicket? = nil, placeholderIds: Set<String> = [],
         activeSyntheticId: String? = nil, unmatchedAssistantMessageId: String? = nil,
-        recentWebSocketMessageIds: [String] = [], inFlightLiveIds: Set<String> = [], previousHasMore: Bool? = nil
+        recentWebSocketMessageIds: [String] = [], inFlightLiveIds: Set<String> = [], previousHasMore: Bool? = nil,
+        allowSingletonSyntheticFallback: Bool = true
     ) -> LatestPageReconciliationResult {
         let extraLiveIds = fresh.isEmpty ? inFlightLiveIds : inFlightLiveIds.union(recentWebSocketMessageIds)
         var replacements: [IDReplacement] = []
@@ -437,6 +438,7 @@ public enum ChatMessageReconciler: Sendable {
             prev: existing, snapshot: fresh, requestedAt: requestedAt, for: sessionKey,
             hasMore: hasMore, placeholderIds: placeholderIds, ticket: ticket,
             activeSyntheticId: activeSyntheticId, extraInFlightLiveIds: extraLiveIds,
+            allowSingletonSyntheticFallback: allowSingletonSyntheticFallback,
             canReplaceSynthetic: canReplaceSyntheticReply,
             mergeMessage: { mergeRecordingReplacement($0, $1, into: &replacements) }
         )

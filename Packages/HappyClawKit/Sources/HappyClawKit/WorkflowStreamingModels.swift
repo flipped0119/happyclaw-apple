@@ -407,7 +407,8 @@ extension WorkflowRunSnapshot {
     static func settleAgents(
         _ agents: [WorkflowAgentSnapshot],
         terminalAgentState: String,
-        at nowMs: TimeInterval
+        at nowMs: TimeInterval,
+        inferred: Bool = false
     ) -> [WorkflowAgentSnapshot] {
         agents.map { agent -> WorkflowAgentSnapshot in
             let normalized = agent.state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -434,7 +435,8 @@ extension WorkflowRunSnapshot {
                 tokens: agent.tokens,
                 toolCalls: agent.toolCalls,
                 durationMs: agent.durationMs,
-                hasExplicitIndex: agent.hasExplicitIndex
+                hasExplicitIndex: agent.hasExplicitIndex,
+                inferredTerminalState: inferred
             )
         }
     }
@@ -442,7 +444,8 @@ extension WorkflowRunSnapshot {
     func settled(
         terminalStatus: String,
         terminalAgentState: String,
-        at nowMs: TimeInterval
+        at nowMs: TimeInterval,
+        synthetic: Bool = false
     ) -> WorkflowRunSnapshot {
         let resolvedCompletedAt = completedAt ?? nowMs
         return WorkflowRunSnapshot(
@@ -460,7 +463,8 @@ extension WorkflowRunSnapshot {
             error: error,
             toolUseId: toolUseId,
             phases: phases,
-            agents: Self.settleAgents(agents, terminalAgentState: terminalAgentState, at: resolvedCompletedAt)
+            agents: Self.settleAgents(agents, terminalAgentState: terminalAgentState, at: resolvedCompletedAt, inferred: synthetic),
+            isSyntheticallySettled: synthetic
         )
     }
 

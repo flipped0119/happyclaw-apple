@@ -277,6 +277,7 @@ public struct ThreadStateLedger: Sendable {
         activeSyntheticId: String? = nil,
         extraInFlightLiveIds: Set<String> = [],
         preserveNewerByTimestamp: Bool = false,
+        allowSingletonSyntheticFallback: Bool = true,
         canReplaceSynthetic: (ChatMessage, ChatMessage) -> Bool = Self.defaultCanReplaceSynthetic,
         mergeMessage: (ChatMessage, ChatMessage) -> ChatMessage = Self.defaultMergeMessage
     ) -> ReconcileResult {
@@ -382,7 +383,7 @@ public struct ThreadStateLedger: Sendable {
         let singlePendingSynthetic: ChatMessage? = tailSynthetics.count == 1 ? tailSynthetics[0] : nil
         let lastSnapUserIndex = dedupedSnapshot.lastIndex(where: { !$0.isFromMe }) ?? -1
         let fallbackSyntheticMatchId: String? = {
-            guard let synthetic = singlePendingSynthetic else { return nil }
+            guard allowSingletonSyntheticFallback, let synthetic = singlePendingSynthetic else { return nil }
             for idx in stride(from: dedupedSnapshot.count - 1, through: lastSnapUserIndex + 1, by: -1) {
                 let candidate = dedupedSnapshot[idx]
                 if prevById[candidate.id] == nil, canReplaceSynthetic(synthetic, candidate) {

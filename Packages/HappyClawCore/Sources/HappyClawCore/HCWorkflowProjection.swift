@@ -285,9 +285,9 @@ public enum HCWorkflowProjection {
         now: TimeInterval?
     ) -> [ProjectedAgentEntry] {
         let runIsRunning = runOutcome.isRunning
+        let isExplicitPersistedStalled = runRawStatus.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "stalled"
         let settleActiveForTerminalRun = hasAuthoritativeTerminalStatus(runRawStatus)
-            && runOutcome != .running
-            && runOutcome != .stalled
+            && (runOutcome == .completed || runOutcome == .stopped || runOutcome == .failed || isExplicitPersistedStalled)
         var seenIds: Set<String> = []
         var projected: [ProjectedAgentEntry] = []
         projected.reserveCapacity(agents.count)
@@ -300,8 +300,8 @@ public enum HCWorkflowProjection {
                 switch runOutcome {
                 case .completed: state = .done
                 case .stopped: state = .skipped
-                case .failed: state = .failed
-                case .running, .stalled: state = rawState
+                case .failed, .stalled: state = .failed
+                case .running: state = rawState
                 }
             } else {
                 state = rawState
