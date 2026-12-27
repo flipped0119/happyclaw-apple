@@ -359,5 +359,23 @@ struct HCWorkflowProjectionBoundaryTests {
         let mergedNoTs = HCWorkflowProjection.merge(live: [cachedRun], settled: [authoritativeNoTimestamps])
         #expect(mergedNoTs.first?.completedAt == nil)
         #expect(mergedNoTs.first?.agents.first(where: { $0.agentId == "ag-2" })?.completedAt == nil)
+
+        // Three-snapshot linking sequence: separate provisional + canonical entries collapse into 1 entry
+        let settledProv = WorkflowRunSnapshot(
+            taskId: "tool-link-1", workflowName: "linked-wf", summary: "Provisional", status: "running",
+            phases: [WorkflowPhaseSnapshot(index: 0, title: "Scan", detail: "Provisional detail")]
+        )
+        let settledCanon = WorkflowRunSnapshot(
+            taskId: "task-link-1", summary: "Canonical", status: "completed", durationMs: 4_000
+        )
+        let liveLinking = WorkflowRunSnapshot(
+            taskId: "task-link-1", summary: "Linking", status: "running", toolUseId: "tool-link-1"
+        )
+        let coalesced = HCWorkflowProjection.merge(live: [liveLinking], settled: [settledProv, settledCanon])
+        #expect(coalesced.count == 1)
+        #expect(coalesced[0].taskId == "task-link-1")
+        #expect(coalesced[0].toolUseId == "tool-link-1")
+        #expect(coalesced[0].status == "completed")
+        #expect(coalesced[0].phases.first?.detail == "Provisional detail")
     }
 }

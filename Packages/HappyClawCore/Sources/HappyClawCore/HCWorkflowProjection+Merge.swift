@@ -15,47 +15,9 @@ extension HCWorkflowProjection {
         let dedupedLive = deduplicate(live)
 
         var merged = dedupedSettled
-        var indexByTaskId: [String: Int] = [:]
-        var indexByRunId: [String: Int] = [:]
-        var indexByToolUseId: [String: Int] = [:]
-
-        func index(_ entry: WorkflowRunSnapshot, at idx: Int) {
-            if let taskId = nonBlank(entry.taskId) { indexByTaskId[taskId] = idx }
-            if let runId = nonBlank(entry.runId) { indexByRunId[runId] = idx }
-            if let toolUseId = nonBlank(entry.toolUseId) { indexByToolUseId[toolUseId] = idx }
-        }
-
-        func findIndex(for entry: WorkflowRunSnapshot) -> Int? {
-            let taskId = nonBlank(entry.taskId)
-            let runId = nonBlank(entry.runId)
-            let toolUseId = nonBlank(entry.toolUseId)
-            if let taskId, let idx = indexByTaskId[taskId] { return idx }
-            if let runId, let idx = indexByRunId[runId] { return idx }
-            if let toolUseId, let idx = indexByToolUseId[toolUseId] { return idx }
-            if let taskId, let idx = indexByToolUseId[taskId] { return idx }
-            if let toolUseId, let idx = indexByTaskId[toolUseId] { return idx }
-            return nil
-        }
-
-        for idx in merged.indices {
-            index(merged[idx], at: idx)
-        }
-
         for liveRun in dedupedLive {
-            if let existingIdx = findIndex(for: liveRun), merged.indices.contains(existingIdx) {
-                let existing = merged[existingIdx]
-                let combined = mergePair(older: existing, newer: liveRun, preferOlderOnBothTerminal: true)
-                merged[existingIdx] = combined
-                index(existing, at: existingIdx)
-                index(liveRun, at: existingIdx)
-                index(combined, at: existingIdx)
-            } else {
-                let newIdx = merged.count
-                merged.append(liveRun)
-                index(liveRun, at: newIdx)
-            }
+            coalesce(liveRun, into: &merged, preferOlderOnBothTerminal: true)
         }
-
         return merged
     }
 
@@ -116,43 +78,58 @@ extension HCWorkflowProjection {
 
     private static func deduplicate(_ runs: [WorkflowRunSnapshot]) -> [WorkflowRunSnapshot] {
         var result: [WorkflowRunSnapshot] = []
-        var indexByTaskId: [String: Int] = [:]
-        var indexByRunId: [String: Int] = [:]
-        var indexByToolUseId: [String: Int] = [:]
-
-        func index(_ entry: WorkflowRunSnapshot, at idx: Int) {
-            if let taskId = nonBlank(entry.taskId) { indexByTaskId[taskId] = idx }
-            if let runId = nonBlank(entry.runId) { indexByRunId[runId] = idx }
-            if let toolUseId = nonBlank(entry.toolUseId) { indexByToolUseId[toolUseId] = idx }
-        }
-
-        func findIndex(for entry: WorkflowRunSnapshot) -> Int? {
-            let taskId = nonBlank(entry.taskId)
-            let runId = nonBlank(entry.runId)
-            let toolUseId = nonBlank(entry.toolUseId)
-            if let taskId, let idx = indexByTaskId[taskId] { return idx }
-            if let runId, let idx = indexByRunId[runId] { return idx }
-            if let toolUseId, let idx = indexByToolUseId[toolUseId] { return idx }
-            if let taskId, let idx = indexByToolUseId[taskId] { return idx }
-            if let toolUseId, let idx = indexByTaskId[toolUseId] { return idx }
-            return nil
-        }
-
+        result.reserveCapacity(runs.count)
         for run in runs {
-            if let existingIdx = findIndex(for: run), result.indices.contains(existingIdx) {
-                let existing = result[existingIdx]
-                let combined = mergePair(older: existing, newer: run, preferOlderOnBothTerminal: false)
-                result[existingIdx] = combined
-                index(existing, at: existingIdx)
-                index(run, at: existingIdx)
-                index(combined, at: existingIdx)
-            } else {
-                let newIdx = result.count
-                result.append(run)
-                index(run, at: newIdx)
-            }
+            coalesce(run, into: &result, preferOlderOnBothTerminal: false)
         }
         return result
+    }
+
+    private static func matchesIdentity(_ lhs: WorkflowRunSnapshot, _ rhs: WorkflowRunSnapshot) -> Bool {
+        let lTask = nonBlank(lhs.taskId)
+        let lRun = nonBlank(lhs.runId)
+        let lTool = nonBlank(lhs.toolUseId)
+        let rTask = nonBlank(rhs.taskId)
+        let rRun = nonBlank(rhs.runId)
+        let rTool = nonBlank(rhs.toolUseId)
+        if let lTask, lTask == rTask { return true }
+        if let lRun, lRun == rRun { return true }
+        if let lTool, lTool == rTool || lTool == rTask { return true }
+        if let rTool, rTool == lTask { return true }
+        return false
+    }
+
+    /// Coalesces `incoming` against all matching entries in `runs`, collapsing separate provisional
+    /// and canonical entries into a single entry when a linking snapshot carries both IDs.
+    private static func coalesce(
+        _ incoming: WorkflowRunSnapshot,
+        into runs: inout [WorkflowRunSnapshot],
+        preferOlderOnBothTerminal: Bool
+    ) {
+        let matchedIndices = runs.indices.filter { matchesIdentity(runs[$0], incoming) }
+        guard !matchedIndices.isEmpty else {
+            runs.append(incoming)
+            return
+        }
+        let compatibleIndices = matchedIndices.filter { !hasConflictingRunId(runs[$0], incoming) }
+        guard let keepIdx = compatibleIndices.first else {
+            // All matched entries belong to conflicting runIds; resolve against the first slot cleanly.
+            let slot = matchedIndices[0]
+            runs[slot] = mergePair(older: runs[slot], newer: incoming, preferOlderOnBothTerminal: preferOlderOnBothTerminal)
+            return
+        }
+        var combined = runs[keepIdx]
+        var removedIndices: [Int] = []
+        for extraIdx in compatibleIndices.dropFirst() {
+            if !hasConflictingRunId(combined, runs[extraIdx]) {
+                combined = mergePair(older: combined, newer: runs[extraIdx], preferOlderOnBothTerminal: preferOlderOnBothTerminal)
+                removedIndices.append(extraIdx)
+            }
+        }
+        runs[keepIdx] = mergePair(older: combined, newer: incoming, preferOlderOnBothTerminal: preferOlderOnBothTerminal)
+        for extraIdx in removedIndices.reversed() {
+            runs.remove(at: extraIdx)
+        }
     }
 
     private static func isProvisionalTaskId(_ run: WorkflowRunSnapshot, resolvedToolUseId: String?) -> Bool {
