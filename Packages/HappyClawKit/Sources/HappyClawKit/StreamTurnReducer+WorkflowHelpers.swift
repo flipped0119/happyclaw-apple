@@ -139,13 +139,13 @@ extension StreamTurnReducer {
                     return false
                 }
                 if incOlderThanCanon && provOlderThanCanon {
-                    // Canonical A is newest: retire both B and C and drop provisional B.
+                    // Canonical A is newest: drop rejected provisional B before retiring B & C and their aliases.
                     let canonicalToolId = WorkflowRunSnapshot.nonBlank(canonical.toolUseId)
+                    workflowRuns.remove(at: provisionalIdx)
                     retireWorkflowRunId(pRun, unlessMatching: cRun, startTime: provisional.startTime)
                     retireWorkflowRunId(incRun, unlessMatching: cRun, startTime: incomingRun?.startTime)
                     retireWorkflowAlias(provisional.toolUseId, unlessMatching: canonicalToolId, retiredStartTime: provisional.startTime, retiredRunId: pRun)
                     retireWorkflowAlias(toolUseId, unlessMatching: canonicalToolId, retiredStartTime: incomingRun?.startTime ?? provisional.startTime, retiredRunId: incRun)
-                    workflowRuns.remove(at: provisionalIdx)
                     return false
                 }
                 // Incoming C is newest: retire provisional B and remove it; caller replaces canonical A with C.
@@ -160,11 +160,11 @@ extension StreamTurnReducer {
                 || incomingIsOlderThanCanon {
                 let canonicalToolId = WorkflowRunSnapshot.nonBlank(canonical.toolUseId)
                 let staleStartTime = incomingRun?.startTime ?? provisional.startTime
+                workflowRuns.remove(at: provisionalIdx)
                 retireWorkflowRunId(provisional.runId, unlessMatching: canonical.runId, startTime: staleStartTime)
                 retireWorkflowRunId(incomingRun?.runId, unlessMatching: canonical.runId, startTime: staleStartTime)
                 retireWorkflowAlias(provisional.toolUseId, unlessMatching: canonicalToolId, retiredStartTime: staleStartTime, retiredRunId: provisional.runId ?? incomingRun?.runId)
                 retireWorkflowAlias(toolUseId, unlessMatching: canonicalToolId, retiredStartTime: staleStartTime, retiredRunId: incomingRun?.runId ?? provisional.runId)
-                workflowRuns.remove(at: provisionalIdx)
                 return false
             }
             retireWorkflowRunId(canonical.runId, unlessMatching: effectiveNewRun, startTime: canonical.startTime)

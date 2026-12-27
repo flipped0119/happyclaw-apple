@@ -694,6 +694,7 @@ struct WorkflowStreamingSettlementTests {
         #expect(noRunIdProv.workflowRuns.count == 1)
         #expect(noRunIdProv.workflowRuns[0].runId == "exec-A")
         #expect(noRunIdProv.workflowRuns[0].status == "running")
+        #expect(noRunIdProv.retiredWorkflowToolUseIds["tu-nrp"] == 1_000)
         noRunIdProv.apply(
             StreamEventPayload(
                 eventType: "task_start", toolUseId: "tu-nrp", taskId: "tu-nrp", taskType: "local_workflow",
@@ -702,6 +703,7 @@ struct WorkflowStreamingSettlementTests {
             nowMs: 6_500
         )
         #expect(noRunIdProv.workflowRuns.contains(where: { $0.runId == "exec-D" && $0.status == "running" }))
+        #expect(noRunIdProv.retiredWorkflowToolUseIds["tu-nrp"] == nil)
 
         // After provisional toolUseId -> canonical taskId promotion, sparse notification carrying only provisional ID in taskId still matches
         var promoSparse = StreamTurnReducer()
