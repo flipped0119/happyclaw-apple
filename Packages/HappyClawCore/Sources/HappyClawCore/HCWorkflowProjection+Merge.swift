@@ -51,6 +51,24 @@ extension HCWorkflowProjection {
         return merged
     }
 
+    /// Merges optional existing (live/synthetic) and incoming (settled/server) workflow run lists
+    /// without dropping richer live metadata or allowing stale running snapshots to regress terminal state.
+    public static func mergeWorkflowRuns(
+        existing: [WorkflowRunSnapshot]?,
+        incoming: [WorkflowRunSnapshot]?
+    ) -> [WorkflowRunSnapshot]? {
+        switch (existing, incoming) {
+        case let (existingRuns?, incomingRuns?) where !existingRuns.isEmpty && !incomingRuns.isEmpty:
+            return merge(live: existingRuns, settled: incomingRuns)
+        case let (_, incomingRuns?) where !incomingRuns.isEmpty:
+            return incomingRuns
+        case let (existingRuns?, _) where !existingRuns.isEmpty:
+            return existingRuns
+        default:
+            return incoming ?? existing
+        }
+    }
+
     // MARK: Private Merge Helpers
 
     private static func deduplicate(_ runs: [WorkflowRunSnapshot]) -> [WorkflowRunSnapshot] {
@@ -109,6 +127,8 @@ extension HCWorkflowProjection {
             workflowName: nonBlank(primary.workflowName) ?? nonBlank(secondary.workflowName),
             summary: nonBlank(primary.summary) ?? nonBlank(secondary.summary) ?? "",
             status: runStatusRank(primary.status) > 0 ? primary.status : secondary.status,
+            startTime: minOptionalTime(older.startTime, newer.startTime),
+            completedAt: primary.completedAt ?? secondary.completedAt,
             durationMs: positiveOrNil(primary.durationMs)
                 ?? positiveOrNil(secondary.durationMs)
                 ?? primary.durationMs
@@ -116,6 +136,8 @@ extension HCWorkflowProjection {
             agentCount: maxOptional(older.agentCount, newer.agentCount),
             totalTokens: maxOptional(older.totalTokens, newer.totalTokens),
             totalToolCalls: maxOptional(older.totalToolCalls, newer.totalToolCalls),
+            error: nonBlank(primary.error) ?? nonBlank(secondary.error),
+            toolUseId: nonBlank(primary.toolUseId) ?? nonBlank(secondary.toolUseId),
             phases: mergePhases(primary: primary.phases, secondary: secondary.phases),
             agents: mergeAgents(primary: primary.agents, secondary: secondary.agents)
         )
@@ -208,14 +230,31 @@ extension HCWorkflowProjection {
             phaseTitle: nonBlank(primary.phaseTitle) ?? nonBlank(secondary.phaseTitle),
             agentId: nonBlank(primary.agentId) ?? nonBlank(secondary.agentId),
             model: nonBlank(primary.model) ?? nonBlank(secondary.model),
+            fallbackModel: nonBlank(primary.fallbackModel) ?? nonBlank(secondary.fallbackModel),
             state: agentStateRank(winner.state) > 0 ? winner.state : loser.state,
+            queuedAt: minOptionalTime(primary.queuedAt, secondary.queuedAt),
+            startedAt: minOptionalTime(primary.startedAt, secondary.startedAt),
+            completedAt: winner.completedAt ?? loser.completedAt,
+            attempt: maxOptional(primary.attempt, secondary.attempt),
             lastToolName: nonBlank(winner.lastToolName) ?? nonBlank(loser.lastToolName),
             lastToolSummary: nonBlank(winner.lastToolSummary) ?? nonBlank(loser.lastToolSummary),
+            promptPreview: nonBlank(primary.promptPreview) ?? nonBlank(secondary.promptPreview),
             resultPreview: nonBlank(winner.resultPreview) ?? nonBlank(loser.resultPreview),
             tokens: maxOptional(primary.tokens, secondary.tokens),
             toolCalls: maxOptional(primary.toolCalls, secondary.toolCalls),
             durationMs: maxOptional(primary.durationMs, secondary.durationMs)
         )
+    }
+
+    private static func minOptionalTime(_ lhs: TimeInterval?, _ rhs: TimeInterval?) -> TimeInterval? {
+        let validL = lhs.flatMap { $0.isFinite ? $0 : nil }
+        let validR = rhs.flatMap { $0.isFinite ? $0 : nil }
+        switch (validL, validR) {
+        case let (l?, r?): return min(l, r)
+        case let (l?, nil): return l
+        case let (nil, r?): return r
+        case (nil, nil): return nil
+        }
     }
 
     private static func runStatusRank(_ raw: String) -> Int {

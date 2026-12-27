@@ -605,7 +605,7 @@ public struct ThreadStateLedger: Sendable {
             finalizationReason: incoming.finalizationReason ?? existing.finalizationReason,
             steps: resolvedSteps,
             attachments: resolvedAttachments,
-            workflowRuns: incoming.workflowRuns ?? existing.workflowRuns,
+            workflowRuns: HCWorkflowProjection.mergeWorkflowRuns(existing: existing.workflowRuns, incoming: incoming.workflowRuns),
             ingestSequence: incoming.ingestSequence ?? existing.ingestSequence
         )
     }

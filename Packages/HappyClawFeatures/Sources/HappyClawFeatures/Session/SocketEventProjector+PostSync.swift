@@ -133,9 +133,16 @@ extension SocketEventProjector {
         store.schedulePersistCachedMessages(for: key)
     }
 
-    func reconcileAgentReply(chatJid key: String, text: String, runId: String?, steps: [StreamingStep]?) {
+    func reconcileAgentReply(
+        chatJid key: String,
+        text: String,
+        runId: String?,
+        steps: [StreamingStep]?,
+        workflowRuns: [WorkflowRunSnapshot]? = nil
+    ) {
         let result = ChatMessageReconciler.reconcileAgentReply(
-            chatJid: key, text: text, runId: runId, steps: steps, into: store.messagesBySessionKey[key] ?? [],
+            chatJid: key, text: text, runId: runId, steps: steps, workflowRuns: workflowRuns,
+            into: store.messagesBySessionKey[key] ?? [],
             unmatchedAssistantMessageId: store.unmatchedAssistantMessageIdBySessionKey[key]
         )
         if let replacement = result.replacedErrorId { applyErrorIDReplacements([replacement]) }

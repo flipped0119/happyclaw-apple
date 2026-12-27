@@ -91,11 +91,29 @@ struct SocketEventProjector {
                     store.flushPendingStreamDeltas(for: chatJid)
                 }
                 var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
-                let enriched: ChatMessage
-                if message.steps == nil, !reducer.steps.isEmpty, settlement.settlesActiveRun {
-                    enriched = message.with { $0.steps = reducer.steps }
-                } else {
-                    enriched = message
+                var enriched = message
+                if settlement.settlesActiveRun {
+                    if enriched.steps == nil, !reducer.steps.isEmpty {
+                        enriched = enriched.with { $0.steps = reducer.steps }
+                    }
+                    if !reducer.workflowRuns.isEmpty {
+                        var settledReducer = reducer
+                        let nowMs = store.now().timeIntervalSince1970 * 1000
+                        if message.isInterruptedPartial {
+                            if !settledReducer.isInterrupted {
+                                settledReducer.freezeForInterrupt(at: nowMs)
+                            }
+                        } else {
+                            settledReducer.finish(at: nowMs)
+                        }
+                        let mergedRuns = HCWorkflowProjection.merge(
+                            live: settledReducer.workflowRuns,
+                            settled: enriched.workflowRuns ?? []
+                        )
+                        if !mergedRuns.isEmpty {
+                            enriched = enriched.with { $0.workflowRuns = mergedRuns }
+                        }
+                    }
                 }
                 reconcileIncomingMessage(enriched, in: chatJid)
                 if settlement.finishesReply {
@@ -161,7 +179,7 @@ struct SocketEventProjector {
                 let (wsJid, sid) = SessionAddress.split(chatJid)
                 if let sid { store.markSessionIdleLocally(workspaceJid: wsJid, sessionId: sid) }
                 var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
-                if reducer.isStreaming || !reducer.partialText.isEmpty || !reducer.steps.isEmpty {
+                if reducer.isStreaming || !reducer.partialText.isEmpty || !reducer.steps.isEmpty || !reducer.workflowRuns.isEmpty {
                     reducer.freezeForInterrupt()
                     store.reducerBySessionKey[chatJid] = reducer
                     store.scheduleInterruptFallback(for: chatJid, scope: scope)
@@ -225,12 +243,13 @@ struct SocketEventProjector {
                     if var reducer = store.reducerBySessionKey[key] {
                         reducer.finish()
                         let pendingText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !pendingText.isEmpty {
+                        if !pendingText.isEmpty || !reducer.workflowRuns.isEmpty {
                             reconcileAgentReply(
                                 chatJid: key,
                                 text: reducer.partialText,
                                 runId: previouslyActiveRunIds[key],
-                                steps: reducer.steps.isEmpty ? nil : reducer.steps
+                                steps: reducer.steps.isEmpty ? nil : reducer.steps,
+                                workflowRuns: reducer.workflowRuns.isEmpty ? nil : reducer.workflowRuns
                             )
                             reducer.reset()
                         }
@@ -304,12 +323,13 @@ struct SocketEventProjector {
             var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             reducer.finish()
             let finalText = text.isEmpty ? reducer.partialText : text
-            if !finalText.isEmpty || !reducer.steps.isEmpty {
+            if !finalText.isEmpty || !reducer.steps.isEmpty || !reducer.workflowRuns.isEmpty {
                 reconcileAgentReply(
                     chatJid: chatJid,
                     text: finalText,
                     runId: runId,
-                    steps: reducer.steps.isEmpty ? nil : reducer.steps
+                    steps: reducer.steps.isEmpty ? nil : reducer.steps,
+                    workflowRuns: reducer.workflowRuns.isEmpty ? nil : reducer.workflowRuns
                 )
             }
             reducer.reset()
@@ -337,12 +357,13 @@ struct SocketEventProjector {
                 let wasInterrupted = reducer.isInterrupted
                 reducer.finish()
                 let pendingText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !pendingText.isEmpty {
+                if !pendingText.isEmpty || !reducer.workflowRuns.isEmpty {
                     reconcileAgentReply(
                         chatJid: chatJid,
                         text: reducer.partialText,
                         runId: runId,
-                        steps: reducer.steps.isEmpty ? nil : reducer.steps
+                        steps: reducer.steps.isEmpty ? nil : reducer.steps,
+                        workflowRuns: reducer.workflowRuns.isEmpty ? nil : reducer.workflowRuns
                     )
                     reducer.reset()
                 } else if wasInterrupted {
@@ -374,7 +395,8 @@ struct SocketEventProjector {
             let id = runId.flatMap { $0.isEmpty ? nil : "reply-\($0)" } ?? "reply-\(UUID().uuidString)"
             let failed = ChatMessage(id: id, chatJid: chatJid, sender: "assistant", senderName: "HappyClaw",
                 content: reducer.partialText, timestamp: ChatMessageReconciler.monotonicTimestamp(after: store.messagesBySessionKey[chatJid]?.map(\.displayTimestamp).filter { !$0.isEmpty }.max()),
-                isFromMe: true, turnId: runId, deliveryRunId: runId, steps: reducer.steps)
+                isFromMe: true, turnId: runId, deliveryRunId: runId, steps: reducer.steps,
+                workflowRuns: reducer.workflowRuns.isEmpty ? nil : reducer.workflowRuns)
             appendMessageIfNeeded(failed, to: chatJid)
             store.interruptedReplyErrors[id] = message
             reducer.reset()
@@ -412,12 +434,15 @@ struct SocketEventProjector {
                 // discarding it on reset (unless it was already frozen for interrupt).
                 if !reducer.isInterrupted {
                     let previousText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !previousText.isEmpty {
+                    if !previousText.isEmpty || !reducer.workflowRuns.isEmpty {
+                        var settledPrevious = reducer
+                        settledPrevious.finish(at: store.now().timeIntervalSince1970 * 1000)
                         reconcileAgentReply(
                             chatJid: chatJid,
                             text: reducer.partialText,
                             runId: previous,
-                            steps: reducer.steps.isEmpty ? nil : reducer.steps
+                            steps: reducer.steps.isEmpty ? nil : reducer.steps,
+                            workflowRuns: settledPrevious.workflowRuns.isEmpty ? nil : settledPrevious.workflowRuns
                         )
                     }
                 }

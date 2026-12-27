@@ -146,7 +146,7 @@ public enum ChatMessageReconciler: Sendable {
             finalizationReason: incoming.finalizationReason ?? existing.finalizationReason,
             steps: resolvedSteps,
             attachments: resolvedAttachments,
-            workflowRuns: incoming.workflowRuns ?? existing.workflowRuns,
+            workflowRuns: HCWorkflowProjection.mergeWorkflowRuns(existing: existing.workflowRuns, incoming: incoming.workflowRuns),
             ingestSequence: incoming.ingestSequence ?? existing.ingestSequence
         )
     }
@@ -346,6 +346,7 @@ public enum ChatMessageReconciler: Sendable {
 
     public static func reconcileAgentReply(
         chatJid key: String, text: String, runId: String?, steps: [StreamingStep]?,
+        workflowRuns: [WorkflowRunSnapshot]? = nil,
         into existing: [ChatMessage], unmatchedAssistantMessageId: String?,
         fallbackSyntheticId: String? = nil, now: Date = Date()
     ) -> AgentReplyReconciliationResult {
@@ -362,7 +363,8 @@ public enum ChatMessageReconciler: Sendable {
             isFromMe: true,
             turnId: runId,
             deliveryRunId: runId,
-            steps: steps
+            steps: steps,
+            workflowRuns: workflowRuns
         )
 
         if let unmatchedId = unmatchedAssistantMessageId,

@@ -23,12 +23,12 @@ struct StreamingTurnRow: View {
         reducer: StreamTurnReducer,
         isStopping: Bool = false,
         sessionKey: String? = nil,
-        workflowRuns: [WorkflowRunSnapshot] = []
+        workflowRuns: [WorkflowRunSnapshot]? = nil
     ) {
         self.reducer = reducer
         self.isStopping = isStopping
         self.sessionKey = sessionKey
-        self.workflowRuns = workflowRuns
+        self.workflowRuns = workflowRuns ?? reducer.workflowRuns
     }
 
     private var liveTurnScope: String? {
@@ -64,7 +64,57 @@ struct StreamingTurnRow: View {
     }
 
     private var nonThinkingSteps: [StreamingStep] {
-        reducer.steps.filter { $0.kind != .thinking }
+        Self.visibleNonThinkingSteps(
+            from: reducer.steps,
+            workflowRuns: workflowRuns,
+            workflowRunTaskIds: reducer.workflowRunTaskIds
+        )
+    }
+
+    /// Collects all task/tool IDs represented by native `WorkflowRunCardView` cards so generic `.task`
+    /// rows do not duplicate running or settled workflow cards.
+    static func workflowTaskIDs(
+        for runs: [WorkflowRunSnapshot],
+        extraIds: Set<String> = []
+    ) -> Set<String> {
+        var ids = extraIds
+        for run in runs {
+            let trimmedTaskId = run.taskId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedTaskId.isEmpty { ids.insert(trimmedTaskId) }
+            if let toolUseId = run.toolUseId?.trimmingCharacters(in: .whitespacesAndNewlines), !toolUseId.isEmpty {
+                ids.insert(toolUseId)
+            }
+        }
+        return ids
+    }
+
+    /// Filters `.task` steps that are already rendered as first-class Workflow cards while preserving
+    /// regular subagent `.task` steps, `.tool` steps, and `.text` steps.
+    static func filteringWorkflowDuplicateTasks(
+        from steps: [StreamingStep],
+        workflowRuns: [WorkflowRunSnapshot],
+        workflowRunTaskIds: Set<String> = []
+    ) -> [StreamingStep] {
+        let excludedIds = workflowTaskIDs(for: workflowRuns, extraIds: workflowRunTaskIds)
+        guard !excludedIds.isEmpty else { return steps }
+        return steps.filter { step in
+            guard step.kind == .task else { return true }
+            if let taskId = step.taskId, excludedIds.contains(taskId) { return false }
+            if excludedIds.contains(step.id) { return false }
+            return true
+        }
+    }
+
+    static func visibleNonThinkingSteps(
+        from steps: [StreamingStep],
+        workflowRuns: [WorkflowRunSnapshot],
+        workflowRunTaskIds: Set<String> = []
+    ) -> [StreamingStep] {
+        filteringWorkflowDuplicateTasks(
+            from: steps.filter { $0.kind != .thinking },
+            workflowRuns: workflowRuns,
+            workflowRunTaskIds: workflowRunTaskIds
+        )
     }
 
     private var activeThinkingStep: StreamingStep? {

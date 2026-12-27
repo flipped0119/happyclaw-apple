@@ -274,6 +274,11 @@ public final class SceneSession: Identifiable {
         return store.sharedData.liveTurnCell(for: key).statusState
     }
 
+    var activeWorkflowRuns: [WorkflowRunSnapshot] {
+        guard let key = activeSessionKey else { return [] }
+        return store.sharedData.liveTurnCell(for: key).workflowRuns
+    }
+
     public var activeFollowUps: [QueuedFollowUp] {
         guard let key = activeSessionKey else { return [] }
         return store.followUpsBySessionKey[key] ?? []

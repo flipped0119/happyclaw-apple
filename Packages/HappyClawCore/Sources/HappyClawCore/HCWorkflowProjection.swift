@@ -24,18 +24,20 @@ public enum HCWorkflowProjection {
         agentExtrasById: [String: HCWorkflowAgentExtras] = [:],
         now: TimeInterval? = nil
     ) -> HCWorkflowRunCardModel {
+        let normalizedNow = normalizeEpochSeconds(now)
+        let resolvedExtras = resolveRunExtras(for: run, overrides: extras)
         let outcome = resolveRunOutcome(
-            rawStatus: run.status, extras: extras,
-            agents: run.agents, agentExtrasById: agentExtrasById, now: now
+            rawStatus: run.status, extras: resolvedExtras,
+            agents: run.agents, agentExtrasById: agentExtrasById, now: normalizedNow
         )
         let isRunning = outcome.isRunning
         let title = collapseToSingleLine(run.workflowName) ?? collapseToSingleLine(run.summary) ?? "Workflow"
         let summary = nonBlank(run.summary)
         let runId = nonBlank(run.runId)
-        let toolUseId = nonBlank(extras.toolUseId)
-        let errorHeadline = firstNonBlankLine(extras.error)
+        let toolUseId = nonBlank(resolvedExtras.toolUseId)
+        let errorHeadline = firstNonBlankLine(resolvedExtras.error)
 
-        let projectedAgents = projectAgents(run.agents, agentExtrasById: agentExtrasById, runIsRunning: isRunning, now: now)
+        let projectedAgents = projectAgents(run.agents, agentExtrasById: agentExtrasById, runIsRunning: isRunning, now: normalizedNow)
         let phaseGrouping = buildPhaseBlocks(declaredPhases: run.phases, projectedAgents: projectedAgents, runOutcome: outcome)
 
         let doneCount = projectedAgents.reduce(into: 0) { if $1.row.state == .done { $0 += 1 } }
@@ -60,7 +62,7 @@ public enum HCWorkflowProjection {
         let summedToolCalls = run.agents.reduce(into: 0) { if let c = $1.toolCalls, c > 0 { $0 += c } }
         let totalToolCalls = max(max(0, run.totalToolCalls ?? 0), summedToolCalls)
 
-        let durationLabel = resolveRunDurationLabel(durationMs: run.durationMs, extras: extras, isRunning: isRunning, now: now)
+        let durationLabel = resolveRunDurationLabel(durationMs: run.durationMs, extras: resolvedExtras, isRunning: isRunning, now: normalizedNow)
         let spokenSummary = buildSpokenSummary(
             title: title, outcome: outcome, activePhaseTitle: phaseGrouping.activePhaseTitle,
             progressText: progressText, runningAgentCount: runningAgentCount,
@@ -173,6 +175,40 @@ public enum HCWorkflowProjection {
         return (now - lastActivity) >= extras.stalledThresholdSeconds ? .stalled : .running
     }
 
+    static func normalizeEpochSeconds(_ value: TimeInterval?) -> TimeInterval? {
+        guard let value, value.isFinite else { return nil }
+        return abs(value) >= 1e11 ? value / 1_000.0 : value
+    }
+
+    private static func resolveRunExtras(
+        for run: WorkflowRunSnapshot,
+        overrides: HCWorkflowRunExtras
+    ) -> HCWorkflowRunExtras {
+        HCWorkflowRunExtras(
+            startTime: normalizeEpochSeconds(overrides.startTime) ?? normalizeEpochSeconds(run.startTime),
+            completedAt: normalizeEpochSeconds(overrides.completedAt) ?? normalizeEpochSeconds(run.completedAt),
+            updatedAt: normalizeEpochSeconds(overrides.updatedAt),
+            error: nonBlank(overrides.error) ?? nonBlank(run.error),
+            toolUseId: nonBlank(overrides.toolUseId) ?? nonBlank(run.toolUseId),
+            stalledThresholdSeconds: overrides.stalledThresholdSeconds
+        )
+    }
+
+    private static func resolveAgentExtras(
+        for agent: WorkflowAgentSnapshot,
+        in map: [String: HCWorkflowAgentExtras]
+    ) -> HCWorkflowAgentExtras {
+        let override = lookupAgentExtras(for: agent, in: map)
+        return HCWorkflowAgentExtras(
+            fallbackModel: nonBlank(override?.fallbackModel) ?? nonBlank(agent.fallbackModel),
+            attempt: override?.attempt ?? agent.attempt,
+            promptPreview: nonBlank(override?.promptPreview) ?? nonBlank(agent.promptPreview),
+            queuedAt: normalizeEpochSeconds(override?.queuedAt) ?? normalizeEpochSeconds(agent.queuedAt),
+            startedAt: normalizeEpochSeconds(override?.startedAt) ?? normalizeEpochSeconds(agent.startedAt),
+            completedAt: normalizeEpochSeconds(override?.completedAt) ?? normalizeEpochSeconds(agent.completedAt)
+        )
+    }
+
     private static func latestActivityTimestamp(
         extras: HCWorkflowRunExtras,
         agents: [WorkflowAgentSnapshot],
@@ -190,7 +226,7 @@ public enum HCWorkflowProjection {
         consider(extras.startTime)
         consider(extras.updatedAt)
         for agent in agents {
-            guard let agentExtras = lookupAgentExtras(for: agent, in: agentExtrasById) else { continue }
+            let agentExtras = resolveAgentExtras(for: agent, in: agentExtrasById)
             consider(agentExtras.queuedAt)
             consider(agentExtras.startedAt)
             consider(agentExtras.completedAt)
@@ -209,14 +245,16 @@ public enum HCWorkflowProjection {
         projected.reserveCapacity(agents.count)
 
         for (position, agent) in agents.enumerated() {
-            let extras = lookupAgentExtras(for: agent, in: agentExtrasById)
+            let extras = resolveAgentExtras(for: agent, in: agentExtrasById)
             let state = HCWorkflowAgentState.normalize(agent.state)
             let label = collapseToSingleLine(agent.label) ?? nonBlank(agent.agentId) ?? "Agent \(agent.index + 1)"
             let baseId = nonBlank(agent.agentId) ?? "\(agent.index)-\(label)"
             let uniqueId = seenIds.insert(baseId).inserted ? baseId : "\(baseId)#\(position)"
 
-            let subtitle = collapseToSingleLine(agent.lastToolSummary, limit: maxSingleLineSubtitleChars)
-                ?? collapseToSingleLine(agent.lastToolName, limit: maxSingleLineSubtitleChars)
+            let lastToolName = collapseToSingleLine(agent.lastToolName)
+            let lastToolSummary = collapseToSingleLine(agent.lastToolSummary, limit: maxSingleLineSubtitleChars)
+            let subtitle = lastToolSummary
+                ?? lastToolName
                 ?? collapseToSingleLine(agent.resultPreview, limit: maxSingleLineSubtitleChars)
 
             let row = HCWorkflowAgentRow(
@@ -224,11 +262,13 @@ public enum HCWorkflowProjection {
                 index: agent.index,
                 label: label,
                 state: state,
-                modelBadge: formatModelBadge(primary: agent.model, fallback: extras?.fallbackModel),
-                attempt: extras?.attempt.flatMap { $0 > 0 ? $0 : nil },
+                modelBadge: formatModelBadge(primary: agent.model, fallback: extras.fallbackModel),
+                attempt: extras.attempt.flatMap { $0 > 0 ? $0 : nil },
+                lastToolName: lastToolName,
+                lastToolSummary: lastToolSummary,
                 subtitle: subtitle,
                 resultPreview: nonBlank(agent.resultPreview),
-                promptPreview: nonBlank(extras?.promptPreview),
+                promptPreview: nonBlank(extras.promptPreview),
                 tokensLabel: agent.tokens.flatMap { $0 > 0 ? formatTokenCount($0) : nil },
                 toolCallsCount: max(0, agent.toolCalls ?? 0),
                 durationLabel: resolveAgentDurationLabel(

@@ -40,11 +40,20 @@ struct MessageTurnTraceDisclosure: View {
     }
 
     private var resolvedSteps: [StreamingStep] {
+        let rawSteps: [StreamingStep]
         if let trace = remoteTrace {
             let traceSteps = trace.resolvedSteps
-            if !traceSteps.isEmpty { return traceSteps }
+            rawSteps = traceSteps.isEmpty ? (message.steps ?? []) : traceSteps
+        } else {
+            rawSteps = message.steps ?? []
         }
-        return message.steps ?? []
+        guard let workflows = message.workflowRuns, !workflows.isEmpty else {
+            return rawSteps
+        }
+        return StreamingTurnRow.filteringWorkflowDuplicateTasks(
+            from: rawSteps,
+            workflowRuns: workflows
+        )
     }
 
     private var traceSummary: HCToolTraceSummaryPolicy.Summary {

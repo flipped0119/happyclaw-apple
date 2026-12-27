@@ -630,4 +630,169 @@ struct HCWorkflowProjectionTests {
         #expect(failed.spokenSummary.contains("Compilation failed"))
         #expect(!failed.spokenSummary.contains("Detail trace"))
     }
+
+    // MARK: - Snapshot Extended Fields & Merge Preservation
+
+    @Test("Snapshot extended fields populate HCWorkflowRunCardModel automatically and respect explicit overrides")
+    func snapshotExtendedFieldsAutoPopulateAndAllowOverrides() {
+        let startMs: TimeInterval = 1_760_000_000_000
+        let agentStartMs: TimeInterval = startMs + 1_500
+        let agentDoneMs: TimeInterval = startMs + 6_700
+        let completedMs: TimeInterval = startMs + 12_500
+
+        let run = WorkflowRunSnapshot(
+            taskId: "wf-ext-1",
+            runId: "run-ext",
+            workflowName: "stage2-check",
+            summary: "Verify extended snapshot fields",
+            status: "failed",
+            startTime: startMs,
+            completedAt: completedMs,
+            durationMs: nil,
+            error: "  Rate limit exceeded\nSecond line details  ",
+            toolUseId: "toolu_wf_ext",
+            phases: [WorkflowPhaseSnapshot(index: 0, title: "Audit")],
+            agents: [
+                WorkflowAgentSnapshot(
+                    index: 0,
+                    label: "auditor",
+                    phaseTitle: "Audit",
+                    agentId: "ag-ext-1",
+                    model: "claude-opus-4-6",
+                    fallbackModel: "claude-sonnet-4-6",
+                    state: "failed",
+                    queuedAt: startMs + 500,
+                    startedAt: agentStartMs,
+                    completedAt: agentDoneMs,
+                    attempt: 2,
+                    lastToolName: "Bash",
+                    lastToolSummary: "Running lint checks",
+                    promptPreview: "Inspect changed files for regressions",
+                    resultPreview: "Exit code 1",
+                    tokens: 2_400,
+                    toolCalls: 4,
+                    durationMs: nil
+                ),
+            ]
+        )
+
+        let projected = HCWorkflowProjection.project(run)
+        #expect(projected.errorHeadline == "Rate limit exceeded")
+        #expect(projected.toolUseId == "toolu_wf_ext")
+        #expect(projected.durationLabel == "12.5s")
+        let row = projected.phases.first?.agents.first
+        #expect(row?.modelBadge == "claude-opus-4-6 → claude-sonnet-4-6")
+        #expect(row?.attempt == 2)
+        #expect(row?.promptPreview == "Inspect changed files for regressions")
+        #expect(row?.lastToolName == "Bash")
+        #expect(row?.lastToolSummary == "Running lint checks")
+        #expect(row?.durationLabel == "5.2s")
+
+        // Caller overrides take precedence over snapshot values
+        let overridden = HCWorkflowProjection.project(
+            run,
+            extras: HCWorkflowRunExtras(error: "Override error", toolUseId: "toolu_override"),
+            agentExtrasById: [
+                "ag-ext-1": HCWorkflowAgentExtras(
+                    fallbackModel: "claude-haiku-4-5",
+                    attempt: 3,
+                    promptPreview: "Override prompt"
+                ),
+            ]
+        )
+        #expect(overridden.errorHeadline == "Override error")
+        #expect(overridden.toolUseId == "toolu_override")
+        let overriddenRow = overridden.phases.first?.agents.first
+        #expect(overriddenRow?.modelBadge == "claude-opus-4-6 → claude-haiku-4-5")
+        #expect(overriddenRow?.attempt == 3)
+        #expect(overriddenRow?.promptPreview == "Override prompt")
+    }
+
+    @Test("Snapshot ms timestamps drive stalled detection and survive live+settled merge")
+    func snapshotTimestampsStallAndMergePreservation() {
+        let startMs: TimeInterval = 1_760_000_000_000
+        let running = WorkflowRunSnapshot(
+            taskId: "wf-stall-ms",
+            runId: "run-stall-ms",
+            workflowName: "long-audit",
+            summary: "Scanning repo",
+            status: "running",
+            startTime: startMs,
+            error: nil,
+            toolUseId: "toolu_live",
+            agents: [
+                WorkflowAgentSnapshot(
+                    index: 0,
+                    label: "worker-1",
+                    agentId: "ag-1",
+                    model: "opus",
+                    fallbackModel: "sonnet",
+                    state: "running",
+                    queuedAt: startMs + 10_000,
+                    startedAt: startMs + 20_000,
+                    attempt: 2,
+                    promptPreview: "Check concurrency"
+                ),
+            ]
+        )
+
+        // 1,799s after last activity (startedAt = startSec + 20) -> still running
+        let startSec = startMs / 1_000.0
+        #expect(HCWorkflowProjection.project(running, now: startSec + 20 + 1_799).outcome == .running)
+        // 1,800s after last activity -> stalled
+        #expect(HCWorkflowProjection.project(running, now: startSec + 20 + 1_800).outcome == .stalled)
+
+        // Merging live (rich metadata, running) with settled (terminal, sparse) preserves both
+        let settled = WorkflowRunSnapshot(
+            taskId: "wf-stall-ms",
+            runId: "run-stall-ms",
+            workflowName: "long-audit",
+            summary: "Completed",
+            status: "completed",
+            completedAt: startMs + 90_000,
+            durationMs: 90_000,
+            agents: [
+                WorkflowAgentSnapshot(
+                    index: 0,
+                    label: "worker-1",
+                    agentId: "ag-1",
+                    model: "opus",
+                    state: "done",
+                    completedAt: startMs + 85_000,
+                    resultPreview: "All clear"
+                ),
+            ]
+        )
+        let merged = HCWorkflowProjection.merge(live: [running], settled: [settled])
+        #expect(merged.count == 1)
+        #expect(merged[0].status == "completed")
+        #expect(merged[0].startTime == startMs)
+        #expect(merged[0].completedAt == startMs + 90_000)
+        #expect(merged[0].toolUseId == "toolu_live")
+        let mergedAgent = merged[0].agents.first
+        #expect(mergedAgent?.state == "done")
+        #expect(mergedAgent?.fallbackModel == "sonnet")
+        #expect(mergedAgent?.attempt == 2)
+        #expect(mergedAgent?.promptPreview == "Check concurrency")
+        #expect(mergedAgent?.startedAt == startMs + 20_000)
+        #expect(mergedAgent?.completedAt == startMs + 85_000)
+        #expect(mergedAgent?.resultPreview == "All clear")
+
+        // ChatMessageReconciler.mergeMessage also uses HCWorkflowProjection.merge
+        let existingMsg = ChatMessage(
+            id: "reply-1", chatJid: "web:home#s1", sender: "assistant", senderName: "HappyClaw",
+            content: "Working", timestamp: "2026-12-28T00:00:00Z", isFromMe: true,
+            workflowRuns: [running]
+        )
+        let incomingMsg = ChatMessage(
+            id: "msg-1", chatJid: "web:home#s1", sender: "assistant", senderName: "HappyClaw",
+            content: "Done", timestamp: "2026-12-28T00:01:30Z", isFromMe: true,
+            workflowRuns: [settled]
+        )
+        let mergedMsg = ChatMessageReconciler.mergeMessage(incoming: incomingMsg, existing: existingMsg)
+        #expect(mergedMsg.workflowRuns?.count == 1)
+        #expect(mergedMsg.workflowRuns?.first?.status == "completed")
+        #expect(mergedMsg.workflowRuns?.first?.toolUseId == "toolu_live")
+        #expect(mergedMsg.workflowRuns?.first?.agents.first?.promptPreview == "Check concurrency")
+    }
 }

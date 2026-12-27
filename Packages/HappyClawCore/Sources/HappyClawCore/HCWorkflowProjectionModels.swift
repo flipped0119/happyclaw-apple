@@ -173,6 +173,8 @@ public struct HCWorkflowAgentRow: Identifiable, Sendable, Equatable, Hashable {
     public let state: HCWorkflowAgentState
     public let modelBadge: String?
     public let attempt: Int?
+    public let lastToolName: String?
+    public let lastToolSummary: String?
     public let subtitle: String?
     public let resultPreview: String?
     public let promptPreview: String?
@@ -182,7 +184,9 @@ public struct HCWorkflowAgentRow: Identifiable, Sendable, Equatable, Hashable {
 
     public init(
         id: String, index: Int, label: String, state: HCWorkflowAgentState,
-        modelBadge: String? = nil, attempt: Int? = nil, subtitle: String? = nil,
+        modelBadge: String? = nil, attempt: Int? = nil,
+        lastToolName: String? = nil, lastToolSummary: String? = nil,
+        subtitle: String? = nil,
         resultPreview: String? = nil, promptPreview: String? = nil,
         tokensLabel: String? = nil, toolCallsCount: Int = 0, durationLabel: String? = nil
     ) {
@@ -192,6 +196,8 @@ public struct HCWorkflowAgentRow: Identifiable, Sendable, Equatable, Hashable {
         self.state = state
         self.modelBadge = modelBadge
         self.attempt = attempt
+        self.lastToolName = lastToolName
+        self.lastToolSummary = lastToolSummary
         self.subtitle = subtitle
         self.resultPreview = resultPreview
         self.promptPreview = promptPreview
