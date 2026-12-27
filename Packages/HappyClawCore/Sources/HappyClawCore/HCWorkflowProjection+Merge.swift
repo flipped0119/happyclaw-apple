@@ -100,12 +100,42 @@ extension HCWorkflowProjection {
     }
 
     /// Coalesces `incoming` against all matching entries in `runs`, collapsing separate provisional
-    /// and canonical entries into a single entry when a linking snapshot carries both IDs.
+    /// and canonical entries into a single entry and guaranteeing unique non-blank `taskId`s across `runs`.
     private static func coalesce(
-        _ incoming: WorkflowRunSnapshot,
+        _ rawIncoming: WorkflowRunSnapshot,
         into runs: inout [WorkflowRunSnapshot],
         preferOlderOnBothTerminal: Bool
     ) {
+        let incoming: WorkflowRunSnapshot
+        if let validTaskId = nonBlank(rawIncoming.taskId) {
+            if validTaskId == rawIncoming.taskId {
+                incoming = rawIncoming
+            } else {
+                incoming = WorkflowRunSnapshot(
+                    taskId: validTaskId, runId: rawIncoming.runId, workflowName: rawIncoming.workflowName,
+                    summary: rawIncoming.summary, status: rawIncoming.status, startTime: rawIncoming.startTime,
+                    completedAt: rawIncoming.completedAt, durationMs: rawIncoming.durationMs,
+                    agentCount: rawIncoming.agentCount, totalTokens: rawIncoming.totalTokens,
+                    totalToolCalls: rawIncoming.totalToolCalls, error: rawIncoming.error,
+                    toolUseId: rawIncoming.toolUseId, phases: rawIncoming.phases, agents: rawIncoming.agents,
+                    isSyntheticallySettled: rawIncoming.isSyntheticallySettled
+                )
+            }
+        } else if let fallbackId = nonBlank(rawIncoming.runId) ?? nonBlank(rawIncoming.toolUseId) {
+            incoming = WorkflowRunSnapshot(
+                taskId: fallbackId, runId: rawIncoming.runId, workflowName: rawIncoming.workflowName,
+                summary: rawIncoming.summary, status: rawIncoming.status, startTime: rawIncoming.startTime,
+                completedAt: rawIncoming.completedAt, durationMs: rawIncoming.durationMs,
+                agentCount: rawIncoming.agentCount, totalTokens: rawIncoming.totalTokens,
+                totalToolCalls: rawIncoming.totalToolCalls, error: rawIncoming.error,
+                toolUseId: rawIncoming.toolUseId, phases: rawIncoming.phases, agents: rawIncoming.agents,
+                isSyntheticallySettled: rawIncoming.isSyntheticallySettled
+            )
+        } else {
+            // Drop completely unidentifiable malformed snapshots (blank taskId, runId, and toolUseId).
+            return
+        }
+
         let matchedIndices = runs.indices.filter { matchesIdentity(runs[$0], incoming) }
         guard !matchedIndices.isEmpty else {
             runs.append(incoming)
@@ -113,9 +143,11 @@ extension HCWorkflowProjection {
         }
         let compatibleIndices = matchedIndices.filter { !hasConflictingRunId(runs[$0], incoming) }
         guard let keepIdx = compatibleIndices.first else {
-            // All matched entries belong to conflicting runIds; resolve against the first slot cleanly.
+            // All matched entries belong to conflicting runIds; resolve against the first slot,
+            // then sweep for any resulting taskId collision across remaining slots.
             let slot = matchedIndices[0]
             runs[slot] = mergePair(older: runs[slot], newer: incoming, preferOlderOnBothTerminal: preferOlderOnBothTerminal)
+            resolveTaskIdCollisions(around: slot, in: &runs, preferOlderOnBothTerminal: preferOlderOnBothTerminal)
             return
         }
         var combined = runs[keepIdx]
@@ -130,26 +162,34 @@ extension HCWorkflowProjection {
         for extraIdx in removedIndices.reversed() {
             runs.remove(at: extraIdx)
         }
-        // Guarantee unique `taskId` across `runs`: if promotion gave `runs[keepIdx]` the same
-        // canonical `taskId` as another conflicting-runId entry, keep only the winning execution.
-        if let finalTaskId = nonBlank(runs[keepIdx].taskId) {
-            var currentIdx = keepIdx
-            var scanIdx = 0
-            while scanIdx < runs.count {
-                if scanIdx != currentIdx, nonBlank(runs[scanIdx].taskId) == finalTaskId {
-                    let winner = mergePair(
-                        older: runs[scanIdx],
-                        newer: runs[currentIdx],
-                        preferOlderOnBothTerminal: preferOlderOnBothTerminal
-                    )
-                    let survivor = min(currentIdx, scanIdx)
-                    let drop = max(currentIdx, scanIdx)
-                    runs[survivor] = winner
-                    runs.remove(at: drop)
-                    currentIdx = survivor
-                } else {
-                    scanIdx += 1
-                }
+        resolveTaskIdCollisions(around: keepIdx, in: &runs, preferOlderOnBothTerminal: preferOlderOnBothTerminal)
+    }
+
+    private static func resolveTaskIdCollisions(
+        around keepIdx: Int,
+        in runs: inout [WorkflowRunSnapshot],
+        preferOlderOnBothTerminal: Bool
+    ) {
+        guard runs.indices.contains(keepIdx),
+              let finalTaskId = nonBlank(runs[keepIdx].taskId) else {
+            return
+        }
+        var currentIdx = keepIdx
+        var scanIdx = 0
+        while scanIdx < runs.count {
+            if scanIdx != currentIdx, nonBlank(runs[scanIdx].taskId) == finalTaskId {
+                let winner = mergePair(
+                    older: runs[scanIdx],
+                    newer: runs[currentIdx],
+                    preferOlderOnBothTerminal: preferOlderOnBothTerminal
+                )
+                let survivor = min(currentIdx, scanIdx)
+                let drop = max(currentIdx, scanIdx)
+                runs[survivor] = winner
+                runs.remove(at: drop)
+                currentIdx = survivor
+            } else {
+                scanIdx += 1
             }
         }
     }

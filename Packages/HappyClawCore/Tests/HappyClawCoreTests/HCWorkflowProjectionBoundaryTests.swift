@@ -393,5 +393,23 @@ struct HCWorkflowProjectionBoundaryTests {
         #expect(resolvedCollision[0].taskId == "task-B")
         #expect(resolvedCollision[0].runId == "new")
         #expect(resolvedCollision[0].status == "completed")
+
+        // Three distinct conflicting runIds linking tool-A and task-B still collapse to 1 unique taskId,
+        // and blank taskId snapshots normalize to runId/toolUseId or are excluded when completely unidentifiable
+        let allConflicting = HCWorkflowProjection.deduplicate([
+            WorkflowRunSnapshot(taskId: "tool-A", runId: "old-A", summary: "Old A", status: "failed", startTime: 1_000),
+            WorkflowRunSnapshot(taskId: "task-B", runId: "old-B", summary: "Old B", status: "failed", startTime: 2_000),
+            WorkflowRunSnapshot(taskId: "task-B", runId: "new-C", summary: "New C", status: "completed", startTime: 5_000, toolUseId: "tool-A"),
+        ])
+        #expect(allConflicting.count == 1)
+        #expect(allConflicting[0].taskId == "task-B")
+        #expect(allConflicting[0].runId == "new-C")
+
+        let blankNormalized = HCWorkflowProjection.deduplicate([
+            WorkflowRunSnapshot(taskId: "   ", runId: "run-blank-1", summary: "B1", status: "completed"),
+            WorkflowRunSnapshot(taskId: "", runId: "run-blank-2", summary: "B2", status: "completed"),
+            WorkflowRunSnapshot(taskId: "  ", runId: nil, summary: "Unidentifiable", status: "completed"),
+        ])
+        #expect(blankNormalized.map(\.taskId) == ["run-blank-1", "run-blank-2"])
     }
 }
