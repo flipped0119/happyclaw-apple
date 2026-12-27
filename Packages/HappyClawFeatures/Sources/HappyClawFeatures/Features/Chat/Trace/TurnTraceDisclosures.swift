@@ -506,68 +506,65 @@ struct StepsTraceDisclosure: View {
 }
 
 struct WorkflowSubagentRunsView: View {
+    @Environment(\.chatRowUIState) private var rowUI
+    @Environment(\.chatRowStateScope) private var envStateScope
     let runs: [WorkflowRunSnapshot]
+    let stateScope: String?
+
+    @State private var selectedRunForDetail: WorkflowRunSnapshot?
+    @State private var localExpandedOverrides: [String: Bool] = [:]
+
+    init(runs: [WorkflowRunSnapshot], stateScope: String? = nil) {
+        self.runs = runs
+        self.stateScope = stateScope
+    }
+
+    private var effectiveScope: String? {
+        if let stateScope, !stateScope.isEmpty { return stateScope }
+        if let envStateScope, !envStateScope.isEmpty { return envStateScope }
+        return nil
+    }
 
     var body: some View {
-        HCTaskRows(
-            runs.enumerated().map { idx, run in
-                let status: HCTaskItem.Status
-                switch run.status {
-                case "running": status = .running(step: idx + 1)
-                case "completed": status = .completed
-                case "failed", "stopped": status = .failed
-                default: status = .pending(step: idx + 1)
-                }
-                let phases = run.phases.map { phase -> HCTaskItem.Phase in
-                    let phaseAgents = run.agents.filter { $0.phaseIndex == phase.index || $0.phaseTitle == phase.title }
-                    let derivedState: String
-                    if run.status == "completed" {
-                        derivedState = "completed"
-                    } else if phaseAgents.contains(where: { $0.state == "failed" || $0.state == "error" }) {
-                        derivedState = "failed"
-                    } else if phaseAgents.contains(where: { $0.state == "running" }) {
-                        derivedState = "running"
-                    } else if !phaseAgents.isEmpty && phaseAgents.allSatisfy({ $0.state == "completed" || $0.state == "done" }) {
-                        derivedState = "completed"
-                    } else {
-                        derivedState = "pending"
+        VStack(alignment: .leading, spacing: HappyClawSpacing.sm.value) {
+            ForEach(runs) { run in
+                WorkflowRunCardView(
+                    run: run,
+                    expandedOverride: expandedOverride(for: run.id),
+                    onToggleExpanded: { next in
+                        setExpandedOverride(next, for: run.id)
+                    },
+                    onOpenDetail: { tappedRun in
+                        selectedRunForDetail = tappedRun
                     }
-                    return HCTaskItem.Phase(title: phase.title, detail: phase.detail, state: derivedState)
-                }
-                let details = run.agents.map { agent -> HCTaskItem.Detail in
-                    var metaParts: [String] = [agent.state]
-                    if let tools = agent.toolCalls, tools > 0 {
-                        metaParts.append("\(tools) 工具")
-                    }
-                    if let tokens = agent.tokens, tokens > 0 {
-                        metaParts.append("\(tokens) tok")
-                    }
-                    return HCTaskItem.Detail(agent.label, meta: metaParts.joined(separator: " · "))
-                }
-                let progress: Double? = {
-                    if run.status == "completed" { return 1.0 }
-                    if !phases.isEmpty {
-                        let done = phases.filter { $0.state == "completed" }.count
-                        return Double(done) / Double(phases.count)
-                    }
-                    if !run.agents.isEmpty {
-                        let done = run.agents.filter { $0.state == "completed" || $0.state == "done" }.count
-                        return Double(done) / Double(run.agents.count)
-                    }
-                    return nil
-                }()
-                let badge: String? = run.agentCount.map { "\($0) 子代理" }
-                return HCTaskItem(
-                    id: run.id,
-                    title: run.workflowName ?? "Subagent Workflow",
-                    subtitle: run.summary,
-                    badge: badge,
-                    status: status,
-                    progress: progress,
-                    phases: phases,
-                    details: details
                 )
+                .equatable()
             }
-        )
+        }
+        .sheet(item: $selectedRunForDetail) { selected in
+            let liveRun = runs.first(where: { $0.id == selected.id }) ?? selected
+            WorkflowRunDetailSheet(run: liveRun)
+        }
+    }
+
+    private func expandedOverride(for runId: String) -> Bool? {
+        if let rowUI, let scope = effectiveScope {
+            let key = ChatRowUIStateStore.key(scope: scope, part: "workflowCard:\(runId)")
+            switch rowUI.choiceValue(key) {
+            case "open": return true
+            case "closed": return false
+            default: return nil
+            }
+        }
+        return localExpandedOverrides[runId]
+    }
+
+    private func setExpandedOverride(_ expanded: Bool, for runId: String) {
+        if let rowUI, let scope = effectiveScope {
+            let key = ChatRowUIStateStore.key(scope: scope, part: "workflowCard:\(runId)")
+            rowUI.setChoiceValue(key, expanded ? "open" : "closed")
+        } else {
+            localExpandedOverrides[runId] = expanded
+        }
     }
 }
