@@ -60,6 +60,9 @@ public enum ChatMessageReconciler: Sendable {
            sRun != iRun {
             return false
         }
+        if HCWorkflowProjection.hasConflictingWorkflowIdentities(synthetic.workflowRuns, incoming.workflowRuns) {
+            return false
+        }
         return true
     }
 

@@ -399,7 +399,7 @@ public struct ThreadStateLedger: Sendable {
         var seenClientIds = Set<String>()
         var seenAssistantRunIds = Set<String>()
         var seenAssistantTurnIds = Set<String>()
-        var seenAssistantContents = Set<String>()
+        var seenAssistantByContent: [String: [ChatMessage]] = [:]
         var replacedSyntheticIds = Set<String>()
 
         for snap in dedupedSnapshot {
@@ -473,7 +473,7 @@ public struct ThreadStateLedger: Sendable {
                     if let runId = chosen.deliveryRunId, !runId.isEmpty { seenAssistantRunIds.insert(runId) }
                     if let turnId = chosen.turnId, !turnId.isEmpty { seenAssistantTurnIds.insert(turnId) }
                     let trimmed = chosen.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty { seenAssistantContents.insert(trimmed) }
+                    if !trimmed.isEmpty { seenAssistantByContent[trimmed, default: []].append(chosen) }
                 }
             }
         }
@@ -511,7 +511,11 @@ public struct ThreadStateLedger: Sendable {
                 if let runId = old.deliveryRunId, !runId.isEmpty, seenAssistantRunIds.contains(runId) { continue }
                 if let turnId = old.turnId, !turnId.isEmpty, seenAssistantTurnIds.contains(turnId) { continue }
                 let trimmed = old.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty && seenAssistantContents.contains(trimmed) { continue }
+                if !trimmed.isEmpty,
+                   let matchingSeen = seenAssistantByContent[trimmed],
+                   matchingSeen.contains(where: { canReplaceSynthetic(old, $0) }) {
+                    continue
+                }
                 let isAfterTail = newestSnapTs.map { old.displayTimestamp >= $0 } ?? true
                 if activeSyntheticId == old.id || liveAfterFetch || isAfterTail {
                     seenIds.insert(old.id)
@@ -590,6 +594,9 @@ public struct ThreadStateLedger: Sendable {
         if let sRun = synthetic.deliveryRunId, !sRun.isEmpty,
            let iRun = incoming.deliveryRunId, !iRun.isEmpty,
            sRun != iRun {
+            return false
+        }
+        if HCWorkflowProjection.hasConflictingWorkflowIdentities(synthetic.workflowRuns, incoming.workflowRuns) {
             return false
         }
         return true

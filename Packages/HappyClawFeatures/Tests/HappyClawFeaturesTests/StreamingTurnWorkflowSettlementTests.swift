@@ -775,7 +775,7 @@ struct StreamingTurnWorkflowSettlementTests {
         #expect(scene.activeWorkflowRuns.first?.taskId == "wf-keep-B")
         #expect(scene.activeWorkflowRuns.first?.status == "stopped")
 
-        // REST reconciliation with pending synthetic A while B owns frozen reducer must NOT steal A via singleton fallback
+        // REST reconciliation with pending synthetic A while B owns frozen reducer must NOT steal or drop A
         let synKeepA = ChatMessage(
             id: "reply-keep-A", chatJid: key, sender: "assistant", senderName: "HappyClaw",
             content: "Done", timestamp: "2026-12-28T01:05:00Z", isFromMe: true,
@@ -783,6 +783,7 @@ struct StreamingTurnWorkflowSettlementTests {
             workflowRuns: [WorkflowRunSnapshot(taskId: "wf-keep-A", summary: "A", status: "completed")]
         )
         store.messagesBySessionKey[key] = [synKeepA]
+        store.syntheticReplyIdBySessionKey[key] = synKeepA.id
         let restUntaggedB = ChatMessage(
             id: "msg-rest-keep-B", chatJid: key, sender: "assistant", senderName: "HappyClaw",
             content: "Done", timestamp: "2026-12-28T01:06:00Z", isFromMe: true,
@@ -791,5 +792,10 @@ struct StreamingTurnWorkflowSettlementTests {
         SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [restUntaggedB], hasMore: false, for: key)
         #expect(scene.activeMessages.first(where: { $0.id == "reply-keep-A" })?.workflowRuns?.first?.taskId == "wf-keep-A")
         #expect(scene.activeMessages.first(where: { $0.id == "msg-rest-keep-B" })?.workflowRuns?.map(\.taskId) == ["wf-keep-B"])
+
+        // Even with NO active reducer (singleton fallback enabled), conflicting workflow identities refuse replacement
+        #expect(ChatMessageReconciler.matchingSyntheticReplyIndex(
+            for: restUntaggedB, in: [synKeepA], allowSingletonFallback: true
+        ) == nil)
     }
 }
