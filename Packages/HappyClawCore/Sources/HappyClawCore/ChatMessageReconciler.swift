@@ -80,7 +80,14 @@ public enum ChatMessageReconciler: Sendable {
         if let activeLiveRunId, !activeLiveRunId.isEmpty,
            let incomingRunId = incoming.deliveryRunId, !incomingRunId.isEmpty,
            incomingRunId == activeLiveRunId {
-            return synthetic.deliveryRunId == activeLiveRunId
+            if synthetic.deliveryRunId == activeLiveRunId { return true }
+            if (synthetic.deliveryRunId?.isEmpty ?? true),
+               let incomingRuns = incoming.workflowRuns, !incomingRuns.isEmpty,
+               let syntheticRuns = synthetic.workflowRuns, !syntheticRuns.isEmpty,
+               HCWorkflowProjection.hasCompatibleWorkflowMatch(syntheticRuns, incomingRuns) {
+                return true
+            }
+            return false
         }
         if !activeLiveWorkflowRuns.isEmpty,
            let incomingRuns = incoming.workflowRuns, !incomingRuns.isEmpty,

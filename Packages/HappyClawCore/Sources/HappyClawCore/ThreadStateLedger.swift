@@ -554,11 +554,10 @@ public struct ThreadStateLedger: Sendable {
                    let matchingSeen = seenAssistantByContent[trimmed],
                    matchingSeen.contains(where: { seen in
                        guard canReplaceSynthetic(old, seen) else { return false }
-                       // Never drop a workflow-bearing synthetic solely because an already-persisted
-                       // historical row (lacking workflow metadata and matching runId) shares generic text.
-                       if old.workflowRuns?.isEmpty == false,
-                          prevById[seen.id] != nil,
-                          (seen.workflowRuns?.isEmpty ?? true),
+                       // A persisted row that ALREADY coexisted alongside `old` in `existing` is an
+                       // established distinct reply (not a newly landed replacement for `old`) and
+                       // must not suppress `old` solely by generic content equality.
+                       if prevById[seen.id] != nil,
                           ((seen.deliveryRunId?.isEmpty ?? true) || seen.deliveryRunId != old.deliveryRunId) {
                            return false
                        }

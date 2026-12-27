@@ -581,7 +581,13 @@ struct StreamingTurnWorkflowFrozenTests {
             content: "Done", timestamp: futureTs, isFromMe: true, deliveryRunId: "run-rest-text-C"
         )
         SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [restTaggedTextC], hasMore: false, for: key)
-        #expect(scene.activeMessages.first(where: { $0.id == "reply-untagged-A" })?.workflowRuns == nil)
+        let keptRestUntaggedA = try #require(scene.activeMessages.first(where: { $0.id == "reply-untagged-A" }))
+        #expect(keptRestUntaggedA.workflowRuns == nil)
         #expect(scene.activeMessages.contains(where: { $0.id == "msg-rest-text-C" }))
+
+        // Post-settlement REST refresh containing already-persisted msg-rest-text-C still keeps coexisting reply-untagged-A
+        store.handleSocketEvent(.newMessage(chatJid: key, message: restTaggedTextC))
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [restTaggedTextC], hasMore: false, for: key)
+        #expect(try #require(scene.activeMessages.first(where: { $0.id == "reply-untagged-A" })).workflowRuns == nil)
     }
 }
