@@ -404,13 +404,15 @@ extension HCWorkflowProjection {
     }
 
     private static func runStatusRank(_ raw: String) -> Int {
-        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "", "unknown":
-            return 0
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if HCWorkflowProjection.authoritativeTerminalStatuses.contains(trimmed) {
+            return 2
+        }
+        switch trimmed {
         case "running", "in_progress", "in-progress", "active", "working", "queued", "pending", "started", "starting", "backgrounded":
             return 1
         default:
-            return 2
+            return 0
         }
     }
 

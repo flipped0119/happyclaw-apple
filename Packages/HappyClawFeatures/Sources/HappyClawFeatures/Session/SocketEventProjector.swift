@@ -83,8 +83,24 @@ struct SocketEventProjector {
                     if let sid { store.markSessionIdleLocally(workspaceJid: wsJid, sessionId: sid) }
                 }
             } else if message.isFromMe {
+                let activeRunId = store.activeRunIdBySessionKey[chatJid]
+                // If an untagged persisted reply matches an earlier synthetic reply whose runId differs
+                // from the currently active queued run, attribute settlement to that synthetic run so
+                // the active queued run's steps, reducer, and activeRunId stay untouched.
+                let settlementMessage: ChatMessage = {
+                    guard (message.deliveryRunId?.isEmpty ?? true),
+                          let activeRunId, !activeRunId.isEmpty,
+                          let existingList = store.messagesBySessionKey[chatJid],
+                          let syntheticIdx = ChatMessageReconciler.matchingSyntheticReplyIndex(for: message, in: existingList),
+                          let syntheticRunId = existingList[syntheticIdx].deliveryRunId,
+                          !syntheticRunId.isEmpty,
+                          syntheticRunId != activeRunId else {
+                        return message
+                    }
+                    return message.with { $0.deliveryRunId = syntheticRunId }
+                }()
                 let settlement = ChatMessageReconciler.activeRunSettlement(
-                    for: message, activeRunId: store.activeRunIdBySessionKey[chatJid]
+                    for: settlementMessage, activeRunId: activeRunId
                 )
 
                 if settlement.settlesActiveRun {
@@ -162,6 +178,13 @@ struct SocketEventProjector {
                 return
             }
             if payload.eventType == "status", payload.statusText == "interrupted" {
+                // Reject any explicit runId that conflicts with the currently active run regardless of
+                // whether the old runId is still within the bounded `startedRunIdsBySessionKey` window.
+                if let runId = payload.runId, !runId.isEmpty,
+                   let activeRunId = store.activeRunIdBySessionKey[chatJid], !activeRunId.isEmpty,
+                   runId != activeRunId {
+                    return
+                }
                 store.flushPendingStreamDeltas(for: chatJid)
                 store.stoppingSessionKeys.remove(chatJid)
                 store.runnerStates[chatJid] = "idle"
@@ -332,18 +355,19 @@ struct SocketEventProjector {
                 return
             }
             store.flushPendingStreamDeltas(for: chatJid)
+            let effectiveRunId = (runId?.isEmpty == false) ? runId : store.activeRunIdBySessionKey[chatJid]
             var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             let preSettledRuns = reducer.workflowRuns
             reducer.finish()
             let finalText = text.isEmpty ? reducer.partialText : text
             if !finalText.isEmpty || !reducer.steps.isEmpty || !reducer.workflowRuns.isEmpty {
                 if !preSettledRuns.isEmpty {
-                    recordPreSettledWorkflowRuns(preSettledRuns, chatJid: chatJid, runId: runId)
+                    recordPreSettledWorkflowRuns(preSettledRuns, chatJid: chatJid, runId: effectiveRunId)
                 }
                 reconcileAgentReply(
                     chatJid: chatJid,
                     text: finalText,
-                    runId: runId,
+                    runId: effectiveRunId,
                     steps: reducer.steps.isEmpty ? nil : reducer.steps,
                     workflowRuns: reducer.workflowRuns.isEmpty ? nil : reducer.workflowRuns
                 )
@@ -362,6 +386,7 @@ struct SocketEventProjector {
             store.flushPendingStreamDeltas(for: chatJid)
             store.stoppingSessionKeys.remove(chatJid)
             invalidateInterruptFallback(for: chatJid)
+            let effectiveRunId = (runId?.isEmpty == false) ? runId : store.activeRunIdBySessionKey[chatJid]
             store.activeRunIdBySessionKey[chatJid] = nil
             if store.runnerStates[chatJid] != "idle" { store.runnerStates[chatJid] = "idle" }
             let (finishedWsJid, finishedSid) = SessionAddress.split(chatJid)
@@ -377,13 +402,14 @@ struct SocketEventProjector {
                 let resolvedRuns = !reducer.workflowRuns.isEmpty ? reducer.workflowRuns : (savedFrozen?.runs ?? [])
                 let pendingText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !pendingText.isEmpty || !resolvedRuns.isEmpty {
+                    let targetRunId = effectiveRunId ?? savedFrozen?.runId
                     if !preSettledRuns.isEmpty {
-                        recordPreSettledWorkflowRuns(preSettledRuns, chatJid: chatJid, runId: runId)
+                        recordPreSettledWorkflowRuns(preSettledRuns, chatJid: chatJid, runId: targetRunId)
                     }
                     reconcileAgentReply(
                         chatJid: chatJid,
                         text: reducer.partialText,
-                        runId: runId ?? savedFrozen?.runId,
+                        runId: targetRunId,
                         steps: reducer.steps.isEmpty ? nil : reducer.steps,
                         workflowRuns: resolvedRuns.isEmpty ? nil : resolvedRuns
                     )
@@ -396,7 +422,7 @@ struct SocketEventProjector {
                 reconcileAgentReply(
                     chatJid: chatJid,
                     text: "",
-                    runId: runId ?? savedFrozen.runId,
+                    runId: effectiveRunId ?? savedFrozen.runId,
                     steps: nil,
                     workflowRuns: savedFrozen.runs
                 )

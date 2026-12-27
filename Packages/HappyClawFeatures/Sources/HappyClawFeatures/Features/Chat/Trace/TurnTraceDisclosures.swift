@@ -577,12 +577,20 @@ struct WorkflowSubagentRunsView: View {
     }
 
     static func matchingRun(for target: WorkflowRunSnapshot, in runs: [WorkflowRunSnapshot]) -> WorkflowRunSnapshot? {
-        if let exact = runs.first(where: { $0.taskId == target.taskId }) {
-            return exact
-        }
         let targetRunId = target.runId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetToolId = target.toolUseId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        func isExecutionCompatible(_ candidate: WorkflowRunSnapshot) -> Bool {
+            if let tRun = targetRunId, !tRun.isEmpty,
+               let cRun = candidate.runId?.trimmingCharacters(in: .whitespacesAndNewlines), !cRun.isEmpty {
+                return tRun == cRun
+            }
+            return true
+        }
+        if let exact = runs.first(where: { $0.taskId == target.taskId && isExecutionCompatible($0) }) {
+            return exact
+        }
         return runs.first { candidate in
+            guard isExecutionCompatible(candidate) else { return false }
             if let targetRunId, !targetRunId.isEmpty, candidate.runId == targetRunId {
                 return true
             }

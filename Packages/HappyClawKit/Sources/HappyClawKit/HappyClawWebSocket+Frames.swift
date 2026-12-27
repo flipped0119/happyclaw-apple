@@ -492,12 +492,26 @@ extension HappyClawWebSocketClient {
             }
             return decoded
         }
-        if let rawArray = raw as? [Any],
-           JSONSerialization.isValidJSONObject(rawArray),
-           let bytes = try? JSONSerialization.data(withJSONObject: rawArray),
-           let decoded = try? JSONDecoder().decode(ResilientArray<StreamSnapshotTaskState>.self, from: bytes) {
-            decoded.logDroppedIfNeeded(category: .websocket, context: "WS stream_snapshot.taskStates")
-            return decoded.elements
+        if let rawArray = raw as? [Any] {
+            let normalizedArray: [Any] = rawArray.map { element in
+                guard var entry = element as? [String: Any] else { return element }
+                let outerId = (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let outerId, !outerId.isEmpty {
+                    if let rawRun = entry["workflowRun"] {
+                        entry["workflowRun"] = Self.backfillWorkflowRunTaskId(rawRun, fallbackTaskId: outerId)
+                    }
+                    if let rawRun = entry["workflow_run"] {
+                        entry["workflow_run"] = Self.backfillWorkflowRunTaskId(rawRun, fallbackTaskId: outerId)
+                    }
+                }
+                return entry
+            }
+            if JSONSerialization.isValidJSONObject(normalizedArray),
+               let bytes = try? JSONSerialization.data(withJSONObject: normalizedArray),
+               let decoded = try? JSONDecoder().decode(ResilientArray<StreamSnapshotTaskState>.self, from: bytes) {
+                decoded.logDroppedIfNeeded(category: .websocket, context: "WS stream_snapshot.taskStates")
+                return decoded.elements
+            }
         }
         HCDiagnosticSink.record(
             category: .websocket,

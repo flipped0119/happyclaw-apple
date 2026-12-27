@@ -240,6 +240,7 @@ final class HCSharedAppData {
     /// authoritative server `failed`/`stopped` message with sparse agents settles unfinished agents
     /// to match the server outcome rather than keeping synthetically completed agent states.
     @ObservationIgnored var preSettledSyntheticWorkflowRunsByKey: [String: [WorkflowRunSnapshot]] = [:]
+    @ObservationIgnored var preSettledSyntheticWorkflowRunsOrder: [String] = []
     @ObservationIgnored var outboxRetryTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var outboxDrainTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var stageOutboxAttachments: @Sendable (String, [OutgoingImageAttachment], URL?) async throws -> [OutboxAttachmentRef] = { messageId, attachments, directory in

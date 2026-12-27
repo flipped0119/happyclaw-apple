@@ -229,4 +229,127 @@ struct StreamingTurnWorkflowSettlementTests {
         #expect(failedMsg.workflowRuns?.first?.taskId == "wf-err-frozen")
         #expect(failedMsg.workflowRuns?.first?.status == "stopped")
     }
+
+    @Test("REST page with historical untagged message and system marker does not steal synthetic workflow cards")
+    func restPageHistoricalAndSystemMarkerDoNotStealSyntheticWorkflows() throws {
+        let (store, scene, defaults, suite) = try makeScene()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let oldPersisted = ChatMessage(
+            id: "msg-old-1",
+            chatJid: key,
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: "Old reply",
+            timestamp: "2026-12-28T00:00:00Z",
+            isFromMe: true
+        )
+        store.messagesBySessionKey[key] = [oldPersisted]
+
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-cur"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start",
+                taskId: "wf-cur-1",
+                runId: "run-cur",
+                taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-cur-1",
+                    workflowName: "cur-wf",
+                    summary: "Running",
+                    status: "running",
+                    agents: [WorkflowAgentSnapshot(index: 0, label: "a1", agentId: "ag-1", state: "running")]
+                )
+            )
+        ))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: "Current reply", runId: "run-cur")
+        ))
+        store.flushAllPendingStreamDeltas()
+        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-cur"))
+
+        // REST page returns oldPersisted + system marker, NOT yet the new persisted reply
+        let systemMarker = ChatMessage(
+            id: "msg-sys-1",
+            chatJid: key,
+            sender: "__system__",
+            senderName: "System",
+            content: "query_interrupted",
+            timestamp: "2026-12-28T00:01:00Z",
+            isFromMe: true
+        )
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(
+            fresh: [oldPersisted, systemMarker],
+            hasMore: false,
+            for: key
+        )
+
+        #expect(scene.activeMessages.first(where: { $0.id == "msg-old-1" })?.workflowRuns == nil)
+        #expect(scene.activeMessages.first(where: { $0.id == "msg-sys-1" })?.workflowRuns == nil)
+        #expect(scene.activeMessages.first(where: { $0.id == "reply-run-cur" })?.workflowRuns?.first?.taskId == "wf-cur-1")
+    }
+
+    @Test("Untagged reply matching run A preserves active queued run B, and unobserved old runId interrupt is rejected")
+    func untaggedReplyForRunAPreservesRunBAndUnobservedOldInterruptRejected() throws {
+        let (store, scene, defaults, suite) = try makeScene()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-A"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: "Answer A", runId: "run-A")
+        ))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start",
+                taskId: "wf-A",
+                runId: "run-A",
+                taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-A", workflowName: "wf-A", summary: "A", status: "running")
+            )
+        ))
+        store.flushAllPendingStreamDeltas()
+
+        // Queued run B starts; run A becomes synthetic reply-run-A
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-B"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "tool_use_start", toolUseId: "tool-B", toolName: "Read", runId: "run-B")
+        ))
+
+        // Delayed status:interrupted with an unobserved old runId not in startedRunIdsBySessionKey must be ignored
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "status", statusText: "interrupted", runId: "run-ancient-unseen")
+        ))
+        #expect(scene.activeReducer.isStreaming == true)
+        #expect(scene.activeReducer.isInterrupted == false)
+
+        // Untagged persisted reply matching Answer A settles run A without resetting active run B
+        let untaggedA = ChatMessage(
+            id: "msg-A",
+            chatJid: key,
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: "Answer A",
+            timestamp: "2026-12-28T00:15:00Z",
+            isFromMe: true
+        )
+        store.handleSocketEvent(.newMessage(chatJid: key, message: untaggedA))
+
+        #expect(store.activeRunIdBySessionKey[key] == "run-B")
+        #expect(scene.activeReducer.isStreaming == true)
+        #expect(scene.activeReducer.steps.contains { $0.toolUseId == "tool-B" })
+        let landedA = try #require(scene.activeMessages.first(where: { $0.id == "msg-A" }))
+        #expect(landedA.workflowRuns?.first?.taskId == "wf-A")
+        #expect(landedA.steps?.contains { $0.toolUseId == "tool-B" } != true)
+
+        // Conflicting workflow runIds on the same taskId do NOT match
+        let oldExec = WorkflowRunSnapshot(taskId: "wf-same", runId: "exec-1", summary: "Old", status: "failed")
+        let newExec = WorkflowRunSnapshot(taskId: "wf-same", runId: "exec-2", summary: "New", status: "running")
+        #expect(WorkflowSubagentRunsView.matchingRun(for: newExec, in: [oldExec]) == nil)
+    }
 }

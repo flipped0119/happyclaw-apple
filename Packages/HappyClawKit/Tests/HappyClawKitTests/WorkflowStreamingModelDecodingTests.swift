@@ -553,5 +553,30 @@ struct WorkflowStreamingModelDecodingTests {
         }
         #expect(payload.workflowRun?.taskId == "wf-outer-42")
         #expect(payload.workflowRun?.agents.count == 1)
+
+        // Array-form stream_snapshot.taskStates also backfills missing nested workflowRun.taskId
+        let arraySnapshot = #"""
+        {
+          "type": "stream_snapshot",
+          "chatJid": "web:main#agent:sess-1",
+          "snapshot": {
+            "partialText": "",
+            "thinkingText": "",
+            "taskStates": [
+              {
+                "id": "wf-arr-7",
+                "title": "Array WF",
+                "status": "running",
+                "workflowRun": { "summary": "Audit", "status": "running" }
+              }
+            ]
+          }
+        }
+        """#
+        guard case let .streamSnapshot(_, _, snap) = HappyClawWebSocketClient.parseFrame(arraySnapshot) else {
+            Issue.record("Expected array .streamSnapshot")
+            return
+        }
+        #expect(snap.taskStates?.first?.workflowRun?.taskId == "wf-arr-7")
     }
 }

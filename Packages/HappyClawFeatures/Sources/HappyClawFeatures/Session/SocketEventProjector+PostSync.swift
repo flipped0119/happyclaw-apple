@@ -137,12 +137,26 @@ extension SocketEventProjector {
         "\(chatJid)|\(runId ?? "")"
     }
 
+    private static let maxPreSettledWorkflowEntries = 32
+
     func recordPreSettledWorkflowRuns(_ runs: [WorkflowRunSnapshot], chatJid: String, runId: String?) {
         guard !runs.isEmpty else { return }
-        if store.sharedData.preSettledSyntheticWorkflowRunsByKey.count >= 16 {
-            store.sharedData.preSettledSyntheticWorkflowRunsByKey.removeAll(keepingCapacity: true)
+        let key = Self.preSettledWorkflowKey(chatJid: chatJid, runId: runId)
+        store.sharedData.preSettledSyntheticWorkflowRunsOrder.removeAll { $0 == key }
+        store.sharedData.preSettledSyntheticWorkflowRunsOrder.append(key)
+        store.sharedData.preSettledSyntheticWorkflowRunsByKey[key] = runs
+        while store.sharedData.preSettledSyntheticWorkflowRunsOrder.count > Self.maxPreSettledWorkflowEntries {
+            let evicted = store.sharedData.preSettledSyntheticWorkflowRunsOrder.removeFirst()
+            store.sharedData.preSettledSyntheticWorkflowRunsByKey.removeValue(forKey: evicted)
         }
-        store.sharedData.preSettledSyntheticWorkflowRunsByKey[Self.preSettledWorkflowKey(chatJid: chatJid, runId: runId)] = runs
+    }
+
+    private func takePreSettledWorkflowRuns(forKey key: String) -> [WorkflowRunSnapshot]? {
+        guard let runs = store.sharedData.preSettledSyntheticWorkflowRunsByKey.removeValue(forKey: key) else {
+            return nil
+        }
+        store.sharedData.preSettledSyntheticWorkflowRunsOrder.removeAll { $0 == key }
+        return runs
     }
 
     /// Merges raw live workflow runs with server-supplied runs using a single consistent policy:
@@ -213,7 +227,8 @@ extension SocketEventProjector {
         reducer: StreamTurnReducer
     ) -> ChatMessage {
         var enriched = message
-        let isEligibleTerminal = ChatMessageReconciler.isTerminalAssistantSourceKind(message.sourceKind)
+        let isEligibleTerminal = !message.isSystemMessage
+            && ChatMessageReconciler.isTerminalAssistantSourceKind(message.sourceKind)
             && !settlement.isScheduledResult
         let existingList = store.messagesBySessionKey[chatJid] ?? []
         let syntheticIdx = isEligibleTerminal
@@ -230,7 +245,7 @@ extension SocketEventProjector {
                 activeRunId: settlement.settlesActiveRun ? store.activeRunIdBySessionKey[chatJid] : nil
             )
             for key in candidateKeys {
-                if let cached = store.sharedData.preSettledSyntheticWorkflowRunsByKey.removeValue(forKey: key) {
+                if let cached = takePreSettledWorkflowRuns(forKey: key) {
                     preSettledLiveRuns = cached
                     break
                 }
@@ -435,48 +450,9 @@ extension SocketEventProjector {
         } else {
             inFlightLiveIds = Set(store.recentWebSocketMessageIdsBySessionKey[key] ?? [])
         }
-        var preparedFresh = fresh
-        var preparedExisting = rawExisting
-        var consumedPreSettledKeys: [String] = []
         let now = store.now()
-        if !store.sharedData.preSettledSyntheticWorkflowRunsByKey.isEmpty {
-            let nowMs = now.timeIntervalSince1970 * 1000
-            for freshIdx in preparedFresh.indices {
-                let incoming = preparedFresh[freshIdx]
-                guard incoming.isFromMe,
-                      ChatMessageReconciler.isTerminalAssistantSourceKind(incoming.sourceKind),
-                      incoming.sourceKind != "scheduled_task_result",
-                      let syntheticIdx = ChatMessageReconciler.matchingSyntheticReplyIndex(for: incoming, in: preparedExisting) else {
-                    continue
-                }
-                let synthetic = preparedExisting[syntheticIdx]
-                let candidateKeys = candidatePreSettledKeys(
-                    for: incoming,
-                    matchedSynthetic: synthetic,
-                    chatJid: key,
-                    activeRunId: nil
-                )
-                for cacheKey in candidateKeys {
-                    if let preSettledRuns = store.sharedData.preSettledSyntheticWorkflowRunsByKey[cacheKey],
-                       !preSettledRuns.isEmpty {
-                        let mergedRuns = Self.mergeAuthoritativeWorkflowRuns(
-                            sourceLiveRuns: preSettledRuns,
-                            settledFromServer: incoming.workflowRuns ?? [],
-                            isInterruptedPartial: incoming.isInterruptedPartial,
-                            nowMs: nowMs
-                        )
-                        if !mergedRuns.isEmpty {
-                            preparedFresh[freshIdx] = incoming.with { $0.workflowRuns = mergedRuns }
-                            preparedExisting[syntheticIdx] = synthetic.with { $0.workflowRuns = nil }
-                        }
-                        consumedPreSettledKeys.append(cacheKey)
-                        break
-                    }
-                }
-            }
-        }
         let result = ChatMessageReconciler.reconcileLatestMessagesPage(
-            fresh: preparedFresh, hasMore: hasMore, existing: preparedExisting, sessionKey: key,
+            fresh: fresh, hasMore: hasMore, existing: rawExisting, sessionKey: key,
             ledger: &store.sharedData.threadLedger, requestedAt: ticket?.requestedAt ?? now, now: now,
             ticket: ticket, placeholderIds: store.cachePlaceholderIdsBySessionKey[key] ?? [],
             activeSyntheticId: store.syntheticReplyIdBySessionKey[key],
@@ -485,8 +461,44 @@ extension SocketEventProjector {
             inFlightLiveIds: inFlightLiveIds, previousHasMore: store.hasMoreMessagesBySessionKey[key]
         )
         guard !result.isStale else { return rawExisting }
-        for cacheKey in consumedPreSettledKeys {
-            store.sharedData.preSettledSyntheticWorkflowRunsByKey.removeValue(forKey: cacheKey)
+        var reconciledMessages = result.messages
+        // Apply authoritative workflow settlement strictly to the 1-to-1 synthetic replacements
+        // decided by `ThreadStateLedger`, never misattributing workflows to historical rows or system markers.
+        if !store.sharedData.preSettledSyntheticWorkflowRunsByKey.isEmpty, !result.replacedErrorIds.isEmpty {
+            let existingById = Dictionary(rawExisting.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            let freshById = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            let nowMs = now.timeIntervalSince1970 * 1000
+            for replacement in result.replacedErrorIds where replacement.from.hasPrefix("reply-") {
+                guard let synthetic = existingById[replacement.from],
+                      let serverMsg = freshById[replacement.to],
+                      serverMsg.isFromMe,
+                      !serverMsg.isSystemMessage,
+                      ChatMessageReconciler.isTerminalAssistantSourceKind(serverMsg.sourceKind),
+                      serverMsg.sourceKind != "scheduled_task_result",
+                      let targetIdx = reconciledMessages.firstIndex(where: { $0.id == replacement.to }) else {
+                    continue
+                }
+                let candidateKeys = candidatePreSettledKeys(
+                    for: serverMsg,
+                    matchedSynthetic: synthetic,
+                    chatJid: key,
+                    activeRunId: nil
+                )
+                for cacheKey in candidateKeys {
+                    if let preSettledRuns = takePreSettledWorkflowRuns(forKey: cacheKey), !preSettledRuns.isEmpty {
+                        let mergedRuns = Self.mergeAuthoritativeWorkflowRuns(
+                            sourceLiveRuns: preSettledRuns,
+                            settledFromServer: serverMsg.workflowRuns ?? [],
+                            isInterruptedPartial: serverMsg.isInterruptedPartial,
+                            nowMs: nowMs
+                        )
+                        if !mergedRuns.isEmpty {
+                            reconciledMessages[targetIdx] = reconciledMessages[targetIdx].with { $0.workflowRuns = mergedRuns }
+                        }
+                        break
+                    }
+                }
+            }
         }
         applyErrorIDReplacements(result.replacedErrorIds)
         for message in fresh where message.chatJid == key { store.reconcilePendingEcho(message) }
@@ -502,7 +514,7 @@ extension SocketEventProjector {
         store.recentWebSocketMessageIdsBySessionKey[key] = result.nextRecentWebSocketMessageIds
         if result.shouldClearSyntheticReplyId { store.syntheticReplyIdBySessionKey[key] = nil }
         if result.shouldClearUnmatchedAssistantMessageId { store.unmatchedAssistantMessageIdBySessionKey[key] = nil }
-        store.messagesBySessionKey[key] = result.messages
+        store.messagesBySessionKey[key] = reconciledMessages
         if result.shouldEnqueuePageCommit && !fresh.isEmpty {
             store.activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: fresh)
         }
@@ -514,7 +526,7 @@ extension SocketEventProjector {
             store.evictCachedMessages(for: key)
             store.activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: [], replaceAll: true)
         }
-        return result.messages
+        return reconciledMessages
     }
 
     func mergeMessageLists(

@@ -459,5 +459,30 @@ struct WorkflowStreamingSettlementTests {
         #expect(reducer.workflowRuns[0].taskId == "wf-coalesce-canon")
         #expect(reducer.workflowRuns[0].toolUseId == "tu-coalesce-1")
         #expect(reducer.workflowRuns[0].status == "completed")
+
+        // Snapshot recovery also coalesces separate provisional + canonical runs, and finish settles unknown status
+        var snapCoalesce = StreamTurnReducer()
+        snapCoalesce.workflowRuns = [
+            WorkflowRunSnapshot(taskId: "tu-snap-c", summary: "Prov", status: "unknown", toolUseId: "tu-snap-c"),
+            WorkflowRunSnapshot(taskId: "wf-snap-c", summary: "Canon", status: "unknown", agents: [WorkflowAgentSnapshot(index: 0, label: "a", state: "running")]),
+        ]
+        snapCoalesce.applySnapshot(
+            StreamSnapshotPayload(
+                taskStates: [
+                    StreamSnapshotTaskState(
+                        id: "wf-snap-c",
+                        title: "Snap",
+                        status: "unknown",
+                        taskType: "local_workflow",
+                        workflowRun: WorkflowRunSnapshot(taskId: "wf-snap-c", summary: "Linked", status: "unknown", toolUseId: "tu-snap-c")
+                    ),
+                ]
+            ),
+            nowMs: 4_000
+        )
+        #expect(snapCoalesce.workflowRuns.count == 1)
+        snapCoalesce.finish(at: 5_000)
+        #expect(snapCoalesce.workflowRuns[0].status == "completed")
+        #expect(snapCoalesce.workflowRuns[0].agents.first?.state == "done")
     }
 }

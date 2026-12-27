@@ -102,11 +102,18 @@ public enum HCWorkflowProjection {
 
     // MARK: Disclosure Policy
 
-    /// True only when `raw` names an explicit terminal workflow status (excludes blank/`unknown` and active states).
+    /// Explicit whitelist of authoritative terminal workflow status strings (excludes active states
+    /// and unrecognized future strings such as `"paused"` that only fall back to `.completed` in UI).
+    public static let authoritativeTerminalStatuses: Set<String> = [
+        "completed", "done", "succeeded", "success", "finished",
+        "failed", "error", "errored", "timeout", "timed_out",
+        "stopped", "killed", "cancelled", "canceled", "aborted", "interrupted",
+        "stalled",
+    ]
+
+    /// True only when `raw` names an explicitly whitelisted terminal workflow status.
     public static func hasAuthoritativeTerminalStatus(_ raw: String) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !trimmed.isEmpty, trimmed != "unknown" else { return false }
-        return HCWorkflowOutcome.normalize(trimmed).isTerminal
+        authoritativeTerminalStatuses.contains(raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 
     /// Persona-aligned disclosure rule: open while running, collapsed once ended,

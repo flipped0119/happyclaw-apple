@@ -407,6 +407,11 @@ extension StreamTurnReducer {
         guard let taskStates, !taskStates.isEmpty else { return }
         for taskState in taskStates where taskState.isWorkflowTask {
             let incoming = WorkflowRunSnapshot.from(taskState: taskState, nowMs: nowMs)
+            coalesceProvisionalAndCanonicalRunsIfNeeded(
+                taskId: incoming.taskId,
+                toolUseId: incoming.toolUseId,
+                nowMs: nowMs
+            )
             if let idx = findWorkflowRunIndex(taskId: incoming.taskId, toolUseId: incoming.toolUseId) {
                 let previousTaskId = workflowRuns[idx].taskId
                 let workflowHasNewerLiveWrite = requestedAt.flatMap { req in
@@ -474,7 +479,10 @@ extension StreamTurnReducer {
     mutating func settleWorkflowRunsForFinish(at nowMs: TimeInterval) {
         for idx in workflowRuns.indices {
             let run = workflowRuns[idx]
-            guard WorkflowRunSnapshot.isActiveStatus(run.status) else { continue }
+            let normalized = run.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard WorkflowRunSnapshot.isActiveStatus(run.status) || normalized.isEmpty || normalized == "unknown" else {
+                continue
+            }
             workflowRuns[idx] = run.settled(terminalStatus: "completed", terminalAgentState: "done", at: nowMs)
         }
     }

@@ -276,5 +276,13 @@ struct HCWorkflowProjectionBoundaryTests {
         let finalMerged = HCWorkflowProjection.merge(live: [populated], settled: [roundTrippedTwoSparse])
         #expect(finalMerged.first?.agents.first?.index == 3)
         #expect(finalMerged.first?.agents.first?.state == "done")
+
+        // Unrecognized future status like "paused" is NOT an authoritative terminal status
+        #expect(HCWorkflowProjection.hasAuthoritativeTerminalStatus("paused") == false)
+        #expect(HCWorkflowProjection.hasAuthoritativeTerminalStatus("failed") == true)
+        let failedRun = WorkflowRunSnapshot(taskId: "wf-p", summary: "Failed", status: "failed")
+        let pausedRun = WorkflowRunSnapshot(taskId: "wf-p", summary: "Paused", status: "paused")
+        let mergedPaused = HCWorkflowProjection.merge(live: [failedRun], settled: [pausedRun])
+        #expect(mergedPaused.first?.status == "failed")
     }
 }
