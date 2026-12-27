@@ -116,13 +116,18 @@ struct MonitorFeatureView: View {
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @State private var model = LocalDiagnosticsScreenModel()
+    @State private var server = MonitorStatusScreenModel()
 
     var body: some View {
         List {
+            if let account = scene.accountSession, !account.isClosed, account.id == server.accountID {
+                MonitorServerStatusSections(
+                    model: server,
+                    defaultSessionIdByWorkspace: store.sessionsByWorkspace.compactMapValues { $0.first?.id }
+                )
+            }
             Section {
-                OpenInWebButton(title: "服务器运行状态", route: .monitor, systemImage: "server.rack")
-            } footer: {
-                Text("服务器的会话、Runner、容器与队列状态在 HappyClaw Web 中查看；以下是本机 App 的诊断信息。")
+                OpenInWebButton(title: "在网页中查看服务器状态", route: .monitor, systemImage: "server.rack")
             }
 
             Section("连接诊断") {
@@ -306,10 +311,15 @@ struct MonitorFeatureView: View {
         .task(id: scene.accountSession?.id) {
             guard !Task.isCancelled else { return }
             model.resetScreen()
+            let account = scene.accountSession
             await model.reload(cloud: model.cloudSummaryStore(for: scene))
+            await server.load(for: account)
         }
         .refreshable {
+            let account = scene.accountSession
             await model.reload(cloud: model.cloudSummaryStore(for: scene))
+            guard scene.accountSession?.id == account?.id else { return }
+            await server.load(for: account, force: true)
         }
         .onDisappear { model.resetScreen() }
     }

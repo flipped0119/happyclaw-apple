@@ -1,0 +1,52 @@
+{
+  "_source": "flipped0119/happyclaw (2e5128f7, src/routes/monitor.ts GET /api/status)",
+  "activeContainers": 1,
+  "activeHostProcesses": 1,
+  "activeTotal": 2,
+  "maxConcurrentContainers": 4,
+  "queueLength": 1,
+  "uptime": 90061,
+  "adminHostOnlyMode": false,
+  "deploymentMode": "multi-user",
+  "claudeCodeVersions": { "host": "2.1.40", "container": "2.1.39", "latest": "2.1.41" },
+  "groups": [
+    {
+      "jid": "web:design#agent:review",
+      "workspaceName": "Design",
+      "workspaceFolder": "design",
+      "sessionId": "review",
+      "sessionName": "Review",
+      "executionMode": "host",
+      "active": true,
+      "pendingMessages": false,
+      "pendingTasks": 0,
+      "containerName": "host-design",
+      "displayName": "Design runner",
+      "groupFolder": "design",
+      "ownerUsername": "demo",
+      "selectedProviderId": "provider-1",
+      "selectedProviderName": "Claude"
+    },
+    {
+      "jid": "web:build",
+      "workspaceName": "Build",
+      "workspaceFolder": "build",
+      "sessionId": null,
+      "sessionName": null,
+      "executionMode": "container",
+      "active": true,
+      "containerName": "runner-build"
+    },
+    {
+      "jid": "web:docs",
+      "workspaceName": "Docs",
+      "workspaceFolder": "docs",
+      "sessionId": null,
+      "sessionName": null,
+      "executionMode": "container",
+      "active": false,
+      "pendingMessages": true,
+      "pendingTasks": 2
+    }
+  ]
+}
