@@ -11,5 +11,5 @@
     "run": ["bash", "-c", "pkg=\"${1#Packages/}\"; if [ ! -f \"Packages/$pkg/Package.swift\" ]; then echo \"error: usage: dev test <package, e.g. HappyClawKit> [swift test options]; add --no-slot when recording snapshots\" >&2; exit 2; fi; shift; exec swift test --package-path \"Packages/$pkg\" --jobs \"${DEV_JOBS:-4}\" \"$@\"", "test"],
     "slot": true
   },
-  "check": { "run": ["bash", "ci/run_all_tests.sh"] }
+  "check": { "run": ["bash", "ci/run_all_tests.sh"], "heavy": true }
 }

@@ -48,10 +48,16 @@ if [ "$(printf '%s\n' "${SWIFT_PACKAGES[@]}" | LC_ALL=C sort)" != "$expected_pkg
   echo "ci/run_all_tests.sh: SWIFT_PACKAGES and SWIFT_LANES must each list every Packages/*/Package.swift exactly once" >&2
   exit 1
 fi
-case "${HC_TEST_LANES:-}" in
+effective_lanes="${HC_TEST_LANES:-}"
+if [ -z "$effective_lanes" ] && [ "${DEV_TURN:-}" = "1" ]; then
+  # Under `dev check` (shared multi-agent host), default to 1 serial lane so a single
+  # heavy check respects the host concurrency budget instead of fanning out 5 parallel builds.
+  effective_lanes=1
+fi
+case "$effective_lanes" in
   "") ;;
   1) SWIFT_LANES=("${SWIFT_PACKAGES[*]}") ;;
-  *) echo "ci/run_all_tests.sh: HC_TEST_LANES may only be 1 (one serial lane); got '${HC_TEST_LANES}'" >&2; exit 2 ;;
+  *) echo "ci/run_all_tests.sh: HC_TEST_LANES may only be 1 (one serial lane); got '${effective_lanes}'" >&2; exit 2 ;;
 esac
 SWIFT_LOGS="$(mktemp -d)"
 LANE_PIDS=()
@@ -81,7 +87,7 @@ for lane in "${SWIFT_LANES[@]}"; do
     for pkg in $lane; do
       log="$SWIFT_LOGS/$(log_name "$pkg")"
       start=$(date +%s)
-      if nice -n 10 swift test --package-path "$pkg" > "$log.out" 2>&1; then
+      if nice -n 10 swift test ${DEV_JOBS:+--jobs "$DEV_JOBS"} --package-path "$pkg" > "$log.out" 2>&1; then
         echo "passed in $(( $(date +%s) - start ))s" > "$log.status"
       else
         echo "FAILED after $(( $(date +%s) - start ))s" > "$log.status"
@@ -193,7 +199,7 @@ print(devs[0]["udid"] if devs else "")
       IOS_LOG=$(mktemp)
       # Per-run build directory, deleted afterwards (test DerivedData must not pile up on the Mac).
       IOS_DD=$(mktemp -d)
-      if (cd "Packages/${ios_pkg}" && nice -n 10 xcodebuild test -scheme "${ios_pkg}" \
+      if (cd "Packages/${ios_pkg}" && nice -n 10 xcodebuild test ${DEV_JOBS:+-jobs "$DEV_JOBS"} -scheme "${ios_pkg}" \
             -destination "platform=iOS Simulator,id=$IOS_SIM" -derivedDataPath "$IOS_DD") > "$IOS_LOG" 2>&1; then
         # Summary only; under pipefail a grep with no match must not end the script.
         printf '[%s] %s\n' "$ios_pkg" "$({ grep -E "Test run with" "$IOS_LOG" || echo "iOS tests passed."; } | tail -1)"
