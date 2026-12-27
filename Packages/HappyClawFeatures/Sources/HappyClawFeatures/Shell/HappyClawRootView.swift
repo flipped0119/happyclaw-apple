@@ -1,4 +1,5 @@
 import SwiftUI
+import HappyClawChatUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
@@ -8,16 +9,19 @@ import HappyClawFeatureSupport
 /// Top-level root view of the HappyClaw iOS 26 Liquid Glass app.
 public struct HappyClawRootView: View {
     private let store: AppStore
+    private let chatUIHost: ChatUIHostBridge
 
     @MainActor
     public init(store: AppStore) {
         self.store = store
+        self.chatUIHost = ChatUIHostBridge(store: store)
     }
 
     public var body: some View {
         HappyClawThemeContainer(preferences: store.sharedData.preferences.appearance) {
             RootContentContainer()
                 .environment(store)
+                .environment(\.chatUIHost, chatUIHost)
         }
     }
 }

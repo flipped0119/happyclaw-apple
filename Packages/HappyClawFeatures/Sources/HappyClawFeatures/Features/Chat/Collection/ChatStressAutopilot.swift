@@ -1,5 +1,6 @@
 #if DEBUG && canImport(UIKit)
 import Foundation
+import HappyClawChatUI
 import HappyClawCore
 import HappyClawKit
 import UIKit

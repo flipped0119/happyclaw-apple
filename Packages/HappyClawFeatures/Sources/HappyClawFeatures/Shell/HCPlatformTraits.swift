@@ -1,4 +1,5 @@
 import SwiftUI
+import HappyClawChatUI
 import HappyClawDesignSystem
 #if canImport(AppKit)
 import AppKit
@@ -95,12 +96,6 @@ private struct WindowReader: NSViewRepresentable {
         init(box: WindowBox) { self.box = box; super.init(frame: .zero) }
         required init?(coder: NSCoder) { nil }
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); box.window = window }
-    }
-}
-
-extension HCComposerImagePastePolicy {
-    static func isPasteShortcut(characters: String?, modifiers: NSEvent.ModifierFlags) -> Bool {
-        characters?.lowercased() == "v" && modifiers.subtracting(.capsLock) == .command
     }
 }
 #endif

@@ -1,17 +1,6 @@
 import SwiftUI
+import HappyClawChatUI
 import HappyClawDesignSystem
-
-/// What an empty conversation shows: the welcome hero, or, when the history load failed, a
-/// failure state with retry (an empty list must not pose as a new conversation).
-enum ChatEmptySurface: Equatable {
-    case hero
-    case loadFailed(String)
-
-    static func resolve(chatError: String?) -> ChatEmptySurface {
-        guard let error = chatError?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty else { return .hero }
-        return .loadFailed(error)
-    }
-}
 
 /// Full-surface failure state for a conversation whose messages could not be loaded.
 struct ChatLoadFailedState: View {

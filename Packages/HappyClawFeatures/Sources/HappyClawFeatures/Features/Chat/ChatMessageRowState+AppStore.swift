@@ -1,0 +1,80 @@
+import Foundation
+import HappyClawChatUI
+import HappyClawCore
+import HappyClawKit
+
+extension ChatMessageRowState {
+    @MainActor
+    init(message: ChatMessage, store: AppStore, scene: SceneSession? = nil) {
+        self = Context(store: store, scene: scene).state(for: message)
+    }
+
+    /// Store-wide inputs read once per list body instead of once per row; rows memoize by id
+    /// within one body so a message rendered twice (search highlight + row) is built once.
+    @MainActor
+    final class Context {
+        let store: AppStore
+        let interruptedReplyErrors: [String: String]
+        let pendingOutgoing: [String: PendingOutgoingMessage]
+        let deleteInFlight: Bool
+        let isSending: Bool
+        let reviewBrowserURL: URL?
+        private var built: [String: (ChatMessage, ChatMessageRowState)] = [:]
+
+        init(store: AppStore, scene: SceneSession? = nil) {
+            self.store = store
+            interruptedReplyErrors = store.interruptedReplyErrors
+            pendingOutgoing = store.pendingOutgoing
+            deleteInFlight = store.workflowBusyKeys.contains("deleteMessage")
+            isSending = scene?.isSending ?? store.isSending
+            reviewBrowserURL = store.reviewBrowserURL
+        }
+
+        func state(for message: ChatMessage) -> ChatMessageRowState {
+            if let (cachedMessage, state) = built[message.id], cachedMessage == message { return state }
+            let state = ChatMessageRowState(message: message, context: self)
+            built[message.id] = (message, state)
+            return state
+        }
+    }
+
+    @MainActor
+    private init(message: ChatMessage, context: Context) {
+        let store = context.store
+        let interruptedError = message.isFromMe ? context.interruptedReplyErrors[message.id] : nil
+        var pending: Pending?
+        var pendingError: String?
+        if !message.isFromMe, let outgoing = context.pendingOutgoing[message.id] {
+            pendingError = outgoing.error
+            if outgoing.isSending {
+                pending = .sending
+            } else if store.isPendingBlockedByFailedHead(outgoing),
+                      let head = store.outboxHead(forSessionKey: outgoing.sessionKey) {
+                pending = .blocked(headID: head.id)
+            } else if outgoing.isWaitingAutoRetry {
+                pending = .waitingAutoRetry
+            } else {
+                pending = .failed
+            }
+        }
+        let canDelete = store.canDeleteMessage(message)
+        let deleteBusy = canDelete && context.deleteInFlight
+        let retryDisabled = Self.showsRetry(interruptedError: interruptedError, pending: pending) && context.isSending
+        let browserURL = message.isFromMe ? context.reviewBrowserURL : nil
+        self.init(
+            interruptedError: interruptedError,
+            pending: pending,
+            pendingError: pendingError,
+            canDelete: canDelete,
+            deleteBusy: deleteBusy,
+            retryDisabled: retryDisabled,
+            browserURL: browserURL
+        )
+    }
+}
+
+extension ChatMessageRow: Equatable {
+    nonisolated static func == (lhs: ChatMessageRow, rhs: ChatMessageRow) -> Bool {
+        lhs.message == rhs.message && lhs.state == rhs.state && lhs.part == rhs.part
+    }
+}

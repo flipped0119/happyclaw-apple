@@ -38,6 +38,7 @@ run_self_test() {
     "$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens" \
     "$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem" \
     "$tmp/Packages/HappyClawFeatureSupport/Sources/HappyClawFeatureSupport" \
+    "$tmp/Packages/HappyClawChatUI/Sources/HappyClawChatUI" \
     "$tmp/Packages/HappyClawSession/Sources/HappyClawSession" \
     "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat" \
     "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Platform" \
@@ -62,6 +63,7 @@ EOF
   printf 'import Foundation\npublic struct TokenStub {}\n' > "$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens/Tokens.swift"
   printf 'import SwiftUI\npublic struct DSStub {}\n' > "$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/DS.swift"
   printf 'import Foundation\nimport SwiftUI\nimport HappyClawKit\nimport HappyClawCore\nimport HappyClawSession\nimport HappyClawDesignTokens\nimport HappyClawDesignSystem\npublic struct SupportStub {}\n' > "$tmp/Packages/HappyClawFeatureSupport/Sources/HappyClawFeatureSupport/Support.swift"
+  printf 'import Foundation\nimport SwiftUI\nimport HappyClawKit\nimport HappyClawCore\nimport HappyClawSession\nimport HappyClawDesignTokens\nimport HappyClawDesignSystem\nimport HappyClawFeatureSupport\npublic struct ChatUIStub {}\n' > "$tmp/Packages/HappyClawChatUI/Sources/HappyClawChatUI/ChatUI.swift"
   printf 'import Foundation\nimport CryptoKit\nimport GRDB\nimport HappyClawCore\nimport HappyClawKit\n@MainActor public protocol FeatureRouter: Sendable {}\n' > "$tmp/Packages/HappyClawSession/Sources/HappyClawSession/FeatureRouter.swift"
 
   cat > "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/Chat.swift" <<'EOF'
@@ -217,6 +219,32 @@ EOF
   printf 'import Foundation\nfunc bad(_ db: any DatabaseWriter) {}\n' > "$tmp/Packages/HappyClawFeatureSupport/Sources/HappyClawFeatureSupport/BadDB.swift"
   assert_fail "HappyClawFeatureSupport DatabaseWriter access" "must not access LocalStore write facade"
   rm -f "$tmp/Packages/HappyClawFeatureSupport/Sources/HappyClawFeatureSupport/BadDB.swift"
+
+  # 1c. HappyClawChatUI forbids GRDB, HappyClawDemo, HappyClawVoice, HappyClawFeatures, LocalStore writers, and Task.sleep in Scroll
+  printf 'import GRDB\n' > "$tmp/Packages/HappyClawChatUI/Sources/HappyClawChatUI/BadGRDB.swift"
+  assert_fail "HappyClawChatUI GRDB import" "Import boundary violation in HappyClawChatUI"
+  rm -f "$tmp/Packages/HappyClawChatUI/Sources/HappyClawChatUI/BadGRDB.swift"
+
+  printf 'import HappyClawDemo\n' > "$tmp/Packages/HappyClawChatUI/Sources/HappyClawChatUI/BadDemo.swift"
+  assert_fail "HappyClawChatUI HappyClawDemo import" "Import boundary violation in HappyClawChatUI"
+  rm -f "$tmp/Packages/HappyClawChatUI/Sources/HappyClawChatUI/BadDemo.swift"
+
+  printf 'import HappyClawVoice\n' > "$tmp/Packages/HappyClawChatUI/Sources/HappyClawChatUI/BadVoice.swift"
+  assert_fail "HappyClawChatUI HappyClawVoice import" "Import boundary violation in HappyClawChatUI"
+  rm -f "$tmp/Packages/HappyClawChatUI/Sources/HappyClawChatUI/BadVoice.swift"
+
+  printf 'import HappyClawFeatures\n' > "$tmp/Packages/HappyClawChatUI/Sources/HappyClawChatUI/BadFeatures.swift"
+  assert_fail "HappyClawChatUI HappyClawFeatures import" "Import boundary violation in HappyClawChatUI"
+  rm -f "$tmp/Packages/HappyClawChatUI/Sources/HappyClawChatUI/BadFeatures.swift"
+
+  printf 'import Foundation\nfunc bad(_ db: any DatabaseWriter) {}\n' > "$tmp/Packages/HappyClawChatUI/Sources/HappyClawChatUI/BadDB.swift"
+  assert_fail "HappyClawChatUI DatabaseWriter access" "must not access LocalStore write facade"
+  rm -f "$tmp/Packages/HappyClawChatUI/Sources/HappyClawChatUI/BadDB.swift"
+
+  mkdir -p "$tmp/Packages/HappyClawChatUI/Sources/HappyClawChatUI/Scroll"
+  printf 'func wait() async { try? await Task.sleep(for: .milliseconds(100)) }\n' > "$tmp/Packages/HappyClawChatUI/Sources/HappyClawChatUI/Scroll/Wait.swift"
+  assert_fail "Task.sleep in HappyClawChatUI Scroll" "chat scroll code must wait on the injected clock"
+  rm -rf "$tmp/Packages/HappyClawChatUI/Sources/HappyClawChatUI/Scroll"
 
   # 2. HappyClawSession forbids UI frameworks, HappyClawDemo, Swift 6 access/attribute bypasses, and #if/#elseif os(
   printf '@preconcurrency import SwiftUI\n' > "$tmp/Packages/HappyClawSession/Sources/HappyClawSession/BadUI.swift"
@@ -667,6 +695,7 @@ check_allowed_imports "HappyClawDiagnostics" "Packages/HappyClawDiagnostics/Sour
 check_allowed_imports "HappyClawDesignTokens" "Packages/HappyClawDesignSystem/Sources/HappyClawDesignTokens" "Foundation"
 check_allowed_imports "HappyClawDesignSystem" "Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem" "Foundation|SwiftUI|UIKit|AppKit|Observation|CoreGraphics|HappyClawCore|HappyClawDesignTokens"
 check_allowed_imports "HappyClawFeatureSupport" "Packages/HappyClawFeatureSupport/Sources" "Foundation|SwiftUI|UIKit|AppKit|Observation|CoreGraphics|ImageIO|QuartzCore|OSLog|LocalAuthentication|Security|UserNotifications|HappyClawKit|HappyClawCore|HappyClawSession|HappyClawDesignTokens|HappyClawDesignSystem"
+check_allowed_imports "HappyClawChatUI" "Packages/HappyClawChatUI/Sources" "Foundation|SwiftUI|UIKit|AppKit|Observation|CoreGraphics|QuartzCore|Accelerate|Compression|CryptoKit|GameController|Photos|PhotosUI|SafariServices|UniformTypeIdentifiers|HappyClawKit|HappyClawCore|HappyClawSession|HappyClawDesignTokens|HappyClawDesignSystem|HappyClawFeatureSupport"
 check_allowed_imports "HappyClawSession" "Packages/HappyClawSession/Sources" "Foundation|CryptoKit|Observation|HappyClawKit|HappyClawCore|GRDB"
 check_allowed_imports "HappyClawDemo" "Packages/HappyClawDemo/Sources" "Foundation|HappyClawKit|HappyClawCore"
 check_allowed_imports "HappyClawVoice" "Packages/HappyClawVoice/Sources" "Foundation|AVFoundation|Speech|HappyClawKit"
@@ -743,6 +772,7 @@ check_split_feature_target() {
 }
 
 check_no_local_store_writer "HappyClawFeatureSupport" "Packages/HappyClawFeatureSupport/Sources"
+check_no_local_store_writer "HappyClawChatUI" "Packages/HappyClawChatUI/Sources"
 check_forbidden_imports "HappyClawFeatures/Features" "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features" "GRDB|HappyClawDemo"
 check_no_local_store_writer "HappyClawFeatures/Features" "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features"
 check_forbidden_imports "HappyClawFeatures/Shell" "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell" "GRDB|HappyClawDemo"
@@ -940,7 +970,7 @@ if [ -n "$generation_hits" ]; then
   echo "$generation_hits" >&2
   fail=1
 fi
-chat_sleep_hits="$(awk_over "$(swift_sources | { grep -E '/Features/Chat/(Scroll/[^/]+|ChatFeatureView[^/]*)\.swift$' || true; })" '{ l=$0; sub(/\/\/.*$/, "", l); if (l ~ /Task\.sleep/) printf "%s:%d: %s\n", FILENAME, FNR, $0 }')"
+chat_sleep_hits="$(awk_over "$(swift_sources | { grep -E '(/Features/Chat/(Scroll/[^/]+|ChatFeatureView[^/]*)|/HappyClawChatUI/Scroll/[^/]+)\.swift$' || true; })" '{ l=$0; sub(/\/\/.*$/, "", l); if (l ~ /Task\.sleep/) printf "%s:%d: %s\n", FILENAME, FNR, $0 }')"
 if [ -n "$chat_sleep_hits" ]; then
   echo "ERROR: chat scroll code must wait on the injected clock, not Task.sleep (#84):" >&2
   echo "$chat_sleep_hits" >&2

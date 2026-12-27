@@ -1,4 +1,5 @@
 import Foundation
+import HappyClawChatUI
 import CoreGraphics
 
 /// Pure layout rules for the macOS desktop shell (#189). Kept platform-neutral so they are unit-tested

@@ -1,4 +1,5 @@
 import Testing
+import HappyClawChatUI
 import SwiftUI
 @testable import HappyClawFeatures
 

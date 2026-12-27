@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import HappyClawChatUI
 import HappyClawCore
 import HappyClawDesignSystem
 @testable import HappyClawFeatures

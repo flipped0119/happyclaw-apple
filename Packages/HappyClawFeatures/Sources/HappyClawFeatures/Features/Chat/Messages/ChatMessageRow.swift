@@ -1,4 +1,5 @@
 import PhotosUI
+import HappyClawChatUI
 import SwiftUI
 import UniformTypeIdentifiers
 import HappyClawCore
@@ -491,41 +492,7 @@ struct ChatMessageRow: View {
     /// Workspace file references shown in the message's "文件" menu section: excludes paths
     /// already rendered inline as Markdown images so image galleries never crowd out code/doc links.
     nonisolated static func menuFileReferences(in content: String) -> [String] {
-        let refs = WorkspacePath.references(in: content)
-        guard !refs.isEmpty else { return [] }
-        var inlineImages = Set<String>()
-        if content.contains("![") {
-            collectInlineImagePaths(in: MarkdownReader.parse(content, cacheResult: true), depth: 0, into: &inlineImages)
-        }
-        return Array(refs.filter { !inlineImages.contains($0) }.prefix(6))
-    }
-
-    private nonisolated static func collectInlineImagePaths(
-        in blocks: [MarkdownBlock],
-        depth: Int,
-        into out: inout Set<String>
-    ) {
-        guard depth <= 3 else { return }
-        for block in blocks {
-            switch block {
-            case let .image(_, _, .workspace(path)):
-                if MarkdownImageStore.isImagePath(path) { out.insert(path) }
-            case let .table(_, headers, rows):
-                for cell in headers + rows.flatMap({ $0 }) where cell.contains("![") {
-                    for ref in MarkdownImageExtractor.extract(from: cell).images {
-                        if case let .workspace(path) = ref.source, MarkdownImageStore.isImagePath(path) {
-                            out.insert(path)
-                        }
-                    }
-                }
-            case let .blockquote(_, text):
-                if text.contains("![") {
-                    collectInlineImagePaths(in: MarkdownReader.parse(text, cacheResult: false), depth: depth + 1, into: &out)
-                }
-            default:
-                break
-            }
-        }
+        ChatMessageContextMenuProvider.menuFileReferences(in: content)
     }
 
     /// http(s) in the in-app browser (Mac: the default browser); mail/phone to the system;

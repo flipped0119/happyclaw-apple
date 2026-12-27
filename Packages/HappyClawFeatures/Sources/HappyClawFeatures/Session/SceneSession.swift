@@ -1,4 +1,5 @@
 import Foundation
+import HappyClawChatUI
 import Observation
 import SwiftUI
 import HappyClawCore

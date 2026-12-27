@@ -1,4 +1,5 @@
 import SwiftUI
+import HappyClawChatUI
 #if os(iOS)
 import UIKit
 #endif
@@ -27,11 +28,7 @@ struct ChatFeatureView: View {
     }
 
     /// Visible viewport slice (content coords), quantized by HCChatScrollPolicy.visibleBandQuantum (RFC-0003 P0-4).
-    struct VisibleBand: Equatable {
-        let top: Int
-        let bottom: Int
-        let contentHeight: Int
-    }
+    typealias VisibleBand = ChatVisibleBand
 
     @Namespace var floatingGlassNS
     @State var todosExpanded = false

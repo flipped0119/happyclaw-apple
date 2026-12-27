@@ -5,6 +5,7 @@ import Testing
 import HappyClawCore
 import HappyClawKit
 @testable import HappyClawFeatures
+import HappyClawChatUI
 
 /// Huge code blocks in the chat list: chunk rows, their fold state, where the list lands when a
 /// block folds, and the views' value inputs (#long-code).

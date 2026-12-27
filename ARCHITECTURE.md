@@ -60,6 +60,8 @@ Apps/(iOS, macOS, Widgets, ShareExtension)
         │
 HappyClawFeatures      AccountSession、领域 Store、Shell、Feature 视图
         │
+HappyClawChatUI        纯聊天 UI、渲染（Markdown/Mermaid/NativeProse/ShareCard）、列表/滚动与输入组件，无 AppStore/GRDB/Demo/Voice
+        │
 HappyClawFeatureSupport  跨 Feature 支撑（AppLock、APNs、Preferences、Toast、MarkdownImageStore 等），无 GRDB/Demo/Voice
         │
    ┌────┼──────────────┬──────────────┬──────────────┐
@@ -72,7 +74,7 @@ HappyClawKit           传输协议、Codable 模型、REST/WS、StreamTurnReduc
 
 - 依赖只能自上而下。`HappyClawDesignTokens` 不依赖任何业务包。
 - `HappyClawKit`、`HappyClawCore`、`HappyClawDiagnostics`、`HappyClawSession` 禁止 `import SwiftUI`，必须能在命令行秒级跑完 `swift test`；`HappyClawSession` 额外禁止 UI 框架、`HappyClawDemo` 与 `#if os(`，并通过 `FeatureRouter` 隔离跨 Feature 导航。
-- `HappyClawDemo`、`HappyClawSession`、`HappyClawVoice`、`HappyClawFeatureSupport` 与本地写门面不进 Widgets、ShareExtension 等扩展 target。
+- `HappyClawDemo`、`HappyClawSession`、`HappyClawVoice`、`HappyClawFeatureSupport`、`HappyClawChatUI` 与本地写门面不进 Widgets、ShareExtension 等扩展 target。
 - `HappyClawVoice` 封装录音、重采样和 Apple 系统听写，只依赖 `HappyClawKit` 与系统音频框架。聊天的听写协调器提供给试音屏幕复用；iOS 录音会话策略由 App 宿主注入。
 
 ## 4. 新增代码放哪里
@@ -112,6 +114,7 @@ swift test --package-path Packages/HappyClawSession
 swift test --package-path Packages/HappyClawVoice
 swift test --package-path Packages/HappyClawDesignSystem
 swift test --package-path Packages/HappyClawFeatureSupport
+swift test --package-path Packages/HappyClawChatUI
 swift test --package-path Packages/HappyClawFeatures
 bash ci/check_architecture_guards.sh
 xcodegen generate --spec project.yml

@@ -2,6 +2,7 @@ import HappyClawFeatureSupport
 #if DEBUG
 import CoreGraphics
 import Foundation
+import HappyClawChatUI
 import HappyClawCore
 @testable import HappyClawFeatures
 import HappyClawKit

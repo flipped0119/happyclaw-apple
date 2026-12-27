@@ -1,4 +1,5 @@
 import SwiftUI
+import HappyClawChatUI
 import UniformTypeIdentifiers
 import HappyClawCore
 import HappyClawDesignSystem

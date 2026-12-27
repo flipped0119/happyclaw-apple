@@ -24,6 +24,7 @@ fi
 # Each package's output is printed in full, in the usual order, once all lanes are done.
 SWIFT_LANES=(
   "Packages/HappyClawFeatures"
+  "Packages/HappyClawChatUI"
   "Packages/HappyClawSession Packages/HappyClawVoice"
   "Packages/HappyClawKit Packages/HappyClawDiagnostics Packages/HappyClawDemo"
   "Packages/HappyClawCore Packages/HappyClawDesignSystem Packages/HappyClawFeatureSupport"
@@ -37,6 +38,7 @@ SWIFT_PACKAGES=(
   Packages/HappyClawVoice
   Packages/HappyClawDesignSystem
   Packages/HappyClawFeatureSupport
+  Packages/HappyClawChatUI
   Packages/HappyClawFeatures
 )
 # Every package is tested, in exactly one lane.
@@ -164,12 +166,12 @@ if [ "$swift_failed" -ne 0 ]; then
   exit 1
 fi
 
-# SwiftPM on macOS skips every `#if canImport(UIKit)` / `#if os(iOS)` test, so HappyClawFeatureSupport
-# and HappyClawFeatures also run on an iOS simulator: UIKit-only tests and iOS-only crash paths (e.g.
-# UNUserNotificationCenter in a hostless runner) are otherwise never compiled or run before release.
-# HC_SKIP_IOS_TESTS=1 skips it.
+# SwiftPM on macOS skips every `#if canImport(UIKit)` / `#if os(iOS)` test, so HappyClawFeatureSupport,
+# HappyClawChatUI, and HappyClawFeatures also run on an iOS simulator: UIKit-only tests and iOS-only
+# crash paths (e.g. UNUserNotificationCenter in a hostless runner) are otherwise never compiled or run
+# before release. HC_SKIP_IOS_TESTS=1 skips it.
 echo ""
-echo "=== 4. HappyClawFeatureSupport & HappyClawFeatures on iOS Simulator ==="
+echo "=== 4. HappyClawFeatureSupport, HappyClawChatUI & HappyClawFeatures on iOS Simulator ==="
 IOS_SKIPPED=1
 if [ "${HC_SKIP_IOS_TESTS:-0}" = "1" ]; then
   echo "Skipped (HC_SKIP_IOS_TESTS=1)."
@@ -186,7 +188,7 @@ print(devs[0]["udid"] if devs else "")
   if [ -z "$IOS_SIM" ]; then
     echo "Skipped: no available iPhone simulator."
   else
-    IOS_PKGS=(HappyClawFeatureSupport HappyClawFeatures)
+    IOS_PKGS=(HappyClawFeatureSupport HappyClawChatUI HappyClawFeatures)
     for ios_pkg in "${IOS_PKGS[@]}"; do
       IOS_LOG=$(mktemp)
       # Per-run build directory, deleted afterwards (test DerivedData must not pile up on the Mac).
