@@ -153,6 +153,8 @@ extension StreamTurnReducer {
             fallbackToolUseId: toolUseId,
             nowMs: nowMs
         )
+        retireWorkflowRunId(cRun, unlessMatching: merged.runId)
+        retireWorkflowRunId(pRun, unlessMatching: merged.runId)
         let keepIdx = min(canonicalIdx, provisionalIdx)
         let dropIdx = max(canonicalIdx, provisionalIdx)
         workflowRuns[keepIdx] = merged

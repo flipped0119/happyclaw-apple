@@ -542,6 +542,32 @@ struct WorkflowStreamingSettlementTests {
         #expect(olderProvLink.steps.filter { $0.kind == .task && $0.taskId == "tu-older" }.isEmpty)
         #expect(olderProvLink.steps.first(where: { $0.kind == .task && $0.taskId == "wf-newer" })?.status == .running)
 
+        // Canonical-linking direction (`incRun == cRun`, older `pRun != cRun`) retires displaced provisional runId
+        var canonLink = StreamTurnReducer()
+        canonLink.workflowRuns = [
+            WorkflowRunSnapshot(taskId: "tu-disp", runId: "exec-disp-old", summary: "Old", status: "failed", startTime: 1_000, toolUseId: "tu-disp"),
+            WorkflowRunSnapshot(taskId: "wf-disp", runId: "exec-disp-new", summary: "New", status: "running", startTime: 5_000),
+        ]
+        canonLink.apply(
+            StreamEventPayload(
+                eventType: "task_progress", toolUseId: "tu-disp", taskId: "wf-disp",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-disp", runId: "exec-disp-new", summary: "Linked new", status: "running", startTime: 5_000, toolUseId: "tu-disp"
+                )
+            ),
+            nowMs: 5_500
+        )
+        canonLink.apply(
+            StreamEventPayload(
+                eventType: "task_notification", taskId: "wf-disp", taskStatus: "failed", summary: "Displaced old fail",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-disp", runId: "exec-disp-old", summary: "Old fail", status: "failed", startTime: nil)
+            ),
+            nowMs: 6_000
+        )
+        #expect(canonLink.workflowRuns.count == 1)
+        #expect(canonLink.workflowRuns[0].runId == "exec-disp-new")
+        #expect(canonLink.workflowRuns[0].status == "running")
+
         // After provisional toolUseId -> canonical taskId promotion, sparse notification carrying only provisional ID in taskId still matches
         var promoSparse = StreamTurnReducer()
         promoSparse.apply(

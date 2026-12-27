@@ -102,8 +102,17 @@ extension StreamTurnReducer {
         let resolvedToolUseId = WorkflowRunSnapshot.nonBlank(event.workflowRun?.toolUseId)
             ?? WorkflowRunSnapshot.nonBlank(event.toolUseId)
         if retiredWorkflowToolUseIds.contains(resolvedTaskId)
-            || (resolvedToolUseId.map { retiredWorkflowToolUseIds.contains($0) } == true)
-            || (WorkflowRunSnapshot.nonBlank(event.workflowRun?.runId).map { retiredWorkflowRunIds.contains($0) } == true) {
+            || (resolvedToolUseId.map { retiredWorkflowToolUseIds.contains($0) } == true) {
+            return false
+        }
+        if let incomingRunId = WorkflowRunSnapshot.nonBlank(event.workflowRun?.runId),
+           retiredWorkflowRunIds.contains(incomingRunId) {
+            let currentActive = findWorkflowRunIndex(taskId: resolvedTaskId, toolUseId: resolvedToolUseId).map { workflowRuns[$0] }
+            retireWorkflowAlias(
+                resolvedToolUseId,
+                unlessMatching: currentActive?.toolUseId,
+                removingProvisionalKeepingTaskId: currentActive?.taskId
+            )
             return false
         }
         if let incomingRun = event.workflowRun,
@@ -468,8 +477,17 @@ extension StreamTurnReducer {
         for taskState in taskStates where taskState.isWorkflowTask {
             let incoming = WorkflowRunSnapshot.from(taskState: taskState, nowMs: nowMs)
             if retiredWorkflowToolUseIds.contains(incoming.taskId)
-                || (WorkflowRunSnapshot.nonBlank(incoming.toolUseId).map { retiredWorkflowToolUseIds.contains($0) } == true)
-                || (WorkflowRunSnapshot.nonBlank(incoming.runId).map { retiredWorkflowRunIds.contains($0) } == true) {
+                || (WorkflowRunSnapshot.nonBlank(incoming.toolUseId).map { retiredWorkflowToolUseIds.contains($0) } == true) {
+                continue
+            }
+            if let incomingRunId = WorkflowRunSnapshot.nonBlank(incoming.runId),
+               retiredWorkflowRunIds.contains(incomingRunId) {
+                let currentActive = findWorkflowRunIndex(taskId: incoming.taskId, toolUseId: incoming.toolUseId).map { workflowRuns[$0] }
+                retireWorkflowAlias(
+                    incoming.toolUseId,
+                    unlessMatching: currentActive?.toolUseId,
+                    removingProvisionalKeepingTaskId: currentActive?.taskId
+                )
                 continue
             }
             if let preCheckIdx = findWorkflowRunIndex(taskId: incoming.taskId, toolUseId: incoming.toolUseId),
