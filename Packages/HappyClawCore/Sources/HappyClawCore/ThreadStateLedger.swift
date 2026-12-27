@@ -521,7 +521,18 @@ public struct ThreadStateLedger: Sendable {
                 let trimmed = old.content.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty,
                    let matchingSeen = seenAssistantByContent[trimmed],
-                   matchingSeen.contains(where: { canReplaceSynthetic(old, $0) }) {
+                   matchingSeen.contains(where: { seen in
+                       guard canReplaceSynthetic(old, seen) else { return false }
+                       // Never drop a workflow-bearing synthetic solely because an already-persisted
+                       // historical row (lacking workflow metadata and matching runId) shares generic text.
+                       if old.workflowRuns?.isEmpty == false,
+                          prevById[seen.id] != nil,
+                          (seen.workflowRuns?.isEmpty ?? true),
+                          ((seen.deliveryRunId?.isEmpty ?? true) || seen.deliveryRunId != old.deliveryRunId) {
+                           return false
+                       }
+                       return true
+                   }) {
                     continue
                 }
                 let isAfterTail = newestSnapTs.map { old.displayTimestamp >= $0 } ?? true

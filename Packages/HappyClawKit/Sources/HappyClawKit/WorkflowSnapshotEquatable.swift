@@ -1,5 +1,33 @@
 import Foundation
 
+// MARK: - Lossy Decoding Helpers (Shared within HappyClawKit Workflow Models)
+
+extension KeyedDecodingContainer {
+    func decodeLossyInt(forKey key: Key) -> Int? {
+        if let value = try? decode(Int.self, forKey: key) {
+            return value
+        }
+        if let doubleValue = try? decode(Double.self, forKey: key),
+           doubleValue.isFinite,
+           doubleValue >= -0x1p63,
+           doubleValue < 0x1p63 {
+            return Int(doubleValue)
+        }
+        return nil
+    }
+
+    func decodeLossyTimeInterval(forKey key: Key) -> TimeInterval? {
+        if let doubleValue = try? decode(Double.self, forKey: key),
+           doubleValue.isFinite {
+            return doubleValue
+        }
+        if let intValue = try? decode(Int.self, forKey: key) {
+            return TimeInterval(intValue)
+        }
+        return nil
+    }
+}
+
 extension WorkflowAgentSnapshot {
     public static func == (lhs: WorkflowAgentSnapshot, rhs: WorkflowAgentSnapshot) -> Bool {
         lhs.index == rhs.index

@@ -1,33 +1,5 @@
 import Foundation
 
-// MARK: - Lossy Decoding Helpers (Shared within HappyClawKit Workflow Models)
-
-extension KeyedDecodingContainer {
-    func decodeLossyInt(forKey key: Key) -> Int? {
-        if let value = try? decode(Int.self, forKey: key) {
-            return value
-        }
-        if let doubleValue = try? decode(Double.self, forKey: key),
-           doubleValue.isFinite,
-           doubleValue >= -0x1p63,
-           doubleValue < 0x1p63 {
-            return Int(doubleValue)
-        }
-        return nil
-    }
-
-    func decodeLossyTimeInterval(forKey key: Key) -> TimeInterval? {
-        if let doubleValue = try? decode(Double.self, forKey: key),
-           doubleValue.isFinite {
-            return doubleValue
-        }
-        if let intValue = try? decode(Int.self, forKey: key) {
-            return TimeInterval(intValue)
-        }
-        return nil
-    }
-}
-
 // MARK: - Live Workflow & Task Streaming Models (Mirrors shared/stream-event.ts & src/web.ts)
 
 /// Cumulative SDK task telemetry attached to `task_progress` / `task_notification` events
@@ -535,9 +507,10 @@ extension WorkflowRunSnapshot {
         }
 
         let incomingStatus = incoming.status.trimmingCharacters(in: .whitespacesAndNewlines)
-        let existingIsTerminal = isTerminalStatus(existing.status)
+        let existingIsTerminal = isTerminalStatus(existing.status) && !existing.isSyntheticallySettled
         let incomingIsTerminal = isTerminalStatus(incomingStatus)
         let preserveTerminalAuthority = existingIsTerminal && !incomingIsTerminal
+        let revivingSynthetic = existing.isSyntheticallySettled && isActiveStatus(incomingStatus)
 
         let resolvedSummary = preserveTerminalAuthority
             ? (nonBlank(existing.summary) ?? nonBlank(incoming.summary) ?? existing.summary)
@@ -561,9 +534,9 @@ extension WorkflowRunSnapshot {
             existingToolUseId: existing.toolUseId,
             incomingTaskId: resolvedIncomingTaskId
         )
-        let resolvedCompletedAt = preserveTerminalAuthority
-            ? (existing.completedAt ?? incoming.completedAt)
-            : (incoming.completedAt ?? existing.completedAt)
+        let resolvedCompletedAt = revivingSynthetic
+            ? incoming.completedAt
+            : (preserveTerminalAuthority ? (existing.completedAt ?? incoming.completedAt) : (incoming.completedAt ?? existing.completedAt))
         let resolvedDurationMs = preserveTerminalAuthority
             ? (existing.durationMs ?? incoming.durationMs)
             : (incoming.durationMs ?? existing.durationMs)
@@ -681,10 +654,11 @@ extension WorkflowRunSnapshot {
         existing: WorkflowAgentSnapshot,
         incoming: WorkflowAgentSnapshot
     ) -> WorkflowAgentSnapshot {
-        let existingRank = agentStateRank(existing.state)
+        let existingRank = existing.inferredTerminalState ? 0 : agentStateRank(existing.state)
         let incomingRank = agentStateRank(incoming.state)
         let incomingWinsState = incomingRank >= existingRank && incomingRank > 0
         let resolvedState = incomingWinsState ? incoming.state : existing.state
+        let resolvedInferred = incomingWinsState ? incoming.inferredTerminalState : existing.inferredTerminalState
 
         return WorkflowAgentSnapshot(
             index: incoming.hasExplicitIndex ? incoming.index : existing.index,
@@ -706,7 +680,8 @@ extension WorkflowRunSnapshot {
             tokens: maxOptionalInt(existing.tokens, incoming.tokens),
             toolCalls: maxOptionalInt(existing.toolCalls, incoming.toolCalls),
             durationMs: maxOptionalInt(existing.durationMs, incoming.durationMs),
-            hasExplicitIndex: incoming.hasExplicitIndex || existing.hasExplicitIndex
+            hasExplicitIndex: incoming.hasExplicitIndex || existing.hasExplicitIndex,
+            inferredTerminalState: resolvedInferred
         )
     }
 

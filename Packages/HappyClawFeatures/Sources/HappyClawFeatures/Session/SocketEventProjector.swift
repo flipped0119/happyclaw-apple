@@ -642,9 +642,11 @@ struct SocketEventProjector {
                     }
                 }
                 reducer.reset()
+                store.unmatchedAssistantMessageIdBySessionKey[chatJid] = nil
             }
         }
         if !reducer.isStreaming {
+            store.unmatchedAssistantMessageIdBySessionKey[chatJid] = nil
             store.stoppingSessionKeys.remove(chatJid)
             if runId?.isEmpty ?? true {
                 // Starting a distinct untagged turn must clear any previous tagged run ownership.

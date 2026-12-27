@@ -569,17 +569,68 @@ struct StreamingTurnWorkflowQueuedTests {
         #expect(promotedInterrupted.content == "Interrupted draft")
         #expect(promotedInterrupted.steps?.contains { $0.toolUseId == "tool-int" } == true)
 
-        // 7. Repeated generic reply ("Done") without unmatched hint creates its own synthetic rather than absorbing into an older row
+        // 7. Starting a new run clears stale unmatchedAssistantMessageId, repeated "Done" creates its own synthetic,
+        //    and a REST refresh containing only the older "Done" row preserves the workflow-bearing synthetic
         let olderGeneric = ChatMessage(
             id: "msg-older-done", chatJid: key, sender: "assistant", senderName: "HappyClaw",
             content: "Done", timestamp: futureTs, isFromMe: true
         )
-        let repeatedRes = ChatMessageReconciler.reconcileAgentReply(
-            chatJid: key, text: "Done", runId: "run-new-done", steps: nil,
-            workflowRuns: [WorkflowRunSnapshot(taskId: "wf-new-done", summary: "New", status: "completed")],
-            into: [olderGeneric], unmatchedAssistantMessageId: nil
-        )
-        #expect(repeatedRes.messages.first(where: { $0.id == "msg-older-done" })?.workflowRuns == nil)
-        #expect(repeatedRes.messages.first(where: { $0.id == "reply-run-new-done" })?.workflowRuns?.first?.taskId == "wf-new-done")
+        store.messagesBySessionKey[key] = [olderGeneric]
+        store.unmatchedAssistantMessageIdBySessionKey[key] = olderGeneric.id
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-new-done"))
+        #expect(store.unmatchedAssistantMessageIdBySessionKey[key] == nil)
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "Done", runId: "run-new-done")))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-new-done", runId: "run-new-done", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-new-done", workflowName: "new", summary: "New", status: "running")
+            )
+        ))
+        store.flushAllPendingStreamDeltas()
+        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-new-done"))
+        #expect(scene.activeMessages.first(where: { $0.id == "msg-older-done" })?.workflowRuns == nil)
+        #expect(scene.activeMessages.first(where: { $0.id == "reply-run-new-done" })?.workflowRuns?.first?.taskId == "wf-new-done")
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [olderGeneric], hasMore: false, for: key)
+        #expect(scene.activeMessages.first(where: { $0.id == "reply-run-new-done" })?.workflowRuns?.first?.taskId == "wf-new-done")
+
+        // 8. Reconnect active_run_snapshot + running stream_snapshot revives synthetically stopped workflow while keeping genuinely done agents
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-revive"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-revive", runId: "run-revive", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-revive", workflowName: "revive", summary: "Working", status: "running",
+                    agents: [
+                        WorkflowAgentSnapshot(index: 0, label: "a1", agentId: "ag-1", state: "done"),
+                        WorkflowAgentSnapshot(index: 1, label: "a2", agentId: "ag-2", state: "running"),
+                    ]
+                )
+            )
+        ))
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "status", statusText: "interrupted", runId: "run-revive")))
+        #expect(scene.activeWorkflowRuns.first?.status == "stopped")
+        store.handleSocketEvent(.activeRunSnapshot(
+            runs: [ActiveRunEntry(chatJid: key, runId: "run-revive", startedAt: futureTs)],
+            queuedChatJids: [], usageLimitWaits: []
+        ))
+        store.handleSocketEvent(.streamSnapshot(
+            chatJid: key, runId: "run-revive",
+            snapshot: StreamSnapshotPayload(
+                taskStates: [
+                    StreamSnapshotTaskState(
+                        id: "wf-revive", title: "Revive", status: "running", taskType: "local_workflow",
+                        workflowRun: WorkflowRunSnapshot(
+                            taskId: "wf-revive", workflowName: "revive", summary: "Still working", status: "running",
+                            agents: [WorkflowAgentSnapshot(index: 1, label: "a2", agentId: "ag-2", state: "running")]
+                        )
+                    ),
+                ]
+            )
+        ))
+        #expect(scene.activeWorkflowRuns.first?.status == "running")
+        #expect(scene.activeWorkflowRuns.first?.agents.first(where: { $0.agentId == "ag-1" })?.state == "done")
+        #expect(scene.activeWorkflowRuns.first?.agents.first(where: { $0.agentId == "ag-2" })?.state == "running")
     }
 }
