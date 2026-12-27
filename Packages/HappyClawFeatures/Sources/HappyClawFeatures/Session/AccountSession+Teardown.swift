@@ -9,6 +9,10 @@ import HappyClawFeatureSupport
 @MainActor
 struct SessionCloseTeardown {
     let previousCleanup: Task<Void, Never>?
+    let previousBadgeTask: Task<Void, Never>?
+    let badgeAuthorization: any PendingBadgeAuthorizing
+    weak var store: AppStore?
+    let closedBadgeGeneration: UUID
     let oldSocket: HappyClawWebSocketClient?
     let oldClient: HappyClawAPIClient?
     let oldRegistration: Task<APNsRegistrationResult, Never>?
@@ -18,6 +22,10 @@ struct SessionCloseTeardown {
 
     func disconnectSocket() async {
         await previousCleanup?.value
+        await previousBadgeTask?.value
+        if store == nil || store?.badgeRequestedGeneration == nil || store?.badgeRequestedGeneration == closedBadgeGeneration {
+            try? await badgeAuthorization.setCount(0)
+        }
         if let oldSocket {
             await oldSocket.disconnect()
         }
@@ -69,6 +77,9 @@ extension AppStore {
         let clearOutbox = reason.clearsOutbox && wasPersistent
         let clearReadAnchors = reason.clearsReadAnchors && wasPersistent
 
+        let closedBadgeGeneration = taskScope.id
+        let previousBadgeTask = badgeUpdateTask
+        let badgeAuth = badgeAuthorization
         taskScope.cancelAll()
         cancelAllStoreTasks()
 
@@ -101,7 +112,8 @@ extension AppStore {
         HCNativeProseLayout.removeAll()
         #endif
         transports.http.clearCache()
-        updateLocalBadge(count: 0)
+        badgeRequestedCount = nil
+        badgeRequestedGeneration = nil
         if wasPersistent {
             publishEmptySystemSnapshot()
         }
@@ -115,6 +127,10 @@ extension AppStore {
 
         return SessionCloseTeardown(
             previousCleanup: previousCleanup,
+            previousBadgeTask: previousBadgeTask,
+            badgeAuthorization: badgeAuth,
+            store: self,
+            closedBadgeGeneration: closedBadgeGeneration,
             oldSocket: oldSocket,
             oldClient: oldClient,
             oldRegistration: oldRegistration,

@@ -306,7 +306,7 @@ public enum ChatMessageReconciler: Sendable {
             unmatched = .clear
             if message.isEligibleForOutgoingEchoMatch,
                let id = message.clientMessageId, !id.isEmpty,
-               let index = list.firstIndex(where: { $0.id.hasPrefix("local-") && $0.clientMessageId == id }) {
+               let index = list.firstIndex(where: { $0.isEligibleForOutgoingEchoMatch && $0.id.hasPrefix("local-") && $0.clientMessageId == id }) {
                 replacement = IDReplacement(from: list[index].id, to: message.id)
                 list[index] = mergeMessage(incoming: message, existing: list[index])
             } else {

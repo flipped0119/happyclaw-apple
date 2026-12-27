@@ -94,7 +94,7 @@ enum TurnTraceAndFollowUpsCoordinator {
             for message in targets {
                 guard let store, scope.isActive else { return }
                 let stillVisible = store.activeSessionKey == sessionKey
-                    || (store.appEnvironment?.scenes.values.contains { $0.activeSessionKey == sessionKey } == true)
+                    || (store.appEnvironment?.isSessionVisibleInAnyScene(sessionKey) == true)
                 guard stillVisible else { return }
                 await loadTurnTrace(for: message, sessionKey: sessionKey, force: false, isPrefetch: true, store: store)
             }

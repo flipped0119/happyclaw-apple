@@ -125,7 +125,10 @@ struct MonitorFeatureView: View {
                     model: server,
                     defaultSessionIdByWorkspace: MonitorStatusPresentation.defaultSessionIdByWorkspace(
                         sessionsByWorkspace: store.sessionsByWorkspace,
-                        hasMoreSessions: { store.hasMoreSessions(in: $0) }
+                        liveOnlySessionIdsByWorkspace: store.sessionPaging.liveOnlySessionIds,
+                        isServerListConfirmedComplete: {
+                            SessionPagingCoordinator.hasConfirmedCompleteSessionList(store: store, in: $0)
+                        }
                     )
                 )
             }

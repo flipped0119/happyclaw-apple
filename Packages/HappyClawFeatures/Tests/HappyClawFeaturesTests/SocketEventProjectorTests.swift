@@ -414,10 +414,11 @@ struct SocketEventProjectorTests {
         let pending = PendingOutgoingMessage(
             id: sharedClientId,
             sessionKey: key,
-            workspaceJid: "web:main",
-            sessionId: "visible",
             content: "my user prompt",
+            attachments: [],
+            mode: .queue,
             timestamp: "2026-12-28T00:00:00Z",
+            createdAt: Date(timeIntervalSince1970: 1_767_000_000),
             isSending: true,
             hasDispatched: true
         )
@@ -467,6 +468,36 @@ struct SocketEventProjectorTests {
         )
         projector.applyCommittedSocketEvent(.newMessage(chatJid: key, message: untaggedReport))
         #expect(store.pendingOutgoing[sharedClientId]?.hiddenByTextEcho == false)
+
+        // Reverse order: a persisted report with a `local-` server ID and matching clientMessageId
+        // must not be overwritten when a genuine outgoing echo arrives later.
+        let reverseClientId = "cid-reverse-1"
+        let localPrefixedReport = ChatMessage(
+            id: "local-report-reverse",
+            chatJid: key,
+            sender: "worker",
+            senderName: "代码研发",
+            content: "<work_report state=\"ready\"/>\nReport body",
+            timestamp: "2026-12-28T00:00:03Z",
+            isFromMe: false,
+            clientMessageId: reverseClientId,
+            sourceKind: "work_item_input"
+        )
+        projector.applyCommittedSocketEvent(.newMessage(chatJid: key, message: localPrefixedReport))
+        let genuineEcho = ChatMessage(
+            id: "srv-user-reverse",
+            chatJid: key,
+            sender: "u1",
+            senderName: "Me",
+            content: "genuine user text",
+            timestamp: "2026-12-28T00:00:04Z",
+            isFromMe: false,
+            clientMessageId: reverseClientId
+        )
+        projector.applyCommittedSocketEvent(.newMessage(chatJid: key, message: genuineEcho))
+        let reverseIds = store.messagesBySessionKey[key]?.map(\.id) ?? []
+        #expect(reverseIds.contains("local-report-reverse"))
+        #expect(reverseIds.contains("srv-user-reverse"))
     }
 
     @Test func offWindowAgentStatusInsertsDoNotCorruptPaginationOffset() async throws {
@@ -573,7 +604,7 @@ struct SocketEventProjectorTests {
         var iterator = started.stream.makeAsyncIterator()
         try #require(await iterator.next() != nil)
 
-        // Deliver newer WS mutations while REST refresh is suspended.
+        // Deliver newer WS mutations while REST refresh is suspended, including a >256 event burst.
         projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
             workspaceJid: wsJid, agentId: "removed-one", status: "idle", resultSummary: "__removed__"
         )))
@@ -586,6 +617,11 @@ struct SocketEventProjectorTests {
         projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
             workspaceJid: wsJid, agentId: "fresh-worker", status: "running", name: "Fresh", sourceKindPatch: .set("work_item")
         )))
+        for idx in 0..<280 {
+            projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+                workspaceJid: wsJid, agentId: "running-one", status: idx % 2 == 0 ? "idle" : "running"
+            )))
+        }
 
         release.continuation.finish()
         await refreshTask.value
@@ -598,6 +634,57 @@ struct SocketEventProjectorTests {
         #expect(byId["running-one"]?.status == "running")
         #expect(byId["cleared-one"]?.sourceKind == nil)
         #expect(byId["fresh-worker"]?.sourceKind == "work_item")
+    }
+
+    @Test func cachedGroupsResponseIsInvalidatedByAgentStatusRemoval() async throws {
+        let wsJid = "web:main"
+        let requestCount = LockedBox(0)
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { request in
+            guard request.url?.path == "/api/groups" else {
+                return (200, #"{"messages":[],"hasMore":false,"items":[]}"#)
+            }
+            let attempt = requestCount.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if attempt == 1 {
+                return (200, """
+                {"groups":{"web:main":{"name":"Main","folder":"main","is_home":true}},
+                 "sessions_by_group":{"web:main":[
+                   {"id":"main","name":"Main","kind":"conversation","status":"idle","created_at":"2026-12-28T00:00:00Z"},
+                   {"id":"victim","name":"Victim","kind":"conversation","status":"idle","created_at":"2026-12-28T00:01:00Z"}
+                 ]}}
+                """)
+            }
+            return (200, """
+            {"groups":{"web:main":{"name":"Main","folder":"main","is_home":true}},
+             "sessions_by_group":{"web:main":[
+               {"id":"main","name":"Main","kind":"conversation","status":"idle","created_at":"2026-12-28T00:00:00Z"}
+             ]}}
+            """)
+        }
+        let store = try makeStore(transport: transport)
+        store.apiClient = HappyClawAPIClient(
+            baseURL: try #require(URL(string: "https://claw.example")),
+            sessionToken: "tok",
+            transport: transport,
+            enableResponseCache: true
+        )
+        await store.refreshWorkspaces()
+        #expect(requestCount.value == 1)
+        #expect(store.sessionsByWorkspace[wsJid]?.contains(where: { $0.id == "victim" }) == true)
+
+        // WS removes `victim` within the 3-second `/api/groups` cache TTL.
+        SocketEventProjector(store: store).applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: "victim", status: "idle", resultSummary: "__removed__"
+        )))
+        #expect(store.sessionsByWorkspace[wsJid]?.contains(where: { $0.id == "victim" }) == false)
+
+        // Subsequent refresh within TTL must bypass the invalidated cache and not resurrect `victim`.
+        await store.refreshWorkspaces()
+        #expect(requestCount.value == 2)
+        #expect(store.sessionsByWorkspace[wsJid]?.contains(where: { $0.id == "victim" }) == false)
     }
 
     @Test func showMoreSessionsFetchesImmediatelyWhenWorkersDominateLoadedWindow() async throws {

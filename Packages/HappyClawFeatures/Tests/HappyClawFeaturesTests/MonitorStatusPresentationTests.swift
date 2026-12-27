@@ -271,13 +271,17 @@ struct MonitorStatusPresentationTests {
         #expect(target("other#agent:", " ") == nil)
     }
 
-    @Test func defaultSessionResolutionAvoidsPinnedSecondaryFallback() {
+    @Test func defaultSessionResolutionAvoidsPinnedSecondaryAndUnconfirmedLiveWorkerFallback() {
         let pinnedSecondary = SessionInfo(
             id: "secondary", name: "Pinned", kind: "conversation", status: "idle",
             createdAt: "2026-12-28T00:00:00Z", pinnedAt: "2026-12-28T01:00:00Z"
         )
         let other = SessionInfo(id: "other", name: "Other", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:00:00Z")
         let main = SessionInfo(id: "main", name: "Main", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:00:00Z")
+        let liveWorker = SessionInfo(
+            id: "worker-live", name: "Worker", kind: "conversation", status: "running",
+            createdAt: "2026-12-28T00:05:00Z", sourceKind: "work_item"
+        )
 
         let resolved = MonitorStatusPresentation.defaultSessionIdByWorkspace(
             sessionsByWorkspace: [
@@ -285,25 +289,31 @@ struct MonitorStatusPresentationTests {
                 "w-ambiguous": [pinnedSecondary, other],
                 "w-sole": [pinnedSecondary],
                 "w-sole-paged": [pinnedSecondary],
+                "w-live-only": [liveWorker],
             ],
-            hasMoreSessions: { $0 == "w-sole-paged" }
+            liveOnlySessionIdsByWorkspace: ["w-live-only": ["worker-live"]],
+            isServerListConfirmedComplete: { $0 == "w-sole" || $0 == "w-with-main" || $0 == "w-ambiguous" }
         )
         #expect(resolved["w-with-main"] == "main")
         #expect(resolved["w-ambiguous"] == nil)
         #expect(resolved["w-sole"] == "secondary")
         #expect(resolved["w-sole-paged"] == nil)
+        #expect(resolved["w-live-only"] == nil)
     }
 
-    @Test func repeatedJidWithDistinctSessionsAndDuplicateLaneDeduplication() {
+    @Test func repeatedJidWithDistinctSessionsAndComplementaryDuplicateLaneMerge() {
         let result = make([
             .init(jid: "web:w", sessionId: "s-a", sessionName: "Alpha", active: true),
             .init(jid: "web:w", sessionId: "s-b", sessionName: "Beta", pendingTasks: 1),
-            .init(jid: "web:w", sessionId: "s-a", sessionName: "Alpha Stale", active: false),
+            .init(jid: "web:w", sessionId: "s-a", sessionName: "Alpha Pending", active: false, pendingMessages: true, pendingTasks: 2),
         ])
         #expect(result.rows.count == 2)
         #expect(Set(result.rows.map(\.id)) == ["web:w#agent:s-a", "web:w#agent:s-b"])
         let alpha = result.rows.first { $0.id == "web:w#agent:s-a" }
         #expect(alpha?.isActive == true)
+        #expect(alpha?.hasPendingWork == true)
         #expect(alpha?.primaryTitle == "Alpha")
+        #expect(alpha?.queueDetail == "有待处理消息 · 2 个待处理任务")
+        #expect(result.queue.pendingSessionCount == 2)
     }
 }

@@ -106,10 +106,10 @@ struct WorkItemPreviewAndFollowupTests {
 
         // 2. Queued / waiting / unknown delivery with failed detail refresh preserves authoritative blocked/attention state.
         for delivery in [WorkItemFollowupDelivery.queued, .waiting, .unknown("deferred")] {
-            var stillBlocked = pending
-            stillBlocked.stage = "blocked"
-            stillBlocked.attention = "需要确认"
-            stillBlocked.updatedAt = "2026-12-04T00:00:00Z"
+            let stillBlocked = WorkItem(
+                id: "i", title: "T", status: "open", updatedAt: "2026-12-04T00:00:00Z",
+                workspaceJid: "web:w", agentId: "worker", stage: "blocked", attention: "需要确认", origin: "delegated"
+            )
             let outcome = await store.followupItem(id: "i", message: "跟进", steer: true, scope: scope, send: { _, _ in
                 WorkItemFollowupResponse(item: stillBlocked, delivery: delivery)
             }, refreshDetail: {
@@ -160,11 +160,12 @@ struct WorkItemPreviewAndFollowupTests {
         await account.close(reason: .cancelled).value
     }
 
-    @Test func draftPoolPreservesDraftsAndInFlightStateAcrossWorkerSwitches() {
+    @Test func draftPoolPreservesDraftsAndHandlesLateAndPostResetCompletions() throws {
         var pool = WorkerFollowupDraftPool()
         pool.activate("w-a")
         pool["w-a"].draft = "检查日志"
-        _ = pool["w-a"].beginSubmission()
+        let startedA = pool.beginSubmission(for: "w-a")
+        let receiptA = try #require(startedA)
         #expect(pool["w-a"].isSubmitting)
 
         // Switching to worker B hides A without clearing A's draft or submission state.
@@ -176,13 +177,24 @@ struct WorkItemPreviewAndFollowupTests {
         #expect(pool["w-b"].isExpanded)
         pool["w-b"].draft = "更新单测"
 
-        // Returning to A preserves both drafts; explicit cancel clears only the cancelled item.
-        pool.activate("w-a")
-        #expect(pool["w-a"].isExpanded && pool["w-a"].draft == "检查日志")
-        #expect(!pool["w-b"].isExpanded && pool["w-b"].draft == "更新单测")
-        pool.cancelAndReset("w-b")
-        #expect(pool["w-b"].draft.isEmpty)
+        // Late failure for inactive worker A preserves A's draft & error WITHOUT reopening A over B.
+        let appliedA = pool.finishSubmission(receiptA, succeeded: false, failureMessage: "网络超时")
+        #expect(appliedA)
+        #expect(pool.activeItemID == "w-b")
+        #expect(!pool["w-a"].isExpanded)
+        #expect(!pool["w-a"].isSubmitting)
         #expect(pool["w-a"].draft == "检查日志")
+        #expect(pool["w-a"].errorMessage == "网络超时")
+        #expect(pool["w-b"].isExpanded && pool["w-b"].draft == "更新单测")
+
+        // Late completion after resetAll() (session change) is rejected and never repopulates the pool.
+        let startedB = pool.beginSubmission(for: "w-b")
+        let receiptB = try #require(startedB)
+        pool.resetAll()
+        let appliedAfterReset = pool.finishSubmission(receiptB, succeeded: false, failureMessage: "过期错误")
+        #expect(!appliedAfterReset)
+        #expect(pool.statesByItemID.isEmpty)
+        #expect(pool.activeItemID == nil)
     }
 
     @Test func duplicateTimelineEventIDsKeepLatestAcrossDecodeStoreAndPolicy() throws {

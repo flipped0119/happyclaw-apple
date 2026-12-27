@@ -266,6 +266,7 @@ struct SocketEventProjector {
             store.reducerBySessionKey[chatJid] = reducer
         case let .followUpUpdate(chatJid, items, transition):
             store.sharedData.threadLedger.bumpFollowUpRevision(for: chatJid)
+            store.apiClient?.invalidateResponseCacheSoon(forMutationPath: "/follow-ups")
             store.followUpsBySessionKey[chatJid] = store.keepingAcceptedPromotions(items, chatJid: chatJid)
             if let transition {
                 applyFollowUpTransitionToMessages(chatJid: chatJid, transition: transition)

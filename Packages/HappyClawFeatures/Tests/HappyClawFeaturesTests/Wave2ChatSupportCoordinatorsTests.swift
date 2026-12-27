@@ -445,13 +445,13 @@ struct Wave2ChatSupportCoordinatorsTests {
         #expect(applied)
     }
 
-    @Test func loadFollowUpsRejectsStaleResponseAfterWebSocketRelease() async throws {
+    @Test func loadFollowUpsRejectsStaleAndCoalescedResponsesAfterWebSocketRelease() async throws {
         defer { cleanUp() }
-        let started = AsyncStream.makeStream(of: Void.self)
-        let release = AsyncStream.makeStream(of: Void.self)
+        let firstStarted = AsyncStream.makeStream(of: Void.self)
+        let releaseFirst = AsyncStream.makeStream(of: Void.self)
         defer {
-            started.continuation.finish()
-            release.continuation.finish()
+            firstStarted.continuation.finish()
+            releaseFirst.continuation.finish()
         }
         let queued = QueuedFollowUp(
             id: "fu-stale", chatJid: key, sender: "u1", senderName: "Me",
@@ -459,22 +459,60 @@ struct Wave2ChatSupportCoordinatorsTests {
             deliveryStatus: "queued", deliveryMode: "queue"
         )
         store.followUpsBySessionKey[key] = [queued]
-        transport.statusBodyHandler = { _ in
-            started.continuation.yield(())
-            for await _ in release.stream { break }
-            return (200, #"{"items":[{"id":"fu-stale","chat_jid":"web:w#agent:s","sender":"u1","sender_name":"Me","content":"queued item","timestamp":"2026-12-28T00:00:00Z","delivery_status":"queued","delivery_mode":"queue"}]}"#)
+        let attempts = LockedBox(0)
+        transport.statusBodyHandler = { request in
+            guard request.url?.path.contains("/follow-ups") == true else {
+                return (200, #"{"messages":[],"hasMore":false}"#)
+            }
+            let attempt = attempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if attempt == 1 {
+                firstStarted.continuation.yield(())
+                for await _ in releaseFirst.stream { break }
+                return (200, #"{"items":[{"id":"fu-stale","chat_jid":"web:w#agent:s","sender":"u1","sender_name":"Me","content":"queued item","timestamp":"2026-12-28T00:00:00Z","delivery_status":"queued","delivery_mode":"queue"}]}"#)
+            }
+            return (200, #"{"items":[]}"#)
         }
-        let fetchTask = Task { await Traces.loadFollowUps(for: key, store: store) }
-        var it = started.stream.makeAsyncIterator()
+        let firstFetch = Task { await Traces.loadFollowUps(for: key, store: store) }
+        var it = firstStarted.stream.makeAsyncIterator()
         try #require(await it.next() != nil)
 
-        // WS removes/releases the follow-up while the REST GET is suspended.
-        SocketEventProjector(store: store).applyCommittedSocketEvent(.followUpUpdate(chatJid: key, items: []))
+        // WS releases the follow-up while the first REST GET is suspended.
+        let transition = FollowUpTransition(
+            id: "fu-stale",
+            deliveryStatus: "released",
+            deliveryRunId: "run-1",
+            deliveryUpdatedAt: "2026-12-28T00:00:01Z"
+        )
+        SocketEventProjector(store: store).applyCommittedSocketEvent(
+            .followUpUpdate(chatJid: key, items: [], transition: transition)
+        )
         #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
 
-        release.continuation.finish()
-        await fetchTask.value
+        // A second caller starting after WS must NOT coalesce onto the pre-WS suspended GET.
+        await Traces.loadFollowUps(for: key, store: store)
+        #expect(attempts.value == 2)
         #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
+
+        // Releasing the first stale GET must not resurrect the released follow-up.
+        releaseFirst.continuation.finish()
+        await firstFetch.value
+        #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
+    }
+
+    @Test func sessionCloseClearsNonzeroLocalBadgeOutsideCancelledScope() async {
+        defer { cleanUp() }
+        let badge = RecordingInboxBadge()
+        store.badgeAuthorization = badge
+        store.pendingBadgeEnabled = true
+        Inbox.updateLocalBadge(count: 3, store: store)
+        await store.badgeUpdateTask?.value
+        #expect(badge.counts == [3])
+
+        await store.closeAccountSession(reason: .signOut()).value
+        #expect(badge.counts.last == 0)
     }
 
     @Test func turnTraceUsesExplicitSessionKeyAcrossMultiWindowSelections() async throws {

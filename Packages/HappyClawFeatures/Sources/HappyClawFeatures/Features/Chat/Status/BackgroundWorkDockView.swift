@@ -379,10 +379,7 @@ struct BackgroundWorkDockView: View {
                 if canFollowup {
                     WorkerFollowupFormView(
                         workItemId: item.id, isBusy: isBusy, compact: true, hideToggleWhenOpen: true,
-                        externalState: Binding(
-                            get: { followupPool[item.id] },
-                            set: { followupPool[item.id] = $0 }
-                        ),
+                        poolBinding: $followupPool,
                         expandedBinding: Binding(
                             get: { followupPool.activeItemID == item.id },
                             set: { open in

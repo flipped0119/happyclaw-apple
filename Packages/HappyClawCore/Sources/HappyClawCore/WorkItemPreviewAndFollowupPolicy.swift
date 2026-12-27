@@ -82,16 +82,18 @@ public struct WorkerFollowupFormState: Sendable, Equatable {
     public var mode: DeliveryMode
     public var isSubmitting: Bool
     public var errorMessage: String?
+    public var submissionToken: UUID?
 
     public init(
         isExpanded: Bool = false, draft: String = "", mode: DeliveryMode = .steer,
-        isSubmitting: Bool = false, errorMessage: String? = nil
+        isSubmitting: Bool = false, errorMessage: String? = nil, submissionToken: UUID? = nil
     ) {
         self.isExpanded = isExpanded
         self.draft = draft
         self.mode = mode
         self.isSubmitting = isSubmitting
         self.errorMessage = errorMessage
+        self.submissionToken = submissionToken
     }
 
     public var trimmedDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -120,6 +122,7 @@ public struct WorkerFollowupFormState: Sendable, Equatable {
         draft = ""
         errorMessage = nil
         isSubmitting = false
+        submissionToken = nil
     }
 
     public mutating func selectMode(_ next: DeliveryMode) {
@@ -136,6 +139,7 @@ public struct WorkerFollowupFormState: Sendable, Equatable {
         let steer = overrideSteer ?? mode.isSteer
         mode = steer ? .steer : .queue
         isSubmitting = true
+        submissionToken = UUID()
         errorMessage = nil
         return (trimmedDraft, steer)
     }
@@ -144,17 +148,28 @@ public struct WorkerFollowupFormState: Sendable, Equatable {
         collapseAndReset()
     }
 
-    public mutating func finishFailure(_ message: String) {
+    public mutating func finishFailure(_ message: String, keepExpanded: Bool = true) {
         isSubmitting = false
-        isExpanded = true
+        submissionToken = nil
+        isExpanded = keepExpanded
         errorMessage = message
     }
 }
 
-/// Preserves per-work-item follow-up form drafts and in-flight submission state across form switches.
+/// Preserves per-work-item follow-up form drafts and in-flight submission state across form switches,
+/// while gating asynchronous submission completions on a per-submission token and pool generation.
 public struct WorkerFollowupDraftPool: Sendable, Equatable {
+    public struct SubmissionReceipt: Sendable, Equatable {
+        public let itemID: String
+        public let token: UUID
+        public let poolGeneration: Int
+        public let message: String
+        public let steer: Bool
+    }
+
     public private(set) var activeItemID: String?
     public private(set) var statesByItemID: [String: WorkerFollowupFormState] = [:]
+    public private(set) var poolGeneration: Int = 0
 
     public init() {}
 
@@ -189,7 +204,53 @@ public struct WorkerFollowupDraftPool: Sendable, Equatable {
         if activeItemID == itemID { activeItemID = nil }
     }
 
+    public mutating func beginSubmission(
+        for itemID: String,
+        overrideSteer: Bool? = nil
+    ) -> SubmissionReceipt? {
+        var state = self[itemID]
+        guard let submission = state.beginSubmission(overrideSteer: overrideSteer),
+              let token = state.submissionToken else {
+            statesByItemID[itemID] = state
+            return nil
+        }
+        statesByItemID[itemID] = state
+        return SubmissionReceipt(
+            itemID: itemID,
+            token: token,
+            poolGeneration: poolGeneration,
+            message: submission.message,
+            steer: submission.steer
+        )
+    }
+
+    @discardableResult
+    public mutating func finishSubmission(
+        _ receipt: SubmissionReceipt,
+        succeeded: Bool,
+        failureMessage: String? = nil
+    ) -> Bool {
+        guard receipt.poolGeneration == poolGeneration,
+              var state = statesByItemID[receipt.itemID],
+              state.submissionToken == receipt.token else {
+            return false
+        }
+        if succeeded {
+            state.finishSuccess()
+            statesByItemID.removeValue(forKey: receipt.itemID)
+            if activeItemID == receipt.itemID { activeItemID = nil }
+        } else {
+            state.finishFailure(
+                failureMessage ?? "跟进未发送，请检查连接后重试",
+                keepExpanded: activeItemID == receipt.itemID
+            )
+            statesByItemID[receipt.itemID] = state
+        }
+        return true
+    }
+
     public mutating func resetAll() {
+        poolGeneration &+= 1
         activeItemID = nil
         statesByItemID.removeAll()
     }

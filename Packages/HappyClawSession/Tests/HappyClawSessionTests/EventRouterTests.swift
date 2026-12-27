@@ -663,5 +663,26 @@ struct EventRouterTests {
             cursorUpdate: nil
         )
         #expect(userBatch?.removedOutboxClientMessageIds == ["shared-client-id"])
+
+        // Reports with local-/pending-/reply- server IDs are non-ephemeral and must still persist.
+        for prefixedId in ["local-report-1", "pending-report-2", "reply-report-3"] {
+            let prefixedReport = ChatMessage(
+                id: prefixedId,
+                chatJid: "web:home#agent:main",
+                sender: "worker",
+                senderName: "代码研发",
+                content: "<work_report state=\"ready\"/>\nPersisted",
+                timestamp: "2026-12-28T00:00:02Z",
+                isFromMe: false,
+                clientMessageId: "shared-client-id",
+                sourceKind: "work_item_input"
+            )
+            let batch = EventRouter.makeWriteBatch(
+                for: .newMessage(chatJid: prefixedReport.chatJid, message: prefixedReport),
+                cursorUpdate: nil
+            )
+            #expect(batch?.messageBatches.first?.messages.map(\.id) == [prefixedId])
+            #expect(batch?.removedOutboxClientMessageIds.isEmpty == true)
+        }
     }
 }

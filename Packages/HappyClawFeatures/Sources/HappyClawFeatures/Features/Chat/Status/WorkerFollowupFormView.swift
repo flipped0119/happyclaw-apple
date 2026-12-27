@@ -15,12 +15,18 @@ struct WorkerFollowupFormView: View {
     var defaultOpen = false
     var compact = false
     var hideToggleWhenOpen = false
-    var externalState: Binding<WorkerFollowupFormState>?
+    var poolBinding: Binding<WorkerFollowupDraftPool>?
     var expandedBinding: Binding<Bool>?
     var onSubmitted: (() -> Void)?
 
     private var stateBinding: Binding<WorkerFollowupFormState> {
-        externalState ?? $localFormState
+        if let poolBinding {
+            return Binding(
+                get: { poolBinding.wrappedValue[workItemId] },
+                set: { poolBinding.wrappedValue[workItemId] = $0 }
+            )
+        }
+        return $localFormState
     }
 
     private var formState: WorkerFollowupFormState {
@@ -117,32 +123,84 @@ struct WorkerFollowupFormView: View {
     }
 
     private func expandForm() {
-        var updated = formState
-        updated.open()
-        formState = updated
+        if let poolBinding {
+            poolBinding.wrappedValue.activate(workItemId)
+        } else {
+            var updated = formState
+            updated.open()
+            formState = updated
+        }
         isInputFocused = true
         if expandedBinding?.wrappedValue != true { expandedBinding?.wrappedValue = true }
     }
 
     private func collapsePreservingDraft() {
-        var updated = formState
-        updated.collapse()
-        formState = updated
+        if let poolBinding {
+            poolBinding.wrappedValue.collapse(workItemId)
+        } else {
+            var updated = formState
+            updated.collapse()
+            formState = updated
+        }
         isInputFocused = false
         if expandedBinding?.wrappedValue == true { expandedBinding?.wrappedValue = false }
     }
 
     private func cancelAndResetForm() {
-        var updated = formState
-        updated.collapseAndReset()
-        formState = updated
+        if let poolBinding {
+            poolBinding.wrappedValue.cancelAndReset(workItemId)
+        } else {
+            var updated = formState
+            updated.collapseAndReset()
+            formState = updated
+        }
         isInputFocused = false
         if expandedBinding?.wrappedValue == true { expandedBinding?.wrappedValue = false }
     }
 
     private func submit(overrideSteer: Bool? = nil) {
+        guard !isBusy else { return }
+        if let poolBinding {
+            guard let receipt = poolBinding.wrappedValue.beginSubmission(for: workItemId, overrideSteer: overrideSteer) else {
+                return
+            }
+            HCHaptics.light()
+            Task {
+                let result = await scene.accountSession?.followupWorkItem(
+                    id: workItemId, message: receipt.message, steer: receipt.steer
+                ) ?? .notSent
+                let succeeded: Bool
+                let failureMessage: String?
+                switch result {
+                case .succeeded:
+                    succeeded = true
+                    failureMessage = nil
+                case let .failed(message):
+                    succeeded = false
+                    failureMessage = message
+                case .busy:
+                    succeeded = false
+                    failureMessage = "任务正在处理其他请求，请稍后再试"
+                case .notSent:
+                    succeeded = false
+                    failureMessage = "跟进未发送，请检查连接后重试"
+                }
+                let applied = poolBinding.wrappedValue.finishSubmission(
+                    receipt,
+                    succeeded: succeeded,
+                    failureMessage: failureMessage
+                )
+                if applied && succeeded {
+                    isInputFocused = false
+                    if expandedBinding?.wrappedValue == true { expandedBinding?.wrappedValue = false }
+                    onSubmitted?()
+                }
+            }
+            return
+        }
+
         var starting = formState
-        guard !isBusy, let submission = starting.beginSubmission(overrideSteer: overrideSteer) else {
+        guard let submission = starting.beginSubmission(overrideSteer: overrideSteer) else {
             formState = starting
             return
         }

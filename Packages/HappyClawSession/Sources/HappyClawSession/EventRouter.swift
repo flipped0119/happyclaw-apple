@@ -540,7 +540,8 @@ public final class EventRouter: AccountSessionEventRouterHook {
     }
 
     static func isEphemeralMessage(_ message: ChatMessage) -> Bool {
-        message.id.hasPrefix("reply-") || message.id.hasPrefix("local-") || message.id.hasPrefix("pending-")
+        guard !message.isWorkItemInputReport else { return false }
+        return message.id.hasPrefix("reply-") || message.id.hasPrefix("local-") || message.id.hasPrefix("pending-")
     }
 
     static func isPersistentMessageEvent(_ event: HappyClawSocketEvent) -> Bool {

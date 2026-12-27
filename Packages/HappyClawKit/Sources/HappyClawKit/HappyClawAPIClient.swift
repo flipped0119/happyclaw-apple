@@ -57,6 +57,7 @@ public actor HappyClawAPIClient {
     let transport: any HTTPTransport
     let decoder: JSONDecoder
     private let enableResponseCache: Bool
+    let pendingCacheInvalidations = PendingCacheInvalidationQueue()
     private var cacheGeneration: UInt64 = 0
     private var inFlightGets: [String: InFlightGET] = [:]
     private var responseCache: [String: CachedGETResponse] = [:]
@@ -886,13 +887,12 @@ public actor HappyClawAPIClient {
             urlRequest.setValue(value, forHTTPHeaderField: key)
         }
 
+        drainPendingCacheInvalidations()
         let bypassCacheAndCoalescing = !extraHeaders.isEmpty
         let cacheKey = "\(method):\(url.absoluteString):\(authenticated ? (sessionToken ?? "") : "")"
         let ttl = (method == "GET" && enableResponseCache && !bypassCacheAndCoalescing) ? Self.cacheTTL(for: path) : 0
-
         if method != "GET" {
-            // Write-through invalidation: any mutation clears affected read-through entries immediately.
-            invalidateCache(forMutationPath: path)
+            invalidateResponseCache(forMutationPath: path)
         } else if ttl > 0, let cached = readCachedGET(for: cacheKey) {
             return (try decodePayload(Response.self, data: cached.data, http: cached.http, logTitle: "\(method) \(path) [cache]", elapsed: 0), cached.http)
         }
@@ -946,6 +946,7 @@ public actor HappyClawAPIClient {
                     }
                 }
                 let wire = try await entry.task.value
+                drainPendingCacheInvalidations()
                 let isCacheCurrent = entry.generation == cacheGeneration
                 if wire.http.statusCode == 304, let conditionalEntry = entry.conditionalEntry {
                     data = conditionalEntry.data
@@ -973,7 +974,7 @@ public actor HappyClawAPIClient {
                 logTitle: "\(method) \(path)",
                 transport: transport
             )
-            invalidateCache(forMutationPath: path)
+            invalidateResponseCache(forMutationPath: path)
             data = wire.data
             http = wire.http
         }
@@ -1107,12 +1108,10 @@ public actor HappyClawAPIClient {
         }
     }
 
-    private func invalidateCache(forMutationPath path: String) {
-        if path.hasPrefix("/api/auth") {
-            clearResponseCache()
-            return
-        }
+    public func invalidateResponseCache(forMutationPath path: String) {
+        if path.hasPrefix("/api/auth") { clearResponseCache(); return }
         let matchesPath: (String) -> Bool = { key in
+            if path.contains("/follow-ups") { return key.contains("/follow-ups") }
             if path.contains("/model-selection") { return key.contains("/model-selection") || key.contains("/model-options") }
             if path.contains("/files") { return key.contains("/files") }
             if path.hasPrefix("/api/groups") {
@@ -1130,9 +1129,7 @@ public actor HappyClawAPIClient {
             return false
         }
         cacheGeneration &+= 1
-        for key in inFlightGets.keys.filter(matchesPath) {
-            inFlightGets.removeValue(forKey: key)
-        }
+        for key in inFlightGets.keys.filter(matchesPath) { inFlightGets.removeValue(forKey: key) }
         for key in responseCache.keys.filter(matchesPath) {
             responseCache.removeValue(forKey: key)
             responseCacheOrder.removeAll { $0 == key }

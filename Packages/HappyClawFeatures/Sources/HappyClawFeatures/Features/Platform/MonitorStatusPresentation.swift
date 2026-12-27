@@ -152,18 +152,21 @@ struct MonitorStatusPresentation: Sendable, Equatable {
     let runningCount: Int
 
     /// Resolves an unambiguous default session per workspace for monitor lanes that omit an
-    /// explicit or embedded `sessionId`. Prefers the authoritative `"main"` session, or the
-    /// sole session when the workspace list is complete; returns no entry when ambiguous so
-    /// navigation never jumps to an unrelated pinned secondary conversation.
+    /// explicit or embedded `sessionId`. Prefers the authoritative `"main"` session (excluding
+    /// unconfirmed live-only WS rows), or the sole server-confirmed session when the workspace
+    /// list is confirmed complete; returns no entry when ambiguous or unconfirmed.
     static func defaultSessionIdByWorkspace(
         sessionsByWorkspace: [String: [SessionInfo]],
-        hasMoreSessions: (String) -> Bool
+        liveOnlySessionIdsByWorkspace: [String: Set<String>] = [:],
+        isServerListConfirmedComplete: (String) -> Bool
     ) -> [String: String] {
         var resolved: [String: String] = [:]
         for (workspaceJid, sessions) in sessionsByWorkspace {
-            if sessions.contains(where: { $0.id == "main" }) {
+            let liveOnly = liveOnlySessionIdsByWorkspace[workspaceJid] ?? []
+            let confirmed = liveOnly.isEmpty ? sessions : sessions.filter { !liveOnly.contains($0.id) }
+            if confirmed.contains(where: { $0.id == "main" }) {
                 resolved[workspaceJid] = "main"
-            } else if !hasMoreSessions(workspaceJid), sessions.count == 1, let sole = sessions.first {
+            } else if isServerListConfirmedComplete(workspaceJid), confirmed.count == 1, let sole = confirmed.first {
                 resolved[workspaceJid] = sole.id
             }
         }
@@ -174,18 +177,37 @@ struct MonitorStatusPresentation: Sendable, Equatable {
         from status: MonitorSystemStatus,
         defaultSessionIdByWorkspace: [String: String] = [:]
     ) -> MonitorStatusPresentation {
-        var dedupedById: [String: MonitorRunningSessionRow] = [:]
+        var mergedGroupsById: [String: MonitorGroupStatus] = [:]
         for group in status.groups {
             let row = MonitorRunningSessionRow(group: group, defaults: defaultSessionIdByWorkspace)
-            if let existing = dedupedById[row.id] {
-                if row.priorityRank <= existing.priorityRank {
-                    dedupedById[row.id] = row
-                }
+            if let existing = mergedGroupsById[row.id] {
+                let existingRow = MonitorRunningSessionRow(group: existing, defaults: defaultSessionIdByWorkspace)
+                let primary = row.priorityRank <= existingRow.priorityRank ? group : existing
+                let secondary = row.priorityRank <= existingRow.priorityRank ? existing : group
+                mergedGroupsById[row.id] = MonitorGroupStatus(
+                    jid: primary.jid,
+                    workspaceName: primary.workspaceName ?? secondary.workspaceName,
+                    workspaceFolder: primary.workspaceFolder ?? secondary.workspaceFolder,
+                    sessionId: primary.sessionId ?? secondary.sessionId,
+                    sessionName: primary.sessionName ?? secondary.sessionName,
+                    executionMode: primary.executionMode ?? secondary.executionMode,
+                    active: primary.active || secondary.active,
+                    pendingMessages: primary.pendingMessages || secondary.pendingMessages,
+                    pendingTasks: max(primary.pendingTasks, secondary.pendingTasks),
+                    containerName: primary.containerName ?? secondary.containerName,
+                    displayName: primary.displayName ?? secondary.displayName,
+                    groupFolder: primary.groupFolder ?? secondary.groupFolder,
+                    ownerUsername: primary.ownerUsername ?? secondary.ownerUsername,
+                    selectedProviderId: primary.selectedProviderId ?? secondary.selectedProviderId,
+                    selectedProviderName: primary.selectedProviderName ?? secondary.selectedProviderName
+                )
             } else {
-                dedupedById[row.id] = row
+                mergedGroupsById[row.id] = group
             }
         }
-        let rows = dedupedById.values.sorted { $0.sortKey < $1.sortKey }
+        let rows = mergedGroupsById.values.map {
+            MonitorRunningSessionRow(group: $0, defaults: defaultSessionIdByWorkspace)
+        }.sorted { $0.sortKey < $1.sortKey }
         let active = rows.filter(\.isActive)
         return .init(
             activeLoad: .init(status: status, activeRows: active),

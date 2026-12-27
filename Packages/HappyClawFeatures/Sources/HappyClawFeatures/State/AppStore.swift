@@ -1080,9 +1080,9 @@ public final class AppStore {
     }
 
     public func showMoreSessions(in workspaceJid: String) {
-        let loaded = HCWorkItemSidebarGroupPolicy.ordinaryConversationCount(in: sessionsByWorkspace[workspaceJid] ?? [])
-        let next = min(visibleSessionLimit(for: workspaceJid), loaded) + Self.sessionsPageStep
+        let next = visibleSessionLimit(for: workspaceJid) + Self.sessionsPageStep
         visibleSessionLimitByWorkspace[workspaceJid] = next
+        let loaded = HCWorkItemSidebarGroupPolicy.ordinaryConversationCount(in: sessionsByWorkspace[workspaceJid] ?? [])
         if next > loaded, hasMoreSessions(in: workspaceJid) {
             let scope = taskScope
             taskScope.spawn { [weak self] in
