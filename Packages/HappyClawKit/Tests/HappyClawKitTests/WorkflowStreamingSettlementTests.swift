@@ -568,6 +568,42 @@ struct WorkflowStreamingSettlementTests {
         #expect(canonLink.workflowRuns[0].runId == "exec-disp-new")
         #expect(canonLink.workflowRuns[0].status == "running")
 
+        // Provisional run lacking toolUseId promotes cleanly when linking frame supplies toolUseId,
+        // and three-way conflict (canonical A + provisional B + newer linking C) collapses cleanly to C
+        var provNoTool = StreamTurnReducer()
+        provNoTool.workflowRuns = [
+            WorkflowRunSnapshot(taskId: "tu-notool", summary: "Prov", status: "running", toolUseId: nil),
+        ]
+        provNoTool.apply(
+            StreamEventPayload(
+                eventType: "task_progress", toolUseId: "tu-notool", taskId: "wf-promoted-canon",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-promoted-canon", summary: "Linked", status: "running", toolUseId: "tu-notool"
+                )
+            ),
+            nowMs: 1_000
+        )
+        #expect(provNoTool.workflowRuns.count == 1)
+        #expect(provNoTool.workflowRuns[0].taskId == "wf-promoted-canon")
+
+        var threeWay = StreamTurnReducer()
+        threeWay.workflowRuns = [
+            WorkflowRunSnapshot(taskId: "wf-3w", runId: "exec-A", summary: "A", status: "failed", startTime: 1_000),
+            WorkflowRunSnapshot(taskId: "tu-3w", runId: "exec-B", summary: "B", status: "failed", startTime: 2_000, toolUseId: "tu-3w"),
+        ]
+        threeWay.apply(
+            StreamEventPayload(
+                eventType: "task_progress", toolUseId: "tu-3w", taskId: "wf-3w",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-3w", runId: "exec-C", summary: "C running", status: "running", startTime: 5_000, toolUseId: "tu-3w"
+                )
+            ),
+            nowMs: 5_000
+        )
+        #expect(threeWay.workflowRuns.count == 1)
+        #expect(threeWay.workflowRuns[0].runId == "exec-C")
+        #expect(threeWay.workflowRuns[0].status == "running")
+
         // After provisional toolUseId -> canonical taskId promotion, sparse notification carrying only provisional ID in taskId still matches
         var promoSparse = StreamTurnReducer()
         promoSparse.apply(

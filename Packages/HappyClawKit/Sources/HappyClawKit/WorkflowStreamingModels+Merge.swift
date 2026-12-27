@@ -273,12 +273,15 @@ extension WorkflowRunSnapshot {
             }
             return existingRunId != incomingRunId
         }()
+        let resolvedToolAliasForPromotion = nonBlank(existing.toolUseId)
+            ?? nonBlank(incoming.toolUseId)
+            ?? nonBlank(fallbackToolUseId)
         if isDistinctExecution {
             return enrichNew(
                 incoming,
                 fallbackTaskId: promotedTaskId(
                     existingTaskId: existing.taskId,
-                    existingToolUseId: existing.toolUseId,
+                    existingToolUseId: resolvedToolAliasForPromotion,
                     incomingTaskId: resolvedIncomingTaskId
                 ),
                 fallbackWorkflowName: nonBlank(fallbackWorkflowName) ?? existing.workflowName,
@@ -313,7 +316,7 @@ extension WorkflowRunSnapshot {
 
         let resolvedTaskId = promotedTaskId(
             existingTaskId: existing.taskId,
-            existingToolUseId: existing.toolUseId,
+            existingToolUseId: resolvedToolAliasForPromotion,
             incomingTaskId: resolvedIncomingTaskId
         )
         let resolvedCompletedAt: TimeInterval?

@@ -131,7 +131,7 @@ extension StreamTurnReducer {
         guard coalesceProvisionalAndCanonicalRunsIfNeeded(
             taskId: resolvedTaskId,
             toolUseId: resolvedToolUseId,
-            incomingRunId: event.workflowRun?.runId,
+            incomingRun: event.workflowRun,
             nowMs: nowMs
         ) else {
             return false
@@ -250,7 +250,7 @@ extension StreamTurnReducer {
             let existing = workflowRuns[idx]
             let promotedTaskId = WorkflowRunSnapshot.promotedTaskId(
                 existingTaskId: existing.taskId,
-                existingToolUseId: existing.toolUseId,
+                existingToolUseId: existing.toolUseId ?? resolvedToolUseId,
                 incomingTaskId: resolvedTaskId
             )
             baseRun = WorkflowRunSnapshot(
@@ -503,7 +503,7 @@ extension StreamTurnReducer {
             guard coalesceProvisionalAndCanonicalRunsIfNeeded(
                 taskId: incoming.taskId,
                 toolUseId: incoming.toolUseId,
-                incomingRunId: incoming.runId,
+                incomingRun: incoming,
                 nowMs: nowMs
             ) else {
                 continue

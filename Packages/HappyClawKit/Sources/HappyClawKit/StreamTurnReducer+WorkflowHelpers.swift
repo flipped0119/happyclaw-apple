@@ -87,7 +87,7 @@ extension StreamTurnReducer {
     mutating func coalesceProvisionalAndCanonicalRunsIfNeeded(
         taskId: String,
         toolUseId: String?,
-        incomingRunId: String? = nil,
+        incomingRun: WorkflowRunSnapshot? = nil,
         nowMs: TimeInterval
     ) -> Bool {
         guard let toolUseId, !toolUseId.isEmpty, toolUseId != taskId,
@@ -100,13 +100,21 @@ extension StreamTurnReducer {
         let provisional = workflowRuns[provisionalIdx]
         let cRun = WorkflowRunSnapshot.nonBlank(canonical.runId)
         let pRun = WorkflowRunSnapshot.nonBlank(provisional.runId)
-        let incRun = WorkflowRunSnapshot.nonBlank(incomingRunId)
+        let incRun = WorkflowRunSnapshot.nonBlank(incomingRun?.runId)
 
         // When canonical belongs to execution A while incoming/provisional belong to a distinct
-        // execution B, verify execution age first: reject an older provisional execution instead
-        // of letting it drop the newer canonical run.
+        // execution B (or three-way A/B/C), resolve conflicts by execution age and remove the
+        // displaced provisional card so duplicate alias cards can never survive.
         if let cRun, let effectiveNewRun = incRun ?? pRun, cRun != effectiveNewRun {
-            if let pRun, let incRun, pRun != incRun { return true }
+            if let pRun, let incRun, pRun != incRun {
+                if let incomingRun, WorkflowRunSnapshot.isOlderDistinctExecution(existing: provisional, incoming: incomingRun) {
+                    retireWorkflowRunId(incRun, unlessMatching: pRun)
+                    return false
+                }
+                retireWorkflowRunId(pRun, unlessMatching: incRun)
+                workflowRuns.remove(at: provisionalIdx)
+                return true
+            }
             if WorkflowRunSnapshot.isOlderDistinctExecution(existing: canonical, incoming: provisional) {
                 let canonicalToolId = WorkflowRunSnapshot.nonBlank(canonical.toolUseId)
                 retireWorkflowRunId(provisional.runId, unlessMatching: canonical.runId)
