@@ -111,9 +111,13 @@ extension StreamTurnReducer {
         if let incomingRun = event.workflowRun,
            let preCheckIdx = findWorkflowRunIndex(taskId: resolvedTaskId, toolUseId: resolvedToolUseId),
            WorkflowRunSnapshot.isOlderDistinctExecution(existing: workflowRuns[preCheckIdx], incoming: incomingRun) {
-            // Retire any newly observed stale alias from the older execution before rejecting,
-            // without retiring the active execution's own toolUseId.
-            retireWorkflowAlias(resolvedToolUseId, unlessMatching: workflowRuns[preCheckIdx].toolUseId)
+            // Retire any newly observed stale alias from the older execution and remove its ghost
+            // provisional card before rejecting, without touching the active execution.
+            retireWorkflowAlias(
+                resolvedToolUseId,
+                unlessMatching: workflowRuns[preCheckIdx].toolUseId,
+                keepingTaskId: workflowRuns[preCheckIdx].taskId
+            )
             return false
         }
         guard coalesceProvisionalAndCanonicalRunsIfNeeded(
@@ -360,8 +364,11 @@ extension StreamTurnReducer {
             }
             let incomingStatus = event.workflowRun?.status ?? ""
             if event.taskPatch?.status == nil
-                && !WorkflowRunSnapshot.isTerminalStatus(status)
+                && (!WorkflowRunSnapshot.isTerminalStatus(status) || baseRun.isSyntheticallySettled)
                 && !WorkflowRunSnapshot.isTerminalStatus(incomingStatus) {
+                if baseRun.isSyntheticallySettled {
+                    completedAt = nil
+                }
                 status = "running"
             }
 
@@ -462,7 +469,11 @@ extension StreamTurnReducer {
             }
             if let preCheckIdx = findWorkflowRunIndex(taskId: incoming.taskId, toolUseId: incoming.toolUseId),
                WorkflowRunSnapshot.isOlderDistinctExecution(existing: workflowRuns[preCheckIdx], incoming: incoming) {
-                retireWorkflowAlias(incoming.toolUseId, unlessMatching: workflowRuns[preCheckIdx].toolUseId)
+                retireWorkflowAlias(
+                    incoming.toolUseId,
+                    unlessMatching: workflowRuns[preCheckIdx].toolUseId,
+                    keepingTaskId: workflowRuns[preCheckIdx].taskId
+                )
                 continue
             }
             guard coalesceProvisionalAndCanonicalRunsIfNeeded(
@@ -726,7 +737,11 @@ extension StreamTurnReducer {
         return true
     }
 
-    private mutating func retireWorkflowAlias(_ alias: String?, unlessMatching activeToolId: String?) {
+    private mutating func retireWorkflowAlias(
+        _ alias: String?,
+        unlessMatching activeToolId: String?,
+        keepingTaskId: String? = nil
+    ) {
         guard let alias = WorkflowRunSnapshot.nonBlank(alias),
               alias != WorkflowRunSnapshot.nonBlank(activeToolId) else {
             return
@@ -734,6 +749,9 @@ extension StreamTurnReducer {
         retiredWorkflowToolUseIds.insert(alias)
         steps.removeAll { step in
             step.kind == .task && (step.taskId == alias || step.toolUseId == alias || step.id == alias)
+        }
+        workflowRuns.removeAll { run in
+            run.taskId == alias && run.taskId != keepingTaskId
         }
     }
 

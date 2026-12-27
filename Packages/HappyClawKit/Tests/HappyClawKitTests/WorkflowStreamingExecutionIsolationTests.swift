@@ -295,5 +295,19 @@ struct WorkflowStreamingExecutionIsolationTests {
         #expect(rNested.workflowRuns.first?.completedAt == 11_000)
         #expect(rNested.workflowRuns.first?.agents.first?.state == "done")
         #expect(rNested.workflowRuns.first?.agents.first?.completedAt == 11_000)
+
+        // Sparse task_progress (no nested workflowRun, no taskPatch) revives a synthetically stopped run & inferred agents after resume
+        var rSparseProgress = StreamTurnReducer()
+        rSparseProgress.workflowRuns = [decodedRun]
+        rSparseProgress.freezeForInterrupt(at: 2_000)
+        rSparseProgress.start(startedAt: Date(timeIntervalSince1970: 1))
+        rSparseProgress.apply(
+            StreamEventPayload(eventType: "task_progress", taskId: "wf-sparse-state", summary: "Resumed scanning"),
+            nowMs: 3_500
+        )
+        #expect(rSparseProgress.workflowRuns.first?.status == "running")
+        #expect(rSparseProgress.workflowRuns.first?.completedAt == nil)
+        #expect(rSparseProgress.workflowRuns.first?.agents.first?.state == "running")
+        #expect(rSparseProgress.workflowRuns.first?.agents.first?.completedAt == nil)
     }
 }

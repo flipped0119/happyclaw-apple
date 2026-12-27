@@ -434,6 +434,7 @@ struct WorkflowStreamingSettlementTests {
             ),
             nowMs: 6_000
         )
+        #expect(snapOlder.workflowRuns.count == 1)
         #expect(snapOlder.workflowRuns.first(where: { $0.taskId == "wf-fresh-canon" })?.runId == "exec-new-2")
         #expect(snapOlder.workflowRuns.first(where: { $0.taskId == "wf-fresh-canon" })?.status == "running")
 
