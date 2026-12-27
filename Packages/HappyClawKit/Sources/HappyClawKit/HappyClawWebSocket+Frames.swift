@@ -224,7 +224,7 @@ extension HappyClawWebSocketClient {
 
         case "stream_event":
             guard let event = json["event"] as? [String: Any],
-                  let eventType = event["eventType"] as? String else {
+                  let eventType = (event["eventType"] as? String) ?? (event["event_type"] as? String) else {
                 return nil
             }
             let questions = parseQuestions(from: event["toolInput"])
@@ -233,6 +233,7 @@ extension HappyClawWebSocketClient {
                 ?? (permissionDict?["message"] as? String)
                 ?? (event["permissionDeniedReason"] as? String)
             let resolvedToolUseId = (event["toolUseId"] as? String)
+                ?? (event["tool_use_id"] as? String)
                 ?? (permissionDict?["toolUseId"] as? String)
             let resolvedToolName = (event["toolName"] as? String)
                 ?? (permissionDict?["toolName"] as? String)
@@ -240,8 +241,24 @@ extension HappyClawWebSocketClient {
                 ?? (event["toolResult"] as? String)
             let resolvedSummary = (event["summary"] as? String)
                 ?? (event["taskSummary"] as? String)
-            let resultFacts = decode(event["toolResultFacts"] ?? event["resultFacts"], as: StepResultFacts.self)
+                ?? (event["task_summary"] as? String)
+            let resultFacts = decode(
+                Self.firstNonNullValue(in: event, keys: "toolResultFacts", "resultFacts"),
+                as: StepResultFacts.self
+            )
             let todos = decodeResilientArray(event["todos"], as: TodoItem.self, context: "WS stream_event.todos")?.elements
+            let workflowRun = decode(
+                Self.firstNonNullValue(in: event, keys: "workflowRun", "workflow_run"),
+                as: WorkflowRunSnapshot.self
+            )
+            let taskPatch = decode(
+                Self.firstNonNullValue(in: event, keys: "taskPatch", "task_patch"),
+                as: StreamTaskPatch.self
+            )
+            let sdkTaskUsage = decode(
+                Self.firstNonNullValue(in: event, keys: "sdkTaskUsage", "sdk_task_usage"),
+                as: SDKTaskUsage.self
+            )
             let payload = StreamEventPayload(
                 eventType: eventType,
                 text: event["text"] as? String,
@@ -255,9 +272,9 @@ extension HappyClawWebSocketClient {
                 resultFacts: resultFacts,
                 permissionDeniedReason: permissionReason,
                 isError: event["isError"] as? Bool,
-                taskId: event["taskId"] as? String,
-                taskDescription: event["taskDescription"] as? String,
-                taskStatus: event["taskStatus"] as? String,
+                taskId: (event["taskId"] as? String) ?? (event["task_id"] as? String),
+                taskDescription: (event["taskDescription"] as? String) ?? (event["task_description"] as? String),
+                taskStatus: (event["taskStatus"] as? String) ?? (event["task_status"] as? String),
                 summary: resolvedSummary,
                 statusText: event["statusText"] as? String,
                 progress: event["progress"] as? Bool,
@@ -267,8 +284,14 @@ extension HappyClawWebSocketClient {
                 isNested: event["isNested"] as? Bool,
                 runId: json["runId"] as? String,
                 elapsedSeconds: (event["elapsedSeconds"] as? Double) ?? (event["elapsedSeconds"] as? Int).map(Double.init),
-                subagentType: event["subagentType"] as? String,
-                taskResult: event["taskResult"] as? String
+                subagentType: (event["subagentType"] as? String) ?? (event["subagent_type"] as? String),
+                taskResult: (event["taskResult"] as? String) ?? (event["task_result"] as? String),
+                taskType: (event["taskType"] as? String) ?? (event["task_type"] as? String),
+                workflowName: (event["workflowName"] as? String) ?? (event["workflow_name"] as? String),
+                workflowRun: workflowRun,
+                taskPatch: taskPatch,
+                lastToolName: (event["lastToolName"] as? String) ?? (event["last_tool_name"] as? String),
+                sdkTaskUsage: sdkTaskUsage
             )
             return .streamEvent(chatJid: chatJid, payload: payload)
 
@@ -358,7 +381,8 @@ extension HappyClawWebSocketClient {
                 systemStatus: snap["systemStatus"] as? String,
                 turnId: snap["turnId"] as? String,
                 todos: decodeResilientArray(snap["todos"], as: TodoItem.self, context: "WS stream_snapshot.todos")?.elements ?? [],
-                progress: progressEntries
+                progress: progressEntries,
+                taskStates: Self.parseSnapshotTaskStates(from: snap)
             )
             return .streamSnapshot(chatJid: chatJid, runId: runId, snapshot: payload)
 
@@ -403,6 +427,70 @@ extension HappyClawWebSocketClient {
         default:
             return nil
         }
+    }
+
+    private static func firstNonNullValue(in dict: [String: Any], keys: String...) -> Any? {
+        for key in keys {
+            if let value = dict[key], !(value is NSNull) {
+                return value
+            }
+        }
+        return nil
+    }
+
+    private static func parseSnapshotTaskStates(from snap: [String: Any]) -> [StreamSnapshotTaskState]? {
+        guard let raw = firstNonNullValue(in: snap, keys: "taskStates", "task_states") else {
+            return nil
+        }
+        if let dict = raw as? [String: Any] {
+            var decoded: [StreamSnapshotTaskState] = []
+            decoded.reserveCapacity(dict.count)
+            var dropped = 0
+            for (key, value) in dict {
+                guard var entry = value as? [String: Any] else {
+                    dropped += 1
+                    continue
+                }
+                let explicitId = (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if explicitId?.isEmpty != false {
+                    entry["id"] = key
+                }
+                guard JSONSerialization.isValidJSONObject(entry),
+                      let bytes = try? JSONSerialization.data(withJSONObject: entry),
+                      let state = try? JSONDecoder().decode(StreamSnapshotTaskState.self, from: bytes) else {
+                    dropped += 1
+                    continue
+                }
+                decoded.append(state)
+            }
+            if dropped > 0 {
+                HCDiagnosticSink.record(
+                    category: .websocket,
+                    level: .warning,
+                    title: "WS stream_snapshot.taskStates: skipped \(dropped) malformed entry/entries"
+                )
+            }
+            decoded.sort { lhs, rhs in
+                let lt = lhs.workflowRun?.startTime ?? lhs.updatedAt ?? Double.greatestFiniteMagnitude
+                let rt = rhs.workflowRun?.startTime ?? rhs.updatedAt ?? Double.greatestFiniteMagnitude
+                if lt != rt { return lt < rt }
+                return lhs.id < rhs.id
+            }
+            return decoded
+        }
+        if let rawArray = raw as? [Any],
+           JSONSerialization.isValidJSONObject(rawArray),
+           let bytes = try? JSONSerialization.data(withJSONObject: rawArray),
+           let decoded = try? JSONDecoder().decode(ResilientArray<StreamSnapshotTaskState>.self, from: bytes) {
+            decoded.logDroppedIfNeeded(category: .websocket, context: "WS stream_snapshot.taskStates")
+            return decoded.elements
+        }
+        HCDiagnosticSink.record(
+            category: .websocket,
+            level: .warning,
+            title: "WS stream_snapshot.taskStates ignored: expected object or array"
+        )
+        return nil
     }
 
     private static func formatToolInput(_ value: Any?) -> String? {
