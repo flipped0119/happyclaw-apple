@@ -34,6 +34,12 @@ public struct HCComposerTextView: UIViewRepresentable {
     public var onImagePaste: () -> Bool = { false }
     /// Lets the composer commit a pending IME composition right before it sends.
     public var compositionCommitter: HCComposerCompositionCommitter?
+    public var escapeCommandActive: Bool = false
+    public var onCommandReturn: (() -> Void)? = nil
+    public var onCommandShiftReturn: (() -> Void)? = nil
+    public var onTabCompletion: (() -> Void)? = nil
+    public var onEscape: (() -> Void)? = nil
+    public var onSelectionChange: ((HCComposerCaretSelection) -> Void)? = nil
 
     public init(
         text: Binding<String>,
@@ -53,7 +59,13 @@ public struct HCComposerTextView: UIViewRepresentable {
         onDismissCompletion: @escaping () -> Void = {},
         onLargePaste: @escaping (String) -> Void,
         onImagePaste: @escaping () -> Bool = { false },
-        compositionCommitter: HCComposerCompositionCommitter? = nil
+        compositionCommitter: HCComposerCompositionCommitter? = nil,
+        escapeCommandActive: Bool = false,
+        onCommandReturn: (() -> Void)? = nil,
+        onCommandShiftReturn: (() -> Void)? = nil,
+        onTabCompletion: (() -> Void)? = nil,
+        onEscape: (() -> Void)? = nil,
+        onSelectionChange: ((HCComposerCaretSelection) -> Void)? = nil
     ) {
         self._text = text
         self._isFocused = isFocused
@@ -73,6 +85,12 @@ public struct HCComposerTextView: UIViewRepresentable {
         self.onLargePaste = onLargePaste
         self.onImagePaste = onImagePaste
         self.compositionCommitter = compositionCommitter
+        self.escapeCommandActive = escapeCommandActive
+        self.onCommandReturn = onCommandReturn
+        self.onCommandShiftReturn = onCommandShiftReturn
+        self.onTabCompletion = onTabCompletion
+        self.onEscape = onEscape
+        self.onSelectionChange = onSelectionChange
     }
 
     public func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -117,7 +135,20 @@ public struct HCComposerTextView: UIViewRepresentable {
             context.coordinator.isApplyingExternalText = false
         }
         context.coordinator.lastSyncedText = text
-        view.textColor = UIColor(textColor)
+        if let offset = compositionCommitter?.consumePendingSelectionUTF16Offset() {
+            let currentText = view.text ?? ""
+            let clamped = min(max(0, offset), currentText.utf16.count)
+            context.coordinator.isApplyingExternalText = true
+            view.selectedRange = NSRange(location: clamped, length: 0)
+            context.coordinator.lastReportedSelection = HCComposerAutocompleteTrigger.containsTriggerCandidate(currentText)
+                ? .caret(utf16Offset: clamped) : .endOfText
+            context.coordinator.isApplyingExternalText = false
+            if view.isScrollEnabled { context.coordinator.scrollCaretToVisible(view) }
+        }
+        if context.coordinator.appliedTextColor != textColor {
+            view.textColor = UIColor(textColor)
+            context.coordinator.appliedTextColor = textColor
+        }
         // Centre a single line inside minHeight: the text and placeholder sat on the top edge.
         let insets: UIEdgeInsets
         if centersSingleLine {
@@ -133,11 +164,15 @@ public struct HCComposerTextView: UIViewRepresentable {
             view.placeholderTrailing?.constant = -insets.right
             view.invalidateIntrinsicContentSize()
         }
-        view.placeholderLabel.text = placeholder
-        view.placeholderLabel.textColor = UIColor(placeholderColor)
-        view.placeholderLabel.isHidden = HCComposerFocusPolicy.hidesPlaceholder(boundText: text, fieldText: view.text)
-        view.returnKeyType = returnKeySends ? .send : .default
-        view.accessibilityLabel = placeholder
+        if view.placeholderLabel.text != placeholder { view.placeholderLabel.text = placeholder }
+        if context.coordinator.appliedPlaceholderColor != placeholderColor {
+            view.placeholderLabel.textColor = UIColor(placeholderColor)
+            context.coordinator.appliedPlaceholderColor = placeholderColor
+        }
+        context.coordinator.updatePlaceholderVisibility(view)
+        let returnType: UIReturnKeyType = returnKeySends ? .send : .default
+        if view.returnKeyType != returnType { view.returnKeyType = returnType }
+        if view.accessibilityLabel != placeholder { view.accessibilityLabel = placeholder }
         context.coordinator.requestSync(view)
     }
 
@@ -165,6 +200,7 @@ public struct HCComposerTextView: UIViewRepresentable {
         return CGSize(width: width, height: height)
     }
 
+    @MainActor
     public final class Coordinator: NSObject, UITextViewDelegate {
         public var parent: HCComposerTextView
         public var insertsLiteralNewline = false
@@ -173,6 +209,9 @@ public struct HCComposerTextView: UIViewRepresentable {
         /// (mid-composition) apart from an external change.
         public var lastSyncedText = ""
         public var isApplyingExternalText = false
+        public var lastReportedSelection: HCComposerCaretSelection = .endOfText
+        fileprivate var appliedTextColor: Color?
+        fileprivate var appliedPlaceholderColor: Color?
         /// Prevents synchronous redraws during `resignFirstResponder()` from bouncing focus back
         /// before the deferred `isFocused = false` binding update lands. Auto-clears on the next
         /// main-queue turn so same-frame `true → false → true` re-focus requests can never deadlock.
@@ -203,7 +242,10 @@ public struct HCComposerTextView: UIViewRepresentable {
         }
 
         public func applySync(_ view: HCComposerUITextView) {
-            if let want = desiredScrollEnabled, view.isScrollEnabled != want { view.isScrollEnabled = want }
+            if let want = desiredScrollEnabled, view.isScrollEnabled != want {
+                view.isScrollEnabled = want
+                if want { scrollCaretToVisible(view) }
+            }
             if parent.isFocused, !pendingEndEditingSync, !view.isFirstResponder, view.window != nil {
                 _ = view.becomeFirstResponder()
             } else if !parent.isFocused, view.isFirstResponder {
@@ -215,8 +257,43 @@ public struct HCComposerTextView: UIViewRepresentable {
             guard !isApplyingExternalText else { return }
             lastSyncedText = textView.text
             if parent.text != textView.text { parent.text = textView.text }
-            (textView as? HCComposerUITextView)?.placeholderLabel.isHidden =
-                HCComposerFocusPolicy.hidesPlaceholder(boundText: parent.text, fieldText: textView.text)
+            syncSelectionIfNeeded(textView)
+            if let view = textView as? HCComposerUITextView { updatePlaceholderVisibility(view) }
+            if textView.isScrollEnabled { scrollCaretToVisible(textView) }
+        }
+
+        fileprivate func updatePlaceholderVisibility(_ view: HCComposerUITextView) {
+            let hidden = HCComposerFocusPolicy.hidesPlaceholder(boundText: parent.text, fieldText: view.text)
+            if view.placeholderLabel.isHidden != hidden { view.placeholderLabel.isHidden = hidden }
+        }
+
+        public func scrollCaretToVisible(_ textView: UITextView) {
+            let count = (textView.text as NSString?)?.length ?? 0
+            let selection = textView.selectedRange
+            let location = min(max(0, selection.location), count)
+            let length = min(max(0, selection.length), count - location)
+            textView.scrollRangeToVisible(NSRange(location: location, length: length))
+        }
+
+        public func textViewDidChangeSelection(_ textView: UITextView) {
+            guard !isApplyingExternalText else { return }
+            syncSelectionIfNeeded(textView)
+        }
+
+        private func syncSelectionIfNeeded(_ textView: UITextView) {
+            let text = textView.text ?? ""
+            let nextSelection: HCComposerCaretSelection
+            if HCComposerAutocompleteTrigger.containsTriggerCandidate(text) {
+                let selection = textView.selectedRange
+                nextSelection = selection.length == 0
+                    ? .caret(utf16Offset: selection.location)
+                    : .rangeSelection
+            } else {
+                nextSelection = .endOfText
+            }
+            guard lastReportedSelection != nextSelection else { return }
+            lastReportedSelection = nextSelection
+            parent.onSelectionChange?(nextSelection)
         }
 
         public func textViewDidBeginEditing(_ textView: UITextView) {
@@ -256,8 +333,14 @@ public struct HCComposerTextView: UIViewRepresentable {
 @MainActor
 public final class HCComposerCompositionCommitter {
     public weak var view: HCComposerUITextView?
+    public var pendingSelectionUTF16Offset: Int?
 
     public init() {}
+
+    public func consumePendingSelectionUTF16Offset() -> Int? {
+        defer { pendingSelectionUTF16Offset = nil }
+        return pendingSelectionUTF16Offset
+    }
 
     public func commit() {
         guard let view else { return }
@@ -331,33 +414,56 @@ public final class HCComposerUITextView: UITextView {
     }
 
     public override var keyCommands: [UIKeyCommand]? {
+        guard markedTextRange == nil, let parent = coordinator?.parent else { return super.keyCommands }
         var commands = super.keyCommands ?? []
-        if coordinator?.parent.completionNavigationActive == true {
-            for (input, selector) in [(UIKeyCommand.inputUpArrow, #selector(completionUp)),
-                                      (UIKeyCommand.inputDownArrow, #selector(completionDown))] {
-                let command = UIKeyCommand(input: input, modifierFlags: [], action: selector)
-                command.wantsPriorityOverSystemBehavior = true
-                commands.append(command)
-            }
+        func add(_ input: String, _ modifiers: UIKeyModifierFlags, _ action: Selector) {
+            let command = UIKeyCommand(input: input, modifierFlags: modifiers, action: action)
+            command.wantsPriorityOverSystemBehavior = true
+            commands.append(command)
         }
-        if coordinator?.parent.completionDismissActive == true, markedTextRange == nil {
-            let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(completionDismiss))
-            escape.wantsPriorityOverSystemBehavior = true
-            commands.append(escape)
+        if parent.completionNavigationActive {
+            add(UIKeyCommand.inputUpArrow, [], #selector(completionUp))
+            add(UIKeyCommand.inputDownArrow, [], #selector(completionDown))
+            if parent.onTabCompletion != nil { add("\t", [], #selector(tabCompletion)) }
         }
-        if coordinator?.parent.returnKeySends == true {
-            let newline = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(insertNewlineCommand))
-            newline.wantsPriorityOverSystemBehavior = true
-            commands.append(newline)
+        if parent.escapeCommandActive || parent.completionDismissActive {
+            add(UIKeyCommand.inputEscape, [], #selector(completionDismiss))
         }
+        if parent.returnKeySends { add("\r", .shift, #selector(insertNewlineCommand)) }
+        if parent.onCommandReturn != nil { add("\r", .command, #selector(commandReturn)) }
+        if parent.onCommandShiftReturn != nil { add("\r", [.command, .shift], #selector(commandShiftReturn)) }
         return commands
     }
 
-    @objc private func completionUp() { coordinator?.parent.onMoveCompletion(-1) }
-    @objc private func completionDown() { coordinator?.parent.onMoveCompletion(1) }
-    @objc private func completionDismiss() {
+    @objc private func commandReturn() {
         guard markedTextRange == nil else { return }
-        coordinator?.parent.onDismissCompletion()
+        coordinator?.parent.onCommandReturn?()
+    }
+
+    @objc private func commandShiftReturn() {
+        guard markedTextRange == nil else { return }
+        coordinator?.parent.onCommandShiftReturn?()
+    }
+
+    @objc private func tabCompletion() {
+        guard markedTextRange == nil, coordinator?.parent.completionNavigationActive == true else { return }
+        coordinator?.parent.onTabCompletion?()
+    }
+
+    @objc private func completionUp() {
+        guard markedTextRange == nil else { return }
+        coordinator?.parent.onMoveCompletion(-1)
+    }
+
+    @objc private func completionDown() {
+        guard markedTextRange == nil else { return }
+        coordinator?.parent.onMoveCompletion(1)
+    }
+
+    @objc private func completionDismiss() {
+        guard markedTextRange == nil, let parent = coordinator?.parent,
+              parent.escapeCommandActive || parent.completionDismissActive else { return }
+        (parent.onEscape ?? parent.onDismissCompletion)()
     }
 
     @objc private func insertNewlineCommand() {

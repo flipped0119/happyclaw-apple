@@ -1,4 +1,5 @@
 import SwiftUI
+import HappyClawChatUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
@@ -10,6 +11,18 @@ enum ComposerAutocompleteTrigger: Equatable {
     case slash(query: String, range: Range<String.Index>)
     case file(query: String, range: Range<String.Index>)
 
+    var query: String {
+        switch self {
+        case let .slash(query, _), let .file(query, _): query
+        }
+    }
+
+    var range: Range<String.Index> {
+        switch self {
+        case let .slash(_, range), let .file(_, range): range
+        }
+    }
+
     /// Value-stable identity independent of `String.Index` so dismissed state never retains indices
     /// across string mutations.
     var dismissKey: String {
@@ -19,25 +32,43 @@ enum ComposerAutocompleteTrigger: Equatable {
         }
     }
 
+    var tokenText: String {
+        switch self {
+        case let .slash(query, _): "/\(query)"
+        case let .file(query, _): "@\(query)"
+        }
+    }
+
+    private static func wrap(_ core: HCComposerAutocompleteTrigger?) -> ComposerAutocompleteTrigger? {
+        switch core {
+        case let .slash(query, range): .slash(query: query, range: range)
+        case let .file(query, range): .file(query: query, range: range)
+        case nil: nil
+        }
+    }
+
     static func detect(in text: String) -> ComposerAutocompleteTrigger? {
-        guard !text.isEmpty else { return nil }
-        // Inspect the trailing token after the last whitespace/newline.
-        let tokenStart: String.Index
-        if let lastBreak = text.lastIndex(where: { $0.isWhitespace || $0.isNewline }) {
-            tokenStart = text.index(after: lastBreak)
-        } else {
-            tokenStart = text.startIndex
-        }
-        guard tokenStart < text.endIndex else { return nil }
-        let token = String(text[tokenStart...])
-        let range = tokenStart ..< text.endIndex
-        if token.hasPrefix("/") && tokenStart == text.startIndex {
-            return .slash(query: String(token.dropFirst()), range: range)
-        }
-        if token.hasPrefix("@") && !token.hasPrefix("@\"") {
-            return .file(query: String(token.dropFirst()), range: range)
-        }
-        return nil
+        wrap(HCComposerAutocompleteTrigger.detect(in: text))
+    }
+
+    static func detect(in text: String, cursor: String.Index) -> ComposerAutocompleteTrigger? {
+        wrap(HCComposerAutocompleteTrigger.detect(in: text, cursor: cursor))
+    }
+
+    static func detect(in text: String, utf16Offset: Int?) -> ComposerAutocompleteTrigger? {
+        wrap(HCComposerAutocompleteTrigger.detect(in: text, utf16Offset: utf16Offset))
+    }
+
+    static func detect(in text: String, selection: HCComposerCaretSelection) -> ComposerAutocompleteTrigger? {
+        wrap(HCComposerAutocompleteTrigger.detect(in: text, selection: selection))
+    }
+
+    static func applying(
+        replacement: String,
+        to text: String,
+        range: Range<String.Index>
+    ) -> HCComposerAutocompleteTrigger.ReplacementResult? {
+        HCComposerAutocompleteTrigger.applying(replacement: replacement, to: text, range: range)
     }
 }
 
@@ -69,10 +100,30 @@ enum ComposerAutocompletePolicy {
         return trigger.dismissKey != dismissedKey
     }
 
-    /// Dismissed state after the draft changes: kept only while the trailing token is the same one
-    /// the user dismissed; typing into another trigger (or clearing it) shows the menu again.
+    /// Dismissed state after the draft changes: kept only while the active token at the cursor is
+    /// the same one the user dismissed; typing into another trigger (or clearing it) shows the menu again.
     static func dismissedKey(afterTextChange text: String, current: String?) -> String? {
-        guard let current, ComposerAutocompleteTrigger.detect(in: text)?.dismissKey == current else { return nil }
+        dismissedKey(afterTextChange: text, cursorUTF16Offset: nil, current: current)
+    }
+
+    static func dismissedKey(
+        afterTextChange text: String,
+        cursorUTF16Offset: Int?,
+        current: String?
+    ) -> String? {
+        let selection: HCComposerCaretSelection = cursorUTF16Offset.map { .caret(utf16Offset: $0) } ?? .endOfText
+        return dismissedKey(afterTextChange: text, selection: selection, current: current)
+    }
+
+    static func dismissedKey(
+        afterTextChange text: String,
+        selection: HCComposerCaretSelection,
+        current: String?
+    ) -> String? {
+        guard let current,
+              ComposerAutocompleteTrigger.detect(in: text, selection: selection)?.dismissKey == current else {
+            return nil
+        }
         return current
     }
 
@@ -147,8 +198,17 @@ struct ComposerAutocompleteOverlay: View {
                 .init(id: $0.path, replacement: "@\"" + $0.path + "\" ", title: $0.name, subtitle: $0.path)
             }
         }
-        if case .slash = trigger, all.contains(where: { $0.title == composerText.trimmingCharacters(in: .whitespacesAndNewlines) }) { return [] }
-        return Array(all.filter { $0.replacement != composerText }.filter { query.isEmpty || ($0.title + " " + $0.subtitle).localizedCaseInsensitiveContains(query) }.prefix(8))
+        let tokenText = trigger.tokenText
+        if case .slash = trigger,
+           all.contains(where: { $0.title == tokenText || $0.title == composerText.trimmingCharacters(in: .whitespacesAndNewlines) }) {
+            return []
+        }
+        return Array(
+            all
+                .filter { $0.replacement != composerText && $0.replacement != tokenText }
+                .filter { query.isEmpty || ($0.title + " " + $0.subtitle).localizedCaseInsensitiveContains(query) }
+                .prefix(8)
+        )
     }
 
     static func fileEmptyMessage(query: String, isLoading: Bool) -> String {

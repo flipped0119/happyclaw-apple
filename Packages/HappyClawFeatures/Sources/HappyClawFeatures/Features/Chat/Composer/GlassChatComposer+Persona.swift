@@ -92,6 +92,7 @@ extension GlassChatComposer {
     var dismissKeyboardButton: some View {
         Button {
             HCHaptics.light()
+            releasePostSendCardHold()
             isComposerFocused.wrappedValue = false
             #if canImport(UIKit)
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
