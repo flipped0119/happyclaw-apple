@@ -47,7 +47,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
     var retiredWorkflowToolUseIds: [String: TimeInterval] = [:]
     /// Workflow execution `runId`s superseded by newer distinct executions on the same `taskId`,
     /// fencing delayed timestamp-less replays on both live and snapshot paths.
-    var retiredWorkflowRunIds: Set<String> = []
+    var retiredWorkflowRunIds: [String: TimeInterval] = [:]
 
     public init() {}
 
@@ -130,7 +130,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
         workflowActivityAt = [:]
         pendingWorkflowTaskEvents = [:]
         retiredWorkflowToolUseIds = [:]
-        retiredWorkflowRunIds = []
+        retiredWorkflowRunIds = [:]
     }
 
     public mutating func start(startedAt: Date = Date()) {

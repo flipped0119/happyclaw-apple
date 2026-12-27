@@ -117,9 +117,9 @@ extension StreamTurnReducer {
 
                 if incOlderThanProv && !provOlderThanCanon {
                     // Provisional B is newest: promote B to canonical taskId and retire both A and C.
-                    retireWorkflowRunId(cRun, unlessMatching: pRun)
-                    retireWorkflowRunId(incRun, unlessMatching: pRun)
-                    retireWorkflowAlias(canonical.toolUseId, unlessMatching: toolUseId, retiredStartTime: canonical.startTime)
+                    retireWorkflowRunId(cRun, unlessMatching: pRun, startTime: canonical.startTime)
+                    retireWorkflowRunId(incRun, unlessMatching: pRun, startTime: incomingRun?.startTime)
+                    retireWorkflowAlias(canonical.toolUseId, unlessMatching: toolUseId, retiredStartTime: canonical.startTime, retiredRunId: cRun)
                     let promotedB = WorkflowRunSnapshot(
                         taskId: taskId, runId: pRun, workflowName: provisional.workflowName,
                         summary: provisional.summary, status: provisional.status, startTime: provisional.startTime,
@@ -141,15 +141,15 @@ extension StreamTurnReducer {
                 if incOlderThanCanon && provOlderThanCanon {
                     // Canonical A is newest: retire both B and C and drop provisional B.
                     let canonicalToolId = WorkflowRunSnapshot.nonBlank(canonical.toolUseId)
-                    retireWorkflowRunId(pRun, unlessMatching: cRun)
-                    retireWorkflowRunId(incRun, unlessMatching: cRun)
-                    retireWorkflowAlias(provisional.toolUseId, unlessMatching: canonicalToolId, retiredStartTime: provisional.startTime)
-                    retireWorkflowAlias(toolUseId, unlessMatching: canonicalToolId, retiredStartTime: incomingRun?.startTime ?? provisional.startTime)
+                    retireWorkflowRunId(pRun, unlessMatching: cRun, startTime: provisional.startTime)
+                    retireWorkflowRunId(incRun, unlessMatching: cRun, startTime: incomingRun?.startTime)
+                    retireWorkflowAlias(provisional.toolUseId, unlessMatching: canonicalToolId, retiredStartTime: provisional.startTime, retiredRunId: pRun)
+                    retireWorkflowAlias(toolUseId, unlessMatching: canonicalToolId, retiredStartTime: incomingRun?.startTime ?? provisional.startTime, retiredRunId: incRun)
                     workflowRuns.remove(at: provisionalIdx)
                     return false
                 }
                 // Incoming C is newest: retire provisional B and remove it; caller replaces canonical A with C.
-                retireWorkflowRunId(pRun, unlessMatching: incRun)
+                retireWorkflowRunId(pRun, unlessMatching: incRun, startTime: provisional.startTime)
                 workflowRuns.remove(at: provisionalIdx)
                 return true
             }
@@ -160,15 +160,15 @@ extension StreamTurnReducer {
                 || incomingIsOlderThanCanon {
                 let canonicalToolId = WorkflowRunSnapshot.nonBlank(canonical.toolUseId)
                 let staleStartTime = provisional.startTime ?? incomingRun?.startTime
-                retireWorkflowRunId(provisional.runId, unlessMatching: canonical.runId)
-                retireWorkflowRunId(incomingRun?.runId, unlessMatching: canonical.runId)
-                retireWorkflowAlias(provisional.toolUseId, unlessMatching: canonicalToolId, retiredStartTime: staleStartTime)
-                retireWorkflowAlias(toolUseId, unlessMatching: canonicalToolId, retiredStartTime: staleStartTime)
+                retireWorkflowRunId(provisional.runId, unlessMatching: canonical.runId, startTime: staleStartTime)
+                retireWorkflowRunId(incomingRun?.runId, unlessMatching: canonical.runId, startTime: staleStartTime)
+                retireWorkflowAlias(provisional.toolUseId, unlessMatching: canonicalToolId, retiredStartTime: staleStartTime, retiredRunId: provisional.runId ?? incomingRun?.runId)
+                retireWorkflowAlias(toolUseId, unlessMatching: canonicalToolId, retiredStartTime: staleStartTime, retiredRunId: incomingRun?.runId ?? provisional.runId)
                 workflowRuns.remove(at: provisionalIdx)
                 return false
             }
-            retireWorkflowRunId(canonical.runId, unlessMatching: effectiveNewRun)
-            retireWorkflowAlias(canonical.toolUseId, unlessMatching: toolUseId, retiredStartTime: canonical.startTime)
+            retireWorkflowRunId(canonical.runId, unlessMatching: effectiveNewRun, startTime: canonical.startTime)
+            retireWorkflowAlias(canonical.toolUseId, unlessMatching: toolUseId, retiredStartTime: canonical.startTime, retiredRunId: canonical.runId)
             let promotedProvisional = WorkflowRunSnapshot(
                 taskId: taskId,
                 runId: pRun ?? incRun,
@@ -205,8 +205,8 @@ extension StreamTurnReducer {
             fallbackToolUseId: toolUseId,
             nowMs: nowMs
         )
-        retireWorkflowRunId(cRun, unlessMatching: merged.runId)
-        retireWorkflowRunId(pRun, unlessMatching: merged.runId)
+        retireWorkflowRunId(cRun, unlessMatching: merged.runId, startTime: canonical.startTime)
+        retireWorkflowRunId(pRun, unlessMatching: merged.runId, startTime: provisional.startTime)
         let keepIdx = min(canonicalIdx, provisionalIdx)
         let dropIdx = max(canonicalIdx, provisionalIdx)
         workflowRuns[keepIdx] = merged
@@ -220,12 +220,26 @@ extension StreamTurnReducer {
         return true
     }
 
-    mutating func retireWorkflowRunId(_ runId: String?, unlessMatching activeRunId: String?) {
+    mutating func retireWorkflowRunId(
+        _ runId: String?,
+        unlessMatching activeRunId: String?,
+        startTime: TimeInterval? = nil
+    ) {
         guard let runId = WorkflowRunSnapshot.nonBlank(runId),
               runId != WorkflowRunSnapshot.nonBlank(activeRunId) else {
             return
         }
-        retiredWorkflowRunIds.insert(runId)
+        let knownSec = startTime.flatMap { $0.isFinite ? WorkflowRunSnapshot.normalizedEpochSeconds($0) : nil }
+        if let knownSec {
+            if let existing = retiredWorkflowRunIds[runId],
+               existing.isFinite, existing < Double.greatestFiniteMagnitude {
+                retiredWorkflowRunIds[runId] = max(existing, knownSec)
+            } else {
+                retiredWorkflowRunIds[runId] = knownSec
+            }
+        } else if retiredWorkflowRunIds[runId] == nil {
+            retiredWorkflowRunIds[runId] = Double.greatestFiniteMagnitude
+        }
     }
 
     /// Returns `true` when `alias` is retired and `incomingRun` is NOT a demonstrably newer
@@ -237,7 +251,7 @@ extension StreamTurnReducer {
         guard let retiredSec = retiredWorkflowToolUseIds[alias] else { return false }
         if let incomingRun,
            let incomingRunId = WorkflowRunSnapshot.nonBlank(incomingRun.runId),
-           !retiredWorkflowRunIds.contains(incomingRunId),
+           retiredWorkflowRunIds[incomingRunId] == nil,
            let incomingStart = incomingRun.startTime, incomingStart.isFinite,
            WorkflowRunSnapshot.normalizedEpochSeconds(incomingStart) > retiredSec {
             retiredWorkflowToolUseIds.removeValue(forKey: alias)
@@ -250,25 +264,34 @@ extension StreamTurnReducer {
         _ alias: String?,
         unlessMatching activeToolId: String?,
         retiredStartTime: TimeInterval? = nil,
+        retiredRunId: String? = nil,
         removingProvisionalKeepingTaskId keepingTaskId: String? = nil
     ) {
         guard let alias = WorkflowRunSnapshot.nonBlank(alias),
               alias != WorkflowRunSnapshot.nonBlank(activeToolId) else {
             return
         }
-        let retiredSec = retiredStartTime.flatMap { $0.isFinite ? WorkflowRunSnapshot.normalizedEpochSeconds($0) : nil }
-            ?? Double.greatestFiniteMagnitude
-        // Never retire or delete an alias currently owned by a non-retired execution strictly newer
-        // than the stale event attempting to retire it.
-        if retiredSec.isFinite, retiredSec < Double.greatestFiniteMagnitude,
-           workflowRuns.contains(where: { run in
-               guard run.taskId == alias || WorkflowRunSnapshot.nonBlank(run.toolUseId) == alias else { return false }
-               if let rId = WorkflowRunSnapshot.nonBlank(run.runId), retiredWorkflowRunIds.contains(rId) {
-                   return false
-               }
-               guard let runStart = run.startTime, runStart.isFinite else { return false }
-               return WorkflowRunSnapshot.normalizedEpochSeconds(runStart) > retiredSec
-           }) {
+        let normalizedRetiredRunId = WorkflowRunSnapshot.nonBlank(retiredRunId)
+        let explicitSec = retiredStartTime.flatMap { $0.isFinite ? WorkflowRunSnapshot.normalizedEpochSeconds($0) : nil }
+        let rememberedSec = normalizedRetiredRunId.flatMap { retiredWorkflowRunIds[$0] }
+        let retiredSec = explicitSec ?? rememberedSec ?? Double.greatestFiniteMagnitude
+        // Never retire or delete an alias currently owned by a distinct non-retired execution
+        // (either strictly newer than retiredSec or carrying a distinct non-retired runId).
+        if workflowRuns.contains(where: { run in
+            guard run.taskId == alias || WorkflowRunSnapshot.nonBlank(run.toolUseId) == alias else { return false }
+            let ownerRunId = WorkflowRunSnapshot.nonBlank(run.runId)
+            if let ownerRunId, retiredWorkflowRunIds[ownerRunId] != nil {
+                return false
+            }
+            if let ownerRunId, let normalizedRetiredRunId, ownerRunId != normalizedRetiredRunId {
+                return true
+            }
+            guard retiredSec.isFinite, retiredSec < Double.greatestFiniteMagnitude,
+                  let runStart = run.startTime, runStart.isFinite else {
+                return false
+            }
+            return WorkflowRunSnapshot.normalizedEpochSeconds(runStart) > retiredSec
+        }) {
             return
         }
         if let existing = retiredWorkflowToolUseIds[alias] {

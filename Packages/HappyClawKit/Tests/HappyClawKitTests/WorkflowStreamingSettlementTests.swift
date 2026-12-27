@@ -646,15 +646,27 @@ struct WorkflowStreamingSettlementTests {
             nowMs: 5_000
         )
         #expect(reorderedReclaim.workflowRuns.contains(where: { $0.runId == "exec-B" && $0.status == "running" }))
-        // Replaying retired C AFTER B reclaimed tu-rec must NOT delete B or re-retire tu-rec
+        // Replaying retired C (both with and without startTime, live and via snapshot) AFTER B reclaimed tu-rec
+        // must NOT delete B or re-retire tu-rec
         reorderedReclaim.apply(
             StreamEventPayload(
                 eventType: "task_notification", toolUseId: "tu-rec", taskId: "wf-rec", taskStatus: "failed", summary: "Replay C",
-                workflowRun: WorkflowRunSnapshot(taskId: "wf-rec", runId: "exec-C", summary: "C", status: "failed", startTime: 1_000, toolUseId: "tu-rec")
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-rec", runId: "exec-C", summary: "C", status: "failed", startTime: nil, toolUseId: "tu-rec")
             ),
             nowMs: 5_500
         )
+        reorderedReclaim.applySnapshot(
+            StreamSnapshotFrame(
+                chatJid: "c1", runId: "r1",
+                taskStates: [StreamSnapshotTaskState(
+                    taskId: "wf-rec", toolUseId: "tu-rec", taskType: "local_workflow", status: "failed",
+                    workflowRun: WorkflowRunSnapshot(taskId: "wf-rec", runId: "exec-C", summary: "C snap", status: "failed", startTime: nil, toolUseId: "tu-rec")
+                )]
+            ),
+            nowMs: 5_600
+        )
         #expect(reorderedReclaim.workflowRuns.contains(where: { $0.runId == "exec-B" && $0.status == "running" }))
+        #expect(reorderedReclaim.retiredWorkflowToolUseIds["tu-rec"] == nil)
 
         // RunId-less provisional + newer canonical A@5000 + delayed linking C@1000 must reject stale C, keep A,
         // and retire tu-nrp at C's timestamp (1000) so a newer distinct execution at 6000 can still reclaim tu-nrp
