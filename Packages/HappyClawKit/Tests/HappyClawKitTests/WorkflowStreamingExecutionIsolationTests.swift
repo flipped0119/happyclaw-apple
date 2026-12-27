@@ -310,19 +310,20 @@ struct WorkflowStreamingExecutionIsolationTests {
         #expect(rSparseProgress.workflowRuns.first?.agents.first?.state == "running")
         #expect(rSparseProgress.workflowRuns.first?.agents.first?.completedAt == nil)
 
-        // Stale running snapshot (whether requested before OR after the workflow's last write) must NOT revive
-        // an interrupted workflow, must preserve `isSyntheticallySettled`, and must still allow authoritative completion
+        // Stale running snapshot requested AFTER workflow's last write (T1) and BEFORE interrupt (T4)
+        // must NOT clear `isInterrupted` or revive the workflow; subsequent authoritative completion settles it
+        let t0: TimeInterval = 1_760_000_000_000
         var rStaleSnap = StreamTurnReducer()
-        rStaleSnap.start(startedAt: Date(timeIntervalSince1970: 1))
+        rStaleSnap.start(startedAt: Date(timeIntervalSince1970: t0 / 1_000))
         rStaleSnap.apply(
             StreamEventPayload(
                 eventType: "task_start", taskId: "wf-int-snap", taskType: "local_workflow",
                 workflowRun: WorkflowRunSnapshot(taskId: "wf-int-snap", summary: "Running", status: "running")
             ),
-            nowMs: 1_000
+            nowMs: t0 + 1_000
         )
-        rStaleSnap.freezeForInterrupt(at: 2_500)
-        // Snapshot requested at T2=2.0s (AFTER workflow's T1=1.0s write, BEFORE T4=2.5s interrupt)
+        rStaleSnap.freezeForInterrupt(at: t0 + 2_500)
+        // Snapshot requested at T2 = t0+2.0s (after T1=t0+1.0s workflow write, before T4=t0+2.5s interrupt)
         rStaleSnap.applySnapshot(
             StreamSnapshotPayload(
                 taskStates: [
@@ -332,9 +333,10 @@ struct WorkflowStreamingExecutionIsolationTests {
                     ),
                 ]
             ),
-            requestedAt: Date(timeIntervalSince1970: 2.0),
-            nowMs: 3_000
+            requestedAt: Date(timeIntervalSince1970: (t0 + 2_000) / 1_000),
+            nowMs: t0 + 3_000
         )
+        #expect(rStaleSnap.isInterrupted == true)
         #expect(rStaleSnap.workflowRuns.first?.status == "stopped")
         #expect(rStaleSnap.workflowRuns.first?.isSyntheticallySettled == true)
         // Subsequent authoritative completed snapshot still overrides the synthetic stop
@@ -343,15 +345,35 @@ struct WorkflowStreamingExecutionIsolationTests {
                 taskStates: [
                     StreamSnapshotTaskState(
                         id: "wf-int-snap", title: "Done", status: "completed", taskType: "local_workflow",
-                        workflowRun: WorkflowRunSnapshot(taskId: "wf-int-snap", summary: "Authoritative done", status: "completed", completedAt: 4_000)
+                        workflowRun: WorkflowRunSnapshot(taskId: "wf-int-snap", summary: "Authoritative done", status: "completed", completedAt: t0 + 4_000)
                     ),
                 ]
             ),
-            requestedAt: Date(timeIntervalSince1970: 0.5),
-            nowMs: 4_000
+            requestedAt: Date(timeIntervalSince1970: (t0 + 500) / 1_000),
+            nowMs: t0 + 4_000
         )
         #expect(rStaleSnap.workflowRuns.first?.status == "completed")
         #expect(rStaleSnap.workflowRuns.first?.isSyntheticallySettled == false)
+
+        // Direct forward & reverse merge provenance tests: synthetic survives sparse unknown merge and yields to authoritative terminal
+        let syntheticStop = WorkflowRunSnapshot(
+            taskId: "wf-dir", summary: "Stopped", status: "stopped", completedAt: t0 + 2_000, isSyntheticallySettled: true
+        )
+        let sparseUnknown = WorkflowRunSnapshot(taskId: "wf-dir", summary: "Sparse", status: "unknown")
+        let forwardMerged = WorkflowRunSnapshot.merge(
+            existing: syntheticStop, incoming: sparseUnknown, fallbackWorkflowName: nil, fallbackToolUseId: nil, nowMs: t0 + 3_000
+        )
+        let reverseMerged = WorkflowRunSnapshot.merge(
+            existing: sparseUnknown, incoming: syntheticStop, fallbackWorkflowName: nil, fallbackToolUseId: nil, nowMs: t0 + 3_000
+        )
+        #expect(forwardMerged.isSyntheticallySettled == true)
+        #expect(reverseMerged.isSyntheticallySettled == true)
+        let authoritativeDone = WorkflowRunSnapshot(taskId: "wf-dir", summary: "Done", status: "completed", completedAt: t0 + 5_000)
+        let syntheticDoesNotBeatAuthoritative = WorkflowRunSnapshot.merge(
+            existing: authoritativeDone, incoming: syntheticStop, fallbackWorkflowName: nil, fallbackToolUseId: nil, nowMs: t0 + 6_000
+        )
+        #expect(syntheticDoesNotBeatAuthoritative.status == "completed")
+        #expect(syntheticDoesNotBeatAuthoritative.isSyntheticallySettled == false)
 
         // Single event carrying authoritative terminal workflowRun + stale running taskPatch keeps terminal status
         var rPatchTerm = StreamTurnReducer()

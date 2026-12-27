@@ -290,7 +290,8 @@ extension WorkflowRunSnapshot {
         let incomingStatus = incoming.status.trimmingCharacters(in: .whitespacesAndNewlines)
         let existingIsTerminal = isTerminalStatus(existing.status) && !existing.isSyntheticallySettled
         let incomingIsTerminal = isTerminalStatus(incomingStatus)
-        let preserveTerminalAuthority = existingIsTerminal && !incomingIsTerminal
+        let incomingIsAuthoritativeTerminal = incomingIsTerminal && !incoming.isSyntheticallySettled
+        let preserveTerminalAuthority = existingIsTerminal && !incomingIsAuthoritativeTerminal
         let revivingSynthetic = existing.isSyntheticallySettled && isActiveStatus(incomingStatus)
 
         let resolvedSummary = preserveTerminalAuthority
@@ -345,7 +346,6 @@ extension WorkflowRunSnapshot {
             incoming: incoming.agents,
             authoritativeCompletedAt: incomingIsTerminal ? resolvedCompletedAt : nil
         )
-        let incomingIsAuthoritativeTerminal = incomingIsTerminal && !incoming.isSyntheticallySettled
         let resolvedSyntheticallySettled = isTerminalStatus(resolvedStatus)
             && !existingIsTerminal
             && !incomingIsAuthoritativeTerminal

@@ -170,8 +170,12 @@ public struct StreamTurnReducer: Sendable, Equatable {
         awaitingModel = false
         isStreaming = false
         isInterrupted = true
+        let freezeDate = Date(timeIntervalSince1970: WorkflowRunSnapshot.normalizedEpochSeconds(nowMs))
         if interruptedAt == nil {
-            interruptedAt = Date(timeIntervalSince1970: nowMs / 1000)
+            interruptedAt = freezeDate
+        }
+        if lastLiveWriteAt == nil || freezeDate > (lastLiveWriteAt ?? .distantPast) {
+            lastLiveWriteAt = freezeDate
         }
     }
 
