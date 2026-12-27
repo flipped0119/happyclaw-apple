@@ -84,14 +84,17 @@ struct SocketEventProjector {
                 }
             } else if message.isFromMe {
                 let activeRunId = store.activeRunIdBySessionKey[chatJid]
-                // If an untagged persisted reply matches an earlier synthetic reply whose runId differs
-                // from the currently active queued run, attribute settlement to that synthetic run so
-                // the active queued run's steps, reducer, and activeRunId stay untouched.
+                // Require positive matching evidence (turnId/content/prefix — never blind singleton
+                // fallback) before attributing an untagged reply to an earlier synthetic run while
+                // another queued run is active, and never misattribute exact-ID replays.
                 let settlementMessage: ChatMessage = {
                     guard (message.deliveryRunId?.isEmpty ?? true),
                           let activeRunId, !activeRunId.isEmpty,
                           let existingList = store.messagesBySessionKey[chatJid],
-                          let syntheticIdx = ChatMessageReconciler.matchingSyntheticReplyIndex(for: message, in: existingList),
+                          !existingList.contains(where: { $0.id == message.id }),
+                          let syntheticIdx = ChatMessageReconciler.matchingSyntheticReplyIndex(
+                              for: message, in: existingList, allowSingletonFallback: false
+                          ),
                           let syntheticRunId = existingList[syntheticIdx].deliveryRunId,
                           !syntheticRunId.isEmpty,
                           syntheticRunId != activeRunId else {
@@ -266,16 +269,21 @@ struct SocketEventProjector {
                         reducer.finish()
                         let pendingText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !pendingText.isEmpty || !reducer.workflowRuns.isEmpty {
-                            if !preSettledRuns.isEmpty {
-                                recordPreSettledWorkflowRuns(preSettledRuns, chatJid: key, runId: previouslyActiveRunIds[key])
-                            }
-                            reconcileAgentReply(
+                            let syntheticId = reconcileAgentReply(
                                 chatJid: key,
                                 text: reducer.partialText,
                                 runId: previouslyActiveRunIds[key],
                                 steps: reducer.steps.isEmpty ? nil : reducer.steps,
                                 workflowRuns: reducer.workflowRuns.isEmpty ? nil : reducer.workflowRuns
                             )
+                            if !preSettledRuns.isEmpty {
+                                recordPreSettledWorkflowRuns(
+                                    preSettledRuns,
+                                    chatJid: key,
+                                    runId: previouslyActiveRunIds[key],
+                                    messageId: syntheticId
+                                )
+                            }
                             reducer.reset()
                         }
                         store.reducerBySessionKey[key] = reducer
@@ -361,16 +369,21 @@ struct SocketEventProjector {
             reducer.finish()
             let finalText = text.isEmpty ? reducer.partialText : text
             if !finalText.isEmpty || !reducer.steps.isEmpty || !reducer.workflowRuns.isEmpty {
-                if !preSettledRuns.isEmpty {
-                    recordPreSettledWorkflowRuns(preSettledRuns, chatJid: chatJid, runId: effectiveRunId)
-                }
-                reconcileAgentReply(
+                let syntheticId = reconcileAgentReply(
                     chatJid: chatJid,
                     text: finalText,
                     runId: effectiveRunId,
                     steps: reducer.steps.isEmpty ? nil : reducer.steps,
                     workflowRuns: reducer.workflowRuns.isEmpty ? nil : reducer.workflowRuns
                 )
+                if !preSettledRuns.isEmpty {
+                    recordPreSettledWorkflowRuns(
+                        preSettledRuns,
+                        chatJid: chatJid,
+                        runId: effectiveRunId,
+                        messageId: syntheticId
+                    )
+                }
             }
             reducer.reset()
             store.reducerBySessionKey[chatJid] = reducer
@@ -403,16 +416,21 @@ struct SocketEventProjector {
                 let pendingText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !pendingText.isEmpty || !resolvedRuns.isEmpty {
                     let targetRunId = effectiveRunId ?? savedFrozen?.runId
-                    if !preSettledRuns.isEmpty {
-                        recordPreSettledWorkflowRuns(preSettledRuns, chatJid: chatJid, runId: targetRunId)
-                    }
-                    reconcileAgentReply(
+                    let syntheticId = reconcileAgentReply(
                         chatJid: chatJid,
                         text: reducer.partialText,
                         runId: targetRunId,
                         steps: reducer.steps.isEmpty ? nil : reducer.steps,
                         workflowRuns: resolvedRuns.isEmpty ? nil : resolvedRuns
                     )
+                    if !preSettledRuns.isEmpty {
+                        recordPreSettledWorkflowRuns(
+                            preSettledRuns,
+                            chatJid: chatJid,
+                            runId: targetRunId,
+                            messageId: syntheticId
+                        )
+                    }
                     reducer.reset()
                 } else if wasInterrupted {
                     reducer.reset()
@@ -501,18 +519,24 @@ struct SocketEventProjector {
                 if !reducer.isInterrupted {
                     let previousText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !previousText.isEmpty || !reducer.workflowRuns.isEmpty {
-                        if !reducer.workflowRuns.isEmpty {
-                            recordPreSettledWorkflowRuns(reducer.workflowRuns, chatJid: chatJid, runId: previous)
-                        }
+                        let rawPreviousRuns = reducer.workflowRuns
                         var settledPrevious = reducer
                         settledPrevious.finish(at: store.now().timeIntervalSince1970 * 1000)
-                        reconcileAgentReply(
+                        let syntheticId = reconcileAgentReply(
                             chatJid: chatJid,
                             text: reducer.partialText,
                             runId: previous,
                             steps: reducer.steps.isEmpty ? nil : reducer.steps,
                             workflowRuns: settledPrevious.workflowRuns.isEmpty ? nil : settledPrevious.workflowRuns
                         )
+                        if !rawPreviousRuns.isEmpty {
+                            recordPreSettledWorkflowRuns(
+                                rawPreviousRuns,
+                                chatJid: chatJid,
+                                runId: previous,
+                                messageId: syntheticId
+                            )
+                        }
                     }
                 } else {
                     let savedFrozen = store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid)

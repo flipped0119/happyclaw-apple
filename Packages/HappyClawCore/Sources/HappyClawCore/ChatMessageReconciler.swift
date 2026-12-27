@@ -48,7 +48,7 @@ public enum ChatMessageReconciler: Sendable {
     }
 
     public static func canReplaceSyntheticReply(synthetic: ChatMessage, incoming: ChatMessage) -> Bool {
-        guard incoming.isFromMe, Self.isTerminalAssistantSourceKind(incoming.sourceKind) else {
+        guard incoming.isFromMe, !incoming.isSystemMessage, Self.isTerminalAssistantSourceKind(incoming.sourceKind) else {
             return false
         }
         // Scheduled task results are independent out-of-band messages and must never swallow a live turn's synthetic reply.
@@ -63,7 +63,11 @@ public enum ChatMessageReconciler: Sendable {
         return true
     }
 
-    public static func matchingSyntheticReplyIndex(for incoming: ChatMessage, in list: [ChatMessage]) -> Int? {
+    public static func matchingSyntheticReplyIndex(
+        for incoming: ChatMessage,
+        in list: [ChatMessage],
+        allowSingletonFallback: Bool = true
+    ) -> Int? {
         let lastUserIndex = list.lastIndex(where: { !$0.isFromMe }) ?? -1
         let candidateIndices = list.indices.filter { idx in
             idx > lastUserIndex && list[idx].isFromMe && list[idx].id.hasPrefix("reply-")
@@ -93,7 +97,8 @@ public enum ChatMessageReconciler: Sendable {
 
         // 3. Single-synthetic fallback: only safe when there is exactly ONE unreplaced synthetic
         //    after the last user message (refuses blind tail replacement across consecutive runs).
-        if candidateIndices.count == 1,
+        if allowSingletonFallback,
+           candidateIndices.count == 1,
            Self.canReplaceSyntheticReply(synthetic: list[candidateIndices[0]], incoming: incoming) {
             return candidateIndices[0]
         }

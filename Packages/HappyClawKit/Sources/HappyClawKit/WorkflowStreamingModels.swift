@@ -410,7 +410,8 @@ extension WorkflowRunSnapshot {
         at nowMs: TimeInterval
     ) -> [WorkflowAgentSnapshot] {
         agents.map { agent -> WorkflowAgentSnapshot in
-            guard isActiveAgentState(agent.state) else {
+            let normalized = agent.state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard isActiveAgentState(agent.state) || normalized.isEmpty || normalized == "unknown" else {
                 return agent
             }
             return WorkflowAgentSnapshot(

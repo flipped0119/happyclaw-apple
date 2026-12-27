@@ -571,49 +571,47 @@ struct StreamingTurnWorkflowWiringTests {
 
     @Test("Unchanged heartbeat progress refreshes workflow activity slice without invalidating on text deltas, and promotion keeps stable disclosure ID")
     func heartbeatRefreshesActivityAndPromotionKeepsStableIdentity() throws {
-        let (store, scene, defaults, suite) = try makeScene()
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        var now = Date(timeIntervalSince1970: 1_760_000_000)
-        store.now = { now }
-        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-hb"))
-        store.handleSocketEvent(.streamEvent(
-            chatJid: key,
-            payload: StreamEventPayload(
+        var reducer = StreamTurnReducer()
+        reducer.start(startedAt: Date(timeIntervalSince1970: 1_760_000_000))
+        reducer.apply(
+            StreamEventPayload(
                 eventType: "task_start",
                 taskId: "wf-hb-1",
                 runId: "run-hb",
                 taskType: "local_workflow",
                 workflowName: "hb-wf",
                 workflowRun: WorkflowRunSnapshot(taskId: "wf-hb-1", workflowName: "hb-wf", summary: "Working", status: "running")
-            )
-        ))
-        let initialActivity = try #require(scene.activeWorkflowLastActivityByTaskId["wf-hb-1"])
+            ),
+            nowMs: 1_760_000_000_000
+        )
+        let cell = LiveTurnCell(reducer: reducer)
+        let initialActivity = try #require(cell.workflowLastActivityByTaskId["wf-hb-1"])
 
         // Text delta must NOT invalidate workflow activity
-        now = now.addingTimeInterval(5)
-        #expect(!invalidates({ _ = scene.activeWorkflowLastActivityByTaskId }, by: {
-            store.handleSocketEvent(.streamEvent(
-                chatJid: key,
-                payload: StreamEventPayload(eventType: "text_delta", text: "still talking", runId: "run-hb")
-            ))
-            store.flushAllPendingStreamDeltas()
+        var afterText = reducer
+        afterText.apply(
+            StreamEventPayload(eventType: "text_delta", text: "still talking", runId: "run-hb"),
+            nowMs: 1_760_000_005_000
+        )
+        #expect(!invalidates({ _ = cell.workflowLastActivityByTaskId }, by: {
+            cell.update(with: afterText)
         }))
 
         // Identical progress heartbeat DOES advance workflow activity
-        now = now.addingTimeInterval(60)
-        #expect(invalidates({ _ = scene.activeWorkflowLastActivityByTaskId }, by: {
-            store.handleSocketEvent(.streamEvent(
-                chatJid: key,
-                payload: StreamEventPayload(
-                    eventType: "task_progress",
-                    taskId: "wf-hb-1",
-                    summary: "Working",
-                    runId: "run-hb"
-                )
-            ))
+        var afterHeartbeat = afterText
+        afterHeartbeat.apply(
+            StreamEventPayload(
+                eventType: "task_progress",
+                taskId: "wf-hb-1",
+                summary: "Working",
+                runId: "run-hb"
+            ),
+            nowMs: 1_760_000_060_000
+        )
+        #expect(invalidates({ _ = cell.workflowLastActivityByTaskId }, by: {
+            cell.update(with: afterHeartbeat)
         }))
-        let updatedActivity = try #require(scene.activeWorkflowLastActivityByTaskId["wf-hb-1"])
+        let updatedActivity = try #require(cell.workflowLastActivityByTaskId["wf-hb-1"])
         #expect(updatedActivity > initialActivity)
 
         // Disclosure ID & detail lookup stay stable across provisional toolUseId -> canonical taskId promotion

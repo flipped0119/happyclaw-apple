@@ -352,4 +352,82 @@ struct StreamingTurnWorkflowSettlementTests {
         let newExec = WorkflowRunSnapshot(taskId: "wf-same", runId: "exec-2", summary: "New", status: "running")
         #expect(WorkflowSubagentRunsView.matchingRun(for: newExec, in: [oldExec]) == nil)
     }
+
+    @Test("Exact-ID replay never steals pending synthetic workflow, and deferred authoritative failure still updates unfinished agents")
+    func exactIdReplayPreservesSyntheticAndDeferredAuthoritativeFailureCorrectsAgents() throws {
+        let (store, scene, defaults, suite) = try makeScene()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let oldPersisted = ChatMessage(
+            id: "msg-existing-1",
+            chatJid: key,
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: "Earlier reply",
+            timestamp: "2026-12-28T00:00:00Z",
+            isFromMe: true
+        )
+        store.messagesBySessionKey[key] = [oldPersisted]
+
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-def"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start",
+                taskId: "wf-def-1",
+                runId: "run-def",
+                taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-def-1",
+                    workflowName: "deferred-audit",
+                    summary: "Running",
+                    status: "running",
+                    agents: [
+                        WorkflowAgentSnapshot(index: 0, label: "a1", agentId: "ag-1", state: "done"),
+                        WorkflowAgentSnapshot(index: 1, label: "a2", agentId: "ag-2", state: "running"),
+                    ]
+                )
+            )
+        ))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: "Deferred reply", runId: "run-def")
+        ))
+        store.flushAllPendingStreamDeltas()
+        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-def"))
+
+        // Replaying oldPersisted by exact ID must NOT strip or steal reply-run-def's workflows
+        store.handleSocketEvent(.newMessage(chatJid: key, message: oldPersisted))
+        #expect(scene.activeMessages.first(where: { $0.id == "msg-existing-1" })?.workflowRuns == nil)
+        #expect(scene.activeMessages.first(where: { $0.id == "reply-run-def" })?.workflowRuns?.first?.taskId == "wf-def-1")
+
+        // First REST replacement lands WITHOUT workflowRuns yet (provenance retained on persisted ID)
+        let sparseFirst = ChatMessage(
+            id: "msg-def-1",
+            chatJid: key,
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: "Deferred reply",
+            timestamp: "2026-12-28T00:20:00Z",
+            isFromMe: true,
+            deliveryRunId: "run-def",
+            workflowRuns: nil
+        )
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [oldPersisted, sparseFirst], hasMore: false, for: key)
+        #expect(scene.activeMessages.first(where: { $0.id == "msg-def-1" })?.workflowRuns?.first?.taskId == "wf-def-1")
+
+        // Follow-up REST update supplies authoritative failed workflow with sparse agents
+        let authoritativeSecond = sparseFirst.with {
+            $0.workflowRuns = [
+                WorkflowRunSnapshot(taskId: "wf-def-1", workflowName: "deferred-audit", summary: "Failed", status: "failed", agents: []),
+            ]
+        }
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [oldPersisted, authoritativeSecond], hasMore: false, for: key)
+
+        let updated = try #require(scene.activeMessages.first(where: { $0.id == "msg-def-1" }))
+        let agents = try #require(updated.workflowRuns?.first?.agents)
+        #expect(updated.workflowRuns?.first?.status == "failed")
+        #expect(agents.first(where: { $0.agentId == "ag-1" })?.state == "done")
+        #expect(agents.first(where: { $0.agentId == "ag-2" })?.state == "failed")
+    }
 }

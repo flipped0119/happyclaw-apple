@@ -485,4 +485,35 @@ struct WorkflowStreamingSettlementTests {
         #expect(snapCoalesce.workflowRuns[0].status == "completed")
         #expect(snapCoalesce.workflowRuns[0].agents.first?.state == "done")
     }
+
+    @Test("Decoded sparse agent with missing state settles consistently across finish, fail, and interrupt")
+    func decodedSparseAgentWithMissingStateSettlesAcrossTerminalPaths() throws {
+        let decodedRun = try JSONDecoder().decode(
+            WorkflowRunSnapshot.self,
+            from: Data(#"""
+            {
+              "taskId": "wf-sparse-state",
+              "summary": "Running",
+              "status": "running",
+              "agents": [{ "index": 0, "label": "worker" }]
+            }
+            """#.utf8)
+        )
+        #expect(decodedRun.agents.first?.state == "unknown")
+
+        var rFinish = StreamTurnReducer()
+        rFinish.workflowRuns = [decodedRun]
+        rFinish.finish(at: 2_000)
+        #expect(rFinish.workflowRuns.first?.agents.first?.state == "done")
+
+        var rFail = StreamTurnReducer()
+        rFail.workflowRuns = [decodedRun]
+        rFail.fail(at: 2_000)
+        #expect(rFail.workflowRuns.first?.agents.first?.state == "failed")
+
+        var rStop = StreamTurnReducer()
+        rStop.workflowRuns = [decodedRun]
+        rStop.freezeForInterrupt(at: 2_000)
+        #expect(rStop.workflowRuns.first?.agents.first?.state == "stopped")
+    }
 }

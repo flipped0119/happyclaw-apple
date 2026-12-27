@@ -574,7 +574,7 @@ public struct ThreadStateLedger: Sendable {
     // MARK: - Default Policies & Helpers
 
     public static func defaultCanReplaceSynthetic(_ synthetic: ChatMessage, _ incoming: ChatMessage) -> Bool {
-        guard incoming.isFromMe, incoming.sourceKind != "scheduled_task_result" else { return false }
+        guard incoming.isFromMe, !incoming.isSystemMessage, incoming.sourceKind != "scheduled_task_result" else { return false }
         if let sRun = synthetic.deliveryRunId, !sRun.isEmpty,
            let iRun = incoming.deliveryRunId, !iRun.isEmpty,
            sRun != iRun {
