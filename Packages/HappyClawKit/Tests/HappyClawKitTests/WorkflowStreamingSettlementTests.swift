@@ -646,8 +646,18 @@ struct WorkflowStreamingSettlementTests {
             nowMs: 5_000
         )
         #expect(reorderedReclaim.workflowRuns.contains(where: { $0.runId == "exec-B" && $0.status == "running" }))
+        // Replaying retired C AFTER B reclaimed tu-rec must NOT delete B or re-retire tu-rec
+        reorderedReclaim.apply(
+            StreamEventPayload(
+                eventType: "task_notification", toolUseId: "tu-rec", taskId: "wf-rec", taskStatus: "failed", summary: "Replay C",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-rec", runId: "exec-C", summary: "C", status: "failed", startTime: 1_000, toolUseId: "tu-rec")
+            ),
+            nowMs: 5_500
+        )
+        #expect(reorderedReclaim.workflowRuns.contains(where: { $0.runId == "exec-B" && $0.status == "running" }))
 
-        // RunId-less provisional + newer canonical A@5000 + delayed linking C@1000 must reject stale C and keep A
+        // RunId-less provisional + newer canonical A@5000 + delayed linking C@1000 must reject stale C, keep A,
+        // and retire tu-nrp at C's timestamp (1000) so a newer distinct execution at 6000 can still reclaim tu-nrp
         var noRunIdProv = StreamTurnReducer()
         noRunIdProv.workflowRuns = [
             WorkflowRunSnapshot(taskId: "wf-nrp", runId: "exec-A", summary: "A newest", status: "running", startTime: 5_000),
@@ -663,6 +673,14 @@ struct WorkflowStreamingSettlementTests {
         #expect(noRunIdProv.workflowRuns.count == 1)
         #expect(noRunIdProv.workflowRuns[0].runId == "exec-A")
         #expect(noRunIdProv.workflowRuns[0].status == "running")
+        noRunIdProv.apply(
+            StreamEventPayload(
+                eventType: "task_start", toolUseId: "tu-nrp", taskId: "tu-nrp", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "tu-nrp", runId: "exec-D", summary: "Newer D", status: "running", startTime: 6_000, toolUseId: "tu-nrp")
+            ),
+            nowMs: 6_500
+        )
+        #expect(noRunIdProv.workflowRuns.contains(where: { $0.runId == "exec-D" && $0.status == "running" }))
 
         // After provisional toolUseId -> canonical taskId promotion, sparse notification carrying only provisional ID in taskId still matches
         var promoSparse = StreamTurnReducer()

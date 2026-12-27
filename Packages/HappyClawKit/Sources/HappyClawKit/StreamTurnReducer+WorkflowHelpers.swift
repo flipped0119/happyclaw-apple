@@ -159,10 +159,11 @@ extension StreamTurnReducer {
             if WorkflowRunSnapshot.isOlderDistinctExecution(existing: canonical, incoming: provisional)
                 || incomingIsOlderThanCanon {
                 let canonicalToolId = WorkflowRunSnapshot.nonBlank(canonical.toolUseId)
+                let staleStartTime = provisional.startTime ?? incomingRun?.startTime
                 retireWorkflowRunId(provisional.runId, unlessMatching: canonical.runId)
                 retireWorkflowRunId(incomingRun?.runId, unlessMatching: canonical.runId)
-                retireWorkflowAlias(provisional.toolUseId, unlessMatching: canonicalToolId, retiredStartTime: provisional.startTime)
-                retireWorkflowAlias(toolUseId, unlessMatching: canonicalToolId, retiredStartTime: incomingRun?.startTime ?? provisional.startTime)
+                retireWorkflowAlias(provisional.toolUseId, unlessMatching: canonicalToolId, retiredStartTime: staleStartTime)
+                retireWorkflowAlias(toolUseId, unlessMatching: canonicalToolId, retiredStartTime: staleStartTime)
                 workflowRuns.remove(at: provisionalIdx)
                 return false
             }
@@ -257,6 +258,19 @@ extension StreamTurnReducer {
         }
         let retiredSec = retiredStartTime.flatMap { $0.isFinite ? WorkflowRunSnapshot.normalizedEpochSeconds($0) : nil }
             ?? Double.greatestFiniteMagnitude
+        // Never retire or delete an alias currently owned by a non-retired execution strictly newer
+        // than the stale event attempting to retire it.
+        if retiredSec.isFinite, retiredSec < Double.greatestFiniteMagnitude,
+           workflowRuns.contains(where: { run in
+               guard run.taskId == alias || WorkflowRunSnapshot.nonBlank(run.toolUseId) == alias else { return false }
+               if let rId = WorkflowRunSnapshot.nonBlank(run.runId), retiredWorkflowRunIds.contains(rId) {
+                   return false
+               }
+               guard let runStart = run.startTime, runStart.isFinite else { return false }
+               return WorkflowRunSnapshot.normalizedEpochSeconds(runStart) > retiredSec
+           }) {
+            return
+        }
         if let existing = retiredWorkflowToolUseIds[alias] {
             retiredWorkflowToolUseIds[alias] = max(existing, retiredSec)
         } else {
