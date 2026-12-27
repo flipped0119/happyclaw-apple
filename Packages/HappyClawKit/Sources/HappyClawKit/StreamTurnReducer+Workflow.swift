@@ -633,7 +633,7 @@ extension StreamTurnReducer {
             for item in pending {
                 if let requestedAt {
                     let itemDate = Date(timeIntervalSince1970: item.nowMs / 1000)
-                    guard itemDate >= requestedAt else { continue }
+                    guard itemDate.timeIntervalSinceReferenceDate >= requestedAt.timeIntervalSinceReferenceDate else { continue }
                 }
                 mergeWorkflowEvent(item.event, nowMs: item.nowMs, recordLiveWrite: true)
             }

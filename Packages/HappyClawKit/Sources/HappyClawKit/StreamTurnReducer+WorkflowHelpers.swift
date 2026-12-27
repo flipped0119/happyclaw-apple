@@ -9,7 +9,8 @@ extension StreamTurnReducer {
     mutating func recordWorkflowLiveWrite(taskId: String, nowMs: TimeInterval) {
         let seconds = nowMs / 1_000.0
         let writeDate = Date(timeIntervalSince1970: seconds)
-        if let prev = workflowLastLiveWriteAt[taskId], prev >= writeDate {
+        if let prev = workflowLastLiveWriteAt[taskId],
+           prev.timeIntervalSinceReferenceDate >= writeDate.timeIntervalSinceReferenceDate {
             recordWorkflowActivity(taskId: taskId, epochSeconds: seconds)
             return
         }
