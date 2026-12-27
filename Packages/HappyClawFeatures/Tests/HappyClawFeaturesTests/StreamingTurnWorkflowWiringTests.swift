@@ -289,4 +289,194 @@ struct StreamingTurnWorkflowWiringTests {
         #expect(landedAgent.promptPreview == "Check auth boundaries")
         #expect(landedAgent.resultPreview == "0 issues")
     }
+
+    @Test("agent_error settles unfinished workflows as failed while preserving already-completed workflows")
+    func agentErrorSettlesUnfinishedWorkflowsAsFailed() throws {
+        let (store, scene, defaults, suite) = try makeScene()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-err"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start",
+                taskId: "wf-done-before-err",
+                runId: "run-err",
+                taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-done-before-err",
+                    workflowName: "precheck",
+                    summary: "Done",
+                    status: "completed",
+                    agents: [WorkflowAgentSnapshot(index: 0, label: "c1", state: "done")]
+                )
+            )
+        ))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start",
+                taskId: "wf-running-on-err",
+                runId: "run-err",
+                taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-running-on-err",
+                    workflowName: "main-audit",
+                    summary: "In flight",
+                    status: "running",
+                    agents: [WorkflowAgentSnapshot(index: 0, label: "w1", state: "running")]
+                )
+            )
+        ))
+
+        store.handleSocketEvent(.agentError(chatJid: key, message: "Upstream provider crashed"))
+
+        let failedMsg = try #require(scene.activeMessages.last)
+        let runs = try #require(failedMsg.workflowRuns)
+        #expect(runs.count == 2)
+        #expect(runs[0].status == "completed")
+        #expect(runs[0].agents.first?.state == "done")
+        #expect(runs[1].status == "failed")
+        #expect(runs[1].agents.first?.state == "failed")
+    }
+
+    @Test("Tool-only provisional workflow step stays deduplicated before and after canonical taskId promotion")
+    func toolOnlyProvisionalWorkflowStepDeduplication() {
+        var reducer = StreamTurnReducer()
+        reducer.start(startedAt: Date(timeIntervalSince1970: 100))
+        reducer.apply(
+            StreamEventPayload(
+                eventType: "task_start",
+                toolUseId: "toolu_prov_7",
+                taskType: "local_workflow",
+                workflowName: "provisional-wf"
+            ),
+            nowMs: 100_100
+        )
+
+        let beforeVisible = StreamingTurnRow.visibleNonThinkingSteps(
+            from: reducer.steps,
+            workflowRuns: reducer.workflowRuns,
+            workflowRunTaskIds: reducer.workflowRunTaskIds
+        )
+        #expect(beforeVisible.isEmpty)
+
+        // Promote provisional toolUseId to canonical taskId
+        reducer.apply(
+            StreamEventPayload(
+                eventType: "task_progress",
+                toolUseId: "toolu_prov_7",
+                taskId: "wf-canon-7",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-canon-7",
+                    workflowName: "provisional-wf",
+                    summary: "Running",
+                    status: "running",
+                    toolUseId: "toolu_prov_7"
+                )
+            ),
+            nowMs: 100_200
+        )
+
+        let afterVisible = StreamingTurnRow.visibleNonThinkingSteps(
+            from: reducer.steps,
+            workflowRuns: reducer.workflowRuns,
+            workflowRunTaskIds: reducer.workflowRunTaskIds
+        )
+        #expect(afterVisible.isEmpty)
+    }
+
+    @Test("Synthetic reply created by run_finished merges cleanly with server new_message sharing toolUseId")
+    func syntheticToPersistedProvisionalToolUseIdHandoff() throws {
+        let (store, scene, defaults, suite) = try makeScene()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-syn"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start",
+                toolUseId: "toolu_syn_1",
+                runId: "run-syn",
+                taskType: "local_workflow",
+                workflowName: "syn-wf",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "toolu_syn_1",
+                    workflowName: "syn-wf",
+                    summary: "Running",
+                    status: "running",
+                    toolUseId: "toolu_syn_1",
+                    phases: [WorkflowPhaseSnapshot(index: 0, title: "Scan", detail: "Full scan")]
+                )
+            )
+        ))
+        store.handleSocketEvent(.runFinished(chatJid: key, runId: "run-syn"))
+
+        // Synthetic reply holds the settled workflow without waiting for text
+        let synthetic = try #require(scene.activeMessages.last(where: { $0.id == "reply-run-syn" }))
+        #expect(synthetic.workflowRuns?.count == 1)
+        #expect(synthetic.workflowRuns?.first?.status == "completed")
+
+        // Server persisted message lands with canonical taskId + matching toolUseId
+        let persisted = ChatMessage(
+            id: "msg-server-syn",
+            chatJid: key,
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: "Workflow completed.",
+            timestamp: "2026-12-28T00:05:00Z",
+            isFromMe: true,
+            deliveryRunId: "run-syn",
+            workflowRuns: [
+                WorkflowRunSnapshot(
+                    taskId: "wf-canonical-syn",
+                    runId: "run-id-syn",
+                    workflowName: "syn-wf",
+                    summary: "Done",
+                    status: "completed",
+                    toolUseId: "toolu_syn_1"
+                ),
+            ]
+        )
+        store.handleSocketEvent(.newMessage(chatJid: key, message: persisted))
+
+        let finalMsg = try #require(scene.activeMessages.last(where: { $0.id == "msg-server-syn" }))
+        #expect(finalMsg.workflowRuns?.count == 1)
+        #expect(finalMsg.workflowRuns?.first?.taskId == "wf-canonical-syn")
+        #expect(finalMsg.workflowRuns?.first?.phases.first?.detail == "Full scan")
+    }
+
+    @Test("Interrupt fallback promotes frozen workflow-only turn when interrupt_partial is missed")
+    func interruptFallbackPreservesWorkflowOnlyTurn() async throws {
+        let (store, scene, defaults, suite) = try makeScene()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-int"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start",
+                taskId: "wf-int-1",
+                runId: "run-int",
+                taskType: "local_workflow",
+                workflowName: "interrupted-wf",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-int-1",
+                    workflowName: "interrupted-wf",
+                    summary: "Working",
+                    status: "running"
+                )
+            )
+        ))
+        // Trigger interrupt freeze, then run fallback cleanup deterministically
+        var frozen = store.reducerBySessionKey[key] ?? StreamTurnReducer()
+        frozen.freezeForInterrupt(at: 1_760_000_000_000)
+        store.reducerBySessionKey[key] = frozen
+        await SocketEventProjector(store: store).runInterruptFallbackCleanup(for: key, scope: store.taskScope)
+
+        #expect(scene.activeWorkflowRuns.isEmpty)
+        let landed = try #require(scene.activeMessages.last(where: { $0.id == "reply-run-int" }))
+        #expect(landed.workflowRuns?.count == 1)
+        #expect(landed.workflowRuns?.first?.status == "stopped")
+    }
 }

@@ -5,7 +5,8 @@ import HappyClawKit
 
 extension HCWorkflowProjection {
     /// Deduplicates and merges live streaming snapshots with settled persisted snapshots while
-    /// preserving stable order, retaining richer details, and preventing terminal-to-running flicker.
+    /// preserving stable order, matching provisional `toolUseId` runs to canonical `taskId` runs,
+    /// retaining richer details, and preventing terminal-to-running flicker.
     public static func merge(
         live: [WorkflowRunSnapshot],
         settled: [WorkflowRunSnapshot]
@@ -16,35 +17,42 @@ extension HCWorkflowProjection {
         var merged = dedupedSettled
         var indexByTaskId: [String: Int] = [:]
         var indexByRunId: [String: Int] = [:]
+        var indexByToolUseId: [String: Int] = [:]
+
+        func index(_ entry: WorkflowRunSnapshot, at idx: Int) {
+            if let taskId = nonBlank(entry.taskId) { indexByTaskId[taskId] = idx }
+            if let runId = nonBlank(entry.runId) { indexByRunId[runId] = idx }
+            if let toolUseId = nonBlank(entry.toolUseId) { indexByToolUseId[toolUseId] = idx }
+        }
+
+        func findIndex(for entry: WorkflowRunSnapshot) -> Int? {
+            let taskId = nonBlank(entry.taskId)
+            let runId = nonBlank(entry.runId)
+            let toolUseId = nonBlank(entry.toolUseId)
+            if let taskId, let idx = indexByTaskId[taskId] { return idx }
+            if let runId, let idx = indexByRunId[runId] { return idx }
+            if let toolUseId, let idx = indexByToolUseId[toolUseId] { return idx }
+            if let taskId, let idx = indexByToolUseId[taskId] { return idx }
+            if let toolUseId, let idx = indexByTaskId[toolUseId] { return idx }
+            return nil
+        }
 
         for idx in merged.indices {
-            let entry = merged[idx]
-            indexByTaskId[entry.taskId] = idx
-            if let runId = nonBlank(entry.runId) {
-                indexByRunId[runId] = idx
-            }
+            index(merged[idx], at: idx)
         }
 
         for liveRun in dedupedLive {
-            let liveRunId = nonBlank(liveRun.runId)
-            let existingIdx = indexByTaskId[liveRun.taskId] ?? liveRunId.flatMap { indexByRunId[$0] }
-            if let existingIdx, merged.indices.contains(existingIdx) {
+            if let existingIdx = findIndex(for: liveRun), merged.indices.contains(existingIdx) {
                 let existing = merged[existingIdx]
                 let combined = mergePair(older: existing, newer: liveRun, preferOlderOnBothTerminal: true)
                 merged[existingIdx] = combined
-                indexByTaskId[existing.taskId] = existingIdx
-                indexByTaskId[liveRun.taskId] = existingIdx
-                indexByTaskId[combined.taskId] = existingIdx
-                if let combinedRunId = nonBlank(combined.runId) {
-                    indexByRunId[combinedRunId] = existingIdx
-                }
+                index(existing, at: existingIdx)
+                index(liveRun, at: existingIdx)
+                index(combined, at: existingIdx)
             } else {
                 let newIdx = merged.count
                 merged.append(liveRun)
-                indexByTaskId[liveRun.taskId] = newIdx
-                if let liveRunId {
-                    indexByRunId[liveRunId] = newIdx
-                }
+                index(liveRun, at: newIdx)
             }
         }
 
@@ -75,30 +83,47 @@ extension HCWorkflowProjection {
         var result: [WorkflowRunSnapshot] = []
         var indexByTaskId: [String: Int] = [:]
         var indexByRunId: [String: Int] = [:]
+        var indexByToolUseId: [String: Int] = [:]
+
+        func index(_ entry: WorkflowRunSnapshot, at idx: Int) {
+            if let taskId = nonBlank(entry.taskId) { indexByTaskId[taskId] = idx }
+            if let runId = nonBlank(entry.runId) { indexByRunId[runId] = idx }
+            if let toolUseId = nonBlank(entry.toolUseId) { indexByToolUseId[toolUseId] = idx }
+        }
+
+        func findIndex(for entry: WorkflowRunSnapshot) -> Int? {
+            let taskId = nonBlank(entry.taskId)
+            let runId = nonBlank(entry.runId)
+            let toolUseId = nonBlank(entry.toolUseId)
+            if let taskId, let idx = indexByTaskId[taskId] { return idx }
+            if let runId, let idx = indexByRunId[runId] { return idx }
+            if let toolUseId, let idx = indexByToolUseId[toolUseId] { return idx }
+            if let taskId, let idx = indexByToolUseId[taskId] { return idx }
+            if let toolUseId, let idx = indexByTaskId[toolUseId] { return idx }
+            return nil
+        }
 
         for run in runs {
-            let runId = nonBlank(run.runId)
-            let existingIdx = indexByTaskId[run.taskId] ?? runId.flatMap { indexByRunId[$0] }
-            if let existingIdx, result.indices.contains(existingIdx) {
+            if let existingIdx = findIndex(for: run), result.indices.contains(existingIdx) {
                 let existing = result[existingIdx]
                 let combined = mergePair(older: existing, newer: run, preferOlderOnBothTerminal: false)
                 result[existingIdx] = combined
-                indexByTaskId[existing.taskId] = existingIdx
-                indexByTaskId[run.taskId] = existingIdx
-                indexByTaskId[combined.taskId] = existingIdx
-                if let combinedRunId = nonBlank(combined.runId) {
-                    indexByRunId[combinedRunId] = existingIdx
-                }
+                index(existing, at: existingIdx)
+                index(run, at: existingIdx)
+                index(combined, at: existingIdx)
             } else {
                 let newIdx = result.count
                 result.append(run)
-                indexByTaskId[run.taskId] = newIdx
-                if let runId {
-                    indexByRunId[runId] = newIdx
-                }
+                index(run, at: newIdx)
             }
         }
         return result
+    }
+
+    private static func isProvisionalTaskId(_ run: WorkflowRunSnapshot, resolvedToolUseId: String?) -> Bool {
+        guard let taskId = nonBlank(run.taskId) else { return true }
+        guard let toolId = nonBlank(run.toolUseId) ?? resolvedToolUseId else { return false }
+        return taskId == toolId
     }
 
     private static func mergePair(
@@ -121,8 +146,20 @@ extension HCWorkflowProjection {
         let primary = olderWins ? older : newer
         let secondary = olderWins ? newer : older
 
+        let resolvedToolUseId = nonBlank(primary.toolUseId) ?? nonBlank(secondary.toolUseId)
+        let primaryTaskId = nonBlank(primary.taskId)
+        let secondaryTaskId = nonBlank(secondary.taskId)
+        let resolvedTaskId: String
+        if let primaryTaskId, !isProvisionalTaskId(primary, resolvedToolUseId: resolvedToolUseId) {
+            resolvedTaskId = primaryTaskId
+        } else if let secondaryTaskId, !isProvisionalTaskId(secondary, resolvedToolUseId: resolvedToolUseId) {
+            resolvedTaskId = secondaryTaskId
+        } else {
+            resolvedTaskId = primaryTaskId ?? secondaryTaskId ?? primary.taskId
+        }
+
         return WorkflowRunSnapshot(
-            taskId: nonBlank(primary.taskId) ?? secondary.taskId,
+            taskId: resolvedTaskId,
             runId: nonBlank(primary.runId) ?? nonBlank(secondary.runId),
             workflowName: nonBlank(primary.workflowName) ?? nonBlank(secondary.workflowName),
             summary: nonBlank(primary.summary) ?? nonBlank(secondary.summary) ?? "",
@@ -137,7 +174,7 @@ extension HCWorkflowProjection {
             totalTokens: maxOptional(older.totalTokens, newer.totalTokens),
             totalToolCalls: maxOptional(older.totalToolCalls, newer.totalToolCalls),
             error: nonBlank(primary.error) ?? nonBlank(secondary.error),
-            toolUseId: nonBlank(primary.toolUseId) ?? nonBlank(secondary.toolUseId),
+            toolUseId: resolvedToolUseId,
             phases: mergePhases(primary: primary.phases, secondary: secondary.phases),
             agents: mergeAgents(primary: primary.agents, secondary: secondary.agents)
         )
@@ -186,28 +223,59 @@ extension HCWorkflowProjection {
         if primary.isEmpty { return secondary }
         if secondary.isEmpty { return primary }
 
-        var secondaryByKey: [String: WorkflowAgentSnapshot] = [:]
-        for agent in secondary {
-            secondaryByKey[agentMergeKey(agent)] = agent
+        var secondaryById: [String: Int] = [:]
+        var secondaryByPos: [String: [Int]] = [:]
+        for (idx, agent) in secondary.enumerated() {
+            if let id = nonBlank(agent.agentId) {
+                secondaryById[id] = idx
+            }
+            secondaryByPos[agentPositionalKey(agent), default: []].append(idx)
         }
 
+        var usedSecondary: Set<Int> = []
         var result: [WorkflowAgentSnapshot] = []
-        var seenKeys: Set<String> = []
+        var seenPrimaryIds: Set<String> = []
         result.reserveCapacity(max(primary.count, secondary.count))
 
         for agent in primary {
-            let key = agentMergeKey(agent)
-            guard seenKeys.insert(key).inserted else { continue }
-            if let fallback = secondaryByKey[key] {
-                result.append(mergeAgentPair(primary: agent, secondary: fallback))
+            let primaryId = nonBlank(agent.agentId)
+            if let primaryId, !seenPrimaryIds.insert(primaryId).inserted {
+                continue
+            }
+
+            var matchedSecondaryIdx: Int?
+            if let primaryId, let idx = secondaryById[primaryId], !usedSecondary.contains(idx) {
+                matchedSecondaryIdx = idx
+            } else {
+                let posKey = agentPositionalKey(agent)
+                if let candidates = secondaryByPos[posKey] {
+                    let available = candidates.filter { idx in
+                        guard !usedSecondary.contains(idx) else { return false }
+                        let secId = nonBlank(secondary[idx].agentId)
+                        return primaryId == nil || secId == nil || primaryId == secId
+                    }
+                    if available.count == 1 {
+                        matchedSecondaryIdx = available[0]
+                    }
+                }
+            }
+
+            if let idx = matchedSecondaryIdx {
+                usedSecondary.insert(idx)
+                let merged = mergeAgentPair(primary: agent, secondary: secondary[idx])
+                if let mergedId = nonBlank(merged.agentId) {
+                    seenPrimaryIds.insert(mergedId)
+                }
+                result.append(merged)
             } else {
                 result.append(agent)
             }
         }
 
-        for agent in secondary {
-            let key = agentMergeKey(agent)
-            guard seenKeys.insert(key).inserted else { continue }
+        for (idx, agent) in secondary.enumerated() where !usedSecondary.contains(idx) {
+            if let secId = nonBlank(agent.agentId), !seenPrimaryIds.insert(secId).inserted {
+                continue
+            }
             result.append(agent)
         }
 
@@ -250,7 +318,10 @@ extension HCWorkflowProjection {
         let validL = lhs.flatMap { $0.isFinite ? $0 : nil }
         let validR = rhs.flatMap { $0.isFinite ? $0 : nil }
         switch (validL, validR) {
-        case let (l?, r?): return min(l, r)
+        case let (l?, r?):
+            let normL = normalizeEpochSeconds(l) ?? l
+            let normR = normalizeEpochSeconds(r) ?? r
+            return normL <= normR ? l : r
         case let (l?, nil): return l
         case let (nil, r?): return r
         case (nil, nil): return nil
@@ -261,7 +332,7 @@ extension HCWorkflowProjection {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "", "unknown":
             return 0
-        case "running", "in_progress", "in-progress", "active", "working", "queued", "pending", "started", "starting":
+        case "running", "in_progress", "in-progress", "active", "working", "queued", "pending", "started", "starting", "backgrounded":
             return 1
         default:
             return 2
@@ -285,11 +356,8 @@ extension HCWorkflowProjection {
         return "i:\(phase.index)"
     }
 
-    private static func agentMergeKey(_ agent: WorkflowAgentSnapshot) -> String {
-        if let id = nonBlank(agent.agentId) {
-            return "id:\(id)"
-        }
-        return "pos:\(agent.index):\(agent.label.trimmingCharacters(in: .whitespacesAndNewlines))"
+    private static func agentPositionalKey(_ agent: WorkflowAgentSnapshot) -> String {
+        "pos:\(agent.index):\(agent.label.trimmingCharacters(in: .whitespacesAndNewlines))"
     }
 
     private static func positiveOrNil(_ value: Int?) -> Int? {

@@ -66,6 +66,8 @@ final class LiveTurnCell {
     private(set) var scrollDelta: ChatLiveTurnDelta
     private(set) var todos: [TodoItem]
     private(set) var workflowRuns: [WorkflowRunSnapshot]
+    private(set) var workflowExclusionIds: Set<String>
+    private(set) var workflowLastActivityByTaskId: [String: TimeInterval]
     private(set) var statusState: ChatLiveRunStatusState
 
     init(reducer: StreamTurnReducer = StreamTurnReducer()) {
@@ -74,6 +76,8 @@ final class LiveTurnCell {
         self.scrollDelta = ChatLiveTurnDelta(reducer: reducer)
         self.todos = reducer.todos
         self.workflowRuns = reducer.workflowRuns
+        self.workflowExclusionIds = StreamingTurnRow.workflowTaskIDs(for: reducer.workflowRuns)
+        self.workflowLastActivityByTaskId = reducer.workflowLastActivityByTaskId
         self.statusState = ChatLiveRunStatusState(reducer: reducer)
     }
 
@@ -85,7 +89,17 @@ final class LiveTurnCell {
         let nextDelta = ChatLiveTurnDelta(reducer: next)
         if scrollDelta != nextDelta { scrollDelta = nextDelta }
         if todos != next.todos { todos = next.todos }
-        if workflowRuns != next.workflowRuns { workflowRuns = next.workflowRuns }
+        if workflowRuns != next.workflowRuns {
+            workflowRuns = next.workflowRuns
+            let nextExclusionIds = StreamingTurnRow.workflowTaskIDs(for: next.workflowRuns)
+            if workflowExclusionIds != nextExclusionIds {
+                workflowExclusionIds = nextExclusionIds
+            }
+            let nextActivity = next.workflowLastActivityByTaskId
+            if workflowLastActivityByTaskId != nextActivity {
+                workflowLastActivityByTaskId = nextActivity
+            }
+        }
         let nextStatus = ChatLiveRunStatusState(reducer: next)
         if statusState != nextStatus { statusState = nextStatus }
     }
@@ -120,7 +134,9 @@ struct ChatLiveStreamingTurnRow: View {
             reducer: scene.activeReducer,
             isStopping: scene.isActiveSessionStopping,
             sessionKey: scene.activeSessionKey,
-            workflowRuns: scene.activeWorkflowRuns
+            workflowRuns: scene.activeWorkflowRuns,
+            workflowExclusionIds: scene.activeWorkflowExclusionIds,
+            workflowLastActivityByTaskId: scene.activeWorkflowLastActivityByTaskId
         )
     }
 }

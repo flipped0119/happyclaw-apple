@@ -133,6 +133,53 @@ extension SocketEventProjector {
         store.schedulePersistCachedMessages(for: key)
     }
 
+    func scheduleInterruptFallback(
+        for key: String,
+        scope: AccountTaskScope,
+        delay: Duration = .seconds(10)
+    ) {
+        store.cancelInterruptFallback(for: key)
+        store.interruptFallbackTasks[key] = store.taskScope.spawnKeyed("interrupt-fallback:\(key)") { [weak store = self.store] in
+            try? await Task.sleep(for: delay)
+            guard let store, scope.isActive else { return }
+            await SocketEventProjector(store: store).runInterruptFallbackCleanup(for: key, scope: scope)
+        }
+    }
+
+    func runInterruptFallbackCleanup(for key: String, scope: AccountTaskScope) async {
+        store.interruptFallbackTasks.removeValue(forKey: key)
+        let wasStopping = store.stoppingSessionKeys.remove(key) != nil
+        let isFrozen = store.reducerBySessionKey[key]?.isInterrupted == true
+        if isFrozen {
+            var reducer = store.reducerBySessionKey[key] ?? StreamTurnReducer()
+            let pendingText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !pendingText.isEmpty || !reducer.workflowRuns.isEmpty {
+                reconcileAgentReply(
+                    chatJid: key,
+                    text: reducer.partialText,
+                    runId: store.activeRunIdBySessionKey[key],
+                    steps: reducer.steps.isEmpty ? nil : reducer.steps,
+                    workflowRuns: reducer.workflowRuns.isEmpty ? nil : reducer.workflowRuns
+                )
+            }
+            reducer.reset()
+            store.reducerBySessionKey[key] = reducer
+        }
+        if wasStopping || isFrozen {
+            let (wsJid, sid) = SessionAddress.split(key)
+            if let sid, let client = store.apiClient {
+                let fallbackStartLiveGen = store.currentLiveMessageGen(for: key)
+                let fallbackTicket = store.sharedData.threadLedger.beginFetch(for: key, at: store.now())
+                if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid), scope.isActive {
+                    _ = store.reconcileLatestMessagesPage(
+                        fresh: page.messages, hasMore: page.hasMore, for: key,
+                        startedAtLiveGen: fallbackStartLiveGen, ticket: fallbackTicket
+                    )
+                }
+            }
+        }
+    }
+
     func reconcileAgentReply(
         chatJid key: String,
         text: String,

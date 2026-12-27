@@ -297,10 +297,52 @@ extension WorkflowRunSnapshot {
 
     static func isTerminalStatus(_ status: String) -> Bool {
         switch status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "completed", "failed", "stopped":
+        case "completed", "done", "succeeded", "success", "finished",
+             "failed", "error", "errored", "timeout", "timed_out",
+             "stopped", "killed", "cancelled", "canceled", "aborted", "interrupted",
+             "stalled":
             return true
         default:
             return false
+        }
+    }
+
+    static func isActiveStatus(_ status: String) -> Bool {
+        switch status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "running", "in_progress", "in-progress", "active", "working",
+             "queued", "pending", "started", "starting", "backgrounded":
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func isActiveAgentState(_ state: String) -> Bool {
+        switch state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "running", "in_progress", "in-progress", "active", "working",
+             "queued", "pending", "waiting", "scheduled", "created", "started", "starting":
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func normalizedEpochSeconds(_ value: TimeInterval) -> TimeInterval {
+        abs(value) >= 1e11 ? value / 1_000.0 : value
+    }
+
+    static func earliestTimestamp(_ lhs: TimeInterval?, _ rhs: TimeInterval?) -> TimeInterval? {
+        let validL = lhs.flatMap { $0.isFinite ? $0 : nil }
+        let validR = rhs.flatMap { $0.isFinite ? $0 : nil }
+        switch (validL, validR) {
+        case let (a?, b?):
+            return normalizedEpochSeconds(a) <= normalizedEpochSeconds(b) ? a : b
+        case let (a?, nil):
+            return a
+        case let (nil, b?):
+            return b
+        case (nil, nil):
+            return nil
         }
     }
 
@@ -366,7 +408,7 @@ extension WorkflowRunSnapshot {
         at nowMs: TimeInterval
     ) -> [WorkflowAgentSnapshot] {
         agents.map { agent -> WorkflowAgentSnapshot in
-            guard agent.state == "running" || agent.state == "queued" else {
+            guard isActiveAgentState(agent.state) else {
                 return agent
             }
             return WorkflowAgentSnapshot(
@@ -452,8 +494,17 @@ extension WorkflowRunSnapshot {
     ) -> WorkflowRunSnapshot {
         let resolvedSummary = nonBlank(incoming.summary) ?? existing.summary
         let incomingStatus = incoming.status.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isDistinctExecution: Bool = {
+            guard let existingRunId = nonBlank(existing.runId),
+                  let incomingRunId = nonBlank(incoming.runId) else {
+                return false
+            }
+            return existingRunId != incomingRunId
+        }()
         let resolvedStatus: String
-        if !incomingStatus.isEmpty && incomingStatus != "unknown" {
+        if isTerminalStatus(existing.status) && !isTerminalStatus(incomingStatus) && !isDistinctExecution {
+            resolvedStatus = existing.status
+        } else if !incomingStatus.isEmpty && incomingStatus != "unknown" {
             resolvedStatus = incomingStatus
         } else if !existing.status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             resolvedStatus = existing.status
@@ -461,13 +512,7 @@ extension WorkflowRunSnapshot {
             resolvedStatus = "unknown"
         }
 
-        let resolvedStartTime: TimeInterval?
-        switch (existing.startTime, incoming.startTime) {
-        case let (a?, b?): resolvedStartTime = min(a, b)
-        case let (a?, nil): resolvedStartTime = a
-        case let (nil, b?): resolvedStartTime = b
-        case (nil, nil): resolvedStartTime = nil
-        }
+        let resolvedStartTime = earliestTimestamp(existing.startTime, incoming.startTime)
 
         let resolvedTaskId = promotedTaskId(
             existingTaskId: existing.taskId,
@@ -475,7 +520,7 @@ extension WorkflowRunSnapshot {
             incomingTaskId: incoming.taskId
         )
         let resolvedCompletedAt = incoming.completedAt ?? existing.completedAt
-        let mergedAgents = !incoming.agents.isEmpty ? incoming.agents : existing.agents
+        let mergedAgents = reconcileAgents(existing: existing.agents, incoming: incoming.agents)
         let settledAgents = isTerminalStatus(resolvedStatus)
             ? settleAgents(
                 mergedAgents,
@@ -500,6 +545,108 @@ extension WorkflowRunSnapshot {
             toolUseId: nonBlank(incoming.toolUseId) ?? nonBlank(fallbackToolUseId) ?? existing.toolUseId,
             phases: !incoming.phases.isEmpty ? incoming.phases : existing.phases,
             agents: settledAgents
+        )
+    }
+
+    private static func agentStateRank(_ raw: String) -> Int {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "", "unknown": return 0
+        case "queued", "pending", "waiting", "scheduled", "created": return 1
+        case "running", "in_progress", "in-progress", "active", "working", "started", "starting": return 2
+        default: return 3
+        }
+    }
+
+    private static func maxOptionalInt(_ lhs: Int?, _ rhs: Int?) -> Int? {
+        switch (lhs, rhs) {
+        case let (l?, r?): return max(l, r)
+        case let (l?, nil): return l
+        case let (nil, r?): return r
+        case (nil, nil): return nil
+        }
+    }
+
+    private static func agentPositionalKey(_ agent: WorkflowAgentSnapshot) -> String {
+        "\(agent.index):\(agent.label.trimmingCharacters(in: .whitespacesAndNewlines))"
+    }
+
+    private static func reconcileAgents(
+        existing: [WorkflowAgentSnapshot],
+        incoming: [WorkflowAgentSnapshot]
+    ) -> [WorkflowAgentSnapshot] {
+        if incoming.isEmpty { return existing }
+        if existing.isEmpty { return incoming }
+
+        var result = existing
+        var indexByAgentId: [String: Int] = [:]
+        var indicesByPosKey: [String: [Int]] = [:]
+        for (idx, agent) in result.enumerated() {
+            if let agentId = nonBlank(agent.agentId) {
+                indexByAgentId[agentId] = idx
+            }
+            indicesByPosKey[agentPositionalKey(agent), default: []].append(idx)
+        }
+
+        for update in incoming {
+            let updateAgentId = nonBlank(update.agentId)
+            let posKey = agentPositionalKey(update)
+            var matchedIndex: Int?
+            if let updateAgentId, let idx = indexByAgentId[updateAgentId] {
+                matchedIndex = idx
+            } else if let candidates = indicesByPosKey[posKey], candidates.count == 1, let only = candidates.first {
+                let existingId = nonBlank(result[only].agentId)
+                if updateAgentId == nil || existingId == nil || existingId == updateAgentId {
+                    matchedIndex = only
+                }
+            }
+
+            if let idx = matchedIndex, result.indices.contains(idx) {
+                let merged = mergeAgent(existing: result[idx], incoming: update)
+                result[idx] = merged
+                if let mergedId = nonBlank(merged.agentId) {
+                    indexByAgentId[mergedId] = idx
+                }
+            } else {
+                let newIdx = result.count
+                result.append(update)
+                if let updateAgentId {
+                    indexByAgentId[updateAgentId] = newIdx
+                }
+                indicesByPosKey[posKey, default: []].append(newIdx)
+            }
+        }
+        return result
+    }
+
+    private static func mergeAgent(
+        existing: WorkflowAgentSnapshot,
+        incoming: WorkflowAgentSnapshot
+    ) -> WorkflowAgentSnapshot {
+        let existingRank = agentStateRank(existing.state)
+        let incomingRank = agentStateRank(incoming.state)
+        let incomingWinsState = incomingRank >= existingRank && incomingRank > 0
+        let resolvedState = incomingWinsState ? incoming.state : existing.state
+
+        return WorkflowAgentSnapshot(
+            index: incoming.index,
+            label: nonBlank(incoming.label) ?? existing.label,
+            phaseIndex: incoming.phaseIndex ?? existing.phaseIndex,
+            phaseTitle: nonBlank(incoming.phaseTitle) ?? nonBlank(existing.phaseTitle),
+            agentId: nonBlank(incoming.agentId) ?? nonBlank(existing.agentId),
+            model: nonBlank(incoming.model) ?? nonBlank(existing.model),
+            fallbackModel: nonBlank(incoming.fallbackModel) ?? nonBlank(existing.fallbackModel),
+            state: resolvedState,
+            queuedAt: earliestTimestamp(existing.queuedAt, incoming.queuedAt),
+            startedAt: earliestTimestamp(existing.startedAt, incoming.startedAt),
+            completedAt: incoming.completedAt ?? existing.completedAt,
+            attempt: maxOptionalInt(existing.attempt, incoming.attempt),
+            lastToolName: nonBlank(incoming.lastToolName) ?? nonBlank(existing.lastToolName),
+            lastToolSummary: nonBlank(incoming.lastToolSummary) ?? nonBlank(existing.lastToolSummary),
+            promptPreview: nonBlank(incoming.promptPreview) ?? nonBlank(existing.promptPreview),
+            resultPreview: nonBlank(incoming.resultPreview) ?? nonBlank(existing.resultPreview),
+            tokens: maxOptionalInt(existing.tokens, incoming.tokens),
+            toolCalls: maxOptionalInt(existing.toolCalls, incoming.toolCalls),
+            durationMs: maxOptionalInt(existing.durationMs, incoming.durationMs)
         )
     }
 

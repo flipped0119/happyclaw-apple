@@ -18,6 +18,7 @@ public struct WorkflowRunCardView: View, Equatable {
     @Environment(\.chatRowPin) private var rowPin
 
     public let run: WorkflowRunSnapshot
+    public let lastActivityAt: TimeInterval?
     public let expandedOverride: Bool?
     private let onToggleExpanded: ((Bool) -> Void)?
     private let onOpenDetail: ((WorkflowRunSnapshot) -> Void)?
@@ -25,11 +26,13 @@ public struct WorkflowRunCardView: View, Equatable {
 
     public init(
         run: WorkflowRunSnapshot,
+        lastActivityAt: TimeInterval? = nil,
         expandedOverride: Bool? = nil,
         onToggleExpanded: ((Bool) -> Void)? = nil,
         onOpenDetail: ((WorkflowRunSnapshot) -> Void)? = nil
     ) {
         self.run = run
+        self.lastActivityAt = lastActivityAt
         self.expandedOverride = expandedOverride
         self.onToggleExpanded = onToggleExpanded
         self.onOpenDetail = onOpenDetail
@@ -37,17 +40,21 @@ public struct WorkflowRunCardView: View, Equatable {
 
     public init(
         run: WorkflowRunSnapshot,
+        lastActivityAt: TimeInterval? = nil,
         expandedOverride: Binding<Bool?>,
         onOpenDetail: ((WorkflowRunSnapshot) -> Void)? = nil
     ) {
         self.run = run
+        self.lastActivityAt = lastActivityAt
         self.expandedOverride = expandedOverride.wrappedValue
         self.onToggleExpanded = { expandedOverride.wrappedValue = $0 }
         self.onOpenDetail = onOpenDetail
     }
 
     public nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.run == rhs.run && lhs.expandedOverride == rhs.expandedOverride
+        lhs.run == rhs.run
+            && lhs.lastActivityAt == rhs.lastActivityAt
+            && lhs.expandedOverride == rhs.expandedOverride
     }
 
     private var effectiveOverride: Bool? {
@@ -55,31 +62,33 @@ public struct WorkflowRunCardView: View, Equatable {
     }
 
     public var body: some View {
-        let presentation = WorkflowRunPresentation.make(from: run)
-        let model = presentation.model
-        let isExpanded = WorkflowCardDisclosurePolicy.isExpanded(for: model, userOverride: effectiveOverride)
+        WorkflowLiveClockScope(run: run) { now in
+            let presentation = WorkflowRunPresentation.make(from: run, updatedAt: lastActivityAt, now: now)
+            let model = presentation.model
+            let isExpanded = WorkflowCardDisclosurePolicy.isExpanded(for: model, userOverride: effectiveOverride)
 
-        VStack(alignment: .leading, spacing: 0) {
-            headerButton(presentation: presentation, isExpanded: isExpanded)
-            if isExpanded {
-                expandedContent(presentation: presentation)
-                    .transition(.opacity)
+            VStack(alignment: .leading, spacing: 0) {
+                headerButton(presentation: presentation, isExpanded: isExpanded)
+                if isExpanded {
+                    expandedContent(presentation: presentation)
+                        .transition(.opacity)
+                }
             }
+            .background(
+                RoundedRectangle(cornerRadius: HappyClawRadius.lg.value, style: .continuous)
+                    .fill(palette.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: HappyClawRadius.lg.value, style: .continuous)
+                            .strokeBorder(
+                                cardBorderColor(for: model.outcome),
+                                lineWidth: model.isRunning ? 1.0 : 0.7
+                            )
+                    )
+            )
+            .clipShape(RoundedRectangle(cornerRadius: HappyClawRadius.lg.value, style: .continuous))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("workflow.card.\(model.id)")
         }
-        .background(
-            RoundedRectangle(cornerRadius: HappyClawRadius.lg.value, style: .continuous)
-                .fill(palette.surface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: HappyClawRadius.lg.value, style: .continuous)
-                        .strokeBorder(
-                            cardBorderColor(for: model.outcome),
-                            lineWidth: model.isRunning ? 1.0 : 0.7
-                        )
-                )
-        )
-        .clipShape(RoundedRectangle(cornerRadius: HappyClawRadius.lg.value, style: .continuous))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("workflow.card.\(model.id)")
     }
 
     private func cardBorderColor(for outcome: HCWorkflowOutcome) -> Color {

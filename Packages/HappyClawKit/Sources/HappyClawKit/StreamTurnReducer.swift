@@ -517,13 +517,17 @@ public struct StreamTurnReducer: Sendable, Equatable {
         case "task_start", "task_started":
             closeOpenThinking(at: nowMs)
             mergeWorkflowEvent(event, nowMs: nowMs)
-            let taskId = event.taskId ?? event.workflowRun?.taskId ?? nextId(prefix: "task")
+            let taskId = WorkflowRunSnapshot.nonBlank(event.taskId)
+                ?? WorkflowRunSnapshot.nonBlank(event.workflowRun?.taskId)
+                ?? WorkflowRunSnapshot.nonBlank(event.toolUseId)
+                ?? nextId(prefix: "task")
             steps.append(
                 StreamingStep(
                     id: taskId,
                     kind: .task,
                     at: nowMs,
                     status: .running,
+                    toolUseId: WorkflowRunSnapshot.nonBlank(event.toolUseId) ?? WorkflowRunSnapshot.nonBlank(event.workflowRun?.toolUseId),
                     title: event.taskDescription ?? event.workflowName ?? event.workflowRun?.workflowName ?? event.summary ?? "子任务",
                     summary: event.summary ?? event.workflowRun?.summary,
                     taskId: taskId
@@ -744,6 +748,32 @@ public struct StreamTurnReducer: Sendable, Equatable {
             }
         }
         settleWorkflowRunsForFinish(at: nowMs)
+        statusText = nil
+        awaitingModel = false
+        isStreaming = false
+        isInterrupted = false
+        interruptedAt = nil
+    }
+
+    /// Settles an active turn terminated by an unexpected runner/provider `agent_error`:
+    /// preserves already-terminal workflow runs while marking unfinished workflows/agents `.failed`
+    /// instead of falsely reporting them as completed.
+    public mutating func fail(at nowMs: TimeInterval = Date().timeIntervalSince1970 * 1000) {
+        for idx in steps.indices where steps[idx].status == .running {
+            steps[idx].endedAt = nowMs
+            switch steps[idx].kind {
+            case .tool, .task:
+                steps[idx].status = .error
+            case .thinking:
+                steps[idx].status = .done
+                if steps[idx].durationMs == nil {
+                    steps[idx].durationMs = max(0, Int(nowMs - steps[idx].at))
+                }
+            case .text:
+                steps[idx].status = .done
+            }
+        }
+        settleWorkflowRunsForFailure(at: nowMs)
         statusText = nil
         awaitingModel = false
         isStreaming = false

@@ -471,8 +471,10 @@ extension HappyClawWebSocketClient {
                 )
             }
             decoded.sort { lhs, rhs in
-                let lt = lhs.workflowRun?.startTime ?? lhs.updatedAt ?? Double.greatestFiniteMagnitude
-                let rt = rhs.workflowRun?.startTime ?? rhs.updatedAt ?? Double.greatestFiniteMagnitude
+                let ltRaw = lhs.workflowRun?.startTime ?? lhs.updatedAt
+                let rtRaw = rhs.workflowRun?.startTime ?? rhs.updatedAt
+                let lt = ltRaw.map(WorkflowRunSnapshot.normalizedEpochSeconds) ?? Double.greatestFiniteMagnitude
+                let rt = rtRaw.map(WorkflowRunSnapshot.normalizedEpochSeconds) ?? Double.greatestFiniteMagnitude
                 if lt != rt { return lt < rt }
                 return lhs.id < rhs.id
             }

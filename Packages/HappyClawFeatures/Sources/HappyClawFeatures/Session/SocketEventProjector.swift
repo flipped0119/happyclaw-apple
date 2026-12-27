@@ -180,9 +180,9 @@ struct SocketEventProjector {
                 if let sid { store.markSessionIdleLocally(workspaceJid: wsJid, sessionId: sid) }
                 var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
                 if reducer.isStreaming || !reducer.partialText.isEmpty || !reducer.steps.isEmpty || !reducer.workflowRuns.isEmpty {
-                    reducer.freezeForInterrupt()
+                    reducer.freezeForInterrupt(at: store.now().timeIntervalSince1970 * 1000)
                     store.reducerBySessionKey[chatJid] = reducer
-                    store.scheduleInterruptFallback(for: chatJid, scope: scope)
+                    scheduleInterruptFallback(for: chatJid, scope: scope)
                 } else {
                     store.cancelInterruptFallback(for: chatJid)
                 }
@@ -391,7 +391,7 @@ struct SocketEventProjector {
             store.flushPendingStreamDeltas(for: chatJid)
             let runId = store.activeRunIdBySessionKey.removeValue(forKey: chatJid)
             var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
-            reducer.finish()
+            reducer.fail(at: store.now().timeIntervalSince1970 * 1000)
             let id = runId.flatMap { $0.isEmpty ? nil : "reply-\($0)" } ?? "reply-\(UUID().uuidString)"
             let failed = ChatMessage(id: id, chatJid: chatJid, sender: "assistant", senderName: "HappyClaw",
                 content: reducer.partialText, timestamp: ChatMessageReconciler.monotonicTimestamp(after: store.messagesBySessionKey[chatJid]?.map(\.displayTimestamp).filter { !$0.isEmpty }.max()),

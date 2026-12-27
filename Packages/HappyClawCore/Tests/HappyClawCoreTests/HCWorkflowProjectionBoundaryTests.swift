@@ -1,0 +1,164 @@
+import Foundation
+import HappyClawKit
+import Testing
+@testable import HappyClawCore
+
+@Suite("HCWorkflowProjection · Boundary, Safety & Merge Edge Cases")
+struct HCWorkflowProjectionBoundaryTests {
+    @Test("Telemetry aggregation saturates safely without trapping on Int.max token or tool counts")
+    func saturatingTelemetryAggregation() {
+        let run = WorkflowRunSnapshot(
+            taskId: "wf-overflow",
+            workflowName: "overflow-guard",
+            summary: "Boundary telemetry",
+            status: "completed",
+            agents: [
+                WorkflowAgentSnapshot(index: 0, label: "a1", state: "done", tokens: Int.max, toolCalls: Int.max),
+                WorkflowAgentSnapshot(index: 1, label: "a2", state: "done", tokens: 42, toolCalls: 7),
+            ]
+        )
+        let model = HCWorkflowProjection.project(run)
+        #expect(model.totalToolCalls == Int.max)
+        #expect(model.totalTokensLabel != nil)
+    }
+
+    @Test("Malformed agent with index == Int.max and blank label/id does not overflow fallback label")
+    func malformedMaxIndexAgentFallbackLabel() {
+        let run = WorkflowRunSnapshot(
+            taskId: "wf-max-idx",
+            workflowName: "malformed-index",
+            summary: "Malformed index",
+            status: "running",
+            agents: [
+                WorkflowAgentSnapshot(index: Int.max, label: "   ", agentId: nil, state: "running"),
+                WorkflowAgentSnapshot(index: -5, label: "", agentId: nil, state: "queued"),
+            ]
+        )
+        let model = HCWorkflowProjection.project(run)
+        let rows = model.phases.flatMap(\.agents)
+        #expect(rows.count == 2)
+        #expect(rows[0].label == "Agent 1")
+        #expect(rows[1].label == "Agent 2")
+    }
+
+    @Test("Aggregate-only snapshots without individual agents keep progressText and fraction consistent")
+    func aggregateOnlySnapshotProgressConsistency() {
+        let completed = HCWorkflowProjection.project(
+            WorkflowRunSnapshot(taskId: "wf-agg-done", summary: "Done", status: "completed", agentCount: 3, agents: [])
+        )
+        #expect(completed.progressText == "3/3")
+        #expect(completed.progressFraction == 1.0)
+
+        let running = HCWorkflowProjection.project(
+            WorkflowRunSnapshot(taskId: "wf-agg-run", summary: "Running", status: "running", agentCount: 3, agents: [])
+        )
+        #expect(running.progressText == "0/3+")
+        #expect(running.progressFraction == 0.0)
+
+        let failed = HCWorkflowProjection.project(
+            WorkflowRunSnapshot(taskId: "wf-agg-fail", summary: "Failed", status: "failed", agentCount: 3, agents: [])
+        )
+        #expect(failed.progressText == nil)
+        #expect(failed.progressFraction == 0.0)
+    }
+
+    @Test("Merge matches provisional toolUseId live runs against canonical taskId settled runs without duplicating")
+    func mergeMatchesProvisionalToolUseIdToCanonicalTaskId() {
+        let liveProvisional = WorkflowRunSnapshot(
+            taskId: "toolu_wf_99",
+            runId: nil,
+            workflowName: "audit",
+            summary: "Scanning",
+            status: "running",
+            startTime: 1_760_000_000_000,
+            toolUseId: "toolu_wf_99",
+            phases: [WorkflowPhaseSnapshot(index: 0, title: "Scan", detail: "Pass 1")],
+            agents: [
+                WorkflowAgentSnapshot(
+                    index: 0, label: "worker", agentId: nil, model: "opus",
+                    fallbackModel: "sonnet", state: "running", attempt: 2, promptPreview: "Audit files"
+                ),
+            ]
+        )
+        let settledCanonical = WorkflowRunSnapshot(
+            taskId: "wf-canonical-99",
+            runId: "run-99",
+            workflowName: "audit",
+            summary: "Finished",
+            status: "completed",
+            completedAt: 1_760_000_010_000,
+            durationMs: 10_000,
+            toolUseId: "toolu_wf_99",
+            agents: [
+                WorkflowAgentSnapshot(
+                    index: 0, label: "worker", agentId: "ag-canonical-1",
+                    model: "opus", state: "done", resultPreview: "Clean"
+                ),
+            ]
+        )
+
+        let merged = HCWorkflowProjection.merge(live: [liveProvisional], settled: [settledCanonical])
+        #expect(merged.count == 1)
+        #expect(merged[0].taskId == "wf-canonical-99")
+        #expect(merged[0].runId == "run-99")
+        #expect(merged[0].toolUseId == "toolu_wf_99")
+        #expect(merged[0].status == "completed")
+        #expect(merged[0].phases.first?.detail == "Pass 1")
+        // Optional agentId reconciliation avoids duplicating the agent when ID appears on settled side
+        #expect(merged[0].agents.count == 1)
+        #expect(merged[0].agents[0].agentId == "ag-canonical-1")
+        #expect(merged[0].agents[0].fallbackModel == "sonnet")
+        #expect(merged[0].agents[0].attempt == 2)
+        #expect(merged[0].agents[0].promptPreview == "Audit files")
+        #expect(merged[0].agents[0].resultPreview == "Clean")
+
+        // Also test reverse direction: live has agentId, settled omits agentId
+        let liveWithId = WorkflowRunSnapshot(
+            taskId: "wf-rev",
+            summary: "Live",
+            status: "running",
+            agents: [WorkflowAgentSnapshot(index: 0, label: "scanner", agentId: "ag-live", state: "running", promptPreview: "Scan")]
+        )
+        let settledWithoutId = WorkflowRunSnapshot(
+            taskId: "wf-rev",
+            summary: "Settled",
+            status: "completed",
+            agents: [WorkflowAgentSnapshot(index: 0, label: "scanner", agentId: nil, state: "done", resultPreview: "OK")]
+        )
+        let revMerged = HCWorkflowProjection.merge(live: [liveWithId], settled: [settledWithoutId])
+        #expect(revMerged.count == 1)
+        #expect(revMerged[0].agents.count == 1)
+        #expect(revMerged[0].agents[0].agentId == "ag-live")
+        #expect(revMerged[0].agents[0].state == "done")
+        #expect(revMerged[0].agents[0].promptPreview == "Scan")
+        #expect(revMerged[0].agents[0].resultPreview == "OK")
+    }
+
+    @Test("Merge compares mixed epoch-second and epoch-millisecond timestamps in consistent units")
+    func mergeComparesMixedUnitTimestamps() {
+        let earlierMs: TimeInterval = 1_760_000_000_000
+        let laterSec: TimeInterval = 1_760_000_050
+
+        let live = WorkflowRunSnapshot(
+            taskId: "wf-ts",
+            summary: "Live",
+            status: "running",
+            startTime: earlierMs,
+            agents: [WorkflowAgentSnapshot(index: 0, label: "a", agentId: "ag-1", state: "running", startedAt: earlierMs)]
+        )
+        let settled = WorkflowRunSnapshot(
+            taskId: "wf-ts",
+            summary: "Settled",
+            status: "completed",
+            startTime: laterSec,
+            completedAt: laterSec + 20,
+            agents: [WorkflowAgentSnapshot(index: 0, label: "a", agentId: "ag-1", state: "done", startedAt: laterSec)]
+        )
+
+        let merged = HCWorkflowProjection.merge(live: [live], settled: [settled])
+        #expect(merged.first?.startTime == earlierMs)
+        #expect(merged.first?.agents.first?.startedAt == earlierMs)
+        let projected = HCWorkflowProjection.project(merged[0])
+        #expect(projected.durationLabel == "1m 10s")
+    }
+}

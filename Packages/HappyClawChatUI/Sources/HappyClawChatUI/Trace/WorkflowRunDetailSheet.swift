@@ -15,6 +15,7 @@ public struct WorkflowRunDetailSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public let run: WorkflowRunSnapshot
+    public let lastActivityAt: TimeInterval?
 
     @State private var selectedFilter: WorkflowAgentFilter
     @State private var expandedAgentIDs: Set<String> = []
@@ -23,47 +24,51 @@ public struct WorkflowRunDetailSheet: View {
 
     public init(
         run: WorkflowRunSnapshot,
+        lastActivityAt: TimeInterval? = nil,
         initialFilter: WorkflowAgentFilter = .all
     ) {
         self.run = run
+        self.lastActivityAt = lastActivityAt
         self._selectedFilter = State(initialValue: initialFilter)
     }
 
     public var body: some View {
-        let presentation = WorkflowRunPresentation.make(from: run)
-        let model = presentation.model
-        let filteredPhases = presentation.filteredPhases(for: selectedFilter)
+        WorkflowLiveClockScope(run: run) { now in
+            let presentation = WorkflowRunPresentation.make(from: run, updatedAt: lastActivityAt, now: now)
+            let model = presentation.model
+            let filteredPhases = presentation.filteredPhases(for: selectedFilter)
 
-        sheetContainer {
-            NavigationStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: HappyClawSpacing.lg.value) {
-                        overviewSection(presentation: presentation)
-                        metricsGrid(presentation: presentation)
-                        if !presentation.allAgents.isEmpty {
-                            filterStrip(presentation: presentation)
+            sheetContainer {
+                NavigationStack {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: HappyClawSpacing.lg.value) {
+                            overviewSection(presentation: presentation)
+                            metricsGrid(presentation: presentation)
+                            if !presentation.allAgents.isEmpty {
+                                filterStrip(presentation: presentation)
+                            }
+                            phasesSection(presentation: presentation, phases: filteredPhases)
                         }
-                        phasesSection(presentation: presentation, phases: filteredPhases)
+                        .padding(HappyClawSpacing.lg.value)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(HappyClawSpacing.lg.value)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .background(palette.canvas.ignoresSafeArea())
-                .navigationTitle(model.title)
-                #if canImport(UIKit)
-                .navigationBarTitleDisplayMode(.inline)
-                #endif
-                .toolbar {
-                    HCSheetClose(doneOnMac: true) { dismiss() }
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            copyRunSummary(presentation: presentation)
-                        } label: {
-                            Label(
-                                copiedOverview ? "已复制" : "复制摘要",
-                                systemImage: copiedOverview ? "checkmark" : "doc.on.doc"
-                            )
-                            .hcFont(.caption, weight: .medium)
+                    .background(palette.canvas.ignoresSafeArea())
+                    .navigationTitle(model.title)
+                    #if canImport(UIKit)
+                    .navigationBarTitleDisplayMode(.inline)
+                    #endif
+                    .toolbar {
+                        HCSheetClose(doneOnMac: true) { dismiss() }
+                        ToolbarItem(placement: .primaryAction) {
+                            Button {
+                                copyRunSummary(presentation: presentation)
+                            } label: {
+                                Label(
+                                    copiedOverview ? "已复制" : "复制摘要",
+                                    systemImage: copiedOverview ? "checkmark" : "doc.on.doc"
+                                )
+                                .hcFont(.caption, weight: .medium)
+                            }
                         }
                     }
                 }

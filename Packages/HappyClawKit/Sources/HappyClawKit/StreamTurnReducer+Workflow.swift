@@ -16,7 +16,18 @@ extension StreamTurnReducer {
 
     /// True when at least one live Workflow run in this turn is still actively executing.
     public var hasActiveWorkflowRuns: Bool {
-        workflowRuns.contains { $0.status == "running" }
+        workflowRuns.contains { WorkflowRunSnapshot.isActiveStatus($0.status) }
+    }
+
+    /// Epoch-second timestamp of the latest observed live update per workflow `taskId`,
+    /// used by UI projection so active progress keeps resetting the stall clock.
+    public var workflowLastActivityByTaskId: [String: TimeInterval] {
+        var result: [String: TimeInterval] = [:]
+        result.reserveCapacity(workflowLastLiveWriteAt.count)
+        for (taskId, date) in workflowLastLiveWriteAt {
+            result[taskId] = date.timeIntervalSince1970
+        }
+        return result
     }
 
     /// Keeps `.task` steps consistent with `task_progress` and terminal `task_updated` patches.
@@ -182,7 +193,8 @@ extension StreamTurnReducer {
         }
 
         if let patch = event.taskPatch {
-            if let mapped = WorkflowRunSnapshot.status(fromPatchStatus: patch.status) {
+            if let mapped = WorkflowRunSnapshot.status(fromPatchStatus: patch.status),
+               !(WorkflowRunSnapshot.isTerminalStatus(status) && !WorkflowRunSnapshot.isTerminalStatus(mapped)) {
                 status = mapped
             }
             if let endTime = patch.endTime {
@@ -217,7 +229,9 @@ extension StreamTurnReducer {
                 summary = progressSummary
             }
             let incomingStatus = event.workflowRun?.status ?? ""
-            if event.taskPatch?.status == nil && !WorkflowRunSnapshot.isTerminalStatus(incomingStatus) {
+            if event.taskPatch?.status == nil
+                && !WorkflowRunSnapshot.isTerminalStatus(status)
+                && !WorkflowRunSnapshot.isTerminalStatus(incomingStatus) {
                 status = "running"
             }
 
@@ -341,7 +355,10 @@ extension StreamTurnReducer {
     mutating func settleWorkflowRunsForInterrupt(at nowMs: TimeInterval) {
         for idx in workflowRuns.indices {
             let run = workflowRuns[idx]
-            guard run.status == "running" || run.status == "unknown" else { continue }
+            let normalized = run.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard WorkflowRunSnapshot.isActiveStatus(run.status) || normalized.isEmpty || normalized == "unknown" else {
+                continue
+            }
             workflowRuns[idx] = run.settled(terminalStatus: "stopped", terminalAgentState: "stopped", at: nowMs)
         }
     }
@@ -349,8 +366,19 @@ extension StreamTurnReducer {
     mutating func settleWorkflowRunsForFinish(at nowMs: TimeInterval) {
         for idx in workflowRuns.indices {
             let run = workflowRuns[idx]
-            guard run.status == "running" else { continue }
+            guard WorkflowRunSnapshot.isActiveStatus(run.status) else { continue }
             workflowRuns[idx] = run.settled(terminalStatus: "completed", terminalAgentState: "done", at: nowMs)
+        }
+    }
+
+    mutating func settleWorkflowRunsForFailure(at nowMs: TimeInterval) {
+        for idx in workflowRuns.indices {
+            let run = workflowRuns[idx]
+            let normalized = run.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard WorkflowRunSnapshot.isActiveStatus(run.status) || normalized.isEmpty || normalized == "unknown" else {
+                continue
+            }
+            workflowRuns[idx] = run.settled(terminalStatus: "failed", terminalAgentState: "failed", at: nowMs)
         }
     }
 

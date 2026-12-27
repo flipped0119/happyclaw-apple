@@ -145,8 +145,8 @@ public struct WorkflowRunTally: Equatable, Sendable {
                 done: model.outcome == .completed ? explicitTotal : 0,
                 running: model.isRunning ? explicitTotal : 0,
                 queued: 0,
-                failed: model.outcome == .failed ? explicitTotal : 0,
-                stopped: model.outcome == .stopped ? explicitTotal : 0,
+                failed: 0,
+                stopped: 0,
                 total: explicitTotal,
                 doneFraction: model.outcome == .completed ? 1 : 0,
                 failedFraction: model.outcome == .failed ? 1 : 0,
@@ -194,8 +194,16 @@ public struct WorkflowRunPresentation: Equatable, Sendable {
         model.phases.contains { !$0.isUnphased }
     }
 
-    public static func make(from run: WorkflowRunSnapshot, now: TimeInterval? = nil) -> Self {
-        let model = HCWorkflowProjection.project(run, now: now)
+    public static func make(
+        from run: WorkflowRunSnapshot,
+        updatedAt: TimeInterval? = nil,
+        now: TimeInterval? = nil
+    ) -> Self {
+        let model = HCWorkflowProjection.project(
+            run,
+            extras: HCWorkflowRunExtras(updatedAt: updatedAt),
+            now: now
+        )
         let tally = WorkflowRunTally.make(from: model, explicitAgentCount: run.agentCount)
         let allAgents = model.phases.flatMap(\.agents)
         let subline = buildSubline(model: model, allAgents: allAgents)
@@ -352,5 +360,38 @@ struct WorkflowProgressBarView: View, Equatable {
             Text(text).hcFont(.micro).monospacedDigit().foregroundStyle(palette.textSecondary)
         }
         .fixedSize()
+    }
+}
+
+// MARK: - Narrow Active-Card Clock Scope
+
+/// Narrowly scoped periodic clock mounted ONLY for actively running workflow cards that carry
+/// timestamps, enabling live elapsed duration and stalled-threshold projection while keeping
+/// settled cards and parent streaming rows completely outside any timer invalidation scope.
+struct WorkflowLiveClockScope<Content: View>: View {
+    let run: WorkflowRunSnapshot
+    @ViewBuilder let content: (TimeInterval?) -> Content
+
+    private var clockInterval: TimeInterval? {
+        guard HCWorkflowOutcome.normalize(run.status) == .running,
+              run.completedAt == nil else {
+            return nil
+        }
+        let hasAnyTimestamp = run.startTime != nil
+            || run.agents.contains { $0.queuedAt != nil || $0.startedAt != nil || $0.completedAt != nil }
+        guard hasAnyTimestamp else { return nil }
+        let needsLiveElapsed = (run.durationMs == nil && run.startTime != nil)
+            || run.agents.contains { $0.durationMs == nil && $0.startedAt != nil && $0.completedAt == nil }
+        return needsLiveElapsed ? 1.0 : 30.0
+    }
+
+    var body: some View {
+        if let interval = clockInterval {
+            TimelineView(.periodic(from: .now, by: interval)) { context in
+                content(context.date.timeIntervalSince1970)
+            }
+        } else {
+            content(nil)
+        }
     }
 }

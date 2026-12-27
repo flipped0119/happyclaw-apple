@@ -518,13 +518,19 @@ struct WorkflowSubagentRunsView: View {
     @Environment(\.chatRowUIState) private var rowUI
     @Environment(\.chatRowStateScope) private var envStateScope
     let runs: [WorkflowRunSnapshot]
+    let lastActivityByTaskId: [String: TimeInterval]
     let stateScope: String?
 
     @State private var selectedRunForDetail: WorkflowRunSnapshot?
     @State private var localExpandedOverrides: [String: Bool] = [:]
 
-    init(runs: [WorkflowRunSnapshot], stateScope: String? = nil) {
+    init(
+        runs: [WorkflowRunSnapshot],
+        lastActivityByTaskId: [String: TimeInterval] = [:],
+        stateScope: String? = nil
+    ) {
         self.runs = runs
+        self.lastActivityByTaskId = lastActivityByTaskId
         self.stateScope = stateScope
     }
 
@@ -539,6 +545,7 @@ struct WorkflowSubagentRunsView: View {
             ForEach(runs) { run in
                 WorkflowRunCardView(
                     run: run,
+                    lastActivityAt: lastActivityByTaskId[run.id],
                     expandedOverride: expandedOverride(for: run.id),
                     onToggleExpanded: { next in
                         setExpandedOverride(next, for: run.id)
@@ -552,7 +559,10 @@ struct WorkflowSubagentRunsView: View {
         }
         .sheet(item: $selectedRunForDetail) { selected in
             let liveRun = runs.first(where: { $0.id == selected.id }) ?? selected
-            WorkflowRunDetailSheet(run: liveRun)
+            WorkflowRunDetailSheet(
+                run: liveRun,
+                lastActivityAt: lastActivityByTaskId[liveRun.id]
+            )
         }
     }
 

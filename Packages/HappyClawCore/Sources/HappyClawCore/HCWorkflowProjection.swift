@@ -47,19 +47,37 @@ public enum HCWorkflowProjection {
             : 0
 
         let startedTotal = max(max(0, run.agentCount ?? 0), projectedAgents.count)
-        let progressText: String? = startedTotal > 0 ? "\(doneCount)/\(startedTotal)\(isRunning ? "+" : "")" : nil
+        let progressText: String?
         let progressFraction: Double
-        if startedTotal > 0 {
+        if !projectedAgents.isEmpty, startedTotal > 0 {
+            progressText = "\(doneCount)/\(startedTotal)\(isRunning ? "+" : "")"
             progressFraction = min(1.0, max(0.0, Double(doneCount) / Double(startedTotal)))
+        } else if startedTotal > 0 {
+            switch outcome {
+            case .completed:
+                progressText = "\(startedTotal)/\(startedTotal)"
+                progressFraction = 1.0
+            case .running:
+                progressText = "0/\(startedTotal)+"
+                progressFraction = 0.0
+            case .failed, .stopped, .stalled:
+                progressText = nil
+                progressFraction = 0.0
+            }
         } else {
+            progressText = nil
             progressFraction = outcome == .completed ? 1.0 : 0.0
         }
 
-        let summedTokens = run.agents.reduce(into: 0) { if let t = $1.tokens, t > 0 { $0 += t } }
+        let summedTokens = run.agents.reduce(into: 0) {
+            if let t = $1.tokens, t > 0 { $0 = saturatingAdd($0, t) }
+        }
         let resolvedTokens = max(max(0, run.totalTokens ?? 0), summedTokens)
         let totalTokensLabel = resolvedTokens > 0 ? formatTokenCount(resolvedTokens) : nil
 
-        let summedToolCalls = run.agents.reduce(into: 0) { if let c = $1.toolCalls, c > 0 { $0 += c } }
+        let summedToolCalls = run.agents.reduce(into: 0) {
+            if let c = $1.toolCalls, c > 0 { $0 = saturatingAdd($0, c) }
+        }
         let totalToolCalls = max(max(0, run.totalToolCalls ?? 0), summedToolCalls)
 
         let durationLabel = resolveRunDurationLabel(durationMs: run.durationMs, extras: resolvedExtras, isRunning: isRunning, now: normalizedNow)
@@ -234,6 +252,11 @@ public enum HCWorkflowProjection {
         return latest
     }
 
+    private static func saturatingAdd(_ lhs: Int, _ rhs: Int) -> Int {
+        let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+        return overflow ? Int.max : sum
+    }
+
     private static func projectAgents(
         _ agents: [WorkflowAgentSnapshot],
         agentExtrasById: [String: HCWorkflowAgentExtras],
@@ -247,7 +270,8 @@ public enum HCWorkflowProjection {
         for (position, agent) in agents.enumerated() {
             let extras = resolveAgentExtras(for: agent, in: agentExtrasById)
             let state = HCWorkflowAgentState.normalize(agent.state)
-            let label = collapseToSingleLine(agent.label) ?? nonBlank(agent.agentId) ?? "Agent \(agent.index + 1)"
+            let fallbackNumber = (agent.index >= 0 && agent.index < Int.max) ? (agent.index + 1) : (position + 1)
+            let label = collapseToSingleLine(agent.label) ?? nonBlank(agent.agentId) ?? "Agent \(fallbackNumber)"
             let baseId = nonBlank(agent.agentId) ?? "\(agent.index)-\(label)"
             let uniqueId = seenIds.insert(baseId).inserted ? baseId : "\(baseId)#\(position)"
 
