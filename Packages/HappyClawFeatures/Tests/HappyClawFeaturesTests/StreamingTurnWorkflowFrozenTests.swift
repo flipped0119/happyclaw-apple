@@ -472,7 +472,7 @@ struct StreamingTurnWorkflowFrozenTests {
             chatJid: key,
             runId: "",
             snapshot: StreamSnapshotPayload(
-                statusText: "interrupted",
+                systemStatus: "interrupted",
                 taskStates: [
                     StreamSnapshotTaskState(
                         id: "wf-snap-empty", title: "Snap", status: "stopped", taskType: "local_workflow",
