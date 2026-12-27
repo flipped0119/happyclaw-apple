@@ -223,13 +223,12 @@ struct SocketEventProjector {
                         }
                     }
                 }
-                let matchesActiveRunId = (activeRunId?.isEmpty == false)
-                    && (Self.normalizedRunId(message.deliveryRunId) == activeRunId)
                 reconcileIncomingMessage(
                     enriched,
                     in: chatJid,
                     allowSingletonSyntheticFallback: allowSingletonSyntheticFallback,
-                    allowSyntheticReplacement: !(settlesActiveRun && hasPendingForeignSynthetic && (matchesActiveLiveWorkflow || matchesActiveRunId))
+                    activeLiveRunId: settlesActiveRun ? activeRunId : nil,
+                    activeLiveWorkflowRuns: settlesActiveRun ? ownedLiveWorkflows : []
                 )
                 if rawSettlement.finishesReply {
                     store.completedReplyGenerationBySessionKey[chatJid, default: 0] &+= 1

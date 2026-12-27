@@ -116,7 +116,8 @@ extension SocketEventProjector {
         _ message: ChatMessage,
         in key: String,
         allowSingletonSyntheticFallback: Bool = true,
-        allowSyntheticReplacement: Bool = true
+        activeLiveRunId: String? = nil,
+        activeLiveWorkflowRuns: [WorkflowRunSnapshot] = []
     ) {
         // A tagged echo can advance the outbox only when its routing key matches its embedded session.
         if message.chatJid == key {
@@ -127,7 +128,8 @@ extension SocketEventProjector {
             currentSyntheticReplyId: store.syntheticReplyIdBySessionKey[key],
             pendingOutgoing: store.pendingOutgoing, sessionKey: key, currentUserId: store.currentUser?.id,
             allowSingletonSyntheticFallback: allowSingletonSyntheticFallback,
-            allowSyntheticReplacement: allowSyntheticReplacement
+            activeLiveRunId: activeLiveRunId,
+            activeLiveWorkflowRuns: activeLiveWorkflowRuns
         )
         if let replacement = result.replacedErrorId { applyErrorIDReplacements([replacement]) }
         applyTracking(result.syntheticReplyIdUpdate, result.unmatchedAssistantMessageIdUpdate, for: key)
@@ -418,6 +420,7 @@ extension SocketEventProjector {
             isActiveStreaming: activeReducer?.isStreaming == true || activeReducer?.isInterrupted == true
         )
         let activeWorkflowRunsForOwnership = activeOrFrozenWorkflowRuns(for: key)
+        let activeRunIdForOwnership = effectiveActiveRunId(for: key)
         let result = ChatMessageReconciler.reconcileLatestMessagesPage(
             fresh: fresh, hasMore: hasMore, existing: rawExisting, sessionKey: key,
             ledger: &store.sharedData.threadLedger, requestedAt: ticket?.requestedAt ?? now, now: now,
@@ -427,6 +430,7 @@ extension SocketEventProjector {
             recentWebSocketMessageIds: store.recentWebSocketMessageIdsBySessionKey[key] ?? [],
             inFlightLiveIds: inFlightLiveIds, previousHasMore: store.hasMoreMessagesBySessionKey[key],
             allowSingletonSyntheticFallback: allowSingletonSyntheticFallback,
+            activeLiveRunId: activeRunIdForOwnership,
             activeLiveWorkflowRuns: activeWorkflowRunsForOwnership
         )
         guard !result.isStale else { return rawExisting }

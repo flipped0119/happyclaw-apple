@@ -66,11 +66,47 @@ public enum ChatMessageReconciler: Sendable {
         return true
     }
 
+    /// Shared WS/REST synthetic replacement guard: rejects replacing older or untagged foreign
+    /// synthetics when the incoming message positively identifies the active turn (by `deliveryRunId`
+    /// or matching active workflow identity), while still allowing replacement of the active turn's
+    /// own synthetic (e.g. `agent_reply` -> `new_message`).
+    public static func canReplaceSynthetic(
+        synthetic: ChatMessage,
+        incoming: ChatMessage,
+        activeLiveRunId: String?,
+        activeLiveWorkflowRuns: [WorkflowRunSnapshot]
+    ) -> Bool {
+        guard Self.canReplaceSyntheticReply(synthetic: synthetic, incoming: incoming) else { return false }
+        if let activeLiveRunId, !activeLiveRunId.isEmpty,
+           let incomingRunId = incoming.deliveryRunId, !incomingRunId.isEmpty,
+           incomingRunId == activeLiveRunId {
+            return synthetic.deliveryRunId == activeLiveRunId
+        }
+        if !activeLiveWorkflowRuns.isEmpty,
+           let incomingRuns = incoming.workflowRuns, !incomingRuns.isEmpty,
+           HCWorkflowProjection.hasCompatibleWorkflowMatch(activeLiveWorkflowRuns, incomingRuns) {
+            let matchesActiveRun = (activeLiveRunId?.isEmpty == false) && synthetic.deliveryRunId == activeLiveRunId
+            let matchesWorkflow = synthetic.workflowRuns.map { HCWorkflowProjection.hasCompatibleWorkflowMatch($0, incomingRuns) } ?? false
+            return matchesActiveRun || matchesWorkflow
+        }
+        return true
+    }
+
     public static func matchingSyntheticReplyIndex(
         for incoming: ChatMessage,
         in list: [ChatMessage],
-        allowSingletonFallback: Bool = true
+        allowSingletonFallback: Bool = true,
+        activeLiveRunId: String? = nil,
+        activeLiveWorkflowRuns: [WorkflowRunSnapshot] = []
     ) -> Int? {
+        let canReplace: (ChatMessage, ChatMessage) -> Bool = { synthetic, candidate in
+            Self.canReplaceSynthetic(
+                synthetic: synthetic,
+                incoming: candidate,
+                activeLiveRunId: activeLiveRunId,
+                activeLiveWorkflowRuns: activeLiveWorkflowRuns
+            )
+        }
         let lastUserIndex = list.lastIndex(where: { !$0.isFromMe }) ?? -1
         let candidateIndices = list.indices.filter { idx in
             idx > lastUserIndex && list[idx].isFromMe && list[idx].id.hasPrefix("reply-")
@@ -79,7 +115,7 @@ public enum ChatMessageReconciler: Sendable {
 
         // 1. Exact identity match by deliveryRunId or turnId.
         if let exactIdentityIdx = candidateIndices.last(where: { idx in
-            guard Self.canReplaceSyntheticReply(synthetic: list[idx], incoming: incoming) else { return false }
+            guard canReplace(list[idx], incoming) else { return false }
             if let lhsRun = list[idx].deliveryRunId, !lhsRun.isEmpty,
                let rhsRun = incoming.deliveryRunId, !rhsRun.isEmpty,
                lhsRun == rhsRun {
@@ -97,7 +133,7 @@ public enum ChatMessageReconciler: Sendable {
         //    such as "Done" and rejects ambiguous multi-candidate matches).
         if let incomingRuns = incoming.workflowRuns, !incomingRuns.isEmpty {
             let workflowMatches = candidateIndices.filter { idx in
-                guard Self.canReplaceSyntheticReply(synthetic: list[idx], incoming: incoming),
+                guard canReplace(list[idx], incoming),
                       let syntheticRuns = list[idx].workflowRuns, !syntheticRuns.isEmpty else {
                     return false
                 }
@@ -112,7 +148,7 @@ public enum ChatMessageReconciler: Sendable {
         let incomingTrimmed = incoming.content.trimmingCharacters(in: .whitespacesAndNewlines)
         if !incomingTrimmed.isEmpty {
             if let exactContentIdx = candidateIndices.last(where: { idx in
-                guard Self.canReplaceSyntheticReply(synthetic: list[idx], incoming: incoming),
+                guard canReplace(list[idx], incoming),
                       !HCWorkflowProjection.hasConflictingWorkflowIdentities(list[idx].workflowRuns, incoming.workflowRuns) else {
                     return false
                 }
@@ -126,7 +162,7 @@ public enum ChatMessageReconciler: Sendable {
         // 4. Unique prefix match when streamed text was slightly truncated before final persistence.
         if !incomingTrimmed.isEmpty {
             let prefixMatches = candidateIndices.filter { idx in
-                guard Self.canReplaceSyntheticReply(synthetic: list[idx], incoming: incoming),
+                guard canReplace(list[idx], incoming),
                       !HCWorkflowProjection.hasConflictingWorkflowIdentities(list[idx].workflowRuns, incoming.workflowRuns) else {
                     return false
                 }
@@ -142,7 +178,7 @@ public enum ChatMessageReconciler: Sendable {
         //    after the last user message (refuses blind tail replacement across consecutive runs).
         if allowSingletonFallback,
            candidateIndices.count == 1,
-           Self.canReplaceSyntheticReply(synthetic: list[candidateIndices[0]], incoming: incoming) {
+           canReplace(list[candidateIndices[0]], incoming) {
             return candidateIndices[0]
         }
 
@@ -326,7 +362,8 @@ public enum ChatMessageReconciler: Sendable {
         _ message: ChatMessage, into existing: [ChatMessage], currentSyntheticReplyId: String?,
         pendingOutgoing: [String: PendingOutgoingMessage], sessionKey: String, currentUserId: String?,
         allowSingletonSyntheticFallback: Bool = true,
-        allowSyntheticReplacement: Bool = true
+        activeLiveRunId: String? = nil,
+        activeLiveWorkflowRuns: [WorkflowRunSnapshot] = []
     ) -> IncomingReconciliationResult {
         var list = existing
         var replacement: IDReplacement?
@@ -337,10 +374,12 @@ public enum ChatMessageReconciler: Sendable {
             list[index] = mergeMessage(incoming: message, existing: list[index])
         } else if message.isFromMe {
             let terminal = isTerminalAssistantSourceKind(message.sourceKind)
-            if terminal, allowSyntheticReplacement, let index = matchingSyntheticReplyIndex(
+            if terminal, let index = matchingSyntheticReplyIndex(
                 for: message,
                 in: list,
-                allowSingletonFallback: allowSingletonSyntheticFallback
+                allowSingletonFallback: allowSingletonSyntheticFallback,
+                activeLiveRunId: activeLiveRunId,
+                activeLiveWorkflowRuns: activeLiveWorkflowRuns
             ) {
                 let oldId = list[index].id
                 replacement = IDReplacement(from: oldId, to: message.id)
@@ -523,21 +562,18 @@ public enum ChatMessageReconciler: Sendable {
         activeSyntheticId: String? = nil, unmatchedAssistantMessageId: String? = nil,
         recentWebSocketMessageIds: [String] = [], inFlightLiveIds: Set<String> = [], previousHasMore: Bool? = nil,
         allowSingletonSyntheticFallback: Bool = true,
+        activeLiveRunId: String? = nil,
         activeLiveWorkflowRuns: [WorkflowRunSnapshot] = []
     ) -> LatestPageReconciliationResult {
         let extraLiveIds = fresh.isEmpty ? inFlightLiveIds : inFlightLiveIds.union(recentWebSocketMessageIds)
         var replacements: [IDReplacement] = []
         let canReplace: (ChatMessage, ChatMessage) -> Bool = { synthetic, incoming in
-            guard Self.canReplaceSyntheticReply(synthetic: synthetic, incoming: incoming) else { return false }
-            // An untagged REST reply whose workflow identity matches an actively streaming workflow
-            // belongs to the active turn and must not be absorbed into an older text-only synthetic.
-            if !activeLiveWorkflowRuns.isEmpty,
-               let incomingRuns = incoming.workflowRuns, !incomingRuns.isEmpty,
-               HCWorkflowProjection.hasCompatibleWorkflowMatch(activeLiveWorkflowRuns, incomingRuns),
-               !(synthetic.workflowRuns.map { HCWorkflowProjection.hasCompatibleWorkflowMatch($0, incomingRuns) } ?? false) {
-                return false
-            }
-            return true
+            Self.canReplaceSynthetic(
+                synthetic: synthetic,
+                incoming: incoming,
+                activeLiveRunId: activeLiveRunId,
+                activeLiveWorkflowRuns: activeLiveWorkflowRuns
+            )
         }
         let result = ledger.reconcileSnapshot(
             prev: existing, snapshot: fresh, requestedAt: requestedAt, for: sessionKey,

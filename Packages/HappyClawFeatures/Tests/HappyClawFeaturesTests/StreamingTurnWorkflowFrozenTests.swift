@@ -542,5 +542,46 @@ struct StreamingTurnWorkflowFrozenTests {
         let settledTaggedB = try #require(scene.activeMessages.first(where: { $0.id == "msg-tagged-B" }))
         #expect(settledTaggedB.deliveryRunId == "run-tagged-B")
         #expect(settledTaggedB.workflowRuns?.map(\.taskId) == ["wf-tagged-B"])
+
+        // 5. Same-run agent_reply -> new_message still replaces reply-B while keeping foreign untagged synthetic A intact,
+        //    and REST-first tagged text-only reply for active run C also preserves foreign untagged synthetic A
+        store.messagesBySessionKey[key] = [untaggedSynA]
+        store.syntheticReplyIdBySessionKey[key] = untaggedSynA.id
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-ar-B"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-ar-B", runId: "run-ar-B", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-ar-B", workflowName: "B", summary: "B", status: "running")
+            )
+        ))
+        store.handleSocketEvent(.agentReply(chatJid: key, text: "Done", runId: "run-ar-B"))
+        let taggedMsgArB = ChatMessage(
+            id: "msg-ar-B", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Done", timestamp: futureTs, isFromMe: true, deliveryRunId: "run-ar-B"
+        )
+        store.handleSocketEvent(.newMessage(chatJid: key, message: taggedMsgArB))
+        #expect(scene.activeMessages.contains(where: { $0.id == "reply-untagged-A" }))
+        #expect(!scene.activeMessages.contains(where: { $0.id == "reply-run-ar-B" }))
+        #expect(scene.activeMessages.first(where: { $0.id == "msg-ar-B" })?.workflowRuns?.map(\.taskId) == ["wf-ar-B"])
+
+        // REST-first tagged text-only "Done" for active workflow C preserves untagged synthetic A ("Done")
+        store.messagesBySessionKey[key] = [untaggedSynA]
+        store.syntheticReplyIdBySessionKey[key] = untaggedSynA.id
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-rest-text-C"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-rest-text-C", runId: "run-rest-text-C", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-rest-text-C", workflowName: "C", summary: "C", status: "running")
+            )
+        ))
+        let restTaggedTextC = ChatMessage(
+            id: "msg-rest-text-C", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Done", timestamp: futureTs, isFromMe: true, deliveryRunId: "run-rest-text-C"
+        )
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [restTaggedTextC], hasMore: false, for: key)
+        #expect(scene.activeMessages.first(where: { $0.id == "reply-untagged-A" })?.workflowRuns == nil)
+        #expect(scene.activeMessages.contains(where: { $0.id == "msg-rest-text-C" }))
     }
 }
