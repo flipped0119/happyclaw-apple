@@ -317,6 +317,14 @@ public struct WorkflowRunSnapshot: Codable, Sendable, Equatable, Identifiable {
     /// In-memory provenance flag: `true` when this run's terminal status was synthetically inferred
     /// locally before an authoritative server terminal snapshot arrived.
     public let isSyntheticallySettled: Bool
+    /// In-memory provenance flag: `true` when `startTime` was locally synthesized from client receipt time
+    /// rather than supplied authoritatively by the backend.
+    public let isStartTimeSynthesized: Bool
+
+    /// Execution start time only when supplied authoritatively (`nil` when locally synthesized).
+    public var authoritativeStartTime: TimeInterval? {
+        isStartTimeSynthesized ? nil : startTime
+    }
 
     public init(
         taskId: String,
@@ -334,7 +342,8 @@ public struct WorkflowRunSnapshot: Codable, Sendable, Equatable, Identifiable {
         toolUseId: String? = nil,
         phases: [WorkflowPhaseSnapshot] = [],
         agents: [WorkflowAgentSnapshot] = [],
-        isSyntheticallySettled: Bool = false
+        isSyntheticallySettled: Bool = false,
+        isStartTimeSynthesized: Bool = false
     ) {
         self.taskId = taskId
         self.runId = runId
@@ -352,6 +361,7 @@ public struct WorkflowRunSnapshot: Codable, Sendable, Equatable, Identifiable {
         self.phases = phases
         self.agents = agents
         self.isSyntheticallySettled = isSyntheticallySettled
+        self.isStartTimeSynthesized = isStartTimeSynthesized
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -371,6 +381,7 @@ public struct WorkflowRunSnapshot: Codable, Sendable, Equatable, Identifiable {
         case phases
         case agents
         case isSyntheticallySettled = "_hcSyntheticallySettled"
+        case isStartTimeSynthesized = "_hcStartTimeSynthesized"
     }
 
     private enum SnakeKeys: String, CodingKey {
@@ -420,6 +431,7 @@ public struct WorkflowRunSnapshot: Codable, Sendable, Equatable, Identifiable {
         phases = (try? container.decodeIfPresent(ResilientArray<WorkflowPhaseSnapshot>.self, forKey: .phases))?.elements ?? []
         agents = (try? container.decodeIfPresent(ResilientArray<WorkflowAgentSnapshot>.self, forKey: .agents))?.elements ?? []
         isSyntheticallySettled = (try? container.decodeIfPresent(Bool.self, forKey: .isSyntheticallySettled)) ?? false
+        isStartTimeSynthesized = (try? container.decodeIfPresent(Bool.self, forKey: .isStartTimeSynthesized)) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -441,6 +453,9 @@ public struct WorkflowRunSnapshot: Codable, Sendable, Equatable, Identifiable {
         try container.encode(agents, forKey: .agents)
         if isSyntheticallySettled {
             try container.encode(true, forKey: .isSyntheticallySettled)
+        }
+        if isStartTimeSynthesized {
+            try container.encode(true, forKey: .isStartTimeSynthesized)
         }
     }
 }

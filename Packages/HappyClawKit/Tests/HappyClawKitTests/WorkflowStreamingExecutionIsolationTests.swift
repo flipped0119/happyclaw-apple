@@ -588,13 +588,25 @@ struct WorkflowStreamingExecutionIsolationTests {
         )
         #expect(rRunIdLessLink.workflowRuns.contains(where: { $0.runId == "exec-D" && $0.status == "running" }))
 
-        // Case 4b: Canonical A@5000 + identified provisional B(startTime: nil) + runId-less link@2000 ->
-        // applies fallback bStart (2000) to B before comparing, so A@5000 stays active and B is retired at 2000.
+        // Case 4b: Canonical A@5000 + live timestamp-less provisional B ingested via apply(nowMs: 6000)
+        // (so enrichNew synthesizes startTime=6000 with isStartTimeSynthesized=true) + runId-less link@2000 ->
+        // ignores synthesized 6000 for ordering, applies fallback bStart=2000 to B, keeps A@5000 active, retires B at 2000.
         var rNilProvStart = StreamTurnReducer()
-        rNilProvStart.workflowRuns = [
-            WorkflowRunSnapshot(taskId: "wf-np", runId: "exec-A", summary: "A canon", status: "running", startTime: 5_000),
-            WorkflowRunSnapshot(taskId: "tu-np", runId: "exec-B", summary: "B no ts", status: "running", startTime: nil, toolUseId: "tu-np"),
-        ]
+        rNilProvStart.apply(
+            StreamEventPayload(
+                eventType: "task_start", taskId: "wf-np", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-np", runId: "exec-A", summary: "A canon", status: "running", startTime: 5_000)
+            ),
+            nowMs: 5_000
+        )
+        rNilProvStart.apply(
+            StreamEventPayload(
+                eventType: "task_start", toolUseId: "tu-np", taskId: "tu-np", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "tu-np", runId: "exec-B", summary: "B no ts", status: "running", startTime: nil, toolUseId: "tu-np")
+            ),
+            nowMs: 6_000
+        )
+        #expect(rNilProvStart.workflowRuns.first(where: { $0.runId == "exec-B" })?.isStartTimeSynthesized == true)
         rNilProvStart.applySnapshot(
             StreamSnapshotPayload(
                 taskStates: [StreamSnapshotTaskState(
@@ -602,7 +614,7 @@ struct WorkflowStreamingExecutionIsolationTests {
                     workflowRun: WorkflowRunSnapshot(taskId: "wf-np", runId: nil, summary: "Link", status: "failed", startTime: 2_000, toolUseId: "tu-np")
                 )]
             ),
-            nowMs: 6_000
+            nowMs: 6_100
         )
         #expect(rNilProvStart.workflowRuns.count == 1)
         #expect(rNilProvStart.workflowRuns[0].runId == "exec-A")

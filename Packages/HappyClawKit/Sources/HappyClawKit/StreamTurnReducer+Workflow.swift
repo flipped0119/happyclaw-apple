@@ -107,7 +107,7 @@ extension StreamTurnReducer {
             retireWorkflowAlias(
                 resolvedToolUseId,
                 unlessMatching: currentActive?.toolUseId,
-                retiredStartTime: event.workflowRun?.startTime,
+                retiredStartTime: event.workflowRun?.authoritativeStartTime,
                 retiredRunId: incomingRunId,
                 removingProvisionalKeepingTaskId: currentActive?.taskId
             )
@@ -128,11 +128,11 @@ extension StreamTurnReducer {
         if let incomingRun = event.workflowRun,
            let preCheckIdx = findWorkflowRunIndex(taskId: resolvedTaskId, toolUseId: resolvedToolUseId),
            WorkflowRunSnapshot.isOlderDistinctExecution(existing: workflowRuns[preCheckIdx], incoming: incomingRun) {
-            retireWorkflowRunId(incomingRun.runId, unlessMatching: workflowRuns[preCheckIdx].runId, startTime: incomingRun.startTime)
+            retireWorkflowRunId(incomingRun.runId, unlessMatching: workflowRuns[preCheckIdx].runId, startTime: incomingRun.authoritativeStartTime)
             retireWorkflowAlias(
                 resolvedToolUseId,
                 unlessMatching: workflowRuns[preCheckIdx].toolUseId,
-                retiredStartTime: incomingRun.startTime,
+                retiredStartTime: incomingRun.authoritativeStartTime,
                 retiredRunId: incomingRun.runId,
                 removingProvisionalKeepingTaskId: workflowRuns[preCheckIdx].taskId
             )
@@ -180,7 +180,8 @@ extension StreamTurnReducer {
                             toolUseId: existing.toolUseId ?? resolvedToolUseId,
                             phases: existing.phases,
                             agents: existing.agents,
-                            isSyntheticallySettled: existing.isSyntheticallySettled
+                            isSyntheticallySettled: existing.isSyntheticallySettled,
+                            isStartTimeSynthesized: existing.isStartTimeSynthesized
                         )
                         if promoted != existing.taskId {
                             migrateWorkflowLiveWriteFence(from: existing.taskId, to: promoted)
@@ -194,7 +195,8 @@ extension StreamTurnReducer {
                         summary: "",
                         status: "running",
                         startTime: earlier.first?.nowMs ?? nowMs,
-                        toolUseId: resolvedToolUseId
+                        toolUseId: resolvedToolUseId,
+                        isStartTimeSynthesized: true
                     )
                     workflowRuns.append(seed)
                     existingIndex = workflowRuns.count - 1
@@ -228,11 +230,11 @@ extension StreamTurnReducer {
         if let incomingRun = event.workflowRun {
             if let idx = existingIndex {
                 if isDistinctExecution {
-                    retireWorkflowRunId(workflowRuns[idx].runId, unlessMatching: incomingRun.runId, startTime: workflowRuns[idx].startTime)
+                    retireWorkflowRunId(workflowRuns[idx].runId, unlessMatching: incomingRun.runId, startTime: workflowRuns[idx].authoritativeStartTime)
                     retireWorkflowAlias(
                         workflowRuns[idx].toolUseId,
                         unlessMatching: resolvedToolUseId,
-                        retiredStartTime: workflowRuns[idx].startTime,
+                        retiredStartTime: workflowRuns[idx].authoritativeStartTime,
                         retiredRunId: workflowRuns[idx].runId
                     )
                 }
@@ -276,7 +278,8 @@ extension StreamTurnReducer {
                 toolUseId: existing.toolUseId ?? resolvedToolUseId,
                 phases: existing.phases,
                 agents: existing.agents,
-                isSyntheticallySettled: existing.isSyntheticallySettled
+                isSyntheticallySettled: existing.isSyntheticallySettled,
+                isStartTimeSynthesized: existing.isStartTimeSynthesized
             )
         } else {
             let initialSummary = WorkflowRunSnapshot.nonBlank(event.summary)
@@ -289,7 +292,8 @@ extension StreamTurnReducer {
                 summary: initialSummary,
                 status: "running",
                 startTime: nowMs,
-                toolUseId: resolvedToolUseId
+                toolUseId: resolvedToolUseId,
+                isStartTimeSynthesized: true
             )
         }
 
@@ -452,7 +456,8 @@ extension StreamTurnReducer {
             toolUseId: baseRun.toolUseId,
             phases: baseRun.phases,
             agents: resolvedAgents,
-            isSyntheticallySettled: resolvedSyntheticallySettled
+            isSyntheticallySettled: resolvedSyntheticallySettled,
+            isStartTimeSynthesized: baseRun.isStartTimeSynthesized
         )
 
         if let idx = existingIndex {
@@ -489,7 +494,7 @@ extension StreamTurnReducer {
                 retireWorkflowAlias(
                     incoming.toolUseId,
                     unlessMatching: currentActive?.toolUseId,
-                    retiredStartTime: incoming.startTime,
+                    retiredStartTime: incoming.authoritativeStartTime,
                     retiredRunId: incomingRunId,
                     removingProvisionalKeepingTaskId: currentActive?.taskId
                 )
@@ -509,11 +514,11 @@ extension StreamTurnReducer {
             }
             if let preCheckIdx = findWorkflowRunIndex(taskId: incoming.taskId, toolUseId: incoming.toolUseId),
                WorkflowRunSnapshot.isOlderDistinctExecution(existing: workflowRuns[preCheckIdx], incoming: incoming) {
-                retireWorkflowRunId(incoming.runId, unlessMatching: workflowRuns[preCheckIdx].runId, startTime: incoming.startTime)
+                retireWorkflowRunId(incoming.runId, unlessMatching: workflowRuns[preCheckIdx].runId, startTime: incoming.authoritativeStartTime)
                 retireWorkflowAlias(
                     incoming.toolUseId,
                     unlessMatching: workflowRuns[preCheckIdx].toolUseId,
-                    retiredStartTime: incoming.startTime,
+                    retiredStartTime: incoming.authoritativeStartTime,
                     retiredRunId: incoming.runId,
                     removingProvisionalKeepingTaskId: workflowRuns[preCheckIdx].taskId
                 )
@@ -553,7 +558,8 @@ extension StreamTurnReducer {
                             toolUseId: existing.toolUseId ?? incoming.toolUseId,
                             phases: existing.phases,
                             agents: existing.agents,
-                            isSyntheticallySettled: existing.isSyntheticallySettled
+                            isSyntheticallySettled: existing.isSyntheticallySettled,
+                            isStartTimeSynthesized: existing.isStartTimeSynthesized
                         )
                         if promoted != existing.taskId {
                             migrateWorkflowLiveWriteFence(from: existing.taskId, to: promoted)
@@ -584,11 +590,11 @@ extension StreamTurnReducer {
                     if let prevRunId = WorkflowRunSnapshot.nonBlank(workflowRuns[idx].runId),
                        let nextRunId = WorkflowRunSnapshot.nonBlank(merged.runId),
                        prevRunId != nextRunId {
-                        retireWorkflowRunId(prevRunId, unlessMatching: nextRunId, startTime: workflowRuns[idx].startTime)
+                        retireWorkflowRunId(prevRunId, unlessMatching: nextRunId, startTime: workflowRuns[idx].authoritativeStartTime)
                         retireWorkflowAlias(
                             workflowRuns[idx].toolUseId,
                             unlessMatching: merged.toolUseId,
-                            retiredStartTime: workflowRuns[idx].startTime,
+                            retiredStartTime: workflowRuns[idx].authoritativeStartTime,
                             retiredRunId: prevRunId
                         )
                     }

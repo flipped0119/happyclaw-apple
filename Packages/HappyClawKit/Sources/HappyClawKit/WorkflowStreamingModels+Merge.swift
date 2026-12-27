@@ -200,7 +200,8 @@ extension WorkflowRunSnapshot {
             toolUseId: toolUseId,
             phases: phases,
             agents: Self.settleAgents(agents, terminalAgentState: terminalAgentState, at: resolvedCompletedAt, inferred: synthetic),
-            isSyntheticallySettled: synthetic
+            isSyntheticallySettled: synthetic,
+            isStartTimeSynthesized: isStartTimeSynthesized
         )
     }
 
@@ -236,7 +237,9 @@ extension WorkflowRunSnapshot {
             error: nonBlank(incoming.error),
             toolUseId: nonBlank(incoming.toolUseId) ?? nonBlank(fallbackToolUseId),
             phases: incoming.phases,
-            agents: resolvedAgents
+            agents: resolvedAgents,
+            isSyntheticallySettled: incoming.isSyntheticallySettled,
+            isStartTimeSynthesized: incoming.startTime == nil || incoming.isStartTimeSynthesized
         )
     }
 
@@ -247,8 +250,8 @@ extension WorkflowRunSnapshot {
         guard let existingRunId = nonBlank(existing.runId),
               let incomingRunId = nonBlank(incoming.runId),
               existingRunId != incomingRunId,
-              let existingStart = existing.startTime, existingStart.isFinite,
-              let incomingStart = incoming.startTime, incomingStart.isFinite else {
+              let existingStart = existing.authoritativeStartTime, existingStart.isFinite,
+              let incomingStart = incoming.authoritativeStartTime, incomingStart.isFinite else {
             return false
         }
         return normalizedEpochSeconds(incomingStart) < normalizedEpochSeconds(existingStart)
@@ -312,17 +315,29 @@ extension WorkflowRunSnapshot {
             resolvedStatus = "unknown"
         }
 
-        let resolvedStartTime: TimeInterval? = {
+        let resolvedStart: (time: TimeInterval?, synthesized: Bool) = {
             let existingRunId = nonBlank(existing.runId)
             let incomingRunId = nonBlank(incoming.runId)
+            let existingAuth = existing.authoritativeStartTime
+            let incomingAuth = incoming.authoritativeStartTime
             if existingRunId != nil && incomingRunId == nil {
-                return existing.startTime ?? incoming.startTime
+                if let auth = existingAuth ?? incomingAuth {
+                    return (auth, false)
+                }
+                return (existing.startTime ?? incoming.startTime, existing.startTime != nil ? existing.isStartTimeSynthesized : incoming.isStartTimeSynthesized)
             }
             if existingRunId == nil && incomingRunId != nil {
-                return incoming.startTime ?? existing.startTime
+                if let auth = incomingAuth ?? existingAuth {
+                    return (auth, false)
+                }
+                return (incoming.startTime ?? existing.startTime, incoming.startTime != nil ? incoming.isStartTimeSynthesized : existing.isStartTimeSynthesized)
             }
-            return earliestTimestamp(existing.startTime, incoming.startTime)
+            if existingAuth != nil || incomingAuth != nil {
+                return (earliestTimestamp(existingAuth, incomingAuth), false)
+            }
+            return (earliestTimestamp(existing.startTime, incoming.startTime), existing.isStartTimeSynthesized || incoming.isStartTimeSynthesized)
         }()
+        let resolvedStartTime = resolvedStart.time
 
         let resolvedTaskId = promotedTaskId(
             existingTaskId: existing.taskId,
@@ -395,7 +410,8 @@ extension WorkflowRunSnapshot {
             toolUseId: nonBlank(incoming.toolUseId) ?? nonBlank(fallbackToolUseId) ?? existing.toolUseId,
             phases: !incoming.phases.isEmpty ? incoming.phases : existing.phases,
             agents: settledAgents,
-            isSyntheticallySettled: resolvedSyntheticallySettled
+            isSyntheticallySettled: resolvedSyntheticallySettled,
+            isStartTimeSynthesized: resolvedStart.synthesized
         )
     }
 
@@ -593,7 +609,9 @@ extension WorkflowRunSnapshot {
                 error: nonBlank(run.error),
                 toolUseId: nonBlank(run.toolUseId),
                 phases: run.phases,
-                agents: resolvedAgents
+                agents: resolvedAgents,
+                isSyntheticallySettled: run.isSyntheticallySettled,
+                isStartTimeSynthesized: run.isStartTimeSynthesized
             )
         }
         let outerStatus = status(fromSnapshotTaskStatus: taskState.status)

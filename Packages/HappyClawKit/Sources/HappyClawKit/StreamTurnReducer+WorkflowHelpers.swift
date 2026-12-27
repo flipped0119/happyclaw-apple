@@ -95,9 +95,10 @@ extension StreamTurnReducer {
 
     private static func withReconciledStartTime(
         _ run: WorkflowRunSnapshot,
-        startTime: TimeInterval?
+        startTime: TimeInterval?,
+        isSynthesized: Bool = false
     ) -> WorkflowRunSnapshot {
-        guard startTime != run.startTime else { return run }
+        guard startTime != run.startTime || isSynthesized != run.isStartTimeSynthesized else { return run }
         return WorkflowRunSnapshot(
             taskId: run.taskId, runId: run.runId, workflowName: run.workflowName,
             summary: run.summary, status: run.status, startTime: startTime,
@@ -105,7 +106,8 @@ extension StreamTurnReducer {
             agentCount: run.agentCount, totalTokens: run.totalTokens,
             totalToolCalls: run.totalToolCalls, error: run.error,
             toolUseId: run.toolUseId, phases: run.phases, agents: run.agents,
-            isSyntheticallySettled: run.isSyntheticallySettled
+            isSyntheticallySettled: run.isSyntheticallySettled,
+            isStartTimeSynthesized: isSynthesized
         )
     }
 
@@ -138,16 +140,19 @@ extension StreamTurnReducer {
             // Case 1: canonical & provisional are BOTH execution A while incoming is distinct C.
             // Coalesce A first with its earliest authoritative startTime; let caller compare A vs C.
             if pRun == cRun {
+                let authA = Self.minFiniteEpochSeconds(canonical.authoritativeStartTime, provisional.authoritativeStartTime)
+                let mergedBase = WorkflowRunSnapshot.merge(
+                    existing: provisional,
+                    incoming: canonical,
+                    fallbackTaskId: taskId,
+                    fallbackWorkflowName: provisional.workflowName,
+                    fallbackToolUseId: toolUseId,
+                    nowMs: nowMs
+                )
                 let mergedA = Self.withReconciledStartTime(
-                    WorkflowRunSnapshot.merge(
-                        existing: provisional,
-                        incoming: canonical,
-                        fallbackTaskId: taskId,
-                        fallbackWorkflowName: provisional.workflowName,
-                        fallbackToolUseId: toolUseId,
-                        nowMs: nowMs
-                    ),
-                    startTime: Self.minFiniteEpochSeconds(canonical.startTime, provisional.startTime)
+                    mergedBase,
+                    startTime: authA ?? mergedBase.startTime,
+                    isSynthesized: authA == nil && mergedBase.isStartTimeSynthesized
                 )
                 let keepIdx = min(canonicalIdx, provisionalIdx)
                 let dropIdx = max(canonicalIdx, provisionalIdx)
@@ -162,9 +167,13 @@ extension StreamTurnReducer {
             // Case 2: provisional (B) and incoming have distinct runIds (either 2-way inc==A vs B, or 3-way A/B/C).
             if let pRun, let incRun, pRun != incRun {
                 let aStart = (incRun == cRun)
-                    ? Self.minFiniteEpochSeconds(canonical.startTime, incomingRun?.startTime)
-                    : canonical.startTime
-                let canonicalForCompare = Self.withReconciledStartTime(canonical, startTime: aStart)
+                    ? Self.minFiniteEpochSeconds(canonical.authoritativeStartTime, incomingRun?.authoritativeStartTime)
+                    : canonical.authoritativeStartTime
+                let canonicalForCompare = Self.withReconciledStartTime(
+                    canonical,
+                    startTime: aStart ?? canonical.startTime,
+                    isSynthesized: aStart == nil && canonical.isStartTimeSynthesized
+                )
                 let incOlderThanProv: Bool = {
                     if incRun == cRun {
                         return WorkflowRunSnapshot.isOlderDistinctExecution(existing: provisional, incoming: canonicalForCompare)
@@ -182,7 +191,7 @@ extension StreamTurnReducer {
                     // Provisional B is newest: promote B to canonical taskId and retire losing distinct run(s) once.
                     retireWorkflowRunId(cRun, unlessMatching: pRun, startTime: aStart)
                     if incRun != cRun {
-                        retireWorkflowRunId(incRun, unlessMatching: pRun, startTime: incomingRun?.startTime)
+                        retireWorkflowRunId(incRun, unlessMatching: pRun, startTime: incomingRun?.authoritativeStartTime)
                     }
                     let promotedB = WorkflowRunSnapshot(
                         taskId: taskId, runId: pRun, workflowName: provisional.workflowName,
@@ -191,7 +200,8 @@ extension StreamTurnReducer {
                         agentCount: provisional.agentCount, totalTokens: provisional.totalTokens,
                         totalToolCalls: provisional.totalToolCalls, error: provisional.error,
                         toolUseId: toolUseId, phases: provisional.phases, agents: provisional.agents,
-                        isSyntheticallySettled: provisional.isSyntheticallySettled
+                        isSyntheticallySettled: provisional.isSyntheticallySettled,
+                        isStartTimeSynthesized: provisional.isStartTimeSynthesized
                     )
                     let keepIdx = min(canonicalIdx, provisionalIdx)
                     let dropIdx = max(canonicalIdx, provisionalIdx)
@@ -207,16 +217,16 @@ extension StreamTurnReducer {
                     // Canonical A is newest (3-way A > B and A > C): drop rejected provisional B before retiring B & C.
                     let canonicalToolId = WorkflowRunSnapshot.nonBlank(canonical.toolUseId)
                     workflowRuns.remove(at: provisionalIdx)
-                    retireWorkflowRunId(pRun, unlessMatching: cRun, startTime: provisional.startTime)
-                    retireWorkflowRunId(incRun, unlessMatching: cRun, startTime: incomingRun?.startTime)
-                    retireWorkflowAlias(provisional.toolUseId, unlessMatching: canonicalToolId, retiredStartTime: provisional.startTime, retiredRunId: pRun)
-                    retireWorkflowAlias(toolUseId, unlessMatching: canonicalToolId, retiredStartTime: incomingRun?.startTime ?? provisional.startTime, retiredRunId: incRun)
+                    retireWorkflowRunId(pRun, unlessMatching: cRun, startTime: provisional.authoritativeStartTime)
+                    retireWorkflowRunId(incRun, unlessMatching: cRun, startTime: incomingRun?.authoritativeStartTime)
+                    retireWorkflowAlias(provisional.toolUseId, unlessMatching: canonicalToolId, retiredStartTime: provisional.authoritativeStartTime, retiredRunId: pRun)
+                    retireWorkflowAlias(toolUseId, unlessMatching: canonicalToolId, retiredStartTime: incomingRun?.authoritativeStartTime ?? provisional.authoritativeStartTime, retiredRunId: incRun)
                     return false
                 }
                 // Incoming (C or newer canonical A) wins: remove provisional B and retire B; caller applies incoming.
                 workflowRuns.remove(at: provisionalIdx)
-                retireWorkflowRunId(pRun, unlessMatching: incRun, startTime: provisional.startTime)
-                retireWorkflowAlias(provisional.toolUseId, unlessMatching: toolUseId, retiredStartTime: provisional.startTime, retiredRunId: pRun)
+                retireWorkflowRunId(pRun, unlessMatching: incRun, startTime: provisional.authoritativeStartTime)
+                retireWorkflowAlias(provisional.toolUseId, unlessMatching: toolUseId, retiredStartTime: provisional.authoritativeStartTime, retiredRunId: pRun)
                 return true
             }
 
@@ -224,12 +234,12 @@ extension StreamTurnReducer {
             let effectiveNewRun = incRun.flatMap { $0 != cRun ? $0 : nil } ?? pRun ?? cRun
             let bStart: TimeInterval? = {
                 if pRun != nil && pRun == incRun {
-                    return Self.minFiniteEpochSeconds(provisional.startTime, incomingRun?.startTime)
+                    return Self.minFiniteEpochSeconds(provisional.authoritativeStartTime, incomingRun?.authoritativeStartTime)
                 }
                 if pRun != nil && incRun == nil {
-                    return provisional.startTime ?? incomingRun?.startTime
+                    return provisional.authoritativeStartTime ?? incomingRun?.authoritativeStartTime
                 }
-                return incomingRun?.startTime ?? provisional.startTime
+                return incomingRun?.authoritativeStartTime ?? provisional.authoritativeStartTime
             }()
             let bForCompare = WorkflowRunSnapshot(
                 taskId: taskId,
@@ -246,7 +256,7 @@ extension StreamTurnReducer {
                 retireWorkflowAlias(toolUseId, unlessMatching: canonicalToolId, retiredStartTime: bStart, retiredRunId: effectiveNewRun)
                 return false
             }
-            retireWorkflowRunId(canonical.runId, unlessMatching: effectiveNewRun, startTime: canonical.startTime)
+            retireWorkflowRunId(canonical.runId, unlessMatching: effectiveNewRun, startTime: canonical.authoritativeStartTime)
             let promotedProvisional = WorkflowRunSnapshot(
                 taskId: taskId,
                 runId: pRun ?? incRun,
@@ -263,13 +273,14 @@ extension StreamTurnReducer {
                 toolUseId: toolUseId,
                 phases: provisional.phases,
                 agents: provisional.agents,
-                isSyntheticallySettled: provisional.isSyntheticallySettled
+                isSyntheticallySettled: provisional.isSyntheticallySettled,
+                isStartTimeSynthesized: bStart == nil && provisional.isStartTimeSynthesized
             )
             let keepIdx = min(canonicalIdx, provisionalIdx)
             let dropIdx = max(canonicalIdx, provisionalIdx)
             workflowRuns[keepIdx] = promotedProvisional
             workflowRuns.remove(at: dropIdx)
-            retireWorkflowAlias(canonical.toolUseId, unlessMatching: toolUseId, retiredStartTime: canonical.startTime, retiredRunId: canonical.runId)
+            retireWorkflowAlias(canonical.toolUseId, unlessMatching: toolUseId, retiredStartTime: canonical.authoritativeStartTime, retiredRunId: canonical.runId)
             if provisional.taskId != taskId {
                 migrateWorkflowLiveWriteFence(from: provisional.taskId, to: taskId)
             }
@@ -282,7 +293,7 @@ extension StreamTurnReducer {
                 WorkflowRunSnapshot.isOlderDistinctExecution(existing: provisional, incoming: $0)
             } ?? false
             if incOlderThanProv {
-                retireWorkflowRunId(incRun, unlessMatching: pRun, startTime: incomingRun?.startTime)
+                retireWorkflowRunId(incRun, unlessMatching: pRun, startTime: incomingRun?.authoritativeStartTime)
                 let promotedB = WorkflowRunSnapshot(
                     taskId: taskId, runId: pRun, workflowName: provisional.workflowName ?? canonical.workflowName,
                     summary: provisional.summary, status: provisional.status, startTime: provisional.startTime,
@@ -290,21 +301,22 @@ extension StreamTurnReducer {
                     agentCount: provisional.agentCount, totalTokens: provisional.totalTokens,
                     totalToolCalls: provisional.totalToolCalls, error: provisional.error,
                     toolUseId: toolUseId, phases: provisional.phases, agents: provisional.agents,
-                    isSyntheticallySettled: provisional.isSyntheticallySettled
+                    isSyntheticallySettled: provisional.isSyntheticallySettled,
+                    isStartTimeSynthesized: provisional.isStartTimeSynthesized
                 )
                 let keepIdx = min(canonicalIdx, provisionalIdx)
                 let dropIdx = max(canonicalIdx, provisionalIdx)
                 workflowRuns[keepIdx] = promotedB
                 workflowRuns.remove(at: dropIdx)
-                retireWorkflowAlias(canonical.toolUseId, unlessMatching: toolUseId, retiredStartTime: incomingRun?.startTime, retiredRunId: incRun)
+                retireWorkflowAlias(canonical.toolUseId, unlessMatching: toolUseId, retiredStartTime: incomingRun?.authoritativeStartTime, retiredRunId: incRun)
                 if provisional.taskId != taskId {
                     migrateWorkflowLiveWriteFence(from: provisional.taskId, to: taskId)
                 }
                 return false
             }
             workflowRuns.remove(at: provisionalIdx)
-            retireWorkflowRunId(pRun, unlessMatching: incRun, startTime: provisional.startTime)
-            retireWorkflowAlias(provisional.toolUseId, unlessMatching: toolUseId, retiredStartTime: provisional.startTime, retiredRunId: pRun)
+            retireWorkflowRunId(pRun, unlessMatching: incRun, startTime: provisional.authoritativeStartTime)
+            retireWorkflowAlias(provisional.toolUseId, unlessMatching: toolUseId, retiredStartTime: provisional.authoritativeStartTime, retiredRunId: pRun)
             return true
         }
 
@@ -316,8 +328,8 @@ extension StreamTurnReducer {
             fallbackToolUseId: toolUseId,
             nowMs: nowMs
         )
-        retireWorkflowRunId(cRun, unlessMatching: merged.runId, startTime: canonical.startTime)
-        retireWorkflowRunId(pRun, unlessMatching: merged.runId, startTime: provisional.startTime)
+        retireWorkflowRunId(cRun, unlessMatching: merged.runId, startTime: canonical.authoritativeStartTime)
+        retireWorkflowRunId(pRun, unlessMatching: merged.runId, startTime: provisional.authoritativeStartTime)
         let keepIdx = min(canonicalIdx, provisionalIdx)
         let dropIdx = max(canonicalIdx, provisionalIdx)
         workflowRuns[keepIdx] = merged
@@ -363,7 +375,7 @@ extension StreamTurnReducer {
         if let incomingRun,
            let incomingRunId = WorkflowRunSnapshot.nonBlank(incomingRun.runId),
            retiredWorkflowRunIds[incomingRunId] == nil,
-           let incomingStart = incomingRun.startTime, incomingStart.isFinite,
+           let incomingStart = incomingRun.authoritativeStartTime, incomingStart.isFinite,
            WorkflowRunSnapshot.normalizedEpochSeconds(incomingStart) > retiredSec {
             retiredWorkflowToolUseIds.removeValue(forKey: alias)
             pendingWorkflowTaskEvents.removeValue(forKey: alias)
@@ -401,7 +413,7 @@ extension StreamTurnReducer {
                 return true
             }
             guard retiredSec.isFinite, retiredSec < Double.greatestFiniteMagnitude,
-                  let runStart = run.startTime, runStart.isFinite else {
+                  let runStart = run.authoritativeStartTime, runStart.isFinite else {
                 return false
             }
             return WorkflowRunSnapshot.normalizedEpochSeconds(runStart) > retiredSec

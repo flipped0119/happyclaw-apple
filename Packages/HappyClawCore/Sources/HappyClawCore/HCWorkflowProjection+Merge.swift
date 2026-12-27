@@ -176,8 +176,8 @@ extension HCWorkflowProjection {
         newer: WorkflowRunSnapshot,
         preferOlderOnTie: Bool
     ) -> WorkflowRunSnapshot {
-        let olderStart = normalizeEpochSeconds(older.startTime)
-        let newerStart = normalizeEpochSeconds(newer.startTime)
+        let olderStart = normalizeEpochSeconds(older.authoritativeStartTime)
+        let newerStart = normalizeEpochSeconds(newer.authoritativeStartTime)
         switch (olderStart, newerStart) {
         case let (o?, n?) where o != n:
             return n > o ? newer : older
@@ -258,13 +258,36 @@ extension HCWorkflowProjection {
             settledAgents = combinedAgents
         }
 
+        let resolvedStart: (time: TimeInterval?, synthesized: Bool) = {
+            let olderRunId = nonBlank(older.runId)
+            let newerRunId = nonBlank(newer.runId)
+            let olderAuth = older.authoritativeStartTime
+            let newerAuth = newer.authoritativeStartTime
+            if olderRunId != nil && newerRunId == nil {
+                if let auth = olderAuth ?? newerAuth {
+                    return (auth, false)
+                }
+                return (older.startTime ?? newer.startTime, older.startTime != nil ? older.isStartTimeSynthesized : newer.isStartTimeSynthesized)
+            }
+            if olderRunId == nil && newerRunId != nil {
+                if let auth = newerAuth ?? olderAuth {
+                    return (auth, false)
+                }
+                return (newer.startTime ?? older.startTime, newer.startTime != nil ? newer.isStartTimeSynthesized : older.isStartTimeSynthesized)
+            }
+            if olderAuth != nil || newerAuth != nil {
+                return (minOptionalTime(olderAuth, newerAuth), false)
+            }
+            return (minOptionalTime(older.startTime, newer.startTime), older.isStartTimeSynthesized || newer.isStartTimeSynthesized)
+        }()
+
         return WorkflowRunSnapshot(
             taskId: resolvedTaskId,
             runId: nonBlank(primary.runId) ?? nonBlank(secondary.runId),
             workflowName: nonBlank(primary.workflowName) ?? nonBlank(secondary.workflowName),
             summary: nonBlank(primary.summary) ?? nonBlank(secondary.summary) ?? "",
             status: resolvedStatus,
-            startTime: minOptionalTime(older.startTime, newer.startTime),
+            startTime: resolvedStart.time,
             completedAt: resolvedCompletedAt,
             durationMs: positiveOrNil(primary.durationMs)
                 ?? positiveOrNil(secondary.durationMs)
@@ -277,7 +300,8 @@ extension HCWorkflowProjection {
             toolUseId: resolvedToolUseId,
             phases: mergePhases(primary: primary.phases, secondary: secondary.phases),
             agents: settledAgents,
-            isSyntheticallySettled: resolvedSynthetic
+            isSyntheticallySettled: resolvedSynthetic,
+            isStartTimeSynthesized: resolvedStart.synthesized
         )
     }
 

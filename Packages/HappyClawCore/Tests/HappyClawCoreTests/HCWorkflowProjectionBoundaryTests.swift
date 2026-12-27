@@ -429,5 +429,21 @@ struct HCWorkflowProjectionBoundaryTests {
         #expect(preservedCanon.count == 1)
         #expect(preservedCanon[0].taskId == "task-B")
         #expect(preservedCanon[0].status == "completed")
+
+        // Identified execution B@6000 merged with a runId-less record@2000 preserves B's authoritative startTime=6000,
+        // so a subsequent delayed distinct C@4000 cannot supersede B in pickDistinctExecution.
+        let identifiedB = WorkflowRunSnapshot(taskId: "task-ord", runId: "exec-B", summary: "B newest", status: "running", startTime: 6_000)
+        let unattributedLink = WorkflowRunSnapshot(taskId: "task-ord", runId: nil, summary: "Unattributed", status: "running", startTime: 2_000)
+        let delayedC = WorkflowRunSnapshot(taskId: "task-ord", runId: "exec-C", summary: "C older", status: "failed", startTime: 4_000)
+        let bMergedFirst = HCWorkflowProjection.merge(live: [identifiedB], settled: [unattributedLink])
+        #expect(bMergedFirst.count == 1)
+        #expect(bMergedFirst[0].startTime == 6_000)
+        let bBeatsC = HCWorkflowProjection.merge(live: bMergedFirst, settled: [delayedC])
+        #expect(bBeatsC.count == 1)
+        #expect(bBeatsC[0].runId == "exec-B")
+        #expect(bBeatsC[0].status == "running")
+        let dedupedOrder = HCWorkflowProjection.deduplicate([identifiedB, unattributedLink, delayedC])
+        #expect(dedupedOrder.count == 1)
+        #expect(dedupedOrder[0].runId == "exec-B")
     }
 }
