@@ -687,6 +687,113 @@ struct SocketEventProjectorTests {
         #expect(store.sessionsByWorkspace[wsJid]?.contains(where: { $0.id == "victim" }) == false)
     }
 
+    @Test func removalFollowedByRecreationReplaysAsFreshIdentityAndPrunesOverlay() async throws {
+        let wsJid = "web:main"
+        let started = AsyncStream.makeStream(of: Void.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            release.continuation.finish()
+        }
+        let staleServer = [
+            SessionInfo(id: "reborn", name: "OldWorker", kind: "spawn", status: "idle",
+                        createdAt: "2026-12-27T00:00:00Z", sourceKind: "work_item"),
+        ]
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { _ in
+            started.continuation.yield(())
+            for await _ in release.stream { break }
+            struct Page: Encodable { let agents: [SessionInfo]; let total: Int; let hasMore: Bool }
+            let data = try JSONEncoder().encode(Page(agents: staleServer, total: 1, hasMore: false))
+            return (200, String(decoding: data, as: UTF8.self))
+        }
+        let fixedDate = Date(timeIntervalSince1970: 1_767_000_000)
+        let store = try makeStore(transport: transport, now: { fixedDate })
+        store.apiClient = HappyClawAPIClient(
+            baseURL: try #require(URL(string: "https://claw.example")),
+            sessionToken: "tok",
+            transport: transport
+        )
+        store.sessionsByWorkspace[wsJid] = staleServer
+        let projector = SocketEventProjector(store: store)
+
+        let refreshTask = Task { await store.refreshSessions(workspaceJid: wsJid) }
+        var it = started.stream.makeAsyncIterator()
+        try #require(await it.next() != nil)
+
+        // 1. Update pre-removal metadata, 2. Remove, 3. Recreate same ID with sparse status event.
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: "reborn", status: "running", name: "PreRemovalName", sourceKindPatch: .set("work_item")
+        )))
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: "reborn", status: "idle", resultSummary: "__removed__"
+        )))
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: "reborn", status: "running"
+        )))
+
+        release.continuation.finish()
+        await refreshTask.value
+
+        let reborn = try #require(store.sessionsByWorkspace[wsJid]?.first(where: { $0.id == "reborn" }))
+        #expect(reborn.status == "running")
+        #expect(reborn.name == "reborn")
+        #expect(reborn.kind == "conversation")
+        #expect(reborn.sourceKind == nil)
+        #expect(reborn.createdAt == HCISO8601.plain.string(from: fixedDate))
+        // Overlay is pruned empty once the active fetch completes.
+        #expect(store.sessionPaging.agentStatusOverlay[wsJid] == nil)
+    }
+
+    @Test func failedPinRollbackPreservesConcurrentWebSocketUpdatesAndRemovals() async throws {
+        let wsJid = "web:main"
+        let started = AsyncStream.makeStream(of: Void.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            release.continuation.finish()
+        }
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { _ in
+            started.continuation.yield(())
+            for await _ in release.stream { break }
+            return (500, #"{"error":"pin failed"}"#)
+        }
+        let store = try makeStore(transport: transport)
+        store.apiClient = HappyClawAPIClient(
+            baseURL: try #require(URL(string: "https://claw.example")),
+            sessionToken: "tok",
+            transport: transport
+        )
+        let sessionA = SessionInfo(id: "a", name: "A", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:03:00Z")
+        let sessionB = SessionInfo(id: "b", name: "B", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:02:00Z")
+        let sessionC = SessionInfo(id: "c", name: "C", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:01:00Z")
+        store.sessionsByWorkspace[wsJid] = [sessionA, sessionB, sessionC]
+
+        let pinTask = Task { await store.togglePinSession(workspaceJid: wsJid, session: sessionA) }
+        var it = started.stream.makeAsyncIterator()
+        try #require(await it.next() != nil)
+
+        let projector = SocketEventProjector(store: store)
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: "b", status: "idle", resultSummary: "__removed__"
+        )))
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: "c", status: "running"
+        )))
+
+        release.continuation.finish()
+        await pinTask.value
+
+        let byId = Dictionary(
+            (store.sessionsByWorkspace[wsJid] ?? []).map { ($0.id, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        #expect(byId["a"]?.isPinned == false)
+        #expect(byId["b"] == nil)
+        #expect(byId["c"]?.status == "running")
+    }
+
     @Test func showMoreSessionsFetchesImmediatelyWhenWorkersDominateLoadedWindow() async throws {
         let wsJid = "web:main"
         let fetched = AsyncStream.makeStream(of: Void.self)

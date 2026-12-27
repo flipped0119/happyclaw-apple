@@ -109,7 +109,6 @@ public struct WorkerFollowupFormState: Sendable, Equatable {
 
     public mutating func open() {
         isExpanded = true
-        errorMessage = nil
     }
 
     /// Hides the form without discarding an unsent draft or clearing an in-flight submission.

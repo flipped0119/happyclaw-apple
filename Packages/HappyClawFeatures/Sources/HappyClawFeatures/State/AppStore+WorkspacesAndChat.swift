@@ -17,11 +17,9 @@ extension AppStore {
             defer { self.endBusy(\.isLoadingSessions, request: busyRequest, scope: scope) }
 
             do {
-                let agentStatusRevs = self.sessionPaging.agentStatusRevision
-                let snapshot = try await client.fetchWorkspacesWithSessions(
-                    includeSessions: true,
-                    sessionsLimit: SessionListPaging.pageSize
-                )
+                let bulkFetch = SessionPagingCoordinator.beginBulkSessionFetch(store: self)
+                defer { SessionPagingCoordinator.endBulkSessionFetch(store: self, token: bulkFetch.token) }
+                let snapshot = try await client.fetchWorkspacesWithSessions(includeSessions: true, sessionsLimit: SessionListPaging.pageSize)
                 let list = snapshot.workspaces
                 let bundledSessions = snapshot.sessionsByWorkspace
                 guard scope.isActive else { return false }
@@ -49,7 +47,7 @@ extension AppStore {
                             sessions: sessions,
                             page: snapshot.sessionPagesByWorkspace?[jid]
                         )
-                        self.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: state, sinceAgentStatusRevision: agentStatusRevs[jid] ?? 0)
+                        self.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: state, sinceAgentStatusRevision: bulkFetch.revisions[jid] ?? 0)
                         // Pins sort first, so the head holds every pinned session up to the page
                         // size; pin reconciliation only updates the sessions it is given and never
                         // unpins ones that are not loaded yet.
@@ -59,14 +57,11 @@ extension AppStore {
                     self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list)
                 } else if let priorityJid {
                     do {
-                        let rev = self.sessionPaging.agentStatusRevision[priorityJid] ?? 0
-                        let window = try await Self.fetchSessionWindow(
-                            client: client,
-                            workspaceJid: priorityJid,
-                            minimumCount: self.sessionRefreshTarget(in: priorityJid)
-                        )
+                        let fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: self, workspaceJid: priorityJid)
+                        defer { SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: priorityJid, token: fetch.token) }
+                        let window = try await Self.fetchSessionWindow(client: client, workspaceJid: priorityJid, minimumCount: self.sessionRefreshTarget(in: priorityJid))
                         guard scope.isActive else { return false }
-                        self.applyRefreshedSessionHead(workspaceJid: priorityJid, head: window.sessions, state: window.state, sinceAgentStatusRevision: rev)
+                        self.applyRefreshedSessionHead(workspaceJid: priorityJid, head: window.sessions, state: window.state, sinceAgentStatusRevision: fetch.revision)
                         self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: window.sessions)
                         self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
                         self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list, workspaceJid: priorityJid)
@@ -258,8 +253,10 @@ extension AppStore {
             showToast(targetPinned ? "已置顶会话「\(session.name)」" : "已取消置顶「\(session.name)」")
         } catch {
             guard scope.isActive, pinnedSessionsByKey[pinKey]?.updatedAt == optimisticUpdatedAt else { return }
-            sessionsByWorkspace[workspaceJid] = previous
-            // 用较新的本地记录阻止迟到的请求覆盖失败回滚。
+            let rolledBack = (sessionsByWorkspace[workspaceJid] ?? []).map {
+                $0.id == session.id ? $0.withPinnedAt(session.pinnedAt) : $0
+            }
+            sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(rolledBack)
             let rollbackTs = max(Date().timeIntervalSince1970, optimisticUpdatedAt + 0.001)
             pinnedSessionsByKey[pinKey] = SyncedSessionPin(
                 pinned: session.isPinned,
@@ -337,14 +334,11 @@ extension AppStore {
         let scope = taskScope
         guard let client = apiClient else { return }
         do {
-            let rev = sessionPaging.agentStatusRevision[workspaceJid] ?? 0
-            let window = try await Self.fetchSessionWindow(
-                client: client,
-                workspaceJid: workspaceJid,
-                minimumCount: sessionRefreshTarget(in: workspaceJid)
-            )
+            let fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: self, workspaceJid: workspaceJid)
+            defer { SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: workspaceJid, token: fetch.token) }
+            let window = try await Self.fetchSessionWindow(client: client, workspaceJid: workspaceJid, minimumCount: sessionRefreshTarget(in: workspaceJid))
             guard scope.isActive else { return }
-            applyRefreshedSessionHead(workspaceJid: workspaceJid, head: window.sessions, state: window.state, sinceAgentStatusRevision: rev)
+            applyRefreshedSessionHead(workspaceJid: workspaceJid, head: window.sessions, state: window.state, sinceAgentStatusRevision: fetch.revision)
             reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: window.sessions)
             mirrorWorkspacesAndSessionsToEventRouter(workspaceJid: workspaceJid)
         } catch {

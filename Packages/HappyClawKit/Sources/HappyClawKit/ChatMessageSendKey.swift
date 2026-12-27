@@ -1,11 +1,20 @@
 import Foundation
 
 extension ChatMessage {
+    /// Whether this row is a client-local ephemeral placeholder (`reply-*`, `local-*`, `pending-*`)
+    /// that must never be persisted to SQLite/disk caches, imported from legacy caches, or treated
+    /// as a confirmed server cursor. Worker report callbacks (`work_item_input`) are server records
+    /// even when their server ID carries one of those prefixes.
+    public var isEphemeralLocalPlaceholder: Bool {
+        guard !isWorkItemInputReport else { return false }
+        return id.hasPrefix("reply-") || id.hasPrefix("local-") || id.hasPrefix("pending-")
+    }
+
     /// Whether this row is a client-local optimistic or synthetic placeholder awaiting
     /// confirmation/persistence from the server.
     public var isOptimistic: Bool {
         guard !isWorkItemInputReport else { return false }
-        if id.hasPrefix("pending-") || id.hasPrefix("local-") || id.hasPrefix("reply-") {
+        if isEphemeralLocalPlaceholder {
             return true
         }
         if !isFromMe, let status = deliveryStatus, status == "sending" || status == "failed" {

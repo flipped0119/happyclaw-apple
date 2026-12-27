@@ -127,6 +127,76 @@ enum InboxWorkflowCoordinator {
         updateLocalBadge(count: pendingInboxCount(store: store), store: store)
     }
 
+    /// Process-level badge coordinator keyed by sink identity:
+    /// - Production `SystemPendingBadgeAuthorization` shares `.system` across replacement `AppStore`s so
+    ///   old-account teardown can never clear a newer account's badge.
+    /// - Test mocks (reference types) isolate by `ObjectIdentifier` so parallel tests never interfere,
+    ///   while two stores sharing the same mock serialize identically to production.
+    @MainActor
+    enum LocalBadgeOwner {
+        private enum SinkKey: Hashable {
+            case system
+            case object(ObjectIdentifier)
+        }
+
+        private struct Channel {
+            var generation: UInt64 = 0
+            var tailTask: Task<Void, Never>?
+        }
+
+        private static var channels: [SinkKey: Channel] = [:]
+
+        private static func key(for authorization: any PendingBadgeAuthorizing) -> SinkKey {
+            if authorization is SystemPendingBadgeAuthorization {
+                return .system
+            }
+            return .object(ObjectIdentifier(authorization as AnyObject))
+        }
+
+        static func currentGeneration(for authorization: any PendingBadgeAuthorizing) -> UInt64 {
+            channels[key(for: authorization)]?.generation ?? 0
+        }
+
+        @discardableResult
+        static func enqueueWrite(
+            count: Int,
+            authorization: any PendingBadgeAuthorizing,
+            scope: AccountTaskScope,
+            onError: @escaping @MainActor (Error) -> Void
+        ) -> Task<Void, Never> {
+            let sinkKey = key(for: authorization)
+            var channel = channels[sinkKey] ?? Channel()
+            channel.generation &+= 1
+            let claimed = channel.generation
+            let previous = channel.tailTask
+            let task = scope.spawnKeyed("badge-update") {
+                await previous?.value
+                guard scope.isActive, channels[sinkKey]?.generation == claimed else { return }
+                do { try await authorization.setCount(count) }
+                catch {
+                    guard scope.isActive, channels[sinkKey]?.generation == claimed else { return }
+                    onError(error)
+                }
+            }
+            channel.tailTask = task
+            channels[sinkKey] = channel
+            return task
+        }
+
+        static func clearOnTeardown(
+            expectedGeneration: UInt64,
+            previousBadgeTask: Task<Void, Never>?,
+            authorization: any PendingBadgeAuthorizing
+        ) async {
+            let sinkKey = key(for: authorization)
+            await previousBadgeTask?.value
+            let priorTail = channels[sinkKey]?.tailTask
+            if let priorTail { await priorTail.value }
+            guard (channels[sinkKey]?.generation ?? 0) == expectedGeneration else { return }
+            try? await authorization.setCount(0)
+        }
+    }
+
     static func updateLocalBadge(count: Int, store: AppStore) {
         let count = store.pendingBadgeEnabled ? count : 0
         let scope = store.taskScope
@@ -134,16 +204,14 @@ enum InboxWorkflowCoordinator {
         guard store.badgeRequestedCount != count || store.badgeRequestedGeneration != generation else { return }
         store.badgeRequestedCount = count
         store.badgeRequestedGeneration = generation
-        let previous = store.badgeUpdateTask
-        store.badgeUpdateTask = store.taskScope.spawnKeyed("badge-update") { [weak store] in
-            await previous?.value
+        store.badgeUpdateTask = LocalBadgeOwner.enqueueWrite(
+            count: count,
+            authorization: store.badgeAuthorization,
+            scope: scope
+        ) { [weak store] error in
             guard let store, scope.isActive else { return }
-            do { try await store.badgeAuthorization.setCount(count) }
-            catch {
-                guard scope.isActive else { return }
-                store.badgeRequestedCount = nil
-                store.domainErrors["badge"] = "更新本地角标失败：\(error.localizedDescription)"
-            }
+            store.badgeRequestedCount = nil
+            store.domainErrors["badge"] = "更新本地角标失败：\(error.localizedDescription)"
         }
     }
 

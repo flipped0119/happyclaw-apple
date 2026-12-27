@@ -187,6 +187,14 @@ struct WorkItemPreviewAndFollowupTests {
         #expect(pool["w-a"].errorMessage == "网络超时")
         #expect(pool["w-b"].isExpanded && pool["w-b"].draft == "更新单测")
 
+        // Reactivating A keeps the submission error visible until the user edits, switches mode, or cancels.
+        pool.activate("w-a")
+        #expect(pool["w-a"].isExpanded && pool["w-a"].draft == "检查日志")
+        #expect(pool["w-a"].errorMessage == "网络超时")
+        pool["w-a"].selectMode(.queue)
+        #expect(pool["w-a"].errorMessage == nil)
+        pool.activate("w-b")
+
         // Late completion after resetAll() (session change) is rejected and never repopulates the pool.
         let startedB = pool.beginSubmission(for: "w-b")
         let receiptB = try #require(startedB)

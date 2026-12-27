@@ -5,10 +5,13 @@ import Foundation
 final class PendingCacheInvalidationQueue: @unchecked Sendable {
     private let lock = NSLock()
     private var paths: [String] = []
+    private var pathSet: Set<String> = []
 
     func enqueue(_ path: String) {
         lock.lock()
-        paths.append(path)
+        if pathSet.insert(path).inserted {
+            paths.append(path)
+        }
         lock.unlock()
     }
 
@@ -18,6 +21,7 @@ final class PendingCacheInvalidationQueue: @unchecked Sendable {
         guard !paths.isEmpty else { return [] }
         let drained = paths
         paths.removeAll(keepingCapacity: true)
+        pathSet.removeAll(keepingCapacity: true)
         return drained
     }
 }

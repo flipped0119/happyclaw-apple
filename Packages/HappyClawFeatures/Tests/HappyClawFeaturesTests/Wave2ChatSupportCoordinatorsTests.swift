@@ -445,7 +445,8 @@ struct Wave2ChatSupportCoordinatorsTests {
         #expect(applied)
     }
 
-    @Test func loadFollowUpsRejectsStaleAndCoalescedResponsesAfterWebSocketRelease() async throws {
+    @Test(arguments: [true, false])
+    func loadFollowUpsRejectsStaleAndCoalescedResponsesAfterWebSocketMutation(useDeletion: Bool) async throws {
         defer { cleanUp() }
         let firstStarted = AsyncStream.makeStream(of: Void.self)
         let releaseFirst = AsyncStream.makeStream(of: Void.self)
@@ -476,33 +477,87 @@ struct Wave2ChatSupportCoordinatorsTests {
             return (200, #"{"items":[]}"#)
         }
         let firstFetch = Task { await Traces.loadFollowUps(for: key, store: store) }
-        var it = firstStarted.stream.makeAsyncIterator()
-        try #require(await it.next() != nil)
+        var firstIt = firstStarted.stream.makeAsyncIterator()
+        try #require(await firstIt.next() != nil)
 
-        // WS releases the follow-up while the first REST GET is suspended.
-        let transition = FollowUpTransition(
-            id: "fu-stale",
-            deliveryStatus: "released",
-            deliveryRunId: "run-1",
-            deliveryUpdatedAt: "2026-12-28T00:00:01Z"
-        )
-        SocketEventProjector(store: store).applyCommittedSocketEvent(
-            .followUpUpdate(chatJid: key, items: [], transition: transition)
-        )
+        // WS removes/releases the follow-up while the first REST GET is suspended.
+        if useDeletion {
+            SocketEventProjector(store: store).applyCommittedSocketEvent(
+                .messageDeleted(chatJid: key, messageId: "fu-stale")
+            )
+        } else {
+            let transition = FollowUpTransition(
+                id: "fu-stale",
+                deliveryStatus: "released",
+                deliveryRunId: "run-1",
+                deliveryUpdatedAt: "2026-12-28T00:00:01Z"
+            )
+            SocketEventProjector(store: store).applyCommittedSocketEvent(
+                .followUpUpdate(chatJid: key, items: [], transition: transition)
+            )
+        }
         #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
 
-        // A second caller starting after WS must NOT coalesce onto the pre-WS suspended GET.
-        await Traces.loadFollowUps(for: key, store: store)
-        #expect(attempts.value == 2)
-        #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
-
-        // Releasing the first stale GET must not resurrect the released follow-up.
+        // Second caller must issue a fresh GET instead of coalescing onto the suspended pre-WS GET.
+        // Bound the wait with cooperative yields so any coalescing regression fails deterministically
+        // instead of hanging forever.
+        let secondFetch = Task { await Traces.loadFollowUps(for: key, store: store) }
+        for _ in 0..<5_000 where attempts.value < 2 {
+            await Task.yield()
+        }
+        let issuedFreshSecondGET = attempts.value >= 2
         releaseFirst.continuation.finish()
+        await secondFetch.value
         await firstFetch.value
+        #expect(issuedFreshSecondGET)
+        #expect(attempts.value == 2)
         #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
     }
 
-    @Test func sessionCloseClearsNonzeroLocalBadgeOutsideCancelledScope() async {
+    @Test func reconnectResyncFollowUpsRejectsStaleResponseAfterWebSocketRelease() async throws {
+        defer { cleanUp() }
+        let started = AsyncStream.makeStream(of: Void.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            release.continuation.finish()
+        }
+        let queued = QueuedFollowUp(
+            id: "fu-reconnect", chatJid: key, sender: "u1", senderName: "Me",
+            content: "queued before reconnect", timestamp: "2026-12-28T00:00:00Z",
+            deliveryStatus: "queued", deliveryMode: "queue"
+        )
+        store.followUpsBySessionKey[key] = [queued]
+        transport.statusBodyHandler = { request in
+            guard request.url?.path.contains("/follow-ups") == true else {
+                return (200, #"{"messages":[],"hasMore":false}"#)
+            }
+            started.continuation.yield(())
+            for await _ in release.stream { break }
+            return (200, #"{"items":[{"id":"fu-reconnect","chat_jid":"web:w#agent:s","sender":"u1","sender_name":"Me","content":"queued before reconnect","timestamp":"2026-12-28T00:00:00Z","delivery_status":"queued","delivery_mode":"queue"}]}"#)
+        }
+        let executor = AppStoreSyncExecutor(store: store)
+        let resyncTask = Task {
+            await executor.resync(domains: [.followUps], visibleSessionKeys: [key], resumeID: UUID())
+        }
+        var it = started.stream.makeAsyncIterator()
+        try #require(await it.next() != nil)
+
+        SocketEventProjector(store: store).applyCommittedSocketEvent(
+            .followUpUpdate(
+                chatJid: key,
+                items: [],
+                transition: FollowUpTransition(id: "fu-reconnect", deliveryStatus: "released", deliveryRunId: "r1", deliveryUpdatedAt: "2026-12-28T00:00:02Z")
+            )
+        )
+        #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
+
+        release.continuation.finish()
+        await resyncTask.value
+        #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
+    }
+
+    @Test func sessionCloseClearsNonzeroLocalBadgeAndReplacementStoreBadgeSurvivesOldTeardown() async throws {
         defer { cleanUp() }
         let badge = RecordingInboxBadge()
         store.badgeAuthorization = badge
@@ -512,7 +567,54 @@ struct Wave2ChatSupportCoordinatorsTests {
         #expect(badge.counts == [3])
 
         await store.closeAccountSession(reason: .signOut()).value
-        #expect(badge.counts.last == 0)
+        #expect(badge.counts == [3, 0])
+
+        // Two distinct stores sharing one badge sink (mirrors AppEnvironment.replaceSession):
+        // replacement store claims badge = 5 before old store's teardown finishes -> old teardown must NOT zero it.
+        let replacementSuite = "hc-badge-replacement-\(UUID().uuidString)"
+        let replacementDefaults = try #require(TestDefaults.suite(named: replacementSuite))
+        defer { replacementDefaults.removePersistentDomain(forName: replacementSuite) }
+        let replacement = AppStore(
+            keychain: InMemoryCredentialStore(), userDefaults: replacementDefaults,
+            cloudStore: InMemoryKeyValueCloudStore(), httpTransport: StubHTTPTransport(),
+            autoRestore: false, enableWebSocket: false, enableMessageDiskCache: false, persistsSessionState: false
+        )
+        store.pendingBadgeEnabled = true
+        Inbox.updateLocalBadge(count: 2, store: store)
+        await store.badgeUpdateTask?.value
+        let teardown = store.prepareForSessionClose(reason: .switchAccount)
+
+        replacement.badgeAuthorization = badge
+        replacement.pendingBadgeEnabled = true
+        Inbox.updateLocalBadge(count: 5, store: replacement)
+        await replacement.badgeUpdateTask?.value
+
+        await teardown.disconnectSocket()
+        #expect(badge.counts.last == 5)
+    }
+
+    @Test func offlineHydrationAndDeltaKeepPrefixedWorkItemReports() async {
+        defer { cleanUp() }
+        let reports = [
+            ChatMessage(id: "local-rep-1", chatJid: key, sender: "w", senderName: "Worker",
+                        content: "<work_report state=\"ready\"/>\nR1", timestamp: "2026-12-28T00:00:01Z",
+                        isFromMe: false, sourceKind: "work_item_input", ingestSequence: 10),
+            ChatMessage(id: "pending-rep-2", chatJid: key, sender: "w", senderName: "Worker",
+                        content: "<work_report state=\"ready\"/>\nR2", timestamp: "2026-12-28T00:00:02Z",
+                        isFromMe: false, sourceKind: "work_item_input", ingestSequence: 11),
+            ChatMessage(id: "reply-rep-3", chatJid: key, sender: "w", senderName: "Worker",
+                        content: "<work_report state=\"ready\"/>\nR3", timestamp: "2026-12-28T00:00:03Z",
+                        isFromMe: false, sourceKind: "work_item_input", ingestSequence: 12),
+        ]
+        let ephemeral = ChatMessage(
+            id: "local-user-ephemeral", chatJid: key, sender: "u", senderName: "Me",
+            content: "sending", timestamp: "2026-12-28T00:00:04Z", isFromMe: false, ingestSequence: 13
+        )
+        await store.hydrateCachedMessagesAsync(for: key, loader: { _, _ in reports + [ephemeral] })
+        #expect(store.messagesBySessionKey[key]?.map(\.id) == ["local-rep-1", "pending-rep-2", "reply-rep-3"])
+        #expect(AppStoreSyncExecutor.deltaCursor(existing: reports + [ephemeral], hasPlaceholders: false) == 12)
+        let merged = AppStoreSyncExecutor.mergeDelta(existing: reports + [ephemeral], delta: [])
+        #expect(merged.map(\.id) == ["local-rep-1", "pending-rep-2", "reply-rep-3"])
     }
 
     @Test func turnTraceUsesExplicitSessionKeyAcrossMultiWindowSelections() async throws {

@@ -22,9 +22,9 @@ struct SessionWindowFetchResult: Sendable {
 
 /// Paging bookkeeping per workspace. Not observed: it only steers refresh and load-more requests.
 struct SessionPagingBookkeeping {
-    /// Lossless per-session compacted WS `agent_status` overlay with per-field monotonic revisions,
-    /// so arbitrary bursts (>256 events) during long REST refreshes never evict removals or updates,
-    /// and pre-refresh field values never overwrite newer server fields.
+    /// Lossless per-session compacted WS `agent_status` overlay with per-field monotonic revisions
+    /// and removal identity boundaries, so arbitrary bursts (>256 events) and remove→recreate cycles
+    /// during long REST refreshes replay identically to sequential WS application.
     struct CompactedAgentStatusOverlay {
         var lastRevision: Int = 0
         var removedRevision: Int = 0
@@ -43,10 +43,20 @@ struct SessionPagingBookkeeping {
             lastRevision = revision
             if event.isRemoved {
                 removedRevision = revision
+                status = "idle"
+                statusRevision = 0
+                name = nil
+                nameRevision = 0
+                kind = nil
+                kindRevision = 0
+                sourceKindPatch = .unchanged
+                sourceKindRevision = 0
+                self.timestamp = ""
                 return
             }
+            let recreatedAfterRemoval = removedRevision > presentRevision
             presentRevision = revision
-            if self.timestamp.isEmpty || removedRevision >= presentRevision {
+            if self.timestamp.isEmpty || recreatedAfterRemoval {
                 self.timestamp = timestamp
             }
             status = event.status
@@ -65,17 +75,18 @@ struct SessionPagingBookkeeping {
             }
         }
 
-        func replayEvent(agentId: String, workspaceJid: String, since sinceRevision: Int) -> AgentStatusEvent? {
-            guard lastRevision > sinceRevision else { return nil }
+        func replayEvents(agentId: String, workspaceJid: String, since sinceRevision: Int) -> [AgentStatusEvent] {
+            guard lastRevision > sinceRevision else { return [] }
+            let removedEvent = AgentStatusEvent(
+                workspaceJid: workspaceJid,
+                agentId: agentId,
+                status: "idle",
+                resultSummary: "__removed__"
+            )
             if removedRevision > sinceRevision && removedRevision >= presentRevision {
-                return AgentStatusEvent(
-                    workspaceJid: workspaceJid,
-                    agentId: agentId,
-                    status: "idle",
-                    resultSummary: "__removed__"
-                )
+                return [removedEvent]
             }
-            return AgentStatusEvent(
+            let presentEvent = AgentStatusEvent(
                 workspaceJid: workspaceJid,
                 agentId: agentId,
                 status: status,
@@ -83,6 +94,10 @@ struct SessionPagingBookkeeping {
                 kind: kindRevision > sinceRevision ? kind : nil,
                 sourceKindPatch: sourceKindRevision > sinceRevision ? sourceKindPatch : .unchanged
             )
+            if removedRevision > sinceRevision && presentRevision > removedRevision {
+                return [removedEvent, presentEvent]
+            }
+            return [presentEvent]
         }
     }
 
@@ -102,8 +117,13 @@ struct SessionPagingBookkeeping {
     var liveOnlySessionIds: [String: Set<String>] = [:]
     /// Monotonic revision per workspace bumped on each WS `agent_status` projection.
     var agentStatusRevision: [String: Int] = [:]
-    /// Lossless per-session compacted WS `agent_status` overlay per workspace (`[workspaceJid: [agentId: overlay]]`).
+    /// Lossless per-session compacted WS `agent_status` overlay per workspace (`[workspaceJid: [agentId: overlay]]`),
+    /// populated only while REST session fetches are in flight and pruned as soon as they finish.
     var agentStatusOverlay: [String: [String: CompactedAgentStatusOverlay]] = [:]
+    /// Active per-workspace REST session fetches keyed by token → starting `agentStatusRevision`.
+    var activeFetchRevisionsByWorkspace: [String: [UUID: Int]] = [:]
+    /// Active bulk `/api/groups?include_sessions=1` fetches keyed by token → snapshot of starting revisions.
+    var activeBulkFetchRevisions: [UUID: [String: Int]] = [:]
 }
 
 /// A workspace's in-flight next-page request. Shared across windows: a second caller awaits it
@@ -183,20 +203,75 @@ enum SessionPagingCoordinator {
         store.sessionPaging.serverConfirmedWorkspaces.contains(workspaceJid) && !hasMoreSessions(store: store, in: workspaceJid)
     }
 
+    static func beginWorkspaceSessionFetch(store: AppStore, workspaceJid: String) -> (token: UUID, revision: Int) {
+        let token = UUID()
+        let revision = store.sessionPaging.agentStatusRevision[workspaceJid] ?? 0
+        store.sessionPaging.activeFetchRevisionsByWorkspace[workspaceJid, default: [:]][token] = revision
+        return (token, revision)
+    }
+
+    static func endWorkspaceSessionFetch(store: AppStore, workspaceJid: String, token: UUID) {
+        store.sessionPaging.activeFetchRevisionsByWorkspace[workspaceJid]?.removeValue(forKey: token)
+        if store.sessionPaging.activeFetchRevisionsByWorkspace[workspaceJid]?.isEmpty == true {
+            store.sessionPaging.activeFetchRevisionsByWorkspace.removeValue(forKey: workspaceJid)
+        }
+        pruneOverlay(store: store, for: workspaceJid)
+    }
+
+    static func beginBulkSessionFetch(store: AppStore) -> (token: UUID, revisions: [String: Int]) {
+        let token = UUID()
+        let revisions = store.sessionPaging.agentStatusRevision
+        store.sessionPaging.activeBulkFetchRevisions[token] = revisions
+        return (token, revisions)
+    }
+
+    static func endBulkSessionFetch(store: AppStore, token: UUID) {
+        store.sessionPaging.activeBulkFetchRevisions.removeValue(forKey: token)
+        for jid in Array(store.sessionPaging.agentStatusOverlay.keys) {
+            pruneOverlay(store: store, for: jid)
+        }
+    }
+
+    private static func minimumOutstandingFetchRevision(store: AppStore, for workspaceJid: String) -> Int? {
+        var minRev: Int?
+        if let perWorkspace = store.sessionPaging.activeFetchRevisionsByWorkspace[workspaceJid] {
+            for rev in perWorkspace.values {
+                minRev = minRev.map { min($0, rev) } ?? rev
+            }
+        }
+        for bulk in store.sessionPaging.activeBulkFetchRevisions.values {
+            let rev = bulk[workspaceJid] ?? 0
+            minRev = minRev.map { min($0, rev) } ?? rev
+        }
+        return minRev
+    }
+
+    private static func pruneOverlay(store: AppStore, for workspaceJid: String) {
+        guard let minRev = minimumOutstandingFetchRevision(store: store, for: workspaceJid) else {
+            store.sessionPaging.agentStatusOverlay.removeValue(forKey: workspaceJid)
+            return
+        }
+        guard var workspaceOverlay = store.sessionPaging.agentStatusOverlay[workspaceJid] else { return }
+        workspaceOverlay = workspaceOverlay.filter { $0.value.lastRevision > minRev }
+        store.sessionPaging.agentStatusOverlay[workspaceJid] = workspaceOverlay.isEmpty ? nil : workspaceOverlay
+    }
+
     /// Projects a WS `agent_status` event into `store.sessionsByWorkspace`, tracking live-only rows
     /// separately from server-confirmed pagination coverage, invalidating cached/coalesced group
-    /// GET responses, and recording a lossless per-session overlay for replay over in-flight REST calls.
+    /// GET responses, and recording a lossless per-session overlay while REST fetches are active.
     static func applyAgentStatus(store: AppStore, event: AgentStatusEvent) {
         let jid = event.workspaceJid
         let previous = store.sessionsByWorkspace[jid] ?? []
         let timestamp = HCISO8601.plain.string(from: store.now())
         let nextRevision = (store.sessionPaging.agentStatusRevision[jid] ?? 0) + 1
         store.sessionPaging.agentStatusRevision[jid] = nextRevision
-        var workspaceOverlay = store.sessionPaging.agentStatusOverlay[jid] ?? [:]
-        var entry = workspaceOverlay[event.agentId] ?? .init()
-        entry.apply(event, revision: nextRevision, timestamp: timestamp)
-        workspaceOverlay[event.agentId] = entry
-        store.sessionPaging.agentStatusOverlay[jid] = workspaceOverlay
+        if minimumOutstandingFetchRevision(store: store, for: jid) != nil {
+            var workspaceOverlay = store.sessionPaging.agentStatusOverlay[jid] ?? [:]
+            var entry = workspaceOverlay[event.agentId] ?? .init()
+            entry.apply(event, revision: nextRevision, timestamp: timestamp)
+            workspaceOverlay[event.agentId] = entry
+            store.sessionPaging.agentStatusOverlay[jid] = workspaceOverlay
+        }
 
         // Invalidate cached / coalesced /api/groups & /agents responses so a refresh starting
         // after this WS event never receives a stale cached or pre-WS coalesced GET.
@@ -258,22 +333,22 @@ enum SessionPagingCoordinator {
                 .sorted { $0.value.lastRevision < $1.value.lastRevision }
             if !pending.isEmpty {
                 for (agentId, entry) in pending {
-                    guard let replay = entry.replayEvent(agentId: agentId, workspaceJid: workspaceJid, since: sinceRevision) else {
-                        continue
-                    }
-                    let existed = merged.contains { $0.id == agentId }
-                    merged = HCAgentStatusSessionMergePolicy.applyAgentStatus(
-                        replay,
-                        to: merged,
-                        fallbackTimestamp: entry.timestamp
-                    )
-                    if replay.isRemoved {
-                        store.sessionPaging.liveOnlySessionIds[workspaceJid]?.remove(agentId)
-                        if store.sessionPaging.liveOnlySessionIds[workspaceJid]?.isEmpty == true {
-                            store.sessionPaging.liveOnlySessionIds.removeValue(forKey: workspaceJid)
+                    let events = entry.replayEvents(agentId: agentId, workspaceJid: workspaceJid, since: sinceRevision)
+                    for replay in events {
+                        let existed = merged.contains { $0.id == agentId }
+                        merged = HCAgentStatusSessionMergePolicy.applyAgentStatus(
+                            replay,
+                            to: merged,
+                            fallbackTimestamp: entry.timestamp
+                        )
+                        if replay.isRemoved {
+                            store.sessionPaging.liveOnlySessionIds[workspaceJid]?.remove(agentId)
+                            if store.sessionPaging.liveOnlySessionIds[workspaceJid]?.isEmpty == true {
+                                store.sessionPaging.liveOnlySessionIds.removeValue(forKey: workspaceJid)
+                            }
+                        } else if !existed && (!confirmedIds.contains(agentId) || entry.removedRevision > sinceRevision) {
+                            store.sessionPaging.liveOnlySessionIds[workspaceJid, default: []].insert(agentId)
                         }
-                    } else if !existed && !confirmedIds.contains(agentId) {
-                        store.sessionPaging.liveOnlySessionIds[workspaceJid, default: []].insert(agentId)
                     }
                 }
                 merged = SessionOrdering.sort(merged)
@@ -393,7 +468,8 @@ enum SessionPagingCoordinator {
         for _ in 0..<2 {
             guard scope.isActive, hasMoreSessions(store: store, in: workspaceJid) else { return .skipped }
             let epoch = store.sessionPaging.refreshEpoch[workspaceJid] ?? 0
-            let agentStatusRev = store.sessionPaging.agentStatusRevision[workspaceJid] ?? 0
+            let fetch = beginWorkspaceSessionFetch(store: store, workspaceJid: workspaceJid)
+            defer { endWorkspaceSessionFetch(store: store, workspaceJid: workspaceJid, token: fetch.token) }
             let offset = SessionListPaging.nextOffset(loadedCount: confirmedServerSessionCount(store: store, in: workspaceJid))
             do {
                 let page = try await client.fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset)
@@ -410,7 +486,7 @@ enum SessionPagingCoordinator {
                     workspaceJid: workspaceJid,
                     sessions: merged,
                     state: window.state,
-                    sinceAgentStatusRevision: agentStatusRev,
+                    sinceAgentStatusRevision: fetch.revision,
                     serverConfirmedIds: Set(window.sessions.map(\.id))
                 )
                 store.reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: window.sessions)

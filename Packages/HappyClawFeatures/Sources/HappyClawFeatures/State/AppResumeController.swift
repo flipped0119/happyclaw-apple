@@ -385,7 +385,8 @@ final class AppStoreSyncExecutor: SyncExecuting {
         let scope = store.taskScope
         await store.refreshCoalescer.run(key: "resync-workspaces-sessions", ttl: 5, force: false) {
             do {
-                let agentStatusRevs = store.sessionPaging.agentStatusRevision
+                let bulkFetch = SessionPagingCoordinator.beginBulkSessionFetch(store: store)
+                defer { SessionPagingCoordinator.endBulkSessionFetch(store: store, token: bulkFetch.token) }
                 let snapshot = try await client.fetchWorkspacesWithSessions(
                     includeSessions: true,
                     sessionsLimit: SessionListPaging.pageSize
@@ -408,7 +409,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                             sessions: sessions,
                             page: snapshot.sessionPagesByWorkspace?[jid]
                         )
-                        store.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: pageState, sinceAgentStatusRevision: agentStatusRevs[jid] ?? 0)
+                        store.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: pageState, sinceAgentStatusRevision: bulkFetch.revisions[jid] ?? 0)
                         let pinsBefore = store.pinnedSessionsByKey
                         store.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions)
                         if store.pinnedSessionsByKey != pinsBefore { pinsMutated = true }
@@ -430,14 +431,15 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     for jid in visibleWorkspaces.sorted() where !jid.isEmpty {
                         guard scope.isActive, store.apiClient === client else { return false }
                         do {
-                            let rev = store.sessionPaging.agentStatusRevision[jid] ?? 0
+                            let fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: store, workspaceJid: jid)
+                            defer { SessionPagingCoordinator.endWorkspaceSessionFetch(store: store, workspaceJid: jid, token: fetch.token) }
                             let window = try await AppStore.fetchSessionWindow(
                                 client: client,
                                 workspaceJid: jid,
                                 minimumCount: store.sessionRefreshTarget(in: jid)
                             )
                             guard scope.isActive, store.apiClient === client else { return false }
-                            store.applyRefreshedSessionHead(workspaceJid: jid, head: window.sessions, state: window.state, sinceAgentStatusRevision: rev)
+                            store.applyRefreshedSessionHead(workspaceJid: jid, head: window.sessions, state: window.state, sinceAgentStatusRevision: fetch.revision)
                             store.reconcileServerSessionPins(workspaceJid: jid, sessions: window.sessions)
                             store.activeEventRouter.enqueueWorkspacesAndSessionsCommit(
                                 workspaces: list.isEmpty ? nil : list,
@@ -524,6 +526,9 @@ final class AppStoreSyncExecutor: SyncExecuting {
         let live = { !Task.isCancelled && store.apiClient === client }
         let liveGen = store.currentLiveMessageGen(for: key)
         let fetchTicket = store.sharedData.threadLedger.beginFetch(for: key, at: store.now())
+        let followUpTicket = domains.contains(.followUps)
+            ? store.sharedData.threadLedger.beginFollowUpFetch(for: key)
+            : nil
 
         let existing = store.messagesBySessionKey[key] ?? []
         let deltaCursor = Self.allowsDelta(lastFullPageAt: clock.lastApplied(key), now: Date())
@@ -595,9 +600,8 @@ final class AppStoreSyncExecutor: SyncExecuting {
             // Only a latest page that was actually applied (not stale, not cancelled) restarts the window.
             if page.isLatestPage { clock.markApplied(key) }
         }
-        if let items = await followUpsResult, live() {
-            store.followUpsBySessionKey[key] = items
-            store.syncFollowUpContentIntoMessages(chatJid: key, items: items)
+        if let items = await followUpsResult, let followUpTicket, live() {
+            SocketEventProjector(store: store).applyFetchedFollowUps(items, ticket: followUpTicket, for: key)
         }
         if let usage = await contextResult, live() {
             store.contextUsageBySessionKey[key] = usage

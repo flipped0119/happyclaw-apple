@@ -124,9 +124,9 @@ public enum LocalStoreLegacyImporter {
         }
     }
 
-    /// Matches `AppStore.isEphemeralMessage(_:)` so local-only optimistic rows are never imported.
+    /// Matches `ChatMessage.isEphemeralLocalPlaceholder` so local-only optimistic rows are never imported.
     static func isEphemeralMessage(_ message: ChatMessage) -> Bool {
-        message.id.hasPrefix("reply-") || message.id.hasPrefix("local-") || message.id.hasPrefix("pending-")
+        message.isEphemeralLocalPlaceholder
     }
 
     /// Matches `HCStateCache.fileURL(for:directory:)` filename sanitization.
