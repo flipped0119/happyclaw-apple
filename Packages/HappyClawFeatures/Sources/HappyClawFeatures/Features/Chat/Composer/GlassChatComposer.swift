@@ -35,6 +35,7 @@ struct GlassChatComposer: View {
     @State var composerCaretSelection: HCComposerCaretSelection = .endOfText
     #if !canImport(UIKit)
     @FocusState private var textFieldFocused: Bool
+    @State var macCaretRestoreGeneration: UInt64 = 0
     #endif
     @State var showModelPicker = false
     @State var showPhotoPicker = false
@@ -108,7 +109,7 @@ struct GlassChatComposer: View {
         (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
     }
 
-    private func syncMacCaretSelection(for text: String) {
+    func syncMacCaretSelection(for text: String, expectedTextView: NSTextView? = nil) {
         guard HCComposerAutocompleteTrigger.containsTriggerCandidate(text) else {
             if composerCaretSelection != .endOfText {
                 composerCaretSelection = .endOfText
@@ -117,6 +118,7 @@ struct GlassChatComposer: View {
         }
         guard textFieldFocused,
               let textView = NSApp.keyWindow?.firstResponder as? NSTextView,
+              expectedTextView == nil || textView === expectedTextView,
               textView.string == text else {
             if composerCaretSelection != .endOfText {
                 composerCaretSelection = .endOfText
@@ -173,9 +175,10 @@ struct GlassChatComposer: View {
                holdCardAfterSend,
                postSendHoldGeneration == holdGeneration,
                scene.activeSessionKey == originSessionKey,
+               isKeyboardActive,
                HCComposerPostSendHoldPolicy.shouldRestoreFocusAfterSend(
                    isDesktop: isDesktopLayout,
-                   isKeyboardActive: true,
+                   isKeyboardActive: isKeyboardActive,
                    wasComposerFocused: wasFocused
                ),
                !isComposerFocused.wrappedValue {
@@ -270,14 +273,20 @@ struct GlassChatComposer: View {
             )
 
             if showsAutocompleteOverlay, let autocompleteTrigger {
+                let capturedDismissKey = autocompleteTrigger.dismissKey
+                let capturedSessionKey = scene.activeSessionKey
                 ComposerAutocompleteOverlay(
                     trigger: autocompleteTrigger,
                     options: autocompleteOptions,
                     selection: autocompleteSelection,
                     maxHeight: ComposerAutocompletePolicy.maxHeight(isKeyboardActive: isKeyboardActive, isPhone: !isDesktop),
                     onDismiss: { _ = dismissCompletion() }
-                ) { replacement, range in
-                    _ = applyAutocompleteReplacement(replacement, range: range)
+                ) { replacement, _ in
+                    _ = applyAutocompleteReplacement(
+                        replacement,
+                        expectedDismissKey: capturedDismissKey,
+                        expectedSessionKey: capturedSessionKey
+                    )
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -407,8 +416,19 @@ struct GlassChatComposer: View {
                     .focusEffectDisabled()
                     .focused($textFieldFocused).accessibilityIdentifier("chat-composer-input")
                     .composerImagePasteMonitor(isActive: textFieldFocused) { pasteComposerImages() }
-                    .onChange(of: textFieldFocused) { _, value in isComposerFocused.wrappedValue = value }
+                    .onChange(of: textFieldFocused) { _, value in
+                        isComposerFocused.wrappedValue = value
+                        #if canImport(AppKit)
+                        if value { syncMacCaretSelection(for: scene.composerText) }
+                        #endif
+                    }
                     .onChange(of: isComposerFocused.wrappedValue) { _, value in textFieldFocused = value }
+                    #if canImport(AppKit)
+                    .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { note in
+                        guard textFieldFocused, let textView = note.object as? NSTextView else { return }
+                        syncMacCaretSelection(for: scene.composerText, expectedTextView: textView)
+                    }
+                    #endif
                     .lineLimit(textLineLimit)
                     .frame(minHeight: isCapsule ? 44 : textMinHeight, alignment: .topLeading)
                     .font(.body)
@@ -481,7 +501,9 @@ struct GlassChatComposer: View {
                             )
                             return .handled
                         }
-                        if !hasMarkedText {
+                        if !hasMarkedText,
+                           !press.modifiers.contains(.shift),
+                           !press.modifiers.contains(.option) {
                             syncMacCaretSelection(for: scene.composerText)
                             if applyCompletion() { return .handled }
                         }
@@ -541,6 +563,16 @@ struct GlassChatComposer: View {
                     }
                     .onChange(of: isComposerFocused.wrappedValue) { _, focused in
                         dismissedAutocompleteKey = ComposerAutocompletePolicy.dismissedKey(afterFocusChange: focused, current: dismissedAutocompleteKey)
+                    }
+                    .onChange(of: scene.activeSessionKey) { _, _ in
+                        releasePostSendCardHold()
+                        dismissedAutocompleteKey = nil
+                        composerCaretSelection = .endOfText
+                        #if canImport(UIKit)
+                        compositionCommitter.pendingSelectionUTF16Offset = nil
+                        #else
+                        macCaretRestoreGeneration &+= 1
+                        #endif
                     }
                     .onChange(of: isKeyboardActive) { oldValue, newValue in
                         if HCComposerPostSendHoldPolicy.shouldReleaseHold(

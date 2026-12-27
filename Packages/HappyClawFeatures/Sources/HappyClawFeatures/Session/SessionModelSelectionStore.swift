@@ -299,14 +299,16 @@ public final class SessionModelSelectionStore {
                 model: option.model,
                 effort: chosenEffort
             )
-            guard scope.isActive, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
+            guard !scope.isClosed, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
             applyModelSelectionState(updated, workspaceJid: wsJid, sessionKey: key)
+            guard scope.isActive else { return false }
             showToast("已切换至 \(effectiveName)")
             return true
         } catch {
-            guard scope.isActive, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
+            guard !scope.isClosed, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
             modelSelectionBySessionKey[key] = previousSelection
             modelSummaryBySessionKey[key] = previousSummary
+            guard scope.isActive else { return false }
             modelUpdateError = error.localizedDescription
             onChatError(error.localizedDescription)
             showToast("模型设置失败：\(error.localizedDescription)")
@@ -397,14 +399,16 @@ public final class SessionModelSelectionStore {
                 model: targetModel,
                 effort: effort
             )
-            guard scope.isActive, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
+            guard !scope.isClosed, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
             applyModelSelectionState(updated, workspaceJid: wsJid, sessionKey: key)
+            guard scope.isActive else { return false }
             showToast("推理强度已切换为 \(effort)")
             return true
         } catch {
-            guard scope.isActive, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
+            guard !scope.isClosed, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
             modelSelectionBySessionKey[key] = previousSelection
             modelSummaryBySessionKey[key] = previousSummary
+            guard scope.isActive else { return false }
             modelUpdateError = error.localizedDescription
             onChatError(error.localizedDescription)
             showToast("切换推理强度失败：\(error.localizedDescription)")
@@ -433,14 +437,16 @@ public final class SessionModelSelectionStore {
                 model: nil,
                 effort: nil
             )
-            guard scope.isActive, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
+            guard !scope.isClosed, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
             applyModelSelectionState(updated, workspaceJid: wsJid, sessionKey: key)
+            guard scope.isActive else { return false }
             showToast("已恢复默认模型")
             return true
         } catch {
-            guard scope.isActive, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
+            guard !scope.isClosed, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
             modelSelectionBySessionKey[key] = baseline.selection
             modelSummaryBySessionKey[key] = baseline.summary
+            guard scope.isActive else { return false }
             modelUpdateError = error.localizedDescription
             showToast("模型设置失败：\(error.localizedDescription)")
             return false

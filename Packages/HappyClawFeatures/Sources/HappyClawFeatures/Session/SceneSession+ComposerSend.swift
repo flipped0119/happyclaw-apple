@@ -410,7 +410,8 @@ extension SceneSession {
     /// and removes the chip from `composerPastedBlocks`.
     @discardableResult
     public func expandPastedTextBlockToComposer(id: UUID) -> Bool {
-        guard let index = composerPastedBlocks.firstIndex(where: { $0.id == id }) else {
+        guard !isSubmittingDraft,
+              let index = composerPastedBlocks.firstIndex(where: { $0.id == id }) else {
             return false
         }
         let block = composerPastedBlocks[index]

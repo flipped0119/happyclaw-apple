@@ -116,6 +116,35 @@ struct ComposerAlmaUXPolicyTests {
         #expect(Trigger.applying(replacement: "", to: "", range: slash.range) == nil)
     }
 
+    @Test func reDetectingReplacementRejectsMutatedUnicodeDraftAndStaleRange() throws {
+        let original = "请检查 @read 然后总结"
+        let offset = "请检查 @read".utf16.count
+        let trigger = try #require(Trigger.detect(in: original, selection: .caret(utf16Offset: offset)))
+        // Matching live draft & selection succeeds.
+        let ok = try #require(Trigger.applying(
+            replacement: "@\"README.md\" ",
+            to: original,
+            selection: .caret(utf16Offset: offset),
+            expectedDismissKey: trigger.dismissKey
+        ))
+        #expect(ok.text == "请检查 @\"README.md\" 然后总结")
+
+        // Same-length or longer Unicode mutation changes token before replacement executes -> rejected cleanly.
+        let mutated = "😀😀 @other 然后总结"
+        #expect(Trigger.applying(
+            replacement: "@\"README.md\" ",
+            to: mutated,
+            selection: .caret(utf16Offset: offset),
+            expectedDismissKey: trigger.dismissKey
+        ) == nil)
+
+        // Direct range call with an index that splits a multi-byte scalar boundary in another string returns nil instead of trapping.
+        let ascii = "abcdef"
+        let midRange = ascii.index(ascii.startIndex, offsetBy: 1)..<ascii.index(ascii.startIndex, offsetBy: 3)
+        let emojiTarget = "😀😀"
+        #expect(Trigger.applying(replacement: "x", to: emojiTarget, range: midRange) == nil)
+    }
+
     @Test func returnAndTab() {
         var context = Shortcut.Context()
         #expect(Shortcut.resolve(key: .commandReturn, context: context) == .ignore)

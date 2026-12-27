@@ -86,7 +86,7 @@ public final class ChatOutboxCoordinator {
         }
         let wsJid = resolvedWorkspaceJid, sid = resolvedSessionId
         let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
-        let effectiveFollowUpMode = mode ?? (store.activeReducer.isStreaming ? store.composerFollowUpMode : .queue)
+        let effectiveFollowUpMode = mode ?? (store.isSessionRunning(workspaceJid: wsJid, sessionId: sid) ? store.composerFollowUpMode : .queue)
         if text == "/clear", pendingAttachments.isEmpty { store.contextResetTarget = key; return false }
         guard !store.sendingSessionKeys.contains(key), !store.stagingSessionKeys.contains(key) else {
             store.showToast("此会话正在发送消息，请稍后重试"); return false

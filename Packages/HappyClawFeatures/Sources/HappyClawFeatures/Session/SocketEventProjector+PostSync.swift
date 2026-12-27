@@ -25,11 +25,12 @@ extension SocketEventProjector {
 
         // Keep only the fetch fences across suspension, so the task cannot keep its store alive.
         @MainActor
-        func beginFetch(_ store: AppStore?) -> (UInt64, ThreadStateLedger.FetchTicket)? {
+        func beginFetch(_ store: AppStore?) -> (UInt64, ThreadStateLedger.FetchTicket, UInt64)? {
             guard let store, scope.isActive, store.apiClient === client else { return nil }
             let generation = store.currentLiveMessageGen(for: chatJid)
             let ticket = store.sharedData.threadLedger.beginFetch(for: chatJid, at: store.now())
-            return (generation, ticket)
+            let followUpRev = store.sharedData.threadLedger.followUpRevision(for: chatJid)
+            return (generation, ticket, followUpRev)
         }
 
         @MainActor
@@ -46,8 +47,9 @@ extension SocketEventProjector {
         }
 
         @MainActor
-        func applyFollowUps(_ rawItems: [QueuedFollowUp]?, to store: AppStore?) {
-            guard let store, let rawItems, scope.isActive, store.apiClient === client else { return }
+        func applyFollowUps(_ rawItems: [QueuedFollowUp]?, to store: AppStore?, startedAtFollowUpRev: UInt64) {
+            guard let store, let rawItems, scope.isActive, store.apiClient === client,
+                  store.sharedData.threadLedger.followUpRevision(for: chatJid) == startedAtFollowUpRev else { return }
             store.followUpsBySessionKey[chatJid] = store.keepingAcceptedPromotions(rawItems, chatJid: chatJid)
             SocketEventProjector(store: store).syncFollowUpContentIntoMessages(chatJid: chatJid, items: store.followUpsBySessionKey[chatJid] ?? [])
         }
@@ -68,14 +70,14 @@ extension SocketEventProjector {
         let pass0TaskId = UUID()
         let pass0Task = store.taskScope.spawn { [weak store = self.store] in
             defer { store?.socketSyncTasks.removeValue(forKey: pass0TaskId) }
-            guard let (pass0LiveGen, pass0Ticket) = beginFetch(store) else { return }
+            guard let (pass0LiveGen, pass0Ticket, pass0FollowUpRev) = beginFetch(store) else { return }
 
             async let pageTask = try? client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid)
             async let followUpsTask = try? client.fetchFollowUps(chatJid: chatJid)
             async let contextTask = try? client.fetchContextUsage(workspaceJid: wsJid, sessionId: sid)
 
             applyMessagesPage(await pageTask, to: store, startedAtLiveGen: pass0LiveGen, ticket: pass0Ticket)
-            applyFollowUps(await followUpsTask, to: store)
+            applyFollowUps(await followUpsTask, to: store, startedAtFollowUpRev: pass0FollowUpRev)
             if let ctx = await contextTask, let store, scope.isActive, store.apiClient === client {
                 store.contextUsageBySessionKey[chatJid] = ctx
             }
@@ -99,12 +101,12 @@ extension SocketEventProjector {
             for delay in delays {
                 try? await Task.sleep(for: delay)
                 guard scope.isActive, store?.apiClient === client, !isSettled(store),
-                      let (retryLiveGen, retryTicket) = beginFetch(store) else { return }
+                      let (retryLiveGen, retryTicket, retryFollowUpRev) = beginFetch(store) else { return }
 
                 async let retryPage = try? client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid)
                 async let retryFollowUps = try? client.fetchFollowUps(chatJid: chatJid)
                 applyMessagesPage(await retryPage, to: store, startedAtLiveGen: retryLiveGen, ticket: retryTicket)
-                applyFollowUps(await retryFollowUps, to: store)
+                applyFollowUps(await retryFollowUps, to: store, startedAtFollowUpRev: retryFollowUpRev)
                 if isSettled(store) { return }
             }
         }

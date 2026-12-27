@@ -70,6 +70,20 @@ enum ComposerAutocompleteTrigger: Equatable {
     ) -> HCComposerAutocompleteTrigger.ReplacementResult? {
         HCComposerAutocompleteTrigger.applying(replacement: replacement, to: text, range: range)
     }
+
+    static func applying(
+        replacement: String,
+        to text: String,
+        selection: HCComposerCaretSelection,
+        expectedDismissKey: String
+    ) -> HCComposerAutocompleteTrigger.ReplacementResult? {
+        HCComposerAutocompleteTrigger.applying(
+            replacement: replacement,
+            to: text,
+            selection: selection,
+            expectedDismissKey: expectedDismissKey
+        )
+    }
 }
 
 struct ComposerSlashOption: Identifiable, Equatable {

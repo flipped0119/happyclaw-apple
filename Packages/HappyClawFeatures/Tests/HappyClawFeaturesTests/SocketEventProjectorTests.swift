@@ -240,4 +240,86 @@ struct SocketEventProjectorTests {
         #expect(store.contextUsageBySessionKey[key]?.usedTokens == 123)
         #expect(store.socketSyncTasks.isEmpty)
     }
+
+    @Test func mismatchedSessionEchoNeverAcknowledgesOtherSessionsOutbox() throws {
+        let store = try makeStore()
+        let projector = SocketEventProjector(store: store)
+        let sessionA = "web:main#agent:session-a"
+        let sessionB = "web:main#agent:session-b"
+        let pending = PendingOutgoingMessage(
+            id: "cid-shared",
+            sessionKey: sessionA,
+            content: "hello from A",
+            attachments: [],
+            mode: .queue,
+            timestamp: "2026-12-01T12:00:00Z",
+            createdAt: Date(timeIntervalSince1970: 1_764_590_400),
+            isSending: false
+        )
+        store.pendingOutgoing[pending.id] = pending
+
+        let foreignEcho = ChatMessage(
+            id: "srv-b-1",
+            chatJid: sessionB,
+            sender: "u1",
+            senderName: "User",
+            content: "hello from B",
+            timestamp: "2026-12-01T12:00:01Z",
+            isFromMe: false,
+            clientMessageId: pending.id
+        )
+        projector.reconcileIncomingMessage(foreignEcho, in: sessionB)
+        #expect(store.pendingOutgoing[pending.id]?.sessionKey == sessionA)
+    }
+
+    @Test func staleFollowUpRestResponseDoesNotOverwriteNewerSocketUpdate() async throws {
+        let transport = StubHTTPTransport()
+        let store = try makeStore(transport: transport)
+        store.completionSyncDelays = []
+        let projector = SocketEventProjector(store: store)
+
+        let existing = ChatMessage(
+            id: "fu-1",
+            chatJid: key,
+            sender: "u1",
+            senderName: "User",
+            content: "old queued text",
+            timestamp: "2026-12-01T12:00:00Z",
+            isFromMe: false,
+            deliveryStatus: "queued"
+        )
+        store.messagesBySessionKey[key] = [existing]
+        store.followUpsBySessionKey[key] = [
+            QueuedFollowUp(id: "fu-1", chatJid: key, sender: "u1", senderName: "User", content: "old queued text", timestamp: "2026-12-01T12:00:00Z", deliveryStatus: "queued")
+        ]
+
+        let deliverNewerSocketUpdate: @MainActor @Sendable () -> Void = { [weak store] in
+            guard let store else { return }
+            let transition = FollowUpTransition(id: "fu-1", deliveryStatus: "released", deliveryUpdatedAt: "2026-12-01T12:00:05Z", deliveryRunId: "run-2")
+            SocketEventProjector(store: store).applyCommittedSocketEvent(.followUpUpdate(chatJid: key, items: [], transition: transition))
+        }
+
+        transport.statusBodyHandler = { request in
+            switch request.url?.lastPathComponent {
+            case "messages":
+                return (200, #"{"messages":[],"hasMore":false}"#)
+            case "follow-ups":
+                await deliverNewerSocketUpdate()
+                return (200, #"{"items":[{"id":"fu-1","content":"old queued text","delivery_status":"queued"}]}"#)
+            case "context-usage":
+                return (200, #"{"usedTokens":99}"#)
+            default:
+                return (404, "{}")
+            }
+        }
+
+        projector.schedulePostCompletionSync(for: key)
+        let passZero = try #require(store.socketSyncTasks.values.first)
+        let retryTask = try #require(store.postCompletionRetryTasksBySessionKey[key])
+        await passZero.value
+        await retryTask.value
+
+        #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
+        #expect(store.messagesBySessionKey[key]?.first(where: { $0.id == "fu-1" })?.deliveryStatus == "released")
+    }
 }

@@ -54,15 +54,29 @@ extension GlassChatComposer {
         let options = ComposerAutocompleteOverlay.choices(trigger: trigger, store: store, scene: scene)
         guard options.indices.contains(autocompleteSelection) else { return false }
         HCHaptics.light()
-        return applyAutocompleteReplacement(options[autocompleteSelection].replacement, range: trigger.range)
+        return applyAutocompleteReplacement(
+            options[autocompleteSelection].replacement,
+            expectedDismissKey: trigger.dismissKey,
+            expectedSessionKey: scene.activeSessionKey
+        )
     }
 
     @discardableResult
-    func applyAutocompleteReplacement(_ replacement: String, range: Range<String.Index>) -> Bool {
+    func applyAutocompleteReplacement(
+        _ replacement: String,
+        expectedDismissKey: String,
+        expectedSessionKey: String?
+    ) -> Bool {
+        guard scene.activeSessionKey == expectedSessionKey else { return false }
+        #if !canImport(UIKit) && canImport(AppKit)
+        syncMacCaretSelection(for: scene.composerText)
+        let originTextView = NSApp.keyWindow?.firstResponder as? NSTextView
+        #endif
         guard let applied = ComposerAutocompleteTrigger.applying(
             replacement: replacement,
             to: scene.composerText,
-            range: range
+            selection: composerCaretSelection,
+            expectedDismissKey: expectedDismissKey
         ) else {
             return false
         }
@@ -72,19 +86,30 @@ extension GlassChatComposer {
             ? .caret(utf16Offset: applied.cursorUTF16Offset)
             : .endOfText
         #else
-        composerCaretSelection = .endOfText
+        composerCaretSelection = HCComposerAutocompleteTrigger.containsTriggerCandidate(applied.text)
+            ? .caret(utf16Offset: applied.cursorUTF16Offset)
+            : .endOfText
         #endif
         scene.composerText = applied.text
         dismissedAutocompleteKey = nil
-        #if canImport(AppKit)
+        #if !canImport(UIKit) && canImport(AppKit)
+        macCaretRestoreGeneration &+= 1
+        let restoreGeneration = macCaretRestoreGeneration
         let targetOffset = applied.cursorUTF16Offset
-        Task { @MainActor in
-            guard let textView = NSApp.keyWindow?.firstResponder as? NSTextView else { return }
-            let clamped = min(max(0, targetOffset), (textView.string as NSString).length)
-            textView.setSelectedRange(NSRange(location: clamped, length: 0))
-            if HCComposerAutocompleteTrigger.containsTriggerCandidate(textView.string) {
-                composerCaretSelection = .caret(utf16Offset: clamped)
-            }
+        let expectedText = applied.text
+        let originSessionKey = scene.activeSessionKey
+        Task { @MainActor [weak originTextView] in
+            guard macCaretRestoreGeneration == restoreGeneration,
+                  scene.activeSessionKey == originSessionKey,
+                  scene.composerText == expectedText,
+                  let originTextView,
+                  NSApp.keyWindow?.firstResponder as? NSTextView === originTextView,
+                  originTextView.string == expectedText else { return }
+            let clamped = min(max(0, targetOffset), (originTextView.string as NSString).length)
+            originTextView.setSelectedRange(NSRange(location: clamped, length: 0))
+            composerCaretSelection = HCComposerAutocompleteTrigger.containsTriggerCandidate(originTextView.string)
+                ? .caret(utf16Offset: clamped)
+                : .endOfText
         }
         #endif
         return true

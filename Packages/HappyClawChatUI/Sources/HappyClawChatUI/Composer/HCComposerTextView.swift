@@ -117,6 +117,7 @@ public struct HCComposerTextView: UIViewRepresentable {
         context.coordinator.parent = self
         if !isFocused { context.coordinator.pendingEndEditingSync = false }
         compositionCommitter?.view = view
+        var didApplyExternalText = false
         switch HCComposerIMEPolicy.externalUpdate(
             boundText: text,
             fieldText: view.text ?? "",
@@ -133,17 +134,21 @@ public struct HCComposerTextView: UIViewRepresentable {
             if discardComposition { view.unmarkText() }
             view.text = text
             context.coordinator.isApplyingExternalText = false
+            didApplyExternalText = true
         }
         context.coordinator.lastSyncedText = text
         if let offset = compositionCommitter?.consumePendingSelectionUTF16Offset() {
             let currentText = view.text ?? ""
             let clamped = min(max(0, offset), currentText.utf16.count)
+            context.coordinator.cancelPendingExternalSelectionSync()
             context.coordinator.isApplyingExternalText = true
             view.selectedRange = NSRange(location: clamped, length: 0)
             context.coordinator.lastReportedSelection = HCComposerAutocompleteTrigger.containsTriggerCandidate(currentText)
                 ? .caret(utf16Offset: clamped) : .endOfText
             context.coordinator.isApplyingExternalText = false
             if view.isScrollEnabled { context.coordinator.scrollCaretToVisible(view) }
+        } else if didApplyExternalText {
+            context.coordinator.scheduleExternalSelectionSync(view)
         }
         if context.coordinator.appliedTextColor != textColor {
             view.textColor = UIColor(textColor)
@@ -210,6 +215,7 @@ public struct HCComposerTextView: UIViewRepresentable {
         public var lastSyncedText = ""
         public var isApplyingExternalText = false
         public var lastReportedSelection: HCComposerCaretSelection = .endOfText
+        private var externalSelectionSyncGeneration: UInt64 = 0
         fileprivate var appliedTextColor: Color?
         fileprivate var appliedPlaceholderColor: Color?
         /// Prevents synchronous redraws during `resignFirstResponder()` from bouncing focus back
@@ -277,7 +283,24 @@ public struct HCComposerTextView: UIViewRepresentable {
 
         public func textViewDidChangeSelection(_ textView: UITextView) {
             guard !isApplyingExternalText else { return }
+            externalSelectionSyncGeneration &+= 1
             syncSelectionIfNeeded(textView)
+        }
+
+        fileprivate func cancelPendingExternalSelectionSync() {
+            externalSelectionSyncGeneration &+= 1
+        }
+
+        fileprivate func scheduleExternalSelectionSync(_ view: UITextView) {
+            externalSelectionSyncGeneration &+= 1
+            let generation = externalSelectionSyncGeneration
+            let expectedText = view.text ?? ""
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self, let view,
+                      self.externalSelectionSyncGeneration == generation,
+                      (view.text ?? "") == expectedText else { return }
+                self.syncSelectionIfNeeded(view)
+            }
         }
 
         private func syncSelectionIfNeeded(_ textView: UITextView) {

@@ -139,6 +139,7 @@ struct SocketEventProjector {
                 queued.removeAll { $0.id == messageId }
                 store.followUpsBySessionKey[chatJid] = queued
             }
+            store.sharedData.threadLedger.bumpFollowUpRevision(for: chatJid)
         case let .messageTrace(chatJid, messageId, turnId):
             scheduleSocketSyncTask { [weak store = self.store] in
                 guard let store, scope.isActive else { return }
@@ -262,6 +263,7 @@ struct SocketEventProjector {
             )
             store.reducerBySessionKey[chatJid] = reducer
         case let .followUpUpdate(chatJid, items, transition):
+            store.sharedData.threadLedger.bumpFollowUpRevision(for: chatJid)
             store.followUpsBySessionKey[chatJid] = store.keepingAcceptedPromotions(items, chatJid: chatJid)
             if let transition {
                 applyFollowUpTransitionToMessages(chatJid: chatJid, transition: transition)

@@ -99,15 +99,30 @@ public enum HCComposerAutocompleteTrigger: Equatable, Sendable {
     }
 
     public static func applying(
+        replacement: String,
+        to text: String,
+        selection: HCComposerCaretSelection,
+        expectedDismissKey: String
+    ) -> ReplacementResult? {
+        guard let fresh = detect(in: text, selection: selection),
+              fresh.dismissKey == expectedDismissKey else { return nil }
+        return applying(replacement: replacement, to: text, range: fresh.range)
+    }
+
+    public static func applying(
         replacement: String, to text: String, range: Range<String.Index>
     ) -> ReplacementResult? {
         guard range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex,
-              range.lowerBound <= range.upperBound else { return nil }
-        let reuseSpace = replacement.hasSuffix(" ") && range.upperBound < text.endIndex && text[range.upperBound] == " "
+              range.lowerBound <= range.upperBound,
+              let lower = String.Index(range.lowerBound, within: text),
+              let upper = String.Index(range.upperBound, within: text),
+              lower == range.lowerBound, upper == range.upperBound else { return nil }
+        let safeRange = lower..<upper
+        let reuseSpace = replacement.hasSuffix(" ") && safeRange.upperBound < text.endIndex && text[safeRange.upperBound] == " "
         let effectiveReplacement = reuseSpace ? String(replacement.dropLast()) : replacement
-        let cursor = text[..<range.lowerBound].utf16.count + effectiveReplacement.utf16.count + (reuseSpace ? 1 : 0)
+        let cursor = text[..<safeRange.lowerBound].utf16.count + effectiveReplacement.utf16.count + (reuseSpace ? 1 : 0)
         var updated = text
-        updated.replaceSubrange(range, with: effectiveReplacement)
+        updated.replaceSubrange(safeRange, with: effectiveReplacement)
         return ReplacementResult(text: updated, cursorUTF16Offset: min(cursor, updated.utf16.count))
     }
 }

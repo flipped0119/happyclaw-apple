@@ -69,7 +69,7 @@ extension ChatOutboxCoordinator {
         cancelOutboxRetryTask(for: sessionKey)
         guard let current = store.pendingOutgoing[pendingId],
               current.canAutoRetry,
-              current.autoRetryCount < store.outboxRetryDelays.count else { return }
+              store.outboxRetryDelays.indices.contains(current.autoRetryCount) else { return }
         let delay = error.map { HappyClawAPIClient.retryDelay(for: $0, fallback: store.outboxRetryDelays[current.autoRetryCount]) } ?? store.outboxRetryDelays[current.autoRetryCount]
         store.pendingOutgoing[pendingId]?.autoRetryCount += 1
         store.pendingOutgoing[pendingId]?.isWaitingAutoRetry = true

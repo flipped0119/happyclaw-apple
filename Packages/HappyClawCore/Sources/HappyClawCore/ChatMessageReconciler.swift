@@ -310,7 +310,7 @@ public enum ChatMessageReconciler: Sendable {
                 list[index] = mergeMessage(incoming: message, existing: list[index])
             } else {
                 if let id = message.clientMessageId, !id.isEmpty {
-                    if pendingOutgoing[id] != nil {
+                    if pendingOutgoing[id]?.sessionKey == sessionKey, message.chatJid == sessionKey {
                         action = .acknowledge(clientMessageId: id)
                     }
                 } else if let id = PendingOutgoingMessage.matchUntaggedEcho(

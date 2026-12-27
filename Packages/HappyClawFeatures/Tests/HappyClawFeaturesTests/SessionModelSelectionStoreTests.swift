@@ -51,11 +51,13 @@ private struct Reply: Sendable {
     let status: Int
     let body: String
     let gate: RequestGate?
+    let cancelThrows: Bool
 
-    init(_ body: String, status: Int = 200, gate: RequestGate? = nil) {
+    init(_ body: String, status: Int = 200, gate: RequestGate? = nil, cancelThrows: Bool = false) {
         self.status = status
         self.body = body
         self.gate = gate
+        self.cancelThrows = cancelThrows
     }
 
     static func failure(_ message: String = "denied", gate: RequestGate? = nil) -> Reply {
@@ -86,6 +88,7 @@ private final class Fixture {
                 throw URLError(.badServerResponse)
             }
             await reply.gate?.pause()
+            if reply.cancelThrows { try Task.checkCancellation() }
             return StubHTTPTransport.response(for: request, status: reply.status, body: reply.body)
         }
         let url = try #require(URL(string: "https://example.invalid"))
@@ -501,5 +504,45 @@ struct SessionModelSelectionStoreTests {
         #expect(app.platformToast == "已恢复默认模型")
         #expect(app.modelUpdateError == nil)
         await app.taskScope.cancelAllAndWait()
+    }
+
+    @Test func cancelledOptimisticModelAndEffortMutationsRollBack() async throws {
+        let modelGate = RequestGate()
+        let effortGate = RequestGate()
+        let f = try Fixture([
+            Reply(initialJSON),
+            Reply(confirmed("a"), gate: modelGate, cancelThrows: true),
+            Reply(confirmed("original", effort: "high"), gate: effortGate, cancelThrows: true)
+        ])
+        let store = f.store
+        await store.loadActiveModelSelection()
+        #expect(store.modelSummaryBySessionKey[sessionKey]?.model == "original")
+        #expect(store.modelSummaryBySessionKey[sessionKey]?.effort == "medium")
+
+        let modelTask = Task { await store.selectModel(option("a")) }
+        await modelGate.waitForRequest()
+        #expect(store.modelSelectionBySessionKey[sessionKey]?.selectedModel == "a")
+        modelTask.cancel()
+        modelGate.resume()
+        let modelResult = await modelTask.value
+        #expect(!modelResult)
+        #expect(store.modelSelectionBySessionKey[sessionKey]?.effectiveModel == "original")
+        #expect(store.modelSummaryBySessionKey[sessionKey]?.model == "original")
+        #expect(!store.isUpdatingModelSelection)
+        #expect(f.toasts.isEmpty)
+        #expect(f.chatErrors.isEmpty)
+
+        let effortTask = Task { await store.selectEffort("high") }
+        await effortGate.waitForRequest()
+        #expect(store.modelSelectionBySessionKey[sessionKey]?.selectedEffort == "high")
+        effortTask.cancel()
+        effortGate.resume()
+        let effortResult = await effortTask.value
+        #expect(!effortResult)
+        #expect(store.modelSelectionBySessionKey[sessionKey]?.effectiveEffort == "medium")
+        #expect(store.modelSummaryBySessionKey[sessionKey]?.effort == "medium")
+        #expect(!store.isUpdatingModelSelection)
+        #expect(f.toasts.isEmpty)
+        #expect(f.chatErrors.isEmpty)
     }
 }

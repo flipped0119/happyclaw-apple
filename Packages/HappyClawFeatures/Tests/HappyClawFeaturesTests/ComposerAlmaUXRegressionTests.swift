@@ -231,13 +231,11 @@ struct ComposerAlmaUXRegressionTests {
     func postSendDraftClearMaintainsCardContinuity() async throws {
         try await withHarness { h in
             transport.responseHandler = { req in
-                let resp = HTTPURLResponse(
-                    url: req.url!,
-                    statusCode: 200,
-                    httpVersion: "HTTP/1.1",
-                    headerFields: ["Content-Type": "application/json"]
-                )!
-                return (resp, Data(#"{"success":true,"message_id":"srv-alma-1","disposition":"started"}"#.utf8))
+                StubHTTPTransport.response(
+                    for: req,
+                    status: 200,
+                    body: #"{"success":true,"message_id":"srv-alma-1","disposition":"started"}"#
+                )
             }
 
             h.scene.composerText = "连续追问第一条"
@@ -273,6 +271,21 @@ struct ComposerAlmaUXRegressionTests {
                     holdingCardAfterSend: false
                 ) == .capsule
             )
+        }
+    }
+
+    @Test("Expanding a pasted block is rejected while a draft submission is in flight")
+    func expandPastedBlockBlockedDuringSubmission() async throws {
+        try await withHarness { h in
+            h.scene.composerText = "前言"
+            h.scene.addPastedTextBlock("line 1\nline 2\nline 3\nline 4\nline 5")
+            let block = try #require(h.scene.composerPastedBlocks.first)
+            let token = try #require(h.scene.beginDraftSubmission())
+            defer { h.scene.endDraftSubmission(token) }
+
+            #expect(!h.scene.expandPastedTextBlockToComposer(id: block.id))
+            #expect(h.scene.composerPastedBlocks.count == 1)
+            #expect(h.scene.composerText == "前言")
         }
     }
 }

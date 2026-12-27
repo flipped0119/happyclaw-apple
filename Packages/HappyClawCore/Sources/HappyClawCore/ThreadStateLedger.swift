@@ -57,6 +57,7 @@ public struct ThreadStateLedger: Sendable {
         var fetchSeq: UInt64 = 0
         var appliedSeq: UInt64 = 0
         var liveWriteSeq: UInt64 = 0
+        var followUpRev: UInt64 = 0
         var entryFence: Date?
         var hasAuthoritativeFetch: Bool = false
     }
@@ -88,6 +89,16 @@ public struct ThreadStateLedger: Sendable {
 
     public func entryFence(for sessionKey: String) -> Date? {
         sessions[sessionKey]?.entryFence
+    }
+
+    public func followUpRevision(for sessionKey: String) -> UInt64 {
+        sessions[sessionKey]?.followUpRev ?? 0
+    }
+
+    public mutating func bumpFollowUpRevision(for sessionKey: String) {
+        var state = sessions[sessionKey] ?? SessionState()
+        state.followUpRev &+= 1
+        sessions[sessionKey] = state
     }
 
     public func appliedFetchSeq(for sessionKey: String) -> UInt64 {
