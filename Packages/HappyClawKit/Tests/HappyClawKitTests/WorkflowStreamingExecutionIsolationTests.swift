@@ -451,4 +451,88 @@ struct WorkflowStreamingExecutionIsolationTests {
         )
         #expect(rPatchTerm.workflowRuns.first?.status == "completed")
     }
+
+    @Test("Matching canonical/provisional and canonical/incoming executions reconcile startTime without self-retirement")
+    func matchingExecutionsReconcileStartTimeWithoutSelfRetirement() {
+        // Case 1a: Canonical A@6000 (synthesized) + provisional A@2000 + distinct newer C@5000 ->
+        // reconciles A to 2000, promotes C@5000, retires A at 2000.
+        var rCanonProvNewerC = StreamTurnReducer()
+        rCanonProvNewerC.workflowRuns = [
+            WorkflowRunSnapshot(taskId: "wf-cp", runId: "exec-A", summary: "A synth", status: "running", startTime: 6_000),
+            WorkflowRunSnapshot(taskId: "tu-cp", runId: "exec-A", summary: "A prov", status: "running", startTime: 2_000, toolUseId: "tu-cp"),
+        ]
+        rCanonProvNewerC.apply(
+            StreamEventPayload(
+                eventType: "task_start", toolUseId: "tu-cp", taskId: "wf-cp", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-cp", runId: "exec-C", summary: "C newer", status: "running", startTime: 5_000, toolUseId: "tu-cp")
+            ),
+            nowMs: 6_500
+        )
+        #expect(rCanonProvNewerC.workflowRuns.count == 1)
+        #expect(rCanonProvNewerC.workflowRuns[0].runId == "exec-C")
+        #expect(rCanonProvNewerC.retiredWorkflowRunIds["exec-A"] == 2_000)
+
+        // Case 1b: Canonical A@6000 + provisional A@5000 + older C@1000 ->
+        // keeps A active (never retires exec-A!), rejects C, and accepts subsequent exec-A completion.
+        var rCanonProvOlderC = StreamTurnReducer()
+        rCanonProvOlderC.workflowRuns = [
+            WorkflowRunSnapshot(taskId: "wf-cpo", runId: "exec-A", summary: "A canon", status: "running", startTime: 6_000),
+            WorkflowRunSnapshot(taskId: "tu-cpo", runId: "exec-A", summary: "A prov", status: "running", startTime: 5_000, toolUseId: "tu-cpo"),
+        ]
+        rCanonProvOlderC.apply(
+            StreamEventPayload(
+                eventType: "task_notification", toolUseId: "tu-cpo", taskId: "wf-cpo", taskStatus: "failed", summary: "Old C",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-cpo", runId: "exec-C", summary: "Old C", status: "failed", startTime: 1_000, toolUseId: "tu-cpo")
+            ),
+            nowMs: 6_500
+        )
+        #expect(rCanonProvOlderC.workflowRuns.count == 1)
+        #expect(rCanonProvOlderC.workflowRuns[0].runId == "exec-A")
+        #expect(rCanonProvOlderC.workflowRuns[0].status == "running")
+        #expect(rCanonProvOlderC.retiredWorkflowRunIds["exec-A"] == nil)
+        #expect(rCanonProvOlderC.retiredWorkflowRunIds["exec-C"] == 1_000)
+        rCanonProvOlderC.apply(
+            StreamEventPayload(
+                eventType: "task_notification", taskId: "wf-cpo", taskStatus: "completed", summary: "A done",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-cpo", runId: "exec-A", summary: "A done", status: "completed", startTime: 5_000)
+            ),
+            nowMs: 7_000
+        )
+        #expect(rCanonProvOlderC.workflowRuns[0].status == "completed")
+
+        // Case 2: Canonical A@2000 + incoming A@6000 + provisional B@5000 ->
+        // promotes B, retires exec-A ONCE at reconciled 2000 (not 6000), so timestamp-less replay of exec-A
+        // on another alias tu-other fences tu-other at 2000 and allows distinct exec-D@5500 to reclaim tu-other.
+        var rCanonIncReconcile = StreamTurnReducer()
+        rCanonIncReconcile.workflowRuns = [
+            WorkflowRunSnapshot(taskId: "wf-ci", runId: "exec-A", summary: "A auth", status: "running", startTime: 2_000),
+            WorkflowRunSnapshot(taskId: "tu-ci", runId: "exec-B", summary: "B newest", status: "running", startTime: 5_000, toolUseId: "tu-ci"),
+        ]
+        rCanonIncReconcile.apply(
+            StreamEventPayload(
+                eventType: "task_notification", toolUseId: "tu-ci", taskId: "wf-ci", taskStatus: "failed", summary: "A late synth",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-ci", runId: "exec-A", summary: "A late", status: "failed", startTime: 6_000, toolUseId: "tu-ci")
+            ),
+            nowMs: 6_500
+        )
+        #expect(rCanonIncReconcile.workflowRuns.count == 1)
+        #expect(rCanonIncReconcile.workflowRuns[0].runId == "exec-B")
+        #expect(rCanonIncReconcile.retiredWorkflowRunIds["exec-A"] == 2_000)
+        rCanonIncReconcile.apply(
+            StreamEventPayload(
+                eventType: "task_notification", toolUseId: "tu-other", taskId: "wf-ci", taskStatus: "failed", summary: "A replay no ts",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-ci", runId: "exec-A", summary: "A replay", status: "failed", startTime: nil, toolUseId: "tu-other")
+            ),
+            nowMs: 6_600
+        )
+        #expect(rCanonIncReconcile.retiredWorkflowToolUseIds["tu-other"] == 2_000)
+        rCanonIncReconcile.apply(
+            StreamEventPayload(
+                eventType: "task_start", toolUseId: "tu-other", taskId: "tu-other", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "tu-other", runId: "exec-D", summary: "D reclaim", status: "running", startTime: 5_500, toolUseId: "tu-other")
+            ),
+            nowMs: 6_700
+        )
+        #expect(rCanonIncReconcile.workflowRuns.contains(where: { $0.runId == "exec-D" && $0.status == "running" }))
+    }
 }
