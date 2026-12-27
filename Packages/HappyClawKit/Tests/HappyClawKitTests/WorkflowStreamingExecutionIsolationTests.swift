@@ -322,9 +322,13 @@ struct WorkflowStreamingExecutionIsolationTests {
             ),
             nowMs: t0 + 1_000
         )
+        rStaleSnap.apply(
+            StreamEventPayload(eventType: "task_progress", taskId: "wf-int-new", summary: "Buffered before interrupt"),
+            nowMs: t0 + 2_200
+        )
         rStaleSnap.freezeForInterrupt(at: t0 + 2_500)
         // Snapshot requested at T2 = t0+2.0s (after T1=t0+1.0s workflow write, before T4=t0+2.5s interrupt)
-        // carrying BOTH existing wf-int-snap AND a newly discovered active wf-int-new -> both stay synthetically stopped
+        // carrying BOTH existing wf-int-snap AND newly discovered active wf-int-new (with buffered progress!) -> both stay stopped
         rStaleSnap.applySnapshot(
             StreamSnapshotPayload(
                 taskStates: [
@@ -386,6 +390,20 @@ struct WorkflowStreamingExecutionIsolationTests {
         #expect(syntheticDoesNotBeatAuthoritative.agents.first?.state == "done")
         #expect(syntheticDoesNotBeatAuthoritative.agents.first?.completedAt == t0 + 5_000)
         #expect(syntheticDoesNotBeatAuthoritative.agents.first?.inferredTerminalState == false)
+
+        // Reverse merge where existing authoritative run has an explicit terminal agent without agent-level completedAt
+        // must NOT inherit the incoming synthetic stop timestamp
+        let authoritativeWithExplicitAgent = WorkflowRunSnapshot(
+            taskId: "wf-dir", summary: "Done", status: "completed", completedAt: t0 + 5_000,
+            agents: [WorkflowAgentSnapshot(index: 0, label: "w1", agentId: "ag-1", state: "done", completedAt: nil)]
+        )
+        let reverseExplicit = WorkflowRunSnapshot.merge(
+            existing: authoritativeWithExplicitAgent, incoming: syntheticStop,
+            fallbackWorkflowName: nil, fallbackToolUseId: nil, nowMs: t0 + 6_000
+        )
+        #expect(reverseExplicit.agents.first?.state == "done")
+        #expect(reverseExplicit.agents.first?.completedAt == t0 + 5_000)
+        #expect(reverseExplicit.agents.first?.inferredTerminalState == false)
 
         // Single event carrying authoritative terminal workflowRun + stale running taskPatch keeps terminal status
         var rPatchTerm = StreamTurnReducer()

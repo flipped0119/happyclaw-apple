@@ -477,13 +477,18 @@ extension WorkflowRunSnapshot {
         let resolvedAgentCompletedAt: TimeInterval?
         if revivingExistingInferred {
             resolvedAgentCompletedAt = incoming.completedAt
-        } else if existing.inferredTerminalState && incomingWinsState && !incoming.inferredTerminalState {
-            // Explicit terminal agent update supersedes the synthetic interruption timestamp.
-            resolvedAgentCompletedAt = incoming.completedAt ?? authoritativeCompletedAt
+        } else if incomingWinsState {
+            if existing.inferredTerminalState && !incoming.inferredTerminalState {
+                resolvedAgentCompletedAt = incoming.completedAt ?? authoritativeCompletedAt
+            } else {
+                resolvedAgentCompletedAt = incoming.completedAt ?? existing.completedAt
+            }
         } else {
-            resolvedAgentCompletedAt = incomingWinsState
-                ? (incoming.completedAt ?? existing.completedAt)
-                : (existing.completedAt ?? incoming.completedAt)
+            if incoming.inferredTerminalState && !existing.inferredTerminalState {
+                resolvedAgentCompletedAt = existing.completedAt ?? authoritativeCompletedAt
+            } else {
+                resolvedAgentCompletedAt = existing.completedAt ?? incoming.completedAt
+            }
         }
 
         return WorkflowAgentSnapshot(

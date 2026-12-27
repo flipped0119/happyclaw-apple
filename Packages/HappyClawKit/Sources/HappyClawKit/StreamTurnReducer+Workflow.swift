@@ -317,11 +317,12 @@ extension StreamTurnReducer {
 
         let baseRunIsAuthoritativeTerminal = WorkflowRunSnapshot.isTerminalStatus(baseRun.status)
             && !baseRun.isSyntheticallySettled
+        let baseRunIsFrozenSynthetic = isInterrupted && baseRun.isSyntheticallySettled
         if let patch = event.taskPatch {
             if let mapped = WorkflowRunSnapshot.status(fromPatchStatus: patch.status),
-               !(((existingWasTerminal && !isDistinctExecution) || baseRunIsAuthoritativeTerminal)
+               !(((existingWasTerminal && !isDistinctExecution) || baseRunIsAuthoritativeTerminal || baseRunIsFrozenSynthetic)
                     && !WorkflowRunSnapshot.isTerminalStatus(mapped)) {
-                if baseRun.isSyntheticallySettled && WorkflowRunSnapshot.isActiveStatus(mapped) {
+                if !isInterrupted && baseRun.isSyntheticallySettled && WorkflowRunSnapshot.isActiveStatus(mapped) {
                     completedAt = nil
                 } else if baseRun.isSyntheticallySettled && WorkflowRunSnapshot.isTerminalStatus(mapped) && patch.endTime == nil {
                     completedAt = nowMs
@@ -367,9 +368,9 @@ extension StreamTurnReducer {
             }
             let incomingStatus = event.workflowRun?.status ?? ""
             if event.taskPatch?.status == nil
-                && (!WorkflowRunSnapshot.isTerminalStatus(status) || baseRun.isSyntheticallySettled)
+                && (!WorkflowRunSnapshot.isTerminalStatus(status) || (!isInterrupted && baseRun.isSyntheticallySettled))
                 && !WorkflowRunSnapshot.isTerminalStatus(incomingStatus) {
-                if baseRun.isSyntheticallySettled {
+                if !isInterrupted && baseRun.isSyntheticallySettled {
                     completedAt = nil
                 }
                 status = "running"
