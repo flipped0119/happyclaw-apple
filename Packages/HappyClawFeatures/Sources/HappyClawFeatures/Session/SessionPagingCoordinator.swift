@@ -369,6 +369,10 @@ enum SessionPagingCoordinator {
             store.sessionContentLoadsInFlight.remove(deletedKey)
             store.loadingMessageKeys.remove(deletedKey)
             store.modelSelectionRequestGenBySessionKey[deletedKey, default: 0] += 1
+            store.sharedData.modelSelectionRollbackBySessionKey.removeValue(forKey: deletedKey)
+            store.modelSelectionBySessionKey.removeValue(forKey: deletedKey)
+            store.modelSummaryBySessionKey.removeValue(forKey: deletedKey)
+            store.apiClient?.invalidateResponseCacheSoon(forMutationPath: "/follow-ups")
             store.markAuthoritativeMessageReconcile(for: deletedKey)
             store.sharedData.threadLedger.clearSession(deletedKey, at: store.now())
             store.messagesBySessionKey.removeValue(forKey: deletedKey)

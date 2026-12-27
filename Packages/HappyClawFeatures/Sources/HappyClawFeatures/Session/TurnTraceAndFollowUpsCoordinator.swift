@@ -232,8 +232,9 @@ enum TurnTraceAndFollowUpsCoordinator {
             actionEnded = true
             if !response.ok {
                 store.endFollowUpPromotion(promotionKey)
-                // Suppress optimistic rollback if a full WS broadcast, target-item deletion,
-                // authoritative REST reload, or session reset superseded this optimistic action.
+                // Suppress full rollback if superseded by a newer authoritative queue/deletion;
+                // for a superseded failed promotion, still clear the local `"promoting"` overlay
+                // so the row is not left permanently blocked while keeping newer server content.
                 if !wasSuperseded {
                     store.rollbackOptimisticFollowUp(
                         messageId: messageId,
@@ -242,6 +243,8 @@ enum TurnTraceAndFollowUpsCoordinator {
                         action: effectiveAction,
                         for: key
                     )
+                } else if effectiveAction == .steer || effectiveAction == .interruptAndRun {
+                    clearStuckPromotingOverlay(messageId: messageId, for: key, store: store)
                 }
                 await loadFollowUps(for: key, store: store)
                 guard scope.isActive,
@@ -267,11 +270,29 @@ enum TurnTraceAndFollowUpsCoordinator {
                     action: effectiveAction,
                     for: key
                 )
+            } else if effectiveAction == .steer || effectiveAction == .interruptAndRun {
+                clearStuckPromotingOverlay(messageId: messageId, for: key, store: store)
             }
             store.showToast(error.localizedDescription)
             await loadFollowUps(for: key, store: store)
-            guard scope.isActive else { return false }
+            guard scope.isActive,
+                  (store.sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return false }
             return false
         }
+    }
+
+    private static func clearStuckPromotingOverlay(messageId: String, for key: String, store: AppStore) {
+        guard var list = store.followUpsBySessionKey[key],
+              let idx = list.firstIndex(where: { $0.id == messageId && $0.deliveryStatus == "promoting" }) else {
+            return
+        }
+        let item = list[idx]
+        list[idx] = QueuedFollowUp(
+            id: item.id, chatJid: item.chatJid, sender: item.sender, senderName: item.senderName,
+            content: item.content, timestamp: item.timestamp,
+            deliveryStatus: "queued", deliveryMode: item.deliveryMode,
+            deliveryUpdatedAt: item.deliveryUpdatedAt, attachments: item.attachments
+        )
+        store.followUpsBySessionKey[key] = list
     }
 }

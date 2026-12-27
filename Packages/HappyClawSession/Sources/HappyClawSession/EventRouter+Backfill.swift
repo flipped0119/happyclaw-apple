@@ -248,10 +248,17 @@ extension EventRouter {
                 // Reconcile buffered mutations in frame order: a later deletion discards any
                 // earlier pending upsert for the same message so SQLite never executes deletion
                 // before upsert and resurrects deleted content.
-                for idx in replayBatches.indices where replayBatches[idx].sessionKey == chatJid {
-                    replayBatches[idx].messages.removeAll { $0.id == messageId }
+                replayBatches = replayBatches.compactMap { batch in
+                    guard batch.sessionKey == chatJid else { return batch }
+                    let filtered = batch.messages.filter { $0.id != messageId }
+                    guard !filtered.isEmpty else { return nil }
+                    return LocalMessageUpsert(
+                        sessionKey: batch.sessionKey,
+                        messages: filtered,
+                        coveredRange: batch.coveredRange,
+                        replaceAll: batch.replaceAll
+                    )
                 }
-                replayBatches.removeAll { $0.messages.isEmpty }
                 seenBufferedMessageIdsBySession[chatJid]?.remove(messageId)
                 replayDeletions.append(LocalMessageDeletion(sessionKey: chatJid, serverMessageId: messageId))
                 eventsToProject.append(frame.event)

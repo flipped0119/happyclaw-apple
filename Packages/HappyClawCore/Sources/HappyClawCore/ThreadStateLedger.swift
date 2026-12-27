@@ -233,6 +233,7 @@ public struct ThreadStateLedger: Sendable {
         state.appliedSeq = state.fetchSeq
         state.followUpFetchSeq &+= 1
         state.followUpAppliedSeq = state.followUpFetchSeq
+        state.activeFollowUpActions.removeAll()
         state.liveWrites.removeAll()
         state.pathDropped.removeAll()
         state.hasAuthoritativeFetch = true

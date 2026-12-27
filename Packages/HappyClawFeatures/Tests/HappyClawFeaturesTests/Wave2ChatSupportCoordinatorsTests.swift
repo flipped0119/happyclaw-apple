@@ -839,6 +839,49 @@ struct Wave2ChatSupportCoordinatorsTests {
         release3.continuation.finish()
         _ = await action3.value
         #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
+
+        // Session reset (`clearSession`) invalidates active follow-up action tokens (#3),
+        // and superseded failed promotion clears local `"promoting"` overlay while keeping newer server content (#4).
+        let clearTok = store.sharedData.threadLedger.beginFollowUpAction(for: key, messageId: "fu-ws-gone")
+        store.sharedData.threadLedger.clearSession(key, at: Date())
+        #expect(store.sharedData.threadLedger.endFollowUpAction(clearTok, for: key) == true)
+
+        let started4 = AsyncStream.makeStream(of: Void.self)
+        let release4 = AsyncStream.makeStream(of: Void.self)
+        defer { started4.continuation.finish(); release4.continuation.finish() }
+        store.followUpsBySessionKey[key] = [queued]
+        transport.statusBodyHandler = { request in
+            if request.httpMethod == "POST" {
+                started4.continuation.yield(())
+                for await _ in release4.stream { break }
+                return (500, #"{"error":"steer failed"}"#)
+            }
+            return (500, #"{"error":"reload failed"}"#)
+        }
+        let promoteTask = Task { await Traces.actOnFollowUp(messageId: "fu-ws-gone", action: .steer, sessionKey: key, store: store) }
+        let arrived4 = AsyncStream.makeStream(of: Bool.self)
+        let w4 = Task { var it = started4.stream.makeAsyncIterator(); arrived4.continuation.yield(await it.next() != nil) }
+        let t4 = DispatchWorkItem { arrived4.continuation.yield(false) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5), execute: t4)
+        var ait4 = arrived4.stream.makeAsyncIterator()
+        let ok4 = await ait4.next() ?? false
+        t4.cancel(); w4.cancel(); arrived4.continuation.finish()
+        try #require(ok4)
+
+        // Authoritative REST commit updates content while promotion is in flight (`keepingAcceptedPromotions` stamps `"promoting"`).
+        let restTicket = store.sharedData.threadLedger.beginFollowUpFetch(for: key)
+        let updatedQueued = QueuedFollowUp(
+            id: "fu-ws-gone", chatJid: key, sender: "u1", senderName: "Me",
+            content: "edited on server", timestamp: "2026-12-28T00:00:00Z",
+            deliveryStatus: "queued", deliveryMode: "queue"
+        )
+        SocketEventProjector(store: store).applyFetchedFollowUps([updatedQueued], ticket: restTicket, for: key)
+        #expect(store.followUpsBySessionKey[key]?.first?.deliveryStatus == "promoting")
+
+        release4.continuation.finish()
+        _ = await promoteTask.value
+        #expect(store.followUpsBySessionKey[key]?.first?.content == "edited on server")
+        #expect(store.followUpsBySessionKey[key]?.first?.deliveryStatus == "queued")
     }
 
     @Test func inFlightTurnTraceCannotRepopulateRemovedAndRecreatedSession() async throws {
@@ -868,15 +911,26 @@ struct Wave2ChatSupportCoordinatorsTests {
         t.cancel(); w.cancel(); arrived.continuation.finish()
         try #require(ok)
 
-        // Second explicit caller joins the in-flight trace task; after removal cancels it,
-        // neither the creator nor the secondary waiter may mark `turnTraceFailedKeys` (#5).
+        // Second explicit caller joins the in-flight trace task; pre-seed failed key so we can
+        // deterministically observe that `secondWaiter` entered the existing-task branch before removal (#6).
+        let cacheKey = store.turnTraceCacheKey(chatJid: sessionKey, turnId: "t-old")
+        store.turnTraceFailedKeys.insert(cacheKey)
         let secondWaiter = Task { await store.loadTurnTrace(for: msg, sessionKey: sessionKey) }
-        await Task.yield()
+        for _ in 0..<2_000 where store.turnTraceFailedKeys.contains(cacheKey) {
+            await Task.yield()
+        }
+        #expect(!store.turnTraceFailedKeys.contains(cacheKey))
+
+        // Also seed optimistic model-selection rollback baseline and verify WS removal clears it (#2).
+        store.sharedData.modelSelectionRollbackBySessionKey[sessionKey] = HCModelSelectionBaseline(
+            selection: nil, summary: nil
+        )
 
         let projector = SocketEventProjector(store: store)
         projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
             workspaceJid: wsJid, agentId: sid, status: "idle", resultSummary: "__removed__"
         )))
+        #expect(store.sharedData.modelSelectionRollbackBySessionKey[sessionKey] == nil)
         projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
             workspaceJid: wsJid, agentId: sid, status: "running", name: "Fresh"
         )))
