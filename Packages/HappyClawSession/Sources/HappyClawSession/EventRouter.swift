@@ -94,13 +94,37 @@ public final class EventRouter: AccountSessionEventRouterHook {
     }
 
     /// Monotonic revision bumped synchronously on every WS `agent_status` entering `EventRouter`
-    /// (before SQLite commit) so concurrent REST session upserts cannot overwrite a removal that
-    /// is still awaiting SQLite persistence.
+    /// (before SQLite commit) so concurrent REST session upserts cannot overwrite an in-flight or
+    /// recently completed removal. Completed records are retired once no active REST sync holds an
+    /// earlier revision.
     private var sessionMutationRevision: UInt64 = 0
-    var removedSessionRevisionByKey: [String: UInt64] = [:]
+    var pendingRemovalKeys: Set<String> = []
+    var completedRemovalRevisionByKey: [String: UInt64] = [:]
+    private var activeSessionSyncRevisions: [UUID: UInt64] = [:]
+    public var onBeforeSessionRemovalPersist: (@MainActor () -> Void)?
 
     public func currentSessionMutationRevision() -> UInt64 {
         sessionMutationRevision
+    }
+
+    public func beginSessionSyncRevision() -> (token: UUID, revision: UInt64) {
+        let token = UUID()
+        let rev = sessionMutationRevision
+        activeSessionSyncRevisions[token] = rev
+        return (token, rev)
+    }
+
+    public func endSessionSyncRevision(_ token: UUID) {
+        activeSessionSyncRevisions.removeValue(forKey: token)
+        pruneCompletedRemovalRevisions()
+    }
+
+    private func pruneCompletedRemovalRevisions() {
+        guard let minActive = activeSessionSyncRevisions.values.min() else {
+            completedRemovalRevisionByKey.removeAll(keepingCapacity: false)
+            return
+        }
+        completedRemovalRevisionByKey = completedRemovalRevisionByKey.filter { $0.value > minActive }
     }
 
     public init(
@@ -395,7 +419,8 @@ public final class EventRouter: AccountSessionEventRouterHook {
         }
 
         // Record WS `agent_status` removal/recreation BEFORE suspending on SQLite commit so any
-        // older REST snapshot completing concurrently cannot queue an upsert that resurrects it.
+        // REST snapshot (including one starting while SQLite is suspended) cannot resurrect it.
+        var pendingRemovalKeyForThisEvent: String?
         if case let .agentStatus(statusEvent) = event {
             sessionMutationRevision &+= 1
             let sessionKey = SessionAddress.runtimeJid(
@@ -403,9 +428,20 @@ public final class EventRouter: AccountSessionEventRouterHook {
                 sessionId: statusEvent.agentId
             )
             if statusEvent.isRemoved {
-                removedSessionRevisionByKey[sessionKey] = sessionMutationRevision
+                pendingRemovalKeys.insert(sessionKey)
+                pendingRemovalKeyForThisEvent = sessionKey
+                onBeforeSessionRemovalPersist?()
             } else {
-                removedSessionRevisionByKey.removeValue(forKey: sessionKey)
+                pendingRemovalKeys.remove(sessionKey)
+                completedRemovalRevisionByKey.removeValue(forKey: sessionKey)
+            }
+        }
+        defer {
+            if let key = pendingRemovalKeyForThisEvent {
+                pendingRemovalKeys.remove(key)
+                if !activeSessionSyncRevisions.isEmpty {
+                    completedRemovalRevisionByKey[key] = sessionMutationRevision
+                }
             }
         }
 

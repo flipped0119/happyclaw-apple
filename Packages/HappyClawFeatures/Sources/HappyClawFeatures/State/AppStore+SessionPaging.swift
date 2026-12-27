@@ -33,8 +33,8 @@ extension AppStore {
     }
 
     @discardableResult
-    func applyRefreshedSessionHead(workspaceJid: String, head: [SessionInfo], state: SessionPageState?, sinceAgentStatusRevision: Int? = nil, headSequence: Int? = nil) -> Bool {
-        SessionPagingCoordinator.applyRefreshedSessionHead(store: self, workspaceJid: workspaceJid, head: head, state: state, sinceAgentStatusRevision: sinceAgentStatusRevision, headSequence: headSequence)
+    func applyRefreshedSessionHead(workspaceJid: String, head: [SessionInfo], state: SessionPageState?, sinceAgentStatusRevision: Int? = nil, headSequence: Int? = nil, isAuthoritative: Bool = true) -> Bool {
+        SessionPagingCoordinator.applyRefreshedSessionHead(store: self, workspaceJid: workspaceJid, head: head, state: state, sinceAgentStatusRevision: sinceAgentStatusRevision, headSequence: headSequence, isAuthoritative: isAuthoritative)
     }
 
     public func hasMoreSessions(in workspaceJid: String) -> Bool {

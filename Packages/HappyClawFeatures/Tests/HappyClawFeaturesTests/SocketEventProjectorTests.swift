@@ -794,14 +794,14 @@ struct SocketEventProjectorTests {
         #expect(byId["c"]?.status == "running")
     }
 
-    private func awaitBounded(_ stream: AsyncStream<Void>, timeoutSeconds: Int = 2) async -> Bool {
+    private func awaitBounded(_ stream: AsyncStream<Void>, timeoutSeconds: Int = 5) async -> Bool {
         let result = AsyncStream.makeStream(of: Bool.self)
         let waiter = Task {
             var it = stream.makeAsyncIterator()
             result.continuation.yield(await it.next() != nil)
         }
         let timeout = DispatchWorkItem { result.continuation.yield(false) }
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .seconds(timeoutSeconds), execute: timeout)
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(timeoutSeconds), execute: timeout)
         var outIt = result.stream.makeAsyncIterator()
         let arrived = await outIt.next() ?? false
         timeout.cancel()
@@ -988,19 +988,61 @@ struct SocketEventProjectorTests {
         #expect(afterMalformed.contains("existing-cached"))
         #expect(afterMalformed.contains("good-row"))
 
-        // 2. Individual `/agents` response missing the collection key must NOT wipe SQLite.
+        // 2. Individual `/agents` response missing the collection key OR omitting `hasMore` with `total > count` must NOT wipe SQLite.
         mode.withLock { $0 = "missing" }
         await store.refreshSessions(workspaceJid: wsJid)
         await router.drainPendingWrites()
         let afterMissing = Set((try await localStore.reader.fetchSessions()).map(\.session.id))
         #expect(afterMissing.contains("existing-cached"))
+        #expect(!SessionPagingCoordinator.hasConfirmedCompleteSessionList(store: store, in: wsJid))
 
-        // 3. Legitimate empty authoritative `/agents` response (`agents: []`) DOES prune obsolete rows.
-        mode.withLock { $0 = "empty" }
+        // 2b. Contradictory metadata `{"agents":[],"total":25}` (omitting `hasMore`) must infer `hasMore == true` and keep SQLite intact.
+        transport.statusBodyHandler = { request in
+            if request.url?.path.hasSuffix("/agents") == true {
+                return (200, #"{"agents":[],"total":25}"#)
+            }
+            return (200, #"{"messages":[],"hasMore":false,"items":[]}"#)
+        }
+        await store.refreshSessions(workspaceJid: wsJid)
+        await router.drainPendingWrites()
+        let afterOmittedHasMore = Set((try await localStore.reader.fetchSessions()).map(\.session.id))
+        #expect(afterOmittedHasMore.contains("existing-cached"))
+        #expect(store.hasMoreSessions(in: wsJid))
+
+        // 2c. A partial head (`hasMore: true`) merged with retained tail rows reaching `total` must NOT mark authoritative completeness or wipe SQLite.
+        SessionPagingCoordinator.applySessionWindow(
+            store: store,
+            workspaceJid: wsJid,
+            sessions: [
+                SessionInfo(id: "s1", name: "S1", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:02:00Z"),
+                SessionInfo(id: "s2", name: "S2", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:01:00Z"),
+            ],
+            state: SessionPageState(total: 3, hasMore: true)
+        )
+        transport.statusBodyHandler = { request in
+            if request.url?.path.hasSuffix("/agents") == true {
+                return (200, #"{"agents":[{"id":"s1","name":"S1","kind":"conversation","status":"idle","created_at":"2026-12-28T00:02:00Z"}],"total":2,"hasMore":true}"#)
+            }
+            return (200, #"{"messages":[],"hasMore":false,"items":[]}"#)
+        }
+        await store.refreshSessions(workspaceJid: wsJid)
+        await router.drainPendingWrites()
+        #expect(!SessionPagingCoordinator.hasConfirmedCompleteSessionList(store: store, in: wsJid))
+        let afterPartialTailMerge = Set((try await localStore.reader.fetchSessions()).map(\.session.id))
+        #expect(afterPartialTailMerge.contains("existing-cached"))
+
+        // 3. Legitimate empty authoritative `/agents` response (`agents: []`, `total: 0`, `hasMore: false`) DOES prune obsolete rows.
+        transport.statusBodyHandler = { request in
+            if request.url?.path.hasSuffix("/agents") == true {
+                return (200, #"{"agents":[],"total":0,"hasMore":false}"#)
+            }
+            return (200, #"{"messages":[],"hasMore":false,"items":[]}"#)
+        }
         await store.refreshSessions(workspaceJid: wsJid)
         await router.drainPendingWrites()
         let afterAuthoritativeEmpty = try await localStore.reader.fetchSessions()
         #expect(afterAuthoritativeEmpty.isEmpty)
+        #expect(SessionPagingCoordinator.hasConfirmedCompleteSessionList(store: store, in: wsJid))
     }
 
     @Test func showMoreSessionsFetchesImmediatelyWhenWorkersDominateLoadedWindow() async throws {

@@ -125,8 +125,9 @@ struct SessionPagingBookkeeping {
     /// Workspaces whose list was built from server pages in this run; only these keep their loaded
     /// tail on refresh (a list restored from the disk cache is replaced by the refreshed head).
     var pagedThisRun: Set<String> = []
-    /// Workspaces that have received at least one authoritative server session window/list this run.
-    var serverConfirmedWorkspaces: Set<String> = []
+    /// Workspaces whose actual server response established complete, authoritative coverage
+    /// (collection present, zero dropped malformed rows, `hasMore == false`, consistent `total`).
+    var serverConfirmedCompleteWorkspaces: Set<String> = []
     /// Bumped whenever a refresh or structural WS removal applies, so a load-more that started
     /// earlier does not merge rows fetched against an outdated offset.
     var refreshEpoch: [String: Int] = [:]
@@ -221,15 +222,25 @@ enum SessionPagingCoordinator {
     }
 
     /// Returns only server-returned sessions that survived post-fetch WS overlay reconciliation
-    /// (excluding sessions removed by WS during the fetch), so pin reconciliation never revives
-    /// deleted sessions in local or iCloud pin preferences.
+    /// AND were not removed/recreated since `sinceAgentStatusRevision`, so pin reconciliation never
+    /// revives deleted or pre-recreation identities in local or iCloud pin preferences.
     static func acceptedServerSessionsForPinReconciliation(
         store: AppStore,
         workspaceJid: String,
-        rawServerSessions: [SessionInfo]
+        rawServerSessions: [SessionInfo],
+        sinceAgentStatusRevision: Int? = nil
     ) -> [SessionInfo] {
         let survivingIds = Set((store.sessionsByWorkspace[workspaceJid] ?? []).map(\.id))
-        return rawServerSessions.filter { survivingIds.contains($0.id) }
+        let overlay = store.sessionPaging.agentStatusOverlay[workspaceJid] ?? [:]
+        return rawServerSessions.filter { session in
+            guard survivingIds.contains(session.id) else { return false }
+            if let sinceRev = sinceAgentStatusRevision,
+               let entry = overlay[session.id],
+               entry.removedRevision > sinceRev {
+                return false
+            }
+            return true
+        }
     }
 
     static func confirmedServerSessionCount(store: AppStore, in workspaceJid: String) -> Int {
@@ -240,7 +251,7 @@ enum SessionPagingCoordinator {
     }
 
     static func hasConfirmedCompleteSessionList(store: AppStore, in workspaceJid: String) -> Bool {
-        store.sessionPaging.serverConfirmedWorkspaces.contains(workspaceJid) && !hasMoreSessions(store: store, in: workspaceJid)
+        store.sessionPaging.serverConfirmedCompleteWorkspaces.contains(workspaceJid) && !hasMoreSessions(store: store, in: workspaceJid)
     }
 
     static func beginWorkspaceSessionFetch(store: AppStore, workspaceJid: String) -> (token: UUID, revision: Int, headSequence: Int) {
@@ -352,14 +363,20 @@ enum SessionPagingCoordinator {
         sessions: [SessionInfo],
         state: SessionPageState?,
         sinceAgentStatusRevision: Int? = nil,
-        serverConfirmedIds: Set<String>? = nil
+        serverConfirmedIds: Set<String>? = nil,
+        isAuthoritativeComplete: Bool? = nil
     ) {
         let previous = store.sessionsByWorkspace[workspaceJid] ?? []
         var merged = HCAgentStatusSessionMergePolicy.mergeLoadedSessions(
             sessions,
             preservingFrom: previous
         )
-        store.sessionPaging.serverConfirmedWorkspaces.insert(workspaceJid)
+        let authoritativeComplete = isAuthoritativeComplete ?? (state == nil)
+        if authoritativeComplete {
+            store.sessionPaging.serverConfirmedCompleteWorkspaces.insert(workspaceJid)
+        } else {
+            store.sessionPaging.serverConfirmedCompleteWorkspaces.remove(workspaceJid)
+        }
         let confirmedIds = serverConfirmedIds ?? Set(sessions.map(\.id))
         if state == nil {
             store.sessionPaging.liveOnlySessionIds.removeValue(forKey: workspaceJid)
@@ -416,7 +433,8 @@ enum SessionPagingCoordinator {
         head: [SessionInfo],
         state: SessionPageState?,
         sinceAgentStatusRevision: Int? = nil,
-        headSequence: Int? = nil
+        headSequence: Int? = nil,
+        isAuthoritative: Bool = true
     ) -> Bool {
         if let headSequence,
            headSequence <= (store.sessionPaging.committedHeadRefreshSequence[workspaceJid] ?? 0) {
@@ -445,6 +463,9 @@ enum SessionPagingCoordinator {
         } else {
             resolvedState = state
         }
+        // Only the actual server head response (never a partial head merged with unverified tail rows)
+        // can authorize destructive SQLite replacement or sole-session monitor fallback.
+        let serverResponseAuthoritativeComplete = isAuthoritative && state == nil
         let serverIds = Set(merged.map(\.id))
         let preservedLiveOnly = state == nil ? [] : current.filter { liveOnly.contains($0.id) && !serverIds.contains($0.id) }
         let combined = preservedLiveOnly.isEmpty ? merged : SessionOrdering.sort(merged + preservedLiveOnly)
@@ -455,7 +476,8 @@ enum SessionPagingCoordinator {
             sessions: combined,
             state: resolvedState,
             sinceAgentStatusRevision: sinceAgentStatusRevision,
-            serverConfirmedIds: serverIds
+            serverConfirmedIds: serverIds,
+            isAuthoritativeComplete: serverResponseAuthoritativeComplete
         )
         return true
     }
@@ -540,9 +562,16 @@ enum SessionPagingCoordinator {
                     sessions: merged,
                     state: window.state,
                     sinceAgentStatusRevision: fetch.revision,
-                    serverConfirmedIds: Set(window.sessions.map(\.id))
+                    serverConfirmedIds: Set(window.sessions.map(\.id)),
+                    isAuthoritativeComplete: page.isAuthoritativeSnapshot && window.state == nil
                 )
-                store.reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: window.sessions)
+                let accepted = acceptedServerSessionsForPinReconciliation(
+                    store: store,
+                    workspaceJid: workspaceJid,
+                    rawServerSessions: window.sessions,
+                    sinceAgentStatusRevision: fetch.revision
+                )
+                store.reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: accepted)
                 return .loaded
             } catch {
                 return scope.isActive ? .failed("加载更多会话失败：\(error.localizedDescription)") : .skipped

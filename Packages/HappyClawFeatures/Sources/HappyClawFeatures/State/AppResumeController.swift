@@ -386,8 +386,11 @@ final class AppStoreSyncExecutor: SyncExecuting {
         await store.refreshCoalescer.run(key: "resync-workspaces-sessions", ttl: 5, force: false) {
             do {
                 let bulkFetch = SessionPagingCoordinator.beginBulkSessionFetch(store: store)
-                let routerRev = store.activeEventRouter.currentSessionMutationRevision()
-                defer { SessionPagingCoordinator.endBulkSessionFetch(store: store, token: bulkFetch.token) }
+                let syncRev = store.activeEventRouter.beginSessionSyncRevision()
+                defer {
+                    SessionPagingCoordinator.endBulkSessionFetch(store: store, token: bulkFetch.token)
+                    store.activeEventRouter.endSessionSyncRevision(syncRev.token)
+                }
                 let snapshot = try await client.fetchWorkspacesWithSessions(
                     includeSessions: true,
                     sessionsLimit: SessionListPaging.pageSize
@@ -413,16 +416,19 @@ final class AppStoreSyncExecutor: SyncExecuting {
                             sessions: sessions,
                             page: snapshot.sessionPagesByWorkspace?[jid]
                         )
+                        let isAuth = snapshot.authoritativeSessionWorkspaces.contains(jid)
+                        let startedRev = bulkFetch.revisions[jid] ?? 0
                         guard store.applyRefreshedSessionHead(
                             workspaceJid: jid,
                             head: sessions,
                             state: pageState,
-                            sinceAgentStatusRevision: bulkFetch.revisions[jid] ?? 0,
-                            headSequence: bulkFetch.headSequence
+                            sinceAgentStatusRevision: startedRev,
+                            headSequence: bulkFetch.headSequence,
+                            isAuthoritative: isAuth
                         ) else { continue }
                         let pinsBefore = store.pinnedSessionsByKey
                         let accepted = SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(
-                            store: store, workspaceJid: jid, rawServerSessions: sessions
+                            store: store, workspaceJid: jid, rawServerSessions: sessions, sinceAgentStatusRevision: startedRev
                         )
                         store.reconcileServerSessionPins(workspaceJid: jid, sessions: accepted)
                         if store.pinnedSessionsByKey != pinsBefore { pinsMutated = true }
@@ -431,7 +437,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                         for stale in sessions where !reconciledIds.contains(stale.id) {
                             deletedSessionKeys.append(SessionAddress.runtimeJid(workspaceJid: jid, sessionId: stale.id))
                         }
-                        if snapshot.authoritativeSessionWorkspaces.contains(jid), !store.hasMoreSessions(in: jid) {
+                        if isAuth && pageState == nil {
                             replacedWorkspaceJids.insert(jid)
                         }
                         rowsToCommit.append(contentsOf: reconciled.map {
@@ -447,7 +453,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                         sessions: rowsToCommit,
                         replacedWorkspaceJids: replacedWorkspaceJids,
                         deletedSessionKeys: deletedSessionKeys,
-                        sinceSessionMutationRevision: routerRev
+                        sinceSessionMutationRevision: syncRev.revision
                     )
                 } else {
                     // Older server without bundled sessions: refresh only workspaces visible in scenes.
@@ -456,8 +462,11 @@ final class AppStoreSyncExecutor: SyncExecuting {
                         guard scope.isActive, store.apiClient === client else { return false }
                         do {
                             let fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: store, workspaceJid: jid)
-                            let wsRouterRev = store.activeEventRouter.currentSessionMutationRevision()
-                            defer { SessionPagingCoordinator.endWorkspaceSessionFetch(store: store, workspaceJid: jid, token: fetch.token) }
+                            let wsSyncRev = store.activeEventRouter.beginSessionSyncRevision()
+                            defer {
+                                SessionPagingCoordinator.endWorkspaceSessionFetch(store: store, workspaceJid: jid, token: fetch.token)
+                                store.activeEventRouter.endSessionSyncRevision(wsSyncRev.token)
+                            }
                             let window = try await AppStore.fetchSessionWindow(
                                 client: client,
                                 workspaceJid: jid,
@@ -469,10 +478,11 @@ final class AppStoreSyncExecutor: SyncExecuting {
                                 head: window.sessions,
                                 state: window.state,
                                 sinceAgentStatusRevision: fetch.revision,
-                                headSequence: fetch.headSequence
+                                headSequence: fetch.headSequence,
+                                isAuthoritative: window.isAuthoritative
                             ) else { continue }
                             let accepted = SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(
-                                store: store, workspaceJid: jid, rawServerSessions: window.sessions
+                                store: store, workspaceJid: jid, rawServerSessions: window.sessions, sinceAgentStatusRevision: fetch.revision
                             )
                             store.reconcileServerSessionPins(workspaceJid: jid, sessions: accepted)
                             let reconciled = store.sessionsByWorkspace[jid] ?? []
@@ -481,7 +491,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                                 .filter { !reconciledIds.contains($0.id) }
                                 .map { SessionAddress.runtimeJid(workspaceJid: jid, sessionId: $0.id) }
                             let commitNow = store.now()
-                            let replaced: Set<String> = (window.isAuthoritative && !store.hasMoreSessions(in: jid)) ? [jid] : []
+                            let replaced: Set<String> = (window.isAuthoritative && window.state == nil) ? [jid] : []
                             store.activeEventRouter.enqueueWorkspacesAndSessionsCommit(
                                 workspaces: list.isEmpty ? nil : list,
                                 sessions: reconciled.map {
@@ -489,7 +499,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                                 },
                                 replacedWorkspaceJids: replaced,
                                 deletedSessionKeys: deleted,
-                                sinceSessionMutationRevision: wsRouterRev
+                                sinceSessionMutationRevision: wsSyncRev.revision
                             )
                         } catch {
                             HCDiagnosticSink.record(

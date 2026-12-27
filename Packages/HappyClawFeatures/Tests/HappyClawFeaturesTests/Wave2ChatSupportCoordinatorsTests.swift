@@ -505,7 +505,7 @@ struct Wave2ChatSupportCoordinatorsTests {
         // A DispatchWorkItem bounds the wait deterministically without scheduler-dependent yield loops.
         let secondFetch = Task { await Traces.loadFollowUps(for: key, store: store) }
         let timeoutWork = DispatchWorkItem { secondStarted.continuation.yield(false) }
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .seconds(2), execute: timeoutWork)
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5), execute: timeoutWork)
         var secondIt = secondStarted.stream.makeAsyncIterator()
         let issuedFreshSecondGET = await secondIt.next() ?? false
         timeoutWork.cancel()
@@ -632,7 +632,7 @@ struct Wave2ChatSupportCoordinatorsTests {
             zeroArrived.continuation.yield(await zeroIt.next() != nil)
         }
         let zeroTimeout = DispatchWorkItem { zeroArrived.continuation.yield(false) }
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .seconds(2), execute: zeroTimeout)
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5), execute: zeroTimeout)
         var zeroFlagIt = zeroArrived.stream.makeAsyncIterator()
         let didStartZero = await zeroFlagIt.next() ?? false
         zeroTimeout.cancel()

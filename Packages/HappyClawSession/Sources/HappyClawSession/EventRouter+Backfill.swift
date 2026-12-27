@@ -316,11 +316,15 @@ extension EventRouter {
         guard !isStopped, let store = localStore else { return }
         let filteredSessions: [LocalSessionRow]
         var effectiveDeleted = deletedSessionKeys
-        if let sinceRev = sinceSessionMutationRevision, !removedSessionRevisionByKey.isEmpty {
+        if !pendingRemovalKeys.isEmpty || (sinceSessionMutationRevision != nil && !completedRemovalRevisionByKey.isEmpty) {
             var kept: [LocalSessionRow] = []
             kept.reserveCapacity(sessions.count)
             for row in sessions {
-                if let removedRev = removedSessionRevisionByKey[row.sessionKey], removedRev > sinceRev {
+                let isPendingRemoval = pendingRemovalKeys.contains(row.sessionKey)
+                let isCompletedNewerRemoval = sinceSessionMutationRevision.flatMap { sinceRev in
+                    completedRemovalRevisionByKey[row.sessionKey].map { $0 > sinceRev }
+                } ?? false
+                if isPendingRemoval || isCompletedNewerRemoval {
                     effectiveDeleted.append(row.sessionKey)
                 } else {
                     kept.append(row)

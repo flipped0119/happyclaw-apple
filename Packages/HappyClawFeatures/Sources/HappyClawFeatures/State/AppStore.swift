@@ -608,7 +608,7 @@ public final class AppStore {
 
         sharedData.loginGeneration = taskScope.id
         sharedData.activeSessionPersistsState = transports.persistsState
-        sharedData.eventRouter.projectionSink = self
+        sharedData.eventRouter.projectionSink = self; sharedData.eventRouter.onBeforeSessionRemovalPersist = { [weak self] in self?.apiClient?.invalidateResponseCacheSoon(forMutationPath: "/api/groups") }
         sharedData.resume.attach(owner: self)
         sharedData.installLifecycleObservers()
         if !Self.didCleanShareFiles {

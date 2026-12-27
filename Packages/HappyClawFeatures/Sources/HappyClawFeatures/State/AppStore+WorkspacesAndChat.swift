@@ -17,8 +17,8 @@ extension AppStore {
             defer { self.endBusy(\.isLoadingSessions, request: busyRequest, scope: scope) }
 
             do {
-                let bulkFetch = SessionPagingCoordinator.beginBulkSessionFetch(store: self), routerRev = activeEventRouter.currentSessionMutationRevision()
-                defer { SessionPagingCoordinator.endBulkSessionFetch(store: self, token: bulkFetch.token) }
+                let bulkFetch = SessionPagingCoordinator.beginBulkSessionFetch(store: self), syncRev = self.activeEventRouter.beginSessionSyncRevision()
+                defer { SessionPagingCoordinator.endBulkSessionFetch(store: self, token: bulkFetch.token); self.activeEventRouter.endSessionSyncRevision(syncRev.token) }
                 let snapshot = try await client.fetchWorkspacesWithSessions(includeSessions: true, sessionsLimit: SessionListPaging.pageSize)
                 let list = snapshot.workspaces
                 let bundledSessions = snapshot.sessionsByWorkspace
@@ -41,26 +41,27 @@ extension AppStore {
                     var replaced: Set<String> = []
                     for (jid, sessions) in bundledSessions {
                         let state = SessionListPaging.interpretBundled(sessions: sessions, page: snapshot.sessionPagesByWorkspace?[jid])
-                        if self.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: state, sinceAgentStatusRevision: bulkFetch.revisions[jid] ?? 0, headSequence: bulkFetch.headSequence) {
-                            let accepted = SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: jid, rawServerSessions: sessions)
+                        let isAuth = snapshot.authoritativeSessionWorkspaces.contains(jid)
+                        if self.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: state, sinceAgentStatusRevision: bulkFetch.revisions[jid] ?? 0, headSequence: bulkFetch.headSequence, isAuthoritative: isAuth) {
+                            let accepted = SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: jid, rawServerSessions: sessions, sinceAgentStatusRevision: bulkFetch.revisions[jid] ?? 0)
                             self.reconcileServerSessionPins(workspaceJid: jid, sessions: accepted)
-                            if snapshot.authoritativeSessionWorkspaces.contains(jid), !self.hasMoreSessions(in: jid) { replaced.insert(jid) }
+                            if isAuth && state == nil { replaced.insert(jid) }
                         }
                     }
                     self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
-                    self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: routerRev)
+                    self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: syncRev.revision)
                 } else if let priorityJid {
                     do {
-                        let fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: self, workspaceJid: priorityJid), prioRouterRev = self.activeEventRouter.currentSessionMutationRevision()
-                        defer { SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: priorityJid, token: fetch.token) }
+                        let fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: self, workspaceJid: priorityJid), prioSync = self.activeEventRouter.beginSessionSyncRevision()
+                        defer { SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: priorityJid, token: fetch.token); self.activeEventRouter.endSessionSyncRevision(prioSync.token) }
                         let window = try await Self.fetchSessionWindow(client: client, workspaceJid: priorityJid, minimumCount: self.sessionRefreshTarget(in: priorityJid))
                         guard scope.isActive else { return false }
-                        if self.applyRefreshedSessionHead(workspaceJid: priorityJid, head: window.sessions, state: window.state, sinceAgentStatusRevision: fetch.revision, headSequence: fetch.headSequence) {
-                            let accepted = SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: priorityJid, rawServerSessions: window.sessions)
+                        if self.applyRefreshedSessionHead(workspaceJid: priorityJid, head: window.sessions, state: window.state, sinceAgentStatusRevision: fetch.revision, headSequence: fetch.headSequence, isAuthoritative: window.isAuthoritative) {
+                            let accepted = SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: priorityJid, rawServerSessions: window.sessions, sinceAgentStatusRevision: fetch.revision)
                             self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: accepted)
                             self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
-                            let replaced: Set<String> = (window.isAuthoritative && !self.hasMoreSessions(in: priorityJid)) ? [priorityJid] : []
-                            self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list, workspaceJid: priorityJid, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: prioRouterRev)
+                            let replaced: Set<String> = (window.isAuthoritative && window.state == nil) ? [priorityJid] : []
+                            self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list, workspaceJid: priorityJid, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: prioSync.revision)
                         }
                     } catch {
                         guard scope.isActive else { return false }
@@ -89,34 +90,31 @@ extension AppStore {
                     var nextIndex = 0
                     await withTaskGroup(of: SessionWindowFetchResult.self) { group in
                         guard scope.isActive else { return }
-                        var inFlightTokens: [(String, UUID)] = []
-                        defer { for (jid, token) in inFlightTokens { SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: jid, token: token) } }
-                        func enqueue(_ jid: String) {
-                            let minimum = self.sessionRefreshTarget(in: jid), fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: self, workspaceJid: jid), rRev = self.activeEventRouter.currentSessionMutationRevision()
-                            inFlightTokens.append((jid, fetch.token))
-                            group.addTask { await Self.fetchSessionWindowResult(client: client, workspaceJid: jid, minimumCount: minimum, agentStatusRevision: fetch.revision, headSequence: fetch.headSequence, fetchToken: fetch.token, routerSessionMutationRevision: rRev) }
+                        var inFlightTokens: [(String, UUID, UUID)] = []
+                        defer { for (jid, token, sToken) in inFlightTokens { SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: jid, token: token); self.activeEventRouter.endSessionSyncRevision(sToken) } }
+                        @MainActor func enqueue(_ jid: String) {
+                            let minimum = self.sessionRefreshTarget(in: jid), fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: self, workspaceJid: jid), sRev = self.activeEventRouter.beginSessionSyncRevision()
+                            inFlightTokens.append((jid, fetch.token, sRev.token))
+                            group.addTask { await Self.fetchSessionWindowResult(client: client, workspaceJid: jid, minimumCount: minimum, agentStatusRevision: fetch.revision, headSequence: fetch.headSequence, fetchToken: fetch.token, routerSessionMutationRevision: sRev.revision) }
                         }
                         while nextIndex < min(maxConcurrent, remainingJids.count) { enqueue(remainingJids[nextIndex]); nextIndex += 1 }
                         for await result in group {
-                            if let token = result.fetchToken {
-                                SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: result.workspaceJid, token: token)
-                                inFlightTokens.removeAll { $0.1 == token }
+                            if let token = result.fetchToken, let idx = inFlightTokens.firstIndex(where: { $0.1 == token }) {
+                                let (_, fTok, sTok) = inFlightTokens.remove(at: idx)
+                                SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: result.workspaceJid, token: fTok)
+                                self.activeEventRouter.endSessionSyncRevision(sTok)
                             }
                             guard scope.isActive else { group.cancelAll(); break }
-                            if let sessions = result.sessions {
-                                if self.applyRefreshedSessionHead(workspaceJid: result.workspaceJid, head: sessions, state: result.state, sinceAgentStatusRevision: result.agentStatusRevision, headSequence: result.headSequence) {
-                                    let accepted = SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: result.workspaceJid, rawServerSessions: sessions)
-                                    self.reconcileServerSessionPins(workspaceJid: result.workspaceJid, sessions: accepted)
-                                }
-                            } else if let errorMessage = result.errorMessage, firstError == nil {
-                                firstError = errorMessage
-                            }
+                            if let sessions = result.sessions, self.applyRefreshedSessionHead(workspaceJid: result.workspaceJid, head: sessions, state: result.state, sinceAgentStatusRevision: result.agentStatusRevision, headSequence: result.headSequence, isAuthoritative: result.isAuthoritative) {
+                                self.reconcileServerSessionPins(workspaceJid: result.workspaceJid, sessions: SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: result.workspaceJid, rawServerSessions: sessions, sinceAgentStatusRevision: result.agentStatusRevision))
+                                self.mirrorWorkspacesAndSessionsToEventRouter(workspaceJid: result.workspaceJid, replacedWorkspaceJids: (result.isAuthoritative && result.state == nil) ? [result.workspaceJid] : [], sinceSessionMutationRevision: result.routerSessionMutationRevision)
+                            } else if result.sessions == nil, let errorMessage = result.errorMessage, firstError == nil { firstError = errorMessage }
                             if nextIndex < remainingJids.count { enqueue(remainingJids[nextIndex]); nextIndex += 1 }
                         }
                     }
                     guard scope.isActive else { return false }
                     self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
-                    self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list)
+                    self.activeEventRouter.enqueueWorkspacesAndSessionsCommit(workspaces: list, sessions: [])
                     if let appEnvironment = self.appEnvironment {
                         guard await SceneSession.reconcileAfterWorkspacesRefresh(
                             store: self,
@@ -332,14 +330,14 @@ extension AppStore {
         let scope = taskScope
         guard let client = apiClient else { return }
         do {
-            let fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: self, workspaceJid: workspaceJid), routerRev = activeEventRouter.currentSessionMutationRevision()
-            defer { SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: workspaceJid, token: fetch.token) }
+            let fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: self, workspaceJid: workspaceJid), syncRev = activeEventRouter.beginSessionSyncRevision()
+            defer { SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: workspaceJid, token: fetch.token); activeEventRouter.endSessionSyncRevision(syncRev.token) }
             let window = try await Self.fetchSessionWindow(client: client, workspaceJid: workspaceJid, minimumCount: sessionRefreshTarget(in: workspaceJid))
-            guard scope.isActive, applyRefreshedSessionHead(workspaceJid: workspaceJid, head: window.sessions, state: window.state, sinceAgentStatusRevision: fetch.revision, headSequence: fetch.headSequence) else { return }
-            let accepted = SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: workspaceJid, rawServerSessions: window.sessions)
+            guard scope.isActive, applyRefreshedSessionHead(workspaceJid: workspaceJid, head: window.sessions, state: window.state, sinceAgentStatusRevision: fetch.revision, headSequence: fetch.headSequence, isAuthoritative: window.isAuthoritative) else { return }
+            let accepted = SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: workspaceJid, rawServerSessions: window.sessions, sinceAgentStatusRevision: fetch.revision)
             reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: accepted)
-            let replaced: Set<String> = (window.isAuthoritative && !hasMoreSessions(in: workspaceJid)) ? [workspaceJid] : []
-            mirrorWorkspacesAndSessionsToEventRouter(workspaceJid: workspaceJid, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: routerRev)
+            let replaced: Set<String> = (window.isAuthoritative && window.state == nil) ? [workspaceJid] : []
+            mirrorWorkspacesAndSessionsToEventRouter(workspaceJid: workspaceJid, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: syncRev.revision)
         } catch {
             guard scope.isActive else { return }
             chatError = error.localizedDescription

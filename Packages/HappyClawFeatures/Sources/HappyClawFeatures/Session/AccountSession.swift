@@ -107,6 +107,9 @@ public final class AccountSession: Identifiable {
 
         let router = store.sharedData.eventRouter
         router.projectionSink = store
+        router.onBeforeSessionRemovalPersist = { [weak store] in
+            store?.apiClient?.invalidateResponseCacheSoon(forMutationPath: "/api/groups")
+        }
         self.mountedEventRouter = router
         self.eventRouter = router
 

@@ -122,6 +122,9 @@ extension AppStore {
         sharedData.resume.reset()
         sharedData = HCSharedAppData(preferences: sharedData.preferences, resume: sharedData.resume, preservingDraftsFrom: sharedData)
         sharedData.eventRouter.projectionSink = self
+        sharedData.eventRouter.onBeforeSessionRemovalPersist = { [weak self] in
+            self?.apiClient?.invalidateResponseCacheSoon(forMutationPath: "/api/groups")
+        }
         sharedData.activeSessionPersistsState = transports.persistsState
         resetTransientViewState()
 

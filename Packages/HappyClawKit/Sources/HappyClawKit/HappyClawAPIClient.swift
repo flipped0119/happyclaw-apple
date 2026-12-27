@@ -290,32 +290,24 @@ public actor HappyClawAPIClient {
         }
 
         let bundledSessions: [String: [SessionInfo]]?
-        var authoritativeWorkspaces: Set<String> = []
+        var droppedCountsByGroup: [String: Int] = [:]
         if let rawSessionsByGroup = envelope.sessions_by_group {
             rawSessionsByGroup.logDroppedIfNeeded(context: "GET /api/groups sessions_by_group")
             var resolved: [String: [SessionInfo]] = [:]
             for (jid, arr) in rawSessionsByGroup.elements {
                 arr.logDroppedIfNeeded(context: "GET /api/groups sessions_by_group[\(jid)]")
                 resolved[jid] = SessionOrdering.sort(arr.elements)
-                if arr.droppedCount == 0 { authoritativeWorkspaces.insert(jid) }
+                droppedCountsByGroup[jid] = arr.droppedCount
             }
             bundledSessions = resolved
         } else {
             bundledSessions = nil
         }
-        let sessionPages: [String: BundledSessionPage]?
-        if bundledSessions != nil, let rawPages = envelope.sessions_page_by_group {
-            sessionPages = rawPages.reduce(into: [:]) { pages, entry in
-                let sessionCount = bundledSessions?[entry.key]?.count ?? 0
-                pages[entry.key] = BundledSessionPage(
-                    total: entry.value.total ?? sessionCount,
-                    limit: entry.value.limit,
-                    hasMore: entry.value.hasMore ?? entry.value.has_more ?? false
-                )
-            }
-        } else {
-            sessionPages = nil
+        let sessionPages: [String: BundledSessionPage]? = bundledSessions == nil ? nil : envelope.sessions_page_by_group?.reduce(into: [:]) { pages, entry in
+            let count = bundledSessions?[entry.key]?.count ?? 0, total = entry.value.total ?? count
+            pages[entry.key] = BundledSessionPage(total: total, limit: entry.value.limit, hasMore: entry.value.hasMore ?? entry.value.has_more ?? (total > count))
         }
+        let authoritativeWorkspaces = Self.resolveAuthoritativeBundledWorkspaces(bundledSessions: bundledSessions, droppedCounts: droppedCountsByGroup, pages: sessionPages)
         return WorkspacesWithSessions(workspaces: sortedWorkspaces, sessionsByWorkspace: bundledSessions, sessionPagesByWorkspace: sessionPages, authoritativeSessionWorkspaces: authoritativeWorkspaces)
     }
 
@@ -403,10 +395,8 @@ public actor HappyClawAPIClient {
             queryItems: queryItems
         )
         let rawResilient = envelope.agents ?? envelope.sessions
-        let resilient = rawResilient ?? ResilientArray()
-        resilient.logDroppedIfNeeded(context: "GET /api/groups/\(workspaceJid)/agents")
-        let items = SessionOrdering.sort(resilient.elements)
-        return SessionsPage(sessions: items, total: envelope.total ?? items.count, hasMore: envelope.hasMore ?? envelope.has_more ?? false, isAuthoritativeSnapshot: rawResilient != nil && resilient.droppedCount == 0)
+        rawResilient?.logDroppedIfNeeded(context: "GET /api/groups/\(workspaceJid)/agents")
+        return Self.makeSessionsPage(raw: rawResilient, total: envelope.total, hasMoreFlag: envelope.hasMore ?? envelope.has_more, offset: offset)
     }
 
     public func createSession(workspaceJid: String, name: String? = nil, model: ModelOptionItem? = nil, worktree: Bool = false) async throws -> SessionInfo {

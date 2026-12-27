@@ -685,4 +685,47 @@ struct EventRouterTests {
             #expect(batch?.removedOutboxClientMessageIds.isEmpty == true)
         }
     }
+
+    @Test("Pending router removal blocks equal-revision REST upsert and retires completed removal records")
+    func pendingRouterRemovalBlocksEqualRevisionRestUpsertAndRetiresBookkeeping() async throws {
+        let wsJid = "web:main"
+        let identity = try AccountIdentityKey(serverURL: "https://claw.example", userId: "u1")
+        let localStore = try LocalStore.openInMemory(account: identity)
+        defer { try? localStore.close() }
+        let router = EventRouter(localStore: localStore)
+        let invalidatedCount = LockedCounter()
+        router.onBeforeSessionRemovalPersist = { invalidatedCount.increment() }
+        let doomed = SessionInfo(id: "doomed", name: "Doomed", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:01:00Z")
+        try await router.commitWorkspacesAndSessions(
+            workspaces: [WorkspaceGroup(jid: wsJid, name: "Main", folder: "main", isHome: true)],
+            sessions: [LocalSessionRow(workspaceJid: wsJid, session: doomed, updatedAt: Date())]
+        )
+
+        let removeEvent = AgentStatusEvent(workspaceJid: wsJid, agentId: "doomed", status: "idle", resultSummary: "__removed__")
+        let sync = router.beginSessionSyncRevision()
+        _ = try await router.route(frame: SequencedSocketFrame(event: .agentStatus(removeEvent)))
+        #expect(invalidatedCount.value == 1)
+        let equalRev = router.currentSessionMutationRevision()
+        let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: "doomed")
+        router.pendingRemovalKeys.insert(key)
+        router.enqueueWorkspacesAndSessionsCommit(
+            workspaces: nil,
+            sessions: [LocalSessionRow(workspaceJid: wsJid, session: doomed, updatedAt: Date())],
+            sinceSessionMutationRevision: equalRev
+        )
+        router.pendingRemovalKeys.remove(key)
+        router.endSessionSyncRevision(sync.token)
+        await router.drainPendingWrites()
+
+        let persisted = try await localStore.reader.fetchSessions()
+        #expect(persisted.first(where: { $0.session.id == "doomed" }) == nil)
+        #expect(router.completedRemovalRevisionByKey.isEmpty)
+    }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func increment() { lock.lock(); count += 1; lock.unlock() }
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
 }

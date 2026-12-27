@@ -38,4 +38,36 @@ extension HappyClawAPIClient {
             invalidateResponseCache(forMutationPath: path)
         }
     }
+
+    static func resolveAuthoritativeBundledWorkspaces(
+        bundledSessions: [String: [SessionInfo]]?,
+        droppedCounts: [String: Int],
+        pages: [String: BundledSessionPage]?
+    ) -> Set<String> {
+        guard let bundledSessions else { return [] }
+        var authoritative: Set<String> = []
+        for (jid, sessions) in bundledSessions where (droppedCounts[jid] ?? 1) == 0 {
+            if let page = pages?[jid] {
+                if !page.hasMore && page.total <= sessions.count { authoritative.insert(jid) }
+            } else {
+                authoritative.insert(jid)
+            }
+        }
+        return authoritative
+    }
+
+    static func makeSessionsPage(
+        raw: ResilientArray<SessionInfo>?,
+        total: Int?,
+        hasMoreFlag: Bool?,
+        offset: Int?
+    ) -> SessionsPage {
+        let resilient = raw ?? ResilientArray()
+        let items = SessionOrdering.sort(resilient.elements)
+        let baseOffset = offset ?? 0
+        let reportedTotal = total ?? (baseOffset + items.count)
+        let hasMore = hasMoreFlag ?? (reportedTotal > baseOffset + items.count)
+        let authoritative = raw != nil && resilient.droppedCount == 0 && (hasMore || reportedTotal <= baseOffset + items.count)
+        return SessionsPage(sessions: items, total: reportedTotal, hasMore: hasMore, isAuthoritativeSnapshot: authoritative)
+    }
 }
