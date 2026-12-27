@@ -449,12 +449,36 @@ struct WorkflowStreamingSettlementTests {
         #expect(snapRetire.workflowRuns[0].taskId == "wf-sr")
         #expect(snapRetire.workflowRuns[0].runId == "exec-B")
         #expect(snapRetire.workflowRuns[0].error == nil)
-        // Delayed sparse notification carrying retired tu-A + reused wf-sr must be rejected
+        // Delayed sparse notification carrying retired tu-A + reused wf-sr, OR retired tu-A as taskId alone (live & snapshot), must be rejected
         snapRetire.apply(
             StreamEventPayload(eventType: "task_notification", toolUseId: "tu-A", taskId: "wf-sr", taskStatus: "failed", summary: "Old A fail"),
             nowMs: 6_000
         )
+        snapRetire.apply(
+            StreamEventPayload(eventType: "task_progress", taskId: "tu-A", taskType: "local_workflow", summary: "Ghost A"),
+            nowMs: 6_100
+        )
+        snapRetire.applySnapshot(
+            StreamSnapshotPayload(taskStates: [StreamSnapshotTaskState(id: "tu-A", title: "Ghost", status: "running", taskType: "local_workflow")]),
+            nowMs: 6_200
+        )
+        #expect(snapRetire.workflowRuns.count == 1)
         #expect(snapRetire.workflowRuns[0].status == "running")
+
+        // Older provisional execution linked via sparse event (no workflowRun) must NOT drop newer canonical run
+        var olderProvLink = StreamTurnReducer()
+        olderProvLink.workflowRuns = [
+            WorkflowRunSnapshot(taskId: "tu-older", runId: "exec-1", summary: "Old", status: "failed", startTime: 1_000, toolUseId: "tu-older"),
+            WorkflowRunSnapshot(taskId: "wf-newer", runId: "exec-2", summary: "New", status: "running", startTime: 5_000, toolUseId: "tu-newer"),
+        ]
+        olderProvLink.apply(
+            StreamEventPayload(eventType: "task_notification", toolUseId: "tu-older", taskId: "wf-newer", taskStatus: "failed", summary: "Old fail"),
+            nowMs: 6_000
+        )
+        #expect(olderProvLink.workflowRuns.count == 1)
+        #expect(olderProvLink.workflowRuns[0].runId == "exec-2")
+        #expect(olderProvLink.workflowRuns[0].status == "running")
+        #expect(olderProvLink.workflowRuns[0].toolUseId == "tu-newer")
 
         // After provisional toolUseId -> canonical taskId promotion, sparse notification carrying only provisional ID in taskId still matches
         var promoSparse = StreamTurnReducer()

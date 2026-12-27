@@ -102,7 +102,8 @@ extension StreamTurnReducer {
 
         let resolvedToolUseId = WorkflowRunSnapshot.nonBlank(event.workflowRun?.toolUseId)
             ?? WorkflowRunSnapshot.nonBlank(event.toolUseId)
-        if let resolvedToolUseId, retiredWorkflowToolUseIds.contains(resolvedToolUseId) {
+        if retiredWorkflowToolUseIds.contains(resolvedTaskId)
+            || (resolvedToolUseId.map { retiredWorkflowToolUseIds.contains($0) } == true) {
             return
         }
         if let incomingRun = event.workflowRun,
@@ -112,12 +113,14 @@ extension StreamTurnReducer {
             // coalescing, provisional promotion, or buffered-event drain.
             return
         }
-        coalesceProvisionalAndCanonicalRunsIfNeeded(
+        guard coalesceProvisionalAndCanonicalRunsIfNeeded(
             taskId: resolvedTaskId,
             toolUseId: resolvedToolUseId,
             incomingRunId: event.workflowRun?.runId,
             nowMs: nowMs
-        )
+        ) else {
+            return
+        }
         var existingIndex = findWorkflowRunIndex(taskId: resolvedTaskId, toolUseId: resolvedToolUseId)
 
         let isWorkflowEvent = event.workflowRun != nil
@@ -451,20 +454,22 @@ extension StreamTurnReducer {
         guard let taskStates, !taskStates.isEmpty else { return }
         for taskState in taskStates where taskState.isWorkflowTask {
             let incoming = WorkflowRunSnapshot.from(taskState: taskState, nowMs: nowMs)
-            if let toolId = WorkflowRunSnapshot.nonBlank(incoming.toolUseId),
-               retiredWorkflowToolUseIds.contains(toolId) {
+            if retiredWorkflowToolUseIds.contains(incoming.taskId)
+                || (WorkflowRunSnapshot.nonBlank(incoming.toolUseId).map { retiredWorkflowToolUseIds.contains($0) } == true) {
                 continue
             }
             if let preCheckIdx = findWorkflowRunIndex(taskId: incoming.taskId, toolUseId: incoming.toolUseId),
                WorkflowRunSnapshot.isOlderDistinctExecution(existing: workflowRuns[preCheckIdx], incoming: incoming) {
                 continue
             }
-            coalesceProvisionalAndCanonicalRunsIfNeeded(
+            guard coalesceProvisionalAndCanonicalRunsIfNeeded(
                 taskId: incoming.taskId,
                 toolUseId: incoming.toolUseId,
                 incomingRunId: incoming.runId,
                 nowMs: nowMs
-            )
+            ) else {
+                continue
+            }
             if let idx = findWorkflowRunIndex(taskId: incoming.taskId, toolUseId: incoming.toolUseId) {
                 let previousTaskId = workflowRuns[idx].taskId
                 let workflowHasNewerLiveWrite = requestedAt.flatMap { req in
@@ -638,17 +643,19 @@ extension StreamTurnReducer {
         return buffered
     }
 
+    /// Returns `false` if the linking event references an older provisional execution that must be rejected.
+    @discardableResult
     private mutating func coalesceProvisionalAndCanonicalRunsIfNeeded(
         taskId: String,
         toolUseId: String?,
         incomingRunId: String? = nil,
         nowMs: TimeInterval
-    ) {
+    ) -> Bool {
         guard let toolUseId, !toolUseId.isEmpty, toolUseId != taskId,
               let canonicalIdx = workflowRuns.firstIndex(where: { $0.taskId == taskId }),
               let provisionalIdx = workflowRuns.firstIndex(where: { $0.taskId == toolUseId || $0.toolUseId == toolUseId }),
               canonicalIdx != provisionalIdx else {
-            return
+            return true
         }
         let canonical = workflowRuns[canonicalIdx]
         let provisional = workflowRuns[provisionalIdx]
@@ -657,10 +664,18 @@ extension StreamTurnReducer {
         let incRun = WorkflowRunSnapshot.nonBlank(incomingRunId)
 
         // When canonical belongs to execution A while incoming/provisional belong to a distinct
-        // superseding execution B, drop canonical A cleanly (retiring its toolUseId) and promote
-        // provisional B to `taskId` without merging any of A's fields into B.
+        // execution B, verify execution age first: reject an older provisional execution instead
+        // of letting it drop the newer canonical run.
         if let cRun, let effectiveNewRun = incRun ?? pRun, cRun != effectiveNewRun {
-            if let pRun, let incRun, pRun != incRun { return }
+            if let pRun, let incRun, pRun != incRun { return true }
+            if WorkflowRunSnapshot.isOlderDistinctExecution(existing: canonical, incoming: provisional) {
+                if let staleToolId = WorkflowRunSnapshot.nonBlank(provisional.toolUseId),
+                   staleToolId != WorkflowRunSnapshot.nonBlank(canonical.toolUseId) {
+                    retiredWorkflowToolUseIds.insert(staleToolId)
+                }
+                workflowRuns.remove(at: provisionalIdx)
+                return false
+            }
             if let oldToolId = WorkflowRunSnapshot.nonBlank(canonical.toolUseId), oldToolId != toolUseId {
                 retiredWorkflowToolUseIds.insert(oldToolId)
             }
@@ -689,7 +704,7 @@ extension StreamTurnReducer {
             if provisional.taskId != taskId {
                 migrateWorkflowLiveWriteFence(from: provisional.taskId, to: taskId)
             }
-            return
+            return true
         }
 
         let merged = WorkflowRunSnapshot.merge(
@@ -710,6 +725,7 @@ extension StreamTurnReducer {
         if canonical.taskId != merged.taskId {
             migrateWorkflowLiveWriteFence(from: canonical.taskId, to: merged.taskId)
         }
+        return true
     }
 
     private func findWorkflowRunIndex(taskId: String, toolUseId: String?) -> Int? {
