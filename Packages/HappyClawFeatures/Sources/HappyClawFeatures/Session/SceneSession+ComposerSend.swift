@@ -161,7 +161,7 @@ extension SceneSession {
         let wsJid = resolvedWorkspaceJid
         let sid = resolvedSessionId
         let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
-        let targetIsStreaming = backing.reducerBySessionKey[key]?.isStreaming == true
+        let targetIsStreaming = backing.isSessionRunning(workspaceJid: wsJid, sessionId: sid)
         let effectiveFollowUpMode = mode ?? (targetIsStreaming ? composerFollowUpMode : .queue)
         if text == "/clear", pendingAttachments.isEmpty, submittedPastedBlocks.isEmpty {
             contextResetTarget = key
@@ -404,6 +404,19 @@ extension SceneSession {
                 isSwitchingSessionDraft = false
             }
         }
+    }
+
+    /// Expands a collapsed pasted text block back into `composerText` for inline editing
+    /// and removes the chip from `composerPastedBlocks`.
+    @discardableResult
+    public func expandPastedTextBlockToComposer(id: UUID) -> Bool {
+        guard let index = composerPastedBlocks.firstIndex(where: { $0.id == id }) else {
+            return false
+        }
+        let block = composerPastedBlocks[index]
+        composerText = HCComposerPastePolicy.expandBlock(block.text, into: composerText)
+        composerPastedBlocks.remove(at: index)
+        return true
     }
 
     func syncComposerDraftFromStore(onlyScopedKeys: Set<String>? = nil) {

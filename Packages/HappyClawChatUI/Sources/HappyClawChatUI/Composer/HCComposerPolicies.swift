@@ -145,7 +145,9 @@ public struct HCPastedTextBlock: Identifiable, Equatable, Sendable {
         self.text = text
     }
 
-    public var lineCount: Int { text.split(separator: "\n", omittingEmptySubsequences: false).count }
+    public var lineCount: Int { text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count }
+    public var characterCount: Int { text.count }
+    public var statsSummary: String { "\(lineCount) 行 · \(text.count) 字" }
     public var preview: String { HCComposerPastePolicy.preview(text) }
 }
 
@@ -164,6 +166,15 @@ public enum HCComposerPastePolicy {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: "\n\n")
+    }
+
+    /// Keep leading indentation and trailing whitespace intact when returning a paste to the editor.
+    public static func expandBlock(_ blockText: String, into currentText: String) -> String {
+        if blockText.isEmpty { return currentText }
+        if currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return blockText }
+        if currentText.hasSuffix("\n\n") { return currentText + blockText }
+        if currentText.hasSuffix("\n") { return currentText + "\n" + blockText }
+        return currentText + "\n\n" + blockText
     }
 
     public static func preview(_ text: String, limit: Int = 60) -> String {

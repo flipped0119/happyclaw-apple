@@ -1,17 +1,24 @@
 import SwiftUI
+import HappyClawCore
 import HappyClawDesignSystem
 
 /// Chips for large pastes held outside the text view (RFC-0003 F4.3). Tap to preview, × to remove.
 public struct ComposerPastedTextStrip: View {
     public let blocks: [HCPastedTextBlock]
     public let onRemove: (UUID) -> Void
+    public let onExpandToComposer: ((HCPastedTextBlock) -> Void)?
 
     @Environment(\.hcPalette) private var palette
     @State private var previewing: HCPastedTextBlock?
 
-    public init(blocks: [HCPastedTextBlock], onRemove: @escaping (UUID) -> Void) {
+    public init(
+        blocks: [HCPastedTextBlock],
+        onRemove: @escaping (UUID) -> Void,
+        onExpandToComposer: ((HCPastedTextBlock) -> Void)? = nil
+    ) {
         self.blocks = blocks
         self.onRemove = onRemove
+        self.onExpandToComposer = onExpandToComposer
     }
 
     public var body: some View {
@@ -24,21 +31,9 @@ public struct ComposerPastedTextStrip: View {
                 .padding(.top, 10)
             }
             .sheet(item: $previewing) { block in
-                NavigationStack {
-                    ScrollView {
-                        Text(block.text)
-                            .font(.body.monospaced())
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding()
-                    }
-                    .navigationTitle("粘贴的文本（\(block.lineCount) 行）")
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { previewing = nil }
-                        }
-                    }
-                }
+                PastedTextPreview(block: block, onRemove: onRemove, onExpandToComposer: onExpandToComposer)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
             }
         }
     }
@@ -53,7 +48,7 @@ public struct ComposerPastedTextStrip: View {
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
-                        Text("\(block.lineCount) 行 · \(block.text.count) 字")
+                        Text(block.statsSummary)
                             .font(.caption2)
                             .foregroundStyle(palette.textSecondary)
                     }
@@ -73,5 +68,59 @@ public struct ComposerPastedTextStrip: View {
         .padding(.vertical, 6)
         .frame(maxWidth: 240, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.surface))
+    }
+}
+
+private struct PastedTextPreview: View {
+    let block: HCPastedTextBlock
+    let onRemove: (UUID) -> Void
+    let onExpandToComposer: ((HCPastedTextBlock) -> Void)?
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.hcPalette) private var palette
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("\(block.lineCount) 行 · \(block.characterCount) 字符")
+                    .font(.subheadline)
+                    .foregroundStyle(palette.textSecondary)
+                    .padding()
+                Divider()
+                ScrollView {
+                    Text(verbatim: block.text)
+                        .font(.body.monospaced())
+                        .foregroundStyle(palette.textPrimary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                }
+                Divider()
+                HStack {
+                    Button("删除", role: .destructive) {
+                        HCHaptics.light()
+                        dismiss()
+                        onRemove(block.id)
+                    }
+                    Spacer()
+                    if let onExpandToComposer {
+                        Button("展开到输入框") {
+                            HCHaptics.light()
+                            dismiss()
+                            onExpandToComposer(block)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+                .padding()
+            }
+            .background(palette.surface)
+            .navigationTitle("粘贴的文本")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
     }
 }
