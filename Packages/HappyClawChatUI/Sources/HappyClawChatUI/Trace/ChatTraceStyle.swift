@@ -68,14 +68,23 @@ extension View {
     }
 }
 
-extension ToolbarContent {
+extension View {
+    /// Applies toolbar items while hoisting `#available` out of `@ToolbarContentBuilder`.
+    /// Using `if #available` inside `@ToolbarContentBuilder` emits
+    /// `ToolbarContentBuilder.buildLimitedAvailability`, whose opaque type descriptor is
+    /// unexported in Xcode 27.2 Release `-O` SwiftPM linking on `.macOS(.v15)` targets.
     /// Mac: no shared glass capsule behind the items (plain glyphs, as in Mail and NetNewsWire).
-    @ToolbarContentBuilder
-    public func hcPlainToolbarGlyphsOnMac() -> some ToolbarContent {
-        if #available(iOS 26, macOS 26, *), HCPlatform.isMac {
-            sharedBackgroundVisibility(.hidden)
+    @ViewBuilder
+    public func hcToolbar<Content: ToolbarContent>(
+        plainGlyphsOnMac: Bool = false,
+        @ToolbarContentBuilder content: () -> Content
+    ) -> some View {
+        if plainGlyphsOnMac, #available(iOS 26, macOS 26, *), HCPlatform.isMac {
+            self.toolbar {
+                content().sharedBackgroundVisibility(.hidden)
+            }
         } else {
-            self
+            self.toolbar(content: content)
         }
     }
 }
