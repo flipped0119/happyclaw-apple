@@ -70,7 +70,7 @@ struct MonitorQueueSummary: Sendable, Equatable {
 }
 
 struct MonitorRunningSessionRow: Sendable, Equatable, Identifiable {
-    var id: String { jid }
+    let id: String
     let jid: String
     let primaryTitle: String
     let secondaryTitle: String
@@ -93,8 +93,10 @@ struct MonitorRunningSessionRow: Sendable, Equatable, Identifiable {
     let providerName: String?
     let routeTarget: MonitorSessionRouteTarget?
 
+    fileprivate var priorityRank: Int { isActive ? 0 : hasPendingWork ? 1 : 2 }
+
     fileprivate var sortKey: (Int, String, String, String) {
-        (isActive ? 0 : hasPendingWork ? 1 : 2, primaryTitle, secondaryTitle, jid)
+        (priorityRank, primaryTitle, secondaryTitle, id)
     }
 
     init(group: MonitorGroupStatus, defaults: [String: String]) {
@@ -105,8 +107,15 @@ struct MonitorRunningSessionRow: Sendable, Equatable, Identifiable {
 
         jid = group.jid
         let address = SessionAddress.split(group.jid)
-        if let workspace = clean(address.workspaceJid),
-           let session = clean(group.sessionId) ?? clean(address.sessionId) ?? clean(defaults[workspace]) {
+        let workspace = clean(address.workspaceJid)
+        let explicitSession = clean(group.sessionId) ?? clean(address.sessionId)
+        if let workspace, let explicitSession {
+            id = SessionAddress.runtimeJid(workspaceJid: workspace, sessionId: explicitSession)
+        } else {
+            id = group.jid
+        }
+        if let workspace,
+           let session = explicitSession ?? clean(defaults[workspace]) {
             routeTarget = .init(workspaceJid: workspace, sessionId: session)
         } else {
             routeTarget = nil
@@ -142,13 +151,41 @@ struct MonitorStatusPresentation: Sendable, Equatable {
     let rows: [MonitorRunningSessionRow]
     let runningCount: Int
 
+    /// Resolves an unambiguous default session per workspace for monitor lanes that omit an
+    /// explicit or embedded `sessionId`. Prefers the authoritative `"main"` session, or the
+    /// sole session when the workspace list is complete; returns no entry when ambiguous so
+    /// navigation never jumps to an unrelated pinned secondary conversation.
+    static func defaultSessionIdByWorkspace(
+        sessionsByWorkspace: [String: [SessionInfo]],
+        hasMoreSessions: (String) -> Bool
+    ) -> [String: String] {
+        var resolved: [String: String] = [:]
+        for (workspaceJid, sessions) in sessionsByWorkspace {
+            if sessions.contains(where: { $0.id == "main" }) {
+                resolved[workspaceJid] = "main"
+            } else if !hasMoreSessions(workspaceJid), sessions.count == 1, let sole = sessions.first {
+                resolved[workspaceJid] = sole.id
+            }
+        }
+        return resolved
+    }
+
     static func make(
         from status: MonitorSystemStatus,
         defaultSessionIdByWorkspace: [String: String] = [:]
     ) -> MonitorStatusPresentation {
-        let rows = status.groups.map {
-            MonitorRunningSessionRow(group: $0, defaults: defaultSessionIdByWorkspace)
-        }.sorted { $0.sortKey < $1.sortKey }
+        var dedupedById: [String: MonitorRunningSessionRow] = [:]
+        for group in status.groups {
+            let row = MonitorRunningSessionRow(group: group, defaults: defaultSessionIdByWorkspace)
+            if let existing = dedupedById[row.id] {
+                if row.priorityRank <= existing.priorityRank {
+                    dedupedById[row.id] = row
+                }
+            } else {
+                dedupedById[row.id] = row
+            }
+        }
+        let rows = dedupedById.values.sorted { $0.sortKey < $1.sortKey }
         let active = rows.filter(\.isActive)
         return .init(
             activeLoad: .init(status: status, activeRows: active),

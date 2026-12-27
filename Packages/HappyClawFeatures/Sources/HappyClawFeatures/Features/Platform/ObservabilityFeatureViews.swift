@@ -123,7 +123,10 @@ struct MonitorFeatureView: View {
             if let account = scene.accountSession, !account.isClosed, account.id == server.accountID {
                 MonitorServerStatusSections(
                     model: server,
-                    defaultSessionIdByWorkspace: store.sessionsByWorkspace.compactMapValues { $0.first?.id }
+                    defaultSessionIdByWorkspace: MonitorStatusPresentation.defaultSessionIdByWorkspace(
+                        sessionsByWorkspace: store.sessionsByWorkspace,
+                        hasMoreSessions: { store.hasMoreSessions(in: $0) }
+                    )
                 )
             }
             Section {

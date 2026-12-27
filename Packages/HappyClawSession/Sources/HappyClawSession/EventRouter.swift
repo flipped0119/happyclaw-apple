@@ -621,7 +621,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
                         replaceAll: false
                     )
                 )
-                if !message.isFromMe, let clientId = message.clientMessageId, !clientId.isEmpty {
+                if message.isEligibleForOutgoingEchoMatch, let clientId = message.clientMessageId, !clientId.isEmpty {
                     batch.removedOutboxClientMessageIds.append(clientId)
                 }
                 hasMutation = true

@@ -368,10 +368,6 @@ struct Wave2ChatSupportCoordinatorsTests {
         let badge = RecordingInboxBadge()
         store.badgeAuthorization = badge
         store.pendingBadgeEnabled = true
-        #if canImport(AppKit) && !canImport(UIKit)
-        let previous = NSApp?.dockTile.badgeLabel
-        defer { NSApp?.dockTile.badgeLabel = previous }
-        #endif
         transport.statusBodyHandler = { request in
             switch request.url?.path {
             case "/api/work-items":
@@ -401,11 +397,7 @@ struct Wave2ChatSupportCoordinatorsTests {
         #expect(!store.inboxRefreshPending)
         #expect(Inbox.inboxItems(store: store).map(\.id) == ["approval-w"])
         #expect(Inbox.pendingInboxCount(store: store) == 1)
-        #if canImport(UIKit)
         #expect(badge.counts == [1])
-        #elseif canImport(AppKit)
-        if let app = NSApp { #expect(app.dockTile.badgeLabel == "1") }
-        #endif
     }
 
     @Test func modelOptionsInboxTraceAndSettledTodos() async {
@@ -451,5 +443,68 @@ struct Wave2ChatSupportCoordinatorsTests {
             #expect(value == 42)
         })
         #expect(applied)
+    }
+
+    @Test func loadFollowUpsRejectsStaleResponseAfterWebSocketRelease() async throws {
+        defer { cleanUp() }
+        let started = AsyncStream.makeStream(of: Void.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            release.continuation.finish()
+        }
+        let queued = QueuedFollowUp(
+            id: "fu-stale", chatJid: key, sender: "u1", senderName: "Me",
+            content: "queued item", timestamp: "2026-12-28T00:00:00Z",
+            deliveryStatus: "queued", deliveryMode: "queue"
+        )
+        store.followUpsBySessionKey[key] = [queued]
+        transport.statusBodyHandler = { _ in
+            started.continuation.yield(())
+            for await _ in release.stream { break }
+            return (200, #"{"items":[{"id":"fu-stale","chat_jid":"web:w#agent:s","sender":"u1","sender_name":"Me","content":"queued item","timestamp":"2026-12-28T00:00:00Z","delivery_status":"queued","delivery_mode":"queue"}]}"#)
+        }
+        let fetchTask = Task { await Traces.loadFollowUps(for: key, store: store) }
+        var it = started.stream.makeAsyncIterator()
+        try #require(await it.next() != nil)
+
+        // WS removes/releases the follow-up while the REST GET is suspended.
+        SocketEventProjector(store: store).applyCommittedSocketEvent(.followUpUpdate(chatJid: key, items: []))
+        #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
+
+        release.continuation.finish()
+        await fetchTask.value
+        #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
+    }
+
+    @Test func turnTraceUsesExplicitSessionKeyAcrossMultiWindowSelections() async throws {
+        defer { cleanUp() }
+        let keyA = "web:w#agent:a"
+        let keyB = "web:w#agent:b"
+        store.selectedWorkspaceJid = "web:w"
+        store.selectedSessionId = "a"
+        let requestedPaths = LockedBox<[String]>([])
+        transport.statusBodyHandler = { request in
+            let path = request.url?.path ?? ""
+            requestedPaths.withLock { $0.append(path) }
+            if path.contains("agent:b") {
+                return (200, #"{"turn_id":"shared-turn","thinking":"trace-for-B"}"#)
+            }
+            return (200, #"{"turn_id":"shared-turn","thinking":"trace-for-A"}"#)
+        }
+        let msgA = ChatMessage(
+            id: "m-a", chatJid: keyA, sender: "assistant", senderName: "Bot",
+            content: "A", timestamp: "2026-12-28T00:00:00Z", isFromMe: true, turnId: "shared-turn", hasTrace: true
+        )
+        let msgB = ChatMessage(
+            id: "m-b", chatJid: keyB, sender: "assistant", senderName: "Bot",
+            content: "B", timestamp: "2026-12-28T00:00:00Z", isFromMe: true, turnId: "shared-turn", hasTrace: true
+        )
+        // Store's legacy selection is A, but window B explicitly loads trace for session B.
+        await store.loadTurnTrace(for: msgB, sessionKey: keyB)
+        #expect(store.turnTrace(for: msgB, sessionKey: keyB)?.thinking == "trace-for-B")
+        #expect(store.turnTrace(for: msgA, sessionKey: keyA) == nil)
+        #expect(requestedPaths.value.count == 1)
+        #expect(requestedPaths.value.first?.contains("agent:b") == true)
     }
 }

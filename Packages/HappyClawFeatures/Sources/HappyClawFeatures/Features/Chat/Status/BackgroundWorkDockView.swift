@@ -60,7 +60,7 @@ struct BackgroundWorkDockView: View {
     @State private var model = BackgroundWorkDockModel()
     @State private var previewTarget: WorkItemPreviewTarget?
     @State private var expandedDelegatedIDs: Set<String> = []
-    @State private var activeFollowupID: String?
+    @State private var followupPool = WorkerFollowupDraftPool()
     @State private var itemPendingStop: WorkItem?
 
     private static let maxExpandedListHeight: CGFloat = 220
@@ -90,7 +90,7 @@ struct BackgroundWorkDockView: View {
             itemPendingStop = nil
             previewTarget = nil
             expandedDelegatedIDs = []
-            activeFollowupID = nil
+            followupPool.resetAll()
         }
         .sheet(item: $previewTarget) { target in
             WorkItemPreviewSheet(itemId: target.id, fallbackItem: target.item)
@@ -280,7 +280,7 @@ struct BackgroundWorkDockView: View {
                     withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                         if expanded {
                             expandedDelegatedIDs.remove(item.id)
-                            if activeFollowupID == item.id { activeFollowupID = nil }
+                            followupPool.collapse(item.id)
                         } else {
                             expandedDelegatedIDs.insert(item.id)
                         }
@@ -319,7 +319,7 @@ struct BackgroundWorkDockView: View {
                         HCHaptics.light()
                         withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                             expandedDelegatedIDs.insert(item.id)
-                            activeFollowupID = item.id
+                            followupPool.activate(item.id)
                         }
                     }
                     .fixedSize()
@@ -379,11 +379,15 @@ struct BackgroundWorkDockView: View {
                 if canFollowup {
                     WorkerFollowupFormView(
                         workItemId: item.id, isBusy: isBusy, compact: true, hideToggleWhenOpen: true,
+                        externalState: Binding(
+                            get: { followupPool[item.id] },
+                            set: { followupPool[item.id] = $0 }
+                        ),
                         expandedBinding: Binding(
-                            get: { activeFollowupID == item.id },
+                            get: { followupPool.activeItemID == item.id },
                             set: { open in
-                                if open { activeFollowupID = item.id }
-                                else if activeFollowupID == item.id { activeFollowupID = nil }
+                                if open { followupPool.activate(item.id) }
+                                else { followupPool.collapse(item.id) }
                             }
                         )
                     )

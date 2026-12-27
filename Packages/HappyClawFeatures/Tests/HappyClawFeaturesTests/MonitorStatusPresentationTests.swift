@@ -144,6 +144,25 @@ struct MonitorStatusScreenModelTests {
         #expect(model.errorMessage == nil)
         #expect(!model.isLoading)
     }
+
+    @Test("成功加载后遇到 404/405 清除过期快照并标记不可用", arguments: [404, 405])
+    func successFollowedByUnavailableClearsSnapshot(code: Int) async throws {
+        let suite = "hc-monitor-unavail-\(UUID())"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { _ in (200, #"{"activeContainers":7}"#) }
+        let account = try makeAccount(transport: transport, defaults: defaults)
+        let model = MonitorStatusScreenModel()
+        await model.load(for: account)
+        #expect(model.status?.activeContainers == 7)
+        #expect(!model.isUnavailable)
+
+        transport.statusBodyHandler = { _ in (code, #"{"error":"Not found"}"#) }
+        await model.load(for: account, force: true)
+        #expect(model.isUnavailable)
+        #expect(model.status == nil)
+    }
 }
 
 @Suite("监控展示与会话路由")
@@ -250,5 +269,41 @@ struct MonitorStatusPresentationTests {
         #expect(target("other") == nil)
         #expect(target("#agent:embedded") == nil)
         #expect(target("other#agent:", " ") == nil)
+    }
+
+    @Test func defaultSessionResolutionAvoidsPinnedSecondaryFallback() {
+        let pinnedSecondary = SessionInfo(
+            id: "secondary", name: "Pinned", kind: "conversation", status: "idle",
+            createdAt: "2026-12-28T00:00:00Z", pinnedAt: "2026-12-28T01:00:00Z"
+        )
+        let other = SessionInfo(id: "other", name: "Other", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:00:00Z")
+        let main = SessionInfo(id: "main", name: "Main", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:00:00Z")
+
+        let resolved = MonitorStatusPresentation.defaultSessionIdByWorkspace(
+            sessionsByWorkspace: [
+                "w-with-main": [pinnedSecondary, main],
+                "w-ambiguous": [pinnedSecondary, other],
+                "w-sole": [pinnedSecondary],
+                "w-sole-paged": [pinnedSecondary],
+            ],
+            hasMoreSessions: { $0 == "w-sole-paged" }
+        )
+        #expect(resolved["w-with-main"] == "main")
+        #expect(resolved["w-ambiguous"] == nil)
+        #expect(resolved["w-sole"] == "secondary")
+        #expect(resolved["w-sole-paged"] == nil)
+    }
+
+    @Test func repeatedJidWithDistinctSessionsAndDuplicateLaneDeduplication() {
+        let result = make([
+            .init(jid: "web:w", sessionId: "s-a", sessionName: "Alpha", active: true),
+            .init(jid: "web:w", sessionId: "s-b", sessionName: "Beta", pendingTasks: 1),
+            .init(jid: "web:w", sessionId: "s-a", sessionName: "Alpha Stale", active: false),
+        ])
+        #expect(result.rows.count == 2)
+        #expect(Set(result.rows.map(\.id)) == ["web:w#agent:s-a", "web:w#agent:s-b"])
+        let alpha = result.rows.first { $0.id == "web:w#agent:s-a" }
+        #expect(alpha?.isActive == true)
+        #expect(alpha?.primaryTitle == "Alpha")
     }
 }

@@ -8,7 +8,8 @@ extension WorkItemsStore {
     func followupItem(
         id: String, message: String, steer: Bool = true, scope: AccountTaskScope,
         send: @MainActor (String, Bool) async throws -> WorkItemFollowupResponse,
-        refreshDetail: (@MainActor () async throws -> WorkItemDetailPayload)? = nil
+        refreshDetail: (@MainActor () async throws -> WorkItemDetailPayload)? = nil,
+        onDelivery: (@MainActor (WorkItemFollowupDelivery) -> Void)? = nil
     ) async -> RequestOutcome {
         guard scope.isActive else { return .notSent }
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -20,10 +21,13 @@ extension WorkItemsStore {
             let response = try await send(trimmed, steer)
             guard scope.isActive else { return .notSent }
             var item = response.item
-            item.attention = nil
-            if item.stage == "blocked" || item.stage == "answer" { item.stage = "working" }
-            if item.lastReport == "blocked" { item.lastReport = "progress" }
+            if response.delivery == .steered || response.delivery == .started {
+                item.attention = nil
+                if item.stage == "blocked" || item.stage == "answer" { item.stage = "working" }
+                if item.lastReport == "blocked" { item.lastReport = "progress" }
+            }
             merge(item)
+            onDelivery?(response.delivery)
 
             // The POST has committed. A failed refresh must not invite a duplicate submission.
             if let refreshDetail, let detail = try? await refreshDetail(), scope.isActive {

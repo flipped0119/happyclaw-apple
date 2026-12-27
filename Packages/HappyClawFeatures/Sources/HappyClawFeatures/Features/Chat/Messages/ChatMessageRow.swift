@@ -511,12 +511,10 @@ struct ChatMessageRow: View {
                     store.showToast("已复制到剪贴板")
                 },
                 onSelectText: {
-                    actionHandler?.perform(ChatRowAction(message: message, kind: .selectText))
+                    actionHandler?.perform(ChatRowAction(message: presentedMessage, kind: .selectText))
                 },
                 onQuote: {
-                    HCHaptics.selection()
-                    if let scene { scene.replyingToMessage = message } else { store.replyingToMessage = message }
-                    store.focusComposerTrigger &+= 1
+                    quoteMessageIntoComposer()
                 },
                 onOpenLinkInApp: { url in
                     Self.openLinkFromMenu(url, scene: scene, store: store, openURL: openURLEnv)

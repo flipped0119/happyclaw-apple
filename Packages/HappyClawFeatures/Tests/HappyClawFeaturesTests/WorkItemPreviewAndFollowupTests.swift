@@ -83,27 +83,131 @@ struct WorkItemPreviewAndFollowupTests {
     @Test func refreshFailureAndStaleReads() async {
         let store = WorkItemsStore()
         let scope = AccountTaskScope()
-        let event = WorkItemEvent(id: 1, workItemId: "i", kind: "ack", createdAt: "today")
-        store.applyDetailPayload(.init(item: pending, events: [event, event]), for: "i")
+        let eventV1 = WorkItemEvent(id: 1, workItemId: "i", kind: "ack", text: "v1", createdAt: "2026-12-01T00:00:00Z")
+        let eventV2 = WorkItemEvent(id: 1, workItemId: "i", kind: "ack", text: "v2", createdAt: "2026-12-02T00:00:00Z")
+        store.applyDetailPayload(.init(item: pending, events: [eventV1, eventV2]), for: "i")
+        #expect(store.eventsByID["i"] == [eventV2])
+
+        // 1. Steered delivery with failed detail refresh transitions blocked -> working and clears attention.
         var blocked = pending
         blocked.stage = "blocked"
-        let result = await store.followupItem(id: "i", message: " 继续 ", scope: scope, send: { text, steer in
+        let steeredResult = await store.followupItem(id: "i", message: " 继续 ", scope: scope, send: { text, steer in
             #expect(text == "继续")
             #expect(steer)
             #expect(store.busyItemIDs.contains("i"))
-            return WorkItemFollowupResponse(item: blocked)
+            return WorkItemFollowupResponse(item: blocked, delivery: .steered)
         }, refreshDetail: {
             throw URLError(.notConnectedToInternet)
         })
-        #expect(result == .succeeded)
+        #expect(steeredResult == .succeeded)
         #expect(store.detailsByID["i"]?.attention == nil)
         #expect(store.detailsByID["i"]?.stage == "working")
         #expect(store.detailErrors.isEmpty)
+
+        // 2. Queued / waiting / unknown delivery with failed detail refresh preserves authoritative blocked/attention state.
+        for delivery in [WorkItemFollowupDelivery.queued, .waiting, .unknown("deferred")] {
+            var stillBlocked = pending
+            stillBlocked.stage = "blocked"
+            stillBlocked.attention = "需要确认"
+            stillBlocked.updatedAt = "2026-12-04T00:00:00Z"
+            let outcome = await store.followupItem(id: "i", message: "跟进", steer: true, scope: scope, send: { _, _ in
+                WorkItemFollowupResponse(item: stillBlocked, delivery: delivery)
+            }, refreshDetail: {
+                throw URLError(.notConnectedToInternet)
+            })
+            #expect(outcome == .succeeded)
+            #expect(store.detailsByID["i"]?.attention == "需要确认")
+            #expect(store.detailsByID["i"]?.stage == "blocked")
+        }
+
         let old = WorkItem(id: "i", title: "old", status: "open", updatedAt: "2026-11-01T00:00:00Z")
         store.applyDetailPayload(.init(item: old), for: "i")
-        #expect(store.eventsByID["i"] == [event])
+        #expect(store.eventsByID["i"] == [eventV2])
         store.reset()
         #expect(store.eventsByID.isEmpty)
+    }
+
+    @Test(arguments: [
+        ("steered", "已插话引导"),
+        ("started", "已启动处理跟进"),
+        ("queued", "已排队跟进"),
+        ("waiting", "已送达，等待任务处理"),
+        ("custom_deferred", "已发送跟进"),
+    ])
+    func followupToastReflectsActualServerDelivery(rawDelivery: String, expectedToast: String) async throws {
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { request in
+            if request.httpMethod == "POST" {
+                return (200, """
+                {"delivery":"\(rawDelivery)","item":{"id":"i","title":"T","status":"open","stage":"blocked","attention":"请确认",
+                "workspaceJid":"web:w","agentId":"worker","origin":"delegated","updatedAt":"2026-12-05T00:00:00Z"}}
+                """)
+            }
+            throw URLError(.notConnectedToInternet)
+        }
+        let account = try makeAccount(transport)
+        account.workItemsStore.merge(pending)
+        let outcome = await account.followupWorkItem(id: "i", message: "继续", steer: true)
+        #expect(outcome == .succeeded)
+        #expect(account.store.platformToast == expectedToast)
+        if rawDelivery == "steered" || rawDelivery == "started" {
+            #expect(account.workItemsStore.detailsByID["i"]?.attention == nil)
+            #expect(account.workItemsStore.detailsByID["i"]?.stage == "working")
+        } else {
+            #expect(account.workItemsStore.detailsByID["i"]?.attention == "请确认")
+            #expect(account.workItemsStore.detailsByID["i"]?.stage == "blocked")
+        }
+        await account.close(reason: .cancelled).value
+    }
+
+    @Test func draftPoolPreservesDraftsAndInFlightStateAcrossWorkerSwitches() {
+        var pool = WorkerFollowupDraftPool()
+        pool.activate("w-a")
+        pool["w-a"].draft = "检查日志"
+        _ = pool["w-a"].beginSubmission()
+        #expect(pool["w-a"].isSubmitting)
+
+        // Switching to worker B hides A without clearing A's draft or submission state.
+        pool.activate("w-b")
+        #expect(pool.activeItemID == "w-b")
+        #expect(!pool["w-a"].isExpanded)
+        #expect(pool["w-a"].draft == "检查日志")
+        #expect(pool["w-a"].isSubmitting)
+        #expect(pool["w-b"].isExpanded)
+        pool["w-b"].draft = "更新单测"
+
+        // Returning to A preserves both drafts; explicit cancel clears only the cancelled item.
+        pool.activate("w-a")
+        #expect(pool["w-a"].isExpanded && pool["w-a"].draft == "检查日志")
+        #expect(!pool["w-b"].isExpanded && pool["w-b"].draft == "更新单测")
+        pool.cancelAndReset("w-b")
+        #expect(pool["w-b"].draft.isEmpty)
+        #expect(pool["w-a"].draft == "检查日志")
+    }
+
+    @Test func duplicateTimelineEventIDsKeepLatestAcrossDecodeStoreAndPolicy() throws {
+        let json = """
+        {
+          "item":{"id":"i","title":"T","status":"open","updatedAt":"2026-12-03T00:00:00Z"},
+          "events":[
+            {"id":7,"workItemId":"i","kind":"report","text":"old draft","createdAt":"2026-12-01T00:00:00Z"},
+            {"id":8,"workItemId":"i","kind":"ack","text":"middle","createdAt":"2026-12-01T12:00:00Z"},
+            {"id":7,"workItemId":"i","kind":"report","text":"corrected final","createdAt":"2026-12-02T00:00:00Z"}
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(WorkItemDetailPayload.self, from: Data(json.utf8))
+        #expect(decoded.events.count == 2)
+        #expect(decoded.events.first(where: { $0.id == 7 })?.text == "corrected final")
+        #expect(decoded.events.first(where: { $0.id == 7 })?.createdAt == "2026-12-02T00:00:00Z")
+
+        let store = WorkItemsStore()
+        store.applyDetailPayload(decoded, for: "i")
+        #expect(store.eventsByID["i"]?.first(where: { $0.id == 7 })?.text == "corrected final")
+
+        let presented = WorkItemPreviewPolicy.recentTimelineEvents(from: store.eventsByID["i"] ?? [])
+        #expect(presented.first?.id == 7)
+        #expect(presented.first?.text == "corrected final")
     }
 
     @Test(arguments: [409, 500, 404, 405, 501])

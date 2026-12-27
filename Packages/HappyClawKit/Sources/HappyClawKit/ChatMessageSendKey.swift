@@ -14,6 +14,14 @@ extension ChatMessage {
         return false
     }
 
+    /// Whether this row can represent a user-sent outgoing echo eligible to acknowledge
+    /// a pending outbox message or replace an optimistic `local-*` placeholder.
+    /// Worker report callbacks (`work_item_input`) arrive with `isFromMe == false` on the wire
+    /// and must never acknowledge or overwrite pending outgoing user messages.
+    public var isEligibleForOutgoingEchoMatch: Bool {
+        !isFromMe && !isWorkItemInputReport
+    }
+
     /// Stable UI identity across optimistic/synthetic → server-persisted replacement (Alma PM-364).
     ///
     /// - Outgoing user messages carry `clientMessageId` from the pending outbox bubble through
@@ -24,8 +32,7 @@ extension ChatMessage {
     ///   `ChatRowKeys.keyed(_:)` guarantees uniqueness if a single run emits multiple rows.
     /// - All other rows identify by their own `id`.
     public var sendKey: String {
-        guard !isWorkItemInputReport else { return id }
-        if !isFromMe, let clientId = clientMessageId, !clientId.isEmpty {
+        if isEligibleForOutgoingEchoMatch, let clientId = clientMessageId, !clientId.isEmpty {
             return "client:\(clientId)"
         }
         if isFromMe, !isSystemMessage, sourceKind != "scheduled_task_result",

@@ -304,19 +304,22 @@ public enum ChatMessageReconciler: Sendable {
         } else {
             synthetic = .clear
             unmatched = .clear
-            if let id = message.clientMessageId, !id.isEmpty,
+            if message.isEligibleForOutgoingEchoMatch,
+               let id = message.clientMessageId, !id.isEmpty,
                let index = list.firstIndex(where: { $0.id.hasPrefix("local-") && $0.clientMessageId == id }) {
                 replacement = IDReplacement(from: list[index].id, to: message.id)
                 list[index] = mergeMessage(incoming: message, existing: list[index])
             } else {
-                if let id = message.clientMessageId, !id.isEmpty {
-                    if pendingOutgoing[id]?.sessionKey == sessionKey, message.chatJid == sessionKey {
-                        action = .acknowledge(clientMessageId: id)
+                if message.isEligibleForOutgoingEchoMatch {
+                    if let id = message.clientMessageId, !id.isEmpty {
+                        if pendingOutgoing[id]?.sessionKey == sessionKey, message.chatJid == sessionKey {
+                            action = .acknowledge(clientMessageId: id)
+                        }
+                    } else if let id = PendingOutgoingMessage.matchUntaggedEcho(
+                        message, in: pendingOutgoing, sessionKey: sessionKey, currentUserId: currentUserId
+                    ) {
+                        action = .hideUntaggedEcho(pendingId: id)
                     }
-                } else if let id = PendingOutgoingMessage.matchUntaggedEcho(
-                    message, in: pendingOutgoing, sessionKey: sessionKey, currentUserId: currentUserId
-                ) {
-                    action = .hideUntaggedEcho(pendingId: id)
                 }
                 list.append(message)
             }

@@ -26,17 +26,7 @@ struct SocketEventProjector {
         case let .workItemUpdated(item):
             store.sharedData.workItemsStore.merge(item)
         case let .agentStatus(event):
-            let jid = event.workspaceJid
-            let previous = store.sessionsByWorkspace[jid] ?? []
-            let updated = HCAgentStatusSessionMergePolicy.applyAgentStatus(
-                event,
-                to: previous,
-                fallbackTimestamp: HCISO8601.plain.string(from: store.now())
-            )
-            let sorted = SessionOrdering.sort(updated)
-            if store.sessionsByWorkspace[jid] != sorted {
-                store.sessionsByWorkspace[jid] = sorted
-            }
+            SessionPagingCoordinator.applyAgentStatus(store: store, event: event)
         case let .automationChanged(id, deleted):
             if deleted {
                 store.sharedData.automationsStore.recordDeletion(id: id)

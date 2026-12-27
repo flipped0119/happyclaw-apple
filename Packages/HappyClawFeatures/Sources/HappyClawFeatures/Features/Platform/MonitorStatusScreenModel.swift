@@ -50,7 +50,7 @@ final class MonitorStatusScreenModel {
                apiError.knownCode?.isMissingRouteCode == true ||
                apiError.statusCode == 403 || apiError.statusCode == 404 || apiError.statusCode == 405 {
                 isUnavailable = true
-                if apiError.statusCode == 403 { status = nil }
+                status = nil
             } else {
                 errorMessage = "加载服务器状态失败：\(error.localizedDescription)"
             }

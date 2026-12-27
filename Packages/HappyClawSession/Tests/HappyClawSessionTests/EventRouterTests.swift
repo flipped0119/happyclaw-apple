@@ -628,4 +628,40 @@ struct EventRouterTests {
         defer { try? postStopStore.close() }
         #expect(try await router.cutoverTemporaryInMemoryStore(reopenedStore, to: postStopStore) == false)
     }
+
+    @Test("Work-item report messages sharing a clientMessageId never evict persisted outbox entries")
+    func workItemReportNeverRemovesPersistedOutboxEntry() {
+        let report = ChatMessage(
+            id: "report-1",
+            chatJid: "web:home#agent:main",
+            sender: "worker",
+            senderName: "代码研发",
+            content: "<work_report item=\"#1\" state=\"ready\"/>\nDone",
+            timestamp: "2026-12-28T00:00:00Z",
+            isFromMe: false,
+            clientMessageId: "shared-client-id",
+            sourceKind: "work_item_input"
+        )
+        let reportBatch = EventRouter.makeWriteBatch(
+            for: .newMessage(chatJid: report.chatJid, message: report),
+            cursorUpdate: nil
+        )
+        #expect(reportBatch?.removedOutboxClientMessageIds.isEmpty == true)
+
+        let userEcho = ChatMessage(
+            id: "user-1",
+            chatJid: "web:home#agent:main",
+            sender: "u1",
+            senderName: "User",
+            content: "hello",
+            timestamp: "2026-12-28T00:00:01Z",
+            isFromMe: false,
+            clientMessageId: "shared-client-id"
+        )
+        let userBatch = EventRouter.makeWriteBatch(
+            for: .newMessage(chatJid: userEcho.chatJid, message: userEcho),
+            cursorUpdate: nil
+        )
+        #expect(userBatch?.removedOutboxClientMessageIds == ["shared-client-id"])
+    }
 }

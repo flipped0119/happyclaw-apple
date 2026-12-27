@@ -105,7 +105,7 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
         sessionKey: String,
         currentUserId: String?
     ) -> String? {
-        guard !message.isFromMe,
+        guard message.isEligibleForOutgoingEchoMatch,
               message.clientMessageId == nil || message.clientMessageId?.isEmpty == true,
               !message.content.isEmpty,
               currentUserId.map({ $0.isEmpty || message.sender == $0 }) ?? true else {

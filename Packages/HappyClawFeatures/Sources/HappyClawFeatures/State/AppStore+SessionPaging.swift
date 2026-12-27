@@ -27,17 +27,18 @@ extension AppStore {
     nonisolated static func fetchSessionWindowResult(
         client: HappyClawAPIClient,
         workspaceJid: String,
-        minimumCount: Int
+        minimumCount: Int,
+        agentStatusRevision: Int = 0
     ) async -> SessionWindowFetchResult {
-        await SessionPagingCoordinator.fetchSessionWindowResult(client: client, workspaceJid: workspaceJid, minimumCount: minimumCount)
+        await SessionPagingCoordinator.fetchSessionWindowResult(client: client, workspaceJid: workspaceJid, minimumCount: minimumCount, agentStatusRevision: agentStatusRevision)
     }
 
-    func applySessionWindow(workspaceJid: String, sessions: [SessionInfo], state: SessionPageState?) {
-        SessionPagingCoordinator.applySessionWindow(store: self, workspaceJid: workspaceJid, sessions: sessions, state: state)
+    func applySessionWindow(workspaceJid: String, sessions: [SessionInfo], state: SessionPageState?, sinceAgentStatusRevision: Int? = nil) {
+        SessionPagingCoordinator.applySessionWindow(store: self, workspaceJid: workspaceJid, sessions: sessions, state: state, sinceAgentStatusRevision: sinceAgentStatusRevision)
     }
 
-    func applyRefreshedSessionHead(workspaceJid: String, head: [SessionInfo], state: SessionPageState?) {
-        SessionPagingCoordinator.applyRefreshedSessionHead(store: self, workspaceJid: workspaceJid, head: head, state: state)
+    func applyRefreshedSessionHead(workspaceJid: String, head: [SessionInfo], state: SessionPageState?, sinceAgentStatusRevision: Int? = nil) {
+        SessionPagingCoordinator.applyRefreshedSessionHead(store: self, workspaceJid: workspaceJid, head: head, state: state, sinceAgentStatusRevision: sinceAgentStatusRevision)
     }
 
     public func hasMoreSessions(in workspaceJid: String) -> Bool {

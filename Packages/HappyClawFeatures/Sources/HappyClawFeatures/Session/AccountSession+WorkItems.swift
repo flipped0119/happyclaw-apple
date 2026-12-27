@@ -198,6 +198,7 @@ extension AccountSession {
         let outcome = WorkItemRequestOutcomeBox()
         let action = taskScope.spawn { [weak self] in
             guard let self else { return }
+            var delivered: WorkItemFollowupDelivery?
             outcome.value = await self.workItemsStore.followupItem(
                 id: id, message: message, steer: steer, scope: self.taskScope,
                 send: { text, isSteer in
@@ -210,10 +211,14 @@ extension AccountSession {
                     try await self.withManagementClient {
                         try await $0.fetchWorkItemDetail(id: id, includeMessages: true, messageLimit: 10, forceFresh: true)
                     }
-                }
+                },
+                onDelivery: { delivered = $0 }
             )
             if outcome.value == .succeeded, !self.isClosed {
-                self.store.showToast(steer ? "已插话引导" : "已排队跟进")
+                let toast = WorkItemPreviewPolicy.followupToastMessage(
+                    for: delivered ?? (steer ? .steered : .queued)
+                )
+                self.store.showToast(toast)
             }
         }
         await action.value

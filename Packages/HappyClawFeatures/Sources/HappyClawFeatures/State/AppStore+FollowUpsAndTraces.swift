@@ -6,8 +6,8 @@ import HappyClawKit
 extension AppStore {
     // MARK: - Historical Turn Traces & Queued Follow-Ups
 
-    public func loadTurnTrace(for message: ChatMessage, force: Bool = false, isPrefetch: Bool = false) async {
-        await TurnTraceAndFollowUpsCoordinator.loadTurnTrace(for: message, force: force, isPrefetch: isPrefetch, store: self)
+    public func loadTurnTrace(for message: ChatMessage, sessionKey: String? = nil, force: Bool = false, isPrefetch: Bool = false) async {
+        await TurnTraceAndFollowUpsCoordinator.loadTurnTrace(for: message, sessionKey: sessionKey, force: force, isPrefetch: isPrefetch, store: self)
     }
 
     func scheduleTurnTracePrefetch(for sessionKey: String, generation: UUID? = nil, limit: Int = 3) {

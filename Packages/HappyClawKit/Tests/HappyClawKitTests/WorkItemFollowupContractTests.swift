@@ -89,14 +89,18 @@ struct WorkItemFollowupContractTests {
         #expect(full.item.createdAt == "2026-12-26T00:10:00.000Z")
         let legacy = """
         {"item":{"id":"i","title":"T","status":"open","created_at":"yesterday"},
-         "events":[{"id":7.0,"work_item_id":"i","kind":"input","trigger_message_id":"m","created_at":"today"},
-                   {"bad":true},{"id":7,"workItemId":"i","kind":"report","createdAt":"later"},
-                   {"id":3,"workItemId":"i","kind":"ack","createdAt":"earlier"}]}
+         "events":[{"id":7.0,"work_item_id":"i","kind":"input","created_at":"today"},
+                   {"bad":true},{"id":7,"workItemId":"i","kind":"report","trigger_message_id":"m","createdAt":"later"},
+                   {"id":3,"work_item_id":"i","kind":"ack","created_at":"earlier"}]}
         """
         let detail = try JSONDecoder().decode(WorkItemDetailPayload.self, from: Data(legacy.utf8))
         #expect(detail.events.map(\.id) == [7, 3])
+        #expect(detail.events.first?.kind == "report")
+        #expect(detail.events.first?.createdAt == "later")
         #expect(detail.events.first?.text == "")
         #expect(detail.events.first?.triggerMessageId == "m")
+        #expect(detail.events.last?.workItemId == "i")
+        #expect(detail.events.last?.createdAt == "earlier")
         #expect(detail.item.createdAt == "yesterday")
         let encoded = try JSONEncoder().encode(detail)
         let json = String(decoding: encoded, as: UTF8.self)

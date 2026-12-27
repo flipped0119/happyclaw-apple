@@ -9,19 +9,42 @@ struct SessionWindowFetchResult: Sendable {
     let sessions: [SessionInfo]?
     let state: SessionPageState?
     let errorMessage: String?
+    let agentStatusRevision: Int
+
+    init(workspaceJid: String, sessions: [SessionInfo]?, state: SessionPageState?, errorMessage: String?, agentStatusRevision: Int = 0) {
+        self.workspaceJid = workspaceJid
+        self.sessions = sessions
+        self.state = state
+        self.errorMessage = errorMessage
+        self.agentStatusRevision = agentStatusRevision
+    }
 }
 
 /// Paging bookkeeping per workspace. Not observed: it only steers refresh and load-more requests.
 struct SessionPagingBookkeeping {
+    struct AgentStatusMutation {
+        let revision: Int
+        let event: AgentStatusEvent
+        let timestamp: String
+    }
+
     /// Rows the user paged to by scrolling or "show more"; refresh re-fetches up to this many (one request).
     /// Search and deep links load more rows without raising it, so they do not make refreshes larger.
     var browsedCount: [String: Int] = [:]
     /// Workspaces whose list was built from server pages in this run; only these keep their loaded
     /// tail on refresh (a list restored from the disk cache is replaced by the refreshed head).
     var pagedThisRun: Set<String> = []
-    /// Bumped whenever a refresh applies, so a load-more that started earlier does not merge rows
-    /// fetched against the old list (its offset may no longer line up).
+    /// Bumped whenever a refresh or structural WS removal applies, so a load-more that started
+    /// earlier does not merge rows fetched against an outdated offset.
     var refreshEpoch: [String: Int] = [:]
+    /// Session IDs introduced only via WS `agent_status` (not yet confirmed in a contiguous
+    /// server-fetched window). Excluded from offset, unloaded-count, and feed-frontier math.
+    var liveOnlySessionIds: [String: Set<String>] = [:]
+    /// Monotonic revision per workspace bumped on each WS `agent_status` projection.
+    var agentStatusRevision: [String: Int] = [:]
+    /// Bounded recent WS `agent_status` log per workspace so in-flight REST responses replay
+    /// newer WS inserts, removals, status updates, and explicit `sourceKind` clears.
+    var agentStatusLog: [String: [AgentStatusMutation]] = [:]
 }
 
 /// A workspace's in-flight next-page request. Shared across windows: a second caller awaits it
@@ -79,23 +102,111 @@ enum SessionPagingCoordinator {
     nonisolated static func fetchSessionWindowResult(
         client: HappyClawAPIClient,
         workspaceJid: String,
-        minimumCount: Int
+        minimumCount: Int,
+        agentStatusRevision: Int = 0
     ) async -> SessionWindowFetchResult {
         do {
             let window = try await fetchSessionWindow(client: client, workspaceJid: workspaceJid, minimumCount: minimumCount)
-            return SessionWindowFetchResult(workspaceJid: workspaceJid, sessions: window.sessions, state: window.state, errorMessage: nil)
+            return SessionWindowFetchResult(workspaceJid: workspaceJid, sessions: window.sessions, state: window.state, errorMessage: nil, agentStatusRevision: agentStatusRevision)
         } catch {
-            return SessionWindowFetchResult(workspaceJid: workspaceJid, sessions: nil, state: nil, errorMessage: error.localizedDescription)
+            return SessionWindowFetchResult(workspaceJid: workspaceJid, sessions: nil, state: nil, errorMessage: error.localizedDescription, agentStatusRevision: agentStatusRevision)
+        }
+    }
+
+    static func confirmedServerSessionCount(store: AppStore, in workspaceJid: String) -> Int {
+        let sessions = store.sessionsByWorkspace[workspaceJid] ?? []
+        let liveOnly = store.sessionPaging.liveOnlySessionIds[workspaceJid] ?? []
+        guard !liveOnly.isEmpty else { return sessions.count }
+        return sessions.reduce(0) { $0 + (liveOnly.contains($1.id) ? 0 : 1) }
+    }
+
+    /// Projects a WS `agent_status` event into `store.sessionsByWorkspace`, tracking live-only rows
+    /// separately from server-confirmed pagination coverage and recording the mutation for replay
+    /// over in-flight REST responses.
+    static func applyAgentStatus(store: AppStore, event: AgentStatusEvent) {
+        let jid = event.workspaceJid
+        let previous = store.sessionsByWorkspace[jid] ?? []
+        let timestamp = HCISO8601.plain.string(from: store.now())
+        let nextRevision = (store.sessionPaging.agentStatusRevision[jid] ?? 0) + 1
+        store.sessionPaging.agentStatusRevision[jid] = nextRevision
+        var log = store.sessionPaging.agentStatusLog[jid] ?? []
+        log.append(.init(revision: nextRevision, event: event, timestamp: timestamp))
+        if log.count > 256 { log.removeFirst(log.count - 256) }
+        store.sessionPaging.agentStatusLog[jid] = log
+
+        let existedBefore = previous.contains { $0.id == event.agentId }
+        if event.isRemoved {
+            let wasLiveOnly = store.sessionPaging.liveOnlySessionIds[jid]?.remove(event.agentId) != nil
+            if store.sessionPaging.liveOnlySessionIds[jid]?.isEmpty == true {
+                store.sessionPaging.liveOnlySessionIds.removeValue(forKey: jid)
+            }
+            if existedBefore && !wasLiveOnly {
+                store.sessionPaging.refreshEpoch[jid, default: 0] += 1
+            }
+        } else if !existedBefore {
+            store.sessionPaging.liveOnlySessionIds[jid, default: []].insert(event.agentId)
+        }
+
+        let updated = HCAgentStatusSessionMergePolicy.applyAgentStatus(
+            event,
+            to: previous,
+            fallbackTimestamp: timestamp
+        )
+        let sorted = SessionOrdering.sort(updated)
+        if store.sessionsByWorkspace[jid] != sorted {
+            store.sessionsByWorkspace[jid] = sorted
         }
     }
 
     /// Replaces a workspace's list with a complete list or a page-built window and records its paging state.
-    static func applySessionWindow(store: AppStore, workspaceJid: String, sessions: [SessionInfo], state: SessionPageState?) {
+    /// When `sinceAgentStatusRevision` is supplied, replays any WS `agent_status` mutations that landed
+    /// after the REST request started so stale snapshots cannot undo newer removals/status/sourceKind updates.
+    static func applySessionWindow(
+        store: AppStore,
+        workspaceJid: String,
+        sessions: [SessionInfo],
+        state: SessionPageState?,
+        sinceAgentStatusRevision: Int? = nil,
+        serverConfirmedIds: Set<String>? = nil
+    ) {
         let previous = store.sessionsByWorkspace[workspaceJid] ?? []
-        store.sessionsByWorkspace[workspaceJid] = HCAgentStatusSessionMergePolicy.mergeLoadedSessions(
+        var merged = HCAgentStatusSessionMergePolicy.mergeLoadedSessions(
             sessions,
             preservingFrom: previous
         )
+        let confirmedIds = serverConfirmedIds ?? Set(sessions.map(\.id))
+        if state == nil {
+            store.sessionPaging.liveOnlySessionIds.removeValue(forKey: workspaceJid)
+        } else if var liveOnly = store.sessionPaging.liveOnlySessionIds[workspaceJid] {
+            liveOnly.subtract(confirmedIds)
+            store.sessionPaging.liveOnlySessionIds[workspaceJid] = liveOnly.isEmpty ? nil : liveOnly
+        }
+
+        if let sinceRevision = sinceAgentStatusRevision,
+           let mutations = store.sessionPaging.agentStatusLog[workspaceJid] {
+            let pending = mutations.filter { $0.revision > sinceRevision }
+            if !pending.isEmpty {
+                for mutation in pending {
+                    let existed = merged.contains { $0.id == mutation.event.agentId }
+                    merged = HCAgentStatusSessionMergePolicy.applyAgentStatus(
+                        mutation.event,
+                        to: merged,
+                        fallbackTimestamp: mutation.timestamp
+                    )
+                    if mutation.event.isRemoved {
+                        store.sessionPaging.liveOnlySessionIds[workspaceJid]?.remove(mutation.event.agentId)
+                        if store.sessionPaging.liveOnlySessionIds[workspaceJid]?.isEmpty == true {
+                            store.sessionPaging.liveOnlySessionIds.removeValue(forKey: workspaceJid)
+                        }
+                    } else if !existed && !confirmedIds.contains(mutation.event.agentId) {
+                        store.sessionPaging.liveOnlySessionIds[workspaceJid, default: []].insert(mutation.event.agentId)
+                    }
+                }
+                merged = SessionOrdering.sort(merged)
+            }
+        }
+
+        store.sessionsByWorkspace[workspaceJid] = merged
         if let state {
             store.sessionPageStateByWorkspace[workspaceJid] = state
             store.sessionPaging.pagedThisRun.insert(workspaceJid)
@@ -106,10 +217,19 @@ enum SessionPagingCoordinator {
 
     /// Applies a refreshed head window: merges it into the list as it is now (not as it was when the
     /// request started), so pages loaded meanwhile survive, and invalidates in-flight load-mores.
-    static func applyRefreshedSessionHead(store: AppStore, workspaceJid: String, head: [SessionInfo], state: SessionPageState?) {
+    static func applyRefreshedSessionHead(
+        store: AppStore,
+        workspaceJid: String,
+        head: [SessionInfo],
+        state: SessionPageState?,
+        sinceAgentStatusRevision: Int? = nil
+    ) {
         let keepTail = store.sessionPaging.pagedThisRun.contains(workspaceJid)
+        let current = store.sessionsByWorkspace[workspaceJid] ?? []
+        let liveOnly = store.sessionPaging.liveOnlySessionIds[workspaceJid] ?? []
+        let confirmedCurrent = liveOnly.isEmpty ? current : current.filter { !liveOnly.contains($0.id) }
         let merged = SessionListPaging.mergeRefreshedHead(
-            current: store.sessionsByWorkspace[workspaceJid] ?? [],
+            current: confirmedCurrent,
             head: head,
             headState: state,
             keepTail: keepTail
@@ -124,8 +244,18 @@ enum SessionPagingCoordinator {
         } else {
             resolvedState = state
         }
+        let serverIds = Set(merged.map(\.id))
+        let preservedLiveOnly = state == nil ? [] : current.filter { liveOnly.contains($0.id) && !serverIds.contains($0.id) }
+        let combined = preservedLiveOnly.isEmpty ? merged : SessionOrdering.sort(merged + preservedLiveOnly)
         store.sessionPaging.refreshEpoch[workspaceJid, default: 0] += 1
-        applySessionWindow(store: store, workspaceJid: workspaceJid, sessions: merged, state: resolvedState)
+        applySessionWindow(
+            store: store,
+            workspaceJid: workspaceJid,
+            sessions: combined,
+            state: resolvedState,
+            sinceAgentStatusRevision: sinceAgentStatusRevision,
+            serverConfirmedIds: serverIds
+        )
     }
 
     static func hasMoreSessions(store: AppStore, in workspaceJid: String) -> Bool {
@@ -135,7 +265,7 @@ enum SessionPagingCoordinator {
     /// Sessions the server has beyond the loaded ones (0 when the list is complete).
     static func unloadedSessionCount(store: AppStore, in workspaceJid: String) -> Int {
         SessionListPaging.unloadedCount(
-            loadedCount: store.sessionsByWorkspace[workspaceJid]?.count ?? 0,
+            loadedCount: confirmedServerSessionCount(store: store, in: workspaceJid),
             state: store.sessionPageStateByWorkspace[workspaceJid]
         )
     }
@@ -184,12 +314,13 @@ enum SessionPagingCoordinator {
 
     private static func fetchNextSessionPage(store: AppStore, workspaceJid: String, limit: Int, scope: AccountTaskScope) async -> SessionPageLoadOutcome {
         guard let client = store.apiClient else { return .skipped }
-        // A refresh landing mid-request (any window) can reshape the list under the offset: drop the
-        // page and request it again against the refreshed list (once).
+        // A refresh or WS removal landing mid-request can reshape the list under the offset: drop
+        // the page and request it again against the updated list (once).
         for _ in 0..<2 {
             guard scope.isActive, hasMoreSessions(store: store, in: workspaceJid) else { return .skipped }
             let epoch = store.sessionPaging.refreshEpoch[workspaceJid] ?? 0
-            let offset = SessionListPaging.nextOffset(loadedCount: store.sessionsByWorkspace[workspaceJid]?.count ?? 0)
+            let agentStatusRev = store.sessionPaging.agentStatusRevision[workspaceJid] ?? 0
+            let offset = SessionListPaging.nextOffset(loadedCount: confirmedServerSessionCount(store: store, in: workspaceJid))
             do {
                 let page = try await client.fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset)
                 guard scope.isActive else { return .skipped }
@@ -200,7 +331,14 @@ enum SessionPagingCoordinator {
                     ? window.sessions
                     : SessionListPaging.merge(current, window.sessions)
                 store.sessionPaging.pagedThisRun.insert(workspaceJid)
-                applySessionWindow(store: store, workspaceJid: workspaceJid, sessions: merged, state: window.state)
+                applySessionWindow(
+                    store: store,
+                    workspaceJid: workspaceJid,
+                    sessions: merged,
+                    state: window.state,
+                    sinceAgentStatusRevision: agentStatusRev,
+                    serverConfirmedIds: Set(window.sessions.map(\.id))
+                )
                 store.reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: window.sessions)
                 return .loaded
             } catch {
@@ -247,9 +385,9 @@ enum SessionPagingCoordinator {
         while hasMoreSessions(store: store, in: jid), rounds < SessionListPaging.maxPagesPerLoad {
             guard scope.isActive else { return }
             rounds += 1
-            let before = store.sessionsByWorkspace[jid]?.count ?? 0
+            let before = confirmedServerSessionCount(store: store, in: jid)
             await loadMoreSessions(store: store, workspaceJid: jid, userInitiated: false)
-            if (store.sessionsByWorkspace[jid]?.count ?? 0) <= before && hasMoreSessions(store: store, in: jid) {
+            if confirmedServerSessionCount(store: store, in: jid) <= before && hasMoreSessions(store: store, in: jid) {
                 // No progress (the page failed): stop instead of spinning.
                 return
             }
@@ -264,9 +402,9 @@ enum SessionPagingCoordinator {
         while store.sessionsByWorkspace[workspaceJid]?.contains(where: { $0.id == sessionId }) != true {
             guard hasMoreSessions(store: store, in: workspaceJid), rounds < SessionListPaging.maxPagesPerLoad else { return false }
             rounds += 1
-            let before = store.sessionsByWorkspace[workspaceJid]?.count ?? 0
+            let before = confirmedServerSessionCount(store: store, in: workspaceJid)
             await loadMoreSessions(store: store, workspaceJid: workspaceJid, userInitiated: false)
-            if (store.sessionsByWorkspace[workspaceJid]?.count ?? 0) <= before { return false }
+            if confirmedServerSessionCount(store: store, in: workspaceJid) <= before { return false }
         }
         return true
     }
@@ -276,8 +414,17 @@ enum SessionPagingCoordinator {
     /// because unloaded sessions of that workspace could sort before them.
     static func feedFrontierCut<Item>(store: AppStore, _ items: [Item], session: (Item) -> SessionInfo, workspaceJids: [String]) -> (visible: [Item], frontierWorkspaceJid: String?, frontier: SessionInfo?) {
         let order = SessionOrdering.Order()
+        let confirmedLoaded: [String: [SessionInfo]] = Dictionary(
+            workspaceJids.compactMap { jid in
+                guard let sessions = store.sessionsByWorkspace[jid] else { return nil }
+                let liveOnly = store.sessionPaging.liveOnlySessionIds[jid] ?? []
+                let confirmed = liveOnly.isEmpty ? sessions : sessions.filter { !liveOnly.contains($0.id) }
+                return (jid, confirmed)
+            },
+            uniquingKeysWith: { _, latest in latest }
+        )
         guard let frontier = SessionListPaging.feedFrontier(
-            loaded: store.sessionsByWorkspace,
+            loaded: confirmedLoaded,
             states: store.sessionPageStateByWorkspace,
             in: workspaceJids,
             order: order

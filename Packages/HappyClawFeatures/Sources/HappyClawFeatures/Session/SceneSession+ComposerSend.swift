@@ -49,14 +49,7 @@ extension SceneSession {
         let quotedReply = overrideText == nil ? quoteKey.flatMap { replyingToMessageBySessionKey[$0] } : nil
         let text: String = {
             guard let quotedReply else { return rawText }
-            let excerpt = quotedReply.content
-                .replacingOccurrences(of: "\n", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let clipped = excerpt.count > 160 ? String(excerpt.prefix(160)) + "…" : excerpt
-            let author = quotedReply.isFromMe ? "助手" : "我"
-            return rawText.isEmpty
-                ? "> **\(author)**：\(clipped)"
-                : "> **\(author)**：\(clipped)\n\n\(rawText)"
+            return HCWorkItemReportCardPolicy.formatQuotedMessage(quotedReply, replyText: rawText)
         }()
 
         let resolvedWorkspaceJid: String

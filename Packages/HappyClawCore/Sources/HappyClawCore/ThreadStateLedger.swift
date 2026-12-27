@@ -367,7 +367,7 @@ public struct ThreadStateLedger: Sendable {
         )
         let byLocalClientId: [String: ChatMessage] = Dictionary(
             existing.compactMap { msg in
-                guard !msg.isFromMe, msg.isOptimistic,
+                guard msg.isEligibleForOutgoingEchoMatch, msg.isOptimistic,
                       let clientId = msg.clientMessageId, !clientId.isEmpty else { return nil }
                 return (clientId, msg)
             },
@@ -444,7 +444,7 @@ public struct ThreadStateLedger: Sendable {
                       !replacedSyntheticIds.contains(old.id) {
                 chosen = mergeMessage(snap, old)
                 replacedSyntheticIds.insert(old.id)
-            } else if !snap.isFromMe,
+            } else if snap.isEligibleForOutgoingEchoMatch,
                       let clientId = snap.clientMessageId, !clientId.isEmpty,
                       let old = byLocalClientId[clientId] {
                 chosen = mergeMessage(snap, old)
@@ -454,7 +454,7 @@ public struct ThreadStateLedger: Sendable {
 
             if seenIds.insert(chosen.id).inserted {
                 base.append(chosen)
-                if let clientId = chosen.clientMessageId, !clientId.isEmpty {
+                if chosen.isEligibleForOutgoingEchoMatch, let clientId = chosen.clientMessageId, !clientId.isEmpty {
                     seenClientIds.insert(clientId)
                 }
                 if chosen.isFromMe {
@@ -644,7 +644,7 @@ public struct ThreadStateLedger: Sendable {
             for after in prev[(index + 1)...] {
                 if let pos = list.firstIndex(where: {
                     $0.id == after.id
-                        || (!after.isFromMe && after.isOptimistic && $0.clientMessageId == (after.clientMessageId ?? after.id))
+                        || (after.isEligibleForOutgoingEchoMatch && after.isOptimistic && $0.isEligibleForOutgoingEchoMatch && $0.clientMessageId == (after.clientMessageId ?? after.id))
                         || ($0.sendKey == after.sendKey)
                 }) {
                     list.insert(message, at: pos)

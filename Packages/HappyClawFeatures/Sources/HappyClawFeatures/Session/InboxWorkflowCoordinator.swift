@@ -129,7 +129,6 @@ enum InboxWorkflowCoordinator {
 
     static func updateLocalBadge(count: Int, store: AppStore) {
         let count = store.pendingBadgeEnabled ? count : 0
-        #if canImport(UIKit)
         let scope = store.taskScope
         let generation = scope.id
         guard store.badgeRequestedCount != count || store.badgeRequestedGeneration != generation else { return }
@@ -146,9 +145,6 @@ enum InboxWorkflowCoordinator {
                 store.domainErrors["badge"] = "更新本地角标失败：\(error.localizedDescription)"
             }
         }
-        #elseif canImport(AppKit)
-        NSApp?.dockTile.badgeLabel = count > 0 ? String(count) : nil
-        #endif
     }
 
     static func loadSessionCreationModels(workspaceJid: String, store: AppStore) async {

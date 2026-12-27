@@ -304,8 +304,7 @@ final class WorkItemsStore {
             recentMessagesByID[id] = detail.recentMessages.filter { seen.insert($0.id).inserted }
         }
         if shouldWrite(detail.events, over: eventsByID[id], preserve: preservesExistingEvents) {
-            var seen = Set<Int>()
-            eventsByID[id] = detail.events.filter { seen.insert($0.id).inserted }
+            eventsByID[id] = WorkItemEvent.deduplicatedKeepingLatest(detail.events)
         }
     }
 

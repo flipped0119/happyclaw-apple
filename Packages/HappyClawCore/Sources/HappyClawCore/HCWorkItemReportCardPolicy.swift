@@ -1,4 +1,5 @@
 import Foundation
+import HappyClawKit
 
 public enum HCWorkItemReportCardPolicy {
     public static let foldCharacterThreshold = 600
@@ -157,5 +158,38 @@ public enum HCWorkItemReportCardPolicy {
         }
         guard let fence else { return String(slice) }
         return String(slice) + "\n" + String(repeating: String(fence.marker), count: fence.length)
+    }
+
+    public static func quoteAuthorLabel(for message: ChatMessage) -> String {
+        if message.isWorkItemInputReport {
+            let sender = message.senderName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return sender.isEmpty ? "后台任务" : sender
+        }
+        return message.isFromMe ? "助手" : "我"
+    }
+
+    public static func quoteBannerTitle(for message: ChatMessage) -> String {
+        if message.isWorkItemInputReport {
+            return "引用\(quoteAuthorLabel(for: message))回报"
+        }
+        return message.isFromMe ? "引用助手回复" : "引用我的消息"
+    }
+
+    public static func formatQuotedMessage(_ quotedReply: ChatMessage, replyText: String) -> String {
+        let sourceContent: String
+        if quotedReply.isWorkItemInputReport {
+            let body = extractMetadataAndBody(from: quotedReply.content).body
+            sourceContent = body.contains { !$0.isWhitespace } ? body : quotedReply.content
+        } else {
+            sourceContent = quotedReply.content
+        }
+        let excerpt = sourceContent
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let clipped = excerpt.count > 160 ? String(excerpt.prefix(160)) + "…" : excerpt
+        let author = quoteAuthorLabel(for: quotedReply)
+        return replyText.isEmpty
+            ? "> **\(author)**：\(clipped)"
+            : "> **\(author)**：\(clipped)\n\n\(replyText)"
     }
 }

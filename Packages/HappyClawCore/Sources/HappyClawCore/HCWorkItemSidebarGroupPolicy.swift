@@ -50,6 +50,15 @@ public enum HCWorkItemSidebarGroupPolicy {
         !session.isPinned && session.automationId?.isEmpty != false && session.sourceKind == "work_item"
     }
 
+    public static func ordinaryConversationCount(
+        in sessions: [SessionInfo], excludingFoldedIds: Set<String> = []
+    ) -> Int {
+        sessions.reduce(0) { count, session in
+            guard !excludingFoldedIds.contains(session.id) else { return count }
+            return count + (isFoldableWorkItem(session) ? 0 : 1)
+        }
+    }
+
     public static func listItems(
         from sessions: [SessionInfo], excludingFoldedIds: Set<String> = []
     ) -> [HCWorkItemSidebarListItem] {

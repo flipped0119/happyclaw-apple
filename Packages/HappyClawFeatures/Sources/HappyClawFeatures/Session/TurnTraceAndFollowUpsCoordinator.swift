@@ -5,10 +5,23 @@ import HappyClawSession
 
 @MainActor
 enum TurnTraceAndFollowUpsCoordinator {
-    static func loadTurnTrace(for message: ChatMessage, force: Bool = false, isPrefetch: Bool = false, store: AppStore) async {
+    static func resolvedTraceChatJid(for message: ChatMessage, sessionKey: String?, store: AppStore) -> String {
+        if let sessionKey, !sessionKey.isEmpty { return sessionKey }
+        if !message.chatJid.isEmpty { return message.chatJid }
+        return store.activeSessionKey ?? ""
+    }
+
+    static func loadTurnTrace(
+        for message: ChatMessage,
+        sessionKey: String? = nil,
+        force: Bool = false,
+        isPrefetch: Bool = false,
+        store: AppStore
+    ) async {
         let scope = store.taskScope
         guard let turnId = message.turnId, !turnId.isEmpty else { return }
-        let chatJid = store.activeSessionKey ?? message.chatJid
+        let chatJid = resolvedTraceChatJid(for: message, sessionKey: sessionKey, store: store)
+        guard !chatJid.isEmpty else { return }
         let cacheKey = store.turnTraceCacheKey(chatJid: chatJid, turnId: turnId)
 
         if !force, store.turnTracesByKey[cacheKey] != nil { return }
@@ -79,10 +92,11 @@ enum TurnTraceAndFollowUpsCoordinator {
 
         store.tracePrefetchTask = store.taskScope.spawnKeyed("trace-prefetch") { [weak store] in
             for message in targets {
-                guard let store, scope.isActive, store.activeSessionKey == sessionKey else {
-                    return
-                }
-                await loadTurnTrace(for: message, force: false, isPrefetch: true, store: store)
+                guard let store, scope.isActive else { return }
+                let stillVisible = store.activeSessionKey == sessionKey
+                    || (store.appEnvironment?.scenes.values.contains { $0.activeSessionKey == sessionKey } == true)
+                guard stillVisible else { return }
+                await loadTurnTrace(for: message, sessionKey: sessionKey, force: false, isPrefetch: true, store: store)
             }
         }
     }
@@ -91,11 +105,10 @@ enum TurnTraceAndFollowUpsCoordinator {
         let scope = store.taskScope
         guard let client = store.apiClient,
               let targetJid = chatJid ?? store.activeSessionKey else { return }
+        let ticket = store.sharedData.threadLedger.beginFollowUpFetch(for: targetJid)
         if let items = try? await client.fetchFollowUps(chatJid: targetJid) {
             guard scope.isActive else { return }
-            let items = store.keepingAcceptedPromotions(items, chatJid: targetJid)
-            store.followUpsBySessionKey[targetJid] = items
-            store.syncFollowUpContentIntoMessages(chatJid: targetJid, items: items)
+            SocketEventProjector(store: store).applyFetchedFollowUps(items, ticket: ticket, for: targetJid)
         }
     }
 

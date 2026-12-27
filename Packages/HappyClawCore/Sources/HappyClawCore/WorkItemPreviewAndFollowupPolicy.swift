@@ -9,12 +9,21 @@ public enum WorkItemPreviewPolicy {
         !WorkItemPolicy.isEnded(item) && item.isDelegated
     }
 
+    public static func followupToastMessage(for delivery: WorkItemFollowupDelivery) -> String {
+        switch delivery {
+        case .steered: "已插话引导"
+        case .started: "已启动处理跟进"
+        case .queued: "已排队跟进"
+        case .waiting: "已送达，等待任务处理"
+        case .unknown: "已发送跟进"
+        }
+    }
+
     public static func recentTimelineEvents(
         from events: [WorkItemEvent], limit: Int = maxTimelineEvents
     ) -> [WorkItemEvent] {
-        var latest: [Int: WorkItemEvent] = [:]
-        for event in events { latest[event.id] = event }
-        let dated = latest.values.map { event in
+        let deduped = WorkItemEvent.deduplicatedKeepingLatest(events)
+        let dated = deduped.map { event in
             (event: event, time: WorkItemPolicy.parseTimestamp(event.createdAt)?.timeIntervalSinceReferenceDate)
         }
         let sorted = dated.sorted { lhs, rhs in
@@ -101,6 +110,11 @@ public struct WorkerFollowupFormState: Sendable, Equatable {
         errorMessage = nil
     }
 
+    /// Hides the form without discarding an unsent draft or clearing an in-flight submission.
+    public mutating func collapse() {
+        isExpanded = false
+    }
+
     public mutating func collapseAndReset() {
         isExpanded = false
         draft = ""
@@ -134,5 +148,49 @@ public struct WorkerFollowupFormState: Sendable, Equatable {
         isSubmitting = false
         isExpanded = true
         errorMessage = message
+    }
+}
+
+/// Preserves per-work-item follow-up form drafts and in-flight submission state across form switches.
+public struct WorkerFollowupDraftPool: Sendable, Equatable {
+    public private(set) var activeItemID: String?
+    public private(set) var statesByItemID: [String: WorkerFollowupFormState] = [:]
+
+    public init() {}
+
+    public subscript(itemID: String) -> WorkerFollowupFormState {
+        get { statesByItemID[itemID] ?? WorkerFollowupFormState() }
+        set { statesByItemID[itemID] = newValue }
+    }
+
+    public mutating func activate(_ itemID: String) {
+        if let previous = activeItemID, previous != itemID {
+            var prev = self[previous]
+            prev.collapse()
+            statesByItemID[previous] = prev
+        }
+        activeItemID = itemID
+        var next = self[itemID]
+        next.open()
+        statesByItemID[itemID] = next
+    }
+
+    public mutating func collapse(_ itemID: String) {
+        var state = self[itemID]
+        state.collapse()
+        statesByItemID[itemID] = state
+        if activeItemID == itemID { activeItemID = nil }
+    }
+
+    public mutating func cancelAndReset(_ itemID: String) {
+        var state = self[itemID]
+        state.collapseAndReset()
+        statesByItemID.removeValue(forKey: itemID)
+        if activeItemID == itemID { activeItemID = nil }
+    }
+
+    public mutating func resetAll() {
+        activeItemID = nil
+        statesByItemID.removeAll()
     }
 }

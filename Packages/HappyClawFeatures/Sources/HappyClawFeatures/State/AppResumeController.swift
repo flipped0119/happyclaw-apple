@@ -385,6 +385,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
         let scope = store.taskScope
         await store.refreshCoalescer.run(key: "resync-workspaces-sessions", ttl: 5, force: false) {
             do {
+                let agentStatusRevs = store.sessionPaging.agentStatusRevision
                 let snapshot = try await client.fetchWorkspacesWithSessions(
                     includeSessions: true,
                     sessionsLimit: SessionListPaging.pageSize
@@ -407,7 +408,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                             sessions: sessions,
                             page: snapshot.sessionPagesByWorkspace?[jid]
                         )
-                        store.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: pageState)
+                        store.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: pageState, sinceAgentStatusRevision: agentStatusRevs[jid] ?? 0)
                         let pinsBefore = store.pinnedSessionsByKey
                         store.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions)
                         if store.pinnedSessionsByKey != pinsBefore { pinsMutated = true }
@@ -429,13 +430,14 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     for jid in visibleWorkspaces.sorted() where !jid.isEmpty {
                         guard scope.isActive, store.apiClient === client else { return false }
                         do {
+                            let rev = store.sessionPaging.agentStatusRevision[jid] ?? 0
                             let window = try await AppStore.fetchSessionWindow(
                                 client: client,
                                 workspaceJid: jid,
                                 minimumCount: store.sessionRefreshTarget(in: jid)
                             )
                             guard scope.isActive, store.apiClient === client else { return false }
-                            store.applyRefreshedSessionHead(workspaceJid: jid, head: window.sessions, state: window.state)
+                            store.applyRefreshedSessionHead(workspaceJid: jid, head: window.sessions, state: window.state, sinceAgentStatusRevision: rev)
                             store.reconcileServerSessionPins(workspaceJid: jid, sessions: window.sessions)
                             store.activeEventRouter.enqueueWorkspacesAndSessionsCommit(
                                 workspaces: list.isEmpty ? nil : list,

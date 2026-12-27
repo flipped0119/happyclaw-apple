@@ -700,22 +700,22 @@ public final class AppStore {
         "\(identityNamespace)::\(chatJid)::\(turnId)"
     }
 
-    public func turnTrace(for message: ChatMessage) -> TurnTraceData? {
+    public func turnTrace(for message: ChatMessage, sessionKey: String? = nil) -> TurnTraceData? {
         guard let turnId = message.turnId, !turnId.isEmpty else { return nil }
-        let chatJid = activeSessionKey ?? message.chatJid
+        let chatJid = TurnTraceAndFollowUpsCoordinator.resolvedTraceChatJid(for: message, sessionKey: sessionKey, store: self)
         return turnTracesByKey[turnTraceCacheKey(chatJid: chatJid, turnId: turnId)]
             ?? turnTracesByKey[turnTraceCacheKey(chatJid: message.chatJid, turnId: turnId)]
     }
 
-    public func isLoadingTurnTrace(for message: ChatMessage) -> Bool {
+    public func isLoadingTurnTrace(for message: ChatMessage, sessionKey: String? = nil) -> Bool {
         guard let turnId = message.turnId, !turnId.isEmpty else { return false }
-        let chatJid = activeSessionKey ?? message.chatJid
+        let chatJid = TurnTraceAndFollowUpsCoordinator.resolvedTraceChatJid(for: message, sessionKey: sessionKey, store: self)
         return turnTraceLoadingKeys.contains(turnTraceCacheKey(chatJid: chatJid, turnId: turnId))
     }
 
-    public func didFailTurnTrace(for message: ChatMessage) -> Bool {
+    public func didFailTurnTrace(for message: ChatMessage, sessionKey: String? = nil) -> Bool {
         guard let turnId = message.turnId, !turnId.isEmpty else { return false }
-        let chatJid = activeSessionKey ?? message.chatJid
+        let chatJid = TurnTraceAndFollowUpsCoordinator.resolvedTraceChatJid(for: message, sessionKey: sessionKey, store: self)
         return turnTraceFailedKeys.contains(turnTraceCacheKey(chatJid: chatJid, turnId: turnId))
     }
 
@@ -1080,11 +1080,10 @@ public final class AppStore {
     }
 
     public func showMoreSessions(in workspaceJid: String) {
-        let current = visibleSessionLimit(for: workspaceJid)
-        let next = current + Self.sessionsPageStep
+        let loaded = HCWorkItemSidebarGroupPolicy.ordinaryConversationCount(in: sessionsByWorkspace[workspaceJid] ?? [])
+        let next = min(visibleSessionLimit(for: workspaceJid), loaded) + Self.sessionsPageStep
         visibleSessionLimitByWorkspace[workspaceJid] = next
-        // Past the loaded rows: fetch the next server page.
-        if next > (sessionsByWorkspace[workspaceJid]?.count ?? 0), hasMoreSessions(in: workspaceJid) {
+        if next > loaded, hasMoreSessions(in: workspaceJid) {
             let scope = taskScope
             taskScope.spawn { [weak self] in
                 guard let self, scope.isActive else { return }

@@ -177,8 +177,7 @@ public struct WorkItemDetailPayload: Codable, Sendable, Equatable {
         resilient?.logDroppedIfNeeded(context: "GET /api/work-items/:id recentMessages")
         let timeline = try? c.decode(ResilientArray<WorkItemEvent>.self, forKey: .events)
         timeline?.logDroppedIfNeeded(context: "GET /api/work-items/:id events")
-        var eventIDs = Set<Int>()
-        events = (timeline?.elements ?? []).filter { eventIDs.insert($0.id).inserted }
+        events = WorkItemEvent.deduplicatedKeepingLatest(timeline?.elements ?? [])
         var seen = Set<String>()
         recentMessages = (resilient?.elements ?? []).filter { seen.insert($0.id).inserted }
     }
@@ -189,6 +188,22 @@ public struct WorkItemDetailPayload: Codable, Sendable, Equatable {
         if !events.isEmpty { try c.encode(events, forKey: .events) }
         if !recentMessages.isEmpty {
             try c.encode(recentMessages, forKey: .recentMessages)
+        }
+    }
+}
+
+public extension WorkItemEvent {
+    /// Deduplicates timeline events by `id`, retaining the last occurrence (so later corrected
+    /// payloads win consistently across decoding, store application, and timeline presentation).
+    static func deduplicatedKeepingLatest(_ events: [WorkItemEvent]) -> [WorkItemEvent] {
+        guard events.count > 1 else { return events }
+        var lastIndexByID: [Int: Int] = [:]
+        lastIndexByID.reserveCapacity(events.count)
+        for (index, event) in events.enumerated() {
+            lastIndexByID[event.id] = index
+        }
+        return events.enumerated().compactMap { index, event in
+            lastIndexByID[event.id] == index ? event : nil
         }
     }
 }

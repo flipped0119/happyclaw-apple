@@ -406,4 +406,233 @@ struct SocketEventProjectorTests {
         )))
         #expect(store.sessionsByWorkspace[wsJid]?.isEmpty == true)
     }
+
+    @Test func workItemReportSharingClientIdPreservesPendingOutboxAndLocalRow() throws {
+        let store = try makeStore()
+        let projector = SocketEventProjector(store: store)
+        let sharedClientId = "cid-shared-1"
+        let pending = PendingOutgoingMessage(
+            id: sharedClientId,
+            sessionKey: key,
+            workspaceJid: "web:main",
+            sessionId: "visible",
+            content: "my user prompt",
+            timestamp: "2026-12-28T00:00:00Z",
+            isSending: true,
+            hasDispatched: true
+        )
+        store.pendingOutgoing[sharedClientId] = pending
+        let localRow = ChatMessage(
+            id: "local-\(sharedClientId)",
+            chatJid: key,
+            sender: "u1",
+            senderName: "Me",
+            content: "my user prompt",
+            timestamp: "2026-12-28T00:00:00Z",
+            isFromMe: false,
+            clientMessageId: sharedClientId
+        )
+        store.messagesBySessionKey[key] = [localRow]
+
+        let report = ChatMessage(
+            id: "srv-report-1",
+            chatJid: key,
+            sender: "worker",
+            senderName: "代码研发",
+            content: "<work_report item=\"#40\" state=\"ready\"/>\nAll checks passed",
+            timestamp: "2026-12-28T00:00:01Z",
+            isFromMe: false,
+            clientMessageId: sharedClientId,
+            sourceKind: "work_item_input"
+        )
+        projector.applyCommittedSocketEvent(.newMessage(chatJid: key, message: report))
+
+        // Both the local optimistic user row and the report row must survive, and outbox must stay intact.
+        #expect(store.pendingOutgoing[sharedClientId] != nil)
+        #expect(store.pendingOutgoing[sharedClientId]?.hiddenByTextEcho == false)
+        let ids = store.messagesBySessionKey[key]?.map(\.id) ?? []
+        #expect(ids.contains("local-\(sharedClientId)"))
+        #expect(ids.contains("srv-report-1"))
+
+        // An untagged report whose content happens to match the pending message must not hide it either.
+        let untaggedReport = ChatMessage(
+            id: "srv-report-2",
+            chatJid: key,
+            sender: "u1",
+            senderName: "代码研发",
+            content: "my user prompt",
+            timestamp: "2026-12-28T00:00:02Z",
+            isFromMe: false,
+            sourceKind: "work_item_input"
+        )
+        projector.applyCommittedSocketEvent(.newMessage(chatJid: key, message: untaggedReport))
+        #expect(store.pendingOutgoing[sharedClientId]?.hiddenByTextEcho == false)
+    }
+
+    @Test func offWindowAgentStatusInsertsDoNotCorruptPaginationOffset() async throws {
+        let wsJid = "web:main"
+        let requestedOffsets = LockedBox<[Int]>([])
+        let allServerSessions: [SessionInfo] = (0..<60).map { idx in
+            SessionInfo(
+                id: String(format: "s-%02d", idx),
+                name: "Session \(idx)",
+                kind: "conversation",
+                status: "idle",
+                createdAt: String(format: "2026-12-28T00:%02d:00Z", 59 - idx)
+            )
+        }
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { request in
+            let components = URLComponents(url: try #require(request.url), resolvingAgainstBaseURL: false)
+            let offset = Int(components?.queryItems?.first(where: { $0.name == "offset" })?.value ?? "0") ?? 0
+            let limit = Int(components?.queryItems?.first(where: { $0.name == "limit" })?.value ?? "50") ?? 50
+            requestedOffsets.withLock { $0.append(offset) }
+            let slice = Array(allServerSessions.dropFirst(offset).prefix(limit))
+            let hasMore = offset + slice.count < allServerSessions.count
+            let encoder = JSONEncoder()
+            struct Page: Encodable {
+                let agents: [SessionInfo]
+                let total: Int
+                let hasMore: Bool
+            }
+            let data = try encoder.encode(Page(agents: slice, total: allServerSessions.count, hasMore: hasMore))
+            return (200, String(decoding: data, as: UTF8.self))
+        }
+        let store = try makeStore(transport: transport)
+        store.apiClient = HappyClawAPIClient(
+            baseURL: try #require(URL(string: "https://claw.example")),
+            sessionToken: "tok",
+            transport: transport
+        )
+        let projector = SocketEventProjector(store: store)
+
+        // Load initial 50 server rows (s-00..s-49), 10 remaining (s-50..s-59).
+        SessionPagingCoordinator.applySessionWindow(
+            store: store,
+            workspaceJid: wsJid,
+            sessions: Array(allServerSessions.prefix(50)),
+            state: SessionPageState(total: 60, hasMore: true)
+        )
+        // Inject 3 off-window WS agent_status rows before paging.
+        for idx in [55, 57, 59] {
+            projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+                workspaceJid: wsJid,
+                agentId: String(format: "s-%02d", idx),
+                status: "running",
+                name: "Live \(idx)",
+                sourceKindPatch: .set("work_item")
+            )))
+        }
+        #expect(SessionPagingCoordinator.confirmedServerSessionCount(store: store, in: wsJid) == 50)
+        #expect(store.unloadedSessionCount(in: wsJid) == 10)
+
+        let outcome = await store.loadMoreSessions(workspaceJid: wsJid)
+        #expect(outcome == .loaded)
+        #expect(requestedOffsets.value == [48])
+        let loadedIds = Set(store.sessionsByWorkspace[wsJid]?.map(\.id) ?? [])
+        #expect(loadedIds.contains("s-50"))
+        #expect(loadedIds.count == 60)
+        #expect(!store.hasMoreSessions(in: wsJid))
+    }
+
+    @Test func staleRefreshReplaysNewerAgentStatusMutations() async throws {
+        let wsJid = "web:main"
+        let started = AsyncStream.makeStream(of: Void.self)
+        let release = AsyncStream.makeStream(of: Void.self)
+        defer {
+            started.continuation.finish()
+            release.continuation.finish()
+        }
+        let staleServerSessions = [
+            SessionInfo(id: "removed-one", name: "Old", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:01:00Z"),
+            SessionInfo(id: "running-one", name: "IdleOnServer", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:02:00Z"),
+            SessionInfo(id: "cleared-one", name: "WorkerOld", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:03:00Z", sourceKind: "work_item"),
+        ]
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { _ in
+            started.continuation.yield(())
+            for await _ in release.stream { break }
+            struct Page: Encodable {
+                let agents: [SessionInfo]
+                let total: Int
+                let hasMore: Bool
+            }
+            let data = try JSONEncoder().encode(Page(agents: staleServerSessions, total: staleServerSessions.count, hasMore: false))
+            return (200, String(decoding: data, as: UTF8.self))
+        }
+        let store = try makeStore(transport: transport)
+        store.apiClient = HappyClawAPIClient(
+            baseURL: try #require(URL(string: "https://claw.example")),
+            sessionToken: "tok",
+            transport: transport
+        )
+        store.sessionsByWorkspace[wsJid] = staleServerSessions
+        let projector = SocketEventProjector(store: store)
+
+        let refreshTask = Task { await store.refreshSessions(workspaceJid: wsJid) }
+        var iterator = started.stream.makeAsyncIterator()
+        try #require(await iterator.next() != nil)
+
+        // Deliver newer WS mutations while REST refresh is suspended.
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: "removed-one", status: "idle", resultSummary: "__removed__"
+        )))
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: "running-one", status: "running"
+        )))
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: "cleared-one", status: "idle", sourceKindPatch: .clear
+        )))
+        projector.applyCommittedSocketEvent(.agentStatus(AgentStatusEvent(
+            workspaceJid: wsJid, agentId: "fresh-worker", status: "running", name: "Fresh", sourceKindPatch: .set("work_item")
+        )))
+
+        release.continuation.finish()
+        await refreshTask.value
+
+        let byId = Dictionary(
+            (store.sessionsByWorkspace[wsJid] ?? []).map { ($0.id, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        #expect(byId["removed-one"] == nil)
+        #expect(byId["running-one"]?.status == "running")
+        #expect(byId["cleared-one"]?.sourceKind == nil)
+        #expect(byId["fresh-worker"]?.sourceKind == "work_item")
+    }
+
+    @Test func showMoreSessionsFetchesImmediatelyWhenWorkersDominateLoadedWindow() async throws {
+        let wsJid = "web:main"
+        let fetched = AsyncStream.makeStream(of: Void.self)
+        defer { fetched.continuation.finish() }
+        let requestCount = LockedBox(0)
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { _ in
+            requestCount.withLock { $0 += 1 }
+            fetched.continuation.yield(())
+            return (200, #"{"agents":[{"id":"conv-new","name":"New Conv","kind":"conversation","status":"idle","created_at":"2026-12-28T01:00:00Z"}],"total":51,"hasMore":false}"#)
+        }
+        let store = try makeStore(transport: transport)
+        store.apiClient = HappyClawAPIClient(
+            baseURL: try #require(URL(string: "https://claw.example")),
+            sessionToken: "tok",
+            transport: transport
+        )
+        // 45 folded workers + 5 ordinary conversations (limit=6 already exposes all 5 ordinary conversations).
+        let workers = (0..<45).map { idx in
+            SessionInfo(id: "w-\(idx)", name: "W\(idx)", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:00:00Z", sourceKind: "work_item")
+        }
+        let convs = (0..<5).map { idx in
+            SessionInfo(id: "c-\(idx)", name: "C\(idx)", kind: "conversation", status: "idle", createdAt: "2026-12-28T00:10:00Z")
+        }
+        SessionPagingCoordinator.applySessionWindow(
+            store: store,
+            workspaceJid: wsJid,
+            sessions: convs + workers,
+            state: SessionPageState(total: 51, hasMore: true)
+        )
+        store.showMoreSessions(in: wsJid)
+        var it = fetched.stream.makeAsyncIterator()
+        try #require(await it.next() != nil)
+        #expect(requestCount.value == 1)
+    }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import HappyClawKit
 import Testing
 @testable import HappyClawCore
 
@@ -87,5 +88,39 @@ struct HCWorkItemReportCardPolicyTests {
     @Test func shorterAndMismatchedFencesDoNotClose() {
         let text = "````\n```\n~~~\n" + String(repeating: "界", count: 700)
         #expect(Policy.foldedPreview(for: text).hasSuffix("\n````"))
+    }
+
+    @Test func quoteAuthorAndFormattingDistinguishReportsFromUserAndAssistant() {
+        let report = ChatMessage(
+            id: "r1", chatJid: "web:w#agent:s", sender: "worker", senderName: "代码研发",
+            content: "<work_report item=\"#40\" state=\"ready\"/>\n验证全部通过",
+            timestamp: "2026-12-28T00:00:00Z", isFromMe: false, sourceKind: "work_item_input"
+        )
+        #expect(Policy.quoteAuthorLabel(for: report) == "代码研发")
+        #expect(Policy.quoteBannerTitle(for: report) == "引用代码研发回报")
+        #expect(Policy.formatQuotedMessage(report, replyText: "收到") == "> **代码研发**：验证全部通过\n\n收到")
+
+        let unnamedReport = ChatMessage(
+            id: "r2", chatJid: "web:w#agent:s", sender: "worker", senderName: "  ",
+            content: "<work_report state=\"blocked\"/>\n需要确认",
+            timestamp: "2026-12-28T00:00:00Z", isFromMe: false, sourceKind: "work_item_input"
+        )
+        #expect(Policy.quoteAuthorLabel(for: unnamedReport) == "后台任务")
+        #expect(Policy.quoteBannerTitle(for: unnamedReport) == "引用后台任务回报")
+        #expect(Policy.formatQuotedMessage(unnamedReport, replyText: "") == "> **后台任务**：需要确认")
+
+        let assistant = ChatMessage(
+            id: "a1", chatJid: "web:w#agent:s", sender: "bot", senderName: "HappyClaw",
+            content: "好的", timestamp: "2026-12-28T00:00:00Z", isFromMe: true
+        )
+        #expect(Policy.formatQuotedMessage(assistant, replyText: "谢谢") == "> **助手**：好的\n\n谢谢")
+        #expect(Policy.quoteBannerTitle(for: assistant) == "引用助手回复")
+
+        let user = ChatMessage(
+            id: "u1", chatJid: "web:w#agent:s", sender: "u", senderName: "Me",
+            content: "请检查", timestamp: "2026-12-28T00:00:00Z", isFromMe: false
+        )
+        #expect(Policy.formatQuotedMessage(user, replyText: "补充") == "> **我**：请检查\n\n补充")
+        #expect(Policy.quoteBannerTitle(for: user) == "引用我的消息")
     }
 }
