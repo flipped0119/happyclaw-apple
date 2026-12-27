@@ -397,8 +397,8 @@ public struct ThreadStateLedger: Sendable {
         base.reserveCapacity(max(dedupedSnapshot.count, existing.count))
         var seenIds = Set<String>()
         var seenClientIds = Set<String>()
-        var seenAssistantRunIds = Set<String>()
-        var seenAssistantTurnIds = Set<String>()
+        var seenAssistantByRunId: [String: [ChatMessage]] = [:]
+        var seenAssistantByTurnId: [String: [ChatMessage]] = [:]
         var seenAssistantByContent: [String: [ChatMessage]] = [:]
         var replacedSyntheticIds = Set<String>()
 
@@ -470,8 +470,8 @@ public struct ThreadStateLedger: Sendable {
                     seenClientIds.insert(clientId)
                 }
                 if chosen.isFromMe, !chosen.isSystemMessage {
-                    if let runId = chosen.deliveryRunId, !runId.isEmpty { seenAssistantRunIds.insert(runId) }
-                    if let turnId = chosen.turnId, !turnId.isEmpty { seenAssistantTurnIds.insert(turnId) }
+                    if let runId = chosen.deliveryRunId, !runId.isEmpty { seenAssistantByRunId[runId, default: []].append(chosen) }
+                    if let turnId = chosen.turnId, !turnId.isEmpty { seenAssistantByTurnId[turnId, default: []].append(chosen) }
                     let trimmed = chosen.content.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty { seenAssistantByContent[trimmed, default: []].append(chosen) }
                 }
@@ -508,8 +508,16 @@ public struct ThreadStateLedger: Sendable {
 
             if old.id.hasPrefix("reply-") {
                 if replacedSyntheticIds.contains(old.id) { continue }
-                if let runId = old.deliveryRunId, !runId.isEmpty, seenAssistantRunIds.contains(runId) { continue }
-                if let turnId = old.turnId, !turnId.isEmpty, seenAssistantTurnIds.contains(turnId) { continue }
+                if let runId = old.deliveryRunId, !runId.isEmpty,
+                   let matchingSeen = seenAssistantByRunId[runId],
+                   matchingSeen.contains(where: { canReplaceSynthetic(old, $0) }) {
+                    continue
+                }
+                if let turnId = old.turnId, !turnId.isEmpty,
+                   let matchingSeen = seenAssistantByTurnId[turnId],
+                   matchingSeen.contains(where: { canReplaceSynthetic(old, $0) }) {
+                    continue
+                }
                 let trimmed = old.content.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty,
                    let matchingSeen = seenAssistantByContent[trimmed],

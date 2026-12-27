@@ -126,28 +126,39 @@ struct SocketEventProjector {
                     activeRunId: activeRunId,
                     isActiveStreaming: activeReducerSnapshot?.isStreaming == true || activeReducerSnapshot?.isInterrupted == true
                 )
-                // Require positive matching evidence (turnId/content/prefix — never blind singleton
-                // fallback) before attributing an untagged reply to an earlier synthetic run while
-                // another queued run is active.
-                let settlementMessage: ChatMessage = {
+                let matchesEarlierSyntheticForDifferentTurn: Bool = {
                     guard !isHistoricalExactReplay,
-                          (message.deliveryRunId?.isEmpty ?? true),
-                          let activeRunId, !activeRunId.isEmpty,
                           existingExactMessage == nil,
+                          (message.deliveryRunId?.isEmpty ?? true) else {
+                        return false
+                    }
+                    // Even when an active streaming turn has not yet adopted a server runId,
+                    // conflicting workflow identities or a positive match against a pending
+                    // synthetic proves this delayed reply belongs to an earlier turn.
+                    if HCWorkflowProjection.hasConflictingWorkflowIdentities(
+                        activeReducerSnapshot?.workflowRuns,
+                        message.workflowRuns
+                    ) {
+                        return true
+                    }
+                    guard activeReducerSnapshot?.isStreaming == true || (activeRunId?.isEmpty == false),
                           let syntheticIdx = ChatMessageReconciler.matchingSyntheticReplyIndex(
                               for: message, in: existingList, allowSingletonFallback: false
-                          ),
-                          let syntheticRunId = existingList[syntheticIdx].deliveryRunId,
-                          !syntheticRunId.isEmpty,
-                          syntheticRunId != activeRunId else {
-                        return message
+                          ) else {
+                        return false
                     }
-                    return message.with { $0.deliveryRunId = syntheticRunId }
+                    let synthetic = existingList[syntheticIdx]
+                    if let activeRunId, !activeRunId.isEmpty {
+                        return synthetic.deliveryRunId != activeRunId
+                    }
+                    return true
                 }()
                 let rawSettlement = ChatMessageReconciler.activeRunSettlement(
-                    for: settlementMessage, activeRunId: activeRunId
+                    for: message, activeRunId: activeRunId
                 )
-                let settlesActiveRun = rawSettlement.settlesActiveRun && !isHistoricalExactReplay
+                let settlesActiveRun = rawSettlement.settlesActiveRun
+                    && !isHistoricalExactReplay
+                    && !matchesEarlierSyntheticForDifferentTurn
                 let allowSingletonSyntheticFallback = !hasPendingForeignSynthetic
 
                 if settlesActiveRun {
