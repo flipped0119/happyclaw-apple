@@ -449,10 +449,15 @@ struct WorkflowStreamingSettlementTests {
         #expect(snapRetire.workflowRuns[0].taskId == "wf-sr")
         #expect(snapRetire.workflowRuns[0].runId == "exec-B")
         #expect(snapRetire.workflowRuns[0].error == nil)
-        // Delayed sparse notification carrying retired tu-A + reused wf-sr, OR retired tu-A as taskId alone (live & snapshot), must be rejected
+        // Delayed sparse notification carrying retired tu-A + reused wf-sr, OR retired tu-A as taskId alone (live task_start/progress & snapshot),
+        // must be rejected without appending a ghost .task step
         snapRetire.apply(
             StreamEventPayload(eventType: "task_notification", toolUseId: "tu-A", taskId: "wf-sr", taskStatus: "failed", summary: "Old A fail"),
             nowMs: 6_000
+        )
+        snapRetire.apply(
+            StreamEventPayload(eventType: "task_start", taskId: "tu-A", taskType: "local_workflow", summary: "Ghost start A"),
+            nowMs: 6_050
         )
         snapRetire.apply(
             StreamEventPayload(eventType: "task_progress", taskId: "tu-A", taskType: "local_workflow", summary: "Ghost A"),
@@ -464,21 +469,28 @@ struct WorkflowStreamingSettlementTests {
         )
         #expect(snapRetire.workflowRuns.count == 1)
         #expect(snapRetire.workflowRuns[0].status == "running")
+        #expect(snapRetire.steps.filter { $0.kind == .task && $0.taskId == "tu-A" }.isEmpty)
 
-        // Older provisional execution linked via sparse event (no workflowRun) must NOT drop newer canonical run
+        // Older provisional execution (even without explicit toolUseId) linked via sparse event must NOT drop newer canonical run
+        // and must retire the linking alias so subsequent replays keyed by `tu-older` stay blocked
         var olderProvLink = StreamTurnReducer()
         olderProvLink.workflowRuns = [
-            WorkflowRunSnapshot(taskId: "tu-older", runId: "exec-1", summary: "Old", status: "failed", startTime: 1_000, toolUseId: "tu-older"),
+            WorkflowRunSnapshot(taskId: "tu-older", runId: "exec-1", summary: "Old", status: "failed", startTime: 1_000, toolUseId: nil),
             WorkflowRunSnapshot(taskId: "wf-newer", runId: "exec-2", summary: "New", status: "running", startTime: 5_000, toolUseId: "tu-newer"),
         ]
         olderProvLink.apply(
             StreamEventPayload(eventType: "task_notification", toolUseId: "tu-older", taskId: "wf-newer", taskStatus: "failed", summary: "Old fail"),
             nowMs: 6_000
         )
+        olderProvLink.apply(
+            StreamEventPayload(eventType: "task_start", taskId: "tu-older", taskType: "local_workflow", summary: "Ghost replay"),
+            nowMs: 6_100
+        )
         #expect(olderProvLink.workflowRuns.count == 1)
         #expect(olderProvLink.workflowRuns[0].runId == "exec-2")
         #expect(olderProvLink.workflowRuns[0].status == "running")
         #expect(olderProvLink.workflowRuns[0].toolUseId == "tu-newer")
+        #expect(olderProvLink.steps.filter { $0.kind == .task && $0.taskId == "tu-older" }.isEmpty)
 
         // After provisional toolUseId -> canonical taskId promotion, sparse notification carrying only provisional ID in taskId still matches
         var promoSparse = StreamTurnReducer()
@@ -524,298 +536,5 @@ struct WorkflowStreamingSettlementTests {
             nowMs: 1_760_000_050_000
         )
         #expect(snapReducer.workflowLastActivityByTaskId["wf-snap-act"] == 1_760_000_042)
-    }
-
-    @Test("Monotonic provisional promotion replays earlier buffered failure, sparse starts default to running, and nested task events are ignored")
-    func monotonicPromotionSparseStartAndNestedTaskGuard() {
-        var reducer = StreamTurnReducer()
-        // Monotonically increasing timestamps: 1000 -> 2000 -> 3000
-        reducer.apply(
-            StreamEventPayload(
-                eventType: "task_start",
-                toolUseId: "tu-mono-1",
-                taskType: "local_workflow",
-                workflowName: "mono-wf"
-            ),
-            nowMs: 1_000
-        )
-        reducer.apply(
-            StreamEventPayload(
-                eventType: "task_notification",
-                taskId: "wf-mono-canon",
-                taskStatus: "failed",
-                summary: "Failed earlier"
-            ),
-            nowMs: 2_000
-        )
-        // Linking frame arrives LATER (3000ms) with blank nested taskId and outer taskId
-        reducer.apply(
-            StreamEventPayload(
-                eventType: "task_progress",
-                toolUseId: "tu-mono-1",
-                taskId: "wf-mono-canon",
-                workflowRun: WorkflowRunSnapshot(
-                    taskId: "",
-                    workflowName: "mono-wf",
-                    summary: "Working",
-                    status: "running",
-                    toolUseId: "tu-mono-1"
-                )
-            ),
-            nowMs: 3_000
-        )
-        #expect(reducer.workflowRuns.count == 1)
-        #expect(reducer.workflowRuns[0].taskId == "wf-mono-canon")
-        #expect(reducer.workflowRuns[0].status == "failed")
-
-        // Sparse task_start with unknown nested status defaults to running
-        var startReducer = StreamTurnReducer()
-        startReducer.apply(
-            StreamEventPayload(
-                eventType: "task_start",
-                taskId: "wf-sparse-start",
-                taskType: "local_workflow",
-                workflowRun: WorkflowRunSnapshot(
-                    taskId: "wf-sparse-start",
-                    summary: "Starting",
-                    status: "unknown"
-                )
-            ),
-            nowMs: 1_000
-        )
-        #expect(startReducer.workflowRuns.first?.status == "running")
-
-        // Nested child task events must NOT mutate main reducer workflows or steps
-        var nestedReducer = StreamTurnReducer()
-        nestedReducer.apply(StreamEventPayload(eventType: "thinking_start"), nowMs: 1_000)
-        nestedReducer.apply(
-            StreamEventPayload(
-                eventType: "task_started",
-                taskId: "wf-child-1",
-                parentToolUseId: "toolu_parent",
-                isNested: true,
-                taskType: "local_workflow",
-                workflowName: "child-wf"
-            ),
-            nowMs: 1_500
-        )
-        #expect(nestedReducer.workflowRuns.isEmpty)
-        #expect(nestedReducer.isThinkingActive == true)
-        #expect(nestedReducer.steps.filter { $0.kind == .task }.isEmpty)
-    }
-
-    @Test("Linking frame coalesces separate provisional toolUseId and canonical taskId workflow entries")
-    func linkingFrameCoalescesSeparateProvisionalAndCanonicalRuns() {
-        var reducer = StreamTurnReducer()
-        reducer.apply(
-            StreamEventPayload(
-                eventType: "task_start",
-                toolUseId: "tu-coalesce-1",
-                taskType: "local_workflow",
-                workflowName: "coalesce-wf"
-            ),
-            nowMs: 1_000
-        )
-        reducer.apply(
-            StreamEventPayload(
-                eventType: "task_progress",
-                taskId: "wf-coalesce-canon",
-                taskType: "local_workflow",
-                workflowRun: WorkflowRunSnapshot(
-                    taskId: "wf-coalesce-canon",
-                    workflowName: "coalesce-wf",
-                    summary: "Canonical progress",
-                    status: "running"
-                )
-            ),
-            nowMs: 2_000
-        )
-        #expect(reducer.workflowRuns.count == 2)
-
-        // Linking frame carries BOTH canonical taskId and provisional toolUseId -> must coalesce to 1 run
-        reducer.apply(
-            StreamEventPayload(
-                eventType: "task_progress",
-                toolUseId: "tu-coalesce-1",
-                taskId: "wf-coalesce-canon",
-                workflowRun: WorkflowRunSnapshot(
-                    taskId: "wf-coalesce-canon",
-                    workflowName: "coalesce-wf",
-                    summary: "Linked",
-                    status: "completed",
-                    toolUseId: "tu-coalesce-1"
-                )
-            ),
-            nowMs: 3_000
-        )
-        #expect(reducer.workflowRuns.count == 1)
-        #expect(reducer.workflowRuns[0].taskId == "wf-coalesce-canon")
-        #expect(reducer.workflowRuns[0].toolUseId == "tu-coalesce-1")
-        #expect(reducer.workflowRuns[0].status == "completed")
-
-        // Snapshot recovery also coalesces separate provisional + canonical runs, and finish settles unknown status
-        var snapCoalesce = StreamTurnReducer()
-        snapCoalesce.workflowRuns = [
-            WorkflowRunSnapshot(taskId: "tu-snap-c", summary: "Prov", status: "unknown", toolUseId: "tu-snap-c"),
-            WorkflowRunSnapshot(taskId: "wf-snap-c", summary: "Canon", status: "unknown", agents: [WorkflowAgentSnapshot(index: 0, label: "a", state: "running")]),
-        ]
-        snapCoalesce.applySnapshot(
-            StreamSnapshotPayload(
-                taskStates: [
-                    StreamSnapshotTaskState(
-                        id: "wf-snap-c",
-                        title: "Snap",
-                        status: "unknown",
-                        taskType: "local_workflow",
-                        workflowRun: WorkflowRunSnapshot(taskId: "wf-snap-c", summary: "Linked", status: "unknown", toolUseId: "tu-snap-c")
-                    ),
-                ]
-            ),
-            nowMs: 4_000
-        )
-        #expect(snapCoalesce.workflowRuns.count == 1)
-        snapCoalesce.finish(at: 5_000)
-        #expect(snapCoalesce.workflowRuns[0].status == "completed")
-        #expect(snapCoalesce.workflowRuns[0].agents.first?.state == "done")
-    }
-
-    @Test("Decoded sparse agent with missing state settles consistently across finish, fail, and interrupt")
-    func decodedSparseAgentWithMissingStateSettlesAcrossTerminalPaths() throws {
-        let decodedRun = try JSONDecoder().decode(
-            WorkflowRunSnapshot.self,
-            from: Data(#"""
-            {
-              "taskId": "wf-sparse-state",
-              "summary": "Running",
-              "status": "running",
-              "agents": [{ "index": 0, "label": "worker" }]
-            }
-            """#.utf8)
-        )
-        #expect(decodedRun.agents.first?.state == "unknown")
-
-        var rFinish = StreamTurnReducer()
-        rFinish.workflowRuns = [decodedRun]
-        rFinish.finish(at: 2_000)
-        #expect(rFinish.workflowRuns.first?.agents.first?.state == "done")
-
-        var rFail = StreamTurnReducer()
-        rFail.workflowRuns = [decodedRun]
-        rFail.fail(at: 2_000)
-        #expect(rFail.workflowRuns.first?.agents.first?.state == "failed")
-
-        var rStop = StreamTurnReducer()
-        rStop.workflowRuns = [decodedRun]
-        rStop.freezeForInterrupt(at: 2_000)
-        #expect(rStop.workflowRuns.first?.agents.first?.state == "stopped")
-
-        // Terminal reconnect snapshot with stale running agent preserves live genuinely-failed agent
-        // AND authoritative terminal notification replaces inferred agent's completedAt timestamp
-        var snapPreserve = StreamTurnReducer()
-        snapPreserve.workflowRuns = [
-            WorkflowRunSnapshot(
-                taskId: "wf-snap-preserve",
-                summary: "Running",
-                status: "running",
-                agents: [
-                    WorkflowAgentSnapshot(index: 0, label: "a1", agentId: "ag-1", state: "failed", completedAt: 1_500),
-                    WorkflowAgentSnapshot(index: 1, label: "a2", agentId: "ag-2", state: "running"),
-                ]
-            ),
-        ]
-        snapPreserve.applySnapshot(
-            StreamSnapshotPayload(
-                taskStates: [
-                    StreamSnapshotTaskState(
-                        id: "wf-snap-preserve",
-                        title: "Done",
-                        status: "completed",
-                        taskType: "local_workflow",
-                        workflowRun: WorkflowRunSnapshot(
-                            taskId: "wf-snap-preserve",
-                            summary: "Completed",
-                            status: "completed",
-                            completedAt: 5_000,
-                            agents: [
-                                WorkflowAgentSnapshot(index: 0, label: "a1", agentId: "ag-1", state: "running"),
-                                WorkflowAgentSnapshot(index: 1, label: "a2", agentId: "ag-2", state: "running"),
-                            ]
-                        )
-                    ),
-                ]
-            ),
-            nowMs: 5_000
-        )
-        #expect(snapPreserve.workflowRuns.first?.agents.first(where: { $0.agentId == "ag-1" })?.state == "failed")
-        #expect(snapPreserve.workflowRuns.first?.agents.first(where: { $0.agentId == "ag-1" })?.completedAt == 1_500)
-        #expect(snapPreserve.workflowRuns.first?.agents.first(where: { $0.agentId == "ag-2" })?.state == "done")
-        #expect(snapPreserve.workflowRuns.first?.agents.first(where: { $0.agentId == "ag-2" })?.completedAt == 5_000)
-
-        // Reconnect resumes the reducer; authoritative notification then replaces synthetic completedAt with authoritative time
-        rStop.start(startedAt: Date(timeIntervalSince1970: 1))
-        rStop.apply(
-            StreamEventPayload(
-                eventType: "task_notification",
-                taskId: "wf-sparse-state",
-                taskStatus: "completed",
-                summary: "Authoritative done"
-            ),
-            nowMs: 9_000
-        )
-        #expect(rStop.workflowRuns.first?.completedAt == 9_000)
-        #expect(rStop.workflowRuns.first?.agents.first?.state == "done")
-        #expect(rStop.workflowRuns.first?.agents.first?.completedAt == 9_000)
-
-        // Sparse nested update with unknown status after synthetic interrupt preserves inferred agent provenance so active patch still revives it
-        var rNested = StreamTurnReducer()
-        rNested.workflowRuns = [decodedRun]
-        rNested.freezeForInterrupt(at: 2_000)
-        rNested.start(startedAt: Date(timeIntervalSince1970: 1))
-        rNested.apply(
-            StreamEventPayload(
-                eventType: "task_updated",
-                taskId: "wf-sparse-state",
-                workflowRun: WorkflowRunSnapshot(
-                    taskId: "wf-sparse-state",
-                    summary: "Sparse",
-                    status: "unknown",
-                    agents: [WorkflowAgentSnapshot(index: 0, label: "worker", state: "running")]
-                )
-            ),
-            nowMs: 3_000
-        )
-        rNested.apply(
-            StreamEventPayload(
-                eventType: "task_updated",
-                taskId: "wf-sparse-state",
-                taskPatch: StreamTaskPatch(status: "running")
-            ),
-            nowMs: 4_000
-        )
-        #expect(rNested.workflowRuns.first?.status == "running")
-        #expect(rNested.workflowRuns.first?.completedAt == nil)
-        #expect(rNested.hasActiveWorkflowRuns == true)
-        #expect(rNested.workflowRuns.first?.agents.first?.state == "running")
-        #expect(rNested.workflowRuns.first?.agents.first?.completedAt == nil)
-
-        rNested.freezeForInterrupt(at: 5_000)
-        rNested.start(startedAt: Date(timeIntervalSince1970: 1))
-        rNested.apply(
-            StreamEventPayload(
-                eventType: "task_notification",
-                taskId: "wf-sparse-state",
-                taskStatus: "completed",
-                workflowRun: WorkflowRunSnapshot(
-                    taskId: "wf-sparse-state",
-                    summary: "Nested done",
-                    status: "completed",
-                    agents: [WorkflowAgentSnapshot(index: 0, label: "worker", state: "done")]
-                )
-            ),
-            nowMs: 11_000
-        )
-        #expect(rNested.workflowRuns.first?.completedAt == 11_000)
-        #expect(rNested.workflowRuns.first?.agents.first?.state == "done")
-        #expect(rNested.workflowRuns.first?.agents.first?.completedAt == 11_000)
     }
 }

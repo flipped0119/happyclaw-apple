@@ -524,8 +524,8 @@ public struct StreamTurnReducer: Sendable, Equatable {
             }
 
         case "task_start", "task_started":
+            guard mergeWorkflowEvent(event, nowMs: nowMs) else { return }
             closeOpenThinking(at: nowMs)
-            mergeWorkflowEvent(event, nowMs: nowMs)
             let taskId = WorkflowRunSnapshot.nonBlank(event.taskId)
                 ?? WorkflowRunSnapshot.nonBlank(event.workflowRun?.taskId)
                 ?? WorkflowRunSnapshot.nonBlank(event.toolUseId)

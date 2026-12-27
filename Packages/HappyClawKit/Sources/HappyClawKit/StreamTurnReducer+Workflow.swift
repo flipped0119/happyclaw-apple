@@ -89,29 +89,31 @@ extension StreamTurnReducer {
     }
 
     /// Merges one task lifecycle `StreamEventPayload` into `workflowRuns` (1:1 with server
-    /// `src/web.ts` `updateSnapshotTask` semantics).
+    /// `src/web.ts` `updateSnapshotTask` semantics). Returns `false` when the event was rejected as a
+    /// stale or retired workflow execution so callers do not append ghost `.task` steps.
+    @discardableResult
     mutating func mergeWorkflowEvent(
         _ event: StreamEventPayload,
         nowMs: TimeInterval,
         recordLiveWrite: Bool = true
-    ) {
+    ) -> Bool {
         let resolvedTaskId = WorkflowRunSnapshot.nonBlank(event.workflowRun?.taskId)
             ?? WorkflowRunSnapshot.nonBlank(event.taskId)
             ?? WorkflowRunSnapshot.nonBlank(event.toolUseId)
-        guard let resolvedTaskId else { return }
+        guard let resolvedTaskId else { return true }
 
         let resolvedToolUseId = WorkflowRunSnapshot.nonBlank(event.workflowRun?.toolUseId)
             ?? WorkflowRunSnapshot.nonBlank(event.toolUseId)
         if retiredWorkflowToolUseIds.contains(resolvedTaskId)
             || (resolvedToolUseId.map { retiredWorkflowToolUseIds.contains($0) } == true) {
-            return
+            return false
         }
         if let incomingRun = event.workflowRun,
            let preCheckIdx = findWorkflowRunIndex(taskId: resolvedTaskId, toolUseId: resolvedToolUseId),
            WorkflowRunSnapshot.isOlderDistinctExecution(existing: workflowRuns[preCheckIdx], incoming: incomingRun) {
             // Reject delayed events from an explicitly older distinct execution BEFORE any
             // coalescing, provisional promotion, or buffered-event drain.
-            return
+            return false
         }
         guard coalesceProvisionalAndCanonicalRunsIfNeeded(
             taskId: resolvedTaskId,
@@ -119,7 +121,7 @@ extension StreamTurnReducer {
             incomingRunId: event.workflowRun?.runId,
             nowMs: nowMs
         ) else {
-            return
+            return false
         }
         var existingIndex = findWorkflowRunIndex(taskId: resolvedTaskId, toolUseId: resolvedToolUseId)
 
@@ -128,7 +130,7 @@ extension StreamTurnReducer {
             || existingIndex != nil
         guard isWorkflowEvent else {
             bufferPendingTaskEventIfNeeded(event, taskId: resolvedTaskId, nowMs: nowMs)
-            return
+            return true
         }
 
         // Drain any buffered sparse task events for this taskId/toolUseId both on first identification
@@ -193,7 +195,7 @@ extension StreamTurnReducer {
            let incomingRun = event.workflowRun,
            WorkflowRunSnapshot.isOlderDistinctExecution(existing: workflowRuns[idx], incoming: incomingRun) {
             // Ignore delayed events belonging to an explicitly older distinct execution of the same taskId.
-            return
+            return false
         }
         let previousTaskId = existingIndex.map { workflowRuns[$0].taskId }
         let existingWasTerminal = existingIndex.map {
@@ -443,6 +445,7 @@ extension StreamTurnReducer {
         for pending in deferredLaterEvents {
             mergeWorkflowEvent(pending.event, nowMs: pending.nowMs, recordLiveWrite: true)
         }
+        return true
     }
 
     /// Rehydrates and merges workflow runs from server `stream_snapshot.snapshot.taskStates`.
@@ -669,9 +672,12 @@ extension StreamTurnReducer {
         if let cRun, let effectiveNewRun = incRun ?? pRun, cRun != effectiveNewRun {
             if let pRun, let incRun, pRun != incRun { return true }
             if WorkflowRunSnapshot.isOlderDistinctExecution(existing: canonical, incoming: provisional) {
-                if let staleToolId = WorkflowRunSnapshot.nonBlank(provisional.toolUseId),
-                   staleToolId != WorkflowRunSnapshot.nonBlank(canonical.toolUseId) {
+                let canonicalToolId = WorkflowRunSnapshot.nonBlank(canonical.toolUseId)
+                if let staleToolId = WorkflowRunSnapshot.nonBlank(provisional.toolUseId), staleToolId != canonicalToolId {
                     retiredWorkflowToolUseIds.insert(staleToolId)
+                }
+                if toolUseId != canonicalToolId {
+                    retiredWorkflowToolUseIds.insert(toolUseId)
                 }
                 workflowRuns.remove(at: provisionalIdx)
                 return false
