@@ -366,6 +366,38 @@ struct WorkflowStreamingExecutionIsolationTests {
         #expect(rStaleSnap.workflowRuns.first?.status == "completed")
         #expect(rStaleSnap.workflowRuns.first?.isSyntheticallySettled == false)
 
+        // Frozen provisional workflow + buffered canonical failure notification -> stale active linking snapshot
+        // promotes provisional ID and replays the buffered authoritative failure without reviving the workflow
+        var rFrozenLink = StreamTurnReducer()
+        rFrozenLink.start(startedAt: Date(timeIntervalSince1970: t0 / 1_000))
+        rFrozenLink.apply(
+            StreamEventPayload(eventType: "task_start", toolUseId: "tu-frz-link", taskType: "local_workflow", workflowName: "frz"),
+            nowMs: t0 + 1_000
+        )
+        rFrozenLink.apply(
+            StreamEventPayload(eventType: "task_notification", taskId: "wf-frz-canon", taskStatus: "failed", summary: "Authoritative fail"),
+            nowMs: t0 + 2_200
+        )
+        rFrozenLink.freezeForInterrupt(at: t0 + 2_500)
+        rFrozenLink.applySnapshot(
+            StreamSnapshotPayload(
+                taskStates: [
+                    StreamSnapshotTaskState(
+                        id: "wf-frz-canon", title: "Frz", status: "running", taskType: "local_workflow",
+                        workflowRun: WorkflowRunSnapshot(
+                            taskId: "wf-frz-canon", workflowName: "frz", summary: "Running", status: "running", toolUseId: "tu-frz-link"
+                        )
+                    ),
+                ]
+            ),
+            requestedAt: Date(timeIntervalSince1970: (t0 + 2_000) / 1_000),
+            nowMs: t0 + 3_000
+        )
+        #expect(rFrozenLink.workflowRuns.count == 1)
+        #expect(rFrozenLink.workflowRuns[0].taskId == "wf-frz-canon")
+        #expect(rFrozenLink.workflowRuns[0].status == "failed")
+        #expect(rFrozenLink.workflowRuns[0].isSyntheticallySettled == false)
+
         // Direct forward & reverse merge provenance tests: synthetic survives sparse unknown merge and yields to authoritative terminal
         let syntheticStop = WorkflowRunSnapshot(
             taskId: "wf-dir", summary: "Stopped", status: "stopped", completedAt: t0 + 2_000,

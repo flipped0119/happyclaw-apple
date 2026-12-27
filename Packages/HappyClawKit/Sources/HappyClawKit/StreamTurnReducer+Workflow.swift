@@ -496,46 +496,75 @@ extension StreamTurnReducer {
                 if isInterrupted
                     && workflowRuns[idx].isSyntheticallySettled
                     && WorkflowRunSnapshot.isActiveStatus(incoming.status) {
-                    // Never let an active reconnect snapshot revive a frozen interrupted workflow
-                    // regardless of per-workflow live-write timing, while keeping synthetic provenance
-                    // intact so a subsequent authoritative terminal snapshot can still settle it.
-                    continue
-                }
-                let merged: WorkflowRunSnapshot
-                let existingIsOverridableSynthetic = workflowRuns[idx].isSyntheticallySettled
-                    && (WorkflowRunSnapshot.isTerminalStatus(incoming.status)
-                        || (!isInterrupted && WorkflowRunSnapshot.isActiveStatus(incoming.status)))
-                if workflowHasNewerLiveWrite && !existingIsOverridableSynthetic {
-                    merged = WorkflowRunSnapshot.merge(
-                        existing: incoming,
-                        incoming: workflowRuns[idx],
-                        fallbackWorkflowName: nil,
-                        fallbackToolUseId: nil,
-                        nowMs: nowMs
+                    // Never let an active reconnect snapshot revive a frozen interrupted workflow,
+                    // but still link provisional toolUseId -> canonical taskId and fall through so
+                    // any buffered authoritative terminal notification replays cleanly.
+                    let existing = workflowRuns[idx]
+                    let promoted = WorkflowRunSnapshot.promotedTaskId(
+                        existingTaskId: existing.taskId,
+                        existingToolUseId: existing.toolUseId ?? incoming.toolUseId,
+                        incomingTaskId: incoming.taskId
                     )
+                    if promoted != existing.taskId || (existing.toolUseId == nil && incoming.toolUseId != nil) {
+                        workflowRuns[idx] = WorkflowRunSnapshot(
+                            taskId: promoted,
+                            runId: existing.runId ?? incoming.runId,
+                            workflowName: existing.workflowName ?? incoming.workflowName,
+                            summary: existing.summary,
+                            status: existing.status,
+                            startTime: existing.startTime,
+                            completedAt: existing.completedAt,
+                            durationMs: existing.durationMs,
+                            agentCount: existing.agentCount,
+                            totalTokens: existing.totalTokens,
+                            totalToolCalls: existing.totalToolCalls,
+                            error: existing.error,
+                            toolUseId: existing.toolUseId ?? incoming.toolUseId,
+                            phases: existing.phases,
+                            agents: existing.agents,
+                            isSyntheticallySettled: existing.isSyntheticallySettled
+                        )
+                        if promoted != existing.taskId {
+                            migrateWorkflowLiveWriteFence(from: existing.taskId, to: promoted)
+                        }
+                    }
                 } else {
-                    merged = WorkflowRunSnapshot.merge(
-                        existing: workflowRuns[idx],
-                        incoming: incoming,
-                        fallbackWorkflowName: nil,
-                        fallbackToolUseId: nil,
-                        nowMs: nowMs
-                    )
-                }
-                if let prevRunId = WorkflowRunSnapshot.nonBlank(workflowRuns[idx].runId),
-                   let nextRunId = WorkflowRunSnapshot.nonBlank(merged.runId),
-                   prevRunId != nextRunId {
-                    retireWorkflowAlias(workflowRuns[idx].toolUseId, unlessMatching: merged.toolUseId)
-                }
-                workflowRuns[idx] = merged
-                if previousTaskId != merged.taskId {
-                    migrateWorkflowLiveWriteFence(from: previousTaskId, to: merged.taskId)
-                }
-                if let snapshotUpdatedAt = taskState.updatedAt, snapshotUpdatedAt.isFinite {
-                    recordWorkflowActivity(
-                        taskId: merged.taskId,
-                        epochSeconds: WorkflowRunSnapshot.normalizedEpochSeconds(snapshotUpdatedAt)
-                    )
+                    let merged: WorkflowRunSnapshot
+                    let existingIsOverridableSynthetic = workflowRuns[idx].isSyntheticallySettled
+                        && (WorkflowRunSnapshot.isTerminalStatus(incoming.status)
+                            || (!isInterrupted && WorkflowRunSnapshot.isActiveStatus(incoming.status)))
+                    if workflowHasNewerLiveWrite && !existingIsOverridableSynthetic {
+                        merged = WorkflowRunSnapshot.merge(
+                            existing: incoming,
+                            incoming: workflowRuns[idx],
+                            fallbackWorkflowName: nil,
+                            fallbackToolUseId: nil,
+                            nowMs: nowMs
+                        )
+                    } else {
+                        merged = WorkflowRunSnapshot.merge(
+                            existing: workflowRuns[idx],
+                            incoming: incoming,
+                            fallbackWorkflowName: nil,
+                            fallbackToolUseId: nil,
+                            nowMs: nowMs
+                        )
+                    }
+                    if let prevRunId = WorkflowRunSnapshot.nonBlank(workflowRuns[idx].runId),
+                       let nextRunId = WorkflowRunSnapshot.nonBlank(merged.runId),
+                       prevRunId != nextRunId {
+                        retireWorkflowAlias(workflowRuns[idx].toolUseId, unlessMatching: merged.toolUseId)
+                    }
+                    workflowRuns[idx] = merged
+                    if previousTaskId != merged.taskId {
+                        migrateWorkflowLiveWriteFence(from: previousTaskId, to: merged.taskId)
+                    }
+                    if let snapshotUpdatedAt = taskState.updatedAt, snapshotUpdatedAt.isFinite {
+                        recordWorkflowActivity(
+                            taskId: merged.taskId,
+                            epochSeconds: WorkflowRunSnapshot.normalizedEpochSeconds(snapshotUpdatedAt)
+                        )
+                    }
                 }
             } else {
                 let appended: WorkflowRunSnapshot
@@ -599,199 +628,5 @@ extension StreamTurnReducer {
             }
             workflowRuns[idx] = run.settled(terminalStatus: "failed", terminalAgentState: "failed", at: nowMs, synthetic: true)
         }
-    }
-
-    // MARK: - Private Helpers
-
-    private mutating func recordWorkflowLiveWrite(taskId: String, nowMs: TimeInterval) {
-        let seconds = WorkflowRunSnapshot.normalizedEpochSeconds(nowMs)
-        let writeDate = Date(timeIntervalSince1970: seconds)
-        if let prev = workflowLastLiveWriteAt[taskId], prev >= writeDate {
-            recordWorkflowActivity(taskId: taskId, epochSeconds: seconds)
-            return
-        }
-        workflowLastLiveWriteAt[taskId] = writeDate
-        recordWorkflowActivity(taskId: taskId, epochSeconds: seconds)
-    }
-
-    private mutating func recordWorkflowActivity(taskId: String, epochSeconds: TimeInterval) {
-        guard epochSeconds.isFinite else { return }
-        if let prev = workflowActivityAt[taskId], prev >= epochSeconds { return }
-        workflowActivityAt[taskId] = epochSeconds
-    }
-
-    private mutating func migrateWorkflowLiveWriteFence(from oldTaskId: String, to newTaskId: String) {
-        if let oldDate = workflowLastLiveWriteAt.removeValue(forKey: oldTaskId) {
-            if let existing = workflowLastLiveWriteAt[newTaskId] {
-                workflowLastLiveWriteAt[newTaskId] = max(existing, oldDate)
-            } else {
-                workflowLastLiveWriteAt[newTaskId] = oldDate
-            }
-        }
-        if let oldActivity = workflowActivityAt.removeValue(forKey: oldTaskId) {
-            recordWorkflowActivity(taskId: newTaskId, epochSeconds: oldActivity)
-        }
-    }
-
-    private mutating func bufferPendingTaskEventIfNeeded(
-        _ event: StreamEventPayload,
-        taskId: String,
-        nowMs: TimeInterval
-    ) {
-        guard event.eventType == "task_progress"
-            || event.eventType == "task_updated"
-            || event.eventType == "task_notification" else {
-            return
-        }
-        let hasPayload = event.taskStatus != nil
-            || event.taskPatch != nil
-            || event.sdkTaskUsage != nil
-            || WorkflowRunSnapshot.nonBlank(event.summary) != nil
-        guard hasPayload else { return }
-
-        if pendingWorkflowTaskEvents[taskId] == nil,
-           pendingWorkflowTaskEvents.count >= Self.maxPendingWorkflowTaskIds,
-           let oldestKey = pendingWorkflowTaskEvents.min(by: { lhs, rhs in
-               (lhs.value.last?.nowMs ?? 0) < (rhs.value.last?.nowMs ?? 0)
-           })?.key {
-            pendingWorkflowTaskEvents.removeValue(forKey: oldestKey)
-        }
-        var bucket = pendingWorkflowTaskEvents[taskId] ?? []
-        bucket.append(PendingWorkflowTaskEvent(event: event, nowMs: nowMs))
-        if bucket.count > Self.maxPendingEventsPerTaskId {
-            bucket.removeFirst(bucket.count - Self.maxPendingEventsPerTaskId)
-        }
-        pendingWorkflowTaskEvents[taskId] = bucket
-    }
-
-    private mutating func takePendingEvents(
-        forTaskId taskId: String,
-        toolUseId: String?
-    ) -> [PendingWorkflowTaskEvent] {
-        var buffered = pendingWorkflowTaskEvents.removeValue(forKey: taskId) ?? []
-        if let toolUseId, toolUseId != taskId,
-           let extra = pendingWorkflowTaskEvents.removeValue(forKey: toolUseId) {
-            buffered.append(contentsOf: extra)
-        }
-        if buffered.count > 1 {
-            buffered.sort { $0.nowMs < $1.nowMs }
-        }
-        return buffered
-    }
-
-    /// Returns `false` if the linking event references an older provisional execution that must be rejected.
-    @discardableResult
-    private mutating func coalesceProvisionalAndCanonicalRunsIfNeeded(
-        taskId: String,
-        toolUseId: String?,
-        incomingRunId: String? = nil,
-        nowMs: TimeInterval
-    ) -> Bool {
-        guard let toolUseId, !toolUseId.isEmpty, toolUseId != taskId,
-              let canonicalIdx = workflowRuns.firstIndex(where: { $0.taskId == taskId }),
-              let provisionalIdx = workflowRuns.firstIndex(where: { $0.taskId == toolUseId || $0.toolUseId == toolUseId }),
-              canonicalIdx != provisionalIdx else {
-            return true
-        }
-        let canonical = workflowRuns[canonicalIdx]
-        let provisional = workflowRuns[provisionalIdx]
-        let cRun = WorkflowRunSnapshot.nonBlank(canonical.runId)
-        let pRun = WorkflowRunSnapshot.nonBlank(provisional.runId)
-        let incRun = WorkflowRunSnapshot.nonBlank(incomingRunId)
-
-        // When canonical belongs to execution A while incoming/provisional belong to a distinct
-        // execution B, verify execution age first: reject an older provisional execution instead
-        // of letting it drop the newer canonical run.
-        if let cRun, let effectiveNewRun = incRun ?? pRun, cRun != effectiveNewRun {
-            if let pRun, let incRun, pRun != incRun { return true }
-            if WorkflowRunSnapshot.isOlderDistinctExecution(existing: canonical, incoming: provisional) {
-                let canonicalToolId = WorkflowRunSnapshot.nonBlank(canonical.toolUseId)
-                retireWorkflowAlias(provisional.toolUseId, unlessMatching: canonicalToolId)
-                retireWorkflowAlias(toolUseId, unlessMatching: canonicalToolId)
-                workflowRuns.remove(at: provisionalIdx)
-                return false
-            }
-            retireWorkflowAlias(canonical.toolUseId, unlessMatching: toolUseId)
-            let promotedProvisional = WorkflowRunSnapshot(
-                taskId: taskId,
-                runId: pRun ?? incRun,
-                workflowName: provisional.workflowName,
-                summary: provisional.summary,
-                status: provisional.status,
-                startTime: provisional.startTime,
-                completedAt: provisional.completedAt,
-                durationMs: provisional.durationMs,
-                agentCount: provisional.agentCount,
-                totalTokens: provisional.totalTokens,
-                totalToolCalls: provisional.totalToolCalls,
-                error: provisional.error,
-                toolUseId: toolUseId,
-                phases: provisional.phases,
-                agents: provisional.agents,
-                isSyntheticallySettled: provisional.isSyntheticallySettled
-            )
-            let keepIdx = min(canonicalIdx, provisionalIdx)
-            let dropIdx = max(canonicalIdx, provisionalIdx)
-            workflowRuns[keepIdx] = promotedProvisional
-            workflowRuns.remove(at: dropIdx)
-            if provisional.taskId != taskId {
-                migrateWorkflowLiveWriteFence(from: provisional.taskId, to: taskId)
-            }
-            return true
-        }
-
-        let merged = WorkflowRunSnapshot.merge(
-            existing: provisional,
-            incoming: canonical,
-            fallbackTaskId: taskId,
-            fallbackWorkflowName: provisional.workflowName,
-            fallbackToolUseId: toolUseId,
-            nowMs: nowMs
-        )
-        let keepIdx = min(canonicalIdx, provisionalIdx)
-        let dropIdx = max(canonicalIdx, provisionalIdx)
-        workflowRuns[keepIdx] = merged
-        workflowRuns.remove(at: dropIdx)
-        if provisional.taskId != merged.taskId {
-            migrateWorkflowLiveWriteFence(from: provisional.taskId, to: merged.taskId)
-        }
-        if canonical.taskId != merged.taskId {
-            migrateWorkflowLiveWriteFence(from: canonical.taskId, to: merged.taskId)
-        }
-        return true
-    }
-
-    private mutating func retireWorkflowAlias(
-        _ alias: String?,
-        unlessMatching activeToolId: String?,
-        removingProvisionalKeepingTaskId keepingTaskId: String? = nil
-    ) {
-        guard let alias = WorkflowRunSnapshot.nonBlank(alias),
-              alias != WorkflowRunSnapshot.nonBlank(activeToolId) else {
-            return
-        }
-        retiredWorkflowToolUseIds.insert(alias)
-        steps.removeAll { step in
-            step.kind == .task && (step.taskId == alias || step.toolUseId == alias || step.id == alias)
-        }
-        if let keepingTaskId {
-            workflowRuns.removeAll { run in
-                run.taskId == alias && run.taskId != keepingTaskId
-            }
-        }
-    }
-
-    private func findWorkflowRunIndex(taskId: String, toolUseId: String?) -> Int? {
-        if let idx = workflowRuns.firstIndex(where: { $0.taskId == taskId }) {
-            return idx
-        }
-        if let toolUseId, !toolUseId.isEmpty,
-           let idx = workflowRuns.firstIndex(where: { $0.taskId == toolUseId || $0.toolUseId == toolUseId }) {
-            return idx
-        }
-        if let idx = workflowRuns.firstIndex(where: { $0.toolUseId == taskId }) {
-            return idx
-        }
-        return nil
     }
 }
