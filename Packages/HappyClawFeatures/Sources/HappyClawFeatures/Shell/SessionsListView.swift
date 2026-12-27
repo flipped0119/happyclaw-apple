@@ -45,6 +45,8 @@ struct SessionsListContentView: View {
     @State var workspaceForFiles: WorkspaceGroup?
     @State var settingsWorkspace: WorkspaceGroup?
     @State var directoryFilterMode: HCWorkspaceSidebarFilterMode = .all
+    @State var workItemGroupExpandedByWorkspace: [String: Bool] = [:]
+    @State var workItemGroupLimitByWorkspace: [String: Int] = [:]
     @State var directoryFilterBarManualOpen = false
     @State var archivedSectionExpanded = false
     @State var workspaceForIconPicker: WorkspaceGroup?
@@ -220,11 +222,23 @@ struct SessionsListContentView: View {
     }
     #endif
 
+    private var activeWorkItemWorkspace: String? {
+        guard showWorkspaceDirectoryMode, let session = scene.selectedSession,
+              HCWorkItemSidebarGroupPolicy.isFoldableWorkItem(session) else { return nil }
+        return scene.selectedWorkspaceJid
+    }
+
     var body: some View {
         @Bindable var bindableFeed = feedModel
 
         sidebarList
         .hcListDensity()
+        .onChange(of: activeWorkItemWorkspace) { previous, jid in
+            guard let jid else { return }
+            workItemGroupExpandedByWorkspace[jid] = HCWorkItemSidebarGroupPolicy.expansionAfterSelectionChange(
+                userExpanded: workItemGroupExpandedByWorkspace[jid], previouslyActive: previous == jid, containsActive: true
+            )
+        }
         .searchable(text: $bindableFeed.query, prompt: SessionsListContentView.searchPrompt)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)

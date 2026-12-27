@@ -28,6 +28,56 @@ struct SessionListLazyFlatRowTests {
         ISO8601DateFormatter().string(from: fixedNow.addingTimeInterval(TimeInterval(-secondsAgo)))
     }
 
+    @Test("Workspace workers share one disclosure and keep session actions isolated")
+    func workerDirectoryRows() {
+        let ws = WorkspaceGroup(jid: "ws", name: "Directory", folder: "dir")
+        let workers = (1...16).map { index in
+            SessionInfo(id: "w\(index)", name: "Worker \(index)", createdAt: "now",
+                        lastMessagePreview: index == 16 ? "needle" : nil, sourceKind: "work_item")
+        }
+        let chat = SessionInfo(id: "chat", name: "Chat", createdAt: "now")
+        let sessions = [ws.jid: workers + [chat]]
+        func rows(query: String = "", running: Bool = false) -> [HCWorkspaceDirectoryRow] {
+            HCWorkspaceDirectoryLayout.rows(
+                workspaces: [ws], sessionsByWorkspace: sessions, trimmedQuery: query,
+                isLoadingSessions: false, isWorkspaceExpanded: { _ in true },
+                visibleSessionLimit: { _ in 1 }, initialSessionsPerWorkspace: 1,
+                unloadedSessionCount: { _ in 2 }, isRunning: { _, session in session.id == "w16" },
+                groupWorkItems: true, isRunningFilterActive: running,
+                activeSessionIdForWorkspace: { _ in "w15" }
+            )
+        }
+        let result = rows()
+        #expect(Set(result.map(\.id)).count == result.count)
+        #expect(result.count == 20)
+        for row in result {
+            switch row.kind {
+            case let .workItemGroupHeader(_, count, running, label, active, expanded, forced):
+                #expect(row.swipeScope == .disabled)
+                #expect(count == 16 && running == 1)
+                #expect(label == "后台任务运行中")
+                #expect(active && expanded && !forced)
+            case let .workItemGroupShowMore(_, remaining):
+                #expect(row.swipeScope == .disabled)
+                #expect(remaining == 1)
+                #expect(row.nextWorkItemLimit == 35)
+            case let .workItemSession(_, worker):
+                #expect(row.swipeScope == .session(workspace: ws, session: worker))
+            case let .showMore(_, remaining):
+                #expect(remaining == 2)
+            default: break
+            }
+        }
+        #expect(result.contains { $0.swipeScope == .session(workspace: ws, session: chat) })
+        for filtered in [rows(query: "NEEDLE"), rows(query: "Worker 16"), rows(running: true)] {
+            #expect(filtered.compactMap { row -> String? in
+                if case let .workItemSession(_, session) = row.kind { return session.id }
+                return nil
+            } == ["w16"])
+        }
+        #expect(rows(query: "Directory").count == 19)
+    }
+
     @Test("1,200 sessions with pinned, automation runs, and folded work items produce globally unique flat IDs within budget")
     func largeFeedFlatRowIdentityUniquenessAndBuildBudget() throws {
         let defaults = try #require(TestDefaults.suite(named: "io.happyclaw.lazylist.\(UUID().uuidString)"))
@@ -226,9 +276,9 @@ struct SessionListLazyFlatRowTests {
             switch row.kind {
             case .workspaceHeader:
                 if case .workspace = row.swipeScope {} else { Issue.record("Header should have workspace swipe scope") }
-            case .session:
+            case .session, .workItemSession:
                 if case .session = row.swipeScope {} else { Issue.record("Session should have session swipe scope") }
-            case .loading, .emptyPrompt, .showMore, .collapse, .idleFold:
+            case .loading, .emptyPrompt, .showMore, .collapse, .idleFold, .workItemGroupHeader, .workItemGroupShowMore:
                 #expect(row.swipeScope == .disabled)
                 #expect(row.swipeScope.resolvedActions(capabilities: HCDirectoryActionCapabilities()).isEmpty)
             }

@@ -32,7 +32,13 @@ extension SessionsListContentView {
                     || shared.usageLimitWaits[key] != nil
                     || shared.systemUnreadCompletedAt[key] != nil
             },
-            isWorkspaceMatchedByQuery: { projection.matchesWorkspaceHeader($0, query: trimmedQuery) }
+            isWorkspaceMatchedByQuery: { projection.matchesWorkspaceHeader($0, query: trimmedQuery) },
+            groupWorkItems: true,
+            // The workspace filter includes unread sessions, so only force disclosure.
+            forceExpandWorkItems: directoryFilterMode == .active,
+            activeSessionIdForWorkspace: { scene.selectedWorkspaceJid == $0 ? scene.selectedSessionId : nil },
+            isWorkItemGroupExpanded: { workItemGroupExpandedByWorkspace[$0] },
+            workItemVisibleLimit: { workItemGroupLimitByWorkspace[$0] ?? HCWorkItemSidebarGroupPolicy.defaultExpandedLimit }
         )
     }
 
@@ -240,7 +246,7 @@ extension SessionsListContentView {
 
     private func workspaceDirectoryRowView(_ row: HCWorkspaceDirectoryRow) -> some View {
         let isSelectedSession: Bool = {
-            if case let .session(workspace, session) = row.kind {
+            if case let .session(workspace, session) = row.swipeScope {
                 return scene.selectedWorkspaceJid == workspace.jid && scene.selectedSessionId == session.id
             }
             return false
@@ -284,6 +290,23 @@ extension SessionsListContentView {
         case let .emptyPrompt(workspace):
             emptyWorkspaceSessionPrompt(workspace: workspace)
                 .padding(.leading, directoryChildIndent)
+        case let .workItemGroupHeader(workspace, total, _, label, active, expanded, forced):
+            SidebarWorkItemGroupHeaderRow(
+                totalCount: total, runningLabel: label, containsActive: active,
+                isExpanded: expanded, isForceExpanded: forced, isCompactDesktop: !usesCardFeed
+            ) {
+                workItemGroupExpandedByWorkspace[workspace.jid] = !expanded
+            }
+            .padding(.leading, directoryChildIndent)
+        case let .workItemGroupShowMore(jid, remaining):
+            SidebarWorkItemGroupShowMoreRow(remaining: remaining, isCompactDesktop: !usesCardFeed) {
+                workItemGroupLimitByWorkspace[jid] = row.nextWorkItemLimit
+            }
+            .padding(.leading, directoryChildIndent)
+        case let .workItemSession(workspace, session):
+            let selected = scene.selectedWorkspaceJid == workspace.jid && scene.selectedSessionId == session.id
+            sessionRow(workspace: workspace, session: session, isSelected: selected)
+                .padding(.leading, directoryChildIndent + 12)
         case let .session(workspace, session):
             let isSelected = scene.selectedWorkspaceJid == workspace.jid
                 && scene.selectedSessionId == session.id

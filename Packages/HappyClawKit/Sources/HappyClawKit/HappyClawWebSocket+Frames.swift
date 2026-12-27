@@ -102,6 +102,29 @@ extension HappyClawWebSocketClient {
         case "work_item_updated":
             guard let item = decode(json["item"], as: WorkItem.self) else { return nil }
             return .workItemUpdated(item)
+        case "agent_status":
+            let address = SessionAddress.split(rawChatJid)
+            let id = agentId.flatMap { $0.isEmpty ? nil : $0 }
+                ?? (json["agent_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? address.sessionId
+            guard !address.workspaceJid.isEmpty, let id, !id.isEmpty,
+                  let status = json["status"] as? String, !status.isEmpty else { return nil }
+
+            let patch: OptionalPatchValue<String>
+            switch json["sourceKind"] ?? json["source_kind"] {
+            case is NSNull: patch = .clear
+            case let value as String: patch = value.isEmpty ? .clear : .set(value)
+            default: patch = .unchanged
+            }
+            return .agentStatus(AgentStatusEvent(
+                workspaceJid: address.workspaceJid, agentId: id, status: status,
+                name: json["name"] as? String, kind: json["kind"] as? String,
+                prompt: json["prompt"] as? String,
+                resultSummary: (json["resultSummary"] ?? json["result_summary"]) as? String,
+                titleGenerating: (json["titleGenerating"] ?? json["title_generating"]) as? Bool,
+                spawnedFromJid: (json["spawnedFromJid"] ?? json["spawned_from_jid"]) as? String,
+                sourceKindPatch: patch
+            ))
         case "background_tasks_updated":
             let splitRaw = SessionAddress.split(rawChatJid)
             let resolvedWorkspaceJid = splitRaw.workspaceJid

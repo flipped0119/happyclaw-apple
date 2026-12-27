@@ -286,6 +286,12 @@ enum HCWorkspaceDirectoryRowKind: Equatable, Sendable {
     case loading(workspaceJid: String)
     case emptyPrompt(workspace: WorkspaceGroup)
     case session(workspace: WorkspaceGroup, session: SessionInfo)
+    case workItemGroupHeader(
+        workspace: WorkspaceGroup, totalCount: Int, runningCount: Int, runningLabel: String?,
+        containsActive: Bool, isExpanded: Bool, isForceExpanded: Bool
+    )
+    case workItemSession(workspace: WorkspaceGroup, session: SessionInfo)
+    case workItemGroupShowMore(workspaceJid: String, remaining: Int)
     case showMore(workspaceJid: String, remaining: Int)
     case collapse(workspaceJid: String, initialLimit: Int)
     /// Card feed: a collapsed workspace keeps its running sessions visible and folds the idle
@@ -296,14 +302,15 @@ enum HCWorkspaceDirectoryRowKind: Equatable, Sendable {
 struct HCWorkspaceDirectoryRow: Identifiable, Equatable, Sendable {
     let id: String
     let kind: HCWorkspaceDirectoryRowKind
+    var nextWorkItemLimit: Int? = nil
 
     var swipeScope: HCWorkspaceDirectorySwipeScope {
         switch kind {
         case let .workspaceHeader(workspace, isProtectedHome, _, _, _, _):
             return .workspace(workspace: workspace, canDeleteAndPin: !isProtectedHome)
-        case let .session(workspace, session):
+        case let .session(workspace, session), let .workItemSession(workspace, session):
             return .session(workspace: workspace, session: session)
-        case .loading, .emptyPrompt, .showMore, .collapse, .idleFold:
+        case .loading, .emptyPrompt, .showMore, .collapse, .idleFold, .workItemGroupHeader, .workItemGroupShowMore:
             return .disabled
         }
     }
@@ -463,18 +470,32 @@ enum HCWorkspaceDirectoryLayout {
         trimmedQuery: String,
         isWorkspaceMatchedByQuery: (WorkspaceGroup) -> Bool = { _ in false }
     ) -> [SessionInfo] {
-        let isSearching = !trimmedQuery.isEmpty
-        let sessions = (sessionsByWorkspace[workspace.jid] ?? []).filter {
-            HCMultiTaskDelegationPolicy.shouldShowSessionInFeed($0, isSearching: isSearching)
+        matchedDirectorySessions(
+            in: workspace, sessionsByWorkspace: sessionsByWorkspace, trimmedQuery: trimmedQuery,
+            isWorkspaceMatchedByQuery: isWorkspaceMatchedByQuery
+        ).filter {
+            HCMultiTaskDelegationPolicy.shouldShowSessionInFeed($0, isSearching: !trimmedQuery.isEmpty)
         }
-        guard isSearching else { return sessions }
-        if workspace.name.lowercased().contains(trimmedQuery)
-            || workspace.folder.lowercased().contains(trimmedQuery) || isWorkspaceMatchedByQuery(workspace) {
+    }
+
+    static func matchedDirectorySessions(
+        in workspace: WorkspaceGroup,
+        sessionsByWorkspace: [String: [SessionInfo]],
+        trimmedQuery: String,
+        runningOnly: Bool = false,
+        isRunning: (String, SessionInfo) -> Bool = { _, session in session.isRunning },
+        isWorkspaceMatchedByQuery: (WorkspaceGroup) -> Bool = { _ in false }
+    ) -> [SessionInfo] {
+        let loaded = sessionsByWorkspace[workspace.jid] ?? []
+        let sessions = runningOnly ? loaded.filter { isRunning(workspace.jid, $0) } : loaded
+        guard !trimmedQuery.isEmpty else { return sessions }
+        if workspace.name.localizedCaseInsensitiveContains(trimmedQuery)
+            || workspace.folder.localizedCaseInsensitiveContains(trimmedQuery) || isWorkspaceMatchedByQuery(workspace) {
             return sessions
         }
         return sessions.filter {
-            $0.name.lowercased().contains(trimmedQuery)
-                || ($0.lastMessagePreview?.lowercased().contains(trimmedQuery) ?? false)
+            $0.name.localizedCaseInsensitiveContains(trimmedQuery)
+                || $0.lastMessagePreview?.localizedCaseInsensitiveContains(trimmedQuery) == true
         }
     }
 
@@ -490,25 +511,68 @@ enum HCWorkspaceDirectoryLayout {
         foldsIdleWhenCollapsed: Bool = false,
         isRunning: (String, SessionInfo) -> Bool = { _, session in session.isRunning },
         keepsVisibleWhenFolded: (String, SessionInfo) -> Bool = { _, _ in false },
-        isWorkspaceMatchedByQuery: (WorkspaceGroup) -> Bool = { _ in false }
+        isWorkspaceMatchedByQuery: (WorkspaceGroup) -> Bool = { _ in false },
+        groupWorkItems: Bool = false,
+        isRunningFilterActive: Bool = false,
+        forceExpandWorkItems: Bool = false,
+        activeSessionIdForWorkspace: (String) -> String? = { _ in nil },
+        isWorkItemGroupExpanded: (String) -> Bool? = { _ in nil },
+        workItemVisibleLimit: (String) -> Int = { _ in HCWorkItemSidebarGroupPolicy.defaultExpandedLimit }
     ) -> [HCWorkspaceDirectoryRow] {
         let isSearching = !trimmedQuery.isEmpty
         var result: [HCWorkspaceDirectoryRow] = []
 
         for workspace in workspaces {
             let isProtectedHome = (workspace.isHome == true) || (workspace.isMyHome == true)
-            let allSessions = matchedSessions(
-                in: workspace,
-                sessionsByWorkspace: sessionsByWorkspace,
-                trimmedQuery: trimmedQuery,
+            let jid = workspace.jid
+            let allSessions = groupWorkItems ? matchedDirectorySessions(
+                in: workspace, sessionsByWorkspace: sessionsByWorkspace, trimmedQuery: trimmedQuery,
+                runningOnly: isRunningFilterActive, isRunning: isRunning,
+                isWorkspaceMatchedByQuery: isWorkspaceMatchedByQuery
+            ) : matchedSessions(
+                in: workspace, sessionsByWorkspace: sessionsByWorkspace, trimmedQuery: trimmedQuery,
                 isWorkspaceMatchedByQuery: isWorkspaceMatchedByQuery
             )
-            let isExpanded = isSearching || isWorkspaceExpanded(workspace.jid)
-            let limit = isSearching ? allSessions.count : visibleSessionLimit(workspace.jid)
-            let visibleSessions = Array(allSessions.prefix(limit))
-            // Sessions on server pages not loaded yet count as "more" (search loads every page).
-            let unloaded = isSearching ? 0 : unloadedSessionCount(workspace.jid)
-            let remaining = max(0, allSessions.count - visibleSessions.count) + unloaded
+            let isExpanded = isSearching || isWorkspaceExpanded(jid)
+            let unloaded = isSearching ? 0 : unloadedSessionCount(jid)
+
+            func listItems(_ sessions: [SessionInfo]) -> [HCWorkItemSidebarListItem] {
+                groupWorkItems ? HCWorkItemSidebarGroupPolicy.listItems(from: sessions) : sessions.map { .session($0) }
+            }
+
+            func appendRows(_ items: [HCWorkItemSidebarListItem]) {
+                for item in items {
+                    switch item {
+                    case let .session(session):
+                        result.append(.init(id: "\(jid)#\(session.id)", kind: .session(workspace: workspace, session: session)))
+                    case let .workItems(group):
+                        let state = HCWorkItemSidebarGroupPolicy.displayState(
+                            for: group, activeSessionId: activeSessionIdForWorkspace(jid), isSearching: isSearching,
+                            runningOnly: isRunningFilterActive || forceExpandWorkItems,
+                            userExpanded: isWorkItemGroupExpanded(jid), visibleLimit: workItemVisibleLimit(jid),
+                            isRunning: { isRunning(jid, $0) }
+                        )
+                        result.append(.init(id: "ws-workers#\(jid)", kind: .workItemGroupHeader(
+                            workspace: workspace, totalCount: group.count, runningCount: state.runningCount,
+                            runningLabel: state.runningLabel, containsActive: state.containsActive,
+                            isExpanded: state.isExpanded, isForceExpanded: state.isForceExpanded
+                        )))
+                        guard state.isExpanded else { continue }
+                        for session in state.visibleSessions {
+                            result.append(.init(
+                                id: "\(jid)#\(session.id)", kind: .workItemSession(workspace: workspace, session: session)
+                            ))
+                        }
+                        if state.hiddenCount > 0 {
+                            result.append(.init(
+                                id: "ws-workers-more#\(jid)",
+                                kind: .workItemGroupShowMore(workspaceJid: jid, remaining: state.hiddenCount),
+                                nextWorkItemLimit: state.nextVisibleLimit
+                            ))
+                        }
+                    }
+                }
+            }
 
             result.append(
                 HCWorkspaceDirectoryRow(
@@ -531,14 +595,7 @@ enum HCWorkspaceDirectoryLayout {
                     let keptVisible = allSessions.filter {
                         isRunning(workspace.jid, $0) || keepsVisibleWhenFolded(workspace.jid, $0)
                     }
-                    for session in keptVisible {
-                        result.append(
-                            HCWorkspaceDirectoryRow(
-                                id: "\(workspace.jid)#\(session.id)",
-                                kind: .session(workspace: workspace, session: session)
-                            )
-                        )
-                    }
+                    appendRows(listItems(keptVisible))
                     let hidden = allSessions.count - keptVisible.count + unloaded
                     if hidden > 0 {
                         result.append(
@@ -552,14 +609,19 @@ enum HCWorkspaceDirectoryLayout {
                 continue
             }
 
-            if isLoadingSessions && visibleSessions.isEmpty {
+            let items = listItems(allSessions)
+            let limit = isSearching ? allSessions.count : visibleSessionLimit(jid)
+            let visible = HCWorkItemSidebarGroupPolicy.visibleItems(items, conversationLimit: limit)
+            let remaining = max(0, items.count - visible.count) + unloaded
+            let isEmpty = groupWorkItems ? items.isEmpty : visible.isEmpty
+            if isLoadingSessions && isEmpty {
                 result.append(
                     HCWorkspaceDirectoryRow(
                         id: "ws-loading#\(workspace.jid)",
                         kind: .loading(workspaceJid: workspace.jid)
                     )
                 )
-            } else if visibleSessions.isEmpty {
+            } else if isEmpty {
                 result.append(
                     HCWorkspaceDirectoryRow(
                         id: "ws-empty#\(workspace.jid)",
@@ -567,15 +629,7 @@ enum HCWorkspaceDirectoryLayout {
                     )
                 )
             } else {
-                for session in visibleSessions {
-                    result.append(
-                        HCWorkspaceDirectoryRow(
-                            id: "\(workspace.jid)#\(session.id)",
-                            kind: .session(workspace: workspace, session: session)
-                        )
-                    )
-                }
-
+                appendRows(visible)
                 if remaining > 0 {
                     result.append(
                         HCWorkspaceDirectoryRow(
@@ -583,7 +637,9 @@ enum HCWorkspaceDirectoryLayout {
                             kind: .showMore(workspaceJid: workspace.jid, remaining: remaining)
                         )
                     )
-                } else if !isSearching && allSessions.count > initialSessionsPerWorkspace {
+                } else if !isSearching && HCWorkItemSidebarGroupPolicy.visibleItems(
+                    items, conversationLimit: initialSessionsPerWorkspace
+                ).count < items.count {
                     result.append(
                         HCWorkspaceDirectoryRow(
                             id: "ws-collapse#\(workspace.jid)",

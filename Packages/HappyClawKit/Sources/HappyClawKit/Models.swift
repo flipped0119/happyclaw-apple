@@ -279,6 +279,7 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
     public let pinnedAt: String?
     public let lastMessagePreview: String?
     public let sourceKind: String?
+    public let automationId: String?
     public let linkedImGroups: [LinkedImGroup]?
 
     enum CodingKeys: String, CodingKey {
@@ -289,6 +290,8 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
         case lastMessagePreview = "last_message_preview"
         case latestMessage = "latest_message"
         case sourceKind = "source_kind"
+        case automationId = "automation_id"
+        case legacyAutomationId = "automationId"
         case linkedImGroups = "linked_im_groups"
     }
 
@@ -309,6 +312,8 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
         pinnedAt = try c.decodeIfPresent(String.self, forKey: .pinnedAt)
         lastMessagePreview = try c.decodeIfPresent(String.self, forKey: .lastMessagePreview) ?? latest?.content
         sourceKind = try c.decodeIfPresent(String.self, forKey: .sourceKind)
+        automationId = try c.decodeIfPresent(String.self, forKey: .automationId)
+            ?? c.decodeIfPresent(String.self, forKey: .legacyAutomationId)
         linkedImGroups = try c.decodeIfPresent([LinkedImGroup].self, forKey: .linkedImGroups)
     }
 
@@ -323,6 +328,7 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
         try c.encodeIfPresent(pinnedAt, forKey: .pinnedAt)
         try c.encodeIfPresent(lastMessagePreview, forKey: .lastMessagePreview)
         try c.encodeIfPresent(sourceKind, forKey: .sourceKind)
+        try c.encodeIfPresent(automationId, forKey: .automationId)
         try c.encodeIfPresent(linkedImGroups, forKey: .linkedImGroups)
     }
 
@@ -336,6 +342,7 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
         pinnedAt: String? = nil,
         lastMessagePreview: String? = nil,
         sourceKind: String? = nil,
+        automationId: String? = nil,
         linkedImGroups: [LinkedImGroup]? = nil
     ) {
         self.id = id
@@ -347,6 +354,7 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
         self.pinnedAt = pinnedAt
         self.lastMessagePreview = lastMessagePreview
         self.sourceKind = sourceKind
+        self.automationId = automationId
         self.linkedImGroups = linkedImGroups
     }
 
@@ -377,35 +385,29 @@ public struct SessionInfo: Codable, Sendable, Identifiable, Hashable {
     ]
 
     public func withPinnedAt(_ pinnedAt: String?) -> SessionInfo {
-        SessionInfo(
-            id: id,
-            name: name,
-            kind: kind,
-            status: status,
-            createdAt: createdAt,
-            lastActiveAt: lastActiveAt,
-            pinnedAt: pinnedAt,
-            lastMessagePreview: lastMessagePreview,
-            sourceKind: sourceKind,
-            linkedImGroups: linkedImGroups
-        )
+        copying(status: status, pinnedAt: pinnedAt, sourceKind: sourceKind)
     }
 
     public func withStatus(_ status: String?) -> SessionInfo {
-        SessionInfo(
-            id: id,
-            name: name,
-            kind: kind,
-            status: status,
-            createdAt: createdAt,
-            lastActiveAt: lastActiveAt,
-            pinnedAt: pinnedAt,
-            lastMessagePreview: lastMessagePreview,
-            sourceKind: sourceKind,
-            linkedImGroups: linkedImGroups
-        )
+        copying(status: status, pinnedAt: pinnedAt, sourceKind: sourceKind)
     }
 
+    public func withSourceKind(_ sourceKind: String?) -> SessionInfo {
+        copying(status: status, pinnedAt: pinnedAt, sourceKind: sourceKind)
+    }
+
+    public func preservingSourceKind(from previous: SessionInfo?) -> SessionInfo {
+        guard sourceKind == nil, let previousKind = previous?.sourceKind else { return self }
+        return withSourceKind(previousKind)
+    }
+
+    private func copying(status: String?, pinnedAt: String?, sourceKind: String?) -> SessionInfo {
+        SessionInfo(
+            id: id, name: name, kind: kind, status: status, createdAt: createdAt,
+            lastActiveAt: lastActiveAt, pinnedAt: pinnedAt, lastMessagePreview: lastMessagePreview,
+            sourceKind: sourceKind, automationId: automationId, linkedImGroups: linkedImGroups
+        )
+    }
 }
 
 // MARK: - Messages & Context
