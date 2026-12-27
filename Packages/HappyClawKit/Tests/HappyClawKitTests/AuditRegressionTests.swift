@@ -101,4 +101,42 @@ struct AuditRegressionTests {
         #expect(try JSONDecoder().decode(StreamingStep.self, from: legacy).toolInput == nil)
     }
 
+    @Test("Cached GET response hits within TTL using scalar Date comparison")
+    func cachedGETResponseServesWithinTTL() async throws {
+        final class HitCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func increment() -> Int { lock.withLock { value += 1; return value } }
+            var current: Int { lock.withLock { value } }
+        }
+        struct GroupsTransport: HTTPTransport {
+            let hits: HitCounter
+            func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                _ = hits.increment()
+                let url = request.url ?? URL(string: "https://claw.example.com/api/groups")!
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!
+                let body = #"{"groups":{"web:home":{"name":"Home","folder":"main","is_my_home":true}}}"#
+                return (Data(body.utf8), response)
+            }
+        }
+
+        let hits = HitCounter()
+        let client = HappyClawAPIClient(
+            baseURL: URL(string: "https://claw.example.com")!,
+            sessionToken: "tok",
+            transport: GroupsTransport(hits: hits),
+            enableResponseCache: true
+        )
+        let first = try await client.fetchWorkspaces()
+        let second = try await client.fetchWorkspaces()
+        #expect(first.count == 1)
+        #expect(second.count == 1)
+        #expect(hits.current == 1)
+    }
+
 }

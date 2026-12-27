@@ -152,9 +152,10 @@ extension AccountSession {
         await loadWorkspaceWorkItems(workspaceJid: workspaceJid, ignoreNotFoundOrForbidden: true)
         // Answered only when a load finished after this request: a throttled call that merely
         // scheduled a later load did not answer it.
+        // Compare scalar `timeIntervalSinceReferenceDate` to avoid Xcode 27.2 weak `Date.>=` imports.
         guard !isClosed, workItemsStore.workspaceErrors[workspaceJid] == nil,
               let loaded = workItemsStore.lastLoaded(workspaceJid) else { return false }
-        return loaded >= start
+        return loaded.timeIntervalSinceReferenceDate >= start.timeIntervalSinceReferenceDate
     }
 
     /// Stops a work item known to the store (a folded row in the conversation list). Nothing is

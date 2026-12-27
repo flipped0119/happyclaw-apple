@@ -239,6 +239,10 @@ jobs:
         run: |
           set -euo pipefail
           bash -n ci/check_engineering_guards.sh
+          if [ -f ci/check_binary_symbols.sh ]; then
+            bash -n ci/check_binary_symbols.sh
+            bash ci/check_binary_symbols.sh --self-test
+          fi
           bash -n ci/check_architecture_guards.sh
           bash ci/check_architecture_guards.sh --self-test
           bash -n ci/run_all_tests.sh
@@ -373,7 +377,15 @@ jobs:
           nice_cmd=(); if [ "$HC_RUNNER_ENVIRONMENT" = "self-hosted" ]; then nice_cmd=(nice -n 10); fi
           swift --version
           ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${@+"$@"}
-          if [ -n "$FULL" ]; then ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${@+"$@"} -c release; fi
+          if [ -f "$GITHUB_WORKSPACE/ci/check_binary_symbols.sh" ]; then
+            bash "$GITHUB_WORKSPACE/ci/check_binary_symbols.sh" --xctest-dir "$(swift build ${@+"$@"} --show-bin-path)"
+          fi
+          if [ -n "$FULL" ]; then
+            ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${@+"$@"} -c release
+            if [ -f "$GITHUB_WORKSPACE/ci/check_binary_symbols.sh" ]; then
+              bash "$GITHUB_WORKSPACE/ci/check_binary_symbols.sh" --xctest-dir "$(swift build ${@+"$@"} -c release --show-bin-path)"
+            fi
+          fi
 
       - name: Run supporting package unit tests (Diagnostics, Core, Demo, Session, Voice, DesignSystem, FeatureSupport, ChatUI)
         env:
@@ -417,8 +429,14 @@ jobs:
             (
               cd "$pkg_path"
               ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${args[@]+"${args[@]}"}
+              if [ -f "$GITHUB_WORKSPACE/ci/check_binary_symbols.sh" ]; then
+                bash "$GITHUB_WORKSPACE/ci/check_binary_symbols.sh" --xctest-dir "$(swift build ${args[@]+"${args[@]}"} --show-bin-path)"
+              fi
               if [ -n "$FULL" ]; then
                 ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${args[@]+"${args[@]}"} -c release
+                if [ -f "$GITHUB_WORKSPACE/ci/check_binary_symbols.sh" ]; then
+                  bash "$GITHUB_WORKSPACE/ci/check_binary_symbols.sh" --xctest-dir "$(swift build ${args[@]+"${args[@]}"} -c release --show-bin-path)"
+                fi
               fi
             )
           }
@@ -485,7 +503,15 @@ jobs:
           if [ "$jobs" -gt 0 ]; then set -- ${@+"$@"} -j "$jobs"; fi
           nice_cmd=(); if [ "$HC_RUNNER_ENVIRONMENT" = "self-hosted" ]; then nice_cmd=(nice -n 10); fi
           ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${@+"$@"}
-          if [ -n "$FULL" ]; then ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${@+"$@"} -c release; fi
+          if [ -f "$GITHUB_WORKSPACE/ci/check_binary_symbols.sh" ]; then
+            bash "$GITHUB_WORKSPACE/ci/check_binary_symbols.sh" --xctest-dir "$(swift build ${@+"$@"} --show-bin-path)"
+          fi
+          if [ -n "$FULL" ]; then
+            ${nice_cmd[@]+"${nice_cmd[@]}"} swift test ${@+"$@"} -c release
+            if [ -f "$GITHUB_WORKSPACE/ci/check_binary_symbols.sh" ]; then
+              bash "$GITHUB_WORKSPACE/ci/check_binary_symbols.sh" --xctest-dir "$(swift build ${@+"$@"} -c release --show-bin-path)"
+            fi
+          fi
 
       # Reference images must be rendered by the runner that compares them: a snapshot recorded on
       # another Mac/Xcode/scale never matches here (#200). On failure this uploads the renders of
@@ -584,6 +610,7 @@ jobs:
             exec_name="$(plutil -extract CFBundleExecutable raw -o - "$appex/Info.plist")"
             echo "Extension size (${ext}): bundle=$(du -sk "$appex" | awk '{print $1}') KiB, binary=$(stat -f '%z' "$appex/$exec_name") bytes"
           done
+          bash ci/check_binary_symbols.sh --app "$DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app"
 
       - name: Build HappyClawMac native macOS target
         run: |
@@ -599,6 +626,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             COMPILER_INDEX_STORE_ENABLE=NO \
             build
+          bash ci/check_binary_symbols.sh --app "$HC_DERIVED_DATA_ROOT/macos-debug/Build/Products/Debug/HappyClaw.app"
 
   # Pull requests only, advisory (not a required check, never fails the run): mutation testing of
   # the non-UI Swift sources the PR changes, with Muter 17 (pinned, checksum-verified). The score

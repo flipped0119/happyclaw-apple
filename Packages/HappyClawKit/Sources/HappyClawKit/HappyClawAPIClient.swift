@@ -1118,7 +1118,7 @@ public actor HappyClawAPIClient {
 
     private func readCachedGET(for key: String) -> CachedGETResponse? {
         guard let entry = responseCache[key] else { return nil }
-        if entry.expiresAt <= Date() {
+        if entry.expiresAt.timeIntervalSinceReferenceDate <= Date().timeIntervalSinceReferenceDate { // Avoid Xcode 27.2 weak Date.<= import.
             responseCache.removeValue(forKey: key)
             responseCacheOrder.removeAll { $0 == key }
             return nil

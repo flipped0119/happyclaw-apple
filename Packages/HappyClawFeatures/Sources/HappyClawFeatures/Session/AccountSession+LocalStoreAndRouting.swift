@@ -329,8 +329,11 @@ public extension AccountSession {
             }
 
             // Merge persisted SQLite read anchors without overwriting newer in-memory positions.
+            // Compare scalar `timeIntervalSinceReferenceDate` instead of `Date.>=` so Xcode 27.2's
+            // `@backDeployed(before: iOS 27.2)` weak import never jumps to NULL on earlier 27.2 betas.
             for (key, anchor) in storedAnchors {
-                if let existing = store.lastReadAnchorBySessionKey[key], existing.updatedAt >= anchor.updatedAt {
+                if let existing = store.lastReadAnchorBySessionKey[key],
+                   existing.updatedAt.timeIntervalSinceReferenceDate >= anchor.updatedAt.timeIntervalSinceReferenceDate {
                     continue
                 }
                 store.lastReadAnchorBySessionKey[key] = StoredReadAnchor(

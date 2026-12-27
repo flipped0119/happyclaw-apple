@@ -185,7 +185,9 @@ public enum HCMultiTaskDelegationPolicy {
             guard item.isDelegated, item.originAgentId == sessionId else { continue }
             if WorkItemPolicy.isEnded(item) {
                 guard let endedDate = parseISO8601(item.endedAt ?? item.updatedAt) else { continue }
-                if let personWroteAt, endedDate <= personWroteAt {
+                // Compare scalar `timeIntervalSinceReferenceDate` to avoid Xcode 27.2 weak `Date.<=` imports.
+                if let personWroteAt,
+                   endedDate.timeIntervalSinceReferenceDate <= personWroteAt.timeIntervalSinceReferenceDate {
                     continue
                 }
             }
