@@ -103,14 +103,52 @@ extension StreamTurnReducer {
         let incRun = WorkflowRunSnapshot.nonBlank(incomingRun?.runId)
 
         // When canonical belongs to execution A while incoming/provisional belong to a distinct
-        // execution B (or three-way A/B/C), resolve conflicts by execution age and remove the
-        // displaced provisional card so duplicate alias cards can never survive.
+        // execution B (or three-way A/B/C), resolve order-independently by execution age so the
+        // newest execution always survives and losing distinct runIds/aliases are retired cleanly.
         if let cRun, let effectiveNewRun = incRun ?? pRun, cRun != effectiveNewRun {
             if let pRun, let incRun, pRun != incRun {
-                if let incomingRun, WorkflowRunSnapshot.isOlderDistinctExecution(existing: provisional, incoming: incomingRun) {
+                let incOlderThanProv = incomingRun.map {
+                    WorkflowRunSnapshot.isOlderDistinctExecution(existing: provisional, incoming: $0)
+                } ?? false
+                let incOlderThanCanon = incomingRun.map {
+                    WorkflowRunSnapshot.isOlderDistinctExecution(existing: canonical, incoming: $0)
+                } ?? false
+                let provOlderThanCanon = WorkflowRunSnapshot.isOlderDistinctExecution(existing: canonical, incoming: provisional)
+
+                if incOlderThanProv && !provOlderThanCanon {
+                    // Provisional B is newest: promote B to canonical taskId and retire both A and C.
+                    retireWorkflowRunId(cRun, unlessMatching: pRun)
                     retireWorkflowRunId(incRun, unlessMatching: pRun)
+                    retireWorkflowAlias(canonical.toolUseId, unlessMatching: toolUseId)
+                    let promotedB = WorkflowRunSnapshot(
+                        taskId: taskId, runId: pRun, workflowName: provisional.workflowName,
+                        summary: provisional.summary, status: provisional.status, startTime: provisional.startTime,
+                        completedAt: provisional.completedAt, durationMs: provisional.durationMs,
+                        agentCount: provisional.agentCount, totalTokens: provisional.totalTokens,
+                        totalToolCalls: provisional.totalToolCalls, error: provisional.error,
+                        toolUseId: toolUseId, phases: provisional.phases, agents: provisional.agents,
+                        isSyntheticallySettled: provisional.isSyntheticallySettled
+                    )
+                    let keepIdx = min(canonicalIdx, provisionalIdx)
+                    let dropIdx = max(canonicalIdx, provisionalIdx)
+                    workflowRuns[keepIdx] = promotedB
+                    workflowRuns.remove(at: dropIdx)
+                    if provisional.taskId != taskId {
+                        migrateWorkflowLiveWriteFence(from: provisional.taskId, to: taskId)
+                    }
                     return false
                 }
+                if incOlderThanCanon && provOlderThanCanon {
+                    // Canonical A is newest: retire both B and C and drop provisional B.
+                    let canonicalToolId = WorkflowRunSnapshot.nonBlank(canonical.toolUseId)
+                    retireWorkflowRunId(pRun, unlessMatching: cRun)
+                    retireWorkflowRunId(incRun, unlessMatching: cRun)
+                    retireWorkflowAlias(provisional.toolUseId, unlessMatching: canonicalToolId)
+                    retireWorkflowAlias(toolUseId, unlessMatching: canonicalToolId)
+                    workflowRuns.remove(at: provisionalIdx)
+                    return false
+                }
+                // Incoming C is newest: retire provisional B and remove it; caller replaces canonical A with C.
                 retireWorkflowRunId(pRun, unlessMatching: incRun)
                 workflowRuns.remove(at: provisionalIdx)
                 return true

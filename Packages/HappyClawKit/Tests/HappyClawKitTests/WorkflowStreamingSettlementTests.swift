@@ -604,6 +604,28 @@ struct WorkflowStreamingSettlementTests {
         #expect(threeWay.workflowRuns[0].runId == "exec-C")
         #expect(threeWay.workflowRuns[0].status == "running")
 
+        // Three-way conflict where provisional B (5000) is newest against canonical A (2000) and stale linking C (1000)
+        // promotes B cleanly, retires A and C, and preserves B's toolUseId alias
+        var provNewest = StreamTurnReducer()
+        provNewest.workflowRuns = [
+            WorkflowRunSnapshot(taskId: "wf-pn", runId: "exec-A", summary: "A", status: "failed", startTime: 2_000),
+            WorkflowRunSnapshot(taskId: "tu-pn", runId: "exec-B", summary: "B newest", status: "running", startTime: 5_000, toolUseId: "tu-pn"),
+        ]
+        provNewest.apply(
+            StreamEventPayload(
+                eventType: "task_notification", toolUseId: "tu-pn", taskId: "wf-pn", taskStatus: "failed", summary: "C oldest",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-pn", runId: "exec-C", summary: "C", status: "failed", startTime: 1_000, toolUseId: "tu-pn"
+                )
+            ),
+            nowMs: 6_000
+        )
+        #expect(provNewest.workflowRuns.count == 1)
+        #expect(provNewest.workflowRuns[0].taskId == "wf-pn")
+        #expect(provNewest.workflowRuns[0].runId == "exec-B")
+        #expect(provNewest.workflowRuns[0].status == "running")
+        #expect(provNewest.workflowRuns[0].toolUseId == "tu-pn")
+
         // After provisional toolUseId -> canonical taskId promotion, sparse notification carrying only provisional ID in taskId still matches
         var promoSparse = StreamTurnReducer()
         promoSparse.apply(

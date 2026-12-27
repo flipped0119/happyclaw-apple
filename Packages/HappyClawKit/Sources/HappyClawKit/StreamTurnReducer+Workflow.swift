@@ -115,25 +115,23 @@ extension StreamTurnReducer {
             )
             return false
         }
-        if let incomingRun = event.workflowRun,
-           let preCheckIdx = findWorkflowRunIndex(taskId: resolvedTaskId, toolUseId: resolvedToolUseId),
-           WorkflowRunSnapshot.isOlderDistinctExecution(existing: workflowRuns[preCheckIdx], incoming: incomingRun) {
-            // Retire any newly observed stale alias & runId from the older execution and remove its
-            // ghost provisional card before rejecting, without touching the active execution.
-            retireWorkflowRunId(incomingRun.runId, unlessMatching: workflowRuns[preCheckIdx].runId)
-            retireWorkflowAlias(
-                resolvedToolUseId,
-                unlessMatching: workflowRuns[preCheckIdx].toolUseId,
-                removingProvisionalKeepingTaskId: workflowRuns[preCheckIdx].taskId
-            )
-            return false
-        }
         guard coalesceProvisionalAndCanonicalRunsIfNeeded(
             taskId: resolvedTaskId,
             toolUseId: resolvedToolUseId,
             incomingRun: event.workflowRun,
             nowMs: nowMs
         ) else {
+            return false
+        }
+        if let incomingRun = event.workflowRun,
+           let preCheckIdx = findWorkflowRunIndex(taskId: resolvedTaskId, toolUseId: resolvedToolUseId),
+           WorkflowRunSnapshot.isOlderDistinctExecution(existing: workflowRuns[preCheckIdx], incoming: incomingRun) {
+            retireWorkflowRunId(incomingRun.runId, unlessMatching: workflowRuns[preCheckIdx].runId)
+            retireWorkflowAlias(
+                resolvedToolUseId,
+                unlessMatching: workflowRuns[preCheckIdx].toolUseId,
+                removingProvisionalKeepingTaskId: workflowRuns[preCheckIdx].taskId
+            )
             return false
         }
         var existingIndex = findWorkflowRunIndex(taskId: resolvedTaskId, toolUseId: resolvedToolUseId)
@@ -490,6 +488,14 @@ extension StreamTurnReducer {
                 )
                 continue
             }
+            guard coalesceProvisionalAndCanonicalRunsIfNeeded(
+                taskId: incoming.taskId,
+                toolUseId: incoming.toolUseId,
+                incomingRun: incoming,
+                nowMs: nowMs
+            ) else {
+                continue
+            }
             if let preCheckIdx = findWorkflowRunIndex(taskId: incoming.taskId, toolUseId: incoming.toolUseId),
                WorkflowRunSnapshot.isOlderDistinctExecution(existing: workflowRuns[preCheckIdx], incoming: incoming) {
                 retireWorkflowRunId(incoming.runId, unlessMatching: workflowRuns[preCheckIdx].runId)
@@ -498,14 +504,6 @@ extension StreamTurnReducer {
                     unlessMatching: workflowRuns[preCheckIdx].toolUseId,
                     removingProvisionalKeepingTaskId: workflowRuns[preCheckIdx].taskId
                 )
-                continue
-            }
-            guard coalesceProvisionalAndCanonicalRunsIfNeeded(
-                taskId: incoming.taskId,
-                toolUseId: incoming.toolUseId,
-                incomingRun: incoming,
-                nowMs: nowMs
-            ) else {
                 continue
             }
             if let idx = findWorkflowRunIndex(taskId: incoming.taskId, toolUseId: incoming.toolUseId) {

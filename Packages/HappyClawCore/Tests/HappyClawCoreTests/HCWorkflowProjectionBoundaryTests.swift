@@ -404,6 +404,15 @@ struct HCWorkflowProjectionBoundaryTests {
         #expect(allConflicting.count == 1)
         #expect(allConflicting[0].taskId == "task-B")
         #expect(allConflicting[0].runId == "new-C")
+        // Reversed input order [task-B, tool-A, link] produces the exact same single winner
+        let allConflictingReversed = HCWorkflowProjection.deduplicate([
+            WorkflowRunSnapshot(taskId: "task-B", runId: "old-B", summary: "Old B", status: "failed", startTime: 2_000),
+            WorkflowRunSnapshot(taskId: "tool-A", runId: "old-A", summary: "Old A", status: "failed", startTime: 1_000),
+            WorkflowRunSnapshot(taskId: "task-B", runId: "new-C", summary: "New C", status: "completed", startTime: 5_000, toolUseId: "tool-A"),
+        ])
+        #expect(allConflictingReversed.count == 1)
+        #expect(allConflictingReversed[0].taskId == "task-B")
+        #expect(allConflictingReversed[0].runId == "new-C")
 
         let blankNormalized = HCWorkflowProjection.deduplicate([
             WorkflowRunSnapshot(taskId: "   ", runId: "run-blank-1", summary: "B1", status: "completed"),

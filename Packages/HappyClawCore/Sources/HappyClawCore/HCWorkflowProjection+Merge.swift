@@ -143,10 +143,17 @@ extension HCWorkflowProjection {
         }
         let compatibleIndices = matchedIndices.filter { !hasConflictingRunId(runs[$0], incoming) }
         guard let keepIdx = compatibleIndices.first else {
-            // All matched entries belong to conflicting runIds; resolve against the first slot,
-            // then sweep for any resulting taskId collision across remaining slots.
+            // All matched entries belong to conflicting runIds; fold all matched slots by
+            // execution-age selection so the result is independent of input order.
             let slot = matchedIndices[0]
-            runs[slot] = mergePair(older: runs[slot], newer: incoming, preferOlderOnBothTerminal: preferOlderOnBothTerminal)
+            var winner = mergePair(older: runs[slot], newer: incoming, preferOlderOnBothTerminal: preferOlderOnBothTerminal)
+            for extraIdx in matchedIndices.dropFirst() {
+                winner = mergePair(older: runs[extraIdx], newer: winner, preferOlderOnBothTerminal: preferOlderOnBothTerminal)
+            }
+            runs[slot] = winner
+            for extraIdx in matchedIndices.dropFirst().reversed() {
+                runs.remove(at: extraIdx)
+            }
             resolveTaskIdCollisions(around: slot, in: &runs, preferOlderOnBothTerminal: preferOlderOnBothTerminal)
             return
         }
