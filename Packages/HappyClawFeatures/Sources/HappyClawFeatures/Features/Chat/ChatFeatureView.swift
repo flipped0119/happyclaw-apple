@@ -180,7 +180,8 @@ struct ChatFeatureView: View {
         ))
         .toolbarTitleMenu { macTitleMenu }
         #endif
-        .toolbar {
+        // Mac: plain toolbar glyphs like Mail and NetNewsWire, not one large glass capsule.
+        .hcToolbar(plainGlyphsOnMac: true) {
             ToolbarItemGroup(placement: .primaryAction) {
                 if scene.selectedWorkspace != nil {
                     Button {
@@ -215,8 +216,6 @@ struct ChatFeatureView: View {
                     onOpenInspector: { openInspectorFromMenu() }
                 )
             }
-            // Mac: plain toolbar glyphs like Mail and NetNewsWire, not one large glass capsule.
-            .hcPlainToolbarGlyphsOnMac()
         }
         .task { await store.loadChatSkillsIfNeeded() }
         #if canImport(UIKit) && canImport(SafariServices)
