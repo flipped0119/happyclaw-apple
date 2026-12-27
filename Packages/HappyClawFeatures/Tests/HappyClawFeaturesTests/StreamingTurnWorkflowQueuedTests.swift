@@ -700,7 +700,38 @@ struct StreamingTurnWorkflowQueuedTests {
         )
         store.handleSocketEvent(.newMessage(chatJid: key, message: untaggedBWithSameText))
         #expect(scene.activeReducer.isStreaming == false)
-        #expect(scene.activeMessages.first(where: { $0.id == "reply-text-A" })?.workflowRuns == nil)
-        #expect(scene.activeMessages.first(where: { $0.id == "msg-B-same-text" })?.workflowRuns?.map(\.taskId) == ["wf-B-same-text"])
+        let keptSynA = try #require(scene.activeMessages.first(where: { $0.id == "reply-text-A" }))
+        #expect(keptSynA.deliveryRunId == "run-text-A")
+        #expect(keptSynA.workflowRuns == nil)
+        let landedSameTextB = try #require(scene.activeMessages.first(where: { $0.id == "msg-B-same-text" }))
+        #expect(landedSameTextB.deliveryRunId == "run-wf-B-same-text")
+        #expect(landedSameTextB.workflowRuns?.map(\.taskId) == ["wf-B-same-text"])
+
+        // 10. REST-first variant: text-only synthetic A ("Done") + active workflow run C receiving untagged REST "Done"
+        //     carrying C's workflow preserves A untouched and settles C cleanly on subsequent WS replay
+        store.messagesBySessionKey[key] = [textOnlySynA]
+        store.syntheticReplyIdBySessionKey[key] = textOnlySynA.id
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-wf-C-rest"))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-C-rest", runId: "run-wf-C-rest", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-C-rest", workflowName: "C", summary: "C", status: "running")
+            )
+        ))
+        let restCWithSameText = ChatMessage(
+            id: "msg-C-rest-same-text", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Done", timestamp: futureTs, isFromMe: true,
+            workflowRuns: [WorkflowRunSnapshot(taskId: "wf-C-rest", workflowName: "C", summary: "C done", status: "completed")]
+        )
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [restCWithSameText], hasMore: false, for: key)
+        let keptSynAAfterRest = try #require(scene.activeMessages.first(where: { $0.id == "reply-text-A" }))
+        #expect(keptSynAAfterRest.deliveryRunId == "run-text-A")
+        #expect(keptSynAAfterRest.workflowRuns == nil)
+        store.handleSocketEvent(.newMessage(chatJid: key, message: restCWithSameText))
+        #expect(scene.activeReducer.isStreaming == false)
+        let landedRestC = try #require(scene.activeMessages.first(where: { $0.id == "msg-C-rest-same-text" }))
+        #expect(landedRestC.deliveryRunId == "run-wf-C-rest")
+        #expect(landedRestC.workflowRuns?.map(\.taskId) == ["wf-C-rest"])
     }
 }

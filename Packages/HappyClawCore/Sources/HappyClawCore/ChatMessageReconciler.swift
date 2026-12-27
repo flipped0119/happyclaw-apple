@@ -522,16 +522,29 @@ public enum ChatMessageReconciler: Sendable {
         ticket: ThreadStateLedger.FetchTicket? = nil, placeholderIds: Set<String> = [],
         activeSyntheticId: String? = nil, unmatchedAssistantMessageId: String? = nil,
         recentWebSocketMessageIds: [String] = [], inFlightLiveIds: Set<String> = [], previousHasMore: Bool? = nil,
-        allowSingletonSyntheticFallback: Bool = true
+        allowSingletonSyntheticFallback: Bool = true,
+        activeLiveWorkflowRuns: [WorkflowRunSnapshot] = []
     ) -> LatestPageReconciliationResult {
         let extraLiveIds = fresh.isEmpty ? inFlightLiveIds : inFlightLiveIds.union(recentWebSocketMessageIds)
         var replacements: [IDReplacement] = []
+        let canReplace: (ChatMessage, ChatMessage) -> Bool = { synthetic, incoming in
+            guard Self.canReplaceSyntheticReply(synthetic: synthetic, incoming: incoming) else { return false }
+            // An untagged REST reply whose workflow identity matches an actively streaming workflow
+            // belongs to the active turn and must not be absorbed into an older text-only synthetic.
+            if !activeLiveWorkflowRuns.isEmpty,
+               let incomingRuns = incoming.workflowRuns, !incomingRuns.isEmpty,
+               HCWorkflowProjection.hasCompatibleWorkflowMatch(activeLiveWorkflowRuns, incomingRuns),
+               !(synthetic.workflowRuns.map { HCWorkflowProjection.hasCompatibleWorkflowMatch($0, incomingRuns) } ?? false) {
+                return false
+            }
+            return true
+        }
         let result = ledger.reconcileSnapshot(
             prev: existing, snapshot: fresh, requestedAt: requestedAt, for: sessionKey,
             hasMore: hasMore, placeholderIds: placeholderIds, ticket: ticket,
             activeSyntheticId: activeSyntheticId, extraInFlightLiveIds: extraLiveIds,
             allowSingletonSyntheticFallback: allowSingletonSyntheticFallback,
-            canReplaceSynthetic: canReplaceSyntheticReply,
+            canReplaceSynthetic: canReplace,
             mergeMessage: { mergeRecordingReplacement($0, $1, into: &replacements) }
         )
         if result.isStale {

@@ -384,6 +384,9 @@ extension SocketEventProjector {
             activeRunId: effectiveActiveRunId(for: key),
             isActiveStreaming: activeReducer?.isStreaming == true || activeReducer?.isInterrupted == true
         )
+        let activeWorkflowRunsForOwnership = (activeReducer?.isStreaming == true || activeReducer?.isInterrupted == true)
+            ? (activeReducer?.workflowRuns ?? [])
+            : []
         let result = ChatMessageReconciler.reconcileLatestMessagesPage(
             fresh: fresh, hasMore: hasMore, existing: rawExisting, sessionKey: key,
             ledger: &store.sharedData.threadLedger, requestedAt: ticket?.requestedAt ?? now, now: now,
@@ -392,7 +395,8 @@ extension SocketEventProjector {
             unmatchedAssistantMessageId: store.unmatchedAssistantMessageIdBySessionKey[key],
             recentWebSocketMessageIds: store.recentWebSocketMessageIdsBySessionKey[key] ?? [],
             inFlightLiveIds: inFlightLiveIds, previousHasMore: store.hasMoreMessagesBySessionKey[key],
-            allowSingletonSyntheticFallback: allowSingletonSyntheticFallback
+            allowSingletonSyntheticFallback: allowSingletonSyntheticFallback,
+            activeLiveWorkflowRuns: activeWorkflowRunsForOwnership
         )
         guard !result.isStale else { return rawExisting }
         let reconciledMessages = result.messages
