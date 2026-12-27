@@ -589,6 +589,8 @@ struct WorkflowStreamingSettlementTests {
         #expect(rNested.workflowRuns.first?.status == "running")
         #expect(rNested.workflowRuns.first?.completedAt == nil)
         #expect(rNested.hasActiveWorkflowRuns == true)
+        #expect(rNested.workflowRuns.first?.agents.first?.state == "running")
+        #expect(rNested.workflowRuns.first?.agents.first?.completedAt == nil)
 
         rNested.freezeForInterrupt(at: 5_000)
         rNested.start(startedAt: Date(timeIntervalSince1970: 1))
@@ -600,7 +602,8 @@ struct WorkflowStreamingSettlementTests {
                 workflowRun: WorkflowRunSnapshot(
                     taskId: "wf-sparse-state",
                     summary: "Nested done",
-                    status: "completed"
+                    status: "completed",
+                    agents: [WorkflowAgentSnapshot(index: 0, label: "worker", state: "done")]
                 )
             ),
             nowMs: 11_000

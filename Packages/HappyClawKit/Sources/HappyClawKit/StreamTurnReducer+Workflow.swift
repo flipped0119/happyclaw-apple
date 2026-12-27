@@ -365,15 +365,20 @@ extension StreamTurnReducer {
             break
         }
 
-        let resolvedAgents = WorkflowRunSnapshot.isTerminalStatus(status)
-            ? WorkflowRunSnapshot.settleAgents(
+        let resolvedAgents: [WorkflowAgentSnapshot]
+        if WorkflowRunSnapshot.isTerminalStatus(status) {
+            resolvedAgents = WorkflowRunSnapshot.settleAgents(
                 baseRun.agents,
                 terminalAgentState: WorkflowRunSnapshot.terminalAgentState(forWorkflowStatus: status),
                 at: completedAt ?? nowMs,
                 inferred: false,
                 replaceInferred: isTerminalEvent
             )
-            : baseRun.agents
+        } else if baseRun.isSyntheticallySettled && WorkflowRunSnapshot.isActiveStatus(status) {
+            resolvedAgents = WorkflowRunSnapshot.reviveInferredAgents(baseRun.agents)
+        } else {
+            resolvedAgents = baseRun.agents
+        }
         let resolvedSyntheticallySettled = WorkflowRunSnapshot.isTerminalStatus(status)
             && !isTerminalEvent
             && baseRun.isSyntheticallySettled
