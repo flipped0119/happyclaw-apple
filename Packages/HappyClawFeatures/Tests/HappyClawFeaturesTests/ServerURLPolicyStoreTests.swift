@@ -169,19 +169,15 @@ struct ServerURLPolicyStoreTests {
         #expect(store.platformToast == "配对失败：服务器地址无效")
     }
 
-    @Test("signInWithPasskey web-bridge fallback enforces ServerURLPolicy gate before pairing redemption")
-    func passkeyWebBridgePlaintextPairLinkBlockedByServerURLPolicy() async throws {
+    @Test("signInWithPasskey never probes removed apple-bridge or falls back to plaintext pairing")
+    func passkeyUnassociatedDomainNeverProbesBridgeOrPlaintext() async throws {
         transport.reset()
         defer { transport.reset() }
         installPasskeyBridgeMockHandler()
 
-        let plaintextPairURL = try #require(URL(string: "http://claw.example.com:3000"))
         let coordinator = PasskeyAuthCoordinator(
             nativePasskeyOverride: { _, _ in
                 throw PasskeyAuthError.domainNotAssociated(host: "claw.example.com")
-            },
-            webSessionOverride: { _ in
-                HCPairingLink(serverURL: plaintextPairURL, code: "plaintext_bridge_code_12345")
             }
         )
 
@@ -198,52 +194,18 @@ struct ServerURLPolicyStoreTests {
 
         await store.signInWithPasskey(serverURL: "https://claw.example.com", coordinator: coordinator)
 
-        #expect(transport.recordedURLs.contains { $0.path.hasSuffix("/api/auth/passkey/apple-bridge") })
-        #expect(store.connectionState == .signedOut)
-        #expect(store.authError == ServerURLPolicy.publicPlaintextBlockedMessage)
-        #expect(store.platformToast == "配对失败：不允许明文 HTTP 连接该地址")
+        #expect(!transport.recordedURLs.contains { $0.path.hasSuffix("/api/auth/passkey/apple-bridge") })
         #expect(!transport.recordedURLs.contains { $0.path.contains("/api/auth/pair-codes/redeem") || $0.path.contains("/redeem") })
         #expect(!transport.recordedURLs.contains { $0.scheme?.lowercased() == "http" })
+        #expect(store.connectionState == .signedOut)
+        #expect(store.authError?.contains("扫码配对") == true)
     }
 
-    @Test("signInWithPasskey coordinator origin-binding also rejects downgraded http:// callback URLs")
-    func passkeyWebBridgeOriginMismatchRejectedBeforeRedeem() async throws {
-        @MainActor
-        final class ImmediateCallbackWebSession: WebAuthSessionControlling {
-            let callbackURL: URL
-            let completion: @Sendable (URL?, (any Error)?) -> Void
-
-            init(callbackURL: URL, completion: @escaping @Sendable (URL?, (any Error)?) -> Void) {
-                self.callbackURL = callbackURL
-                self.completion = completion
-            }
-
-            func start() -> Bool {
-                let url = callbackURL
-                let done = completion
-                Task { @MainActor in
-                    done(url, nil)
-                }
-                return true
-            }
-
-            func cancel() {}
-        }
-
+    @Test("probeServerConnection only hits /api/auth/status and never probes removed apple-bridge")
+    func probeServerConnectionNeverProbesRemovedAppleBridge() async throws {
         transport.reset()
         defer { transport.reset() }
         installPasskeyBridgeMockHandler()
-
-        let downgradedCallback = try #require(URL(string: "happyclaw://pair?server=http%3A%2F%2Fclaw.example.com%3A3000&code=downgraded_bridge_code_12345"))
-        #expect(HCPairingLink.parse(downgradedCallback) != nil)
-        let coordinator = PasskeyAuthCoordinator(
-            nativePasskeyOverride: { _, _ in
-                throw PasskeyAuthError.domainNotAssociated(host: "claw.example.com")
-            },
-            webAuthSessionFactory: { _, _, completion in
-                ImmediateCallbackWebSession(callbackURL: downgradedCallback, completion: completion)
-            }
-        )
 
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -256,14 +218,11 @@ struct ServerURLPolicyStoreTests {
             enableWebSocket: false
         )
 
-        await store.signInWithPasskey(serverURL: "https://claw.example.com", coordinator: coordinator)
-
-        let expectedError = PasskeyAuthError.authorizationFailed("通行密钥回调的服务器来源与当前目标地址不匹配").errorDescription
-        #expect(transport.recordedURLs.contains { $0.path.hasSuffix("/api/auth/passkey/apple-bridge") })
-        #expect(store.connectionState == .signedOut)
-        #expect(store.authError == expectedError)
-        #expect(!transport.recordedURLs.contains { $0.path.contains("/api/auth/pair-codes/redeem") || $0.path.contains("/redeem") })
-        #expect(!transport.recordedURLs.contains { $0.scheme?.lowercased() == "http" })
+        let probe = await store.probeServerConnection(serverURL: "https://claw.example.com")
+        #expect(probe.reachable == true)
+        #expect(probe.initialized == true)
+        #expect(probe.supportsApplePasskeyBridge == false)
+        #expect(transport.recordedURLs.map(\.path) == ["/api/auth/status"])
     }
 
     @Test("restoreSavedSessionNow surfaces actionable migration guidance for legacy plaintext Keychain URLs without clearing Keychain")

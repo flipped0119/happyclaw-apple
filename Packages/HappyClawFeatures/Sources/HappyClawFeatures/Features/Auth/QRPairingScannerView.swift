@@ -143,7 +143,7 @@ struct QRPairingScannerSheet: View {
                     } header: {
                         Text(canUseLiveCameraScanner ? "或手动粘贴配对链接" : "粘贴配对链接")
                     } footer: {
-                        Text("在 HappyClaw 网页端「设置 → 安全 → Apple 客户端扫码配对」生成 120 秒一次性二维码或配对链接。")
+                        Text("在 HappyClaw 网页端「设置 → 安全 → Apple 客户端扫码配对」验证密码（开启 2FA 需验证码）后生成 120 秒一次性二维码或配对链接。")
                     }
                 }
             }

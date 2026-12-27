@@ -598,16 +598,18 @@ public actor HappyClawWebSocketClient {
         }
         let basePath = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
         components.path = basePath + "/ws"
-        // `/ws?afterSeq=<last processed seq>&streamId=<stream of the last ack>`. Both are
-        // optional; a `streamId` without a cursor means nothing, so it only rides along.
+        // Upstream HappyClaw requires `resume=1` on the initial connect so the server opens a
+        // per-user resume stream and stamps `seq` + `ws_resume_ack`; reconnects additionally send
+        // `afterSeq` and (when known) `streamId`.
+        var items = components.queryItems ?? []
+        items.append(URLQueryItem(name: "resume", value: "1"))
         if lastReceivedSeq > 0 {
-            var items = components.queryItems ?? []
             items.append(URLQueryItem(name: "afterSeq", value: String(lastReceivedSeq)))
             if let lastStreamId {
                 items.append(URLQueryItem(name: "streamId", value: lastStreamId))
             }
-            components.queryItems = items
         }
+        components.queryItems = items
         return components.url
     }
 }

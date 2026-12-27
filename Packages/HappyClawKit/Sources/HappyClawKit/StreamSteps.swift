@@ -212,12 +212,71 @@ public struct StepQuestion: Codable, Sendable, Equatable, Identifiable {
         case question, multiSelect, options, descriptions
     }
 
+    private struct OptionObject: Decodable {
+        let label: String?
+        let value: String?
+        let description: String?
+    }
+
+    private enum RawOptionElement: Decodable {
+        case string(String)
+        case object(OptionObject)
+        case invalid
+
+        init(from decoder: Decoder) {
+            if let text = try? decoder.singleValueContainer().decode(String.self) {
+                self = .string(text)
+            } else if let obj = try? OptionObject(from: decoder) {
+                self = .object(obj)
+            } else {
+                self = .invalid
+            }
+        }
+    }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         question = try container.decode(String.self, forKey: .question)
         multiSelect = try container.decodeIfPresent(Bool.self, forKey: .multiSelect) ?? false
-        options = try container.decodeIfPresent([String].self, forKey: .options) ?? []
-        descriptions = try container.decodeIfPresent([String].self, forKey: .descriptions) ?? []
+
+        var parsedOptions: [String] = []
+        var inlineDescriptions: [String] = []
+        var sawObjectOption = false
+        if let rawElements = try? container.decodeIfPresent([RawOptionElement].self, forKey: .options) {
+            for element in rawElements {
+                switch element {
+                case let .string(text):
+                    parsedOptions.append(text)
+                    inlineDescriptions.append("")
+                case let .object(item):
+                    let nonEmptyLabel = item.label?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                        ? item.label
+                        : nil
+                    let nonEmptyValue = item.value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                        ? item.value
+                        : nil
+                    guard let label = nonEmptyLabel ?? nonEmptyValue else { continue }
+                    sawObjectOption = true
+                    parsedOptions.append(label)
+                    inlineDescriptions.append(item.description ?? "")
+                case .invalid:
+                    continue
+                }
+            }
+        }
+        options = parsedOptions
+
+        let explicitDescriptions: [String] = {
+            guard let raw = try? container.decodeIfPresent([String?].self, forKey: .descriptions) else { return [] }
+            return raw.map { $0 ?? "" }
+        }()
+        if !explicitDescriptions.isEmpty {
+            descriptions = explicitDescriptions
+        } else if sawObjectOption {
+            descriptions = inlineDescriptions
+        } else {
+            descriptions = []
+        }
     }
 }
 

@@ -31,33 +31,6 @@ private actor SecurityFixRequestRecorder {
     }
 }
 
-@MainActor
-private final class SecurityFixWebSession: WebAuthSessionControlling {
-    private let callbackURL: URL?
-    private let error: (any Error)?
-    private let completion: @Sendable (URL?, (any Error)?) -> Void
-    var cancelCount = 0
-
-    init(
-        callbackURL: URL?,
-        error: (any Error)? = nil,
-        completion: @escaping @Sendable (URL?, (any Error)?) -> Void
-    ) {
-        self.callbackURL = callbackURL
-        self.error = error
-        self.completion = completion
-    }
-
-    func start() -> Bool {
-        completion(callbackURL, error)
-        return true
-    }
-
-    func cancel() {
-        cancelCount += 1
-    }
-}
-
 @Suite("Security, entitlements, and crash-safety regressions")
 @MainActor
 struct SecurityAndCrashFixTests {
@@ -83,137 +56,8 @@ struct SecurityAndCrashFixTests {
         )
     }
 
-    private func expectAuthorizationFailed(_ result: Result<HCPairingLink, any Error>, sourceLocation: SourceLocation = #_sourceLocation) {
-        switch result {
-        case .success(let link):
-            Issue.record("Expected authorizationFailed, got success for \(link.serverURL.absoluteString)", sourceLocation: sourceLocation)
-        case .failure(let error):
-            guard let passkeyError = error as? PasskeyAuthError, case .authorizationFailed = passkeyError else {
-                Issue.record("Expected PasskeyAuthError.authorizationFailed, got \(error)", sourceLocation: sourceLocation)
-                return
-            }
-        }
-    }
-
-    @Test("Passkey web-bridge callback enforces HTTPS and exact origin + base path match")
-    func passkeyWebBridgeCallbackOriginAndHTTPSValidation() async throws {
-        let expectedRoot = try #require(URL(string: "https://claw.example.com"))
-        let expectedSubpath = try #require(URL(string: "https://claw.example.com/team/"))
-        let expectedCustomPort = try #require(URL(string: "https://claw.example.com:8443"))
-
-        // 1. Matching HTTPS origin succeeds
-        let matchingURL = try #require(URL(string: "happyclaw://pair?server=https%3A%2F%2Fclaw.example.com&code=valid_code_1234567890"))
-        let matchingResult = PasskeyAuthCoordinator.mapWebAuthCallback(
-            callbackURL: matchingURL,
-            error: nil,
-            expectedServerURL: expectedRoot
-        )
-        let matchingLink = try matchingResult.get()
-        #expect(matchingLink.code == "valid_code_1234567890")
-        #expect(matchingLink.serverURL.host?.lowercased() == "claw.example.com")
-
-        // 2. Case-insensitive host, explicit default port 443, and trailing slash succeed
-        let normalizedURL = try #require(URL(string: "happyclaw://pair?server=https%3A%2F%2FCLAW.EXAMPLE.COM%3A443%2F&code=valid_code_2234567890"))
-        let normalizedLink = try PasskeyAuthCoordinator.mapWebAuthCallback(
-            callbackURL: normalizedURL,
-            error: nil,
-            expectedServerURL: expectedRoot
-        ).get()
-        #expect(normalizedLink.code == "valid_code_2234567890")
-
-        // 3. Matching normalized base path succeeds regardless of trailing slash
-        let matchingSubpathURL = try #require(URL(string: "happyclaw://pair?server=https%3A%2F%2Fclaw.example.com%2Fteam&code=valid_code_3234567890"))
-        let matchingSubpathLink = try PasskeyAuthCoordinator.mapWebAuthCallback(
-            callbackURL: matchingSubpathURL,
-            error: nil,
-            expectedServerURL: expectedSubpath
-        ).get()
-        #expect(matchingSubpathLink.code == "valid_code_3234567890")
-
-        // 4. HTTP downgrade is rejected
-        let httpDowngradeURL = try #require(URL(string: "happyclaw://pair?server=http%3A%2F%2Fclaw.example.com&code=downgrade_code_123456"))
-        expectAuthorizationFailed(
-            PasskeyAuthCoordinator.mapWebAuthCallback(
-                callbackURL: httpDowngradeURL,
-                error: nil,
-                expectedServerURL: expectedRoot
-            )
-        )
-
-        // 5. Foreign host is rejected
-        let foreignHostURL = try #require(URL(string: "happyclaw://pair?server=https%3A%2F%2Fevil.example.com&code=foreign_host_12345678"))
-        expectAuthorizationFailed(
-            PasskeyAuthCoordinator.mapWebAuthCallback(
-                callbackURL: foreignHostURL,
-                error: nil,
-                expectedServerURL: expectedRoot
-            )
-        )
-
-        // 6. Port mismatch (both explicit vs default and default vs explicit) is rejected
-        let wrongPortURL = try #require(URL(string: "happyclaw://pair?server=https%3A%2F%2Fclaw.example.com%3A8443&code=wrong_port_1234567890"))
-        expectAuthorizationFailed(
-            PasskeyAuthCoordinator.mapWebAuthCallback(
-                callbackURL: wrongPortURL,
-                error: nil,
-                expectedServerURL: expectedRoot
-            )
-        )
-        expectAuthorizationFailed(
-            PasskeyAuthCoordinator.mapWebAuthCallback(
-                callbackURL: matchingURL,
-                error: nil,
-                expectedServerURL: expectedCustomPort
-            )
-        )
-
-        // 7. Base path mismatch is rejected
-        let wrongPathURL = try #require(URL(string: "happyclaw://pair?server=https%3A%2F%2Fclaw.example.com%2Fother&code=wrong_path_1234567890"))
-        expectAuthorizationFailed(
-            PasskeyAuthCoordinator.mapWebAuthCallback(
-                callbackURL: wrongPathURL,
-                error: nil,
-                expectedServerURL: expectedSubpath
-            )
-        )
-        expectAuthorizationFailed(
-            PasskeyAuthCoordinator.mapWebAuthCallback(
-                callbackURL: matchingURL,
-                error: nil,
-                expectedServerURL: expectedSubpath
-            )
-        )
-
-        // 8. End-to-end authenticateViaWebSession rejects non-HTTPS server URL and foreign callback URL
-        let coordinator = PasskeyAuthCoordinator { _, _, completion in
-            SecurityFixWebSession(callbackURL: foreignHostURL, completion: completion)
-        }
-        let httpServer = try #require(URL(string: "http://claw.example.com"))
-        do {
-            _ = try await coordinator.authenticateViaWebSession(serverURL: httpServer)
-            Issue.record("Expected non-HTTPS server URL to fail with invalidRelyingParty")
-        } catch let error as PasskeyAuthError {
-            if case .invalidRelyingParty = error {
-                // expected
-            } else {
-                Issue.record("Expected PasskeyAuthError.invalidRelyingParty, got \(error)")
-            }
-        }
-
-        do {
-            _ = try await coordinator.authenticateViaWebSession(serverURL: expectedRoot)
-            Issue.record("Expected foreign callback host to fail with authorizationFailed")
-        } catch let error as PasskeyAuthError {
-            if case .authorizationFailed = error {
-                // expected
-            } else {
-                Issue.record("Expected PasskeyAuthError.authorizationFailed, got \(error)")
-            }
-        }
-    }
-
-    @Test("signInWithPasskey web-bridge failure resets auth flags and restores previous connectionState")
-    func passkeyWebBridgeFailureResetsAuthFlagsAndRestoresState() async throws {
+    @Test("signInWithPasskey never falls back to removed apple-bridge and guides users to QR pairing on unassociated domains")
+    func passkeyUnassociatedDomainDoesNotFallbackToWebBridge() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -226,70 +70,58 @@ struct SecurityAndCrashFixTests {
             switch request.url?.path {
             case "/api/auth/passkey/login/options":
                 return (200, #"{"challenge":"YWJjZGVmZ2hpamtsbW5vcA","rpId":"bridge.example.com"}"#)
-            case "/api/auth/status":
-                return (200, #"{"initialized":true}"#)
-            case "/api/auth/passkey/apple-bridge":
-                return (200, "<html>happyclaw://pair</html>")
-            case "/api/auth/pair-codes/redeem":
-                return (403, #"{"error":"pair code expired"}"#)
             default:
                 return (404, #"{"error":"not found"}"#)
             }
         }
 
-        let matchingCallback = try #require(
-            URL(string: "happyclaw://pair?server=https%3A%2F%2Fbridge.example.com&code=expired_bridge_code_123456")
-        )
-        let failingRedeemCoordinator = PasskeyAuthCoordinator(
+        let unassociatedCoordinator = PasskeyAuthCoordinator(
             nativePasskeyOverride: { _, url in
                 throw PasskeyAuthError.domainNotAssociated(host: url.host ?? "")
-            },
-            webAuthSessionFactory: { _, _, completion in
-                SecurityFixWebSession(callbackURL: matchingCallback, completion: completion)
             }
         )
 
-        // 1. Signed-out passkey login -> bridge fallback -> redeem failure must restore .signedOut and reset both flags.
-        await store.signInWithPasskey(serverURL: "https://bridge.example.com", coordinator: failingRedeemCoordinator)
+        await store.signInWithPasskey(serverURL: "https://bridge.example.com", coordinator: unassociatedCoordinator)
         #expect(store.connectionState == .signedOut)
         #expect(store.isAuthenticatingPasskey == false)
         #expect(store.isSwitchingServer == false)
-        #expect(store.authError != nil)
-        #expect((await recorder.paths).contains("/api/auth/pair-codes/redeem"))
+        let errorMessage = try #require(store.authError)
+        #expect(errorMessage.contains("扫码配对"))
+        let paths = await recorder.paths
+        #expect(paths == ["/api/auth/passkey/login/options"])
+        #expect(!paths.contains("/api/auth/passkey/apple-bridge"))
+        #expect(!paths.contains("/api/auth/pair-codes/redeem"))
+    }
 
-        // 2. Foreign callback origin during bridge fallback must fail BEFORE redeeming and leave state clean.
-        let foreignRecorder = SecurityFixRequestRecorder()
+    @Test("redeemPairingLink surfaces upstream 400 PAIR_CODE_INVALID cleanly and restores state")
+    func redeemPairingLinkHandlesPairCodeInvalid() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = makeStore(defaults: defaults)
+        #expect(store.connectionState == .signedOut)
+
         transport.statusBodyHandler = { request in
-            await foreignRecorder.record(request)
-            switch request.url?.path {
-            case "/api/auth/passkey/login/options":
-                return (200, #"{"challenge":"YWJjZGVmZ2hpamtsbW5vcA","rpId":"bridge.example.com"}"#)
-            case "/api/auth/status":
-                return (200, #"{"initialized":true}"#)
-            case "/api/auth/passkey/apple-bridge":
-                return (200, "<html>happyclaw://pair</html>")
-            default:
-                return (200, "{}")
-            }
+            #expect(request.value(forHTTPHeaderField: "Origin") == nil)
+            #expect(request.value(forHTTPHeaderField: "Sec-Fetch-Site") == nil)
+            return (400, #"{"error":"配对码无效或已过期，请在网页端重新生成二维码","code":"PAIR_CODE_INVALID"}"#)
         }
-        let foreignCallback = try #require(
-            URL(string: "happyclaw://pair?server=https%3A%2F%2Fevil.example.com&code=hijacked_bridge_code_12345")
-        )
-        let foreignOriginCoordinator = PasskeyAuthCoordinator(
-            nativePasskeyOverride: { _, url in
-                throw PasskeyAuthError.domainNotAssociated(host: url.host ?? "")
-            },
-            webAuthSessionFactory: { _, _, completion in
-                SecurityFixWebSession(callbackURL: foreignCallback, completion: completion)
-            }
-        )
 
-        await store.signInWithPasskey(serverURL: "https://bridge.example.com", coordinator: foreignOriginCoordinator)
+        let link = try #require(HCPairingLink.parse("happyclaw://pair?server=https%3A%2F%2Fclaw.example.com&code=expired_pair_code_123456"))
+        await store.redeemPairingLink(link)
         #expect(store.connectionState == .signedOut)
-        #expect(store.isAuthenticatingPasskey == false)
         #expect(store.isSwitchingServer == false)
-        #expect(store.authError != nil)
-        #expect(!(await foreignRecorder.paths).contains("/api/auth/pair-codes/redeem"))
+        let errorMessage = try #require(store.authError)
+        #expect(errorMessage.contains("配对码"))
+
+        // English/non-localized server message with `code: PAIR_CODE_INVALID` falls back to localized guidance.
+        transport.statusBodyHandler = { _ in
+            (400, #"{"error":"Invalid pair code","code":"PAIR_CODE_INVALID"}"#)
+        }
+        await store.redeemPairingLink(link)
+        #expect(store.connectionState == .signedOut)
+        let fallbackMessage = try #require(store.authError)
+        #expect(fallbackMessage.contains("设置 → 安全 → Apple 客户端扫码配对"))
     }
 
     @Test("App Lock gates incoming URLs, pairing alerts, and system routes and clears pending confirmation on lock")

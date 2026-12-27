@@ -18,6 +18,8 @@ public enum HappyClawErrorCode: String, Sendable, Equatable, CaseIterable {
     case tooManyAttempts = "TOO_MANY_ATTEMPTS"
     case hostMountAdminRequired = "HOST_MOUNT_ADMIN_REQUIRED"
     case pushSubscriptionConflict = "push_subscription_conflict"
+    case pairCodeInvalid = "PAIR_CODE_INVALID"
+    case pairOriginNotAllowed = "PAIR_ORIGIN_NOT_ALLOWED"
 
     // Client-synthesized short-circuit codes
     case hydrateUnsupported = "HYDRATE_UNSUPPORTED"
@@ -263,7 +265,8 @@ extension HappyClawAPIClient {
             if let known = apiError.knownCode {
                 switch known {
                 case .dedupConflict, .sessionRequired, .forbidden, .hostMountAdminRequired,
-                     .pushSubscriptionConflict, .sessionNotFound, .groupNotFound, .fileTooLarge:
+                     .pushSubscriptionConflict, .sessionNotFound, .groupNotFound, .fileTooLarge,
+                     .pairCodeInvalid, .pairOriginNotAllowed:
                     return false
                 case .tooManyAttempts:
                     return true

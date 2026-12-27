@@ -8,6 +8,7 @@ import HappyClawKit
 public struct HCConnectionDiagnosticAdvice: Sendable, Equatable {
     public enum Category: String, Sendable, Equatable {
         case insecureTransportBlocked
+        case pairCodeInvalid
         case vpnOrTunnelOff
         case tlsCertificate
         case connectionRefused
@@ -26,6 +27,14 @@ public struct HCConnectionDiagnosticAdvice: Sendable, Equatable {
     public static func diagnose(serverURL: String, error: Error) -> HCConnectionDiagnosticAdvice {
         if case HappyClawAPIError.insecureTransportBlocked = error {
             return insecureTransportAdvice
+        }
+        if let apiError = error as? HappyClawAPIError {
+            if apiError.knownCode == .pairCodeInvalid {
+                return pairCodeInvalidAdvice
+            }
+            if apiError.knownCode == .pairOriginNotAllowed {
+                return pairOriginNotAllowedAdvice
+            }
         }
         if let urlError = error as? URLError,
            urlError.code == .appTransportSecurityRequiresSecureConnection {
@@ -47,6 +56,22 @@ public struct HCConnectionDiagnosticAdvice: Sendable, Equatable {
         )
     }
 
+    private static var pairCodeInvalidAdvice: HCConnectionDiagnosticAdvice {
+        HCConnectionDiagnosticAdvice(
+            category: .pairCodeInvalid,
+            headline: "配对码无效或已过期",
+            actionHint: "配对码有效期 120 秒且仅限使用一次，改密、变更两步验证或退出登录也会使其立即失效。请在网页端「设置 → 安全 → Apple 客户端扫码配对」重新验证并生成二维码。"
+        )
+    }
+
+    private static var pairOriginNotAllowedAdvice: HCConnectionDiagnosticAdvice {
+        HCConnectionDiagnosticAdvice(
+            category: .reverseProxyBlocked,
+            headline: "服务端未允许当前访问来源生成配对码",
+            actionHint: "请在服务端环境变量 CORS_ALLOWED_ORIGINS 中加入当前网页访问地址，或使用与 Host 同源的地址打开网页端再生成二维码。"
+        )
+    }
+
     public static func diagnose(serverURL: String, errorDescription: String) -> HCConnectionDiagnosticAdvice {
         let lowerErr = errorDescription.lowercased()
         let parsedHost = (URL(string: serverURL)?.host ?? URL(string: "http://\(serverURL)")?.host ?? "")
@@ -55,6 +80,12 @@ public struct HCConnectionDiagnosticAdvice: Sendable, Equatable {
 
         if matchesInsecureTransportMessage(errorDescription: errorDescription, lowerErr: lowerErr) {
             return insecureTransportAdvice
+        }
+        if lowerErr.contains("pair_origin_not_allowed") {
+            return pairOriginNotAllowedAdvice
+        }
+        if lowerErr.contains("pair_code_invalid") || errorDescription.contains("配对码") {
+            return pairCodeInvalidAdvice
         }
 
         if lowerErr.contains("certificate") || lowerErr.contains("ssl") || lowerErr.contains("tls") || lowerErr.contains("-1202") || lowerErr.contains("-1200") {

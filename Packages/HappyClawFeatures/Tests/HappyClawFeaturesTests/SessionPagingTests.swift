@@ -868,4 +868,234 @@ struct SessionPagingTests {
         #expect(store.sessionsByWorkspace[Self.workspace]?.count == 120)
         #expect(!model.statusCountsArePartial)
     }
+
+    @Test("loadMoreSessions advances through cursor pages, keeps tail cursor across head refresh, and falls back to offset on 400")
+    func loadMoreCursorHappyPathTailRefreshAnd400Fallback() async throws {
+        final class CursorTestState: @unchecked Sendable {
+            private let lock = NSLock()
+            private var queries: [[String: String]] = []
+            private var rejectCursor: String?
+            func record(_ query: [String: String]) { lock.withLock { queries.append(query) } }
+            func setReject(_ cursor: String?) { lock.withLock { rejectCursor = cursor } }
+            func shouldReject(_ cursor: String) -> Bool {
+                lock.withLock {
+                    guard rejectCursor == cursor else { return false }
+                    rejectCursor = nil
+                    return true
+                }
+            }
+            var snapshot: [[String: String]] { lock.withLock { queries } }
+            func resetQueries() { lock.withLock { queries.removeAll() } }
+        }
+        let suite = "hc-cursor-paging-\(UUID().uuidString)"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let all = Self.serverSessions(count: 130)
+        let workspaceJid = Self.workspace
+        let state = CursorTestState()
+
+        let stub = StubHTTPTransport { request in
+            let url = try #require(request.url)
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let query = Dictionary(items.compactMap { item in item.value.map { (item.name, $0) } }, uniquingKeysWith: { _, latest in latest })
+            if url.path == "/api/groups" {
+                let head = Array(all.prefix(50))
+                struct Page: Encodable { let total: Int; let limit: Int; let hasMore: Bool; let nextCursor: String? }
+                struct Group: Encodable { let name: String; let folder: String; let is_home: Bool }
+                struct Body: Encodable {
+                    let groups: [String: Group]
+                    let sessions_by_group: [String: [SessionInfo]]
+                    let sessions_page_by_group: [String: Page]
+                }
+                let data = try JSONEncoder().encode(Body(
+                    groups: [workspaceJid: Group(name: "Home", folder: "home", is_home: true)],
+                    sessions_by_group: [workspaceJid: head],
+                    sessions_page_by_group: [workspaceJid: Page(total: all.count, limit: 50, hasMore: true, nextCursor: "cur-50")]
+                ))
+                return StubHTTPTransport.response(for: request, status: 200, data: data)
+            }
+            guard url.path.hasSuffix("/agents") else {
+                return StubHTTPTransport.response(for: request, status: 404, body: #"{"error":"not found"}"#)
+            }
+
+            state.record(query)
+            struct AgentsBody: Encodable { let agents: [SessionInfo]; let total: Int; let hasMore: Bool; let nextCursor: String? }
+            if let cursor = query["cursor"] {
+                if state.shouldReject(cursor) {
+                    return StubHTTPTransport.response(for: request, status: 400, body: #"{"error":"Invalid cursor"}"#)
+                }
+                if cursor == "cur-50" {
+                    let slice = Array(all[50..<100])
+                    let data = try JSONEncoder().encode(AgentsBody(agents: slice, total: all.count, hasMore: true, nextCursor: "cur-100"))
+                    return StubHTTPTransport.response(for: request, status: 200, data: data)
+                }
+                if cursor == "cur-100" {
+                    let slice = Array(all[100..<130])
+                    let data = try JSONEncoder().encode(AgentsBody(agents: slice, total: all.count, hasMore: false, nextCursor: nil))
+                    return StubHTTPTransport.response(for: request, status: 200, data: data)
+                }
+                return StubHTTPTransport.response(for: request, status: 400, body: #"{"error":"Invalid cursor"}"#)
+            }
+
+            let offset = query["offset"].flatMap(Int.init) ?? 0
+            let slice = Array(all.dropFirst(offset).prefix(50))
+            let hasMore = offset + slice.count < all.count
+            let data = try JSONEncoder().encode(AgentsBody(agents: slice, total: all.count, hasMore: hasMore, nextCursor: nil))
+            return StubHTTPTransport.response(for: request, status: 200, data: data)
+        }
+
+        let store = AppStore(
+            keychain: PagingCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: stub,
+            stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("hc-cursor-\(UUID().uuidString)"),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", transport: stub)
+        store.connectionState = .connected(demo: false)
+
+        // 1. Bundled first page delivers cur-50; loadMore uses cur-50 -> receives cur-100.
+        await store.refreshWorkspaces()
+        #expect(store.sessionsByWorkspace[workspaceJid]?.count == 50)
+        #expect(await store.loadMoreSessions(workspaceJid: workspaceJid) == .loaded)
+        #expect(store.sessionsByWorkspace[workspaceJid]?.count == 100)
+        #expect(state.snapshot.count == 1)
+        #expect(state.snapshot[0]["cursor"] == "cur-50")
+        #expect(state.snapshot[0]["offset"] == nil)
+        #expect(state.snapshot[0]["view"] == "list")
+
+        // 2. Head refresh returns cur-50 again, but applyRefreshedSessionHead MUST preserve tail's cur-100.
+        await store.refreshWorkspaces()
+        #expect(store.sessionsByWorkspace[workspaceJid]?.count == 100)
+        #expect(store.sessionPageStateByWorkspace[workspaceJid]?.nextCursor == "cur-100")
+
+        // 3. Reject cur-100 with 400 -> single offset fallback finishes the remaining rows.
+        state.resetQueries()
+        state.setReject("cur-100")
+        #expect(await store.loadMoreSessions(workspaceJid: workspaceJid) == .loaded)
+        #expect(store.sessionsByWorkspace[workspaceJid]?.count == 130)
+        #expect(!store.hasMoreSessions(in: workspaceJid))
+        let fallbackQueries = state.snapshot
+        #expect(fallbackQueries.count == 2)
+        #expect(fallbackQueries[0]["cursor"] == "cur-100")
+        #expect(fallbackQueries[0]["offset"] == nil)
+        #expect(fallbackQueries[1]["cursor"] == nil)
+        #expect(fallbackQueries[1]["offset"] == "98")
+        #expect(fallbackQueries[1]["view"] == "list")
+    }
+
+    @Test("400 on a stale cursor during concurrent refresh retries with the refreshed cursor without clobbering it")
+    func staleCursor400DuringConcurrentRefreshKeepsFreshCursor() async throws {
+        final class Gate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var arrived: CheckedContinuation<Void, Never>?
+            private var release: CheckedContinuation<Void, Never>?
+            private var didArrive = false
+            private var didRelease = false
+
+            func signalArrived() {
+                let c: CheckedContinuation<Void, Never>? = lock.withLock {
+                    didArrive = true
+                    let pending = arrived; arrived = nil; return pending
+                }
+                c?.resume()
+            }
+            func waitUntilArrived() async {
+                await withCheckedContinuation { c in
+                    let ready = lock.withLock {
+                        if didArrive { return true }
+                        arrived = c; return false
+                    }
+                    if ready { c.resume() }
+                }
+            }
+            func waitUntilReleased() async {
+                await withCheckedContinuation { c in
+                    let ready = lock.withLock {
+                        if didRelease { return true }
+                        release = c; return false
+                    }
+                    if ready { c.resume() }
+                }
+            }
+            func releaseNow() {
+                let c: CheckedContinuation<Void, Never>? = lock.withLock {
+                    didRelease = true
+                    let pending = release; release = nil; return pending
+                }
+                c?.resume()
+            }
+        }
+
+        final class CursorLog: @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [String?] = []
+            func append(_ cursor: String?) { lock.withLock { values.append(cursor) } }
+            var snapshot: [String?] { lock.withLock { values } }
+        }
+
+        let suite = "hc-cursor-race-\(UUID().uuidString)"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let all = Self.serverSessions(count: 80)
+        let workspaceJid = Self.workspace
+        let gate = Gate()
+        let cursorLog = CursorLog()
+
+        let stub = StubHTTPTransport { request in
+            let url = try #require(request.url)
+            guard url.path.hasSuffix("/agents") else {
+                return StubHTTPTransport.response(for: request, status: 404, body: "{}")
+            }
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let cursor = items.first { $0.name == "cursor" }?.value
+            cursorLog.append(cursor)
+            if cursor == "cur-old" {
+                gate.signalArrived()
+                await gate.waitUntilReleased()
+                return StubHTTPTransport.response(for: request, status: 400, body: #"{"error":"Invalid cursor"}"#)
+            }
+            struct AgentsBody: Encodable { let agents: [SessionInfo]; let total: Int; let hasMore: Bool; let nextCursor: String? }
+            let slice = Array(all.dropFirst(50))
+            let data = try JSONEncoder().encode(AgentsBody(agents: slice, total: all.count, hasMore: false, nextCursor: nil))
+            return StubHTTPTransport.response(for: request, status: 200, data: data)
+        }
+
+        let store = AppStore(
+            keychain: PagingCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: stub,
+            stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("hc-cursor-race-\(UUID().uuidString)"),
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", transport: stub)
+        store.connectionState = .connected(demo: false)
+        store.applySessionWindow(
+            workspaceJid: workspaceJid,
+            sessions: Array(all.prefix(50)),
+            state: SessionPageState(total: all.count, hasMore: true, nextCursor: "cur-old")
+        )
+
+        let loadTask = Task { await store.loadMoreSessions(workspaceJid: workspaceJid) }
+        await gate.waitUntilArrived()
+
+        // Concurrent refresh installs a fresh cursor and advances refreshEpoch while cur-old is still in flight.
+        store.applyRefreshedSessionHead(
+            workspaceJid: workspaceJid,
+            head: Array(all.prefix(50)),
+            state: SessionPageState(total: all.count, hasMore: true, nextCursor: "cur-fresh")
+        )
+        gate.releaseNow()
+
+        let outcome = await loadTask.value
+        #expect(outcome == .loaded)
+        #expect(store.sessionsByWorkspace[workspaceJid]?.count == 80)
+        #expect(cursorLog.snapshot == ["cur-old", "cur-fresh"])
+    }
 }
