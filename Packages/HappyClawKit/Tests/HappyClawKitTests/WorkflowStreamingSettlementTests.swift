@@ -403,12 +403,38 @@ struct WorkflowStreamingSettlementTests {
             StreamEventPayload(eventType: "task_notification", taskId: "tu-old-exec", taskStatus: "failed", summary: "Old failed"),
             nowMs: 6_000
         )
-        // Delayed sparse notification carrying BOTH reused canonical taskId AND retired old toolUseId must also be rejected
+        // Delayed sparse notification carrying BOTH reused canonical taskId AND retired old toolUseId,
+        // OR carrying retired runId without startTime/toolUseId (live & snapshot), must be rejected
         reuseReducer.apply(
             StreamEventPayload(
                 eventType: "task_notification", toolUseId: "tu-old-exec", taskId: "wf-reuse", taskStatus: "failed", summary: "Old sparse fail"
             ),
             nowMs: 6_500
+        )
+        reuseReducer.apply(
+            StreamEventPayload(
+                eventType: "task_notification",
+                taskId: "wf-reuse",
+                taskStatus: "failed",
+                summary: "Timestamp-less old run fail",
+                workflowRun: WorkflowRunSnapshot(
+                    taskId: "wf-reuse", runId: "exec-old", summary: "Old failed", status: "failed", startTime: nil
+                )
+            ),
+            nowMs: 6_600
+        )
+        reuseReducer.applySnapshot(
+            StreamSnapshotPayload(
+                taskStates: [
+                    StreamSnapshotTaskState(
+                        id: "wf-reuse", title: "Old snap", status: "failed", taskType: "local_workflow",
+                        workflowRun: WorkflowRunSnapshot(
+                            taskId: "wf-reuse", runId: "exec-old", summary: "Old failed", status: "failed", startTime: nil
+                        )
+                    ),
+                ]
+            ),
+            nowMs: 6_700
         )
         #expect(reuseReducer.workflowRuns[0].runId == "exec-new")
         #expect(reuseReducer.workflowRuns[0].status == "running")

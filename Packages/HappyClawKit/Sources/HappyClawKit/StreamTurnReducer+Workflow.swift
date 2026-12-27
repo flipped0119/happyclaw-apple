@@ -102,14 +102,16 @@ extension StreamTurnReducer {
         let resolvedToolUseId = WorkflowRunSnapshot.nonBlank(event.workflowRun?.toolUseId)
             ?? WorkflowRunSnapshot.nonBlank(event.toolUseId)
         if retiredWorkflowToolUseIds.contains(resolvedTaskId)
-            || (resolvedToolUseId.map { retiredWorkflowToolUseIds.contains($0) } == true) {
+            || (resolvedToolUseId.map { retiredWorkflowToolUseIds.contains($0) } == true)
+            || (WorkflowRunSnapshot.nonBlank(event.workflowRun?.runId).map { retiredWorkflowRunIds.contains($0) } == true) {
             return false
         }
         if let incomingRun = event.workflowRun,
            let preCheckIdx = findWorkflowRunIndex(taskId: resolvedTaskId, toolUseId: resolvedToolUseId),
            WorkflowRunSnapshot.isOlderDistinctExecution(existing: workflowRuns[preCheckIdx], incoming: incomingRun) {
-            // Retire any newly observed stale alias from the older execution and remove its ghost
-            // provisional card before rejecting, without touching the active execution.
+            // Retire any newly observed stale alias & runId from the older execution and remove its
+            // ghost provisional card before rejecting, without touching the active execution.
+            retireWorkflowRunId(incomingRun.runId, unlessMatching: workflowRuns[preCheckIdx].runId)
             retireWorkflowAlias(
                 resolvedToolUseId,
                 unlessMatching: workflowRuns[preCheckIdx].toolUseId,
@@ -215,6 +217,7 @@ extension StreamTurnReducer {
         if let incomingRun = event.workflowRun {
             if let idx = existingIndex {
                 if isDistinctExecution {
+                    retireWorkflowRunId(workflowRuns[idx].runId, unlessMatching: incomingRun.runId)
                     retireWorkflowAlias(workflowRuns[idx].toolUseId, unlessMatching: resolvedToolUseId)
                 }
                 baseRun = WorkflowRunSnapshot.merge(
@@ -465,11 +468,13 @@ extension StreamTurnReducer {
         for taskState in taskStates where taskState.isWorkflowTask {
             let incoming = WorkflowRunSnapshot.from(taskState: taskState, nowMs: nowMs)
             if retiredWorkflowToolUseIds.contains(incoming.taskId)
-                || (WorkflowRunSnapshot.nonBlank(incoming.toolUseId).map { retiredWorkflowToolUseIds.contains($0) } == true) {
+                || (WorkflowRunSnapshot.nonBlank(incoming.toolUseId).map { retiredWorkflowToolUseIds.contains($0) } == true)
+                || (WorkflowRunSnapshot.nonBlank(incoming.runId).map { retiredWorkflowRunIds.contains($0) } == true) {
                 continue
             }
             if let preCheckIdx = findWorkflowRunIndex(taskId: incoming.taskId, toolUseId: incoming.toolUseId),
                WorkflowRunSnapshot.isOlderDistinctExecution(existing: workflowRuns[preCheckIdx], incoming: incoming) {
+                retireWorkflowRunId(incoming.runId, unlessMatching: workflowRuns[preCheckIdx].runId)
                 retireWorkflowAlias(
                     incoming.toolUseId,
                     unlessMatching: workflowRuns[preCheckIdx].toolUseId,
@@ -550,6 +555,7 @@ extension StreamTurnReducer {
                     if let prevRunId = WorkflowRunSnapshot.nonBlank(workflowRuns[idx].runId),
                        let nextRunId = WorkflowRunSnapshot.nonBlank(merged.runId),
                        prevRunId != nextRunId {
+                        retireWorkflowRunId(prevRunId, unlessMatching: nextRunId)
                         retireWorkflowAlias(workflowRuns[idx].toolUseId, unlessMatching: merged.toolUseId)
                     }
                     workflowRuns[idx] = merged

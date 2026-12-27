@@ -109,11 +109,13 @@ extension StreamTurnReducer {
             if let pRun, let incRun, pRun != incRun { return true }
             if WorkflowRunSnapshot.isOlderDistinctExecution(existing: canonical, incoming: provisional) {
                 let canonicalToolId = WorkflowRunSnapshot.nonBlank(canonical.toolUseId)
+                retireWorkflowRunId(provisional.runId, unlessMatching: canonical.runId)
                 retireWorkflowAlias(provisional.toolUseId, unlessMatching: canonicalToolId)
                 retireWorkflowAlias(toolUseId, unlessMatching: canonicalToolId)
                 workflowRuns.remove(at: provisionalIdx)
                 return false
             }
+            retireWorkflowRunId(canonical.runId, unlessMatching: effectiveNewRun)
             retireWorkflowAlias(canonical.toolUseId, unlessMatching: toolUseId)
             let promotedProvisional = WorkflowRunSnapshot(
                 taskId: taskId,
@@ -162,6 +164,14 @@ extension StreamTurnReducer {
             migrateWorkflowLiveWriteFence(from: canonical.taskId, to: merged.taskId)
         }
         return true
+    }
+
+    mutating func retireWorkflowRunId(_ runId: String?, unlessMatching activeRunId: String?) {
+        guard let runId = WorkflowRunSnapshot.nonBlank(runId),
+              runId != WorkflowRunSnapshot.nonBlank(activeRunId) else {
+            return
+        }
+        retiredWorkflowRunIds.insert(runId)
     }
 
     mutating func retireWorkflowAlias(
