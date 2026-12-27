@@ -5,6 +5,18 @@ import HappyClawCore
 import HappyClawKit
 import HappyClawSession
 
+/// Per-workspace observable revision counter so a workspace's background dock observes ONLY
+/// mutations to its own `itemsByWorkspace[jid]` and never recomputes for sibling workspaces.
+@MainActor
+@Observable
+final class WorkspaceWorkItemsRevisionCell {
+    private(set) var revision: UInt64 = 0
+
+    func bump() {
+        revision &+= 1
+    }
+}
+
 /// 工作项队列和按工作区的委派快照由账号共享。窗口只持有选中工作区、会话和筛选条件。
 @MainActor
 @Observable
@@ -44,6 +56,7 @@ final class WorkItemsStore {
     var items: [WorkItem] { needsMeItems }
 
     private(set) var detailsByID: [String: WorkItem] = [:]
+    private(set) var recentMessagesByID: [String: [WorkItemMessageExcerpt]] = [:]
     private(set) var itemsByWorkspace: [String: [WorkItem]] = [:]
     private(set) var ungroupedItemsByID: [String: WorkItem] = [:]
 
@@ -59,6 +72,14 @@ final class WorkItemsStore {
     private(set) var isLoadingAllWorkspaces: Bool = false
     /// Cached cross-workspace deduplicated view of all known work items, sorted by `updatedAt` descending.
     private(set) var allItems: [WorkItem] = []
+    /// Precomputed presentations (including cleaned Markdown previews) keyed by item ID and
+    /// paired with the exact `WorkItem` snapshot so stale lookups never slip through.
+    /// `@ObservationIgnored` avoids spurious cross-workspace invalidations when callers already
+    /// read `WorkItem` values from observed store properties (`allItems`, `detailsByID`).
+    @ObservationIgnored private var cachedPresentations: [String: (item: WorkItem, presentation: WorkItemPresentation)] = [:]
+    var presentationsByID: [String: WorkItemPresentation] {
+        cachedPresentations.mapValues(\.presentation)
+    }
     /// Bumps whenever `allItems` changes, so readers can cache derived indexes cheaply.
     private(set) var allItemsRevision: UInt64 = 0
 
@@ -67,6 +88,23 @@ final class WorkItemsStore {
     @ObservationIgnored private var lastLoadedAt: [String: Date] = [:]
     @ObservationIgnored private var activeBatchLoads: Int = 0
     @ObservationIgnored var throttleInterval: TimeInterval = 1.5
+    @ObservationIgnored private var workspaceRevisionCells: [String: WorkspaceWorkItemsRevisionCell] = [:]
+
+    func workspaceRevisionCell(for workspaceJid: String) -> WorkspaceWorkItemsRevisionCell {
+        if let existing = workspaceRevisionCells[workspaceJid] {
+            return existing
+        }
+        let created = WorkspaceWorkItemsRevisionCell()
+        workspaceRevisionCells[workspaceJid] = created
+        return created
+    }
+
+    private func setWorkspaceItems(_ next: [WorkItem], for workspaceJid: String) {
+        if itemsByWorkspace[workspaceJid] != next {
+            itemsByWorkspace[workspaceJid] = next
+            workspaceRevisionCell(for: workspaceJid).bump()
+        }
+    }
 
     func filteredItems(
         by filter: WorkItemFilter,
@@ -85,6 +123,14 @@ final class WorkItemsStore {
 
     func item(id: String) -> WorkItem? {
         detailsByID[id] ?? needsMeItems.first(where: { $0.id == id })
+    }
+
+    /// Returns the precomputed presentation when `item` matches the cached snapshot; otherwise computes fresh.
+    func presentation(for item: WorkItem) -> WorkItemPresentation {
+        if let cached = cachedPresentations[item.id], cached.item == item {
+            return cached.presentation
+        }
+        return WorkItemPolicy.presentation(for: item)
     }
 
     func hasKnownItems(in workspaceJid: String) -> Bool {
@@ -127,7 +173,7 @@ final class WorkItemsStore {
                 var wsItems = itemsByWorkspace[jid] ?? []
                 wsItems.removeAll { $0.id == resolved.id }
                 wsItems.append(resolved)
-                itemsByWorkspace[jid] = wsItems
+                setWorkspaceItems(wsItems, for: jid)
             } else {
                 ungroupedItemsByID[resolved.id] = resolved
             }
@@ -140,17 +186,16 @@ final class WorkItemsStore {
         var seen = Set<String>()
         var nextNeedsMe: [WorkItem] = []
         for incoming in snapshot {
-            let resolved = keepNewestDetail(incoming)
+            let (resolved, supersededByLive) = resolveIncomingDetail(incoming)
             if let jid = resolved.workspaceJid, !jid.isEmpty, var existingWs = itemsByWorkspace[jid],
                let idx = existingWs.firstIndex(where: { $0.id == resolved.id }) {
                 existingWs[idx] = resolved
-                itemsByWorkspace[jid] = existingWs
+                setWorkspaceItems(existingWs, for: jid)
             }
             guard seen.insert(resolved.id).inserted else { continue }
             guard !WorkItemPolicy.isEnded(resolved) else { continue }
-            // If a newer live update already superseded a stale `needs=me` row and moved it out
+            // If a strictly newer live update already superseded a stale `needs=me` row and moved it out
             // of a human-attention stage (e.g. approved -> working or ended), do not resurrect it.
-            let supersededByLive = resolved != incoming
             if supersededByLive && !WorkItemPolicy.needsPerson(resolved) {
                 continue
             }
@@ -183,7 +228,7 @@ final class WorkItemsStore {
             var workspaceItems = itemsByWorkspace[jid] ?? []
             workspaceItems.removeAll { $0.id == item.id }
             workspaceItems.append(item)
-            itemsByWorkspace[jid] = workspaceItems
+            setWorkspaceItems(workspaceItems, for: jid)
         } else {
             ungroupedItemsByID[item.id] = item
         }
@@ -204,9 +249,12 @@ final class WorkItemsStore {
         isLoadingAllWorkspaces = false
         needsMeItems = []
         detailsByID = [:]
+        recentMessagesByID = [:]
         itemsByWorkspace = [:]
+        for cell in workspaceRevisionCells.values { cell.bump() }
         ungroupedItemsByID = [:]
         allItems = []
+        cachedPresentations = [:]
         allItemsRevision &+= 1
         workspaceErrors = [:]
         detailErrors = [:]
@@ -226,14 +274,40 @@ final class WorkItemsStore {
 
     @discardableResult
     func requestItem(id: String, scope: AccountTaskScope, fetch: @MainActor () async throws -> WorkItem) async -> RequestOutcome {
+        await requestDetail(id: id, scope: scope, preservesExistingMessages: true) {
+            WorkItemDetailPayload(item: try await fetch(), recentMessages: [])
+        }
+    }
+
+    @discardableResult
+    func requestDetail(
+        id: String,
+        scope: AccountTaskScope,
+        preservesExistingMessages: Bool = false,
+        fetch: @MainActor () async throws -> WorkItemDetailPayload
+    ) async -> RequestOutcome {
         guard scope.isActive else { return .notSent }
         guard busyItemIDs.insert(id).inserted else { return .busy }
         detailErrors[id] = nil
         defer { if !scope.isClosed { busyItemIDs.remove(id) } }
         do {
-            let item = try await fetch()
+            let detail = try await fetch()
             guard scope.isActive else { return .notSent }
-            merge(item)
+            let isStale = detailsByID[id].map { WorkItemPolicy.isStrictlyNewer($0, than: detail.item) } ?? false
+            merge(detail.item)
+            let hasExistingMessages = !(recentMessagesByID[id] ?? []).isEmpty
+            let shouldWriteMessages: Bool
+            if !isStale {
+                shouldWriteMessages = !preservesExistingMessages || !detail.recentMessages.isEmpty
+            } else {
+                // WS updates never carry `recentMessages`: if a WS tick raced the initial detail load,
+                // still seed empty message state without ever letting a stale load overwrite existing messages.
+                shouldWriteMessages = !hasExistingMessages && !detail.recentMessages.isEmpty
+            }
+            if shouldWriteMessages {
+                var seenIDs = Set<String>()
+                recentMessagesByID[id] = detail.recentMessages.filter { seenIDs.insert($0.id).inserted }
+            }
             return .succeeded
         } catch is CancellationError {
             return .notSent
@@ -322,7 +396,7 @@ final class WorkItemsStore {
                 let fetched = try await client.fetchWorkspaceWorkItems(workspaceJid: workspaceJid, limit: 50, forceFresh: true)
                 guard scope.isActive, self.reads[workspaceJid]?.id == id, canLoad() else { return }
                 let resolved = self.keepNewestDetails(in: fetched)
-                self.itemsByWorkspace[workspaceJid] = resolved
+                self.setWorkspaceItems(resolved, for: workspaceJid)
                 for item in resolved {
                     self.ungroupedItemsByID.removeValue(forKey: item.id)
                 }
@@ -424,11 +498,28 @@ final class WorkItemsStore {
     }
 
     private func keepNewestDetail(_ item: WorkItem) -> WorkItem {
-        if let live = detailsByID[item.id], WorkItemPolicy.isStrictlyNewer(live, than: item) {
-            return live
+        resolveIncomingDetail(item).resolved
+    }
+
+    private func resolveIncomingDetail(_ item: WorkItem) -> (resolved: WorkItem, supersededByLive: Bool) {
+        if let live = detailsByID[item.id] {
+            if WorkItemPolicy.isStrictlyNewer(live, than: item) {
+                return (live, true)
+            }
+            if WorkItemPolicy.isStrictlyNewer(item, than: live) {
+                // Strictly newer sparse list/WS update: keep only immutable execution metadata
+                // (`model`, `effort`, `originSessionName`, `delegationDepth`), never stale report fields.
+                let merged = item.preservingExecutionMetadata(from: live)
+                detailsByID[item.id] = merged
+                return (merged, false)
+            }
+            // Equal timestamp: preserve immutable execution metadata and matching-lifecycle report metadata.
+            let merged = item.preservingLeadMetadata(from: live)
+            detailsByID[item.id] = merged
+            return (merged, false)
         }
         detailsByID[item.id] = item
-        return item
+        return (item, false)
     }
 
     private func rebuildAllItems() {
@@ -439,7 +530,18 @@ final class WorkItemsStore {
             latestByID: detailsByID
         )
         if next != allItems {
+            let previous = cachedPresentations
+            var updated: [String: (item: WorkItem, presentation: WorkItemPresentation)] = [:]
+            updated.reserveCapacity(next.count)
+            for item in next {
+                if let cached = previous[item.id], cached.item == item {
+                    updated[item.id] = cached
+                } else {
+                    updated[item.id] = (item, WorkItemPolicy.presentation(for: item))
+                }
+            }
             allItems = next
+            cachedPresentations = updated
             allItemsRevision &+= 1
         }
     }

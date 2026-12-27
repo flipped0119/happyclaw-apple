@@ -95,6 +95,7 @@ extension AppStore {
         ParsedTextCaches.removeAll()
         ChatPlainLinkDetector.clearCache()
         HCMermaidParseMemo.removeAll()
+        HCMermaidRenderer.shared.clearAllCaches(clearDisk: wasPersistent)
         #if canImport(UIKit)
         HCNativeProseLayout.removeAll()
         #endif
@@ -201,6 +202,7 @@ extension AppStore {
             )
         }
         sharedData.cachedAccountUserId = user.id
+        accountSession?.rebindWorkspacePreferences(userId: user.id)
         userDefaults.set(user.id, forKey: scopedDefaultsKey(Self.lastUserIdDefaultsKey))
     }
 
@@ -269,8 +271,13 @@ extension AppStore {
         if let cacheDir = stateCacheDirectory {
             HCStateCache.clearAll(in: cacheDir)
         }
+        HCMermaidParseMemo.removeAll()
+        HCMermaidRenderer.shared.clearAllCaches(clearDisk: persistsSessionState)
         messagesBySessionKey.removeAll()
         cachePlaceholderIdsBySessionKey.removeAll()
+        sharedData.threadLedger.reset()
+        sharedData.runnerStates = [:]
+        sharedData.hasSyncedActiveRunSnapshot = false
         workspaces = []
         sessionsByWorkspace = [:]
         resetSessionPaging()
@@ -286,6 +293,10 @@ extension AppStore {
             )
             return
         }
+
+        session.workspaceSidebarPrefs.resetForAccountUserChange(previousUserId: previousUserId, newUserId: newUserId)
+        session.backgroundTasksStore.reset()
+        if appEnvironment?.currentSession === session { APNsPushCenter.shared.clearServerRegistration() }
 
         if session.isMountingLocalStore {
             session.observedSessions = []
@@ -744,6 +755,7 @@ extension AppStore {
         loadedPlatformCounts = []
         serverConfirmedSessions.removeAll()
         cachePlaceholderIdsBySessionKey.removeAll()
+        sharedData.threadLedger.reset()
         needsLiveBootstrapAfterCacheHydration = false
         stagingSessionKeys = []
         isCreatingSession = false

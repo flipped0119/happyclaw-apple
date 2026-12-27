@@ -1,0 +1,292 @@
+#if canImport(AppKit)
+import SwiftUI
+import HappyClawCore
+import HappyClawDesignSystem
+import HappyClawDesignTokens
+import HappyClawKit
+
+struct MacWorkspaceDirectory<SessionRow: View>: View {
+    @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
+    @Environment(\.hcPalette) private var palette
+    @State private var mode: HCWorkspaceSidebarFilterMode = .all
+    @State private var manualFilter = false
+    @State private var archivedExpanded = false
+
+    let query: String
+    let onSetIcon: (WorkspaceGroup) -> Void
+    let onRename: (WorkspaceGroup) -> Void
+    let onDelete: (WorkspaceGroup) -> Void
+    let sessionRow: (WorkspaceGroup, SessionInfo, Bool) -> SessionRow
+
+    var body: some View {
+        let account = scene.accountSession
+        let prefs = account?.workspaceSidebarPrefs
+        let projection = WorkspaceSidebarProjection(
+            store: store, account: account, mode: mode, query: query, manualOpen: manualFilter
+        )
+        let actions = MacWorkspaceActions(
+            onSetIcon: onSetIcon, onRename: onRename, onDelete: onDelete, sessionRow: sessionRow
+        )
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 6) {
+                if query.isEmpty {
+                    WorkspaceAttentionSectionView(result: projection.attention, prefs: prefs) { item in
+                        if let sessionId = item.targetSessionId {
+                            scene.openSessionFromUserAction(workspaceJid: item.id, sessionId: sessionId)
+                        } else {
+                            if item.isArchived { archivedExpanded = true }
+                            if !scene.isWorkspaceExpanded(item.id) { scene.toggleWorkspaceExpanded(item.id) }
+                        }
+                    }
+                }
+                if projection.showsFilter {
+                    Picker("筛选工作区", selection: $mode) {
+                        ForEach(HCWorkspaceSidebarFilterMode.allCases, id: \.self) { filter in
+                            Text(filter.label).tag(filter)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+                if projection.groups.isEmpty && projection.archived.isEmpty {
+                    Text(query.isEmpty ? (mode == .active ? "暂无进行中或未读的工作区" : "暂无工作区") : "没有匹配的工作区")
+                        .hcFont(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .padding(8)
+                }
+                ForEach(projection.groups) { group in
+                    MacWorkspaceAgentSection(
+                        group: group, projection: projection, prefs: prefs, query: query,
+                        manualFilter: $manualFilter, actions: actions
+                    )
+                }
+                if !projection.archived.isEmpty {
+                    Button {
+                        HCHaptics.light()
+                        archivedExpanded.toggle()
+                    } label: {
+                        HStack {
+                            Label(query.isEmpty ? "已归档（\(projection.archived.count)）" : "已归档中匹配 \(projection.archived.count) 个",
+                                  systemImage: "archivebox")
+                            Spacer()
+                            Image(systemName: archivedExpanded ? "chevron.up" : "chevron.down")
+                        }
+                        .hcFont(.caption, weight: .semibold)
+                        .foregroundStyle(palette.textSecondary)
+                        .padding(6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if archivedExpanded {
+                        ForEach(projection.archived) { workspace in
+                            MacWorkspaceSection(
+                                workspace: workspace, projection: projection, prefs: prefs, query: query, actions: actions
+                            )
+                        }
+                    }
+                }
+            }
+            .padding(8)
+        }
+    }
+}
+
+private struct MacWorkspaceActions<SessionRow: View> {
+    let onSetIcon: (WorkspaceGroup) -> Void
+    let onRename: (WorkspaceGroup) -> Void
+    let onDelete: (WorkspaceGroup) -> Void
+    let sessionRow: (WorkspaceGroup, SessionInfo, Bool) -> SessionRow
+}
+
+private struct MacWorkspaceAgentSection<SessionRow: View>: View {
+    @Environment(SceneSession.self) private var scene
+    @Environment(\.hcPalette) private var palette
+    let group: HCWorkspaceAgentGroup
+    let projection: WorkspaceSidebarProjection
+    let prefs: WorkspaceSidebarPrefsStore?
+    let query: String
+    @Binding var manualFilter: Bool
+    let actions: MacWorkspaceActions<SessionRow>
+
+    var body: some View {
+        let expanded = prefs?.isAgentExpandedAll(group.id) ?? true
+        let slice = projection.slice(group, selected: scene.selectedWorkspaceJid, showAll: expanded)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(projection.agentNames[group.id] ?? group.title)
+                    .hcFont(.meta, weight: .semibold)
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                Spacer()
+                if group.id == projection.groups.first?.id && (!projection.showsFilter || manualFilter) {
+                    Button {
+                        HCHaptics.selection()
+                        manualFilter.toggle()
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease.circle")
+                    }
+                    .buttonStyle(.plain)
+                    .help(manualFilter ? "收起筛选栏" : "筛选工作区")
+                }
+            }
+            .padding(.horizontal, 8)
+            ForEach(slice.visible) { workspace in
+                MacWorkspaceSection(
+                    workspace: workspace, projection: projection, prefs: prefs, query: query, actions: actions
+                )
+            }
+            if slice.collapsibleCount > 0, let prefs {
+                Button {
+                    HCHaptics.light()
+                    prefs.toggleAgentExpandedAll(group.id)
+                } label: {
+                    Label(expanded ? "收起" : "展开其余 \(slice.hiddenCount) 个",
+                          systemImage: expanded ? "chevron.up.circle" : "chevron.down.circle")
+                        .hcFont(.caption)
+                        .foregroundStyle(palette.accent)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 8)
+            }
+        }
+    }
+}
+
+private struct MacWorkspaceSection<SessionRow: View>: View {
+    @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let workspace: WorkspaceGroup
+    let projection: WorkspaceSidebarProjection
+    let prefs: WorkspaceSidebarPrefsStore?
+    let query: String
+    let actions: MacWorkspaceActions<SessionRow>
+
+    var body: some View {
+        let isProtectedHome = (workspace.isHome == true) || (workspace.isMyHome == true)
+        let isSearching = !query.isEmpty
+        let isExpanded = isSearching || scene.isWorkspaceExpanded(workspace.jid)
+        let sessions = HCWorkspaceDirectoryLayout.matchedSessions(
+            in: workspace, sessionsByWorkspace: store.sessionsByWorkspace, trimmedQuery: query,
+            isWorkspaceMatchedByQuery: { projection.matchesWorkspaceHeader($0, query: query) }
+        )
+        let limit = isSearching ? sessions.count : store.visibleSessionLimit(for: workspace.jid)
+        let visible = Array(sessions.prefix(limit))
+        let remaining = max(0, sessions.count - visible.count) + (isSearching ? 0 : store.unloadedSessionCount(in: workspace.jid))
+
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Button {
+                    HCHaptics.light()
+                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                        scene.toggleWorkspaceExpanded(workspace.jid)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right")
+                            .hcFont(.micro, weight: .bold)
+                            .foregroundStyle(palette.textMuted)
+                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        WorkspaceSidebarIcon(workspace: workspace, customIcon: prefs?.customIcon(for: workspace.jid))
+                        Text(workspace.name)
+                            .hcFont(.caption, weight: .semibold)
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                        if workspace.isPinned && !isProtectedHome {
+                            Image(systemName: "pin.fill")
+                                .hcFont(.micro, weight: .regular)
+                                .foregroundStyle(palette.accent)
+                        }
+                        Spacer(minLength: 4)
+                        Text("\(sessions.count)")
+                            .hcFont(.micro).monospacedDigit()
+                            .foregroundStyle(palette.textMuted)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    scene.newSessionWorkspaceJid = workspace.jid
+                } label: {
+                    Image(systemName: "plus")
+                        .hcFont(.micro, weight: .semibold)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
+                        .foregroundStyle(palette.textMuted)
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .help("在「\(workspace.name)」新建会话")
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .contextMenu {
+                if let prefs, HCWorkspaceArchivePartition.canArchive(workspace) {
+                    Button("设置图标", systemImage: "face.smiling") { actions.onSetIcon(workspace) }
+                    let archived = prefs.isArchived(workspace.jid)
+                    Button(archived ? "取消归档" : "归档工作区", systemImage: archived ? "tray.and.arrow.up" : "archivebox") {
+                        HCHaptics.light()
+                        prefs.toggleArchived(workspace.jid)
+                    }
+                    Divider()
+                }
+                if !isProtectedHome {
+                    Button {
+                        Task { await store.togglePinWorkspace(workspace) }
+                    } label: {
+                        Label(workspace.isPinned ? "取消置顶工作区" : "置顶工作区", systemImage: workspace.isPinned ? "pin.slash" : "pin")
+                    }
+                }
+                Button {
+                    scene.newSessionWorkspaceJid = workspace.jid
+                } label: {
+                    Label("新建会话", systemImage: "square.and.pencil")
+                }
+                Button("绑定智能体", systemImage: "person.crop.circle.badge.checkmark") {
+                    scene.profileBindingWorkspaceJid = workspace.jid
+                }
+                if workspace.readOnly != true {
+                    Button("绑定飞书 / IM 话题群", systemImage: "paperplane") {
+                        scene.imBindingTarget = .workspace(workspaceJid: workspace.jid, workspaceName: workspace.name)
+                    }
+                }
+                Button {
+                    actions.onRename(workspace)
+                } label: {
+                    Label("重命名工作区", systemImage: "pencil")
+                }
+                if !isProtectedHome {
+                    Divider()
+                    Button(role: .destructive) {
+                        actions.onDelete(workspace)
+                    } label: {
+                        Label("删除工作区", systemImage: "trash")
+                    }
+                }
+            }
+
+            if isExpanded {
+                ForEach(visible) { session in
+                    actions.sessionRow(workspace, session, projection.isRunningOrStopping(workspace.jid, session: session))
+                }
+                if remaining > 0 {
+                    Button {
+                        withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                            store.showMoreSessions(in: workspace.jid)
+                        }
+                    } label: {
+                        Text("展开更多（剩余 \(remaining) 条）")
+                            .hcFont(.caption, weight: .medium)
+                            .foregroundStyle(palette.accent)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+}
+#endif

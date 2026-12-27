@@ -237,7 +237,7 @@ extension SessionRowLiveInput {
             ? itemTime
             : (row.activityTimestamp > 0 ? row.activityTimestamp : SessionTimestampCache.shared.time(of: row.session))
         let title = child.item.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let detail = child.phase == .ended ? nil : SessionPreviewText.plain(presentation.previewText)
+        let detail = child.phase == .ended ? nil : presentation.previewText
         return WorkItemChildRowViewState(
             id: row.id,
             parentRowId: parentRowId,

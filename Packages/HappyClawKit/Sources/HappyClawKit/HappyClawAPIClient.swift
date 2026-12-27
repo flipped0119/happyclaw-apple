@@ -250,26 +250,6 @@ public actor HappyClawAPIClient {
         includeSessions: Bool = true,
         sessionsLimit: Int? = nil
     ) async throws -> WorkspacesWithSessions {
-        struct RawGroup: Decodable {
-            let name: String
-            let folder: String
-            let added_at: String?
-            let interaction_mode: String?
-            let work_mode: String?
-            let kind: String?
-            let is_home: Bool?
-            let is_my_home: Bool?
-            let execution_mode: String?
-            let agent_profile_id: String?
-            let agent_profile_name: String?
-            let agent_profile_avatar_emoji: String?
-            let pinned_at: String?
-            let lastMessageTime: String?
-            let read_only: Bool?
-            let custom_cwd: String?
-            let can_modify: Bool?
-            let canModify: Bool?
-        }
         struct RawSessionPage: Decodable {
             let total: Int?
             let limit: Int?
@@ -277,7 +257,7 @@ public actor HappyClawAPIClient {
             let has_more: Bool?
         }
         struct GroupsEnvelope: Decodable {
-            let groups: ResilientDictionary<RawGroup>
+            let groups: ResilientDictionary<WorkspaceGroupPayload>
             let sessions_by_group: ResilientDictionary<ResilientArray<SessionInfo>>?
             let sessions_page_by_group: [String: RawSessionPage]?
         }
@@ -292,26 +272,7 @@ public actor HappyClawAPIClient {
         let envelope: GroupsEnvelope = try await request("GET", path: "/api/groups", queryItems: queryItems)
         envelope.groups.logDroppedIfNeeded(context: "GET /api/groups")
         let sortedWorkspaces = envelope.groups.elements.map { jid, raw in
-            WorkspaceGroup(
-                jid: jid,
-                name: raw.name,
-                folder: raw.folder,
-                addedAt: raw.added_at,
-                interactionMode: raw.interaction_mode,
-                workMode: raw.work_mode,
-                kind: raw.kind,
-                isHome: raw.is_home,
-                isMyHome: raw.is_my_home,
-                executionMode: raw.execution_mode,
-                agentProfileId: raw.agent_profile_id,
-                agentProfileName: raw.agent_profile_name,
-                agentProfileAvatarEmoji: raw.agent_profile_avatar_emoji,
-                pinnedAt: raw.pinned_at,
-                lastMessageTime: raw.lastMessageTime,
-                readOnly: raw.read_only,
-                customCwd: raw.custom_cwd,
-                canModify: raw.can_modify ?? raw.canModify
-            )
+            raw.workspace(jid: jid)
         }
         .sorted { lhs, rhs in
             if (lhs.isMyHome == true) != (rhs.isMyHome == true) {

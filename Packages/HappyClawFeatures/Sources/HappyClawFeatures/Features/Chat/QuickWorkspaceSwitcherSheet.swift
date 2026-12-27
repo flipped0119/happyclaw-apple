@@ -269,7 +269,7 @@ struct QuickWorkspaceSwitcherSheet: View {
                     }
                 }
                 Spacer()
-                if sess.isRunning {
+                if store.isSessionRunning(workspaceJid: ws.jid, sessionId: sess.id) {
                     Circle()
                         .fill(palette.success)
                         .frame(width: 7, height: 7)

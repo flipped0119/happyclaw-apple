@@ -505,12 +505,17 @@ struct LocalStoreSchemaAndEventBatchTests {
             try LocalCoverageInterval(fromSeq: 10, toSeq: 10),
         ])
 
-        // Outbox status update + missing-ID no-op + removal.
+        // Outbox status update + hasDispatched preservation + legacy decode + missing-ID no-op + removal.
+        let legacyJSON = #"{"attachmentRefs":[],"autoRetryCount":0,"canAutoRetry":true,"clientMessageId":"c-legacy","content":"hi","createdAt":0,"mode":"queue","sessionKey":"web:home#agent:s","timestamp":"2026-12-08T09:00:00Z"}"#
+        let decodedLegacy = try JSONDecoder().decode(LocalOutboxEntry.self, from: Data(legacyJSON.utf8))
+        #expect(decodedLegacy.hasDispatched == nil)
+
         let outbox = LocalOutboxEntry(
             clientMessageId: "c-retry",
             sessionKey: key,
             content: "retry me",
-            timestamp: "2026-12-08T10:00:00Z"
+            timestamp: "2026-12-08T10:00:00Z",
+            hasDispatched: true
         )
         try await store.writer.enqueueOutbox(outbox)
         let initialRetryCol: Int? = try await store.reader.read { db in
@@ -538,6 +543,7 @@ struct LocalStoreSchemaAndEventBatchTests {
         #expect(fetchedOutbox.first?.error == "network timeout")
         #expect(fetchedOutbox.first?.autoRetryCount == 2)
         #expect(fetchedOutbox.first?.canAutoRetry == false)
+        #expect(fetchedOutbox.first?.hasDispatched == true)
         try await store.writer.removeOutbox(clientMessageId: "c-retry")
         #expect(try await store.reader.pendingOutboxCount() == 0)
 

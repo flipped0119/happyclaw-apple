@@ -1,0 +1,30 @@
+{
+  "_source": "PROPOSED / FORWARD-LOOKING CONTRACT (flipped0119/happyclaw feat/background-tasks-panel 32968835): GET /api/groups/:jid/agents/:agentId/background-tasks/:taskId/output response (src/routes/agents.ts + src/background-tasks.ts readBackgroundTaskOutputTail)",
+  "text": "[00:01] Starting test runner...\n[00:04] PASS src/background-tasks.test.ts (14 tests)\n",
+  "truncated": false,
+  "totalBytes": 83,
+  "missing": false,
+  "binary": false,
+  "waiting": false,
+  "liveSource": "sdk_control",
+  "subagentTrace": {
+    "activeTools": [
+      {
+        "toolUseId": "t1",
+        "toolName": "Read",
+        "toolInputSummary": "test.log",
+        "elapsedSeconds": 1.25
+      }
+    ],
+    "recentTools": [
+      {
+        "id": "r1",
+        "kind": "skill",
+        "text": "技能 review"
+      }
+    ],
+    "thinkingTail": "检查结果",
+    "textTail": "通过 14 项",
+    "finalResult": "全部通过"
+  }
+}

@@ -35,6 +35,24 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
     private var lastGeometry: ChatCollectionGeometry?
     /// Width of the last layout pass.
     private var lastLayoutWidth: CGFloat?
+    /// Incremented whenever a hosted cell self-sizes to a new height/width.
+    private(set) var selfSizingGeneration: UInt64 = 0
+    private var lastLayoutSelfSizingGeneration: UInt64 = 0
+    /// True only after a layout pass completed with no self-sizing, geometry shift, width change,
+    /// or follow-up layout pending, proving `visibleCells` frames match layout attributes (#314).
+    private var cellFramesSettledWithLayout = false
+    /// Temporarily reserves collapsed streaming-header height at the bottom so ending a live turn
+    /// does not drop the trailing text in a single frame (Alma `10525936` / PM-514).
+    var tailRoom = ChatStreamTailRoom()
+
+    func noteCellSelfSized() {
+        selfSizingGeneration &+= 1
+        cellFramesSettledWithLayout = false
+    }
+
+    func markCellFramesUnsettled() {
+        cellFramesSettledWithLayout = false
+    }
 
     // MARK: ChatCollectionSurface
 
@@ -52,21 +70,27 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
 
     /// The later part rows a message shows (`HCAnswerParts`); empty for a whole message.
     public var rowPartsOfMessage: (String) -> [Int] = { _ in [] }
+    /// Maps a message id to its stable `ChatRowKeys` diffable identifier (`sendKey`).
+    public var resolveRowKey: (String) -> String = { $0 }
+    /// Maps a `ChatRowKeys` diffable identifier back to the current `ChatMessage.id`.
+    public var resolveMessageId: (String) -> String = { $0 }
 
     /// A split reply counts as one message whose frame is the union of its visible parts.
     public var visibleMessageFrames: [(id: String, frame: CGRect)] {
         ChatCollectionMessageFrames.union(visibleCells.compactMap { cell in
             guard let id = (cell as? ChatCollectionCell)?.itemID else { return nil }
             return (id, cell.frame)
-        })
+        }).map { (resolveMessageId($0.id), $0.frame) }
     }
 
     public func frame(ofMessage id: String) -> CGRect? {
-        ChatCollectionMessageFrames.frame(ofMessage: id, parts: rowPartsOfMessage(id)) { frame(of: $0) }
+        let key = resolveRowKey(id)
+        return ChatCollectionMessageFrames.frame(ofMessage: key, parts: rowPartsOfMessage(key)) { frame(of: $0) }
     }
 
     public func frame(ofMessage id: String, part: Int) -> CGRect? {
-        frame(of: .row(ofMessage: id, part: part)) ?? frame(ofMessage: id)
+        let key = resolveRowKey(id)
+        return frame(of: .row(ofMessage: key, part: part)) ?? frame(ofMessage: key)
     }
 
     public func frame(of item: ChatCollectionItemID) -> CGRect? {
@@ -108,8 +132,11 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
     public override func layoutSubviews() {
         isInLayout = true
         startAtFreshBottomIfPending()
-        let hold = readerHold()
         let following = isFollowingBottom() && !isTracking && !isDecelerating && !isAnimatingProgrammaticScroll
+        let geometryBefore = geometry
+        let widthChanged = lastLayoutWidth != bounds.width
+        let selfSizingBefore = selfSizingGeneration
+        let hold = following ? nil : readerHold(geometryBefore: geometryBefore, widthChanged: widthChanged)
         // A streamed word or step grows the live row (self-sizing invalidation). Lay out the new
         // height and move the bottom pin in the exact same non-animated transaction & pass so cells
         // never slide down for one frame and snap back up on the next.
@@ -118,6 +145,10 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
             CATransaction.setDisableActions(true)
             UIView.performWithoutAnimation {
                 super.layoutSubviews()
+                if !suppressesLayoutCorrections, tailRoom.reservedBottomInset > 0, let prev = lastGeometry {
+                    tailRoom.consumeGrowth(from: prev.contentHeight, to: contentSize.height)
+                    applyTailRoomInset()
+                }
                 // Bounded settle loop: if pinning to the new bottom brings in or resizes a cell
                 // that grows contentSize again, re-pin in the same frame instead of stranding above bottom.
                 for _ in 0..<3 {
@@ -127,9 +158,19 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
                 }
             }
             CATransaction.commit()
+            cellFramesSettledWithLayout = false
         } else {
             super.layoutSubviews()
-            if keepReaderRow(hold) {
+            let geometryAfter = geometry
+            let needsReaderHoldCheck = ChatCollectionReaderHold.shouldInspectAfterLayout(
+                before: geometryBefore,
+                after: geometryAfter,
+                widthChanged: widthChanged,
+                selfSizingChanged: selfSizingGeneration != selfSizingBefore
+            )
+            var didKeepReaderRow = false
+            if needsReaderHoldCheck, keepReaderRow(hold) {
+                didKeepReaderRow = true
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 UIView.performWithoutAnimation {
@@ -137,9 +178,14 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
                 }
                 CATransaction.commit()
             }
+            cellFramesSettledWithLayout = !needsReaderHoldCheck
+                && !didKeepReaderRow
+                && selfSizingGeneration == selfSizingBefore
+                && !layer.needsLayout()
         }
         lastGeometry = geometry
         lastLayoutWidth = bounds.width
+        lastLayoutSelfSizingGeneration = selfSizingGeneration
         didLayout(self)
         isInLayout = false
     }
@@ -165,10 +211,24 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
     /// The row a reader scrolled away from the bottom is looking at, before a layout pass that may
     /// measure rows above it (`ChatCollectionReaderHold`). `nil` while the bottom pin, a landing or
     /// a programmatic animation owns the offset.
-    private func readerHold() -> (anchor: ChatCollectionAnchor, offsetY: CGFloat)? {
-        guard !suppressesLayoutCorrections, !isAnimatingProgrammaticScroll, geometry.isMeasured,
-              !isFollowingBottom(), let anchor = currentAnchor() else { return nil }
-        return (anchor, contentOffset.y)
+    private func readerHold(
+        geometryBefore: ChatCollectionGeometry,
+        widthChanged: Bool
+    ) -> (anchor: ChatCollectionAnchor, offsetY: CGFloat)? {
+        guard !suppressesLayoutCorrections, !isAnimatingProgrammaticScroll, geometryBefore.isMeasured,
+              !isFollowingBottom() else { return nil }
+        let readCellFrames = ChatCollectionReaderHold.canReadCellFramesDirectly(
+            previous: lastGeometry,
+            current: geometryBefore,
+            widthChanged: widthChanged,
+            selfSizingChanged: selfSizingGeneration != lastLayoutSelfSizingGeneration,
+            previousPassSettled: cellFramesSettledWithLayout
+        )
+        guard let anchor = currentAnchor(
+            geometry: geometryBefore,
+            readsLayout: !readCellFrames
+        ) else { return nil }
+        return (anchor, geometryBefore.contentOffsetY)
     }
 
     @discardableResult
@@ -196,7 +256,58 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
     }
 
     /// Re-reads the baseline after the offset was set outside a layout pass (snapshot applies).
-    public func resetCorrectionBaseline() { lastGeometry = geometry }
+    public func resetCorrectionBaseline() {
+        lastGeometry = geometry
+        lastLayoutSelfSizingGeneration = selfSizingGeneration
+        cellFramesSettledWithLayout = false
+    }
+
+    /// Applies `tailRoom.reservedBottomInset` to `contentInset.bottom` without animation.
+    public func applyTailRoomInset() {
+        let target = tailRoom.reservedBottomInset
+        guard abs(contentInset.bottom - target) > ChatStreamTailRoom.epsilon else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        UIView.performWithoutAnimation {
+            contentInset.bottom = target
+        }
+        CATransaction.commit()
+        markCellFramesUnsettled()
+    }
+
+    /// Absorbs any height contraction at live-turn end and cancels unstarted UIKit additive
+    /// `bounds.origin` bounce animations so the trailing text stays put (Alma `10525936`).
+    public func absorbLiveTurnEndShrink(
+        from baseline: ChatStreamTailRoom? = nil,
+        isFollowing: Bool,
+        contentHeightBefore: CGFloat
+    ) {
+        let baseBottomInset = max(0, adjustedContentInset.bottom - contentInset.bottom)
+        if let baseline {
+            tailRoom.reconcileLiveTurnEnd(
+                from: baseline,
+                isFollowing: isFollowing,
+                contentHeightBefore: contentHeightBefore,
+                contentHeightAfter: contentSize.height,
+                boundsHeight: bounds.height,
+                insetTop: adjustedContentInset.top,
+                baseInsetBottom: baseBottomInset
+            )
+        } else {
+            tailRoom.absorbLiveTurnEndShrink(
+                isFollowing: isFollowing,
+                contentHeightBefore: contentHeightBefore,
+                contentHeightAfter: contentSize.height,
+                boundsHeight: bounds.height,
+                insetTop: adjustedContentInset.top,
+                baseInsetBottom: baseBottomInset
+            )
+        }
+        applyTailRoomInset()
+        for key in layer.animationKeys() ?? [] where key.hasPrefix("bounds.origin") {
+            layer.removeAnimation(forKey: key)
+        }
+    }
 
     /// The row kept in place across a layout pass or a snapshot change; read it before
     /// `contentOffset`.
@@ -205,14 +316,36 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
     /// cells keep their old frames until the next `super.layoutSubviews()`. Pairing an old cell frame
     /// with the new offset counted that shift twice, and the list jumped past whole rows, so rows are
     /// read from the layout. After a width change (rotation, window resize) the layout may move
-    /// without the offset: there the cells' frames are what the reader was looking at.
+    /// without the offset: there the cells' frames are what the reader was looking at. On steady
+    /// scroll frames after a settled layout pass with no self-sizing or geometry change, `cell.frame`
+    /// already matches layout attributes and avoids per-cell diffable index-path lookups.
     public func currentAnchor() -> ChatCollectionAnchor? {
-        let readsLayout = lastLayoutWidth == bounds.width
-        let rows = visibleCells.compactMap { cell -> (id: ChatCollectionItemID, frame: CGRect)? in
-            guard let id = (cell as? ChatCollectionCell)?.itemID else { return nil }
-            return (id, readsLayout ? frame(of: id) ?? cell.frame : cell.frame)
+        let currentGeometry = geometry
+        let widthChanged = lastLayoutWidth != bounds.width
+        let readCellFrames = ChatCollectionReaderHold.canReadCellFramesDirectly(
+            previous: lastGeometry,
+            current: currentGeometry,
+            widthChanged: widthChanged,
+            selfSizingChanged: selfSizingGeneration != lastLayoutSelfSizingGeneration,
+            previousPassSettled: cellFramesSettledWithLayout
+        )
+        return currentAnchor(geometry: currentGeometry, readsLayout: !readCellFrames)
+    }
+
+    private func currentAnchor(
+        geometry: ChatCollectionGeometry,
+        readsLayout: Bool
+    ) -> ChatCollectionAnchor? {
+        let band = geometry.visibleBand
+        var best: ChatCollectionAnchor?
+        for cell in visibleCells {
+            guard let id = (cell as? ChatCollectionCell)?.itemID else { continue }
+            let rowFrame = readsLayout ? (frame(of: id) ?? cell.frame) : cell.frame
+            guard rowFrame.maxY > band.top, rowFrame.minY < band.bottom else { continue }
+            if let existing = best, rowFrame.minY >= existing.minY { continue }
+            best = ChatCollectionAnchor(id: id, minY: rowFrame.minY)
         }
-        return ChatCollectionAnchor.pick(rows: rows, geometry: geometry)
+        return best
     }
 }
 
@@ -220,19 +353,33 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
 /// without resolving index paths that a pending update may have shifted.
 public final class ChatCollectionCell: UICollectionViewCell {
     public var itemID: ChatCollectionItemID?
+    /// Last content configured into this cell; lets `willDisplay` skip redundant
+    /// `UIHostingConfiguration` rebuilds when UIKit re-displays an unchanged prepared cell.
+    public var configuredContent: ChatCollectionRowContent?
     /// `ChatCollectionListCoordinator.hostGeneration` the hosting view was built under.
     public var hostGeneration = 0
+    /// `ChatCollectionListCoordinator.appearanceGeneration` the cell was last configured with.
+    public var appearanceGeneration = 0
+    public weak var collectionOwner: ChatMessageCollectionView?
 
     public override func prepareForReuse() {
         super.prepareForReuse()
         itemID = nil
+        configuredContent = nil
+        appearanceGeneration = 0
     }
 
     /// Self-sizing: the hosted SwiftUI row lays out here (`HCPerf` lane `list.row_measure`).
     public override func preferredLayoutAttributesFitting(
         _ layoutAttributes: UICollectionViewLayoutAttributes
     ) -> UICollectionViewLayoutAttributes {
-        HCPerf.measure(.rowMeasure) { super.preferredLayoutAttributesFitting(layoutAttributes) }
+        let before = layoutAttributes.size
+        let fitted = HCPerf.measure(.rowMeasure) { super.preferredLayoutAttributesFitting(layoutAttributes) }
+        if abs(fitted.size.height - before.height) > 0.05
+            || abs(fitted.size.width - before.width) > 0.05 {
+            (collectionOwner ?? superview as? ChatMessageCollectionView)?.noteCellSelfSized()
+        }
+        return fitted
     }
 }
 
@@ -246,19 +393,26 @@ public struct ChatCollectionListModel {
     public var column: ChatCollectionColumn
     /// The reader's latest code-block fold (`ChatCollectionCodeFold`); applied once per token.
     public var foldRequest: ChatCollectionFoldRequest? = nil
+    /// Stable mapping between `ChatMessage.id` and `ChatRowKeys` diffable item keys (`sendKey`).
+    public var rowKeyByMessageId: [String: String] = [:]
+    public var messageIdByRowKey: [String: String] = [:]
 
     public init(
         itemIDs: [ChatCollectionItemID],
         content: @escaping (ChatCollectionItemID) -> ChatCollectionRowContent?,
         view: @escaping (ChatCollectionRowContent) -> AnyView,
         column: ChatCollectionColumn,
-        foldRequest: ChatCollectionFoldRequest? = nil
+        foldRequest: ChatCollectionFoldRequest? = nil,
+        rowKeyByMessageId: [String: String] = [:],
+        messageIdByRowKey: [String: String] = [:]
     ) {
         self.itemIDs = itemIDs
         self.content = content
         self.view = view
         self.column = column
         self.foldRequest = foldRequest
+        self.rowKeyByMessageId = rowKeyByMessageId
+        self.messageIdByRowKey = messageIdByRowKey
     }
 }
 

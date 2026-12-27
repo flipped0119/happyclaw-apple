@@ -1,4 +1,5 @@
 import SwiftUI
+import HappyClawKit
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
@@ -15,11 +16,42 @@ struct APNsSettingsSection: View {
     @Binding var isSendingTestPush: Bool
     @State private var isRefreshingStatus = false
 
+    @State private var serverStatus: APNsServerStatus?
+    @State private var serverLoadError: String?
+    @State private var statusRequest = UUID()
+
     private var pushCenter: APNsPushCenter { APNsPushCenter.shared }
 
+    private func refreshServerStatus() async {
+        guard let account = environment.currentSession, account.store === store else { return }
+        let request = UUID()
+        statusRequest = request
+        let result = await account.fetchAPNsServerStatus()
+        guard !Task.isCancelled, statusRequest == request, environment.currentSession === account else { return }
+        switch result {
+        case .available(let status):
+            serverStatus = status
+            serverLoadError = nil
+        case .unsupported:
+            serverStatus = nil
+            serverLoadError = nil
+        case .failed(let detail):
+            serverStatus = nil
+            serverLoadError = detail
+        }
+    }
+
     var body: some View {
+        let health = APNsPushHealthPresentation.make(
+            authorizationState: pushCenter.authorizationState, hasDeviceToken: pushCenter.deviceTokenHex != nil,
+            isBuildPushCapable: pushCenter.isBuildPushCapable, lastRegistration: pushCenter.lastRegistrationResult,
+            serverStatus: serverStatus, serverLoadError: serverLoadError
+        )
         let promptAction = APNsPushCenter.NotificationPromptPolicy.primaryAction(for: pushCenter.authorizationState)
         Section {
+            LabeledContent("推送状态") {
+                HCStatusBadge(health.statusTitle, tone: health.statusTone, showDot: true)
+            }
             LabeledContent("通知权限", value: pushCenter.authorizationState.rawValue)
             LabeledContent("设备令牌", value: pushCenter.maskedTokenPreview)
             if let guidance = APNsPushCenter.NotificationPromptPolicy.guidanceText(for: pushCenter.authorizationState) {
@@ -27,7 +59,22 @@ struct APNsSettingsSection: View {
                     .font(.caption)
                     .foregroundStyle(promptAction == .openSystemSettings ? palette.warning : palette.textSecondary)
             }
-            if let statusMsg = pushCenter.lastRegistrationMessage {
+            if health.showsServerSection {
+                if let mode = health.channelModeLabel { LabeledContent("推送通道", value: mode) }
+                if let policy = health.previewPolicyLabel { LabeledContent("通知隐私", value: policy) }
+                if let count = health.deviceCountLabel { LabeledContent("已注册设备", value: count) }
+                if let delivery = health.lastDeliveredLabel { LabeledContent("最近送达", value: delivery) }
+            }
+            if let notice = health.reassignmentNotice {
+                Label(notice, systemImage: "person.crop.circle.badge.checkmark")
+                    .hcFont(.caption)
+                    .foregroundStyle(palette.accent)
+            }
+            if let detail = health.diagnosticDetail {
+                Text(detail).hcFont(.caption).foregroundStyle(palette.warning)
+            }
+            if let statusMsg = pushCenter.lastRegistrationMessage, statusMsg != health.diagnosticDetail,
+               statusMsg != pushCenter.lastRegistrationResult?.message {
                 Text(statusMsg)
                     .font(.caption)
                     .foregroundStyle(palette.textSecondary)
@@ -49,22 +96,21 @@ struct APNsSettingsSection: View {
                         if pushCenter.authorizationState == .authorized || pushCenter.authorizationState == .provisional {
                             await store.enableAPNsPushNotifications()
                         }
+                        await refreshServerStatus()
                     }
                 } label: {
                     Label(isRefreshingStatus ? "正在检查通知权限…" : "刷新通知状态", systemImage: "arrow.clockwise")
                 }
                 .disabled(isRefreshingStatus)
-            case .requestPermission:
+            case .requestPermission, .resyncToken:
                 Button {
-                    Task { await store.enableAPNsPushNotifications() }
+                    Task {
+                        await store.enableAPNsPushNotifications()
+                        await refreshServerStatus()
+                    }
                 } label: {
-                    Label("开启通知与 APNs 推送", systemImage: "bell.badge")
-                }
-            case .resyncToken:
-                Button {
-                    Task { await store.enableAPNsPushNotifications() }
-                } label: {
-                    Label("重新同步 APNs 令牌", systemImage: "bell.badge")
+                    Label(promptAction == .requestPermission ? "开启通知与 APNs 推送" : "重新同步 APNs 令牌",
+                          systemImage: "bell.badge")
                 }
             }
             if pushCenter.deviceTokenHex != nil {
@@ -74,6 +120,7 @@ struct APNsSettingsSection: View {
                     Task {
                         defer { isSendingTestPush = false }
                         await account.sendTestAPNsPush()
+                        await refreshServerStatus()
                     }
                 } label: {
                     Label(isSendingTestPush ? "正在发送测试推送…" : "发送测试推送", systemImage: "paperplane")
@@ -93,7 +140,12 @@ struct APNsSettingsSection: View {
         } footer: {
             Text("开启后将在长任务完成或需要回答 AskUserQuestion 时通过 APNs 唤醒设备并直达目标会话。")
         }
-        .task { await pushCenter.refreshAuthorizationStatus() }
+        .task(id: environment.currentSession?.id) {
+            serverStatus = nil
+            serverLoadError = nil
+            await pushCenter.refreshAuthorizationStatus()
+            await refreshServerStatus()
+        }
         .onChange(of: scenePhase) { oldPhase, newPhase in
             guard oldPhase != .active, newPhase == .active else { return }
             Task {
@@ -102,6 +154,7 @@ struct APNsSettingsSection: View {
                 if APNsPushCenter.NotificationPromptPolicy.shouldAutoEnable(from: before, to: pushCenter.authorizationState) {
                     await store.enableAPNsPushNotifications()
                 }
+                await refreshServerStatus()
             }
         }
     }

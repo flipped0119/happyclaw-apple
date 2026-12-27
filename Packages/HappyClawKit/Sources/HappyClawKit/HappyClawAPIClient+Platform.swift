@@ -22,30 +22,10 @@ public extension HappyClawAPIClient {
             let work_mode: String?
             let additional_mounts: [HostMount]?
         }
-        struct RawCreatedGroup: Decodable {
-            let name: String
-            let folder: String
-            let added_at: String?
-            let interaction_mode: String?
-            let work_mode: String?
-            let kind: String?
-            let is_home: Bool?
-            let is_my_home: Bool?
-            let execution_mode: String?
-            let agent_profile_id: String?
-            let agent_profile_name: String?
-            let agent_profile_avatar_emoji: String?
-            let pinned_at: String?
-            let lastMessageTime: String?
-            let read_only: Bool?
-            let custom_cwd: String?
-            let can_modify: Bool?
-            let canModify: Bool?
-        }
         struct Envelope: Decodable {
             let success: Bool?
             let jid: String?
-            let group: RawCreatedGroup?
+            let group: WorkspaceGroupPayload?
         }
         let cleanedCwd = customCwd?.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveCwd = (executionMode == "host" && cleanedCwd?.isEmpty == false) ? cleanedCwd : nil
@@ -63,26 +43,7 @@ public extension HappyClawAPIClient {
         )
         let jid = env.jid ?? "web:\(UUID().uuidString.lowercased())"
         if let raw = env.group {
-            return WorkspaceGroup(
-                jid: jid,
-                name: raw.name,
-                folder: raw.folder,
-                addedAt: raw.added_at,
-                interactionMode: raw.interaction_mode,
-                workMode: raw.work_mode,
-                kind: raw.kind,
-                isHome: raw.is_home,
-                isMyHome: raw.is_my_home,
-                executionMode: raw.execution_mode,
-                agentProfileId: raw.agent_profile_id,
-                agentProfileName: raw.agent_profile_name,
-                agentProfileAvatarEmoji: raw.agent_profile_avatar_emoji,
-                pinnedAt: raw.pinned_at,
-                lastMessageTime: raw.lastMessageTime,
-                readOnly: raw.read_only,
-                customCwd: raw.custom_cwd ?? effectiveCwd,
-                canModify: raw.can_modify ?? raw.canModify
-            )
+            return raw.workspace(jid: jid, fallbackCwd: effectiveCwd)
         }
         return WorkspaceGroup(
             jid: jid,
@@ -505,25 +466,17 @@ public extension HappyClawAPIClient {
     // MARK: - Observability (Usage, Billing, Monitor)
 
     func fetchUsageSummary() async throws -> UsageSummary {
-        struct NestedSummary: Decodable {
-            let inputTokens: Int?
-            let outputTokens: Int?
-            let totalTokens: Int?
-            let totalInputTokens: Int?
-            let totalOutputTokens: Int?
-            let cacheReadTokens: Int?
-            let cacheCreationTokens: Int?
-            let runCount: Int?
-            let totalMessages: Int?
-            let totalCostUSD: Double?
-            let providerEstimatedCostUSD: Double?
-        }
         struct RawBreakdownRow: Decodable {
             let model: String?
+            let source: String?
             let input_tokens: Int?
             let output_tokens: Int?
             let cost_usd: Double?
             let provider_estimated_cost_usd: Double?
+            let inputTokens: Int?
+            let outputTokens: Int?
+            let costUSD: Double?
+            let providerEstimatedCostUSD: Double?
         }
         struct RawUsage: Decodable {
             let totalTokens: Int?
@@ -531,44 +484,58 @@ public extension HappyClawAPIClient {
             let cacheHitRate: Double?
             let estimatedCostUSD: Double?
             let byModel: [UsageModelStat]?
-            let summary: NestedSummary?
+            let bySource: [UsageSourceStat]?
+            let summary: UsageStatsTotals?
             let breakdown: [RawBreakdownRow]?
+
+            enum CodingKeys: String, CodingKey {
+                case totalTokens, totalRequests, cacheHitRate, estimatedCostUSD, byModel, bySource, summary, breakdown
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                totalTokens = try c.decodeIfPresent(Int.self, forKey: .totalTokens)
+                totalRequests = try c.decodeIfPresent(Int.self, forKey: .totalRequests)
+                cacheHitRate = try c.decodeIfPresent(Double.self, forKey: .cacheHitRate)
+                estimatedCostUSD = try c.decodeIfPresent(Double.self, forKey: .estimatedCostUSD)
+                byModel = try c.decodeIfPresent([UsageModelStat].self, forKey: .byModel)
+                bySource = try? c.decode([UsageSourceStat].self, forKey: .bySource)
+                summary = try c.decodeIfPresent(UsageStatsTotals.self, forKey: .summary)
+                breakdown = try c.decodeIfPresent([RawBreakdownRow].self, forKey: .breakdown)
+            }
         }
         let raw: RawUsage = try await request("GET", path: "/api/usage/stats")
-        if let s = raw.summary {
-            let inTok = s.totalInputTokens ?? s.inputTokens ?? 0
-            let outTok = s.totalOutputTokens ?? s.outputTokens ?? 0
-            let cacheRead = s.cacheReadTokens ?? 0
-            let cacheCreate = s.cacheCreationTokens ?? 0
-            let denom = inTok + cacheRead + cacheCreate
-            let hitRate = denom > 0 ? Double(cacheRead) / Double(denom) : raw.cacheHitRate
-
-            var byModelMap: [String: (input: Int, output: Int, cost: Double)] = [:]
+        func aggregate<Stat>(
+            by key: KeyPath<RawBreakdownRow, String?>,
+            make: (String, Int, Int, Double?) -> Stat
+        ) -> [Stat] {
+            var totals: [String: (input: Int, output: Int, cost: Double)] = [:]
             for row in raw.breakdown ?? [] {
-                guard let name = row.model, !name.isEmpty else { continue }
-                let prev = byModelMap[name] ?? (0, 0, 0)
-                byModelMap[name] = (
-                    prev.input + (row.input_tokens ?? 0),
-                    prev.output + (row.output_tokens ?? 0),
-                    prev.cost + (row.cost_usd ?? row.provider_estimated_cost_usd ?? 0)
-                )
+                guard let name = row[keyPath: key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !name.isEmpty else { continue }
+                var stat = totals[name] ?? (0, 0, 0)
+                stat.input += row.input_tokens ?? row.inputTokens ?? 0
+                stat.output += row.output_tokens ?? row.outputTokens ?? 0
+                let estimate = row.provider_estimated_cost_usd ?? row.providerEstimatedCostUSD
+                stat.cost += row.cost_usd ?? row.costUSD ?? estimate ?? 0
+                totals[name] = stat
             }
-            let aggregatedModels = byModelMap.map { name, stats in
-                UsageModelStat(
-                    model: name,
-                    inputTokens: stats.input,
-                    outputTokens: stats.output,
-                    costUSD: stats.cost > 0 ? stats.cost : nil
-                )
+            return totals.sorted { lhs, rhs in
+                let left = lhs.value.input + lhs.value.output
+                let right = rhs.value.input + rhs.value.output
+                return left == right ? lhs.key < rhs.key : left > right
+            }.map { name, stat in
+                make(name, stat.input, stat.output, stat.cost > 0 ? stat.cost : nil)
             }
-            .sorted { $0.totalTokens > $1.totalTokens }
-
-            return UsageSummary(
-                totalTokens: s.totalTokens ?? (inTok + outTok),
-                totalRequests: s.runCount ?? s.totalMessages ?? 0,
-                cacheHitRate: hitRate,
-                estimatedCostUSD: s.totalCostUSD ?? s.providerEstimatedCostUSD,
-                byModel: aggregatedModels.isEmpty ? (raw.byModel ?? []) : aggregatedModels
+        }
+        let sources = aggregate(by: \.source, make: UsageSourceStat.init)
+        let bySource = sources.isEmpty ? (raw.bySource ?? []) : sources
+        if let totals = raw.summary {
+            let models = aggregate(by: \.model, make: UsageModelStat.init)
+            return totals.summary(
+                fallbackHitRate: raw.cacheHitRate,
+                byModel: models.isEmpty ? (raw.byModel ?? []) : models,
+                bySource: bySource
             )
         }
         return UsageSummary(
@@ -576,7 +543,8 @@ public extension HappyClawAPIClient {
             totalRequests: raw.totalRequests ?? 0,
             cacheHitRate: raw.cacheHitRate,
             estimatedCostUSD: raw.estimatedCostUSD,
-            byModel: raw.byModel ?? []
+            byModel: raw.byModel ?? [],
+            bySource: bySource
         )
     }
 

@@ -27,6 +27,12 @@ extension AccountSession {
         try await withManagementClient { try await $0.fetchMemoryItems(workspaceJid: workspaceJid, query: query) }
     }
 
+    func readWorkspaceMemoryDreamStatus(workspaceJid: String, forceFresh: Bool = false) async throws -> WorkspaceMemoryDreamStatus? {
+        try await withManagementClient {
+            try await $0.fetchWorkspaceMemoryDreamStatus(workspaceJid: workspaceJid, forceFresh: forceFresh)
+        }
+    }
+
     func readMemoryDetail(workspaceJid: String, itemId: String) async throws -> WorkspaceMemoryItem {
         try await withManagementClient { try await $0.fetchMemoryItem(workspaceJid: workspaceJid, itemId: itemId) }
     }

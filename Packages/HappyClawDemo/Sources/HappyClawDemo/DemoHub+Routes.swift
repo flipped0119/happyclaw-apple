@@ -88,7 +88,7 @@ extension DemoHub {
             return encodableOK(url, WorkItemsEnvelope(items: items))
         }
         if rawSegments.count >= 3, rawSegments[0] == "api", rawSegments[1] == "work-items" {
-            return handleWorkItemRoute(method: method, id: rawSegments[2], tail: Array(rawSegments.dropFirst(3)), url: url)
+            return handleWorkItemRoute(method: method, id: rawSegments[2], tail: Array(rawSegments.dropFirst(3)), url: url, query: query)
         }
         if rawSegments.count == 4, rawSegments[0] == "api", rawSegments[1] == "workspaces", rawSegments[3] == "work-items", method == "GET" {
             let wsJid = rawSegments[2]
@@ -346,6 +346,7 @@ extension DemoHub {
                 lock.withLock {
                     state.workspaces.removeAll { $0.jid == jid }
                     state.sessionsByWorkspace.removeValue(forKey: jid)
+                    clearBackgroundTasksForWorkspaceLocked(jid: jid)
                 }
                 return jsonOK(url, ["success": true])
             }
@@ -357,6 +358,9 @@ extension DemoHub {
 
         switch head {
         case "agents":
+            if tail.count >= 3, tail[2] == "background-tasks" {
+                return handleBackgroundTasksSubroute(method: method, jid: jid, agentId: tail[1], tail: Array(tail.dropFirst(3)), url: url)
+            }
             let limit = query["limit"].flatMap(Int.init)
             let offset = max(0, query["offset"].flatMap(Int.init) ?? 0)
             let all = lock.withLock { SessionOrdering.sort(state.sessionsByWorkspace[jid] ?? []) }
@@ -386,6 +390,7 @@ extension DemoHub {
             let key = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: sid)
             lock.withLock {
                 state.messagesBySessionKey[key] = []
+                clearBackgroundTasksForSessionLocked(key: key)
                 state.contextUsageBySessionKey[key] = ContextUsage(usedTokens: 0, contextWindow: 200_000, percentage: 0, model: "claude-opus-4-6", updatedAt: isoNow())
             }
             return jsonOK(url, ["success": true])

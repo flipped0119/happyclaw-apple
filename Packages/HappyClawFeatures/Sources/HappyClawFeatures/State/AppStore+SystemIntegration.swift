@@ -75,6 +75,9 @@ extension AppStore {
             // 与对话页的收件箱按钮一致：iOS / iPadOS 在对话页内打开，macOS 走平台侧栏。
             openInbox()
             return true
+        case .workItem:
+            openPlatformDestination(.workItems)
+            return true
         case let .tab(target):
             switch target {
             case .chat: selectedTab = .chat
@@ -102,7 +105,7 @@ extension AppStore {
             targetWorkspaceQuery = value
         case let .ask(_, optionalWs, _), let .files(optionalWs, _):
             targetWorkspaceQuery = optionalWs
-        case .pending, .tab:
+        case .pending, .tab, .workItem:
             return true
         }
 
@@ -180,7 +183,7 @@ extension AppStore {
             }
             composerText = prompt
             if send { return await sendCurrentDraft() }
-        case .pending, .tab:
+        case .pending, .tab, .workItem:
             break
         }
         return scope.isActive && !appLock.isLocked

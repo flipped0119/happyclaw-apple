@@ -355,6 +355,7 @@ public final class SessionFeedModel {
            !timeBucketChanged,
            limit == cachedLimit,
            statusFilter == .all,
+           liveInput.hasSyncedActiveRunSnapshot == cachedLiveInput.hasSyncedActiveRunSnapshot,
            let snap = cachedSnapshot {
             let changedRuntimeKeys = liveInput.changedRuntimeKeys(from: cachedLiveInput)
             // A folded child's lines depend on selection (a selected child stays visible), so
@@ -561,6 +562,7 @@ public final class SessionFeedModel {
             _ = shared.workItemsStore.allItems
             _ = shared.workItemsStore.busyItemIDs
             _ = shared.runnerStates
+            _ = shared.hasSyncedActiveRunSnapshot
             _ = shared.stoppingSessionKeys
             _ = shared.usageLimitWaits
             _ = shared.systemUnreadCompletedAt
@@ -727,6 +729,7 @@ public final class SessionFeedModel {
             stoppingKeys: shared.stoppingSessionKeys,
             runningRunnerKeys: runningRunnerKeys,
             idleRunnerKeys: idleRunnerKeys,
+            hasSyncedActiveRunSnapshot: shared.hasSyncedActiveRunSnapshot,
             waitingAnswerKeys: waiting,
             usageLimitKeys: Set(shared.usageLimitWaits.keys),
             unreadKeys: Set(shared.systemUnreadCompletedAt.keys),

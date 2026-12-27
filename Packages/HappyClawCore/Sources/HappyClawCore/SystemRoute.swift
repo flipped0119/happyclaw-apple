@@ -25,6 +25,7 @@ public enum HCSystemRoute: Equatable, Sendable {
     case files(workspace: String?, path: String)
     case tab(HCSystemTab)
     case pending
+    case workItem(id: String)
 
     public static func parse(_ url: URL) -> Self? {
         guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -39,6 +40,10 @@ public enum HCSystemRoute: Equatable, Sendable {
         switch c.host?.lowercased() {
         case "pending":
             return .pending
+        case "work-item", "workitem":
+            let id = value("id").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, id.count <= 256 else { return nil }
+            return .workItem(id: id)
         case "new":
             guard !value("workspace").isEmpty, value("prompt").count <= 32_000 else { return nil }
             return .newTask(workspace: value("workspace"), prompt: value("prompt"), newSession: value("newSession") != "false")
@@ -91,6 +96,9 @@ public enum HCSystemRoute: Equatable, Sendable {
             c.host = "tab"; c.path = "/\(target.rawValue)"
         case .pending:
             c.host = "pending"
+        case let .workItem(id):
+            c.host = "work-item"
+            c.queryItems = [.init(name: "id", value: id)]
         }
         return c.url!
     }

@@ -24,7 +24,7 @@ enum HCPlatformIconStyle {
     }
 }
 
-#if os(macOS)
+#if canImport(AppKit)
 /// Telegram macOS 26 inspired unified single-sidebar desktop shell:
 /// Eliminates nested double sidebars (`TabView` inside `NavigationSplitView`) in favor of:
 /// - ONE clean resizable vibrancy sidebar (272–350pt) whose body switches smoothly between
@@ -38,13 +38,19 @@ struct MacTelegramShellView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var splitVisibility: NavigationSplitViewVisibility = .all
-    @AppStorage(HCMacSidebarWidthPolicy.storageKey) private var storedSidebarWidth: Double = Double(HCMacSidebarWidthPolicy.defaultWidth)
+    // Read once instead of `@AppStorage`: `@AppStorage` subscribes to `UserDefaults.didChangeNotification`
+    // (which carries no key), so every draft save or session switch rebuilt the entire macOS shell (Alma PM-468).
+    @State private var storedSidebarWidth: Double = {
+        let value = UserDefaults.standard.double(forKey: HCMacSidebarWidthPolicy.storageKey)
+        return value > 0 ? value : Double(HCMacSidebarWidthPolicy.defaultWidth)
+    }()
     @State private var sidebarSearchText: String = ""
     @State private var showWorkspaceDirectoryMode = false
     @State private var activeFeedScope: SessionFeed.Scope = .all
     @State private var selectedAgentId: String?
     @State private var selectedAutomationId: String?
     @State private var automationPendingRun: AutomationItem?
+    @State private var workspaceForIconPicker: WorkspaceGroup?
     @State private var workspacePendingDelete: WorkspaceGroup?
     @State private var workspacePendingRename: WorkspaceGroup?
     @State private var workspaceRenameDraft = ""
@@ -94,8 +100,11 @@ struct MacTelegramShellView: View {
                 MacSidebarSectionBar(activeTab: activeTab, hasRunningSession: hasAnyRunningSession)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                guard let width = HCMarkdownTablePolicy.sanitizedWidth(width) else { return }
                 if HCMacSidebarWidthPolicy.shouldPersist(measured: width, stored: storedSidebarWidth) {
-                    storedSidebarWidth = HCMacSidebarWidthPolicy.clamp(width)
+                    let clamped = HCMacSidebarWidthPolicy.clamp(width)
+                    storedSidebarWidth = clamped
+                    UserDefaults.standard.set(clamped, forKey: HCMacSidebarWidthPolicy.storageKey)
                 }
             }
             .navigationSplitViewColumnWidth(
@@ -107,6 +116,12 @@ struct MacTelegramShellView: View {
             detailCanvas
         }
         .navigationSplitViewStyle(.balanced)
+        .sheet(item: $workspaceForIconPicker) { workspace in
+            if let prefs = scene.accountSession?.workspaceSidebarPrefs {
+                WorkspaceIconPickerSheet(workspace: workspace, prefs: prefs)
+                    .frame(minWidth: 360, minHeight: 390)
+            }
+        }
         .inspector(isPresented: Binding(
             get: { activeTab == .chat && scene.inspectorPresented },
             set: { scene.inspectorPresented = $0 }
@@ -196,18 +211,6 @@ struct MacTelegramShellView: View {
         sidebarSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private var filteredWorkspaces: [WorkspaceGroup] {
-        guard !trimmedQuery.isEmpty else { return store.workspaces }
-        return store.workspaces.filter { ws in
-            ws.name.lowercased().contains(trimmedQuery)
-                || ws.folder.lowercased().contains(trimmedQuery)
-                || (store.sessionsByWorkspace[ws.jid] ?? []).contains {
-                    $0.name.lowercased().contains(trimmedQuery)
-                        || ($0.lastMessagePreview?.lowercased().contains(trimmedQuery) ?? false)
-                }
-        }
-    }
-
     private var macActiveTargetWorkspace: WorkspaceGroup? {
         if case .workspace(let jid) = activeFeedScope,
            let ws = store.workspaces.first(where: { $0.jid == jid }) {
@@ -219,15 +222,16 @@ struct MacTelegramShellView: View {
     private var macWorkspacesSidebarList: some View {
         VStack(spacing: 0) {
             if showWorkspaceDirectoryMode {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 6) {
-                        ForEach(filteredWorkspaces) { workspace in
-                            macWorkspaceSection(workspace)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 8)
-                }
+                MacWorkspaceDirectory(
+                    query: trimmedQuery,
+                    onSetIcon: { workspaceForIconPicker = $0 },
+                    onRename: { workspace in
+                        workspaceRenameDraft = workspace.name
+                        workspacePendingRename = workspace
+                    },
+                    onDelete: { workspacePendingDelete = $0 },
+                    sessionRow: macSessionRow
+                )
             } else {
                 MacMinimalSessionFeedView(
                     scene: scene,
@@ -245,127 +249,8 @@ struct MacTelegramShellView: View {
         }
     }
 
-    @ViewBuilder
-    private func macWorkspaceSection(_ workspace: WorkspaceGroup) -> some View {
-        let isProtectedHome = (workspace.isHome == true) || (workspace.isMyHome == true)
-        let isSearching = !trimmedQuery.isEmpty
-        let isExpanded = isSearching || scene.isWorkspaceExpanded(workspace.jid)
-        let sessions = matchedSessions(in: workspace)
-        let limit = isSearching ? sessions.count : store.visibleSessionLimit(for: workspace.jid)
-        let visible = Array(sessions.prefix(limit))
-        let remaining = max(0, sessions.count - visible.count) + (isSearching ? 0 : store.unloadedSessionCount(in: workspace.jid))
-
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Button {
-                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                        scene.toggleWorkspaceExpanded(workspace.jid)
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "chevron.right")
-                            .hcFont(.micro, weight: .bold)
-                            .foregroundStyle(palette.textMuted)
-                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                        if let emoji = workspace.agentProfileAvatarEmoji, !emoji.isEmpty {
-                            Text(emoji).font(.subheadline)
-                        } else {
-                            HCBrandMark(size: 17)
-                        }
-                        Text(workspace.name)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.textSecondary)
-                            .lineLimit(1)
-                        if workspace.isPinned && !isProtectedHome {
-                            Image(systemName: "pin.fill")
-                                .hcFont(.micro, weight: .regular)
-                                .foregroundStyle(.orange)
-                        }
-                        Spacer(minLength: 4)
-                        Text("\(sessions.count)")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(palette.textMuted)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    scene.newSessionWorkspaceJid = workspace.jid
-                } label: {
-                    Image(systemName: "plus")
-                        .hcFont(.micro, weight: .semibold)
-                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
-                        .foregroundStyle(palette.textMuted)
-                        .frame(width: 22, height: 22)
-                }
-                .buttonStyle(.plain)
-                .help("在「\(workspace.name)」新建会话")
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .contextMenu {
-                if !isProtectedHome {
-                    Button {
-                        Task { await store.togglePinWorkspace(workspace) }
-                    } label: {
-                        Label(workspace.isPinned ? "取消置顶工作区" : "置顶工作区", systemImage: workspace.isPinned ? "pin.slash" : "pin")
-                    }
-                }
-                Button {
-                    scene.newSessionWorkspaceJid = workspace.jid
-                } label: {
-                    Label("新建会话", systemImage: "square.and.pencil")
-                }
-                Button("绑定智能体", systemImage: "person.crop.circle.badge.checkmark") {
-                    scene.profileBindingWorkspaceJid = workspace.jid
-                }
-                if workspace.readOnly != true {
-                    Button("绑定飞书 / IM 话题群", systemImage: "paperplane") {
-                        scene.imBindingTarget = .workspace(workspaceJid: workspace.jid, workspaceName: workspace.name)
-                    }
-                }
-                Button {
-                    workspaceRenameDraft = workspace.name
-                    workspacePendingRename = workspace
-                } label: {
-                    Label("重命名工作区", systemImage: "pencil")
-                }
-                if !isProtectedHome {
-                    Divider()
-                    Button(role: .destructive) {
-                        workspacePendingDelete = workspace
-                    } label: {
-                        Label("删除工作区", systemImage: "trash")
-                    }
-                }
-            }
-
-            if isExpanded {
-                ForEach(visible) { session in
-                    macSessionRow(workspace: workspace, session: session)
-                }
-                if remaining > 0 {
-                    Button {
-                        withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                            store.showMoreSessions(in: workspace.jid)
-                        }
-                    } label: {
-                        Text("展开更多（剩余 \(remaining) 条）")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(palette.accent)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 4)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-    }
-
-    private func macSessionRow(workspace: WorkspaceGroup, session: SessionInfo) -> some View {
+    private func macSessionRow(workspace: WorkspaceGroup, session: SessionInfo, isRunningOrStopping: Bool) -> some View {
         let isSelected = scene.selectedWorkspaceJid == workspace.jid && scene.selectedSessionId == session.id
-        let isRunning = store.isSessionRunning(workspaceJid: workspace.jid, sessionId: session.id)
         let isStopping = store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id)
         let draft = store.draftText(for: workspace.jid, sessionId: session.id)
         return HCTelegramSelectableRow(isSelected: isSelected, cornerRadius: 10) {
@@ -376,7 +261,7 @@ struct MacTelegramShellView: View {
                     ProgressView()
                         .controlSize(.mini)
                         .frame(width: 14)
-                } else if isRunning {
+                } else if isRunningOrStopping {
                     HCLivePulseDot(color: palette.success, size: 7)
                 } else {
                     Image(systemName: session.isPinned ? "pin.fill" : (isSelected ? "bubble.left.fill" : "bubble.left"))
@@ -414,7 +299,7 @@ struct MacTelegramShellView: View {
             }
         }
         .contextMenu {
-            if isRunning || isStopping {
+            if isRunningOrStopping {
                 Button {
                     Task { _ = await store.interruptSession(workspaceJid: workspace.jid, sessionId: session.id) }
                 } label: {
@@ -447,18 +332,6 @@ struct MacTelegramShellView: View {
             } label: {
                 Label("删除会话", systemImage: "trash")
             }
-        }
-    }
-
-    private func matchedSessions(in workspace: WorkspaceGroup) -> [SessionInfo] {
-        let sessions = store.sessionsByWorkspace[workspace.jid] ?? []
-        guard !trimmedQuery.isEmpty else { return sessions }
-        if workspace.name.lowercased().contains(trimmedQuery) || workspace.folder.lowercased().contains(trimmedQuery) {
-            return sessions
-        }
-        return sessions.filter {
-            $0.name.lowercased().contains(trimmedQuery)
-                || ($0.lastMessagePreview?.lowercased().contains(trimmedQuery) ?? false)
         }
     }
 

@@ -28,9 +28,26 @@ public extension HappyClawAPIClient {
         return env.items?.elements ?? []
     }
     func fetchWorkItem(id: String) async throws -> WorkItem {
-        struct Envelope: Decodable { let item: WorkItem }
-        let env: Envelope = try await request("GET", path: "/api/work-items/\(encodePathSegment(id))")
-        return env.item
+        try await fetchWorkItemDetail(id: id, includeMessages: false).item
+    }
+    func fetchWorkItemDetail(
+        id: String,
+        includeMessages: Bool = true,
+        messageLimit: Int = 10,
+        forceFresh: Bool = false
+    ) async throws -> WorkItemDetailPayload {
+        var queryItems: [URLQueryItem] = []
+        if includeMessages {
+            let clamped = min(max(messageLimit, 1), 30)
+            queryItems.append(URLQueryItem(name: "includeMessages", value: "1"))
+            queryItems.append(URLQueryItem(name: "messageLimit", value: String(clamped)))
+        }
+        return try await request(
+            "GET",
+            path: "/api/work-items/\(encodePathSegment(id))",
+            queryItems: queryItems,
+            extraHeaders: forceFresh ? ["Cache-Control": "no-cache"] : [:]
+        )
     }
     func actOnWorkItem(id: String, approve: Bool) async throws -> WorkItem {
         struct Envelope: Decodable { let item: WorkItem }

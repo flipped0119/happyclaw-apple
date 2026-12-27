@@ -9,6 +9,10 @@ struct WorkspaceFilePreviewLogicTests {
     func classifiesAllFileKinds() {
         #expect(WorkspaceFileKind.classify("README.md") == .markdown)
         #expect(WorkspaceFileKind.classify("notes.MARKDOWN") == .markdown)
+        #expect(WorkspaceFileKind.classify("architecture.mmd") == .mermaid)
+        #expect(WorkspaceFileKind.classify("diagrams/flow.MERMAID") == .mermaid)
+        #expect(WorkspaceFileKind.isEditable("architecture.mmd") == false)
+        #expect(WorkspaceFileKind.isEditable("diagrams/flow.MERMAID") == false)
         #expect(WorkspaceFileKind.classify("report.csv") == .csv)
         #expect(WorkspaceFileKind.classify("metrics.TSV") == .csv)
         #expect(WorkspaceFileKind.classify("config.json") == .json)
@@ -30,6 +34,8 @@ struct WorkspaceFilePreviewLogicTests {
             #expect(WorkspaceFileKind.classify(name).isPreviewable == false)
         }
         #expect(WorkspaceFileKind.markdown.isTextBased == true)
+        #expect(WorkspaceFileKind.mermaid.isTextBased == true)
+        #expect(WorkspaceFileKind.mermaid.isPreviewable == true)
         #expect(WorkspaceFileKind.csv.isTextBased == true)
         #expect(WorkspaceFileKind.json.isTextBased == true)
         #expect(WorkspaceFileKind.text.isTextBased == true)
@@ -206,9 +212,12 @@ struct WorkspaceFilePreviewLogicTests {
         #expect(WorkspaceFilePreviewLogic.formattedByteCount(-1) == nil)
         #expect(WorkspaceFilePreviewLogic.symbolName(for: .other, path: "release.zip") == "doc.zipper")
         #expect(WorkspaceFilePreviewLogic.symbolName(for: .quickLook, path: "demo.mp4") == "film")
+        #expect(WorkspaceFilePreviewLogic.symbolName(for: .mermaid, path: "arch.mmd") == "point.3.connected.trianglepath.dotted")
         #expect(WorkspaceFilePreviewLogic.previewModeTitles(for: .csv)?.primary == "表格")
         #expect(WorkspaceFilePreviewLogic.previewModeTitles(for: .json)?.primary == "格式化")
         #expect(WorkspaceFilePreviewLogic.previewModeTitles(for: .markdown)?.primary == "渲染")
+        #expect(WorkspaceFilePreviewLogic.previewModeTitles(for: .mermaid)?.primary == "图表")
+        #expect(WorkspaceFilePreviewLogic.previewModeTitles(for: .mermaid)?.raw == "源码")
         #expect(WorkspaceFilePreviewLogic.previewModeTitles(for: .text) == nil)
 
         let extFromName = MessageAttachment(type: "file", data: "", mimeType: nil, name: "Q4 Report.pdf", path: "blobs/tmp_12345")

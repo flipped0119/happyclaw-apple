@@ -1,0 +1,231 @@
+import Foundation
+import HappyClawKit
+
+public enum HCWorkspaceAutoIconKind: String, Sendable, Equatable, Hashable, CaseIterable {
+    case multi, code, topic, folder
+
+    public var symbolName: String {
+        switch self {
+        case .multi: "square.stack.3d.up"
+        case .code: "chevron.left.forwardslash.chevron.right"
+        case .topic: "bubble.left.and.text.bubble.right"
+        case .folder: "folder"
+        }
+    }
+
+    public static func classify(_ workspace: WorkspaceGroup) -> Self {
+        if workspace.workMode == "multi" { return .multi }
+        if workspace.customCwd?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false { return .code }
+        if workspace.conversationNavMode == "vertical_threads"
+            || workspace.conversationSource == "native_thread"
+            || workspace.conversationSource == "feishu_thread" { return .topic }
+        return .folder
+    }
+}
+
+public enum HCWorkspaceAttentionSignal: Int, Sendable, Equatable, Hashable, Comparable {
+    case waiting = 0, unread = 1, running = 2
+
+    public var label: String {
+        switch self {
+        case .waiting: "待处理"
+        case .unread: "未读"
+        case .running: "运行中"
+        }
+    }
+
+    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
+public struct HCWorkspaceAttentionCandidate: Sendable, Equatable, Identifiable {
+    public var id: String { workspace.jid }
+    public let workspace: WorkspaceGroup
+    public let agentName: String?
+    public let targetSessionId: String?
+    public let waitingCount: Int
+    public let unreadCount: Int
+    public let isRunning: Bool
+    public let isArchived: Bool
+    public let lastActivityMs: Int64
+
+    public init(
+        workspace: WorkspaceGroup, agentName: String? = nil, targetSessionId: String? = nil,
+        waitingCount: Int = 0, unreadCount: Int = 0, isRunning: Bool = false,
+        isArchived: Bool = false, lastActivityMs: Int64 = 0
+    ) {
+        self.workspace = workspace
+        self.agentName = agentName
+        self.targetSessionId = targetSessionId
+        self.waitingCount = waitingCount
+        self.unreadCount = unreadCount
+        self.isRunning = isRunning
+        self.isArchived = isArchived
+        self.lastActivityMs = lastActivityMs
+    }
+
+    public var primarySignal: HCWorkspaceAttentionSignal? {
+        if waitingCount > 0 { return .waiting }
+        if unreadCount > 0 { return .unread }
+        return isRunning ? .running : nil
+    }
+}
+
+public struct HCWorkspaceAttentionResult: Sendable, Equatable {
+    public let items: [HCWorkspaceAttentionCandidate]
+    public let totalCount: Int
+    public var isEmpty: Bool { items.isEmpty }
+}
+
+public enum HCWorkspaceAttentionProjection {
+    /// The sidebar shows five attention items by default. A nonpositive limit returns only the total count.
+    public static let maxItems = 5
+
+    public static func project(
+        _ candidates: [HCWorkspaceAttentionCandidate], maxItems: Int = maxItems
+    ) -> HCWorkspaceAttentionResult {
+        let ranked = candidates.filter { $0.primarySignal != nil }.sorted { lhs, rhs in
+            if let a = lhs.primarySignal, let b = rhs.primarySignal, a != b { return a < b }
+            if lhs.lastActivityMs != rhs.lastActivityMs { return lhs.lastActivityMs > rhs.lastActivityMs }
+            return lhs.id < rhs.id
+        }
+        return HCWorkspaceAttentionResult(items: Array(ranked.prefix(max(0, maxItems))), totalCount: ranked.count)
+    }
+}
+
+public struct HCWorkspaceTopNSlice: Sendable, Equatable {
+    public let visible: [WorkspaceGroup]
+    public let hiddenCount: Int
+    public let collapsibleCount: Int
+}
+
+public struct HCWorkspaceAgentGroup: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let title: String
+    public let isPrimary: Bool
+    public let workspaces: [WorkspaceGroup]
+}
+
+public enum HCWorkspaceTopNFolding {
+    public static let defaultTopN = 5
+
+    public static func defaultActivityMs(_ workspace: WorkspaceGroup) -> Int64 {
+        guard let date = workspace.lastMessageTime.flatMap(HCISO8601.date(from:))
+            ?? workspace.addedAt.flatMap(HCISO8601.date(from:)) else { return 0 }
+        return Int64((date.timeIntervalSince1970 * 1_000).rounded())
+    }
+
+    public static func slice(
+        workspaces: [WorkspaceGroup], selectedWorkspaceJid: String?,
+        isRunning: (String) -> Bool, hasUnreadOrAttention: (String) -> Bool,
+        showAll: Bool, isFiltering: Bool, topN: Int = defaultTopN,
+        activityTimestampMs: (WorkspaceGroup) -> Int64 = defaultActivityMs
+    ) -> HCWorkspaceTopNSlice {
+        let limit = max(0, topN)
+        if isFiltering || workspaces.count <= limit {
+            return HCWorkspaceTopNSlice(visible: workspaces, hiddenCount: 0, collapsibleCount: 0)
+        }
+        var kept = Set<Int>()
+        var others: [(index: Int, activity: Int64)] = []
+        for (index, workspace) in workspaces.enumerated() {
+            if workspace.jid == selectedWorkspaceJid || workspace.isPinned
+                || isRunning(workspace.jid) || hasUnreadOrAttention(workspace.jid) {
+                kept.insert(index)
+            } else {
+                others.append((index, activityTimestampMs(workspace)))
+            }
+        }
+        let remaining = max(0, limit - kept.count)
+        let collapsible = others.count - remaining
+        if showAll || collapsible == 0 {
+            return HCWorkspaceTopNSlice(visible: workspaces, hiddenCount: 0, collapsibleCount: collapsible)
+        }
+        others.sort {
+            $0.activity == $1.activity ? $0.index < $1.index : $0.activity > $1.activity
+        }
+        kept.formUnion(others.prefix(remaining).map(\.index))
+        let visible = workspaces.indices.compactMap { kept.contains($0) ? workspaces[$0] : nil }
+        return HCWorkspaceTopNSlice(visible: visible, hiddenCount: collapsible, collapsibleCount: collapsible)
+    }
+
+    /// Receives the active partition. Keep the first appearance of each profile and its row order.
+    public static func groupByAgent(_ workspaces: [WorkspaceGroup]) -> [HCWorkspaceAgentGroup] {
+        let primary = "__primary__"
+        var ids: [String] = []
+        var groups: [String: [WorkspaceGroup]] = [:]
+        for workspace in workspaces {
+            let id = workspace.agentProfileId ?? primary
+            if groups[id] == nil {
+                if id == primary { ids.insert(id, at: 0) } else { ids.append(id) }
+            }
+            groups[id, default: []].append(workspace)
+        }
+        return ids.map { id in
+            let members = groups[id] ?? []
+            let name = members.lazy.compactMap(\.agentProfileName).first { !$0.isEmpty }
+            return HCWorkspaceAgentGroup(
+                id: id, title: id == primary ? "主智能体" : (name ?? id),
+                isPrimary: id == primary, workspaces: members
+            )
+        }
+    }
+}
+
+public struct HCWorkspaceArchivePartitionResult: Sendable, Equatable {
+    public let active: [WorkspaceGroup]
+    public let archived: [WorkspaceGroup]
+    public let matchingArchived: [WorkspaceGroup]
+}
+
+public enum HCWorkspaceArchivePartition {
+    public static func canArchive(_ workspace: WorkspaceGroup) -> Bool {
+        workspace.isHome != true && workspace.isMyHome != true && workspace.readOnly != true
+    }
+
+    public static func partition(
+        workspaces: [WorkspaceGroup], archivedJids: Set<String>, isSearching: Bool,
+        matchesSearch: (WorkspaceGroup) -> Bool = { _ in true }
+    ) -> HCWorkspaceArchivePartitionResult {
+        var active: [WorkspaceGroup] = []
+        var archived: [WorkspaceGroup] = []
+        var matches: [WorkspaceGroup] = []
+        for workspace in workspaces {
+            if archivedJids.contains(workspace.jid) && canArchive(workspace) {
+                archived.append(workspace)
+                if isSearching && matchesSearch(workspace) { matches.append(workspace) }
+            } else {
+                active.append(workspace)
+            }
+        }
+        return HCWorkspaceArchivePartitionResult(active: active, archived: archived, matchingArchived: matches)
+    }
+}
+
+public enum HCWorkspaceSidebarFilterMode: String, Sendable, Equatable, CaseIterable {
+    case all, active
+    public var label: String { self == .all ? "全部" : "进行中·未读" }
+}
+
+public enum HCWorkspaceSidebarFilterPolicy {
+    public static func isFilterActive(mode: HCWorkspaceSidebarFilterMode, query: String) -> Bool {
+        mode != .all || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public static func shouldShowFilterBar(
+        totalWorkspaces: Int, hasAttention: Bool, mode: HCWorkspaceSidebarFilterMode,
+        query: String, manualOpen: Bool = false
+    ) -> Bool {
+        totalWorkspaces > HCWorkspaceTopNFolding.defaultTopN || hasAttention || manualOpen
+            || isFilterActive(mode: mode, query: query)
+    }
+
+    public static func matches(
+        workspace: WorkspaceGroup, agentName: String?, mode: HCWorkspaceSidebarFilterMode,
+        query: String, isRunning: Bool, hasUnreadOrAttention: Bool, sessionMatchesQuery: Bool = false
+    ) -> Bool {
+        guard mode == .all || isRunning || hasUnreadOrAttention else { return false }
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if term.isEmpty || sessionMatchesQuery { return true }
+        return [workspace.name, workspace.folder, agentName ?? "", workspace.agentProfileName ?? ""]
+            .contains { $0.localizedCaseInsensitiveContains(term) }
+    }
+}

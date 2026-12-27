@@ -741,11 +741,8 @@ public final class AppStore {
         if sharedData.interruptedSessionKeys.contains(key) { return false }
         if sharedData.streamingSessionKeys.contains(key) { return true }
         if runnerStates[key] == "running" { return true }
-        if runnerStates[key] == "idle" { return false }
-        if let session = sessionsByWorkspace[workspaceJid]?.first(where: { $0.id == sessionId }) {
-            return session.isRunning
-        }
-        return false
+        if runnerStates[key] == "idle" || sharedData.hasSyncedActiveRunSnapshot { return false }
+        return sessionsByWorkspace[workspaceJid]?.first(where: { $0.id == sessionId })?.isRunning ?? false
     }
 
     public var isActiveSessionRunning: Bool {
@@ -855,9 +852,10 @@ public final class AppStore {
         sharedData.liveMessageGenBySessionKey[sessionKey] ?? 0
     }
 
-    func recordLiveMessageArrival(id: String, for sessionKey: String) {
+    func recordLiveMessageArrival(id: String, sendKey: String? = nil, for sessionKey: String) {
         let nextGen = (sharedData.liveMessageGenBySessionKey[sessionKey] ?? 0) &+ 1
         sharedData.liveMessageGenBySessionKey[sessionKey] = nextGen
+        sharedData.threadLedger.markLiveWrite(id: id, sendKey: sendKey, for: sessionKey, at: now())
         var arrivals = sharedData.liveMessageArrivalGenBySessionKey[sessionKey] ?? [:]
         arrivals[id] = nextGen
         if arrivals.count > 64 {
@@ -1272,7 +1270,7 @@ public final class AppStore {
             request = UUID(); sharedData.apnsRegistrationRequest = request
             registration = Task {
                 _ = await previous?.value
-                let result = await client.registerAPNsDeviceToken(deviceTokenHex, bundleId: bundleId, environment: env)
+                let result = await client.registerAPNsDeviceToken(deviceTokenHex, bundleId: bundleId, environment: env, platform: APNsPushCenter.currentPlatform)
                 if !scope.isClosed, result.serverAccepted { registeredAPNsToken = deviceTokenHex }
                 return result
             }
@@ -1284,7 +1282,7 @@ public final class AppStore {
         apnsRegistrationTask = nil
         sharedData.apnsRegistrationToken = nil
         if result.serverAccepted { registeredAPNsToken = deviceTokenHex }
-        APNsPushCenter.shared.updateServerRegistrationMessage(result.message)
+        APNsPushCenter.shared.applyRegistrationResult(result)
         if result.serverAccepted {
             showToast(result.serverConfigured == false ? "令牌已同步，但服务端未配置 APNs 密钥" : "APNs 推送已激活")
         }

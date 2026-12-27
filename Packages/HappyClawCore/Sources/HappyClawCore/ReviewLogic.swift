@@ -1,7 +1,7 @@
 import Foundation
 
 public enum WorkspaceFileKind: Sendable, Equatable {
-    case text, markdown, csv, json, image, pdf, quickLook, other
+    case text, markdown, mermaid, csv, json, image, pdf, quickLook, other
 
     private static let imageExtensions: Set<String> = [
         "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "tif", "tiff", "avif",
@@ -45,6 +45,7 @@ public enum WorkspaceFileKind: Sendable, Equatable {
         let nsPath = path as NSString
         let ext = nsPath.pathExtension.lowercased()
         if ext == "md" || ext == "markdown" { return .markdown }
+        if ext == "mmd" || ext == "mermaid" { return .mermaid }
         if ext == "csv" || ext == "tsv" { return .csv }
         if ext == "json" { return .json }
         if imageExtensions.contains(ext) { return .image }
@@ -58,7 +59,7 @@ public enum WorkspaceFileKind: Sendable, Equatable {
     /// Text-based kinds loaded via `/files/content` or UTF-8 download.
     public var isTextBased: Bool {
         switch self {
-        case .text, .markdown, .csv, .json: true
+        case .text, .markdown, .mermaid, .csv, .json: true
         case .image, .pdf, .quickLook, .other: false
         }
     }
@@ -68,7 +69,8 @@ public enum WorkspaceFileKind: Sendable, Equatable {
         self != .other
     }
 
-    /// Server's text-content edit endpoint allowlist (excludes `.svg`, which previews via native QuickLook).
+    /// Server's text-content edit endpoint allowlist (excludes `.svg`, `.mmd`, `.mermaid`, `.markdown`,
+    /// `.tsv`, etc., which are not in `/files/content` allowlist; text-based kinds still preview via UTF-8 `/files/download`).
     public static func isEditable(_ path: String) -> Bool {
         ["txt", "md", "json", "js", "ts", "jsx", "tsx", "css", "html", "xml", "py", "go", "rs", "java", "c", "cpp", "h", "sh", "yaml", "yml", "toml", "ini", "conf", "log", "csv"].contains((path as NSString).pathExtension.lowercased())
     }

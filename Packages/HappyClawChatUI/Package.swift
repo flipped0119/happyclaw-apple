@@ -28,6 +28,9 @@ let package = Package(
                 .product(name: "HappyClawDesignSystem", package: "HappyClawDesignSystem"),
                 .product(name: "HappyClawFeatureSupport", package: "HappyClawFeatureSupport"),
             ],
+            resources: [
+                .copy("Resources/Mermaid"),
+            ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]

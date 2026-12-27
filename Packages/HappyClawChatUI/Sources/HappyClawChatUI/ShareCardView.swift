@@ -35,6 +35,8 @@ public struct HCShareCardDocument {
     public let blocks: [MarkdownBlock]
     public let listDepths: [Int: Int]
     public let images: [Int: HCShareCardImage]
+    /// Pre-rendered Mermaid diagrams keyed by Markdown block id; missing entries fall back to source code.
+    public let mermaidDiagrams: [Int: HCMermaidRenderedDiagram]
     /// Planned cell widths of each table, by block id (the rules between cells come on top).
     public let tableColumns: [Int: [CGFloat]]
     /// Each code block's highlighted text, by block id, built once instead of on every layout.
@@ -57,10 +59,11 @@ public struct HCShareCardDocument {
     @MainActor
     public static func make(content: String, header: HCShareCardHeader, theme: HCShareCardTheme,
                      style: HCShareCardLayout.Style, images: [Int: HCShareCardImage],
+                     mermaidDiagrams: [Int: HCMermaidRenderedDiagram] = [:],
                      maxBodyHeight: CGFloat = HCShareCardLayout.maxBodyHeight) -> HCShareCardDocument {
         let capped = HCShareCardTrim.capped(MarkdownReader.parse(content))
         let listDepths = MarkdownReader.listDepths(content)
-        var natural = NaturalWidths(theme: theme)
+        var natural = NaturalWidths(theme: theme, mermaidDiagrams: mermaidDiagrams)
 
         // Lays `blocks` out at the width they need and cuts them at `maxBodyHeight`. Code is
         // measured unhighlighted: highlighting only adds colour.
@@ -68,6 +71,7 @@ public struct HCShareCardDocument {
             let cardWidth = HCShareCardLayout.cardWidth(style: style, naturalContentWidth: natural.widest(blocks))
             let available = HCShareCardLayout.contentWidth(style: style, cardWidth: cardWidth)
             let draft = HCShareCardDocument(blocks: blocks, listDepths: listDepths, images: images,
+                                            mermaidDiagrams: mermaidDiagrams,
                                             tableColumns: natural.columns(blocks, available: available), codeText: [:],
                                             theme: theme, header: header, style: style, cardWidth: cardWidth,
                                             bodyClipped: false, maxBodyHeight: maxBodyHeight)
@@ -100,11 +104,13 @@ public struct HCShareCardDocument {
         // (preview, export, each band) is bounded by `maxBodyHeight` however long the reply is.
         var codeText: [Int: AttributedString] = [:]
         for case .codeBlock(let id, let language, let code) in blocks {
+            if HCMermaidParser.isMermaidLanguage(language), mermaidDiagrams[id] != nil { continue }
             codeText[id] = HCShareCardCodeBlock.highlighted(code, language: language, theme: theme)
         }
         let ids = Set(blocks.map(\.id))
         return HCShareCardDocument(blocks: blocks, listDepths: listDepths.filter { ids.contains($0.key) },
                                    images: images.filter { ids.contains($0.key) },
+                                   mermaidDiagrams: mermaidDiagrams.filter { ids.contains($0.key) },
                                    tableColumns: draft.tableColumns.filter { ids.contains($0.key) },
                                    codeText: codeText, theme: theme, header: header, style: style,
                                    cardWidth: draft.cardWidth, bodyClipped: clipped, maxBodyHeight: maxBodyHeight)
@@ -115,12 +121,16 @@ public struct HCShareCardDocument {
 @MainActor
 private struct NaturalWidths {
     let theme: HCShareCardTheme
+    let mermaidDiagrams: [Int: HCMermaidRenderedDiagram]
     /// Cell widths of each table, by block id.
     private var tables: [Int: [CGFloat]] = [:]
     /// Width of each code block with its padding and border, by block id.
     private var code: [Int: CGFloat] = [:]
 
-    init(theme: HCShareCardTheme) { self.theme = theme }
+    init(theme: HCShareCardTheme, mermaidDiagrams: [Int: HCMermaidRenderedDiagram]) {
+        self.theme = theme
+        self.mermaidDiagrams = mermaidDiagrams
+    }
 
     /// The widest table or code block of `blocks`, measuring those not seen yet.
     mutating func widest(_ blocks: [MarkdownBlock]) -> CGFloat {
@@ -129,7 +139,11 @@ private struct NaturalWidths {
             switch block {
             case .table(let id, let headers, let rows):
                 widest = max(widest, HCShareCardLayout.naturalTableWidth(cells(id: id, headers: headers, rows: rows)))
-            case .codeBlock(let id, _, let source):
+            case .codeBlock(let id, let language, let source):
+                if HCMermaidParser.isMermaidLanguage(language), let diagram = mermaidDiagrams[id] {
+                    widest = max(widest, diagram.logicalSize.width + 2 * HCShareCardCodeBlock.padding + 2)
+                    continue
+                }
                 if code[id] == nil {
                     let text = HCShareCardCodeBlock.codeText(AttributedString(source), theme: theme)
                     code[id] = HCShareCardMeasure.idealSize(of: text).width + 2 * HCShareCardCodeBlock.padding + 2

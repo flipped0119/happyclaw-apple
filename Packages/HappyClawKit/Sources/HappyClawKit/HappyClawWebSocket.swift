@@ -4,7 +4,7 @@ public enum HappyClawSocketEvent: Sendable {
     /// The handshake finished. `resuming` is true when this connect sent an `afterSeq`
     /// cursor, so a `ws_resume_ack` (`.resumed`) is expected to say whether anything was lost.
     case connected(resuming: Bool)
-    case disconnected(reason: String?)
+    case disconnected(reason: String?, closeCode: Int? = nil)
     case resumed(replayed: Int, gap: Bool)
     case newMessage(chatJid: String, message: ChatMessage)
     case messageDeleted(chatJid: String, messageId: String)
@@ -18,6 +18,7 @@ public enum HappyClawSocketEvent: Sendable {
     case runFinished(chatJid: String, runId: String?)
     case usageLimitWait(UsageLimitWait)
     case workItemUpdated(WorkItem)
+    case backgroundTasksUpdated(chatJid: String, agentId: String, tasks: [SessionBackgroundTask])
     case automationChanged(id: String, deleted: Bool)
     case automationRunUpdated(id: String, run: AutomationRunRecord)
     case channelAccountStatus(accountId: String, transportStatus: String, lastError: OptionalPatchValue<String>, connectedAt: String?)
@@ -106,6 +107,8 @@ internal final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocket
     private let lock = NSLock()
     private var openContinuation: CheckedContinuation<Void, any Error>?
     private var openResult: Result<Void, any Error>?
+    private var peerCloseCode: Int?
+    private var clientInitiatedClose = false
 
     init(request: URLRequest, customSession: URLSession? = nil) {
         let session = customSession ?? Self.sharedWebSocketSession
@@ -114,6 +117,21 @@ internal final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocket
         self.task = task
         super.init()
         task.delegate = self
+    }
+
+    var closeCode: Int? {
+        let state = lock.withLock { (peerCloseCode, clientInitiatedClose) }
+        // `peerCloseCode` is only recorded when `!clientInitiatedClose`, so once captured
+        // a later client-side teardown (e.g. keepalive ping failure calling `close()`) must
+        // never erase the real server close code.
+        if let code = state.0 { return code }
+        guard !state.1 else { return nil }
+        let taskCode = task.closeCode
+        return taskCode == .invalid ? nil : taskCode.rawValue
+    }
+
+    private func markClientInitiatedClose() {
+        lock.withLock { clientInitiatedClose = true }
     }
 
     func open() async throws {
@@ -133,7 +151,8 @@ internal final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocket
     func receive() async throws -> WebSocketRawMessage {
         let message = try await withTaskCancellationHandler {
             try await task.receive()
-        } onCancel: { [task] in
+        } onCancel: { [weak self, task] in
+            self?.markClientInitiatedClose()
             task.cancel(with: .goingAway, reason: nil)
         }
         switch message {
@@ -166,6 +185,7 @@ internal final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocket
     }
 
     func close() {
+        markClientInitiatedClose()
         task.cancel(with: .goingAway, reason: nil)
         finishOpen(with: .failure(CancellationError()))
     }
@@ -209,6 +229,12 @@ internal final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocket
         didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
         reason: Data?
     ) {
+        let codeValue = closeCode == .invalid ? nil : closeCode.rawValue
+        lock.withLock {
+            if !clientInitiatedClose, let codeValue {
+                peerCloseCode = codeValue
+            }
+        }
         finishOpen(with: .failure(URLError(.networkConnectionLost)))
     }
 
@@ -224,17 +250,48 @@ internal final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocket
 public actor HappyClawWebSocketClient {
     typealias TransportFactory = @Sendable (URLRequest) -> any WebSocketTransport
     typealias SleepHandler = @Sendable (UInt64) async throws -> Void
+    typealias DurationSleepHandler = @Sendable (Duration) async throws -> Void
+
+    /// RFC 6455 `1001 Going Away` (used by blue-green graceful slot handover).
+    public static let goingAwayCloseCode = 1001
+    /// RFC 6455 `1008 Policy Violation` (backend auth rejection).
+    public static let policyViolationCloseCode = 1008
+    /// Custom application auth failure close code (`4001`).
+    public static let customAuthErrorCloseCode = 4001
+    /// Fast reconnect window (`100...250 ms`) after an established socket receives `1001`.
+    public static let rolloutReconnectBaseDelayMs: Int64 = 100
+    public static let rolloutReconnectMaxJitterMs: Int64 = 150
+    /// Grace window before surfacing `.disconnected` during a `1001` handover reconnect.
+    public static let rolloutSilentDisconnectGrace: Duration = .milliseconds(1_500)
+    /// Maximum consecutive short-lived `1001` fast reconnects before falling back to exponential backoff.
+    public static let maxConsecutiveRolloutFastReconnects = 3
+
+    public static func isAuthFailureCloseCode(_ code: Int?) -> Bool {
+        code == policyViolationCloseCode || code == customAuthErrorCloseCode
+    }
+
+    static func rolloutReconnectDelay(
+        sampleMilliseconds: (ClosedRange<Int64>) -> Int64 = { Int64.random(in: $0) }
+    ) -> Duration {
+        let minMs = rolloutReconnectBaseDelayMs
+        let maxMs = rolloutReconnectBaseDelayMs + rolloutReconnectMaxJitterMs
+        return .milliseconds(sampleMilliseconds(minMs...maxMs))
+    }
 
     private let baseURL: URL
     private let sessionToken: String
     private let transportFactory: TransportFactory
     private let sleepHandler: SleepHandler
+    private let fastReconnectSleepHandler: DurationSleepHandler
+    private let silentGraceSleepHandler: DurationSleepHandler
     private static let maxBackoffSeconds: UInt64 = 16
     private var activeTransport: (any WebSocketTransport)?
     private var receiveTask: Task<Void, Never>?
     private var isStopped = false
     private var immediateReconnectRequested = false
     private var isTransportConnected = false
+    private var hasOpenedBefore = false
+    private var consecutiveRolloutFastReconnects = 0
     private var connectionGeneration: UInt64 = 0
     /// Monotonically incremented on each new `activeTransport` instance so a stale probe
     /// failing on a replaced transport can never clear the new transport's connected flag.
@@ -244,8 +301,11 @@ public actor HappyClawWebSocketClient {
     /// `afterSeq` so the server can tell a cursor from an older sequence space (a restart) and
     /// answer `gap: true` instead of replaying the wrong frames. Only ever compared for equality.
     private var lastStreamId: String?
-    /// The pending reconnect backoff, so `resume()` can cut it short.
+    /// The pending reconnect backoff (or fast rollout delay), so `resume()` can cut it short.
     private var backoffSleepTask: Task<Void, any Error>?
+    /// Delayed `.disconnected` emitter during a `1001 Going Away` handover grace window.
+    private var silentDisconnectTask: Task<Void, Never>?
+    private var silentDisconnectPending = false
     /// Set by `resume()`: a cancelled backoff sleep means "connect now", not shutdown.
     private var wakeFromBackoffRequested = false
     /// Set by `resume()`: the next failure starts the backoff from 1 s again.
@@ -277,18 +337,32 @@ public actor HappyClawWebSocketClient {
         self.sleepHandler = sleepHandler ?? { baseSeconds in
             try await Task.sleep(for: Self.jitteredBackoffDelay(baseSeconds: baseSeconds))
         }
+        self.fastReconnectSleepHandler = { duration in
+            try await Task.sleep(for: duration)
+        }
+        self.silentGraceSleepHandler = { duration in
+            try await Task.sleep(for: duration)
+        }
     }
 
     init(
         baseURL: URL,
         sessionToken: String,
         transportFactory: @escaping TransportFactory,
-        sleepHandler: @escaping SleepHandler
+        sleepHandler: @escaping SleepHandler,
+        fastReconnectSleepHandler: DurationSleepHandler? = nil,
+        silentGraceSleepHandler: DurationSleepHandler? = nil
     ) {
         self.baseURL = baseURL
         self.sessionToken = sessionToken
         self.transportFactory = transportFactory
         self.sleepHandler = sleepHandler
+        self.fastReconnectSleepHandler = fastReconnectSleepHandler ?? { duration in
+            try await Task.sleep(for: duration)
+        }
+        self.silentGraceSleepHandler = silentGraceSleepHandler ?? { duration in
+            try await Task.sleep(for: duration)
+        }
     }
 
     public func events() -> AsyncStream<HappyClawSocketEvent> {
@@ -309,6 +383,8 @@ public actor HappyClawWebSocketClient {
         connectionGeneration &+= 1
         let generation = connectionGeneration
         isStopped = false
+        hasOpenedBefore = false
+        consecutiveRolloutFastReconnects = 0
 
         let (stream, continuation) = AsyncStream.makeStream(of: HappyClawSocketFrame.self)
         let runner = Task {
@@ -426,12 +502,53 @@ public actor HappyClawWebSocketClient {
         isTransportConnected = false
         immediateReconnectRequested = false
         wakeFromBackoffRequested = false
+        cancelSilentDisconnectTimer()
         backoffSleepTask?.cancel()
         backoffSleepTask = nil
         receiveTask?.cancel()
         receiveTask = nil
         activeTransport?.close()
         activeTransport = nil
+    }
+
+    private func cancelSilentDisconnectTimer() {
+        silentDisconnectTask?.cancel()
+        silentDisconnectTask = nil
+        silentDisconnectPending = false
+    }
+
+    private func startSilentDisconnectTimerIfNeeded(
+        generation: UInt64,
+        reason: String?,
+        continuation: AsyncStream<HappyClawSocketFrame>.Continuation
+    ) {
+        guard !silentDisconnectPending else { return }
+        silentDisconnectPending = true
+        let sleepGrace = silentGraceSleepHandler
+        silentDisconnectTask = Task {
+            do {
+                try await sleepGrace(Self.rolloutSilentDisconnectGrace)
+            } catch {
+                return
+            }
+            self.fireSilentDisconnectIfPending(
+                generation: generation,
+                reason: reason,
+                continuation: continuation
+            )
+        }
+    }
+
+    private func fireSilentDisconnectIfPending(
+        generation: UInt64,
+        reason: String?,
+        continuation: AsyncStream<HappyClawSocketFrame>.Continuation
+    ) {
+        guard !Task.isCancelled, !isStopped, generation == connectionGeneration,
+              !isTransportConnected, silentDisconnectPending else { return }
+        silentDisconnectPending = false
+        silentDisconnectTask = nil
+        continuation.yield(HappyClawSocketFrame(event: .disconnected(reason: reason, closeCode: Self.goingAwayCloseCode)))
     }
 
     /// How long a connection must have stayed open for the next reconnect to start again from 1 s.
@@ -479,6 +596,7 @@ public actor HappyClawWebSocketClient {
             activeTransport = transport
 
             var openedAt: ContinuousClock.Instant?
+            var disconnectError: (any Error)?
             do {
                 try await transport.open()
                 openedAt = .now
@@ -486,6 +604,8 @@ public actor HappyClawWebSocketClient {
                     transport.close()
                     break
                 }
+                hasOpenedBefore = true
+                cancelSilentDisconnectTimer()
                 isTransportConnected = true
                 immediateReconnectRequested = false
                 continuation.yield(HappyClawSocketFrame(event: .connected(resuming: resuming)))
@@ -533,38 +653,84 @@ public actor HappyClawWebSocketClient {
                     }
                 }
             } catch {
-                if !isStopped && !Task.isCancelled && generation == connectionGeneration {
-                    continuation.yield(HappyClawSocketFrame(event: .disconnected(reason: error.localizedDescription)))
-                }
+                disconnectError = error
             }
 
+            // Capture peer close code before closing locally so client-initiated teardown never
+            // masks or fabricates a server 1001/1008/4001 close code.
+            let peerCloseCode = transport.closeCode
             transport.close()
             if generation == connectionGeneration {
                 activeTransport = nil
                 isTransportConnected = false
             }
 
-            guard !isStopped && !Task.isCancelled && generation == connectionGeneration else { break }
+            guard !isStopped && !Task.isCancelled && generation == connectionGeneration else {
+                cancelSilentDisconnectTimer()
+                break
+            }
+
+            let survivedHealthy = openedAt.map { Self.shouldResetBackoff(aliveFor: $0.duration(to: .now)) } ?? false
+            if survivedHealthy { consecutiveRolloutFastReconnects = 0 }
+
+            let disconnectReason = disconnectError?.localizedDescription
+            if Self.isAuthFailureCloseCode(peerCloseCode) {
+                cancelSilentDisconnectTimer()
+                continuation.yield(HappyClawSocketFrame(event: .disconnected(reason: disconnectReason, closeCode: peerCloseCode)))
+                isStopped = true
+                break
+            }
+
+            if peerCloseCode == Self.goingAwayCloseCode && hasOpenedBefore && !immediateReconnectRequested
+                && openedAt != nil && consecutiveRolloutFastReconnects < Self.maxConsecutiveRolloutFastReconnects {
+                // Blue-green graceful handover: fast jittered reconnect with a 1.5s silent grace
+                // window so healthy slot cutovers never flash a disconnected banner, bounded to
+                // `maxConsecutiveRolloutFastReconnects` so a stuck 1001 proxy falls back to backoff.
+                consecutiveRolloutFastReconnects += 1
+                startSilentDisconnectTimerIfNeeded(
+                    generation: generation,
+                    reason: disconnectReason,
+                    continuation: continuation
+                )
+                backoffSeconds = 1
+                backoffResetRequested = false
+                if await sleepFastReconnect(Self.rolloutReconnectDelay()) {
+                    consecutiveRolloutFastReconnects = 0
+                }
+                continue
+            }
+
+            if disconnectError != nil || peerCloseCode != nil {
+                // On a non-1001 failure (or exhausted 1001 budget), end any pending silent grace
+                // timer and surface `.disconnected` immediately so real outages aren't hidden.
+                cancelSilentDisconnectTimer()
+                continuation.yield(HappyClawSocketFrame(event: .disconnected(reason: disconnectReason, closeCode: peerCloseCode)))
+            }
+
             if immediateReconnectRequested {
                 immediateReconnectRequested = false
+                consecutiveRolloutFastReconnects = 0
                 continue
             }
             // Only a connection that stayed up counts as healthy: one that delivers a frame and then
             // drops (a server or proxy that accepts and closes at once) keeps exponential backoff
             // (1, 2, 4, 8, 16 seconds) instead of hammering the server every second.
-            if let openedAt, Self.shouldResetBackoff(aliveFor: openedAt.duration(to: .now)) { backoffSeconds = 1 }
+            if survivedHealthy { backoffSeconds = 1 }
             if backoffResetRequested {
                 backoffResetRequested = false
                 backoffSeconds = 1
+                consecutiveRolloutFastReconnects = 0
             }
             let delay = backoffSeconds
             backoffSeconds = Self.nextBackoffSeconds(after: backoffSeconds)
             if await sleepBackoff(delay) {
                 // `resume()` cut the sleep short: connect now and start over from 1 s.
                 backoffSeconds = 1
+                consecutiveRolloutFastReconnects = 0
             }
         }
 
+        cancelSilentDisconnectTimer()
         continuation.finish()
     }
 
@@ -573,7 +739,18 @@ public actor HappyClawWebSocketClient {
     /// condition then stops.
     private func sleepBackoff(_ seconds: UInt64) async -> Bool {
         let handler = sleepHandler
-        let sleeper = Task { try await handler(seconds) }
+        return await runCancellableReconnectSleep { try await handler(seconds) }
+    }
+
+    private func sleepFastReconnect(_ duration: Duration) async -> Bool {
+        let handler = fastReconnectSleepHandler
+        return await runCancellableReconnectSleep { try await handler(duration) }
+    }
+
+    private func runCancellableReconnectSleep(
+        _ operation: @escaping @Sendable () async throws -> Void
+    ) async -> Bool {
+        let sleeper = Task { try await operation() }
         backoffSleepTask = sleeper
         await withTaskCancellationHandler {
             _ = try? await sleeper.value

@@ -238,22 +238,126 @@ public struct WorkflowRunSnapshot: Codable, Sendable, Equatable, Identifiable {
 
 // MARK: - APNs Push Registration Models
 
+public struct APNsRegisteredDevice: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { "\(deviceTokenPreview)|\(bundleId)|\(platform)|\(environment)" }
+    public let deviceTokenPreview: String
+    public let bundleId: String
+    public let environment: String
+    public let platform: String
+    public let createdAt: String?
+    public let lastSuccessAt: String?
+
+    public init(
+        deviceTokenPreview: String = "", bundleId: String = "", environment: String = "",
+        platform: String = "ios", createdAt: String? = nil, lastSuccessAt: String? = nil
+    ) {
+        self.deviceTokenPreview = deviceTokenPreview
+        self.bundleId = bundleId
+        self.environment = environment
+        self.platform = platform
+        self.createdAt = createdAt
+        self.lastSuccessAt = lastSuccessAt
+    }
+
+    private enum SnakeKeys: String, CodingKey {
+        case device_token_preview, bundle_id, created_at, last_success_at
+    }
+
+    public init(from decoder: Decoder) throws {
+        let keys = try decoder.container(keyedBy: CodingKeys.self)
+        let snake = try decoder.container(keyedBy: SnakeKeys.self)
+        deviceTokenPreview = (try? snake.decode(String.self, forKey: .device_token_preview))
+            ?? (try? keys.decode(String.self, forKey: .deviceTokenPreview)) ?? ""
+        bundleId = (try? snake.decode(String.self, forKey: .bundle_id))
+            ?? (try? keys.decode(String.self, forKey: .bundleId)) ?? ""
+        guard !deviceTokenPreview.isEmpty || !bundleId.isEmpty else {
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: decoder.codingPath, debugDescription: "APNs device lacks a token preview and bundle ID"
+            ))
+        }
+        environment = (try? keys.decode(String.self, forKey: .environment)) ?? ""
+        platform = (try? keys.decode(String.self, forKey: .platform)) ?? "ios"
+        createdAt = (try? snake.decode(String.self, forKey: .created_at))
+            ?? (try? keys.decode(String.self, forKey: .createdAt))
+        lastSuccessAt = (try? snake.decode(String.self, forKey: .last_success_at))
+            ?? (try? keys.decode(String.self, forKey: .lastSuccessAt))
+    }
+}
+
+public struct APNsServerStatus: Codable, Sendable, Equatable {
+    public let available: Bool
+    public let mode: String?
+    public let hidePreview: Bool
+    /// A missing policy on older direct channels is not evidence that previews are visible.
+    public let reportsPreviewPolicy: Bool
+    public let deviceCount: Int
+    public let devices: [APNsRegisteredDevice]
+
+    public init(
+        available: Bool, mode: String? = nil, hidePreview: Bool? = nil,
+        deviceCount: Int? = nil, devices: [APNsRegisteredDevice] = []
+    ) {
+        self.available = available
+        self.mode = mode
+        self.hidePreview = hidePreview ?? false
+        self.reportsPreviewPolicy = hidePreview != nil
+        self.deviceCount = deviceCount ?? devices.count
+        self.devices = devices
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case available, mode, hidePreview, deviceCount, devices
+    }
+    private enum SnakeKeys: String, CodingKey {
+        case hide_preview, device_count
+    }
+
+    public init(from decoder: Decoder) throws {
+        let keys = try decoder.container(keyedBy: CodingKeys.self)
+        let snake = try decoder.container(keyedBy: SnakeKeys.self)
+        self.init(
+            available: (try? keys.decode(Bool.self, forKey: .available)) ?? false,
+            mode: try? keys.decode(String.self, forKey: .mode),
+            hidePreview: (try? snake.decode(Bool.self, forKey: .hide_preview))
+                ?? (try? keys.decode(Bool.self, forKey: .hidePreview)),
+            deviceCount: (try? snake.decode(Int.self, forKey: .device_count))
+                ?? (try? keys.decode(Int.self, forKey: .deviceCount)),
+            devices: (try? keys.decode(ResilientArray<APNsRegisteredDevice>.self, forKey: .devices))?.elements ?? []
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var keys = encoder.container(keyedBy: CodingKeys.self)
+        try keys.encode(available, forKey: .available)
+        try keys.encodeIfPresent(mode, forKey: .mode)
+        if reportsPreviewPolicy { try keys.encode(hidePreview, forKey: .hidePreview) }
+        try keys.encode(deviceCount, forKey: .deviceCount)
+        try keys.encode(devices, forKey: .devices)
+    }
+}
+
 public struct APNsRegistrationResult: Sendable, Equatable {
     public let serverAccepted: Bool
     /// `false` when the server saved the token but has no APNs credentials/relay configured yet.
     public let serverConfigured: Bool?
     public let mode: String?
+    public let hidePreview: Bool?
+    public let replacedPreviousAccount: Bool?
     public let message: String
 
     public init(
         serverAccepted: Bool,
         serverConfigured: Bool? = nil,
         mode: String? = nil,
+        hidePreview: Bool? = nil,
+        replacedPreviousAccount: Bool? = nil,
         message: String
     ) {
         self.serverAccepted = serverAccepted
         self.serverConfigured = serverConfigured
         self.mode = mode
+        self.hidePreview = hidePreview
+        self.replacedPreviousAccount = replacedPreviousAccount
         self.message = message
     }
 }
@@ -315,10 +419,22 @@ extension HappyClawAPIClient {
         return (user, token)
     }
 
+    public func getAPNsStatus() async throws -> APNsServerStatus? {
+        do {
+            let status: APNsServerStatus = try await request(
+                "GET", path: "/api/push/apns/status", extraHeaders: ["Cache-Control": "no-cache"]
+            )
+            return status
+        } catch let error as HappyClawAPIError where Self.isRouteMissing(error) {
+            return nil
+        }
+    }
+
     public func registerAPNsDeviceToken(
         _ deviceTokenHex: String,
         bundleId: String = "io.happyclaw.ios",
-        environment: String = "production"
+        environment: String = "production",
+        platform: String = "ios"
     ) async -> APNsRegistrationResult {
         struct RegisterBody: Encodable {
             let device_token: String
@@ -330,6 +446,10 @@ extension HappyClawAPIClient {
             let success: Bool?
             let configured: Bool?
             let mode: String?
+            let hide_preview: Bool?
+            let replaced_previous_account: Bool?
+            let hidePreview: Bool?
+            let replacedPreviousAccount: Bool?
         }
         do {
             let response: RegisterResponse = try await request(
@@ -338,29 +458,35 @@ extension HappyClawAPIClient {
                 body: RegisterBody(
                     device_token: deviceTokenHex,
                     bundle_id: bundleId,
-                    platform: "ios",
+                    platform: platform,
                     environment: environment
                 )
             )
-            if response.configured == false {
+            let hidePreview = response.hide_preview ?? response.hidePreview
+            let replaced = response.replaced_previous_account ?? response.replacedPreviousAccount
+            if response.success == false {
                 return APNsRegistrationResult(
-                    serverAccepted: true,
-                    serverConfigured: false,
-                    mode: response.mode,
-                    message: "设备令牌已保存，但服务端尚未配置 APNs 密钥（需设置 APNS_KEY_PATH / APNS_KEY_ID / APNS_TEAM_ID 或 APNS_RELAY_URL）"
+                    serverAccepted: false, serverConfigured: response.configured, mode: response.mode,
+                    hidePreview: hidePreview, replacedPreviousAccount: replaced,
+                    message: "服务端拒绝了 APNs 设备令牌注册，请重新同步。"
                 )
             }
             let modeSuffix = response.mode.map { "（\($0)）" } ?? ""
+            let message = response.configured == false
+                ? "设备令牌已保存，但服务端尚未配置 APNs 密钥（需设置 APNS_KEY_PATH / APNS_KEY_ID / APNS_TEAM_ID 或 APNS_RELAY_URL）"
+                : "APNs 设备令牌已注册到服务端\(modeSuffix)"
             return APNsRegistrationResult(
                 serverAccepted: true,
                 serverConfigured: response.configured,
                 mode: response.mode,
-                message: "APNs 设备令牌已注册到服务端\(modeSuffix)"
+                hidePreview: hidePreview,
+                replacedPreviousAccount: replaced,
+                message: message + (replaced == true ? "（已从旧账号改绑至当前账号）" : "")
             )
         } catch let HappyClawAPIError.serverError(status, _, _, _, _) where status == 404 || status == 405 {
             return APNsRegistrationResult(
                 serverAccepted: false,
-                message: "iOS 已获取 APNs 令牌；当前服务端尚未启用 /api/push/apns/register 路由"
+                message: "设备已获取 APNs 令牌；当前服务端尚未启用 /api/push/apns/register 路由"
             )
         } catch {
             return APNsRegistrationResult(

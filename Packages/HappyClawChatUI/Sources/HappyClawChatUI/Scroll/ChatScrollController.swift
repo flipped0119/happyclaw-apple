@@ -27,6 +27,10 @@ public final class ChatScrollController {
     /// How many times the engine was asked to re-materialize a blank viewport.
     public private(set) var rebuildCount = 0
     public func noteRebuild() { rebuildCount += 1 }
+    public func noteUnseenMessages(_ count: Int) {
+        hasUnseenBottomContent = true
+        unseenCount += count
+    }
     /// Bumped by every user or placement intent and every mount; stale page loads check it.
     public var intentEpoch = 0
     /// How to land once a remounting engine reports its new surface for the same session.
@@ -49,7 +53,16 @@ public final class ChatScrollController {
     @ObservationIgnored public private(set) var isProgrammaticJump = false
     @ObservationIgnored public private(set) var hasSettledInitialScroll = false
     @ObservationIgnored public var lastSeenTailId: String?
+    @ObservationIgnored public var lastSeenTailSendKey: String?
+    /// Tracks streaming transitions so the terminal message landing right as a stream finishes
+    /// settles without a 300ms animation fighting `streamingChanged(false)` (GH #316).
+    @ObservationIgnored public var wasStreaming = false
+    @ObservationIgnored public var suppressNextTailAnimation = false
+    @ObservationIgnored public var suppressTailAnimationTask: Task<Void, Never>?
+    public static let streamEndAnimationSuppressionMs = 600
     @ObservationIgnored public private(set) var isUserScrolling = false
+    /// Observable scroll-activity gate read only by leaf user-bubble text selection modifiers.
+    @ObservationIgnored public let selectionGate = ChatScrollSelectionGate()
     @ObservationIgnored public var repinBudget = HCChatScrollPolicy.BottomRepinBudget()
     @ObservationIgnored public var repinToken: UInt64 = 0
     @ObservationIgnored public var repinTask: Task<Void, Never>?
@@ -182,6 +195,7 @@ public final class ChatScrollController {
                 rememberAnchor(sessionKey: key, messages: environment.messagesForSession(key))
                 mountedSessionKey = nil
             }
+            selectionGate.reset()
             cancelAll()
         case let .messagesArrived(oldTailId, newTailId):
             messagesArrived(oldTailId: oldTailId, newTailId: newTailId)
@@ -195,15 +209,27 @@ public final class ChatScrollController {
                 hasUnseenBottomContent = true
             }
         case let .streamingChanged(streaming):
+            if streaming {
+                wasStreaming = true
+                clearSuppressNextTailAnimation()
+            } else {
+                if wasStreaming { armSuppressNextTailAnimation() }
+                wasStreaming = false
+            }
             guard followLatch.isFollowing, !isUserScrolling else { return }
             // Clear an exhausted re-pin budget when the stream ends and land flush, so a long
-            // reply cannot finish parked slightly short of the bottom.
-            if !streaming { repinBudget.reset() }
+            // reply cannot finish parked slightly short of the bottom. Only skip when already flush
+            // on stream END (on stream START SwiftUI may not have reported the new live row yet).
+            if !streaming {
+                repinBudget.reset()
+                if let dist = adapter?.distanceFromBottom, dist <= 0.5 { return }
+            }
             adapter?.scrollToBottom(animated: false)
         case .userRequestedBottom:
             userRequestedBottom()
         case .sceneEnteredBackground:
             rememberCurrentAnchor()
+            selectionGate.reset()
             cancelVerification()
             arbitrator.resetForSessionOrBackground()
             gate.didEnterBackground()
@@ -234,6 +260,7 @@ public final class ChatScrollController {
             if sessionKey == mountedSessionKey {
                 // The surface a recovery rebuild remounted: same session, so the rebuild budget,
                 // the recovery window and any foreground verification carry over.
+                selectionGate.reset()
                 adapter?.resetMeasurements()
                 landAfterRebuild(reanchor: pending == .anchor)
                 return
@@ -259,107 +286,16 @@ public final class ChatScrollController {
         isFarFromBottom = false
         isWithinReArmOfBottom = true
         isUserScrolling = false
+        selectionGate.reset()
         repinBudget.reset()
         hasUnseenBottomContent = false
         unseenCount = 0
         hasSettledInitialScroll = false
-        lastSeenTailId = environment.messages().last?.id
-    }
-
-    // MARK: - Content
-
-    public func userRequestedBottom() {
-        // An explicit "take me to the newest message": a restore still landing on the remembered
-        // row must not pull the list back up afterwards.
-        cancelAll()
-        markFollowingBottom()
-        clearCurrentAnchor()
-        let messages = environment.messages()
-        let tailId = messages.last?.id
-        let behavior = HCChatScrollPolicy.resolveBottomScroll(
-            hasMessages: !messages.isEmpty,
-            hasSettledInitialScroll: hasSettledInitialScroll,
-            previousTailId: lastSeenTailId,
-            newTailId: tailId
-        )
-        lastSeenTailId = tailId
-        switch behavior {
-        case .ignore:
-            break
-        case .settleWithoutAnimation:
-            settleInitialScrollToBottom()
-        case .animateToBottom:
-            adapter?.scrollToBottom(animated: !environment.reduceMotion())
-        }
-    }
-
-    public func placementRequested() {
-        // The mount owns the first placement of a newly selected session; SwiftUI may deliver
-        // this event before it in the same update.
-        guard placement.acceptsEvents(forActiveSession: environment.activeSessionKey()) else { return }
-        let messages = environment.messages()
-        switch HCChatScrollPolicy.resolvePlacementRequest(
-            hasMessages: !messages.isEmpty,
-            hasSettledInitialScroll: hasSettledInitialScroll,
-            isFollowingBottom: followLatch.isFollowing
-        ) {
-        case .ignore:
-            break
-        case .applyInitialPlacement:
-            lastSeenTailId = messages.last?.id
-            perform(.initial)
-        case .followBottom:
-            let tailId = messages.last?.id
-            if tailId != lastSeenTailId {
-                lastSeenTailId = tailId
-                adapter?.scrollToBottom(animated: !environment.reduceMotion() && !environment.isStreaming())
-            }
-        }
-    }
-
-    public func messagesArrived(oldTailId: String?, newTailId: String?) {
-        guard placement.acceptsEvents(forActiveSession: environment.activeSessionKey()) else { return }
-        guard let newTailId else {
-            lastSeenTailId = nil
-            return
-        }
-        let messages = environment.messages()
-        let behavior = HCChatScrollPolicy.resolveBottomScroll(
-            hasMessages: !messages.isEmpty,
-            hasSettledInitialScroll: hasSettledInitialScroll,
-            previousTailId: oldTailId,
-            newTailId: newTailId
-        )
-        let appended = HCUnseenMessageCounter.appendedCount(previousTailId: lastSeenTailId, messages: messages)
-        lastSeenTailId = newTailId
-        switch behavior {
-        case .ignore:
-            break
-        case .settleWithoutAnimation:
-            // Already landed and following the newest message: stay there. Re-applying a
-            // remembered anchor here would pull a reader at the bottom back into history.
-            let wasSettled = hasSettledInitialScroll
-            let wasFollowing = followLatch.isFollowing
-            markFollowingBottom()
-            switch HCChatScrollPolicy.resolveContentArrivalLanding(
-                hasSettledInitialScroll: wasSettled,
-                isFollowingBottom: wasFollowing
-            ) {
-            case .stayAtBottom:
-                cancelPlacementWork(keepVerification: true)
-                settleInitialScrollToBottom()
-            case .applyInitialPlacement:
-                perform(.initial)
-            }
-        case .animateToBottom:
-            if followLatch.isFollowing {
-                // Land without animation during streaming so bottom-pin stays active without 300ms bounce.
-                adapter?.scrollToBottom(animated: !environment.reduceMotion() && !environment.isStreaming())
-            } else if appended > 0 {
-                hasUnseenBottomContent = true
-                unseenCount += appended
-            }
-        }
+        let tail = environment.messages().last
+        lastSeenTailId = tail?.id
+        lastSeenTailSendKey = tail?.sendKey
+        wasStreaming = environment.isStreaming()
+        clearSuppressNextTailAnimation()
     }
 
     // MARK: - User scrolling and geometry
@@ -371,6 +307,7 @@ public final class ChatScrollController {
         from oldPhase: HCChatScrollPolicy.ScrollPhaseKind,
         to newPhase: HCChatScrollPolicy.ScrollPhaseKind
     ) {
+        selectionGate.update(scrollPhase: newPhase)
         let result = HCChatScrollPolicy.resolveUserScrollPhase(
             wasUserScrolling: isUserScrolling,
             oldPhase: oldPhase,
@@ -738,36 +675,5 @@ public final class ChatScrollController {
         if followLatch != next.followLatch { followLatch = next.followLatch }
         if isNearBottom != next.isNearBottom { isNearBottom = next.isNearBottom }
         if next.clearsUnseenBottomContent { hasUnseenBottomContent = false }
-    }
-
-    // MARK: - Read anchors
-
-    public func rememberAnchor(sessionKey: String?, messages: [ChatMessage]) {
-        guard let sessionKey, !messages.isEmpty else { return }
-        switch HCChatScrollPolicy.anchorToRemember(
-            isFollowingBottom: followLatch.isFollowing,
-            topVisibleMessageId: adapter?.topVisibleId(in: messages),
-            isRestoringAnchor: placement.isRestoringAnchor
-        ) {
-        case .keep:
-            break
-        case .clear:
-            environment.rememberAnchor(nil, sessionKey)
-        case let .set(messageId):
-            environment.rememberAnchor(messageId, sessionKey)
-        }
-    }
-
-    public func rememberCurrentAnchor() {
-        guard let key = HCChatScrollPolicy.anchorPersistenceTarget(
-            mountedSurfaceSessionKey: mountedSessionKey,
-            activeSessionKey: environment.activeSessionKey()
-        ) else { return }
-        rememberAnchor(sessionKey: key, messages: environment.messages())
-    }
-
-    public func clearCurrentAnchor() {
-        guard let key = environment.activeSessionKey() else { return }
-        environment.rememberAnchor(nil, key)
     }
 }

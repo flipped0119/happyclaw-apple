@@ -5,13 +5,6 @@ import Foundation
 /// flash raw markers and jump line wraps when the closing characters arrive. Only used for the
 /// open block while streaming; settled replies always render the exact persisted text.
 public enum MarkdownStreamingTailRepair {
-    private static let partialImageRegex = try? NSRegularExpression(
-        pattern: #"(^|[^\\])!\[[^\]\[`\n]*(?:\](?:\([^()\s`]*)?)?$"#
-    )
-    private static let partialLinkRegex = try? NSRegularExpression(
-        pattern: #"(^|[^!\\])\[([^\]\[`\n]*)\]\([^()\s`]*$"#
-    )
-
     public static func repair(_ raw: String) -> String {
         guard !raw.isEmpty, !raw.hasSuffix("\n") else { return raw }
         guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return raw }
@@ -23,26 +16,267 @@ public enum MarkdownStreamingTailRepair {
             return codeRepaired
         }
 
-        // 2. Hide half-typed trailing image `![alt](partial` and reveal link label for
-        //    `[label](partial` on the trailing line (skipping escaped openers).
-        var text = raw
-        if text.contains("![") || text.contains("](") {
-            let lineStart = text.lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
-            var tail = String(text[lineStart...])
-            if let imgRe = partialImageRegex {
-                let range = NSRange(tail.startIndex..., in: tail)
-                tail = imgRe.stringByReplacingMatches(in: tail, range: range, withTemplate: "$1")
-            }
-            if let linkRe = partialLinkRegex {
-                let range = NSRange(tail.startIndex..., in: tail)
-                tail = linkRe.stringByReplacingMatches(in: tail, range: range, withTemplate: "$1$2")
-            }
-            text = String(text[..<lineStart]) + tail
-        }
+        // 2. Stabilize unfinished trailing Markdown images (`![alt](partial`, `![alt`), links
+        //    (`[label](partial`, `[label](url_(nested`, `[label](url "title`, `[label]`, `[partial`),
+        //    and angle-bracket autolinks (`<https://partial`) on the trailing line outside inline code.
+        let text = repairTrailingUnclosedLinksAndImages(raw)
 
         // 3. Balance trailing `**` and `~~` across the full block with a single LIFO stack so
         //    cross-soft-newline spans stay intact and nested delimiters close in reverse order.
         return balanceTrailingEmphasis(text)
+    }
+
+    /// Holds back unfinished trailing links/images/autolinks on the last line of a streaming block
+    /// so partially received URLs or brackets render as plain text instead of flickering links or
+    /// jumping line wraps while tokens arrive.
+    private static func repairTrailingUnclosedLinksAndImages(_ text: String) -> String {
+        guard text.contains("[") || text.contains("<") else { return text }
+        let chars = Array(text)
+        let n = chars.count
+        let lineStart = chars.lastIndex(of: "\n").map { $0 + 1 } ?? 0
+        var i = 0
+
+        while i < n {
+            let ch = chars[i]
+            if ch == "\\", i + 1 < n {
+                i += 2
+                continue
+            }
+            if ch == "`" {
+                var runEnd = i
+                while runEnd < n, chars[runEnd] == "`" { runEnd += 1 }
+                let len = runEnd - i
+                var scan = runEnd
+                var closeEnd: Int?
+                while scan < n {
+                    if chars[scan] == "`" {
+                        var end = scan
+                        while end < n, chars[end] == "`" { end += 1 }
+                        if end - scan == len { closeEnd = end; break }
+                        scan = end
+                    } else {
+                        scan += 1
+                    }
+                }
+                i = closeEnd ?? runEnd
+                continue
+            }
+
+            if i < lineStart {
+                i += 1
+                continue
+            }
+
+            // Unclosed angle-bracket autolink at the trailing edge (`<h`, `<https://exam`),
+            // gated on a leading word boundary so generics like `List<H` or `x<h` never flicker.
+            if ch == "<", canStartStreamingAutolink(at: i, lineStart: lineStart, in: chars) {
+                let tailSlice = chars[(i + 1)..<n]
+                if !tailSlice.contains(">"), !tailSlice.contains(where: \.isWhitespace) {
+                    let body = String(tailSlice).lowercased()
+                    if !body.isEmpty, isPartialHTTPAutolink(body) {
+                        return String(chars[..<i])
+                    }
+                }
+                i += 1
+                continue
+            }
+
+            let isImage = ch == "!" && i + 1 < n && chars[i + 1] == "["
+            if isImage || ch == "[" {
+                let bracketStart = isImage ? i + 1 : i
+                var scan = bracketStart + 1
+                var closeBracket: Int?
+                var nestedDepth = 0
+
+                while scan < n {
+                    let c = chars[scan]
+                    if c == "\\", scan + 1 < n {
+                        scan += 2
+                        continue
+                    }
+                    if c == "`" {
+                        var runEnd = scan
+                        while runEnd < n, chars[runEnd] == "`" { runEnd += 1 }
+                        let len = runEnd - scan
+                        var codeScan = runEnd
+                        var codeClose: Int?
+                        while codeScan < n {
+                            if chars[codeScan] == "`" {
+                                var end = codeScan
+                                while end < n, chars[end] == "`" { end += 1 }
+                                if end - codeScan == len { codeClose = end; break }
+                                codeScan = end
+                            } else {
+                                codeScan += 1
+                            }
+                        }
+                        scan = codeClose ?? runEnd
+                        continue
+                    }
+                    if c == "[" {
+                        nestedDepth += 1
+                    } else if c == "]" {
+                        if nestedDepth == 0 {
+                            closeBracket = scan
+                            break
+                        }
+                        nestedDepth -= 1
+                    }
+                    scan += 1
+                }
+
+                if let closeBracket {
+                    let label = String(chars[(bracketStart + 1)..<closeBracket])
+                    if closeBracket + 1 < n, chars[closeBracket + 1] == "(" {
+                        // Scan for matching `)` respecting balanced nested parens, `<...>` destinations,
+                        // and CommonMark link titles (`"..."` / `'...'` only after separating whitespace).
+                        var k = closeBracket + 2
+                        var parenDepth = 1
+                        var inAngleDestination = false
+                        var inDoubleQuote = false
+                        var inSingleQuote = false
+                        var seenNonWhitespaceInDest = false
+                        var prevWasWhitespace = false
+                        while k < n, parenDepth > 0 {
+                            let c = chars[k]
+                            if c == "\\", k + 1 < n {
+                                k += 2
+                                prevWasWhitespace = false
+                                seenNonWhitespaceInDest = true
+                                continue
+                            }
+                            if inAngleDestination {
+                                if c == ">" { inAngleDestination = false }
+                                k += 1
+                                prevWasWhitespace = false
+                                continue
+                            }
+                            if inDoubleQuote {
+                                if c == "\"" { inDoubleQuote = false }
+                                k += 1
+                                prevWasWhitespace = false
+                                continue
+                            }
+                            if inSingleQuote {
+                                if c == "'" { inSingleQuote = false }
+                                k += 1
+                                prevWasWhitespace = false
+                                continue
+                            }
+                            if c == "<", !seenNonWhitespaceInDest {
+                                inAngleDestination = true
+                                seenNonWhitespaceInDest = true
+                                prevWasWhitespace = false
+                            } else if c == "\"", seenNonWhitespaceInDest, prevWasWhitespace {
+                                inDoubleQuote = true
+                                prevWasWhitespace = false
+                            } else if c == "'", seenNonWhitespaceInDest, prevWasWhitespace {
+                                inSingleQuote = true
+                                prevWasWhitespace = false
+                            } else if c == "(" {
+                                parenDepth += 1
+                                seenNonWhitespaceInDest = true
+                                prevWasWhitespace = false
+                            } else if c == ")" {
+                                parenDepth -= 1
+                                if parenDepth == 0 {
+                                    k += 1
+                                    break
+                                }
+                                prevWasWhitespace = false
+                            } else {
+                                if c.isWhitespace {
+                                    prevWasWhitespace = true
+                                } else {
+                                    seenNonWhitespaceInDest = true
+                                    prevWasWhitespace = false
+                                }
+                            }
+                            k += 1
+                        }
+                        if parenDepth == 0 {
+                            // Closed `[label](url)` or `![alt](src)` — keep intact and continue scanning.
+                            i = k
+                            continue
+                        }
+                        // Unclosed `[label](partial...` or `![alt](partial...` at trailing edge.
+                        return isImage ? String(chars[..<i]) : String(chars[..<i]) + label
+                    } else if closeBracket + 1 == n {
+                        // Line ends right on `]`: may be about to receive `(url)` on the next token.
+                        if isImage {
+                            return String(chars[..<i])
+                        }
+                        if canStartStreamingLink(at: i, lineStart: lineStart, in: chars),
+                           !isTaskCheckboxLabel(label), !label.isEmpty {
+                            return String(chars[..<i]) + label
+                        }
+                        return text
+                    } else {
+                        i = closeBracket + 1
+                        continue
+                    }
+                } else {
+                    // No closing `]` before end of line: `![partial` or `[partial`.
+                    if isImage {
+                        return String(chars[..<i])
+                    }
+                    if canStartStreamingLink(at: i, lineStart: lineStart, in: chars) {
+                        let label = String(chars[(bracketStart + 1)..<n])
+                        return label.isEmpty ? String(chars[..<i]) : String(chars[..<i]) + label
+                    }
+                    i += 1
+                    continue
+                }
+            }
+
+            i += 1
+        }
+
+        return text
+    }
+
+    private static func canStartStreamingAutolink(at index: Int, lineStart: Int, in chars: [Character]) -> Bool {
+        guard index > lineStart else { return true }
+        let prev = chars[index - 1]
+        if prev == "\\" { return false }
+        if prev.isASCII && (prev.isLetter || prev.isNumber || prev == "_" || prev == ">" || prev == ")" || prev == "]") {
+            return false
+        }
+        return true
+    }
+
+    private static func isPartialHTTPAutolink(_ body: String) -> Bool {
+        if "https://".hasPrefix(body) || "http://".hasPrefix(body) {
+            return true
+        }
+        return body.hasPrefix("https://") || body.hasPrefix("http://")
+    }
+
+    private static func isTaskCheckboxLabel(_ label: String) -> Bool {
+        label == " " || label == "x" || label == "X"
+    }
+
+    private static func canStartStreamingLink(at index: Int, lineStart: Int, in chars: [Character]) -> Bool {
+        // Never interfere with task list checkboxes (`- [ ]`, `* [x`, `+ [`).
+        var prefixStart = lineStart
+        while prefixStart < index, chars[prefixStart] == " " || chars[prefixStart] == "\t" {
+            prefixStart += 1
+        }
+        if index - prefixStart == 2 {
+            let marker = chars[prefixStart]
+            let sep = chars[prefixStart + 1]
+            if (marker == "-" || marker == "*" || marker == "+" || marker == "•"), (sep == " " || sep == "\t") {
+                return false
+            }
+        }
+        guard index > lineStart else { return true }
+        let prev = chars[index - 1]
+        if prev == "\\" || prev == "!" { return false }
+        // Protect code-style indexing like `arr[0`, `dict["k`, `foo()[0`, `obj.prop[i`.
+        if prev.isASCII && (prev.isLetter || prev.isNumber || prev == "_" || prev == "]" || prev == ")" || prev == ".") {
+            return false
+        }
+        return true
     }
 
     /// Returns a repaired string if `text` ends inside an unclosed inline code span (`nil` when

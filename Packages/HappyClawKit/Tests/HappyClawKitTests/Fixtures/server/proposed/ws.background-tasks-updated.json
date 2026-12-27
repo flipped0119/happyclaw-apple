@@ -1,0 +1,25 @@
+{
+  "_source": "PROPOSED / FORWARD-LOOKING CONTRACT (flipped0119/happyclaw feat/background-tasks-panel 32968835): WS background_tasks_updated frame (src/web.ts broadcastBackgroundTasksUpdate + src/types.ts)",
+  "type": "background_tasks_updated",
+  "chatJid": "web:home",
+  "agentId": "main",
+  "tasks": [
+    {
+      "id": "task-bash-01",
+      "taskType": "local_bash",
+      "title": "npm test -- --run",
+      "command": "npm test -- --run",
+      "status": "running",
+      "startedAt": 1766700000000,
+      "updatedAt": 1766700012000,
+      "summary": "正在执行测试套件",
+      "hasOutputFile": true,
+      "lastToolName": "Bash",
+      "usage": {
+        "totalTokens": 1280,
+        "toolUses": 2,
+        "durationMs": 12000
+      }
+    }
+  ]
+}

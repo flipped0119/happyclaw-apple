@@ -445,6 +445,10 @@ public struct MarkdownImageLightboxView: View {
 public struct MarkdownImageGalleryView: View, Equatable {
     public let blocks: [MarkdownBlock]
 
+    public init(blocks: [MarkdownBlock]) {
+        self.blocks = blocks
+    }
+
     public nonisolated static func == (lhs: MarkdownImageGalleryView, rhs: MarkdownImageGalleryView) -> Bool {
         lhs.blocks == rhs.blocks
     }

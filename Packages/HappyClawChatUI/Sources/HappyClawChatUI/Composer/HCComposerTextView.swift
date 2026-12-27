@@ -260,13 +260,21 @@ public final class HCComposerCompositionCommitter {
     public init() {}
 
     public func commit() {
-        guard let view, view.markedTextRange != nil else { return }
-        view.unmarkText()
-        view.coordinator?.textViewDidChange(view)
+        guard let view else { return }
+        let hadMarked = view.markedTextRange != nil
+        if hadMarked {
+            view.unmarkText()
+        }
+        if hadMarked || (view.text ?? "") != (view.coordinator?.parent.text ?? "") {
+            view.coordinator?.textViewDidChange(view)
+        }
     }
 }
 
 public final class HCComposerUITextView: UITextView {
+    /// Tracks whether the real composer has mounted so idle launch prewarm can skip offscreen TextKit init.
+    @MainActor public private(set) static var hasBeenInstantiated = false
+
     public weak var coordinator: HCComposerTextView.Coordinator?
     public let placeholderLabel = UILabel()
     public var placeholderTop: NSLayoutConstraint?
@@ -275,6 +283,7 @@ public final class HCComposerUITextView: UITextView {
 
     public override init(frame: CGRect, textContainer: NSTextContainer?) {
         super.init(frame: frame, textContainer: textContainer)
+        Self.hasBeenInstantiated = true
         placeholderLabel.font = .preferredFont(forTextStyle: .body)
         placeholderLabel.adjustsFontForContentSizeCategory = true
         placeholderLabel.numberOfLines = 1

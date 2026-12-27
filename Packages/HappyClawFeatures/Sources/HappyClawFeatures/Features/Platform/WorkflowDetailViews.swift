@@ -7,12 +7,15 @@ struct WorkItemDetailView: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     let original: WorkItem
+    var onSelectSession: (() -> Void)? = nil
     @State private var action: Bool?
 
     var body: some View {
         let account = scene.accountSession
         let item = account?.workItemsStore.detailsByID[original.id] ?? original
-        let presentation = WorkItemPolicy.presentation(for: item)
+        let recentMessages = account?.workItemsStore.recentMessagesByID[item.id] ?? []
+        let presentation = account?.workItemsStore.presentation(for: item) ?? WorkItemPolicy.presentation(for: item)
+        let missingEvidence = WorkItemPolicy.isMissingEvidence(item)
         let workspaceJid = item.workspaceJid?.trimmingCharacters(in: .whitespacesAndNewlines)
         let validWorkspaceJid = workspaceJid?.isEmpty == false ? workspaceJid : nil
         let rawWorkspaceName = item.workspaceName?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -29,13 +32,26 @@ struct WorkItemDetailView: View {
             if let error = account?.workItemsStore.detailErrors[item.id] {
                 Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
             }
+            if missingEvidence {
+                Section {
+                    WorkItemMissingEvidenceCallout()
+                }
+            }
+            if let question = item.attention?.trimmingCharacters(in: .whitespacesAndNewlines), !question.isEmpty {
+                Section("等待你回答") { Text(question).textSelection(.enabled) }
+            }
             Section("状态与归属") {
                 LabeledContent("状态") {
-                    HCStatusBadge(
-                        presentation.stageLabel,
-                        tone: WorkflowTaskCard.badgeTone(for: presentation.tone),
-                        showDot: presentation.showsActivityDot
-                    )
+                    HStack(spacing: 6) {
+                        if missingEvidence {
+                            HCStatusBadge("缺验证", tone: .warning)
+                        }
+                        HCStatusBadge(
+                            presentation.stageLabel,
+                            tone: WorkflowTaskCard.badgeTone(for: presentation.tone),
+                            showDot: presentation.showsActivityDot
+                        )
+                    }
                 }
                 if let workspaceName, !workspaceName.isEmpty {
                     LabeledContent("工作区", value: workspaceName)
@@ -53,10 +69,9 @@ struct WorkItemDetailView: View {
                     LabeledContent("结束时间", value: LocalDateTimeFormatter.string(from: endedAt))
                 }
             }
-            if let question = item.attention?.trimmingCharacters(in: .whitespacesAndNewlines), !question.isEmpty {
-                Section("等待你回答") { Text(question).textSelection(.enabled) }
-            }
             Section("结果摘要") { Text(item.summary ?? "暂无摘要").textSelection(.enabled) }
+            WorkItemDetailSectionsView(item: item, recentMessages: recentMessages)
+                .id(item.id)
             if let jid = validWorkspaceJid, hasExecutionSession || hasOriginSession {
                 Section("关联会话") {
                     if let sid = executionSessionId, !sid.isEmpty {
@@ -65,6 +80,7 @@ struct WorkItemDetailView: View {
                             systemImage: "bubble.left"
                         ) {
                             HCHaptics.light()
+                            onSelectSession?()
                             Task { await scene.selectSession(workspaceJid: jid, sessionId: sid, switchToChat: true) }
                         }
                         .frame(minHeight: 44)
@@ -72,6 +88,7 @@ struct WorkItemDetailView: View {
                     if let originSid = originSessionId, !originSid.isEmpty, originSid != executionSessionId {
                         Button("回到发起会话", systemImage: "arrow.uturn.backward.circle") {
                             HCHaptics.light()
+                            onSelectSession?()
                             Task { await scene.selectSession(workspaceJid: jid, sessionId: originSid, switchToChat: true) }
                         }
                         .frame(minHeight: 44)
