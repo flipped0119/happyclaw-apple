@@ -557,54 +557,8 @@ extension AppStore {
         }
     }
 
-    /// Explicitly load or retry model connections & selection for the active session/workspace.
-    /// Surfaces real errors instead of silently showing "暂无可用模型连接".
     public func loadActiveModelSelection(force: Bool = false, workspaceJid: String? = nil, sessionId: String? = nil) async {
-        let scope = taskScope
-        guard let client = apiClient else {
-            modelSelectionError = "尚未连接到服务器"
-            return
-        }
-        guard let wsJid = workspaceJid ?? selectedWorkspaceJid ?? workspaces.first?.jid else {
-            modelSelectionError = "请先选择工作区"
-            return
-        }
-        let sid = sessionId ?? (workspaceJid == nil ? selectedSessionId : nil)
-        let key = sid.map { SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: $0) }
-        if !force,
-           let key,
-           let existing = modelSelectionBySessionKey[key],
-           !existing.connections.isEmpty {
-            return
-        }
-        let busyRequest = beginBusy(\.isLoadingModelSelection)
-        modelSelectionError = nil
-        defer { endBusy(\.isLoadingModelSelection, request: busyRequest, scope: scope) }
-        do {
-            if let sid, let key {
-                let reqGen = modelSelectionRequestGenBySessionKey[key] ?? 0
-                let selection = try await client.fetchModelSelection(workspaceJid: wsJid, sessionId: sid)
-                guard scope.isActive, (modelSelectionRequestGenBySessionKey[key] ?? 0) == reqGen,
-                      sharedData.modelSelectionRollbackBySessionKey[key] == nil else { return }
-                applyModelSelectionState(selection, workspaceJid: wsJid, sessionKey: key)
-            } else {
-                let options = try await client.fetchModelOptions(workspaceJid: wsJid)
-                guard scope.isActive else { return }
-                modelOptionsByWorkspace[wsJid] = options
-            }
-        } catch {
-            guard scope.isActive else { return }
-            // Fall back to workspace-level model-options if session-level query failed (e.g. session not ready yet).
-            if let fallbackOptions = try? await client.fetchModelOptions(workspaceJid: wsJid),
-               !fallbackOptions.isEmpty {
-                guard scope.isActive else { return }
-                modelOptionsByWorkspace[wsJid] = fallbackOptions
-                modelSelectionError = nil
-            } else {
-                guard scope.isActive else { return }
-                modelSelectionError = error.localizedDescription
-            }
-        }
+        await SessionModelSelectionStore.bridged(to: self).loadActiveModelSelection(force: force, workspaceJid: workspaceJid, sessionId: sessionId)
     }
 
     public func loadOlderMessages(workspaceJid: String? = nil, sessionId: String? = nil) async {
@@ -745,87 +699,7 @@ extension AppStore {
 
     @discardableResult
     public func selectModel(_ option: ModelOptionItem, effort: String? = nil, workspaceJid: String? = nil, sessionId: String? = nil) async -> Bool {
-        let wasUpdating = isUpdatingModelSelection
-        let busyRequest = beginBusy(\.isUpdatingModelSelection)
-        modelUpdateError = nil
-        let scope = taskScope
-        defer { endBusy(\.isUpdatingModelSelection, request: busyRequest, scope: scope) }
-        guard option.usable else {
-            modelUpdateError = option.needsReauth ? "该 Codex 连接需要重新授权" : "当前连接暂不可用"
-            return false
-        }
-        guard let wsJid = workspaceJid ?? selectedWorkspaceJid, let sid = sessionId ?? selectedSessionId else { return false }
-        let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
-        let currentSelection = modelSelectionBySessionKey[key]
-        let currentSummary = modelSummaryBySessionKey[key] ?? SessionModelSummary(connectionName: "默认连接", model: "默认模型", effort: nil)
-        let previousEffort = effort ?? currentSelection?.effectiveEffort ?? currentSummary.effort
-        let chosenEffort = previousEffort.flatMap { option.efforts.contains($0) ? $0 : nil }
-            ?? (option.efforts.contains(option.defaultEffort ?? "") ? option.defaultEffort : option.efforts.first)
-        let effectiveName = option.isRelayPassthrough ? (option.provider ?? "中转站默认") : option.displayName
-        if wasUpdating, currentSummary.model == option.model,
-           currentSummary.modelConfigId == option.modelConfigId, currentSummary.effort == chosenEffort {
-            return false
-        }
-        let displayedSelection = modelSelectionBySessionKey[key]
-        let baseline = modelSelectionBaseline(for: key)
-        let previousSelection = baseline.selection
-        let previousSummary = baseline.summary
-
-        // Monotonic per-session generation token prevents out-of-order responses or stale failures
-        // from rolling back or overwriting a newer user selection during rapid switching (A -> B -> C).
-        let reqGen = (modelSelectionRequestGenBySessionKey[key] ?? 0) + 1
-        modelSelectionRequestGenBySessionKey[key] = reqGen
-        defer { finishModelSelectionMutation(sessionKey: key, request: reqGen, scope: scope) }
-
-        // Immediate optimistic update (0ms UI latency, eliminates frame drops while waiting for HTTP round-trip).
-        modelSummaryBySessionKey[key] = SessionModelSummary(
-            modelConfigId: option.modelConfigId,
-            connectionName: option.provider,
-            model: option.model.isEmpty ? effectiveName : option.model,
-            effort: chosenEffort,
-            isCustomSelection: true
-        )
-        if let base = displayedSelection {
-            modelSelectionBySessionKey[key] = SessionModelSelectionState(
-                selectedModelConfigId: option.modelConfigId,
-                selectedModel: option.model,
-                selectedEffort: chosenEffort,
-                defaultSource: base.defaultSource,
-                defaultModelConfigId: base.defaultModelConfigId,
-                defaultModel: base.defaultModel,
-                defaultEffort: base.defaultEffort,
-                defaultConnectionMissing: base.defaultConnectionMissing,
-                connections: base.connections,
-                options: base.options
-            )
-        }
-        guard let client = apiClient else {
-            modelSelectionBySessionKey[key] = previousSelection
-            modelSummaryBySessionKey[key] = previousSummary
-            modelUpdateError = "尚未连接服务器"
-            return false
-        }
-        do {
-            let updated = try await client.updateModelSelection(
-                workspaceJid: wsJid,
-                sessionId: sid,
-                modelConfigId: option.modelConfigId,
-                model: option.model,
-                effort: chosenEffort
-            )
-            guard scope.isActive, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
-            applyModelSelectionState(updated, workspaceJid: wsJid, sessionKey: key)
-            showToast("已切换至 \(effectiveName)")
-            return true
-        } catch {
-            guard scope.isActive, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
-            modelSelectionBySessionKey[key] = previousSelection
-            modelSummaryBySessionKey[key] = previousSummary
-            modelUpdateError = error.localizedDescription
-            chatError = error.localizedDescription
-            showToast("模型设置失败：\(error.localizedDescription)")
-            return false
-        }
+        await SessionModelSelectionStore.bridged(to: self).selectModel(option, effort: effort, workspaceJid: workspaceJid, sessionId: sessionId)
     }
 
     public func applyEffortTarget(
@@ -834,145 +708,17 @@ extension AppStore {
         workspaceJid: String? = nil,
         sessionId: String? = nil
     ) async {
-        if let siblingModel = target.targetModel,
-           let option = selection.options.first(where: {
-               $0.model == siblingModel && $0.modelConfigId == target.modelConfigId
-           }) {
-            await selectModel(option, effort: target.passEffort ? target.effort : nil, workspaceJid: workspaceJid, sessionId: sessionId)
-        } else {
-            await selectEffort(target.effort, workspaceJid: workspaceJid, sessionId: sessionId)
-        }
+        await SessionModelSelectionStore.bridged(to: self).applyEffortTarget(target, in: selection, workspaceJid: workspaceJid, sessionId: sessionId)
     }
 
     @discardableResult
     public func selectEffort(_ effort: String, workspaceJid: String? = nil, sessionId: String? = nil) async -> Bool {
-        let busyRequest = beginBusy(\.isUpdatingModelSelection)
-        modelUpdateError = nil
-        let scope = taskScope
-        defer { endBusy(\.isUpdatingModelSelection, request: busyRequest, scope: scope) }
-        guard let wsJid = workspaceJid ?? selectedWorkspaceJid, let sid = sessionId ?? selectedSessionId else { return false }
-        let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
-        let current = modelSelectionBySessionKey[key]
-        if current?.effectiveEffort == effort { return true }
-
-        let targetConfigId = current?.isCustomSelection == true
-            ? current?.selectedModelConfigId
-            : current?.defaultModelConfigId
-        let targetModel = current?.isCustomSelection == true
-            ? current?.selectedModel
-            : current?.defaultModel
-
-        let displayedSummary = modelSummaryBySessionKey[key]
-        let baseline = modelSelectionBaseline(for: key)
-        let previousSelection = baseline.selection
-        let previousSummary = baseline.summary
-
-        let reqGen = (modelSelectionRequestGenBySessionKey[key] ?? 0) + 1
-        modelSelectionRequestGenBySessionKey[key] = reqGen
-        defer { finishModelSelectionMutation(sessionKey: key, request: reqGen, scope: scope) }
-
-        // Immediate optimistic update so switching reasoning effort responds on the very next frame (120fps)
-        // without blocking on server round-trip or triggering unnecessary layout passes.
-        if let base = current {
-            modelSelectionBySessionKey[key] = SessionModelSelectionState(
-                selectedModelConfigId: targetConfigId,
-                selectedModel: targetModel,
-                selectedEffort: effort,
-                defaultSource: base.defaultSource,
-                defaultModelConfigId: base.defaultModelConfigId,
-                defaultModel: base.defaultModel,
-                defaultEffort: base.defaultEffort,
-                defaultConnectionMissing: base.defaultConnectionMissing,
-                connections: base.connections,
-                options: base.options
-            )
-        }
-        if let existing = displayedSummary {
-            modelSummaryBySessionKey[key] = SessionModelSummary(
-                modelConfigId: existing.modelConfigId,
-                connectionName: existing.connectionName,
-                model: existing.model,
-                effort: effort,
-                isCustomSelection: targetConfigId != nil
-            )
-        }
-
-        guard let client = apiClient else {
-            modelSelectionBySessionKey[key] = previousSelection
-            modelSummaryBySessionKey[key] = previousSummary
-            modelUpdateError = "尚未连接服务器"
-            return false
-        }
-        do {
-            let updated = try await client.updateModelSelection(
-                workspaceJid: wsJid,
-                sessionId: sid,
-                modelConfigId: targetConfigId,
-                model: targetModel,
-                effort: effort
-            )
-            guard scope.isActive, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
-            applyModelSelectionState(updated, workspaceJid: wsJid, sessionKey: key)
-            showToast("推理强度已切换为 \(effort)")
-            return true
-        } catch {
-            guard scope.isActive, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
-            modelSelectionBySessionKey[key] = previousSelection
-            modelSummaryBySessionKey[key] = previousSummary
-            modelUpdateError = error.localizedDescription
-            chatError = error.localizedDescription
-            showToast("切换推理强度失败：\(error.localizedDescription)")
-            return false
-        }
+        await SessionModelSelectionStore.bridged(to: self).selectEffort(effort, workspaceJid: workspaceJid, sessionId: sessionId)
     }
 
     @discardableResult
     public func resetModelToDefault(workspaceJid: String? = nil, sessionId: String? = nil) async -> Bool {
-        let busyRequest = beginBusy(\.isUpdatingModelSelection)
-        modelUpdateError = nil
-        let scope = taskScope
-        defer { endBusy(\.isUpdatingModelSelection, request: busyRequest, scope: scope) }
-        guard let wsJid = workspaceJid ?? selectedWorkspaceJid, let sid = sessionId ?? selectedSessionId else { return false }
-        let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
-        let baseline = modelSelectionBaseline(for: key)
-        let reqGen = (modelSelectionRequestGenBySessionKey[key] ?? 0) + 1
-        modelSelectionRequestGenBySessionKey[key] = reqGen
-        defer { finishModelSelectionMutation(sessionKey: key, request: reqGen, scope: scope) }
-        guard let client = apiClient else { modelUpdateError = "尚未连接服务器"; return false }
-        do {
-            let updated = try await client.updateModelSelection(
-                workspaceJid: wsJid,
-                sessionId: sid,
-                modelConfigId: nil,
-                model: nil,
-                effort: nil
-            )
-            guard scope.isActive, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
-            applyModelSelectionState(updated, workspaceJid: wsJid, sessionKey: key)
-            showToast("已恢复默认模型")
-            return true
-        } catch {
-            guard scope.isActive, modelSelectionRequestGenBySessionKey[key] == reqGen else { return false }
-            modelSelectionBySessionKey[key] = baseline.selection
-            modelSummaryBySessionKey[key] = baseline.summary
-            modelUpdateError = error.localizedDescription
-            showToast("模型设置失败：\(error.localizedDescription)")
-            return false
-        }
-    }
-
-    /// Concurrent optimistic writes share the last confirmed rollback point, rather
-    /// than treating an earlier unconfirmed choice as confirmed server state.
-    private func modelSelectionBaseline(for key: String) -> HCModelSelectionBaseline {
-        if let baseline = sharedData.modelSelectionRollbackBySessionKey[key] { return baseline }
-        let baseline = HCModelSelectionBaseline(selection: modelSelectionBySessionKey[key], summary: modelSummaryBySessionKey[key])
-        sharedData.modelSelectionRollbackBySessionKey[key] = baseline
-        return baseline
-    }
-
-    private func finishModelSelectionMutation(sessionKey: String, request: Int, scope: AccountTaskScope) {
-        guard !scope.isClosed, modelSelectionRequestGenBySessionKey[sessionKey] == request else { return }
-        sharedData.modelSelectionRollbackBySessionKey[sessionKey] = nil
+        await SessionModelSelectionStore.bridged(to: self).resetModelToDefault(workspaceJid: workspaceJid, sessionId: sessionId)
     }
 
     func applyModelSelectionState(
@@ -980,31 +726,7 @@ extension AppStore {
         workspaceJid: String,
         sessionKey: String
     ) {
-        modelSelectionBySessionKey[sessionKey] = state
-        if !state.options.isEmpty {
-            modelOptionsByWorkspace[workspaceJid] = state.options
-        }
-        let effConfigId = state.effectiveModelConfigId
-        let matchedOption = state.activeOption
-        let modelDisplay: String = {
-            if let matchedOption, !matchedOption.isRelayPassthrough {
-                return matchedOption.model
-            }
-            if let effModel = state.effectiveModel, !effModel.isEmpty {
-                return effModel
-            }
-            if !state.isCustomSelection && state.defaultSource == .none && state.options.isEmpty {
-                return "默认模型"
-            }
-            return state.triggerLabel
-        }()
-        modelSummaryBySessionKey[sessionKey] = SessionModelSummary(
-            modelConfigId: effConfigId ?? matchedOption?.modelConfigId,
-            connectionName: state.activeConnection?.name ?? matchedOption?.provider ?? state.defaultSource.displayLabel,
-            model: modelDisplay,
-            effort: state.effectiveEffort,
-            isCustomSelection: state.isCustomSelection
-        )
+        SessionModelSelectionStore.bridged(to: self).applyModelSelectionState(state, workspaceJid: workspaceJid, sessionKey: sessionKey)
     }
 
     /// Fetch the full-resolution original binary image for a message attachment that was
