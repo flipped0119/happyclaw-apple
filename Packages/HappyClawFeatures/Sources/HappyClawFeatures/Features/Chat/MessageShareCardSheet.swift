@@ -47,7 +47,7 @@ struct HCMessageShareCardSheet: View {
     private var header: HCShareCardHeader {
         let title = message.isFromMe
             ? (message.senderName.isEmpty ? "HappyClaw" : message.senderName)
-            : (store.currentUser?.displayName ?? "我")
+            : (message.isWorkItemInputReport ? "后台任务回报" : (store.currentUser?.displayName ?? "我"))
         let place = [workspaceName, sessionName ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
         return HCShareCardHeader(
             title: title,

@@ -42,8 +42,23 @@ struct ChatMessageRow: View {
         ChatRowUIStateStore.binding(rowUI, scope: resolvedRowScope, part: "userBubble", fallback: $localUserBubbleExpanded)
     }
 
+    private var presentedText: String {
+        guard message.isWorkItemInputReport else { return message.content }
+        let body = HCWorkItemReportCardPolicy.extractMetadataAndBody(from: message.content).body
+        return body.contains { !$0.isWhitespace } ? body : message.content
+    }
+
+    private var presentedMessage: ChatMessage {
+        guard message.isWorkItemInputReport else { return message }
+        return message.with { $0.content = presentedText }
+    }
+
     private func request(_ kind: ChatRowAction.Kind) {
-        actionHandler?.perform(ChatRowAction(message: message, kind: kind))
+        let payload: ChatMessage = switch kind {
+        case .selectText, .shareCard: presentedMessage
+        default: message
+        }
+        actionHandler?.perform(ChatRowAction(message: payload, kind: kind))
     }
 
     private func preview(_ target: WorkspaceReviewTarget?) {
@@ -87,7 +102,7 @@ struct ChatMessageRow: View {
             }
             #if os(iOS)
             .hcSwipeLeftToQuote(enabled: hasVisibleText) {
-                quoteMessageIntoComposer(message.content)
+                quoteMessageIntoComposer()
             }
             #endif
             .environment(\.openURL, OpenURLAction { url in
@@ -121,10 +136,10 @@ struct ChatMessageRow: View {
     @ViewBuilder private var messageActions: some View {
         if hasVisibleText {
             Button("分享回复", systemImage: "square.and.arrow.up") { request(.shareCard(MessageShareCardContext(store: store, scene: scene))) }
-            Button("复制全文", systemImage: "doc.on.doc") { copyMessageText(message.content) }
+            Button("复制全文", systemImage: "doc.on.doc") { copyMessageText(presentedText) }
             Button("自由选择文本", systemImage: "selection.pin.in.out") { request(.selectText) }
-            Button("引用并追问", systemImage: "quote.bubble") { quoteMessageIntoComposer(message.content) }
-            let menuMeta = ChatMessageMenuMetadataCache.shared.metadata(for: message.content) {
+            Button("引用并追问", systemImage: "quote.bubble") { quoteMessageIntoComposer() }
+            let menuMeta = ChatMessageMenuMetadataCache.shared.metadata(for: presentedText) {
                 Self.menuFileReferences(in: $0)
             }
             if !menuMeta.webLinks.isEmpty {
@@ -261,7 +276,7 @@ struct ChatMessageRow: View {
                             .accessibilityLabel("分享为图片卡片")
 
                             Button {
-                                quoteMessageIntoComposer(message.content)
+                                quoteMessageIntoComposer()
                             } label: {
                                 Image(systemName: "arrowshape.turn.up.left")
                                     .hcFont(.caption, weight: .medium)
@@ -289,6 +304,8 @@ struct ChatMessageRow: View {
             // Part rows sit one block gap below the previous part (the list spaces rows by 16 pt,
             // a reply's blocks by 10 pt); a code chunk continuing a block closes the gap entirely.
             .padding(.top, ChatMessageRow.partTopInset(part))
+        } else if message.isWorkItemInputReport {
+            workItemReportRow
         } else {
             // The menu sits beside the bubble's last line instead of floating above it, where it
             // read as a stray typing indicator and pushed every user message 50 pt down.
@@ -421,12 +438,42 @@ struct ChatMessageRow: View {
         }
     }
 
-    @ViewBuilder
+    private var workItemReportRow: some View {
+        HStack(alignment: .bottom, spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                if let attachments = message.attachments {
+                    if attachments.contains(where: \.isImage) {
+                        MessageAttachmentsView(chatJid: message.chatJid, messageId: message.id, attachments: attachments, alignTrailing: false)
+                    }
+                    if hasFileAttachments {
+                        MessageFileAttachmentsView(message: message, attachments: attachments, alignTrailing: false)
+                    }
+                }
+                if hasVisibleText {
+                    proseWithMenu(WorkItemReportCardView(
+                        content: message.content, chatJid: message.chatJid,
+                        rowKey: resolvedRowScope, browserURL: state.browserURL
+                    ))
+                }
+            }
+            moreMenu
+                .opacity(showsHoverActions ? 1 : 0)
+                .allowsHitTesting(showsHoverActions)
+                .accessibilityHidden(!showsHoverActions)
+            Spacer(minLength: 0)
+        }
+    }
+
     private var assistantProseView: some View {
         let base = MarkdownProseText(content: part?.text ?? message.content, browserURL: state.browserURL, foldPart: part?.index)
             .environment(\.markdownImageSessionKey, message.chatJid)
             .environment(\.hcNativeProseRow, true)
             .frame(maxWidth: .infinity, alignment: .leading)
+        return proseWithMenu(base)
+    }
+
+    @ViewBuilder
+    private func proseWithMenu(_ base: some View) -> some View {
         #if canImport(UIKit)
         if HCNativeProse.isEnabled(isStreaming: false, exportMode: false, chatRow: true) {
             // Native UIKit `UIContextMenuInteraction` inside `HCNativeProseUIView` / `HCNativeTableUIView` /
@@ -447,7 +494,8 @@ struct ChatMessageRow: View {
     private func makeNativeContextMenuProvider() -> ChatMessageContextMenuProvider {
         // Capture concrete dependencies instead of the SwiftUI `ChatMessageRow` view struct so
         // recycled UIKit views never hold stale SwiftUI `@Environment`/`@State` wrappers.
-        let message = self.message
+        let original = self.message
+        let message = presentedMessage
         let content = message.content
         let canDelete = state.canDelete
         let deleteBusy = state.deleteBusy
@@ -491,11 +539,11 @@ struct ChatMessageRow: View {
                 onShareLink: { url in requestShare(url) },
                 onPreviewFile: { path in
                     if let target = scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path) {
-                        actionHandler?.perform(ChatRowAction(message: message, kind: .previewFile(target)))
+                        actionHandler?.perform(ChatRowAction(message: original, kind: .previewFile(target)))
                     }
                 },
                 onDelete: {
-                    actionHandler?.perform(ChatRowAction(message: message, kind: .confirmDelete))
+                    actionHandler?.perform(ChatRowAction(message: original, kind: .confirmDelete))
                 }
             )
         }
@@ -554,7 +602,8 @@ struct ChatMessageRow: View {
         store.showToast("已复制到剪贴板")
     }
 
-    private func quoteMessageIntoComposer(_ text: String) {
+    private func quoteMessageIntoComposer() {
+        let message = presentedMessage
         HCHaptics.selection()
         if let scene { scene.replyingToMessage = message } else { store.replyingToMessage = message }
         store.focusComposerTrigger &+= 1

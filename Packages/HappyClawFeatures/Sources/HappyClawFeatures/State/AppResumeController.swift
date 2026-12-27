@@ -385,6 +385,12 @@ final class AppStoreSyncExecutor: SyncExecuting {
         let scope = store.taskScope
         await store.refreshCoalescer.run(key: "resync-workspaces-sessions", ttl: 5, force: false) {
             do {
+                let bulkFetch = SessionPagingCoordinator.beginBulkSessionFetch(store: store)
+                let syncRev = store.activeEventRouter.beginSessionSyncRevision()
+                defer {
+                    SessionPagingCoordinator.endBulkSessionFetch(store: store, token: bulkFetch.token)
+                    store.activeEventRouter.endSessionSyncRevision(syncRev.token)
+                }
                 let snapshot = try await client.fetchWorkspacesWithSessions(
                     includeSessions: true,
                     sessionsLimit: SessionListPaging.pageSize
@@ -402,17 +408,41 @@ final class AppStoreSyncExecutor: SyncExecuting {
                 if let bundled = snapshot.sessionsByWorkspace {
                     var pinsMutated = false
                     var rowsToCommit: [LocalSessionRow] = []
+                    var replacedWorkspaceJids: Set<String> = []
+                    var deletedSessionKeys: [String] = []
+                    let commitNow = store.now()
                     for (jid, sessions) in bundled {
+                        let rawPage = snapshot.sessionPagesByWorkspace?[jid]
                         let pageState = SessionListPaging.interpretBundled(
                             sessions: sessions,
-                            page: snapshot.sessionPagesByWorkspace?[jid]
+                            page: rawPage
                         )
-                        store.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: pageState)
+                        let isAuth = snapshot.authoritativeSessionWorkspaces.contains(jid) && !(pageState == nil && rawPage?.hasMore == true)
+                        let startedRev = bulkFetch.revisions[jid] ?? 0
+                        guard store.applyRefreshedSessionHead(
+                            workspaceJid: jid,
+                            head: sessions,
+                            state: pageState,
+                            sinceAgentStatusRevision: startedRev,
+                            headSequence: bulkFetch.headSequence,
+                            isAuthoritative: isAuth
+                        ) else { continue }
                         let pinsBefore = store.pinnedSessionsByKey
-                        store.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions)
+                        let accepted = SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(
+                            store: store, workspaceJid: jid, rawServerSessions: sessions, sinceAgentStatusRevision: startedRev
+                        )
+                        store.reconcileServerSessionPins(workspaceJid: jid, sessions: accepted)
                         if store.pinnedSessionsByKey != pinsBefore { pinsMutated = true }
-                        rowsToCommit.append(contentsOf: sessions.map {
-                            LocalSessionRow(workspaceJid: jid, session: $0, updatedAt: store.now())
+                        let reconciled = store.sessionsByWorkspace[jid] ?? []
+                        let reconciledIds = Set(reconciled.map(\.id))
+                        for stale in sessions where !reconciledIds.contains(stale.id) {
+                            deletedSessionKeys.append(SessionAddress.runtimeJid(workspaceJid: jid, sessionId: stale.id))
+                        }
+                        if isAuth && pageState == nil && rawPage?.hasMore != true {
+                            replacedWorkspaceJids.insert(jid)
+                        }
+                        rowsToCommit.append(contentsOf: reconciled.map {
+                            LocalSessionRow(workspaceJid: jid, session: $0, updatedAt: commitNow)
                         })
                     }
                     if pinsMutated {
@@ -421,7 +451,10 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     store.saveStateCacheIfChanged("sessions_by_workspace", value: store.sessionsByWorkspace)
                     store.activeEventRouter.enqueueWorkspacesAndSessionsCommit(
                         workspaces: list.isEmpty ? nil : list,
-                        sessions: rowsToCommit
+                        sessions: rowsToCommit,
+                        replacedWorkspaceJids: replacedWorkspaceJids,
+                        deletedSessionKeys: deletedSessionKeys,
+                        sinceSessionMutationRevision: syncRev.revision
                     )
                 } else {
                     // Older server without bundled sessions: refresh only workspaces visible in scenes.
@@ -429,19 +462,45 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     for jid in visibleWorkspaces.sorted() where !jid.isEmpty {
                         guard scope.isActive, store.apiClient === client else { return false }
                         do {
+                            let fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: store, workspaceJid: jid)
+                            let wsSyncRev = store.activeEventRouter.beginSessionSyncRevision()
+                            defer {
+                                SessionPagingCoordinator.endWorkspaceSessionFetch(store: store, workspaceJid: jid, token: fetch.token)
+                                store.activeEventRouter.endSessionSyncRevision(wsSyncRev.token)
+                            }
                             let window = try await AppStore.fetchSessionWindow(
                                 client: client,
                                 workspaceJid: jid,
                                 minimumCount: store.sessionRefreshTarget(in: jid)
                             )
                             guard scope.isActive, store.apiClient === client else { return false }
-                            store.applyRefreshedSessionHead(workspaceJid: jid, head: window.sessions, state: window.state)
-                            store.reconcileServerSessionPins(workspaceJid: jid, sessions: window.sessions)
+                            guard store.applyRefreshedSessionHead(
+                                workspaceJid: jid,
+                                head: window.sessions,
+                                state: window.state,
+                                sinceAgentStatusRevision: fetch.revision,
+                                headSequence: fetch.headSequence,
+                                isAuthoritative: window.isAuthoritative
+                            ) else { continue }
+                            let accepted = SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(
+                                store: store, workspaceJid: jid, rawServerSessions: window.sessions, sinceAgentStatusRevision: fetch.revision
+                            )
+                            store.reconcileServerSessionPins(workspaceJid: jid, sessions: accepted)
+                            let reconciled = store.sessionsByWorkspace[jid] ?? []
+                            let reconciledIds = Set(reconciled.map(\.id))
+                            let deleted = window.sessions
+                                .filter { !reconciledIds.contains($0.id) }
+                                .map { SessionAddress.runtimeJid(workspaceJid: jid, sessionId: $0.id) }
+                            let commitNow = store.now()
+                            let replaced: Set<String> = (window.isAuthoritative && window.state == nil) ? [jid] : []
                             store.activeEventRouter.enqueueWorkspacesAndSessionsCommit(
                                 workspaces: list.isEmpty ? nil : list,
-                                sessions: window.sessions.map {
-                                    LocalSessionRow(workspaceJid: jid, session: $0, updatedAt: store.now())
-                                }
+                                sessions: reconciled.map {
+                                    LocalSessionRow(workspaceJid: jid, session: $0, updatedAt: commitNow)
+                                },
+                                replacedWorkspaceJids: replaced,
+                                deletedSessionKeys: deleted,
+                                sinceSessionMutationRevision: wsSyncRev.revision
                             )
                         } catch {
                             HCDiagnosticSink.record(
@@ -519,9 +578,17 @@ final class AppStoreSyncExecutor: SyncExecuting {
             if domains.contains(.followUps) { await store.loadFollowUps(for: key) }
             return
         }
-        let live = { !Task.isCancelled && store.apiClient === client }
+        let sessionEpoch = store.sessionPaging.sessionIdentityEpochByKey[key] ?? 0
+        let live = {
+            !Task.isCancelled
+                && store.apiClient === client
+                && (store.sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch
+        }
         let liveGen = store.currentLiveMessageGen(for: key)
         let fetchTicket = store.sharedData.threadLedger.beginFetch(for: key, at: store.now())
+        let followUpTicket = domains.contains(.followUps)
+            ? store.sharedData.threadLedger.beginFollowUpFetch(for: key)
+            : nil
 
         let existing = store.messagesBySessionKey[key] ?? []
         let deltaCursor = Self.allowsDelta(lastFullPageAt: clock.lastApplied(key), now: Date())
@@ -593,9 +660,8 @@ final class AppStoreSyncExecutor: SyncExecuting {
             // Only a latest page that was actually applied (not stale, not cancelled) restarts the window.
             if page.isLatestPage { clock.markApplied(key) }
         }
-        if let items = await followUpsResult, live() {
-            store.followUpsBySessionKey[key] = items
-            store.syncFollowUpContentIntoMessages(chatJid: key, items: items)
+        if let items = await followUpsResult, let followUpTicket, live() {
+            SocketEventProjector(store: store).applyFetchedFollowUps(items, ticket: followUpTicket, for: key)
         }
         if let usage = await contextResult, live() {
             store.contextUsageBySessionKey[key] = usage

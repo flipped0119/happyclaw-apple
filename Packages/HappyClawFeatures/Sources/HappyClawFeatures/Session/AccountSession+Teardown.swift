@@ -9,6 +9,9 @@ import HappyClawFeatureSupport
 @MainActor
 struct SessionCloseTeardown {
     let previousCleanup: Task<Void, Never>?
+    let previousBadgeTask: Task<Void, Never>?
+    let badgeAuthorization: any PendingBadgeAuthorizing
+    let badgeOwnerGeneration: UInt64
     let oldSocket: HappyClawWebSocketClient?
     let oldClient: HappyClawAPIClient?
     let oldRegistration: Task<APNsRegistrationResult, Never>?
@@ -18,6 +21,11 @@ struct SessionCloseTeardown {
 
     func disconnectSocket() async {
         await previousCleanup?.value
+        await InboxWorkflowCoordinator.LocalBadgeOwner.clearOnTeardown(
+            expectedGeneration: badgeOwnerGeneration,
+            previousBadgeTask: previousBadgeTask,
+            authorization: badgeAuthorization
+        )
         if let oldSocket {
             await oldSocket.disconnect()
         }
@@ -69,6 +77,9 @@ extension AppStore {
         let clearOutbox = reason.clearsOutbox && wasPersistent
         let clearReadAnchors = reason.clearsReadAnchors && wasPersistent
 
+        let previousBadgeTask = badgeUpdateTask
+        let badgeAuth = badgeAuthorization
+        let badgeOwnerGeneration = InboxWorkflowCoordinator.LocalBadgeOwner.currentGeneration(for: badgeAuth)
         taskScope.cancelAll()
         cancelAllStoreTasks()
 
@@ -101,7 +112,8 @@ extension AppStore {
         HCNativeProseLayout.removeAll()
         #endif
         transports.http.clearCache()
-        updateLocalBadge(count: 0)
+        badgeRequestedCount = nil
+        badgeRequestedGeneration = nil
         if wasPersistent {
             publishEmptySystemSnapshot()
         }
@@ -110,11 +122,17 @@ extension AppStore {
         sharedData.resume.reset()
         sharedData = HCSharedAppData(preferences: sharedData.preferences, resume: sharedData.resume, preservingDraftsFrom: sharedData)
         sharedData.eventRouter.projectionSink = self
+        sharedData.eventRouter.onBeforeSessionRemovalPersist = { [weak self] in
+            self?.apiClient?.invalidateResponseCacheSoon(forMutationPath: "/api/groups")
+        }
         sharedData.activeSessionPersistsState = transports.persistsState
         resetTransientViewState()
 
         return SessionCloseTeardown(
             previousCleanup: previousCleanup,
+            previousBadgeTask: previousBadgeTask,
+            badgeAuthorization: badgeAuth,
+            badgeOwnerGeneration: badgeOwnerGeneration,
             oldSocket: oldSocket,
             oldClient: oldClient,
             oldRegistration: oldRegistration,

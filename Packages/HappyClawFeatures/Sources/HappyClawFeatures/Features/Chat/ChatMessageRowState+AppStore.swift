@@ -44,7 +44,7 @@ extension ChatMessageRowState {
         let interruptedError = message.isFromMe ? context.interruptedReplyErrors[message.id] : nil
         var pending: Pending?
         var pendingError: String?
-        if !message.isFromMe, let outgoing = context.pendingOutgoing[message.id] {
+        if !message.isFromMe, !message.isWorkItemInputReport, let outgoing = context.pendingOutgoing[message.id] {
             pendingError = outgoing.error
             if outgoing.isSending {
                 pending = .sending
@@ -60,7 +60,7 @@ extension ChatMessageRowState {
         let canDelete = store.canDeleteMessage(message)
         let deleteBusy = canDelete && context.deleteInFlight
         let retryDisabled = Self.showsRetry(interruptedError: interruptedError, pending: pending) && context.isSending
-        let browserURL = message.isFromMe ? context.reviewBrowserURL : nil
+        let browserURL = (message.isFromMe || message.isWorkItemInputReport) ? context.reviewBrowserURL : nil
         self.init(
             interruptedError: interruptedError,
             pending: pending,

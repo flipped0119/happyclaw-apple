@@ -189,6 +189,10 @@ extension EventRouter {
         var replayedCount = 0
         var replayBatches: [LocalMessageUpsert] = []
         var replayDeletions: [LocalMessageDeletion] = []
+        var replayDeletedSessionKeys: [String] = []
+        var sessionsRemovedInReplay = Set<String>()
+        var replayRecreatedSessionKeys = Set<String>()
+        var replayOutboxMatches: [LocalOutboxRemoval] = []
         var eventsToProject: [HappyClawSocketEvent] = []
         var seenBufferedMessageIdsBySession = persistedIdsBySession
 
@@ -197,9 +201,24 @@ extension EventRouter {
 
             switch frame.event {
             case let .newMessage(chatJid, message):
+                // Evaluate session-qualified echo acknowledgement independently of message
+                // insertion deduplication so a message already committed by REST backfill still
+                // clears its durable SQLite outbox entry.
+                if !Self.isEphemeralMessage(message),
+                   message.chatJid == chatJid,
+                   message.isEligibleForOutgoingEchoMatch,
+                   let clientId = message.clientMessageId, !clientId.isEmpty {
+                    let match = LocalOutboxRemoval(sessionKey: chatJid, clientMessageId: clientId)
+                    if !replayOutboxMatches.contains(match) {
+                        replayOutboxMatches.append(match)
+                    }
+                }
                 let alreadyInBackfill = seenBufferedMessageIdsBySession[chatJid]?.contains(message.id) == true
+                // After a session removal boundary in this replay, pre-cascade SQLite rows are
+                // about to be wiped by `deletedSessionKeys`; never let pre-cascade SQLite skip a
+                // valid post-recreation message.
                 let alreadyInStore: Bool
-                if !alreadyInBackfill, let store = localStore {
+                if !alreadyInBackfill, !sessionsRemovedInReplay.contains(chatJid), let store = localStore {
                     alreadyInStore = try await store.reader.messageExists(
                         sessionKey: chatJid,
                         serverMessageId: message.id
@@ -213,6 +232,7 @@ extension EventRouter {
                 }
                 seenBufferedMessageIdsBySession[chatJid, default: []].insert(message.id)
                 if !Self.isEphemeralMessage(message) {
+                    replayDeletions.removeAll { $0.sessionKey == chatJid && $0.serverMessageId == message.id }
                     replayBatches.append(
                         LocalMessageUpsert(
                             sessionKey: chatJid,
@@ -225,7 +245,44 @@ extension EventRouter {
                 eventsToProject.append(frame.event)
 
             case let .messageDeleted(chatJid, messageId):
+                // Reconcile buffered mutations in frame order: a later deletion discards any
+                // earlier pending upsert for the same message so SQLite never executes deletion
+                // before upsert and resurrects deleted content.
+                replayBatches = replayBatches.compactMap { batch in
+                    guard batch.sessionKey == chatJid else { return batch }
+                    let filtered = batch.messages.filter { $0.id != messageId }
+                    guard !filtered.isEmpty else { return nil }
+                    return LocalMessageUpsert(
+                        sessionKey: batch.sessionKey,
+                        messages: filtered,
+                        coveredRange: batch.coveredRange,
+                        replaceAll: batch.replaceAll
+                    )
+                }
+                seenBufferedMessageIdsBySession[chatJid]?.remove(messageId)
                 replayDeletions.append(LocalMessageDeletion(sessionKey: chatJid, serverMessageId: messageId))
+                eventsToProject.append(frame.event)
+
+            case let .agentStatus(statusEvent):
+                let sessionKey = SessionAddress.runtimeJid(
+                    workspaceJid: statusEvent.workspaceJid,
+                    sessionId: statusEvent.agentId
+                )
+                if statusEvent.isRemoved {
+                    // Removal is an identity boundary: always cascade-delete pre-removal SQLite
+                    // state (even if recreated later in the same buffer) and discard earlier
+                    // pre-removal message mutations while preserving earned outbox acknowledgements.
+                    sessionsRemovedInReplay.insert(sessionKey)
+                    replayRecreatedSessionKeys.remove(sessionKey)
+                    replayBatches.removeAll { $0.sessionKey == sessionKey }
+                    replayDeletions.removeAll { $0.sessionKey == sessionKey }
+                    seenBufferedMessageIdsBySession.removeValue(forKey: sessionKey)
+                    if !replayDeletedSessionKeys.contains(sessionKey) {
+                        replayDeletedSessionKeys.append(sessionKey)
+                    }
+                } else {
+                    replayRecreatedSessionKeys.insert(sessionKey)
+                }
                 eventsToProject.append(frame.event)
 
             default:
@@ -238,18 +295,45 @@ extension EventRouter {
         // the gap rather than skipping that history.
         let shouldCommitCursor = failedSessions.isEmpty && !isStopped && !droppedDurableFrame
             && resyncGeneration == generation
+        let finalRemovedSessionKeys = Set(replayDeletedSessionKeys).subtracting(replayRecreatedSessionKeys)
+        var replayPendingRemovals: Set<String> = []
+        var replayRemovalCommitted = false
+        if !replayDeletedSessionKeys.isEmpty {
+            replayPendingRemovals = Set(replayDeletedSessionKeys)
+            pendingRemovalKeys.formUnion(replayPendingRemovals)
+            onBeforeSessionRemovalPersist?()
+        }
+        defer {
+            if !replayPendingRemovals.isEmpty {
+                pendingRemovalKeys.subtract(replayPendingRemovals)
+                if replayRemovalCommitted {
+                    for key in finalRemovedSessionKeys {
+                        recordCommittedSessionRemoval(for: key)
+                    }
+                    for recreated in replayRecreatedSessionKeys {
+                        recordSessionRecreation(for: recreated)
+                    }
+                }
+            }
+        }
         if let store = localStore {
             let finalBatch = LocalEventWriteBatch(
+                deletedSessionKeys: replayDeletedSessionKeys,
                 messageBatches: replayBatches,
                 deletedMessages: replayDeletions,
+                removedOutboxMatches: replayOutboxMatches,
                 cursorUpdate: shouldCommitCursor
                     ? LocalCursorUpdate(cursor: finalCursor, streamId: finalStreamId)
                     : nil
             )
-            if !finalBatch.messageBatches.isEmpty
-                || !finalBatch.deletedMessages.isEmpty
-                || finalBatch.cursorUpdate != nil {
+            if finalBatch.hasMutations {
                 try await commitBatchSerialized(finalBatch, on: store)
+            }
+        }
+        replayRemovalCommitted = true
+        if replayPendingRemovals.isEmpty {
+            for recreated in replayRecreatedSessionKeys {
+                recordSessionRecreation(for: recreated)
             }
         }
 
@@ -304,15 +388,51 @@ extension EventRouter {
     }
 
     /// Fire-and-forget wrapper that records diagnostics instead of silently swallowing errors.
+    /// When `sinceSessionMutationRevision` is provided, strips any session rows superseded by a
+    /// newer in-flight WS removal inside `EventRouter` and enforces their deletion in SQLite.
     public func enqueueWorkspacesAndSessionsCommit(
         workspaces: [WorkspaceGroup]? = nil,
         sessions: [LocalSessionRow],
-        replacedWorkspaceJids: Set<String> = []
+        replacedWorkspaceJids: Set<String> = [],
+        deletedSessionKeys: [String] = [],
+        sinceSessionMutationRevision: UInt64? = nil
     ) {
         guard !isStopped, let store = localStore else { return }
+        let filteredSessions: [LocalSessionRow]
+        var effectiveDeleted = deletedSessionKeys
+        if !pendingRemovalKeys.isEmpty || (sinceSessionMutationRevision != nil && !completedRemovalRevisionByKey.isEmpty) {
+            var kept: [LocalSessionRow] = []
+            kept.reserveCapacity(sessions.count)
+            for row in sessions {
+                let isPendingRemoval = pendingRemovalKeys.contains(row.sessionKey)
+                let isCompletedNewerRemoval = sinceSessionMutationRevision.flatMap { sinceRev in
+                    completedRemovalRevisionByKey[row.sessionKey].map { $0 > sinceRev }
+                } ?? false
+                if isCompletedNewerRemoval {
+                    effectiveDeleted.append(row.sessionKey)
+                } else if isPendingRemoval {
+                    // Suppress stale upsert while removal transaction is in flight without
+                    // independently cascading an uncommitted deletion.
+                    continue
+                } else {
+                    kept.append(row)
+                }
+            }
+            filteredSessions = kept
+        } else {
+            filteredSessions = sessions
+        }
+        // Downgrade destructive workspace replacement to upsert-only for any workspace with an
+        // unresolved pending removal so filtering out the pending row never cascades deletions
+        // before the removal transaction commits.
+        let workspacesWithPendingRemovals: Set<String> = Set(
+            pendingRemovalKeys.map { SessionAddress.split($0).workspaceJid }
+        )
+        let effectiveReplacedWorkspaceJids = replacedWorkspaceJids.subtracting(workspacesWithPendingRemovals)
         let batch = LocalEventWriteBatch(
-            upsertedSessions: sessions,
-            replacedWorkspaceJids: replacedWorkspaceJids,
+            upsertedSessions: filteredSessions,
+            deletedSessionKeys: effectiveDeleted,
+            replacedWorkspaceJids: effectiveReplacedWorkspaceJids,
             workspacesSnapshotUpdate: workspaces
         )
         enqueueBackgroundWrite(batch, on: store, context: "workspaces-and-sessions")

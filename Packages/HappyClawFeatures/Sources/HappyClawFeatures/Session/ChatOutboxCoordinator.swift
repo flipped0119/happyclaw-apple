@@ -34,14 +34,7 @@ public final class ChatOutboxCoordinator {
         let quotedReply = overrideText == nil ? quoteKey.flatMap { store.replyingToMessageBySessionKey[$0] } : nil
         let text: String = {
             guard let quotedReply else { return rawText }
-            let excerpt = quotedReply.content
-                .replacingOccurrences(of: "\n", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let clipped = excerpt.count > 160 ? String(excerpt.prefix(160)) + "…" : excerpt
-            let author = quotedReply.isFromMe ? "助手" : "我"
-            return rawText.isEmpty
-                ? "> **\(author)**：\(clipped)"
-                : "> **\(author)**：\(clipped)\n\n\(rawText)"
+            return HCWorkItemReportCardPolicy.formatQuotedMessage(quotedReply, replyText: rawText)
         }()
 
         // Resolve target workspace (fall back to the first workspace if none is explicitly selected).
@@ -306,7 +299,7 @@ public final class ChatOutboxCoordinator {
 
     func reconcilePendingEcho(_ message: ChatMessage) {
         guard let store else { return }
-        guard !message.isFromMe, let id = message.clientMessageId,
+        guard message.isEligibleForOutgoingEchoMatch, let id = message.clientMessageId,
               store.pendingOutgoing[id]?.sessionKey == message.chatJid else { return }
         let key = message.chatJid
         let idleHead = !store.sendingSessionKeys.contains(key) && outboxHead(forSessionKey: key)?.id == id

@@ -1,16 +1,34 @@
 import Foundation
 
 extension ChatMessage {
+    /// Whether this row is a client-local ephemeral placeholder (`reply-*`, `local-*`, `pending-*`)
+    /// that must never be persisted to SQLite/disk caches, imported from legacy caches, or treated
+    /// as a confirmed server cursor. Worker report callbacks (`work_item_input`) are server records
+    /// even when their server ID carries one of those prefixes.
+    public var isEphemeralLocalPlaceholder: Bool {
+        guard !isWorkItemInputReport else { return false }
+        return id.hasPrefix("reply-") || id.hasPrefix("local-") || id.hasPrefix("pending-")
+    }
+
     /// Whether this row is a client-local optimistic or synthetic placeholder awaiting
     /// confirmation/persistence from the server.
     public var isOptimistic: Bool {
-        if id.hasPrefix("pending-") || id.hasPrefix("local-") || id.hasPrefix("reply-") {
+        guard !isWorkItemInputReport else { return false }
+        if isEphemeralLocalPlaceholder {
             return true
         }
         if !isFromMe, let status = deliveryStatus, status == "sending" || status == "failed" {
             return true
         }
         return false
+    }
+
+    /// Whether this row can represent a user-sent outgoing echo eligible to acknowledge
+    /// a pending outbox message or replace an optimistic `local-*` placeholder.
+    /// Worker report callbacks (`work_item_input`) arrive with `isFromMe == false` on the wire
+    /// and must never acknowledge or overwrite pending outgoing user messages.
+    public var isEligibleForOutgoingEchoMatch: Bool {
+        !isFromMe && !isWorkItemInputReport
     }
 
     /// Stable UI identity across optimistic/synthetic → server-persisted replacement (Alma PM-364).
@@ -23,7 +41,7 @@ extension ChatMessage {
     ///   `ChatRowKeys.keyed(_:)` guarantees uniqueness if a single run emits multiple rows.
     /// - All other rows identify by their own `id`.
     public var sendKey: String {
-        if !isFromMe, let clientId = clientMessageId, !clientId.isEmpty {
+        if isEligibleForOutgoingEchoMatch, let clientId = clientMessageId, !clientId.isEmpty {
             return "client:\(clientId)"
         }
         if isFromMe, !isSystemMessage, sourceKind != "scheduled_task_result",

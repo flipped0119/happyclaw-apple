@@ -18,6 +18,7 @@ public enum HappyClawSocketEvent: Sendable {
     case runFinished(chatJid: String, runId: String?)
     case usageLimitWait(UsageLimitWait)
     case workItemUpdated(WorkItem)
+    case agentStatus(AgentStatusEvent)
     case backgroundTasksUpdated(chatJid: String, agentId: String, tasks: [SessionBackgroundTask])
     case automationChanged(id: String, deleted: Bool)
     case automationRunUpdated(id: String, run: AutomationRunRecord)

@@ -19,6 +19,10 @@ extension AccountSession {
         try await withManagementClient { try await $0.fetchAgentProfiles() }
     }
 
+    func readMonitorStatus() async throws -> MonitorSystemStatus {
+        try await withManagementClient { try await $0.fetchMonitorStatus() }
+    }
+
     func readUsageSummary() async throws -> UsageSummary {
         try await withManagementClient { try await $0.fetchUsageSummary() }
     }

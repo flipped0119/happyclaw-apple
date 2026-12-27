@@ -10,7 +10,7 @@ extension SceneSession {
     /// Prevents remote WebSocket messages from other devices, IM channels, or sibling windows from
     /// prematurely ending this window's `.messageSend` signpost interval.
     public func isLocalOutgoingTailMessage(_ message: ChatMessage?) -> Bool {
-        guard let message, !message.isFromMe else { return false }
+        guard let message, message.isEligibleForOutgoingEchoMatch else { return false }
         if store.pendingOutgoing[message.id]?.originWindow == id.rawValue {
             return true
         }

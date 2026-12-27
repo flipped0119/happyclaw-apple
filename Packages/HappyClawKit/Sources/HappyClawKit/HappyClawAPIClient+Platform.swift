@@ -548,65 +548,6 @@ public extension HappyClawAPIClient {
         )
     }
 
-    func fetchMonitorStatus() async throws -> MonitorSystemStatus {
-        struct RawGroupLane: Decodable {
-            let active: Bool?
-        }
-        struct RawVersions: Decodable {
-            let host: String?
-            let container: String?
-            let latest: String?
-        }
-        struct RawStatus: Decodable {
-            let ok: Bool?
-            let healthy: Bool?
-            let version: String?
-            let activeSessions: Int?
-            let activeTotal: Int?
-            let activeHostProcesses: Int?
-            let activeContainers: Int?
-            let queueLength: Int?
-            let uptime: Int?
-            let uptimeDisplay: String?
-            let groups: [RawGroupLane]?
-            let claudeCodeVersions: RawVersions?
-        }
-        let raw: RawStatus = try await request("GET", path: "/api/status")
-        let inferredActiveSessions = raw.activeSessions
-            ?? raw.activeTotal
-            ?? (raw.groups?.filter { $0.active == true }.count ?? 0)
-        let formattedUptime: String
-        if let display = raw.uptimeDisplay, !display.isEmpty {
-            formattedUptime = display
-        } else if let seconds = raw.uptime, seconds >= 0 {
-            let days = seconds / 86_400
-            let hours = (seconds % 86_400) / 3_600
-            let mins = (seconds % 3_600) / 60
-            if days > 0 {
-                formattedUptime = "\(days)天 \(hours)小时 \(mins)分"
-            } else if hours > 0 {
-                formattedUptime = "\(hours)小时 \(mins)分"
-            } else {
-                formattedUptime = "\(mins)分钟"
-            }
-        } else if let q = raw.queueLength {
-            formattedUptime = "队列等待 \(q)"
-        } else {
-            formattedUptime = "运行正常"
-        }
-        let resolvedVersion = raw.version
-            ?? raw.claudeCodeVersions?.host
-            ?? raw.claudeCodeVersions?.latest
-            ?? "HappyClaw"
-        return MonitorSystemStatus(
-            healthy: raw.healthy ?? raw.ok ?? true,
-            version: resolvedVersion,
-            activeSessions: inferredActiveSessions,
-            activeContainers: raw.activeContainers ?? 0,
-            uptimeDisplay: formattedUptime
-        )
-    }
-
     // MARK: - Model Options Decoding Helpers (1:1 parity with HappyClaw Web ModelSelector)
 
     private static func decodeModelSelectionState(_ env: RawModelSelectionEnvelope) -> SessionModelSelectionState {

@@ -59,6 +59,7 @@ public struct ThreadStateLedger: Sendable {
         var liveWriteSeq: UInt64 = 0
         var followUpFetchSeq: UInt64 = 0
         var followUpAppliedSeq: UInt64 = 0
+        var activeFollowUpActions: [UUID: (messageId: String, invalidated: Bool)] = [:]
         var entryFence: Date?
         var hasAuthoritativeFetch: Bool = false
     }
@@ -108,14 +109,43 @@ public struct ThreadStateLedger: Sendable {
         var state = sessions[sessionKey] ?? SessionState()
         guard ticket > state.followUpAppliedSeq else { return false }
         state.followUpAppliedSeq = ticket
+        for token in state.activeFollowUpActions.keys {
+            state.activeFollowUpActions[token]?.invalidated = true
+        }
         sessions[sessionKey] = state
         return true
     }
 
-    public mutating func bumpFollowUpRevision(for sessionKey: String) {
+    public mutating func beginFollowUpAction(for sessionKey: String, messageId: String) -> UUID {
+        var state = sessions[sessionKey] ?? SessionState()
+        let token = UUID()
+        state.activeFollowUpActions[token] = (messageId: messageId, invalidated: false)
+        sessions[sessionKey] = state
+        return token
+    }
+
+    /// Ends an active optimistic follow-up action and returns `true` if an authoritative WS
+    /// broadcast, target-item deletion, authoritative REST queue commit, or session reset
+    /// superseded the action while it was in flight.
+    @discardableResult
+    public mutating func endFollowUpAction(_ token: UUID, for sessionKey: String) -> Bool {
+        guard var state = sessions[sessionKey],
+              let entry = state.activeFollowUpActions.removeValue(forKey: token) else {
+            return true
+        }
+        sessions[sessionKey] = state
+        return entry.invalidated
+    }
+
+    public mutating func bumpFollowUpRevision(for sessionKey: String, deletedMessageId: String? = nil) {
         var state = sessions[sessionKey] ?? SessionState()
         state.followUpFetchSeq &+= 1
         state.followUpAppliedSeq = state.followUpFetchSeq
+        for (token, entry) in state.activeFollowUpActions {
+            if deletedMessageId == nil || entry.messageId == deletedMessageId {
+                state.activeFollowUpActions[token]?.invalidated = true
+            }
+        }
         sessions[sessionKey] = state
     }
 
@@ -203,6 +233,7 @@ public struct ThreadStateLedger: Sendable {
         state.appliedSeq = state.fetchSeq
         state.followUpFetchSeq &+= 1
         state.followUpAppliedSeq = state.followUpFetchSeq
+        state.activeFollowUpActions.removeAll()
         state.liveWrites.removeAll()
         state.pathDropped.removeAll()
         state.hasAuthoritativeFetch = true
@@ -368,7 +399,7 @@ public struct ThreadStateLedger: Sendable {
         )
         let byLocalClientId: [String: ChatMessage] = Dictionary(
             existing.compactMap { msg in
-                guard !msg.isFromMe, msg.isOptimistic,
+                guard msg.isEligibleForOutgoingEchoMatch, msg.isOptimistic,
                       let clientId = msg.clientMessageId, !clientId.isEmpty else { return nil }
                 return (clientId, msg)
             },
@@ -456,7 +487,7 @@ public struct ThreadStateLedger: Sendable {
                       !replacedSyntheticIds.contains(old.id) {
                 chosen = mergeMessage(snap, old)
                 replacedSyntheticIds.insert(old.id)
-            } else if !snap.isFromMe,
+            } else if snap.isEligibleForOutgoingEchoMatch,
                       let clientId = snap.clientMessageId, !clientId.isEmpty,
                       let old = byLocalClientId[clientId] {
                 chosen = mergeMessage(snap, old)
@@ -466,7 +497,7 @@ public struct ThreadStateLedger: Sendable {
 
             if seenIds.insert(chosen.id).inserted {
                 base.append(chosen)
-                if let clientId = chosen.clientMessageId, !clientId.isEmpty {
+                if chosen.isEligibleForOutgoingEchoMatch, let clientId = chosen.clientMessageId, !clientId.isEmpty {
                     seenClientIds.insert(clientId)
                 }
                 if chosen.isFromMe, !chosen.isSystemMessage {
@@ -506,7 +537,7 @@ public struct ThreadStateLedger: Sendable {
             let liveAfterFetch = Self.isLiveAfter(old, requestedAt: requestedAt, state: state)
                 || extraInFlightLiveIds.contains(old.id)
 
-            if old.id.hasPrefix("reply-") {
+            if old.isFromMe && old.isEphemeralLocalPlaceholder && old.id.hasPrefix("reply-") {
                 if replacedSyntheticIds.contains(old.id) { continue }
                 if let runId = old.deliveryRunId, !runId.isEmpty,
                    let matchingSeen = seenAssistantByRunId[runId],
@@ -700,7 +731,7 @@ public struct ThreadStateLedger: Sendable {
             for after in prev[(index + 1)...] {
                 if let pos = list.firstIndex(where: {
                     $0.id == after.id
-                        || (!after.isFromMe && after.isOptimistic && $0.clientMessageId == (after.clientMessageId ?? after.id))
+                        || (after.isEligibleForOutgoingEchoMatch && after.isOptimistic && $0.isEligibleForOutgoingEchoMatch && $0.clientMessageId == (after.clientMessageId ?? after.id))
                         || ($0.sendKey == after.sendKey)
                 }) {
                     list.insert(message, at: pos)

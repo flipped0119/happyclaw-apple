@@ -2,6 +2,8 @@ import Foundation
 import HappyClawCore
 #if os(iOS)
 import UserNotifications
+#elseif canImport(AppKit)
+import AppKit
 #endif
 
 @MainActor
@@ -29,6 +31,8 @@ public struct SystemPendingBadgeAuthorization: PendingBadgeAuthorizing {
         #if os(iOS)
         guard UserNotificationCenterAvailability.isAvailable() else { return }
         try await UNUserNotificationCenter.current().setBadgeCount(count)
+        #elseif canImport(AppKit)
+        NSApp?.dockTile.badgeLabel = count > 0 ? String(count) : nil
         #endif
     }
 }

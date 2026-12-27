@@ -616,27 +616,14 @@ extension AppStore: EventRouterProjectionSink {
         activeEventRouter.enqueueOutboxRemoval(clientMessageId: clientMessageId)
     }
 
-    func mirrorWorkspacesAndSessionsToEventRouter(
-        workspaces: [WorkspaceGroup]? = nil,
-        workspaceJid: String? = nil,
-        replacedWorkspaceJids: Set<String> = []
-    ) {
+    func mirrorWorkspacesAndSessionsToEventRouter(workspaces: [WorkspaceGroup]? = nil, workspaceJid: String? = nil, replacedWorkspaceJids: Set<String> = [], deletedSessionKeys: [String] = [], sinceSessionMutationRevision: UInt64? = nil) {
         let currentNow = now()
-        let rows: [LocalSessionRow]
-        if let workspaceJid {
-            rows = (sessionsByWorkspace[workspaceJid] ?? []).map {
-                LocalSessionRow(workspaceJid: workspaceJid, session: $0, updatedAt: currentNow)
-            }
+        let rows: [LocalSessionRow] = if let workspaceJid {
+            (sessionsByWorkspace[workspaceJid] ?? []).map { LocalSessionRow(workspaceJid: workspaceJid, session: $0, updatedAt: currentNow) }
         } else {
-            rows = sessionsByWorkspace.flatMap { jid, sessions in
-                sessions.map { LocalSessionRow(workspaceJid: jid, session: $0, updatedAt: currentNow) }
-            }
+            sessionsByWorkspace.flatMap { jid, sessions in sessions.map { LocalSessionRow(workspaceJid: jid, session: $0, updatedAt: currentNow) } }
         }
-        activeEventRouter.enqueueWorkspacesAndSessionsCommit(
-            workspaces: workspaces,
-            sessions: rows,
-            replacedWorkspaceJids: replacedWorkspaceJids
-        )
+        activeEventRouter.enqueueWorkspacesAndSessionsCommit(workspaces: workspaces, sessions: rows, replacedWorkspaceJids: replacedWorkspaceJids, deletedSessionKeys: deletedSessionKeys, sinceSessionMutationRevision: sinceSessionMutationRevision)
     }
 
     // MARK: - LocalStore Cold-Start Hydration & Outbox Dual-Write Bridge (#113)

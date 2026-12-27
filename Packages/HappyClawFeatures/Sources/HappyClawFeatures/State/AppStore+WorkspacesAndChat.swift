@@ -17,12 +17,9 @@ extension AppStore {
             defer { self.endBusy(\.isLoadingSessions, request: busyRequest, scope: scope) }
 
             do {
-                // The bundle carries the first page of each workspace; later pages come from
-                // `loadMoreSessions` (same page size, `/agents?offset=`).
-                let snapshot = try await client.fetchWorkspacesWithSessions(
-                    includeSessions: true,
-                    sessionsLimit: SessionListPaging.pageSize
-                )
+                let bulkFetch = SessionPagingCoordinator.beginBulkSessionFetch(store: self), syncRev = self.activeEventRouter.beginSessionSyncRevision()
+                defer { SessionPagingCoordinator.endBulkSessionFetch(store: self, token: bulkFetch.token); self.activeEventRouter.endSessionSyncRevision(syncRev.token) }
+                let snapshot = try await client.fetchWorkspacesWithSessions(includeSessions: true, sessionsLimit: SessionListPaging.pageSize)
                 let list = snapshot.workspaces
                 let bundledSessions = snapshot.sessionsByWorkspace
                 guard scope.isActive else { return false }
@@ -39,38 +36,32 @@ extension AppStore {
                 }
 
                 // Fast path: server returned `sessions_by_group` in the same round trip (1 RTT total).
-                var firstError: String?
+                var firstError: String?, priorityLoaded = false
                 if let bundledSessions {
+                    var replaced: Set<String> = []
                     for (jid, sessions) in bundledSessions {
-                        // A bundle with paging metadata is the first page (`hasMore` lets
-                        // `loadMoreSessions` continue); without it (older server) the list is
-                        // complete. Applied as a refresh so a load-more still in flight is dropped
-                        // and, when paging, rows loaded past the head survive.
-                        let state = SessionListPaging.interpretBundled(
-                            sessions: sessions,
-                            page: snapshot.sessionPagesByWorkspace?[jid]
-                        )
-                        self.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: state)
-                        // Pins sort first, so the head holds every pinned session up to the page
-                        // size; pin reconciliation only updates the sessions it is given and never
-                        // unpins ones that are not loaded yet.
-                        self.reconcileServerSessionPins(workspaceJid: jid, sessions: sessions)
+                        let rawPage = snapshot.sessionPagesByWorkspace?[jid], state = SessionListPaging.interpretBundled(sessions: sessions, page: rawPage)
+                        let isAuth = snapshot.authoritativeSessionWorkspaces.contains(jid) && !(state == nil && rawPage?.hasMore == true)
+                        if self.applyRefreshedSessionHead(workspaceJid: jid, head: sessions, state: state, sinceAgentStatusRevision: bulkFetch.revisions[jid] ?? 0, headSequence: bulkFetch.headSequence, isAuthoritative: isAuth) {
+                            let accepted = SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: jid, rawServerSessions: sessions, sinceAgentStatusRevision: bulkFetch.revisions[jid] ?? 0)
+                            self.reconcileServerSessionPins(workspaceJid: jid, sessions: accepted)
+                            if isAuth && state == nil && rawPage?.hasMore != true { replaced.insert(jid) }
+                        }
                     }
                     self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
-                    self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list)
+                    self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: syncRev.revision)
                 } else if let priorityJid {
-                    // Fallback for older servers: fetch priority workspace first so chat paints immediately.
                     do {
-                        let window = try await Self.fetchSessionWindow(
-                            client: client,
-                            workspaceJid: priorityJid,
-                            minimumCount: self.sessionRefreshTarget(in: priorityJid)
-                        )
+                        let fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: self, workspaceJid: priorityJid), prioSync = self.activeEventRouter.beginSessionSyncRevision()
+                        defer { SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: priorityJid, token: fetch.token); self.activeEventRouter.endSessionSyncRevision(prioSync.token) }
+                        let window = try await Self.fetchSessionWindow(client: client, workspaceJid: priorityJid, minimumCount: self.sessionRefreshTarget(in: priorityJid))
                         guard scope.isActive else { return false }
-                        self.applyRefreshedSessionHead(workspaceJid: priorityJid, head: window.sessions, state: window.state)
-                        self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: window.sessions)
-                        self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
-                        self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list, workspaceJid: priorityJid)
+                        if self.applyRefreshedSessionHead(workspaceJid: priorityJid, head: window.sessions, state: window.state, sinceAgentStatusRevision: fetch.revision, headSequence: fetch.headSequence, isAuthoritative: window.isAuthoritative) {
+                            priorityLoaded = window.isAuthoritative; self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: priorityJid, rawServerSessions: window.sessions, sinceAgentStatusRevision: fetch.revision))
+                            self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
+                            let replaced: Set<String> = (window.isAuthoritative && window.state == nil) ? [priorityJid] : []
+                            self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list, workspaceJid: priorityJid, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: prioSync.revision)
+                        }
                     } catch {
                         guard scope.isActive else { return false }
                         firstError = error.localizedDescription
@@ -80,9 +71,8 @@ extension AppStore {
                 // Reconcile & hydrate active window selection(s) immediately without clobbering
                 // SceneSession-persisted UserDefaults when managed by AppEnvironment.
                 var hydratedSessionKeys: Set<String> = []
-                let initialLoadedJids = bundledSessions != nil
-                    ? Set(list.map(\.jid))
-                    : Set([priorityJid].compactMap { $0 })
+                let initialLoadedJids = bundledSessions.map { Set($0.keys).filter { !self.sessionPaging.degradedPagingWorkspaces.contains($0) } }
+                    ?? (priorityLoaded ? Set([priorityJid].compactMap { $0 }) : [])
                 guard await SceneSession.reconcileSelectionAfterWorkspacesRefresh(
                     store: self,
                     priorityJid: priorityJid,
@@ -95,43 +85,40 @@ extension AppStore {
                 let remainingJids = bundledSessions == nil ? list.map(\.jid).filter { $0 != priorityJid } : []
                 if !remainingJids.isEmpty {
                     let maxConcurrent = 3
-                    var nextIndex = 0
+                    var nextIndex = 0, acceptedFallbackJids: Set<String> = []
                     await withTaskGroup(of: SessionWindowFetchResult.self) { group in
                         guard scope.isActive else { return }
-                        while nextIndex < min(maxConcurrent, remainingJids.count) {
-                            let jid = remainingJids[nextIndex]
-                            nextIndex += 1
-                            let minimum = self.sessionRefreshTarget(in: jid)
-                            group.addTask {
-                                await Self.fetchSessionWindowResult(client: client, workspaceJid: jid, minimumCount: minimum)
-                            }
+                        var inFlightTokens: [(String, UUID, UUID)] = []
+                        defer { for (jid, token, sToken) in inFlightTokens { SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: jid, token: token); self.activeEventRouter.endSessionSyncRevision(sToken) } }
+                        @MainActor func enqueue(_ jid: String) {
+                            let minimum = self.sessionRefreshTarget(in: jid), fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: self, workspaceJid: jid), sRev = self.activeEventRouter.beginSessionSyncRevision()
+                            inFlightTokens.append((jid, fetch.token, sRev.token))
+                            group.addTask { await Self.fetchSessionWindowResult(client: client, workspaceJid: jid, minimumCount: minimum, agentStatusRevision: fetch.revision, headSequence: fetch.headSequence, fetchToken: fetch.token, routerSessionMutationRevision: sRev.revision) }
                         }
+                        while nextIndex < min(maxConcurrent, remainingJids.count) { enqueue(remainingJids[nextIndex]); nextIndex += 1 }
                         for await result in group {
+                            if let token = result.fetchToken, let idx = inFlightTokens.firstIndex(where: { $0.1 == token }) {
+                                let (_, fTok, sTok) = inFlightTokens.remove(at: idx)
+                                SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: result.workspaceJid, token: fTok)
+                                self.activeEventRouter.endSessionSyncRevision(sTok)
+                            }
                             guard scope.isActive else { group.cancelAll(); break }
-                            if let sessions = result.sessions {
-                                self.applyRefreshedSessionHead(workspaceJid: result.workspaceJid, head: sessions, state: result.state)
-                                self.reconcileServerSessionPins(workspaceJid: result.workspaceJid, sessions: sessions)
-                            } else if let errorMessage = result.errorMessage, firstError == nil {
-                                firstError = errorMessage
-                            }
-                            if nextIndex < remainingJids.count {
-                                let nextJid = remainingJids[nextIndex]
-                                nextIndex += 1
-                                let minimum = self.sessionRefreshTarget(in: nextJid)
-                                group.addTask {
-                                    await Self.fetchSessionWindowResult(client: client, workspaceJid: nextJid, minimumCount: minimum)
-                                }
-                            }
+                            if let sessions = result.sessions, self.applyRefreshedSessionHead(workspaceJid: result.workspaceJid, head: sessions, state: result.state, sinceAgentStatusRevision: result.agentStatusRevision, headSequence: result.headSequence, isAuthoritative: result.isAuthoritative) {
+                                if result.isAuthoritative { acceptedFallbackJids.insert(result.workspaceJid) }
+                                self.reconcileServerSessionPins(workspaceJid: result.workspaceJid, sessions: SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: result.workspaceJid, rawServerSessions: sessions, sinceAgentStatusRevision: result.agentStatusRevision))
+                                self.mirrorWorkspacesAndSessionsToEventRouter(workspaceJid: result.workspaceJid, replacedWorkspaceJids: (result.isAuthoritative && result.state == nil) ? [result.workspaceJid] : [], sinceSessionMutationRevision: result.routerSessionMutationRevision)
+                            } else if result.sessions == nil, let errorMessage = result.errorMessage, firstError == nil { firstError = errorMessage }
+                            if nextIndex < remainingJids.count { enqueue(remainingJids[nextIndex]); nextIndex += 1 }
                         }
                     }
                     guard scope.isActive else { return false }
                     self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
-                    self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list)
+                    self.activeEventRouter.enqueueWorkspacesAndSessionsCommit(workspaces: list, sessions: [])
                     if let appEnvironment = self.appEnvironment {
                         guard await SceneSession.reconcileAfterWorkspacesRefresh(
                             store: self,
                             appEnvironment: appEnvironment,
-                            loadedWorkspaceJids: Set(list.map(\.jid)),
+                            loadedWorkspaceJids: initialLoadedJids.union(acceptedFallbackJids),
                             hydratedSessionKeys: &hydratedSessionKeys
                         ) else { return false }
                     }
@@ -261,8 +248,10 @@ extension AppStore {
             showToast(targetPinned ? "已置顶会话「\(session.name)」" : "已取消置顶「\(session.name)」")
         } catch {
             guard scope.isActive, pinnedSessionsByKey[pinKey]?.updatedAt == optimisticUpdatedAt else { return }
-            sessionsByWorkspace[workspaceJid] = previous
-            // 用较新的本地记录阻止迟到的请求覆盖失败回滚。
+            let rolledBack = (sessionsByWorkspace[workspaceJid] ?? []).map {
+                $0.id == session.id ? $0.withPinnedAt(session.pinnedAt) : $0
+            }
+            sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(rolledBack)
             let rollbackTs = max(Date().timeIntervalSince1970, optimisticUpdatedAt + 0.001)
             pinnedSessionsByKey[pinKey] = SyncedSessionPin(
                 pinned: session.isPinned,
@@ -340,17 +329,14 @@ extension AppStore {
         let scope = taskScope
         guard let client = apiClient else { return }
         do {
-            // One request covers the rows the user paged to; rows loaded past it (search, deep links)
-            // are kept by the merge instead of being re-fetched on every refresh.
-            let window = try await Self.fetchSessionWindow(
-                client: client,
-                workspaceJid: workspaceJid,
-                minimumCount: sessionRefreshTarget(in: workspaceJid)
-            )
-            guard scope.isActive else { return }
-            applyRefreshedSessionHead(workspaceJid: workspaceJid, head: window.sessions, state: window.state)
-            reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: window.sessions)
-            mirrorWorkspacesAndSessionsToEventRouter(workspaceJid: workspaceJid)
+            let fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: self, workspaceJid: workspaceJid), syncRev = activeEventRouter.beginSessionSyncRevision()
+            defer { SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: workspaceJid, token: fetch.token); activeEventRouter.endSessionSyncRevision(syncRev.token) }
+            let window = try await Self.fetchSessionWindow(client: client, workspaceJid: workspaceJid, minimumCount: sessionRefreshTarget(in: workspaceJid))
+            guard scope.isActive, applyRefreshedSessionHead(workspaceJid: workspaceJid, head: window.sessions, state: window.state, sinceAgentStatusRevision: fetch.revision, headSequence: fetch.headSequence, isAuthoritative: window.isAuthoritative) else { return }
+            let accepted = SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: workspaceJid, rawServerSessions: window.sessions, sinceAgentStatusRevision: fetch.revision)
+            reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: accepted)
+            let replaced: Set<String> = (window.isAuthoritative && window.state == nil) ? [workspaceJid] : []
+            mirrorWorkspacesAndSessionsToEventRouter(workspaceJid: workspaceJid, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: syncRev.revision)
         } catch {
             guard scope.isActive else { return }
             chatError = error.localizedDescription
@@ -450,36 +436,29 @@ extension AppStore {
     /// a second call while one runs (a list tap and the destination's own selection) returns at
     /// once, and the running load clears the loading flag when it ends.
     func loadSessionContent(workspaceJid: String, sessionId: String, key: String, generation: UUID? = nil) async {
-        let scope = taskScope
-        let expectedGen = generation ?? scope.id
+        let scope = taskScope, expectedGen = generation ?? scope.id, sessionEpoch = sessionPaging.sessionIdentityEpochByKey[key] ?? 0
         guard !scope.isClosed, !Task.isCancelled, scope.id == expectedGen, !sessionContentLoadsInFlight.contains(key) else { return }
         sessionContentLoadsInFlight.insert(key)
         defer {
-            if !scope.isClosed && scope.id == expectedGen {
-                sessionContentLoadsInFlight.remove(key)
-                loadingMessageKeys.remove(key)
+            if !scope.isClosed, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch {
+                sessionContentLoadsInFlight.remove(key); loadingMessageKeys.remove(key)
             }
         }
-
         await restoreOutboxAttachmentsForSelection(key: key, generation: expectedGen)
-        guard scope.isActive, scope.id == expectedGen, let client = apiClient else { return }
+        guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch, let client = apiClient else { return }
         loadingMessageKeys.insert(key)
 
-        // Fast path: 1-RTT session hydration endpoint (`GET /api/groups/:jid/sessions/:id/hydrate`)
-        // collapses messages + modelSelection + followUps + contextUsage into a single round trip.
-        // Files and workspace memory are intentionally lazy-loaded when their views open (Inspector,
-        // `@` autocomplete, Memory tab) so switching sessions stays strictly on the chat critical path.
         let modelRequestGen = modelSelectionRequestGenBySessionKey[key] ?? 0
         var hydratedViaSingleRTT = false
         let skipHydrate = await client.isSessionHydrationUnsupported(workspaceJid: workspaceJid)
-        guard scope.isActive, scope.id == expectedGen else { return }
+        guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return }
         if !skipHydrate {
             let hydrateStartLiveGen = currentLiveMessageGen(for: key)
             let hydrateTicket = sharedData.threadLedger.beginFetch(for: key, at: now())
             let hydrateFollowUpTicket = sharedData.threadLedger.beginFollowUpFetch(for: key)
             do {
                 let hydrated = try await client.fetchSessionHydration(workspaceJid: workspaceJid, sessionId: sessionId)
-                guard scope.isActive, scope.id == expectedGen else { return }
+                guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return }
                 hydratedViaSingleRTT = true
                 let existing = messagesBySessionKey[key] ?? []
                 let merged = reconcileLatestMessagesPage(
@@ -487,9 +466,7 @@ extension AppStore {
                     startedAtLiveGen: hydrateStartLiveGen, ticket: hydrateTicket
                 )
                 SocketEventProjector(store: self).applyFetchedFollowUps(hydrated.followUps, ticket: hydrateFollowUpTicket, for: key)
-                if let usage = hydrated.contextUsage {
-                    contextUsageBySessionKey[key] = usage
-                }
+                if let usage = hydrated.contextUsage { contextUsageBySessionKey[key] = usage }
                 if let selection = hydrated.modelSelection,
                    (modelSelectionRequestGenBySessionKey[key] ?? 0) == modelRequestGen,
                    sharedData.modelSelectionRollbackBySessionKey[key] == nil {
@@ -501,11 +478,9 @@ extension AppStore {
                     appEnvironment?.requestContentPlacement(for: key)
                 }
             } catch let error as HappyClawAPIError where error.statusCode == 404 {
-                guard scope.isActive, scope.id == expectedGen else { return }
-                // Older server without `/hydrate`: remembered by APIClient, fall back cleanly below.
+                guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return }
             } catch {
-                guard scope.isActive, scope.id == expectedGen else { return }
-                // Non-404 transient failure: still attempt fallback endpoints before surfacing chatError.
+                guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return }
             }
         }
 
@@ -515,6 +490,7 @@ extension AppStore {
             let pageFollowUpTicket = sharedData.threadLedger.beginFollowUpFetch(for: key)
             let selectionFetchTask = Task { [weak self] in
                 guard let self, scope.isActive, scope.id == expectedGen,
+                      (self.sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch,
                       self.activeSessionKey == key || self.appEnvironment?.isSessionVisibleInAnyScene(key) == true else { return }
                 await self.loadActiveModelSelection(force: true, workspaceJid: workspaceJid, sessionId: sessionId)
             }
@@ -524,7 +500,7 @@ extension AppStore {
 
             do {
                 let page = try await pageTask
-                guard scope.isActive, scope.id == expectedGen else { return }
+                guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return }
                 let existing = messagesBySessionKey[key] ?? []
                 let merged = reconcileLatestMessagesPage(
                     fresh: page.messages, hasMore: page.hasMore, for: key,
@@ -535,19 +511,19 @@ extension AppStore {
                     appEnvironment?.requestContentPlacement(for: key)
                 }
             } catch {
-                guard scope.isActive, scope.id == expectedGen else { return }
+                guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return }
                 if activeSessionKey == key || appEnvironment?.isSessionVisibleInAnyScene(key) == true { chatError = error.localizedDescription }
             }
             if let followUps = await followUpsTask {
-                guard scope.isActive, scope.id == expectedGen else { return }
+                guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return }
                 SocketEventProjector(store: self).applyFetchedFollowUps(followUps, ticket: pageFollowUpTicket, for: key)
             }
             if let usage = await ctxTask {
-                guard scope.isActive, scope.id == expectedGen else { return }
+                guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return }
                 contextUsageBySessionKey[key] = usage
             }
             await selectionFetchTask.value
-            guard scope.isActive, scope.id == expectedGen else { return }
+            guard scope.isActive, scope.id == expectedGen, (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch else { return }
         }
 
         if activeSessionKey == key {
@@ -615,8 +591,8 @@ extension AppStore {
             sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(list)
 
             let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
-            markAuthoritativeMessageReconcile(for: key)
-            sharedData.threadLedger.clearSession(key, at: now())
+            markAuthoritativeMessageReconcile(for: key); sharedData.threadLedger.clearSession(key, at: now())
+            apiClient?.invalidateResponseCacheSoon(forMutationPath: "/follow-ups")
             messagesBySessionKey[key] = []
             hasMoreMessagesBySessionKey[key] = false
             reducerBySessionKey[key] = StreamTurnReducer()
@@ -670,8 +646,8 @@ extension AppStore {
             try await client.deleteSession(workspaceJid: workspaceJid, sessionId: sessionId)
             guard scope.isActive else { return }
             let deletedKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
-            markAuthoritativeMessageReconcile(for: deletedKey)
-            sharedData.threadLedger.clearSession(deletedKey, at: now())
+            markAuthoritativeMessageReconcile(for: deletedKey); sharedData.threadLedger.clearSession(deletedKey, at: now())
+            apiClient?.invalidateResponseCacheSoon(forMutationPath: "/follow-ups")
             messagesBySessionKey.removeValue(forKey: deletedKey)
             cachePlaceholderIdsBySessionKey.removeValue(forKey: deletedKey)
             serverConfirmedSessions.insert(deletedKey)
@@ -842,8 +818,8 @@ extension AppStore {
         do {
             try await client.resetSession(workspaceJid: wsJid, sessionId: sid)
             guard scope.isActive else { return }
-            markAuthoritativeMessageReconcile(for: key)
-            sharedData.threadLedger.clearSession(key, at: now())
+            markAuthoritativeMessageReconcile(for: key); sharedData.threadLedger.clearSession(key, at: now())
+            apiClient?.invalidateResponseCacheSoon(forMutationPath: "/follow-ups")
             if !queued.isEmpty {
                 pendingOutgoing = pendingOutgoing.filter { $0.value.sessionKey != key }
                 persistPendingOutbox()

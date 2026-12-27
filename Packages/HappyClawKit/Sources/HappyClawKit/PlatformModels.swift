@@ -605,28 +605,6 @@ public struct BillingBalance: Codable, Sendable, Equatable {
     }
 }
 
-public struct MonitorSystemStatus: Codable, Sendable, Equatable {
-    public let healthy: Bool
-    public let version: String
-    public let activeSessions: Int
-    public let activeContainers: Int
-    public let uptimeDisplay: String
-
-    public init(
-        healthy: Bool,
-        version: String,
-        activeSessions: Int,
-        activeContainers: Int,
-        uptimeDisplay: String
-    ) {
-        self.healthy = healthy
-        self.version = version
-        self.activeSessions = activeSessions
-        self.activeContainers = activeContainers
-        self.uptimeDisplay = uptimeDisplay
-    }
-}
-
 // MARK: - Model Selection
 
 public enum ModelConnectionKind: String, Codable, Sendable, Equatable, CaseIterable {
