@@ -31,7 +31,7 @@ struct MacWorkspaceDirectory<SessionRow: View>: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 6) {
                 if query.isEmpty {
-                    WorkspaceAttentionSectionView(result: projection.attention, prefs: prefs) { item in
+                    WorkspaceAttentionSectionView(result: projection.attention, avatarJids: projection.avatarJids, prefs: prefs) { item in
                         if let sessionId = item.targetSessionId {
                             scene.openSessionFromUserAction(workspaceJid: item.id, sessionId: sessionId)
                         } else {
@@ -39,6 +39,7 @@ struct MacWorkspaceDirectory<SessionRow: View>: View {
                             if !scene.isWorkspaceExpanded(item.id) { scene.toggleWorkspaceExpanded(item.id) }
                         }
                     }
+                    .padding(.horizontal, 8)
                 }
                 if projection.showsFilter {
                     Picker("筛选工作区", selection: $mode) {
@@ -170,12 +171,14 @@ private struct MacWorkspaceSection<SessionRow: View>: View {
         let isExpanded = isSearching || scene.isWorkspaceExpanded(workspace.jid)
         let sessions = HCWorkspaceDirectoryLayout.matchedDirectorySessions(
             in: workspace, sessionsByWorkspace: store.sessionsByWorkspace, trimmedQuery: query,
+            activeSessionsOnly: projection.activeSessionsOnly, isActive: projection.isActive,
             isWorkspaceMatchedByQuery: { projection.matchesWorkspaceHeader($0, query: query) }
         )
         let limit = isSearching ? sessions.count : store.visibleSessionLimit(for: workspace.jid)
         let items = HCWorkItemSidebarGroupPolicy.listItems(from: sessions)
         let visible = HCWorkItemSidebarGroupPolicy.visibleItems(items, conversationLimit: limit)
-        let remaining = max(0, items.count - visible.count) + (isSearching ? 0 : store.unloadedSessionCount(in: workspace.jid))
+        let unloaded = isSearching || projection.activeSessionsOnly ? 0 : store.unloadedSessionCount(in: workspace.jid)
+        let remaining = max(0, items.count - visible.count) + unloaded
 
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
@@ -185,12 +188,11 @@ private struct MacWorkspaceSection<SessionRow: View>: View {
                         scene.toggleWorkspaceExpanded(workspace.jid)
                     }
                 } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "chevron.right")
-                            .hcFont(.micro, weight: .bold)
-                            .foregroundStyle(palette.textMuted)
-                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                        WorkspaceSidebarIcon(workspace: workspace, customIcon: prefs?.customIcon(for: workspace.jid))
+                    HStack(spacing: 8) {
+                        WorkspaceSidebarIcon(
+                            workspace: workspace, showsAgentAvatar: projection.avatarJids.contains(workspace.jid),
+                            customIcon: prefs?.customIcon(for: workspace.jid)
+                        )
                         Text(workspace.name)
                             .hcFont(.caption, weight: .semibold)
                             .foregroundStyle(palette.textSecondary)
@@ -204,6 +206,11 @@ private struct MacWorkspaceSection<SessionRow: View>: View {
                         Text("\(sessions.count)")
                             .hcFont(.micro).monospacedDigit()
                             .foregroundStyle(palette.textMuted)
+                            .fixedSize()
+                        Image(systemName: "chevron.right")
+                            .hcFont(.micro, weight: .bold)
+                            .foregroundStyle(palette.textMuted)
+                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
                     }
                     .contentShape(Rectangle())
                 }
@@ -224,8 +231,10 @@ private struct MacWorkspaceSection<SessionRow: View>: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .contextMenu {
-                if let prefs, HCWorkspaceArchivePartition.canArchive(workspace) {
+                if prefs != nil, workspace.readOnly != true {
                     Button("设置图标", systemImage: "face.smiling") { actions.onSetIcon(workspace) }
+                }
+                if let prefs, HCWorkspaceArchivePartition.canArchive(workspace) {
                     let archived = prefs.isArchived(workspace.jid)
                     Button(archived ? "取消归档" : "归档工作区", systemImage: archived ? "tray.and.arrow.up" : "archivebox") {
                         HCHaptics.light()

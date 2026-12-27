@@ -6,6 +6,7 @@ import HappyClawKit
 struct WorkspaceArchivedSectionView<Children: View>: View {
     @Environment(\.hcPalette) private var palette
     let workspaces: [WorkspaceGroup]
+    let avatarJids: Set<String>
     let isSearching: Bool
     @Binding var expanded: Bool
     let prefs: WorkspaceSidebarPrefsStore
@@ -52,7 +53,10 @@ struct WorkspaceArchivedSectionView<Children: View>: View {
                 toggleWorkspace(workspace.jid)
             } label: {
                 HStack(spacing: 8) {
-                    WorkspaceSidebarIcon(workspace: workspace, customIcon: prefs.customIcon(for: workspace.jid))
+                    WorkspaceSidebarIcon(
+                        workspace: workspace, showsAgentAvatar: avatarJids.contains(workspace.jid),
+                        customIcon: prefs.customIcon(for: workspace.jid)
+                    )
                     Text(workspace.name).hcFont(.meta).foregroundStyle(palette.textPrimary).lineLimit(1)
                     Spacer(minLength: 2)
                     Image(systemName: isWorkspaceExpanded(workspace.jid) ? "chevron.down" : "chevron.right")
@@ -68,7 +72,9 @@ struct WorkspaceArchivedSectionView<Children: View>: View {
                 .hcFont(.caption)
         }
         .contextMenu {
-            Button("设置图标", systemImage: "face.smiling") { onSetIcon(workspace) }
+            if workspace.readOnly != true {
+                Button("设置图标", systemImage: "face.smiling") { onSetIcon(workspace) }
+            }
             Button("取消归档", systemImage: "tray.and.arrow.up") { restore(workspace) }
         }
     }

@@ -11,11 +11,16 @@ struct WorkspaceSidebarProjection {
     let showsFilter: Bool
     let isFiltering: Bool
     let agentNames: [String: String]
+    let avatarJids: Set<String>
+    let activeSessionsOnly: Bool
+    private let activeKeys: Set<String>
     private let runningKeys: Set<String>
-    private let candidates: [String: HCWorkspaceAttentionCandidate]
+    let candidates: [String: HCWorkspaceAttentionCandidate]
 
     @MainActor
     init(store: AppStore, account: AccountSession?, mode: HCWorkspaceSidebarFilterMode, query: String, manualOpen: Bool) {
+        avatarJids = HCWorkspaceIconResolver.avatarJids(in: store.workspaces)
+        activeSessionsOnly = mode == .active
         let prefs = account?.workspaceSidebarPrefs
         let archivedJids = prefs?.archivedJids ?? []
         let profiles = account?.agentDirectory.profiles ?? []
@@ -58,6 +63,7 @@ struct WorkspaceSidebarProjection {
         }
         let waits = byWorkspace(waiting)
         let unread = byWorkspace(Set(shared.systemUnreadCompletedAt.keys))
+        activeKeys = running.union(waiting).union(shared.systemUnreadCompletedAt.keys)
         runningKeys = running
         let runs = byWorkspace(running)
         var index: [String: HCWorkspaceAttentionCandidate] = [:]
@@ -104,6 +110,10 @@ struct WorkspaceSidebarProjection {
             workspace: workspace, agentName: candidates[workspace.jid]?.agentName, mode: .all,
             query: query, isRunning: false, hasUnreadOrAttention: false
         )
+    }
+
+    func isActive(_ jid: String, session: SessionInfo) -> Bool {
+        activeKeys.contains(SessionAddress.runtimeJid(workspaceJid: jid, sessionId: session.id))
     }
 
     func isRunningOrStopping(_ jid: String, session: SessionInfo) -> Bool {

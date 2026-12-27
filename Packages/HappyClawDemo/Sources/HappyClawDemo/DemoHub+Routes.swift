@@ -198,6 +198,7 @@ extension DemoHub {
         for ws in workspaces {
             var entry: [String: Any] = [
                 "name": ws.name,
+                "icon_emoji": ws.iconEmoji as Any? ?? NSNull(),
                 "folder": ws.folder,
                 "can_modify": ws.canModify ?? true,
                 "read_only": ws.readOnly ?? false,
@@ -316,31 +317,7 @@ extension DemoHub {
     ) -> (Data, HTTPURLResponse) {
         if tail.isEmpty {
             if method == "PATCH" {
-                let pinnedAt: String? = lock.withLock {
-                    guard let idx = state.workspaces.firstIndex(where: { $0.jid == jid }) else { return nil }
-                    let old = state.workspaces[idx]
-                    let newName = (body["name"] as? String) ?? old.name
-                    let newWorkMode = (body["work_mode"] as? String) ?? old.workMode
-                    let newPinnedAt: String?
-                    if let isPinned = body["is_pinned"] as? Bool {
-                        newPinnedAt = isPinned ? isoNow() : nil
-                    } else {
-                        newPinnedAt = old.pinnedAt
-                    }
-                    state.workspaces[idx] = WorkspaceGroup(
-                        jid: old.jid, name: newName, folder: old.folder, addedAt: old.addedAt,
-                        interactionMode: old.interactionMode, workMode: newWorkMode, kind: old.kind,
-                        isHome: old.isHome, isMyHome: old.isMyHome, executionMode: old.executionMode,
-                        agentProfileId: old.agentProfileId, agentProfileName: old.agentProfileName,
-                        agentProfileAvatarEmoji: old.agentProfileAvatarEmoji, pinnedAt: newPinnedAt,
-                        lastMessageTime: old.lastMessageTime, readOnly: old.readOnly,
-                        customCwd: old.customCwd, canModify: old.canModify
-                    )
-                    return newPinnedAt
-                }
-                var resp: [String: Any] = ["success": true]
-                if let pinnedAt { resp["pinned_at"] = pinnedAt }
-                return jsonOK(url, resp)
+                return patchGroup(jid: jid, body: body, url: url)
             }
             if method == "DELETE" {
                 lock.withLock {

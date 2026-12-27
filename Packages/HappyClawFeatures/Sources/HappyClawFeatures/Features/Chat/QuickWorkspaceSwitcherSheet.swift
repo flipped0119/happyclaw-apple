@@ -19,10 +19,11 @@ struct QuickWorkspaceSwitcherSheet: View {
     }
 
     var body: some View {
+        let avatars = HCWorkspaceIconResolver.avatarJids(in: store.workspaces)
         NavigationStack {
             List {
                 ForEach(filteredWorkspaces) { ws in
-                    workspaceSection(ws)
+                    workspaceSection(ws, showsAgentAvatar: avatars.contains(ws.jid))
                 }
             }
             .hcGroupedListStyle()
@@ -89,7 +90,7 @@ struct QuickWorkspaceSwitcherSheet: View {
         }
     }
 
-    private func workspaceSection(_ ws: WorkspaceGroup) -> some View {
+    private func workspaceSection(_ ws: WorkspaceGroup, showsAgentAvatar: Bool) -> some View {
         let isProtectedHome = (ws.isHome == true) || (ws.isMyHome == true)
         let allSessions = matchedSessions(in: ws)
         let isSearching = !trimmedQuery.isEmpty
@@ -137,7 +138,7 @@ struct QuickWorkspaceSwitcherSheet: View {
                 }
             }
         } header: {
-            switcherSectionHeader(workspace: ws, isProtectedHome: isProtectedHome, sessionCount: allSessions.count, isExpanded: isExpanded)
+            switcherSectionHeader(workspace: ws, showsAgentAvatar: showsAgentAvatar, isProtectedHome: isProtectedHome, sessionCount: allSessions.count, isExpanded: isExpanded)
         }
     }
 
@@ -153,7 +154,7 @@ struct QuickWorkspaceSwitcherSheet: View {
         }
     }
 
-    private func switcherSectionHeader(workspace ws: WorkspaceGroup, isProtectedHome: Bool, sessionCount: Int, isExpanded: Bool) -> some View {
+    private func switcherSectionHeader(workspace ws: WorkspaceGroup, showsAgentAvatar: Bool, isProtectedHome: Bool, sessionCount: Int, isExpanded: Bool) -> some View {
         HStack(spacing: 0) {
             Button {
                 withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
@@ -164,11 +165,10 @@ struct QuickWorkspaceSwitcherSheet: View {
                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    if let emoji = ws.agentProfileAvatarEmoji, !emoji.isEmpty {
-                        Text(emoji)
-                    } else {
-                        HCBrandMark(size: 16)
-                    }
+                    WorkspaceSidebarIcon(
+                        workspace: ws, showsAgentAvatar: showsAgentAvatar,
+                        customIcon: scene.accountSession?.workspaceSidebarPrefs.customIcon(for: ws.jid)
+                    )
                     Text(ws.name)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.textPrimary)

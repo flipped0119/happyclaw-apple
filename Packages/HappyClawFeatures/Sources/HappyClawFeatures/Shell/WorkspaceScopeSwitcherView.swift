@@ -1,0 +1,333 @@
+import SwiftUI
+import HappyClawCore
+import HappyClawDesignSystem
+import HappyClawDesignTokens
+import HappyClawKit
+
+enum WorkspaceScopeAction {
+    case select(SessionFeed.Scope)
+    case icon(WorkspaceGroup)
+    case session(String)
+    case toolbar(HCConversationListToolbarLayout.Action)
+}
+
+struct WorkspaceScopeTrigger<Label: View>: View {
+    @Environment(\.hcPalette) private var palette
+    #if canImport(UIKit)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
+    @State private var showWorkspaceScopeSwitcher = false
+    @State private var pending: WorkspaceScopeAction?
+
+    let store: AppStore
+    let scene: SceneSession
+    let feed: SessionFeedModel
+    let scope: SessionFeed.Scope?
+    let sidebar: Bool
+    let extraActions: [HCConversationListToolbarLayout.Action]
+    let perform: (WorkspaceScopeAction) -> Void
+    @ViewBuilder let label: (Bool) -> Label
+
+    private var usePopover: Bool {
+        #if canImport(UIKit)
+        sidebar || sizeClass == .regular
+        #else
+        true
+        #endif
+    }
+
+    private var hasAttention: Bool {
+        guard let scope, case .workspace = scope else { return false }
+        let projection = WorkspaceSidebarProjection(
+            store: store, account: scene.accountSession, mode: .all, query: "", manualOpen: false
+        )
+        return HCWorkspaceAttentionProjection.hasOtherWorkspaceAttention(
+            scope: scope, candidates: projection.candidates.values
+        )
+    }
+
+    var body: some View {
+        let attention = hasAttention
+        let title = scope == nil ? "工作区" : feed.scopeTitle
+        let trigger = Button {
+            HCHaptics.selection()
+            showWorkspaceScopeSwitcher = true
+        } label: {
+            label(attention)
+        }
+        .accessibilityLabel("切换工作区，当前\(title)\(attention ? "，其他工作区有待处理、未读或运行中的会话" : "")")
+        .accessibilityIdentifier("chat-list-scope-menu")
+
+        if usePopover {
+            trigger.popover(isPresented: $showWorkspaceScopeSwitcher, arrowEdge: .top) {
+                switcher
+                    .frame(width: 360, height: 520)
+                    .presentationCompactAdaptation(.popover)
+                    .presentationBackground(palette.surface)
+            }
+        } else {
+            trigger.sheet(isPresented: $showWorkspaceScopeSwitcher) {
+                switcher
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .presentationBackground(palette.groupedBackground)
+            }
+        }
+    }
+
+    private var switcher: some View {
+        WorkspaceScopeSwitcherView(
+            store: store, account: scene.accountSession, feed: feed, scope: scope, extraActions: extraActions,
+            sidebar: WorkspaceSidebarProjection(
+                store: store, account: scene.accountSession, mode: .all, query: "", manualOpen: false
+            )
+        ) { action in
+            HCHaptics.selection()
+            pending = action
+            showWorkspaceScopeSwitcher = false
+        }
+        .onDisappear {
+            // Let UIKit finish dismissing this presenter before asking for another sheet.
+            guard let action = pending else { return }
+            pending = nil
+            perform(action)
+        }
+    }
+}
+
+struct WorkspaceScopeSwitcherView: View {
+    @Environment(\.hcPalette) private var palette
+    @State private var query = ""
+    @State private var archivedExpanded = false
+    let store: AppStore
+    let account: AccountSession?
+    let feed: SessionFeedModel
+    let scope: SessionFeed.Scope?
+    let extraActions: [HCConversationListToolbarLayout.Action]
+    // Keep the live session scan outside the local search field's invalidation scope.
+    let sidebar: WorkspaceSidebarProjection
+    let choose: (WorkspaceScopeAction) -> Void
+
+    var body: some View {
+        let projection = HCWorkspaceScopeSwitcherProjection(
+            candidates: store.workspaces.compactMap { sidebar.candidates[$0.jid] }, query: query
+        )
+        let prefs = account?.workspaceSidebarPrefs
+        VStack(spacing: 0) {
+            ScopeSearchField(query: $query)
+            List {
+                if !projection.isSearching {
+                    Button { choose(.select(.all)) } label: {
+                        ScopeRowLabel(
+                            name: "全部", count: sidebar.candidates.keys.reduce(0) { $0 + feed.conversationCount(in: $1) },
+                            selected: scope == .all, signal: nil
+                        ) {
+                            Image(systemName: "tray.full").foregroundStyle(palette.textSecondary)
+                        }
+                    }
+                    .accessibilityIdentifier("chat-list-scope-all")
+                    .listRowBackground(Color.clear)
+                }
+                if !projection.attention.isEmpty {
+                    Section("进行中 / 待处理") {
+                        ForEach(projection.attention.items) { item in
+                            row(item.workspace)
+                                .accessibilityIdentifier("chat-list-attention-\(item.id)")
+                        }
+                    }
+                }
+                ForEach(projection.groups) { group in
+                    let expanded = prefs?.isAgentExpandedAll(group.id) ?? true
+                    let slice = sidebar.slice(group, selected: selectedJid, showAll: expanded || projection.isSearching)
+                    Section(sidebar.agentNames[group.id] ?? group.title) {
+                        ForEach(slice.visible) { workspace in
+                            row(workspace)
+                        }
+                        if !projection.isSearching, slice.collapsibleCount > 0, let prefs {
+                            Button(expanded ? "收起" : "展开其余 \(slice.hiddenCount) 个",
+                                   systemImage: expanded ? "chevron.up.circle" : "chevron.down.circle") {
+                                HCHaptics.light()
+                                prefs.toggleAgentExpandedAll(group.id)
+                            }
+                            .hcFont(.meta)
+                            .foregroundStyle(palette.accent)
+                            .listRowBackground(Color.clear)
+                        }
+                    }
+                }
+                if !projection.archived.isEmpty {
+                    Section {
+                        if !projection.isSearching {
+                            Button("已归档（\(projection.archived.count)）",
+                                   systemImage: archivedExpanded ? "chevron.up" : "chevron.down") {
+                                HCHaptics.light()
+                                archivedExpanded.toggle()
+                            }
+                            .hcFont(.meta)
+                            .listRowBackground(Color.clear)
+                        }
+                        if archivedExpanded || projection.isSearching {
+                            ForEach(projection.archived) { workspace in
+                                row(workspace)
+                            }
+                        }
+                    } header: {
+                        if projection.isSearching { Text("已归档") }
+                    }
+                }
+                if projection.isSearching && projection.groups.isEmpty && projection.archived.isEmpty {
+                    Text("没有匹配的工作区").hcFont(.meta).foregroundStyle(palette.textSecondary)
+                        .listRowBackground(Color.clear)
+                }
+            }
+            .listStyle(.plain)
+            .buttonStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            Divider()
+            ScopeFooter(directory: scope == nil, extras: extraActions, choose: choose)
+        }
+        // Session totals include workers and automation runs. Count actual conversations as pages arrive.
+        .task { await store.loadAllSessionPages() }
+    }
+
+    private var selectedJid: String? {
+        if case let .workspace(jid) = scope { return jid }
+        return nil
+    }
+
+    private func row(_ ws: WorkspaceGroup) -> some View {
+        let prefs = account?.workspaceSidebarPrefs
+        return Button { choose(.select(.workspace(ws.jid))) } label: {
+            ScopeRowLabel(
+                name: ws.name, count: feed.conversationCount(in: ws.jid),
+                selected: selectedJid == ws.jid, signal: sidebar.candidates[ws.jid]?.primarySignal
+            ) {
+                WorkspaceSidebarIcon(
+                    workspace: ws, showsAgentAvatar: sidebar.avatarJids.contains(ws.jid),
+                    customIcon: prefs?.customIcon(for: ws.jid)
+                )
+            }
+        }
+        .accessibilityIdentifier("chat-list-scope-\(ws.jid)")
+        .listRowBackground(Color.clear)
+        .contextMenu {
+            if let account {
+                if ws.readOnly != true {
+                    Button("设置图标", systemImage: "face.smiling") { choose(.icon(ws)) }
+                }
+                if ws.isHome != true && ws.isMyHome != true {
+                    Button(ws.isPinned ? "取消置顶工作区" : "置顶工作区", systemImage: ws.isPinned ? "pin.slash" : "pin") {
+                        account.taskScope.spawn { await store.togglePinWorkspace(ws) }
+                    }
+                }
+                if HCWorkspaceArchivePartition.canArchive(ws) {
+                    let archived = account.workspaceSidebarPrefs.isArchived(ws.jid)
+                    Button(archived ? "取消归档" : "归档工作区", systemImage: archived ? "tray.and.arrow.up" : "archivebox") {
+                        HCHaptics.light()
+                        account.workspaceSidebarPrefs.toggleArchived(ws.jid)
+                    }
+                }
+            }
+            Button("新建会话", systemImage: "square.and.pencil") { choose(.session(ws.jid)) }
+        }
+    }
+}
+
+private struct ScopeSearchField: View {
+    @Environment(\.hcPalette) private var palette
+    @Binding var query: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(palette.textSecondary)
+            TextField("搜索工作区、文件夹或智能体", text: $query)
+                .textFieldStyle(.plain)
+                .hcFont(.body)
+                .autocorrectionDisabled()
+            if !query.isEmpty {
+                Button("清空搜索", systemImage: "xmark.circle.fill") { query = "" }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(palette.textSecondary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 44)
+        .background(palette.elevated, in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 16)
+        .padding(.top, 20)
+        .padding(.bottom, 8)
+    }
+}
+
+private struct ScopeRowLabel<Glyph: View>: View {
+    @Environment(\.hcPalette) private var palette
+    let name: String
+    let count: Int
+    let selected: Bool
+    let signal: HCWorkspaceAttentionSignal?
+    @ViewBuilder let glyph: () -> Glyph
+
+    var body: some View {
+        HStack(spacing: 8) {
+            glyph().frame(width: WorkspaceSidebarIcon.glyphColumnWidth)
+            Text(name)
+                .hcFont(.body, weight: selected ? .semibold : .regular)
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+            HStack(spacing: 8) {
+                if let signal {
+                    Circle()
+                        .fill(signal == .waiting ? palette.warning : signal == .unread ? palette.accent : palette.success)
+                        .frame(width: 7, height: 7)
+                        .accessibilityLabel(signal.label)
+                }
+                Text("\(count)")
+                    .hcFont(.caption, weight: .medium).monospacedDigit()
+                    .foregroundStyle(palette.textSecondary)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(palette.elevated, in: Capsule())
+                Image(systemName: "checkmark")
+                    .hcFont(.meta, weight: .bold)
+                    .foregroundStyle(palette.accent)
+                    .opacity(selected ? 1 : 0)
+                    .accessibilityHidden(true)
+            }
+            .fixedSize()
+            .layoutPriority(1)
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct ScopeFooter: View {
+    let directory: Bool
+    let extras: [HCConversationListToolbarLayout.Action]
+    let choose: (WorkspaceScopeAction) -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(directory ? "平铺显示对话" : "按工作区分组", systemImage: directory ? "list.bullet" : "list.bullet.indent") {
+                choose(.toolbar(.layoutToggle))
+            }
+            Spacer(minLength: 0)
+            if !extras.isEmpty {
+                Menu("更多操作", systemImage: "ellipsis.circle") {
+                    if extras.contains(.inbox) { Button("收件箱") { choose(.toolbar(.inbox)) } }
+                    if extras.contains(.commandPalette) { Button("命令面板") { choose(.toolbar(.commandPalette)) } }
+                    if extras.contains(.workspaceFiles) { Button("浏览工作区文件") { choose(.toolbar(.workspaceFiles)) } }
+                }
+                .labelStyle(.iconOnly)
+            }
+            Button("新建工作区", systemImage: "folder.badge.plus") { choose(.toolbar(.newWorkspace)) }
+        }
+        .hcFont(.meta, weight: .medium)
+        .frame(minHeight: 52)
+        .padding(.horizontal, 16)
+    }
+}
