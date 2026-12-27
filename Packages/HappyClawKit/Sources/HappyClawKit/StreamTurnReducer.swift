@@ -552,7 +552,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
             )
 
         case "task_progress", "task_updated":
-            mergeWorkflowEvent(event, nowMs: nowMs)
+            guard mergeWorkflowEvent(event, nowMs: nowMs) else { return }
             guard let taskId = event.taskId ?? event.workflowRun?.taskId,
                   let idx = steps.lastIndex(where: { $0.kind == .task && $0.taskId == taskId }) else {
                 return
@@ -560,7 +560,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
             applyTaskUpdateToStep(at: idx, event: event, nowMs: nowMs)
 
         case "task_notification":
-            mergeWorkflowEvent(event, nowMs: nowMs)
+            guard mergeWorkflowEvent(event, nowMs: nowMs) else { return }
             guard let taskId = event.taskId ?? event.workflowRun?.taskId,
                   let idx = steps.lastIndex(where: { $0.kind == .task && $0.taskId == taskId }) else {
                 return

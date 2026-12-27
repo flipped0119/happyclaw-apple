@@ -111,8 +111,9 @@ extension StreamTurnReducer {
         if let incomingRun = event.workflowRun,
            let preCheckIdx = findWorkflowRunIndex(taskId: resolvedTaskId, toolUseId: resolvedToolUseId),
            WorkflowRunSnapshot.isOlderDistinctExecution(existing: workflowRuns[preCheckIdx], incoming: incomingRun) {
-            // Reject delayed events from an explicitly older distinct execution BEFORE any
-            // coalescing, provisional promotion, or buffered-event drain.
+            // Retire any newly observed stale alias from the older execution before rejecting,
+            // without retiring the active execution's own toolUseId.
+            retireWorkflowAlias(resolvedToolUseId, unlessMatching: workflowRuns[preCheckIdx].toolUseId)
             return false
         }
         guard coalesceProvisionalAndCanonicalRunsIfNeeded(
@@ -212,10 +213,8 @@ extension StreamTurnReducer {
         let baseRun: WorkflowRunSnapshot
         if let incomingRun = event.workflowRun {
             if let idx = existingIndex {
-                if isDistinctExecution,
-                   let oldToolId = WorkflowRunSnapshot.nonBlank(workflowRuns[idx].toolUseId),
-                   oldToolId != resolvedToolUseId {
-                    retiredWorkflowToolUseIds.insert(oldToolId)
+                if isDistinctExecution {
+                    retireWorkflowAlias(workflowRuns[idx].toolUseId, unlessMatching: resolvedToolUseId)
                 }
                 baseRun = WorkflowRunSnapshot.merge(
                     existing: workflowRuns[idx],
@@ -463,6 +462,7 @@ extension StreamTurnReducer {
             }
             if let preCheckIdx = findWorkflowRunIndex(taskId: incoming.taskId, toolUseId: incoming.toolUseId),
                WorkflowRunSnapshot.isOlderDistinctExecution(existing: workflowRuns[preCheckIdx], incoming: incoming) {
+                retireWorkflowAlias(incoming.toolUseId, unlessMatching: workflowRuns[preCheckIdx].toolUseId)
                 continue
             }
             guard coalesceProvisionalAndCanonicalRunsIfNeeded(
@@ -500,10 +500,8 @@ extension StreamTurnReducer {
                 }
                 if let prevRunId = WorkflowRunSnapshot.nonBlank(workflowRuns[idx].runId),
                    let nextRunId = WorkflowRunSnapshot.nonBlank(merged.runId),
-                   prevRunId != nextRunId,
-                   let oldToolId = WorkflowRunSnapshot.nonBlank(workflowRuns[idx].toolUseId),
-                   oldToolId != WorkflowRunSnapshot.nonBlank(merged.toolUseId) {
-                    retiredWorkflowToolUseIds.insert(oldToolId)
+                   prevRunId != nextRunId {
+                    retireWorkflowAlias(workflowRuns[idx].toolUseId, unlessMatching: merged.toolUseId)
                 }
                 workflowRuns[idx] = merged
                 if previousTaskId != merged.taskId {
@@ -673,18 +671,12 @@ extension StreamTurnReducer {
             if let pRun, let incRun, pRun != incRun { return true }
             if WorkflowRunSnapshot.isOlderDistinctExecution(existing: canonical, incoming: provisional) {
                 let canonicalToolId = WorkflowRunSnapshot.nonBlank(canonical.toolUseId)
-                if let staleToolId = WorkflowRunSnapshot.nonBlank(provisional.toolUseId), staleToolId != canonicalToolId {
-                    retiredWorkflowToolUseIds.insert(staleToolId)
-                }
-                if toolUseId != canonicalToolId {
-                    retiredWorkflowToolUseIds.insert(toolUseId)
-                }
+                retireWorkflowAlias(provisional.toolUseId, unlessMatching: canonicalToolId)
+                retireWorkflowAlias(toolUseId, unlessMatching: canonicalToolId)
                 workflowRuns.remove(at: provisionalIdx)
                 return false
             }
-            if let oldToolId = WorkflowRunSnapshot.nonBlank(canonical.toolUseId), oldToolId != toolUseId {
-                retiredWorkflowToolUseIds.insert(oldToolId)
-            }
+            retireWorkflowAlias(canonical.toolUseId, unlessMatching: toolUseId)
             let promotedProvisional = WorkflowRunSnapshot(
                 taskId: taskId,
                 runId: pRun ?? incRun,
@@ -732,6 +724,17 @@ extension StreamTurnReducer {
             migrateWorkflowLiveWriteFence(from: canonical.taskId, to: merged.taskId)
         }
         return true
+    }
+
+    private mutating func retireWorkflowAlias(_ alias: String?, unlessMatching activeToolId: String?) {
+        guard let alias = WorkflowRunSnapshot.nonBlank(alias),
+              alias != WorkflowRunSnapshot.nonBlank(activeToolId) else {
+            return
+        }
+        retiredWorkflowToolUseIds.insert(alias)
+        steps.removeAll { step in
+            step.kind == .task && (step.taskId == alias || step.toolUseId == alias || step.id == alias)
+        }
     }
 
     private func findWorkflowRunIndex(taskId: String, toolUseId: String?) -> Int? {
