@@ -512,10 +512,13 @@ struct StreamingTurnWorkflowWiringTests {
         resetReducer.reset()
         store.reducerBySessionKey[key] = resetReducer
 
-        // Delayed agent_reply from an older run while only frozen backup remains must NOT steal the backup
+        // Delayed agent_reply from an older run + repeated status:interrupted while only frozen backup remains
+        // must NOT steal or clear the backup
         store.startedRunIdsBySessionKey[key, default: []].append("run-earlier-stale")
         store.handleSocketEvent(.agentReply(chatJid: key, text: "Older reply", runId: "run-earlier-stale"))
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "status", statusText: "interrupted", runId: "run-race")))
         #expect(scene.activeMessages.first(where: { $0.id == "reply-run-earlier-stale" })?.workflowRuns == nil)
+        #expect(store.sharedData.frozenInterruptWorkflowRunsBySessionKey[key]?.runs.map(\.taskId) == ["wf-race-1"])
 
         await SocketEventProjector(store: store).runInterruptFallbackCleanup(for: key, scope: store.taskScope)
 

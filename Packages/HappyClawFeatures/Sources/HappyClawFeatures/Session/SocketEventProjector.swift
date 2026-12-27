@@ -301,6 +301,11 @@ struct SocketEventProjector {
                         store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid)
                     }
                     scheduleInterruptFallback(for: chatJid, scope: scope)
+                } else if let saved = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid],
+                          !saved.runs.isEmpty,
+                          (saved.runId == nil || payload.runId == nil || saved.runId == payload.runId) {
+                    // Repeated `status:interrupted` after legacy reducer reset: keep the frozen
+                    // workflow backup and independent fallback intact idempotently.
                 } else {
                     store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid)
                     invalidateInterruptFallback(for: chatJid)
@@ -581,49 +586,6 @@ struct SocketEventProjector {
         }
     }
 
-    /// Active server-issued run ID owning the session's live or frozen-interrupted turn,
-    /// falling back to the retained reducer owner across queued-only `active_run_snapshot` frames.
-    func effectiveActiveRunId(for chatJid: String) -> String? {
-        if let active = store.activeRunIdBySessionKey[chatJid] { return active }
-        if let reducer = store.reducerBySessionKey[chatJid], reducer.isStreaming || reducer.isInterrupted {
-            return store.sharedData.reducerOwnerRunIdBySessionKey[chatJid]
-        }
-        return nil
-    }
-
-    /// True when `runId` belongs to a different/earlier execution than the session's current live turn
-    /// (including when the live turn is untagged or only its frozen workflow backup remains).
-    private func isStaleRunIdForCurrentTurn(_ runId: String?, chatJid: String) -> Bool {
-        guard let runId, !runId.isEmpty else { return false }
-        if let activeOwner = effectiveActiveRunId(for: chatJid), !activeOwner.isEmpty {
-            return runId != activeOwner
-        }
-        let reducer = store.reducerBySessionKey[chatJid]
-        let frozenBackup = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid]
-        let ownsActiveOrFrozenTurn = (reducer?.isStreaming == true)
-            || (reducer?.isInterrupted == true)
-            || (frozenBackup != nil)
-        guard ownsActiveOrFrozenTurn else { return false }
-        if let frozenRunId = frozenBackup?.runId, !frozenRunId.isEmpty {
-            return runId != frozenRunId
-        }
-        let liveWorkflows = (reducer?.workflowRuns.isEmpty == false) ? (reducer?.workflowRuns ?? []) : (frozenBackup?.runs ?? [])
-        let matchingRunMessages = (store.messagesBySessionKey[chatJid] ?? []).filter { $0.deliveryRunId == runId }
-        // Positive workflow identity match on a REST-first persisted row proves `runId` belongs to
-        // the current untagged live workflow rather than an older execution.
-        if !liveWorkflows.isEmpty,
-           matchingRunMessages.contains(where: { msg in
-               guard let runs = msg.workflowRuns, !runs.isEmpty else { return false }
-               return HCWorkflowProjection.hasCompatibleWorkflowMatch(liveWorkflows, runs)
-           }) {
-            return false
-        }
-        if store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true {
-            return true
-        }
-        return !matchingRunMessages.isEmpty
-    }
-
     /// REST acknowledgements and WebSocket starts can arrive in either order.
     func startRun(chatJid: String, runId: String?) {
         let previous = effectiveActiveRunId(for: chatJid)
@@ -690,12 +652,15 @@ struct SocketEventProjector {
             if let saved = store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid),
                !saved.runs.isEmpty,
                (saved.runId == nil || runId == nil || saved.runId != runId) {
+                let preservedText = reducer.isInterrupted ? reducer.partialText : ""
+                let preservedSteps = (reducer.isInterrupted && !reducer.steps.isEmpty) ? reducer.steps : nil
+                let preservedRuns = (reducer.isInterrupted && !reducer.workflowRuns.isEmpty) ? reducer.workflowRuns : saved.runs
                 reconcileAgentReply(
                     chatJid: chatJid,
-                    text: "",
+                    text: preservedText,
                     runId: saved.runId,
-                    steps: nil,
-                    workflowRuns: saved.runs
+                    steps: preservedSteps,
+                    workflowRuns: preservedRuns
                 )
             }
             invalidateInterruptFallback(for: chatJid)

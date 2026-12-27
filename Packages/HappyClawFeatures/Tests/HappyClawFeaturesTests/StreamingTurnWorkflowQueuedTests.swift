@@ -536,5 +536,37 @@ struct StreamingTurnWorkflowQueuedTests {
         SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [restB2], hasMore: false, for: key)
         store.handleSocketEvent(.newMessage(chatJid: key, message: restB2))
         #expect(scene.activeReducer.isStreaming == false)
+
+        // 5. REST-first text-only tagged reply (no workflowRuns) settles untagged streaming text turn cleanly
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: nil))
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "Plain text answer")))
+        store.flushAllPendingStreamDeltas()
+        let restTextOnly = ChatMessage(
+            id: "msg-rest-text", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "Plain text answer", timestamp: futureTs, isFromMe: true,
+            deliveryRunId: "run-server-text"
+        )
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [restB2, restTextOnly], hasMore: false, for: key)
+        store.handleSocketEvent(.newMessage(chatJid: key, message: restTextOnly))
+        #expect(scene.activeReducer.isStreaming == false)
+
+        // 6. Repeated status:interrupted after legacy reset keeps frozen backup intact, and untagged start retains frozen text+steps
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: nil))
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "text_delta", text: "Interrupted draft")))
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "tool_use_start", toolUseId: "tool-int", toolName: "Read")))
+        store.handleSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "task_start", taskId: "wf-int-keep", taskType: "local_workflow",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-int-keep", workflowName: "keep", summary: "Keep", status: "running")
+            )
+        ))
+        store.flushAllPendingStreamDeltas()
+        store.handleSocketEvent(.streamEvent(chatJid: key, payload: StreamEventPayload(eventType: "status", statusText: "interrupted")))
+        // Starting next untagged turn retains frozen draft text, steps, and workflow card
+        store.handleSocketEvent(.runStarted(chatJid: key, runId: nil))
+        let promotedInterrupted = try #require(scene.activeMessages.last(where: { $0.workflowRuns?.first?.taskId == "wf-int-keep" }))
+        #expect(promotedInterrupted.content == "Interrupted draft")
+        #expect(promotedInterrupted.steps?.contains { $0.toolUseId == "tool-int" } == true)
     }
 }

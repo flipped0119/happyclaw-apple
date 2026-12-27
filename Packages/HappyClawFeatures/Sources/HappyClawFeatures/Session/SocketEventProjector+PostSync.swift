@@ -156,6 +156,66 @@ extension SocketEventProjector {
         }
     }
 
+    /// Active server-issued run ID owning the session's live or frozen-interrupted turn,
+    /// falling back to the retained reducer owner across queued-only `active_run_snapshot` frames.
+    func effectiveActiveRunId(for chatJid: String) -> String? {
+        if let active = store.activeRunIdBySessionKey[chatJid] { return active }
+        if let reducer = store.reducerBySessionKey[chatJid], reducer.isStreaming || reducer.isInterrupted {
+            return store.sharedData.reducerOwnerRunIdBySessionKey[chatJid]
+        }
+        return nil
+    }
+
+    /// True when `runId` belongs to a different/earlier execution than the session's current live turn
+    /// (including when the live turn is untagged or only its frozen workflow backup remains).
+    func isStaleRunIdForCurrentTurn(_ runId: String?, chatJid: String) -> Bool {
+        guard let runId, !runId.isEmpty else { return false }
+        if let activeOwner = effectiveActiveRunId(for: chatJid), !activeOwner.isEmpty {
+            return runId != activeOwner
+        }
+        let reducer = store.reducerBySessionKey[chatJid]
+        let frozenBackup = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid]
+        let ownsActiveOrFrozenTurn = (reducer?.isStreaming == true)
+            || (reducer?.isInterrupted == true)
+            || (frozenBackup != nil)
+        guard ownsActiveOrFrozenTurn else { return false }
+        if let frozenRunId = frozenBackup?.runId, !frozenRunId.isEmpty {
+            return runId != frozenRunId
+        }
+        let liveWorkflows = (reducer?.workflowRuns.isEmpty == false) ? (reducer?.workflowRuns ?? []) : (frozenBackup?.runs ?? [])
+        let matchingRunMessages = (store.messagesBySessionKey[chatJid] ?? []).filter { $0.deliveryRunId == runId }
+        // Positive workflow identity or non-historical text match on a REST-first persisted row
+        // proves `runId` belongs to the current untagged live turn rather than an older execution.
+        if !liveWorkflows.isEmpty,
+           matchingRunMessages.contains(where: { msg in
+               guard let runs = msg.workflowRuns, !runs.isEmpty else { return false }
+               return HCWorkflowProjection.hasCompatibleWorkflowMatch(liveWorkflows, runs)
+           }) {
+            return false
+        }
+        let activeText = (reducer?.partialText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !activeText.isEmpty,
+           matchingRunMessages.contains(where: { msg in
+               guard !msg.id.hasPrefix("reply-"),
+                     !HCWorkflowProjection.hasConflictingWorkflowIdentities(liveWorkflows, msg.workflowRuns) else {
+                   return false
+               }
+               if let runStart = reducer?.runStartedAt,
+                  let msgDate = HCISO8601.date(from: msg.displayTimestamp),
+                  msgDate.timeIntervalSince1970 < runStart.timeIntervalSince1970 - 1.0 {
+                   return false
+               }
+               let msgText = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
+               return !msgText.isEmpty && (msgText.hasPrefix(activeText) || activeText.hasPrefix(msgText))
+           }) {
+            return false
+        }
+        if store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true {
+            return true
+        }
+        return !matchingRunMessages.isEmpty
+    }
+
     func invalidateInterruptFallback(for key: String) {
         store.sharedData.interruptFallbackGenerationBySessionKey[key, default: 0] &+= 1
         store.cancelInterruptFallback(for: key)
