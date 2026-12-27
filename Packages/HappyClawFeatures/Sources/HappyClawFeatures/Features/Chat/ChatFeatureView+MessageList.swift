@@ -163,7 +163,10 @@ extension ChatFeatureView {
                         // New tail rows ease in; history, pagination and session switches do not.
                         // Keyed by `row.id` (`sendKey`) so optimistic → server swaps keep view identity.
                         .transition(freshIds.contains(row.id)
-                            ? HCMotion.freshRowTransition(isUserRow: !message.isFromMe, reduceMotion: reduceMotion)
+                            ? HCMotion.freshRowTransition(
+                                isUserRow: !message.isFromMe && !message.isWorkItemInputReport,
+                                reduceMotion: reduceMotion
+                            )
                             : .identity)
                         .id(row.id)
                         .onScrollVisibilityChange(threshold: 0.01) { visible in
