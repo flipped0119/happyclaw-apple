@@ -14,9 +14,22 @@ struct StreamingTurnRow: View {
     @Environment(\.chatRowPin) private var rowPin
     @Environment(\.chatRowUIState) private var rowUI
     let reducer: StreamTurnReducer
-    var isStopping: Bool = false
-    var sessionKey: String? = nil
+    let isStopping: Bool
+    let sessionKey: String?
+    let workflowRuns: [WorkflowRunSnapshot]
     @State private var localToolsCollapsed = false
+
+    init(
+        reducer: StreamTurnReducer,
+        isStopping: Bool = false,
+        sessionKey: String? = nil,
+        workflowRuns: [WorkflowRunSnapshot] = []
+    ) {
+        self.reducer = reducer
+        self.isStopping = isStopping
+        self.sessionKey = sessionKey
+        self.workflowRuns = workflowRuns
+    }
 
     private var liveTurnScope: String? {
         StepsTraceDisclosurePolicy.liveTurnScope(sessionKey: sessionKey, startedAt: reducer.runStartedAt)
@@ -209,6 +222,16 @@ struct StreamingTurnRow: View {
                 .equatable()
             }
 
+            // Live Workflow runs — Equatable leaf skips body re-evaluation on every text_delta
+            // token when the workflow snapshots themselves have not changed.
+            if !workflowRuns.isEmpty {
+                EquatableWorkflowRunsLeaf(
+                    runs: workflowRuns,
+                    stateScope: liveTurnScope
+                )
+                .equatable()
+            }
+
             if !reducer.partialText.isEmpty {
                 StreamRevealText(text: reducer.displayText, isStreaming: reducer.isActivelyRunning)
                     .environment(\.markdownImageSessionKey, sessionKey)
@@ -264,6 +287,21 @@ private struct EquatableStepsTraceLeaf: View, Equatable {
             stateScope: stateScope,
             isExpanded: Binding(get: { isExpanded }, set: setExpanded)
         )
+    }
+}
+
+/// Equatable wrapper around `WorkflowSubagentRunsView` so `text_delta` updates in `StreamingTurnRow`
+/// skip re-evaluating unchanged workflow cards at 120Hz.
+private struct EquatableWorkflowRunsLeaf: View, Equatable {
+    let runs: [WorkflowRunSnapshot]
+    let stateScope: String?
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.runs == rhs.runs && lhs.stateScope == rhs.stateScope
+    }
+
+    var body: some View {
+        WorkflowSubagentRunsView(runs: runs, stateScope: stateScope)
     }
 }
 
