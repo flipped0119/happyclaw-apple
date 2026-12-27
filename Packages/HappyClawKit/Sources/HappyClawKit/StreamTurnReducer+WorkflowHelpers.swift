@@ -271,6 +271,38 @@ extension StreamTurnReducer {
                 migrateWorkflowLiveWriteFence(from: provisional.taskId, to: taskId)
             }
             return true
+        } else if let pRun, let incRun, pRun != incRun {
+            // Canonical has no runId, while provisional (B) and incoming (C) have distinct runIds:
+            // compare B vs C directly before merging the unattributed canonical record so canonical's
+            // startTime cannot invert B vs C ordering.
+            let incOlderThanProv = incomingRun.map {
+                WorkflowRunSnapshot.isOlderDistinctExecution(existing: provisional, incoming: $0)
+            } ?? false
+            if incOlderThanProv {
+                retireWorkflowRunId(incRun, unlessMatching: pRun, startTime: incomingRun?.startTime)
+                let promotedB = WorkflowRunSnapshot(
+                    taskId: taskId, runId: pRun, workflowName: provisional.workflowName ?? canonical.workflowName,
+                    summary: provisional.summary, status: provisional.status, startTime: provisional.startTime,
+                    completedAt: provisional.completedAt, durationMs: provisional.durationMs,
+                    agentCount: provisional.agentCount, totalTokens: provisional.totalTokens,
+                    totalToolCalls: provisional.totalToolCalls, error: provisional.error,
+                    toolUseId: toolUseId, phases: provisional.phases, agents: provisional.agents,
+                    isSyntheticallySettled: provisional.isSyntheticallySettled
+                )
+                let keepIdx = min(canonicalIdx, provisionalIdx)
+                let dropIdx = max(canonicalIdx, provisionalIdx)
+                workflowRuns[keepIdx] = promotedB
+                workflowRuns.remove(at: dropIdx)
+                retireWorkflowAlias(canonical.toolUseId, unlessMatching: toolUseId, retiredStartTime: incomingRun?.startTime, retiredRunId: incRun)
+                if provisional.taskId != taskId {
+                    migrateWorkflowLiveWriteFence(from: provisional.taskId, to: taskId)
+                }
+                return false
+            }
+            workflowRuns.remove(at: provisionalIdx)
+            retireWorkflowRunId(pRun, unlessMatching: incRun, startTime: provisional.startTime)
+            retireWorkflowAlias(provisional.toolUseId, unlessMatching: toolUseId, retiredStartTime: provisional.startTime, retiredRunId: pRun)
+            return true
         }
 
         let merged = WorkflowRunSnapshot.merge(
@@ -350,8 +382,10 @@ extension StreamTurnReducer {
         }
         let normalizedRetiredRunId = WorkflowRunSnapshot.nonBlank(retiredRunId)
         let explicitSec = retiredStartTime.flatMap { $0.isFinite ? WorkflowRunSnapshot.normalizedEpochSeconds($0) : nil }
-        let rememberedSec = normalizedRetiredRunId.flatMap { retiredWorkflowRunIds[$0] }
-        let retiredSec = explicitSec ?? rememberedSec ?? Double.greatestFiniteMagnitude
+        let rememberedSec = normalizedRetiredRunId.flatMap {
+            retiredWorkflowRunIds[$0].flatMap { ($0.isFinite && $0 < Double.greatestFiniteMagnitude) ? $0 : nil }
+        }
+        let retiredSec = Self.minFiniteEpochSeconds(explicitSec, rememberedSec) ?? Double.greatestFiniteMagnitude
         // Never retire or delete an alias currently owned by a distinct non-retired execution
         // (either strictly newer than retiredSec or carrying a distinct non-retired runId).
         if workflowRuns.contains(where: { run in

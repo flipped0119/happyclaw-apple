@@ -518,21 +518,45 @@ struct WorkflowStreamingExecutionIsolationTests {
         #expect(rCanonIncReconcile.workflowRuns.count == 1)
         #expect(rCanonIncReconcile.workflowRuns[0].runId == "exec-B")
         #expect(rCanonIncReconcile.retiredWorkflowRunIds["exec-A"] == 2_000)
-        rCanonIncReconcile.apply(
+        // Both timestamp-less AND synthesized-6000 replays of retired exec-A on tu-other must preserve reconciled 2000 fence
+        for replayStart in [nil as TimeInterval?, 6_000.0] {
+            var rReplay = rCanonIncReconcile
+            rReplay.apply(
+                StreamEventPayload(
+                    eventType: "task_notification", toolUseId: "tu-other", taskId: "wf-ci", taskStatus: "failed", summary: "A replay",
+                    workflowRun: WorkflowRunSnapshot(taskId: "wf-ci", runId: "exec-A", summary: "A replay", status: "failed", startTime: replayStart, toolUseId: "tu-other")
+                ),
+                nowMs: 6_600
+            )
+            #expect(rReplay.retiredWorkflowToolUseIds["tu-other"] == 2_000)
+            rReplay.apply(
+                StreamEventPayload(
+                    eventType: "task_start", toolUseId: "tu-other", taskId: "tu-other", taskType: "local_workflow",
+                    workflowRun: WorkflowRunSnapshot(taskId: "tu-other", runId: "exec-D", summary: "D reclaim", status: "running", startTime: 5_500, toolUseId: "tu-other")
+                ),
+                nowMs: 6_700
+            )
+            #expect(rReplay.workflowRuns.contains(where: { $0.runId == "exec-D" && $0.status == "running" }))
+        }
+
+        // Case 3: Canonical without runId (@2000) + newer provisional B@5000 + older linking C@3000 ->
+        // compares B vs C directly (without canonical@2000 overwriting B's startTime), promotes B, retires C.
+        var rNoCanonRunId = StreamTurnReducer()
+        rNoCanonRunId.workflowRuns = [
+            WorkflowRunSnapshot(taskId: "wf-nc", runId: nil, summary: "Sparse canon", status: "running", startTime: 2_000),
+            WorkflowRunSnapshot(taskId: "tu-nc", runId: "exec-B", summary: "B newest", status: "running", startTime: 5_000, toolUseId: "tu-nc"),
+        ]
+        rNoCanonRunId.apply(
             StreamEventPayload(
-                eventType: "task_notification", toolUseId: "tu-other", taskId: "wf-ci", taskStatus: "failed", summary: "A replay no ts",
-                workflowRun: WorkflowRunSnapshot(taskId: "wf-ci", runId: "exec-A", summary: "A replay", status: "failed", startTime: nil, toolUseId: "tu-other")
+                eventType: "task_notification", toolUseId: "tu-nc", taskId: "wf-nc", taskStatus: "failed", summary: "Stale C",
+                workflowRun: WorkflowRunSnapshot(taskId: "wf-nc", runId: "exec-C", summary: "Stale C", status: "failed", startTime: 3_000, toolUseId: "tu-nc")
             ),
-            nowMs: 6_600
+            nowMs: 5_500
         )
-        #expect(rCanonIncReconcile.retiredWorkflowToolUseIds["tu-other"] == 2_000)
-        rCanonIncReconcile.apply(
-            StreamEventPayload(
-                eventType: "task_start", toolUseId: "tu-other", taskId: "tu-other", taskType: "local_workflow",
-                workflowRun: WorkflowRunSnapshot(taskId: "tu-other", runId: "exec-D", summary: "D reclaim", status: "running", startTime: 5_500, toolUseId: "tu-other")
-            ),
-            nowMs: 6_700
-        )
-        #expect(rCanonIncReconcile.workflowRuns.contains(where: { $0.runId == "exec-D" && $0.status == "running" }))
+        #expect(rNoCanonRunId.workflowRuns.count == 1)
+        #expect(rNoCanonRunId.workflowRuns[0].taskId == "wf-nc")
+        #expect(rNoCanonRunId.workflowRuns[0].runId == "exec-B")
+        #expect(rNoCanonRunId.workflowRuns[0].status == "running")
+        #expect(rNoCanonRunId.retiredWorkflowRunIds["exec-C"] == 3_000)
     }
 }
