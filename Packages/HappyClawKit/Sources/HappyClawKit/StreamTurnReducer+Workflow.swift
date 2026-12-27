@@ -116,7 +116,7 @@ extension StreamTurnReducer {
             retireWorkflowAlias(
                 resolvedToolUseId,
                 unlessMatching: workflowRuns[preCheckIdx].toolUseId,
-                keepingTaskId: workflowRuns[preCheckIdx].taskId
+                removingProvisionalKeepingTaskId: workflowRuns[preCheckIdx].taskId
             )
             return false
         }
@@ -472,7 +472,7 @@ extension StreamTurnReducer {
                 retireWorkflowAlias(
                     incoming.toolUseId,
                     unlessMatching: workflowRuns[preCheckIdx].toolUseId,
-                    keepingTaskId: workflowRuns[preCheckIdx].taskId
+                    removingProvisionalKeepingTaskId: workflowRuns[preCheckIdx].taskId
                 )
                 continue
             }
@@ -740,7 +740,7 @@ extension StreamTurnReducer {
     private mutating func retireWorkflowAlias(
         _ alias: String?,
         unlessMatching activeToolId: String?,
-        keepingTaskId: String? = nil
+        removingProvisionalKeepingTaskId keepingTaskId: String? = nil
     ) {
         guard let alias = WorkflowRunSnapshot.nonBlank(alias),
               alias != WorkflowRunSnapshot.nonBlank(activeToolId) else {
@@ -750,8 +750,10 @@ extension StreamTurnReducer {
         steps.removeAll { step in
             step.kind == .task && (step.taskId == alias || step.toolUseId == alias || step.id == alias)
         }
-        workflowRuns.removeAll { run in
-            run.taskId == alias && run.taskId != keepingTaskId
+        if let keepingTaskId {
+            workflowRuns.removeAll { run in
+                run.taskId == alias && run.taskId != keepingTaskId
+            }
         }
     }
 
