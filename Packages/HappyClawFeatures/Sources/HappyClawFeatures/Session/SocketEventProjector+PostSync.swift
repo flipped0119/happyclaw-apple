@@ -158,6 +158,11 @@ extension SocketEventProjector {
         }
     }
 
+    static func normalizedRunId(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        return raw
+    }
+
     /// Active or frozen-backup workflow runs owned by the session's in-flight/interrupted turn
     /// (survives legacy `AppStore.scheduleInterruptFallback` reducer resets until the independent fallback settles).
     func activeOrFrozenWorkflowRuns(for chatJid: String) -> [WorkflowRunSnapshot] {

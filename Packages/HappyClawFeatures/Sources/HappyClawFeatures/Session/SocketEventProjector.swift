@@ -314,7 +314,7 @@ struct SocketEventProjector {
                     store.reducerBySessionKey[chatJid] = reducer
                     if !reducer.workflowRuns.isEmpty {
                         store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid] = (
-                            runId: effectiveActiveRun,
+                            runId: Self.normalizedRunId(effectiveActiveRun),
                             runs: reducer.workflowRuns
                         )
                     } else {
@@ -323,7 +323,9 @@ struct SocketEventProjector {
                     scheduleInterruptFallback(for: chatJid, scope: scope)
                 } else if let saved = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid],
                           !saved.runs.isEmpty,
-                          (saved.runId == nil || payload.runId == nil || saved.runId == payload.runId) {
+                          Self.normalizedRunId(saved.runId) == nil
+                            || Self.normalizedRunId(payload.runId) == nil
+                            || Self.normalizedRunId(saved.runId) == Self.normalizedRunId(payload.runId) {
                     // Repeated `status:interrupted` after legacy reducer reset: keep the frozen
                     // workflow backup and independent fallback intact idempotently.
                 } else {
@@ -439,7 +441,7 @@ struct SocketEventProjector {
                !reducer.partialText.isEmpty || !reducer.steps.isEmpty || !reducer.workflowRuns.isEmpty {
                 if !reducer.workflowRuns.isEmpty {
                     store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid] = (
-                        runId: runId ?? store.activeRunIdBySessionKey[chatJid],
+                        runId: Self.normalizedRunId(runId) ?? Self.normalizedRunId(effectiveActiveRunId(for: chatJid)),
                         runs: reducer.workflowRuns
                     )
                 }
