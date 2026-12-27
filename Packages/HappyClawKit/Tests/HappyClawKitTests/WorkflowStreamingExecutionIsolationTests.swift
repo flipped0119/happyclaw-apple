@@ -324,6 +324,7 @@ struct WorkflowStreamingExecutionIsolationTests {
         )
         rStaleSnap.freezeForInterrupt(at: t0 + 2_500)
         // Snapshot requested at T2 = t0+2.0s (after T1=t0+1.0s workflow write, before T4=t0+2.5s interrupt)
+        // carrying BOTH existing wf-int-snap AND a newly discovered active wf-int-new -> both stay synthetically stopped
         rStaleSnap.applySnapshot(
             StreamSnapshotPayload(
                 taskStates: [
@@ -331,14 +332,20 @@ struct WorkflowStreamingExecutionIsolationTests {
                         id: "wf-int-snap", title: "Stale", status: "running", taskType: "local_workflow",
                         workflowRun: WorkflowRunSnapshot(taskId: "wf-int-snap", summary: "Stale running", status: "running")
                     ),
+                    StreamSnapshotTaskState(
+                        id: "wf-int-new", title: "New active", status: "running", taskType: "local_workflow",
+                        workflowRun: WorkflowRunSnapshot(taskId: "wf-int-new", summary: "Active", status: "running")
+                    ),
                 ]
             ),
             requestedAt: Date(timeIntervalSince1970: (t0 + 2_000) / 1_000),
             nowMs: t0 + 3_000
         )
         #expect(rStaleSnap.isInterrupted == true)
-        #expect(rStaleSnap.workflowRuns.first?.status == "stopped")
-        #expect(rStaleSnap.workflowRuns.first?.isSyntheticallySettled == true)
+        #expect(rStaleSnap.workflowRuns.first(where: { $0.taskId == "wf-int-snap" })?.status == "stopped")
+        #expect(rStaleSnap.workflowRuns.first(where: { $0.taskId == "wf-int-snap" })?.isSyntheticallySettled == true)
+        #expect(rStaleSnap.workflowRuns.first(where: { $0.taskId == "wf-int-new" })?.status == "stopped")
+        #expect(rStaleSnap.workflowRuns.first(where: { $0.taskId == "wf-int-new" })?.isSyntheticallySettled == true)
         // Subsequent authoritative completed snapshot still overrides the synthetic stop
         rStaleSnap.applySnapshot(
             StreamSnapshotPayload(
@@ -357,7 +364,9 @@ struct WorkflowStreamingExecutionIsolationTests {
 
         // Direct forward & reverse merge provenance tests: synthetic survives sparse unknown merge and yields to authoritative terminal
         let syntheticStop = WorkflowRunSnapshot(
-            taskId: "wf-dir", summary: "Stopped", status: "stopped", completedAt: t0 + 2_000, isSyntheticallySettled: true
+            taskId: "wf-dir", summary: "Stopped", status: "stopped", completedAt: t0 + 2_000,
+            agents: [WorkflowAgentSnapshot(index: 0, label: "w1", agentId: "ag-1", state: "stopped", completedAt: t0 + 2_000, inferredTerminalState: true)],
+            isSyntheticallySettled: true
         )
         let sparseUnknown = WorkflowRunSnapshot(taskId: "wf-dir", summary: "Sparse", status: "unknown")
         let forwardMerged = WorkflowRunSnapshot.merge(
@@ -368,12 +377,15 @@ struct WorkflowStreamingExecutionIsolationTests {
         )
         #expect(forwardMerged.isSyntheticallySettled == true)
         #expect(reverseMerged.isSyntheticallySettled == true)
-        let authoritativeDone = WorkflowRunSnapshot(taskId: "wf-dir", summary: "Done", status: "completed", completedAt: t0 + 5_000)
+        let authoritativeDone = WorkflowRunSnapshot(taskId: "wf-dir", summary: "Done", status: "completed", completedAt: t0 + 5_000, agents: [])
         let syntheticDoesNotBeatAuthoritative = WorkflowRunSnapshot.merge(
             existing: authoritativeDone, incoming: syntheticStop, fallbackWorkflowName: nil, fallbackToolUseId: nil, nowMs: t0 + 6_000
         )
         #expect(syntheticDoesNotBeatAuthoritative.status == "completed")
         #expect(syntheticDoesNotBeatAuthoritative.isSyntheticallySettled == false)
+        #expect(syntheticDoesNotBeatAuthoritative.agents.first?.state == "done")
+        #expect(syntheticDoesNotBeatAuthoritative.agents.first?.completedAt == t0 + 5_000)
+        #expect(syntheticDoesNotBeatAuthoritative.agents.first?.inferredTerminalState == false)
 
         // Single event carrying authoritative terminal workflowRun + stale running taskPatch keeps terminal status
         var rPatchTerm = StreamTurnReducer()

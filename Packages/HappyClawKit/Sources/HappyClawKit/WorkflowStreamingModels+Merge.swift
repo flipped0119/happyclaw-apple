@@ -341,15 +341,16 @@ extension WorkflowRunSnapshot {
         let resolvedError = preserveTerminalAuthority
             ? (nonBlank(existing.error) ?? nonBlank(incoming.error))
             : (nonBlank(incoming.error) ?? existing.error)
-        let mergedAgents = reconcileAgents(
-            existing: existing.agents,
-            incoming: incoming.agents,
-            authoritativeCompletedAt: incomingIsTerminal ? resolvedCompletedAt : nil
-        )
         let resolvedSyntheticallySettled = isTerminalStatus(resolvedStatus)
             && !existingIsTerminal
             && !incomingIsAuthoritativeTerminal
             && (existing.isSyntheticallySettled || incoming.isSyntheticallySettled)
+        let resolvedIsAuthoritativeTerminal = isTerminalStatus(resolvedStatus) && !resolvedSyntheticallySettled
+        let mergedAgents = reconcileAgents(
+            existing: existing.agents,
+            incoming: incoming.agents,
+            authoritativeCompletedAt: resolvedIsAuthoritativeTerminal ? resolvedCompletedAt : nil
+        )
         let settledAgents: [WorkflowAgentSnapshot]
         if isTerminalStatus(resolvedStatus) {
             settledAgents = settleAgents(
@@ -357,7 +358,7 @@ extension WorkflowRunSnapshot {
                 terminalAgentState: terminalAgentState(forWorkflowStatus: resolvedStatus),
                 at: resolvedCompletedAt ?? nowMs,
                 inferred: resolvedSyntheticallySettled,
-                replaceInferred: incomingIsAuthoritativeTerminal
+                replaceInferred: resolvedIsAuthoritativeTerminal
             )
         } else if revivingSynthetic {
             settledAgents = reviveInferredAgents(mergedAgents)

@@ -537,10 +537,21 @@ extension StreamTurnReducer {
                     )
                 }
             } else {
-                workflowRuns.append(incoming)
+                let appended: WorkflowRunSnapshot
+                if isInterrupted && !WorkflowRunSnapshot.isTerminalStatus(incoming.status) {
+                    appended = incoming.settled(
+                        terminalStatus: "stopped",
+                        terminalAgentState: "stopped",
+                        at: interruptedAt.map { $0.timeIntervalSince1970 * 1_000 } ?? nowMs,
+                        synthetic: true
+                    )
+                } else {
+                    appended = incoming
+                }
+                workflowRuns.append(appended)
                 if let snapshotUpdatedAt = taskState.updatedAt, snapshotUpdatedAt.isFinite {
                     recordWorkflowActivity(
-                        taskId: incoming.taskId,
+                        taskId: appended.taskId,
                         epochSeconds: WorkflowRunSnapshot.normalizedEpochSeconds(snapshotUpdatedAt)
                     )
                 }
