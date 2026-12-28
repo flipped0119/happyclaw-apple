@@ -364,8 +364,9 @@ extension SceneSession {
             openWorkspaceFiles()
             return true
         case .voiceAsk:
+            selectedTab = .chat
             await backing.refreshSessions(workspaceJid: ws.jid)
-            guard scope.isActive, !lock.isLocked else { return false }
+            guard scope.isActive, !lock.effectiveIsLocked else { return false }
             let list = backing.sessionsByWorkspace[ws.jid] ?? []
             let targetSession = (selectedWorkspaceJid == ws.jid ? list.first { $0.id == selectedSessionId } : nil) ?? list.first
             if let targetSession {
@@ -375,8 +376,11 @@ extension SceneSession {
                 selectedSessionId = nil
                 openChatDetail()
             }
-            guard scope.isActive, !lock.isLocked else { return false }
-            if trigger?.allowsAutoVoiceActivation(at: environment.now(), sessionUUID: session.id.rawValue) == true,
+            guard scope.isActive, !lock.effectiveIsLocked else { return false }
+            // Only an unexpired `.trustedAppIntent` bound to this active session may auto-start the microphone.
+            // External URLs (`happyclaw://voice-ask`) or expired triggers only navigate to the composer.
+            if let trigger,
+               trigger.allowsAutoVoiceActivation(at: environment.now(), sessionUUID: session.id.rawValue),
                voiceDictation.state == .idle {
                 voiceDictation.toggle(
                     environment: environment,

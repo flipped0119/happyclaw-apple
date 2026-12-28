@@ -48,7 +48,8 @@ struct APNsSettingsSection: View {
             serverStatus: serverStatus, serverLoadError: serverLoadError
         )
         let promptAction = APNsPushCenter.NotificationPromptPolicy.primaryAction(for: pushCenter.authorizationState)
-        Section {
+        Group {
+            Section {
             LabeledContent("推送状态") {
                 HCStatusBadge(health.statusTitle, tone: health.statusTone, showDot: true)
             }
@@ -139,6 +140,8 @@ struct APNsSettingsSection: View {
             Text("APNs 远程推送")
         } footer: {
             Text("开启后将在长任务完成或需要回答 AskUserQuestion 时通过 APNs 唤醒设备并直达目标会话。")
+        }
+        LiveActivitySettingsSection()
         }
         .task(id: environment.currentSession?.id) {
             serverStatus = nil

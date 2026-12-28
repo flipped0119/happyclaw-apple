@@ -244,6 +244,59 @@ extension AccountSession {
         return outcome.value
     }
 
+    /// Executes a V2 versioned work-item notification action via `POST /api/work-items/:id/notification-action`
+    /// (RFC-0002 §2.2). Never falls back to unversioned `/approve` or `/stop` on 404/405/409.
+    @discardableResult
+    func actOnWorkItemFromNotification(
+        id: String,
+        request body: WorkItemNotificationActionRequest
+    ) async -> WorkItemNotificationEndpointOutcome {
+        guard taskScope.isActive, !isClosed else { return .notSent }
+        guard !workItemsStore.busyItemIDs.contains(id) else { return .busy }
+        let box = WorkItemNotificationEndpointOutcomeBox()
+        let action = taskScope.spawn { [weak self] in
+            guard let self else { return }
+            guard let client = self.apiClient else {
+                box.value = .notSent
+                return
+            }
+            guard self.workItemsStore.beginItemRequest(id) else {
+                box.value = .busy
+                return
+            }
+            defer { self.workItemsStore.endItemRequest(id) }
+            do {
+                let response = try await client.actOnWorkItemFromNotification(id: id, request: body)
+                guard !self.isClosed, self.taskScope.isActive else {
+                    box.value = .notSent
+                    return
+                }
+                if let updated = response.item {
+                    self.workItemsStore.merge(updated)
+                }
+                if response.success {
+                    box.value = .succeeded
+                } else {
+                    box.value = .failed(response.code ?? "通知快捷操作未生效，请打开详情查看")
+                }
+            } catch let HappyClawAPIError.serverError(status, message, code, _, _) where status == 409 {
+                let detail = message.isEmpty ? (code ?? "工作项状态已变更，请打开详情确认") : message
+                box.value = .conflict(code: code, message: detail)
+            } catch let HappyClawAPIError.serverError(status, _, _, _, _) where status == 404 || status == 405 {
+                box.value = .unsupportedEndpoint
+            } catch HappyClawAPIError.unauthorized {
+                _ = self.store.closeAccountSession(reason: .expired, authError: "登录已失效，请重新登录。")
+                box.value = .notSent
+            } catch is CancellationError {
+                box.value = .notSent
+            } catch {
+                box.value = .failed(error.localizedDescription)
+            }
+        }
+        await action.value
+        return box.value
+    }
+
     @discardableResult
     private func requestWorkItem(
         id: String,
@@ -254,6 +307,20 @@ extension AccountSession {
             return try await withManagementClient(fetch)
         }
     }
+}
+
+enum WorkItemNotificationEndpointOutcome: Equatable, Sendable {
+    case succeeded
+    case busy
+    case notSent
+    case conflict(code: String?, message: String)
+    case unsupportedEndpoint
+    case failed(String)
+}
+
+@MainActor
+private final class WorkItemNotificationEndpointOutcomeBox {
+    var value: WorkItemNotificationEndpointOutcome = .notSent
 }
 
 /// Carries a request's outcome out of the scope's `Void` task.

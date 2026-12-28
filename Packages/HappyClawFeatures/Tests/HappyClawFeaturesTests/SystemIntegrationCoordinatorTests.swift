@@ -241,8 +241,11 @@ struct SystemIntegrationCoordinatorTests {
         let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
-        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
-        let snapshots = HCSystemSnapshotStore(directory: missing)
+        // Place a regular file at the snapshot directory path so `createDirectory` / `write` fails deterministically.
+        let blockerFile = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        try Data("blocker".utf8).write(to: blockerFile)
+        defer { try? FileManager.default.removeItem(at: blockerFile) }
+        let snapshots = HCSystemSnapshotStore(directory: blockerFile)
         let store = makeStore(defaults, persistent: true)
         connect(store)
         let lock = AppLockCoordinator(userDefaults: defaults)

@@ -208,12 +208,28 @@ final class AppStoreSyncExecutor: SyncExecuting {
     func didResume() {
         store?.accountSession?.backgroundTasksStore.markForegroundReturn()
         store?.schedulePendingOutboxDrain(resetRetryBudget: true)
+        if let account = store?.accountSession,
+           !account.isClosed,
+           let policyHook = account.devicePolicyCoordinator,
+           policyHook.activationState == .registered {
+            account.taskScope.spawnKeyed("apns.presence.foreground") {
+                await policyHook.sendForegroundPresenceIfEligible()
+            }
+        }
     }
 
     func didSuspend() {
         guard let store else { return }
         store.appEnvironment?.cancelVoiceDictationInScenes(matching: store.accountSession)
         store.handleAppDidEnterBackground()
+        if let account = store.accountSession,
+           !account.isClosed,
+           let policyCoordinator = account.devicePolicyCoordinator as? APNsDevicePolicyCoordinator,
+           policyCoordinator.activationState == .registered {
+            account.taskScope.spawnKeyed("apns.presence.background") {
+                await policyCoordinator.sendBackgroundPresenceIfEligible()
+            }
+        }
     }
 
     func resync(domains: Set<HCSyncDomain>, visibleSessionKeys explicitKeys: Set<String>, resumeID _: UUID) async {
@@ -277,7 +293,13 @@ final class AppStoreSyncExecutor: SyncExecuting {
         }
     }
 
-    /// One structured fan-out: cancelling the caller cancels every fetch.
+    private enum PullOutcome: Sendable {
+        case status(HCRefreshOutcome)
+        case activity(HCRefreshOutcome)
+    }
+
+    /// One structured fan-out: cancelling the caller cancels every fetch and aggregates
+    /// dual-domain freshness outcomes (`statusUpdatedAt` vs `activityUpdatedAt`) faithfully.
     private static func pull(
         domains: Set<HCSyncDomain>,
         keys: Set<String>,
@@ -285,45 +307,92 @@ final class AppStoreSyncExecutor: SyncExecuting {
         client: HappyClawAPIClient,
         clock: FullPageClock
     ) async {
-        await withTaskGroup(of: Void.self) { group in
+        var statusOutcomes: [HCRefreshOutcome] = []
+        var activityOutcomes: [HCRefreshOutcome] = []
+
+        await withTaskGroup(of: [PullOutcome].self) { group in
             let refreshDirectory = domains.contains(.workspaces) || domains.contains(.sessions)
             let refreshInbox = domains.contains(.inbox)
             let refreshVisibleWorkItems = refreshDirectory || refreshInbox || domains.contains(.messages)
             if refreshVisibleWorkItems {
-                // Coalesced 1-RTT directory refresh (audit S6) followed by inbox sweep (which skips
-                // both `/api/groups` and already-resynced visible sessions, eliminating P0-4) and
-                // deduplicated work-item refresh for visible multi-task workspaces.
+                // Coalesced 1-RTT directory refresh (audit S6) followed by inbox sweep (directly calling
+                // `InboxWorkflowCoordinator.refreshInboxWithOutcome`, bypassing the Void `AppStore` wrapper)
+                // and deduplicated work-item refresh for visible multi-task workspaces.
                 group.addTask {
+                    var branchOutcomes: [PullOutcome] = []
                     if refreshDirectory {
-                        await resyncWorkspacesAndSessions(keys: keys, store: store, client: client)
+                        let dirOutcome = await resyncWorkspacesAndSessions(keys: keys, store: store, client: client)
+                        branchOutcomes.append(.status(dirOutcome))
                     }
-                    guard !Task.isCancelled else { return }
-                    await withTaskGroup(of: Void.self) { followUp in
+                    guard !Task.isCancelled else {
+                        branchOutcomes.append(.status(.cancelled))
+                        return branchOutcomes
+                    }
+                    await withTaskGroup(of: PullOutcome.self) { followUp in
                         if refreshInbox {
                             followUp.addTask {
-                                await store.refreshInbox(
+                                let inboxOutcome = await InboxWorkflowCoordinator.refreshInboxWithOutcome(
                                     skipWorkspacesRefresh: refreshDirectory,
-                                    skipMessageSessionKeys: domains.contains(.messages) ? keys : []
+                                    skipMessageSessionKeys: domains.contains(.messages) ? keys : [],
+                                    store: store
                                 )
+                                return .status(inboxOutcome)
                             }
                         }
                         if refreshVisibleWorkItems {
                             followUp.addTask {
-                                await resyncVisibleWorkspaceWorkItems(keys: keys, store: store, client: client)
+                                let workItemsOutcome = await resyncVisibleWorkspaceWorkItems(keys: keys, store: store, client: client)
+                                return .activity(workItemsOutcome)
                             }
                         }
+                        for await item in followUp {
+                            branchOutcomes.append(item)
+                        }
                     }
+                    return branchOutcomes
                 }
             }
             for key in keys {
-                group.addTask { await resyncSession(key: key, domains: domains, store: store, client: client, clock: clock) }
+                group.addTask {
+                    await resyncSession(key: key, domains: domains, store: store, client: client, clock: clock)
+                    return []
+                }
             }
             if let account = store.accountSession,
                !account.isClosed,
                store.apiClient === client,
                domains.contains(.messages) || domains.contains(.sessions) {
-                group.addTask { await account.refreshVisibleBackgroundTasks(keys: keys, force: true) }
+                group.addTask {
+                    await account.refreshVisibleBackgroundTasks(keys: keys, force: true)
+                    let closed = await MainActor.run { account.isClosed }
+                    guard !Task.isCancelled, !closed else { return [.activity(.cancelled)] }
+                    return [.activity(.fetchedFresh)]
+                }
             }
+            for await batch in group {
+                for item in batch {
+                    switch item {
+                    case let .status(outcome): statusOutcomes.append(outcome)
+                    case let .activity(outcome): activityOutcomes.append(outcome)
+                    }
+                }
+            }
+        }
+
+        guard !Task.isCancelled, store.apiClient === client else { return }
+        let statusFresh = !statusOutcomes.isEmpty
+            && statusOutcomes.contains(where: \.isFreshSuccess)
+            && !statusOutcomes.contains(where: { $0 == .partialFailure || $0 == .failed || $0 == .cancelled })
+        let activityFresh = !activityOutcomes.isEmpty
+            && activityOutcomes.contains(where: \.isFreshSuccess)
+            && !activityOutcomes.contains(where: { $0 == .partialFailure || $0 == .failed || $0 == .cancelled })
+        if statusFresh || activityFresh {
+            SystemIntegrationCoordinator.refreshSnapshotFreshness(
+                for: store,
+                statusFresh: statusFresh,
+                activityFresh: activityFresh,
+                at: store.now()
+            )
         }
     }
 
@@ -331,23 +400,32 @@ final class AppStoreSyncExecutor: SyncExecuting {
         keys: Set<String>,
         store: AppStore,
         client: HappyClawAPIClient
-    ) async {
-        guard !Task.isCancelled,
-              store.apiClient === client,
-              store.currentUser?.role != "guest" else { return }
+    ) async -> HCRefreshOutcome {
+        guard !Task.isCancelled else { return .cancelled }
+        guard store.apiClient === client,
+              store.currentUser?.role != "guest" else { return .reusedCache }
         let visibleMultiWorkspaces = Set(keys.map { SessionAddress.split($0).workspaceJid })
             .filter { jid in
                 !jid.isEmpty && store.workspaces.first(where: { $0.jid == jid })?.workMode == "multi"
             }
             .sorted()
-        guard !visibleMultiWorkspaces.isEmpty else { return }
-        await withTaskGroup(of: Void.self) { group in
+        guard !visibleMultiWorkspaces.isEmpty else { return .reusedCache }
+        var hadFailure = false
+        var hadSuccess = false
+        await withTaskGroup(of: Bool.self) { group in
             for jid in visibleMultiWorkspaces {
                 group.addTask {
                     await resyncWorkspaceWorkItems(workspaceJid: jid, store: store, client: client)
+                    return await MainActor.run { store.sharedData.workItemsStore.workspaceErrors[jid] == nil }
                 }
             }
+            for await ok in group {
+                if ok { hadSuccess = true } else { hadFailure = true }
+            }
         }
+        guard !Task.isCancelled else { return .cancelled }
+        if hadFailure { return hadSuccess ? .partialFailure : .failed }
+        return hadSuccess ? .fetchedFresh : .reusedCache
     }
 
     private static func resyncWorkspaceWorkItems(
@@ -381,9 +459,9 @@ final class AppStoreSyncExecutor: SyncExecuting {
         keys: Set<String>,
         store: AppStore,
         client: HappyClawAPIClient
-    ) async {
+    ) async -> HCRefreshOutcome {
         let scope = store.taskScope
-        await store.refreshCoalescer.run(key: "resync-workspaces-sessions", ttl: 5, force: false) {
+        return await store.refreshCoalescer.runWithOutcome(key: "resync-workspaces-sessions", ttl: 5, force: false, now: store.now()) {
             do {
                 let bulkFetch = SessionPagingCoordinator.beginBulkSessionFetch(store: store)
                 let syncRev = store.activeEventRouter.beginSessionSyncRevision()
@@ -395,7 +473,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     includeSessions: true,
                     sessionsLimit: SessionListPaging.pageSize
                 )
-                guard scope.isActive, store.apiClient === client else { return false }
+                guard scope.isActive, !Task.isCancelled, store.apiClient === client else { return .cancelled }
 
                 let list = snapshot.workspaces
                 // Stale-while-revalidate: never wipe existing workspaces if a partial/stub server
@@ -405,6 +483,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     store.saveStateCacheIfChanged("workspaces", value: list)
                 }
 
+                var unbundledHadError = false
                 if let bundled = snapshot.sessionsByWorkspace {
                     var pinsMutated = false
                     var rowsToCommit: [LocalSessionRow] = []
@@ -460,7 +539,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     // Older server without bundled sessions: refresh only workspaces visible in scenes.
                     let visibleWorkspaces = Set(keys.map { SessionAddress.split($0).workspaceJid })
                     for jid in visibleWorkspaces.sorted() where !jid.isEmpty {
-                        guard scope.isActive, store.apiClient === client else { return false }
+                        guard scope.isActive, !Task.isCancelled, store.apiClient === client else { return .cancelled }
                         do {
                             let fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: store, workspaceJid: jid)
                             let wsSyncRev = store.activeEventRouter.beginSessionSyncRevision()
@@ -473,7 +552,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                                 workspaceJid: jid,
                                 minimumCount: store.sessionRefreshTarget(in: jid)
                             )
-                            guard scope.isActive, store.apiClient === client else { return false }
+                            guard scope.isActive, !Task.isCancelled, store.apiClient === client else { return .cancelled }
                             guard store.applyRefreshedSessionHead(
                                 workspaceJid: jid,
                                 head: window.sessions,
@@ -503,6 +582,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                                 sinceSessionMutationRevision: wsSyncRev.revision
                             )
                         } catch {
+                            unbundledHadError = true
                             HCDiagnosticSink.record(
                                 category: .websocket,
                                 level: .warning,
@@ -518,7 +598,9 @@ final class AppStoreSyncExecutor: SyncExecuting {
                         )
                     }
                 }
-                return true
+                return unbundledHadError ? .partialFailure : .fetchedFresh
+            } catch is CancellationError {
+                return .cancelled
             } catch {
                 HCDiagnosticSink.record(
                     category: .websocket,
@@ -526,7 +608,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     title: "SyncCoordinator workspace/session resync failed",
                     detail: error.localizedDescription
                 )
-                return false
+                return .failed
             }
         }
     }

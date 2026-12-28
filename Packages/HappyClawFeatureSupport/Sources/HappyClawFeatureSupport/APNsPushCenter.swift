@@ -6,6 +6,8 @@ import Observation
 
 #if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
 #endif
 
 public struct PushDeepLinkTarget: Sendable, Equatable {
@@ -20,7 +22,74 @@ public struct PushDeepLinkTarget: Sendable, Equatable {
     }
 }
 
+/// Decoded non-authoritative claims from a self-contained V2 `approvalToken` (`claimsB64.sigB64`).
+/// Server remains authoritative for HMAC-SHA256 verification inside `BEGIN IMMEDIATE` (RFC-0002 §2.2).
+public struct ParsedWorkItemApprovalTokenClaims: Sendable, Equatable, Decodable {
+    public let v: Int
+    public let workItemId: String
+    public let ver: Int
+    public let accountHash: String
+    public let bindingId: String
+    public let deviceId: String
+    public let userId: String
+    public let keyGen: Int
+    public let exp: Int64
+
+    public init(
+        v: Int,
+        workItemId: String,
+        ver: Int,
+        accountHash: String,
+        bindingId: String,
+        deviceId: String,
+        userId: String,
+        keyGen: Int,
+        exp: Int64
+    ) {
+        self.v = v
+        self.workItemId = workItemId
+        self.ver = ver
+        self.accountHash = accountHash
+        self.bindingId = bindingId
+        self.deviceId = deviceId
+        self.userId = userId
+        self.keyGen = keyGen
+        self.exp = exp
+    }
+
+    public static func parse(token: String) -> Self? {
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
+        guard let claimsData = decodeBase64URL(String(parts[0])),
+              let claims = try? JSONDecoder().decode(Self.self, from: claimsData),
+              claims.v == 2,
+              claims.ver >= 1,
+              !claims.workItemId.isEmpty,
+              !claims.accountHash.isEmpty,
+              !claims.bindingId.isEmpty,
+              !claims.deviceId.isEmpty else {
+            return nil
+        }
+        return claims
+    }
+
+    private static func decodeBase64URL(_ input: String) -> Data? {
+        var base64 = input
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let remainder = base64.count % 4
+        if remainder > 0 {
+            base64.append(String(repeating: "=", count: 4 - remainder))
+        }
+        return Data(base64Encoded: base64)
+    }
+}
+
 /// Interactive APNs action triggered directly from a work-item approval notification banner.
+///
+/// Only V2 actions (`HC_WORK_ITEM_APPROVAL_V2` / `HC_APPROVE_WORK_ITEM_V2` / `HC_STOP_WORK_ITEM_V2`)
+/// carrying version + self-contained `approvalToken` may invoke `POST /api/work-items/:id/notification-action`.
+/// Legacy `WORK_ITEM_APPROVAL` actions (`isVersionedV2 == false`) open work-item detail only.
 public struct PushWorkItemActionRequest: Sendable, Equatable {
     public enum Kind: String, Sendable, Equatable {
         case approve
@@ -31,33 +100,80 @@ public struct PushWorkItemActionRequest: Sendable, Equatable {
     public let kind: Kind
     public let workspaceJid: String?
     public let sessionId: String?
+    public let isVersionedV2: Bool
+    public let expectedVersion: Int?
+    public let approvalToken: String?
+    public let accountHash: String?
+    public let bindingTag: String?
 
-    public init(workItemId: String, kind: Kind, workspaceJid: String? = nil, sessionId: String? = nil) {
+    public init(
+        workItemId: String,
+        kind: Kind,
+        workspaceJid: String? = nil,
+        sessionId: String? = nil,
+        isVersionedV2: Bool = false,
+        expectedVersion: Int? = nil,
+        approvalToken: String? = nil,
+        accountHash: String? = nil,
+        bindingTag: String? = nil
+    ) {
         self.workItemId = workItemId
         self.kind = kind
         self.workspaceJid = workspaceJid
         self.sessionId = sessionId
+        self.isVersionedV2 = isVersionedV2
+        self.expectedVersion = expectedVersion
+        self.approvalToken = approvalToken
+        self.accountHash = accountHash
+        self.bindingTag = bindingTag
+    }
+
+    public var parsedApprovalTokenClaims: ParsedWorkItemApprovalTokenClaims? {
+        guard let approvalToken else { return nil }
+        return ParsedWorkItemApprovalTokenClaims.parse(token: approvalToken)
+    }
+
+    public var hasCompleteV2Payload: Bool {
+        guard isVersionedV2,
+              let expectedVersion, expectedVersion >= 1,
+              let approvalToken, !approvalToken.isEmpty,
+              let accountHash, !accountHash.isEmpty,
+              let bindingTag, !bindingTag.isEmpty else {
+            return false
+        }
+        if let claims = ParsedWorkItemApprovalTokenClaims.parse(token: approvalToken) {
+            return claims.workItemId == workItemId
+                && claims.ver == expectedVersion
+                && claims.accountHash == accountHash
+        }
+        return false
     }
 }
 
 public enum HCWorkItemNotificationCategory {
+    /// Legacy V1 category identifiers — never registered by V2 clients and never allowed to perform silent writes.
     public static let categoryIdentifier = "WORK_ITEM_APPROVAL"
     public static let approveActionIdentifier = "APPROVE_WORK_ITEM"
     public static let stopActionIdentifier = "STOP_WORK_ITEM"
 
+    /// Independent V2 category identifiers bound exclusively to `POST /api/work-items/:id/notification-action` (RFC-0002 §2.2).
+    public static let v2CategoryIdentifier = "HC_WORK_ITEM_APPROVAL_V2"
+    public static let v2ApproveActionIdentifier = "HC_APPROVE_WORK_ITEM_V2"
+    public static let v2StopActionIdentifier = "HC_STOP_WORK_ITEM_V2"
+
     public static func categories() -> Set<UNNotificationCategory> {
         let approve = UNNotificationAction(
-            identifier: approveActionIdentifier,
+            identifier: v2ApproveActionIdentifier,
             title: "批准",
             options: [.authenticationRequired]
         )
         let stop = UNNotificationAction(
-            identifier: stopActionIdentifier,
+            identifier: v2StopActionIdentifier,
             title: "停止",
             options: [.authenticationRequired, .destructive]
         )
         let category = UNNotificationCategory(
-            identifier: categoryIdentifier,
+            identifier: v2CategoryIdentifier,
             actions: [approve, stop],
             intentIdentifiers: [],
             options: []
@@ -254,6 +370,8 @@ public final class APNsPushCenter: NSObject {
             if granted {
                 #if canImport(UIKit)
                 UIApplication.shared.registerForRemoteNotifications()
+                #elseif canImport(AppKit)
+                NSApplication.shared.registerForRemoteNotifications()
                 #endif
             } else {
                 lastRegistrationMessage = "系统未授予通知权限，可在「设置 → 通知 → HappyClaw」开启。"
@@ -346,16 +464,40 @@ public final class APNsPushCenter: NSObject {
         return nil
     }
 
+    nonisolated private static func firstPayloadInt(in userInfo: [AnyHashable: Any], keys: [String]) -> Int? {
+        for key in keys {
+            if let intVal = userInfo[key] as? Int {
+                return intVal
+            }
+            if let numVal = userInfo[key] as? NSNumber {
+                return numVal.intValue
+            }
+            if let strVal = trimmedString(userInfo[key]), let parsed = Int(strVal) {
+                return parsed
+            }
+        }
+        return nil
+    }
+
     nonisolated public static func parseWorkItemAction(
         actionIdentifier: String,
         userInfo: [AnyHashable: Any]
     ) -> PushWorkItemActionRequest? {
         let kind: PushWorkItemActionRequest.Kind
+        let isVersionedV2: Bool
         switch actionIdentifier {
+        case HCWorkItemNotificationCategory.v2ApproveActionIdentifier:
+            kind = .approve
+            isVersionedV2 = true
+        case HCWorkItemNotificationCategory.v2StopActionIdentifier:
+            kind = .stop
+            isVersionedV2 = true
         case HCWorkItemNotificationCategory.approveActionIdentifier:
             kind = .approve
+            isVersionedV2 = false
         case HCWorkItemNotificationCategory.stopActionIdentifier:
             kind = .stop
+            isVersionedV2 = false
         default:
             return nil
         }
@@ -364,11 +506,29 @@ public final class APNsPushCenter: NSObject {
         }
         let workspaceJid = firstPayloadString(in: userInfo, keys: ["workspaceJid", "workspace_jid", "chatJid", "chat_jid"])
         let sessionId = firstPayloadString(in: userInfo, keys: ["sessionId", "session_id", "agentId", "agent_id"])
+        guard isVersionedV2 else {
+            return PushWorkItemActionRequest(
+                workItemId: workItemId,
+                kind: kind,
+                workspaceJid: workspaceJid,
+                sessionId: sessionId,
+                isVersionedV2: false
+            )
+        }
+        let expectedVersion = firstPayloadInt(in: userInfo, keys: ["expectedVersion", "expected_version"])
+        let approvalToken = firstPayloadString(in: userInfo, keys: ["approvalToken", "approval_token"])
+        let accountHash = firstPayloadString(in: userInfo, keys: ["accountHash", "account_hash"])
+        let bindingTag = firstPayloadString(in: userInfo, keys: ["bindingTag", "binding_tag"])
         return PushWorkItemActionRequest(
             workItemId: workItemId,
             kind: kind,
             workspaceJid: workspaceJid,
-            sessionId: sessionId
+            sessionId: sessionId,
+            isVersionedV2: true,
+            expectedVersion: expectedVersion,
+            approvalToken: approvalToken,
+            accountHash: accountHash,
+            bindingTag: bindingTag
         )
     }
 
