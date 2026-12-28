@@ -262,21 +262,22 @@ extension SceneSession {
         _ route: HCSystemRoute,
         send: Bool = false,
         appLock: AppLockCoordinator? = nil,
-        skipContentFetch: Bool = false
+        skipContentFetch: Bool = false,
+        trigger: HCSystemRouteTrigger? = nil
     ) async -> Bool {
         let lock = appLock ?? .shared
         guard let session = accountSession, !session.isClosed else { return false }
         let backing = session.store
         guard !lock.isLocked else {
             if !send {
-                environment.sceneRegistry.enqueuePendingRoute(route, accountSessionID: session.id)
+                environment.sceneRegistry.enqueuePendingRoute(route, accountSessionID: session.id, trigger: trigger)
                 backing.schedulePendingAppLockDrain(on: lock)
             }
             return false
         }
         guard case .connected = backing.connectionState else {
             if !send {
-                environment.sceneRegistry.enqueuePendingRoute(route, accountSessionID: session.id)
+                environment.sceneRegistry.enqueuePendingRoute(route, accountSessionID: session.id, trigger: trigger)
             }
             backing.showToast("请先登录，再继续快捷操作")
             return false
@@ -305,7 +306,7 @@ extension SceneSession {
                 backing.showToast("提示词不能为空且不能超过 32000 字符")
                 return false
             }
-        case .session, .files:
+        case .session, .files, .voiceAsk:
             break
         }
 
@@ -316,7 +317,7 @@ extension SceneSession {
         switch route {
         case let .newTask(value, _, _), let .session(value, _):
             targetWorkspaceQuery = value
-        case let .ask(_, optionalWs, _), let .files(optionalWs, _):
+        case let .ask(_, optionalWs, _), let .files(optionalWs, _), let .voiceAsk(optionalWs):
             targetWorkspaceQuery = optionalWs
         case .pending, .tab, .workItem:
             return true
@@ -361,6 +362,30 @@ extension SceneSession {
                 pendingFilesBrowserSubpath = subpath
             }
             openWorkspaceFiles()
+            return true
+        case .voiceAsk:
+            await backing.refreshSessions(workspaceJid: ws.jid)
+            guard scope.isActive, !lock.isLocked else { return false }
+            let list = backing.sessionsByWorkspace[ws.jid] ?? []
+            let targetSession = (selectedWorkspaceJid == ws.jid ? list.first { $0.id == selectedSessionId } : nil) ?? list.first
+            if let targetSession {
+                await selectSession(workspaceJid: ws.jid, sessionId: targetSession.id, switchToChat: true, loadContent: true)
+            } else {
+                selectedWorkspaceJid = ws.jid
+                selectedSessionId = nil
+                openChatDetail()
+            }
+            guard scope.isActive, !lock.isLocked else { return false }
+            if trigger?.allowsAutoVoiceActivation(at: environment.now(), sessionUUID: session.id.rawValue) == true,
+               voiceDictation.state == .idle {
+                voiceDictation.toggle(
+                    environment: environment,
+                    scene: self,
+                    currentText: composerText
+                ) { [weak self] nextText in
+                    self?.composerText = nextText
+                }
+            }
             return true
         case let .newTask(_, prompt, newSession), let .ask(prompt, _, newSession):
             if !composerText.isEmpty || !composerAttachments.isEmpty || !composerPastedBlocks.isEmpty {

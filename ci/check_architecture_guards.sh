@@ -47,6 +47,8 @@ run_self_test() {
     "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Automations" \
     "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell" \
     "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State" \
+    "$tmp/Apps/iOS/Sources" \
+    "$tmp/Apps/iOS/Shared" \
     "$tmp/Apps/ShareExtension/Sources" \
     "$tmp/Apps/Widgets/Sources" \
     "$tmp/Apps/Shared" \
@@ -90,8 +92,10 @@ final class AppStore {
 }
 EOF
   printf 'import SwiftUI\nimport HappyClawKit\nstruct ShareStub {}\n' > "$tmp/Apps/ShareExtension/Sources/Share.swift"
-  printf 'import SwiftUI\nimport WidgetKit\nimport HappyClawKit\nstruct WidgetStub {}\n' > "$tmp/Apps/Widgets/Sources/Widget.swift"
-  cat > "$tmp/Apps/Shared/Scene.swift" <<'EOF'
+  printf 'import SwiftUI\nimport WidgetKit\nimport ActivityKit\nimport AppIntents\nimport HappyClawKit\nimport HappyClawCore\nstruct WidgetStub {}\n' > "$tmp/Apps/Widgets/Sources/Widget.swift"
+  printf 'import Foundation\nimport ActivityKit\nimport AppIntents\nimport HappyClawKit\nimport HappyClawCore\nstruct IOSSharedStub {}\n' > "$tmp/Apps/iOS/Shared/SharedStub.swift"
+  printf 'import SwiftUI\nstruct SceneStub {}\n' > "$tmp/Apps/Shared/Scene.swift"
+  cat > "$tmp/Apps/iOS/Sources/AppStub.swift" <<'EOF'
 import SwiftUI
 #if os(iOS)
 let platformTag = "ios"
@@ -106,7 +110,7 @@ metric is_current_generation 0
 metric view_api_client 0
 metric task_detached_calls 0
 metric test_sleep_calls 0
-if_os Apps/Shared 1
+if_os Apps/iOS/Sources 1
 EOF
 
   # Each assertion checks a snapshot of the fixture as it is at that point, in the background, so
@@ -267,7 +271,7 @@ EOF
   assert_fail "HappyClawSession App Group container" "must not access App Group container"
   rm -f "$tmp/Packages/HappyClawSession/Sources/HappyClawSession/BadAppGroup.swift"
 
-  # 3. Extensions cannot import HappyClawSession or GRDB
+  # 3. Extensions and Apps/iOS/Shared enforce strict allowlists and write-facade isolation
   printf 'import HappyClawSession\n' > "$tmp/Apps/ShareExtension/Sources/BadShare.swift"
   assert_fail "ShareExtension HappyClawSession import" "Import boundary violation in ShareExtension"
   rm -f "$tmp/Apps/ShareExtension/Sources/BadShare.swift"
@@ -275,6 +279,18 @@ EOF
   printf 'import GRDB\n' > "$tmp/Apps/Widgets/Sources/BadWidget.swift"
   assert_fail "Widgets GRDB import" "Import boundary violation in Widgets"
   rm -f "$tmp/Apps/Widgets/Sources/BadWidget.swift"
+
+  printf 'import HappyClawDesignTokens\n' > "$tmp/Apps/Widgets/Sources/BadWidgetTokens.swift"
+  assert_fail "Widgets HappyClawDesignTokens import" "Import boundary violation in Widgets"
+  rm -f "$tmp/Apps/Widgets/Sources/BadWidgetTokens.swift"
+
+  printf 'import SwiftUI\n' > "$tmp/Apps/iOS/Shared/BadUI.swift"
+  assert_fail "Apps/iOS/Shared SwiftUI import" "Import boundary violation in Apps/iOS/Shared"
+  rm -f "$tmp/Apps/iOS/Shared/BadUI.swift"
+
+  printf 'import Foundation\nfunc bad(_ db: any DatabaseWriter) {}\n' > "$tmp/Apps/iOS/Shared/BadDB.swift"
+  assert_fail "Apps/iOS/Shared DatabaseWriter access" "must not access LocalStore write facade"
+  rm -f "$tmp/Apps/iOS/Shared/BadDB.swift"
 
   # 4. Feature targets cannot access LocalStore write facade or import GRDB / sibling features / Voice (except ChatFeature)
   printf 'import SwiftUI\nfunc bad(_ db: any DatabaseWriter) {}\n' > "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/BadDB.swift"
@@ -330,10 +346,27 @@ EOF
 
   printf '%s\n' "$valid_owners" > "$tmp/ci/state-owners.txt"
 
-  # 6. #if os( / #elseif os( per-directory baseline rejects growth and new directories
-  printf '#if DEBUG\nlet x = 1\n#elseif os(macOS)\nlet y = 2\n#endif\n' >> "$tmp/Apps/Shared/Scene.swift"
-  assert_fail "#elseif os( exceeds directory baseline" "if_os Apps/Shared = 2, baseline 1"
-  printf 'import SwiftUI\n#if os(iOS)\nlet platformTag = "ios"\n#endif\n' > "$tmp/Apps/Shared/Scene.swift"
+  # 6. #if os( / #elseif os( per-directory baseline rejects growth, new directories, and zero-if-os App directories
+  printf '#if DEBUG\nlet x = 1\n#elseif os(macOS)\nlet y = 2\n#endif\n' >> "$tmp/Apps/iOS/Sources/AppStub.swift"
+  assert_fail "#elseif os( exceeds directory baseline" "if_os Apps/iOS/Sources = 2, baseline 1"
+  cat > "$tmp/Apps/iOS/Sources/AppStub.swift" <<'EOF'
+import SwiftUI
+#if os(iOS)
+let platformTag = "ios"
+#endif
+EOF
+
+  printf '#if os(iOS)\nlet w = 1\n#endif\n' >> "$tmp/Apps/Widgets/Sources/Widget.swift"
+  assert_fail "Apps/Widgets #if os(" "Apps/Widgets must not contain #if os("
+  printf 'import SwiftUI\nimport WidgetKit\nimport ActivityKit\nimport AppIntents\nimport HappyClawKit\nimport HappyClawCore\nstruct WidgetStub {}\n' > "$tmp/Apps/Widgets/Sources/Widget.swift"
+
+  printf '#if os(iOS)\nlet s = 1\n#endif\n' >> "$tmp/Apps/Shared/Scene.swift"
+  assert_fail "Apps/Shared #if os(" "Apps/Shared must not contain #if os("
+  printf 'import SwiftUI\nstruct SceneStub {}\n' > "$tmp/Apps/Shared/Scene.swift"
+
+  printf '#if os(iOS)\nlet shared = 1\n#endif\n' >> "$tmp/Apps/iOS/Shared/SharedStub.swift"
+  assert_fail "Apps/iOS/Shared #if os(" "Apps/iOS/Shared must not contain #if os("
+  printf 'import Foundation\nimport ActivityKit\nimport AppIntents\nimport HappyClawKit\nimport HappyClawCore\nstruct IOSSharedStub {}\n' > "$tmp/Apps/iOS/Shared/SharedStub.swift"
 
   printf '#if os(iOS)\nlet z = 1\n#endif\n' >> "$tmp/Packages/HappyClawCore/Sources/HappyClawCore/Core.swift"
   assert_fail "#if os( in unbaselined directory" "Packages/HappyClawCore/Sources/HappyClawCore has 1 '#if os('"
@@ -342,11 +375,11 @@ EOF
   # 7. Process-level entry start(store:) and static weak var store are forbidden; Stage 1 (#82/#140) guards
   printf 'func boot() { start(store: nil) }\n' >> "$tmp/Apps/Shared/Scene.swift"
   assert_fail "Forbidden start(store:)" "start(store:) is forbidden"
-  printf 'import SwiftUI\n#if os(iOS)\nlet platformTag = "ios"\n#endif\n' > "$tmp/Apps/Shared/Scene.swift"
+  printf 'import SwiftUI\nstruct SceneStub {}\n' > "$tmp/Apps/Shared/Scene.swift"
 
   printf 'static weak var store: AppStore?\n' >> "$tmp/Apps/Shared/Scene.swift"
   assert_fail "Forbidden static weak var store" "static weak var store is forbidden"
-  printf 'import SwiftUI\n#if os(iOS)\nlet platformTag = "ios"\n#endif\n' > "$tmp/Apps/Shared/Scene.swift"
+  printf 'import SwiftUI\nstruct SceneStub {}\n' > "$tmp/Apps/Shared/Scene.swift"
 
   printf 'func old() { retireIdentity() }\n' >> "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift"
   assert_fail "Forbidden retireIdentity" "retireIdentity is gone"
@@ -372,9 +405,9 @@ EOF
 
   printf 'func bg() { _ = Task.detached { } }\n' >> "$tmp/Apps/Shared/Scene.swift"
   assert_fail "Task.detached exceeds baseline" "metric task_detached_calls = 1, baseline 0"
-  printf 'import SwiftUI\n// Mentioning Task.detached in a comment is allowed\n#if os(iOS)\nlet platformTag = "ios"\n#endif\n' > "$tmp/Apps/Shared/Scene.swift"
+  printf 'import SwiftUI\n// Mentioning Task.detached in a comment is allowed\nstruct SceneStub {}\n' > "$tmp/Apps/Shared/Scene.swift"
   assert_pass "Task.detached inside comment is ignored"
-  printf 'import SwiftUI\n#if os(iOS)\nlet platformTag = "ios"\n#endif\n' > "$tmp/Apps/Shared/Scene.swift"
+  printf 'import SwiftUI\nstruct SceneStub {}\n' > "$tmp/Apps/Shared/Scene.swift"
 
   printf 'let k = "hc.sync.legacyResume"\n' >> "$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift"
   assert_fail "Forbidden hc.sync.legacyResume" "hc.sync.legacyResume / LegacyResumeHandlers are gone"
@@ -700,7 +733,8 @@ check_allowed_imports "HappyClawSession" "Packages/HappyClawSession/Sources" "Fo
 check_allowed_imports "HappyClawDemo" "Packages/HappyClawDemo/Sources" "Foundation|HappyClawKit|HappyClawCore"
 check_allowed_imports "HappyClawVoice" "Packages/HappyClawVoice/Sources" "Foundation|AVFoundation|Speech|HappyClawKit"
 check_allowed_imports "ShareExtension" "Apps/ShareExtension/Sources" "Foundation|SwiftUI|UIKit|ImageIO|LocalAuthentication|Observation|UniformTypeIdentifiers|HappyClawKit|HappyClawCore|HappyClawDesignTokens|HappyClawDesignSystem"
-check_allowed_imports "Widgets" "Apps/Widgets/Sources" "Foundation|SwiftUI|WidgetKit|HappyClawKit|HappyClawCore|HappyClawDesignTokens"
+check_allowed_imports "Widgets" "Apps/Widgets/Sources" "Foundation|SwiftUI|WidgetKit|ActivityKit|AppIntents|HappyClawKit|HappyClawCore"
+check_allowed_imports "Apps/iOS/Shared" "Apps/iOS/Shared" "Foundation|ActivityKit|AppIntents|HappyClawKit|HappyClawCore"
 
 # 迁移期单体 Features target 同样只允许聊天源码直接引入语音包（#99）。
 voice_imports_outside_chat="$(imported_modules_in 'Packages/HappyClawFeatures/Sources/HappyClawFeatures' | awk -F'\t' '$2 == "HappyClawVoice" && $1 !~ /\/Features\/Chat\// { print $1 }')"
@@ -731,6 +765,15 @@ if grep -rlF --include='*.swift' 'NSSetUncaughtExceptionHandler' Packages/HappyC
   echo "ERROR: Uncaught exception handler belongs in HappyClawDiagnostics, not HappyClawKit (#85)." >&2
   fail=1
 fi
+
+# RFC-0002 §5.1: Apps/Widgets, Apps/Shared, and Apps/iOS/Shared must maintain if_os = 0.
+for zero_if_os_dir in Apps/Widgets Apps/Shared Apps/iOS/Shared; do
+  [ -d "$zero_if_os_dir" ] || continue
+  if grep -rnE --include='*.swift' "$IF_OS_REGEX" "$zero_if_os_dir" 2>/dev/null; then
+    echo "ERROR: ${zero_if_os_dir} must not contain #if os( directives (if_os = 0, RFC-0002 §5.1)." >&2
+    fail=1
+  fi
+done
 
 # Feature targets & Extensions (RFC-0001 N2 / #110 / R0-8.2): forbid LocalStore write facade and HappyClawDemo.
 check_no_local_store_writer() {
@@ -780,6 +823,7 @@ check_no_local_store_writer "HappyClawFeatures/Shell" "Packages/HappyClawFeature
 check_no_local_store_writer "HappyClawFeatures/Session" "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Session"
 check_no_local_store_writer "HappyClawFeatures/State" "Packages/HappyClawFeatures/Sources/HappyClawFeatures/State"
 check_no_local_store_writer "Apps/Shared" "Apps/Shared"
+check_no_local_store_writer "Apps/iOS/Shared" "Apps/iOS/Shared"
 check_no_local_store_writer "ShareExtension" "Apps/ShareExtension/Sources"
 check_no_local_store_writer "Widgets" "Apps/Widgets/Sources"
 

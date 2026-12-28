@@ -15,12 +15,14 @@ public enum HCSystemTab: String, Equatable, Sendable, CaseIterable {
 /// - `happyclaw://pending` — open pending approval/action inbox
 /// - `happyclaw://new?workspace=<jid|name>&prompt=<text>&newSession=true|false` — prepare task draft in a workspace
 /// - `happyclaw://ask?prompt=<text>&workspace=<optional>&newSession=false|true` — prepare draft (defaults to Home/active workspace)
+/// - `happyclaw://voice-ask?workspace=<optional>` (alias `happyclaw://voiceask`) — navigate to chat (auto-voice gated by `HCSystemRouteTrigger`)
 /// - `happyclaw://session?workspace=<jid|name>&id=<sessionId>` (alias `happyclaw://chat?workspace=...&session=...`)
 /// - `happyclaw://files?workspace=<optional>&path=<optional>` — open workspace files & working directory workbench
 /// - `happyclaw://tab/<chat|agents|automations|platform|inbox|settings>` (or `?name=...`) — switch top-level destination
 public enum HCSystemRoute: Equatable, Sendable {
     case newTask(workspace: String, prompt: String, newSession: Bool)
     case ask(prompt: String, workspace: String?, newSession: Bool)
+    case voiceAsk(workspace: String?)
     case session(workspace: String, id: String)
     case files(workspace: String?, path: String)
     case tab(HCSystemTab)
@@ -51,6 +53,10 @@ public enum HCSystemRoute: Equatable, Sendable {
             let prompt = value("prompt")
             guard prompt.count <= 32_000 else { return nil }
             return .ask(prompt: prompt, workspace: optionalValue("workspace"), newSession: value("newSession") == "true")
+        case "voice-ask", "voiceask":
+            let workspace = optionalValue("workspace")
+            if let workspace, workspace.count > 256 { return nil }
+            return .voiceAsk(workspace: workspace)
         case "session", "chat":
             let ws = value("workspace")
             let sid = value("id").isEmpty ? value("session") : value("id")
@@ -84,6 +90,11 @@ public enum HCSystemRoute: Equatable, Sendable {
             var q = [URLQueryItem(name: "prompt", value: prompt), URLQueryItem(name: "newSession", value: String(newSession))]
             if let workspace, !workspace.isEmpty { q.insert(URLQueryItem(name: "workspace", value: workspace), at: 0) }
             c.queryItems = q
+        case let .voiceAsk(workspace):
+            c.host = "voice-ask"
+            if let workspace, !workspace.isEmpty {
+                c.queryItems = [.init(name: "workspace", value: workspace)]
+            }
         case let .session(workspace, id):
             c.host = "session"; c.queryItems = [.init(name: "workspace", value: workspace), .init(name: "id", value: id)]
         case let .files(workspace, path):

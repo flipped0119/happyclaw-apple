@@ -53,6 +53,12 @@ public final class AccountSession: Identifiable {
     @ObservationIgnored public var syncCoordinator: (any AccountSessionSyncCoordinatorHook)?
     /// Account-scoped auth & AppLock controller mounted by `#98`.
     @ObservationIgnored public var authController: (any AccountSessionAuthControllerHook)?
+    /// Account-scoped Fleet Live Activity coordinator mounted by RFC-0002.
+    @ObservationIgnored public var liveActivityCoordinator: (any AccountSessionLiveActivityHook)?
+    /// Account-scoped APNs device-binding & privacy policy coordinator mounted by RFC-0002.
+    @ObservationIgnored public var devicePolicyCoordinator: (any AccountSessionDevicePolicyHook)?
+    /// Optional auth-readiness observer invoked when this session becomes authenticated and live.
+    @ObservationIgnored public var onAuthenticatedReady: AccountSessionAuthReadinessHandler?
 
     /// Concrete `EventRouter` instance mounted on this session (`#111`).
     @ObservationIgnored public let mountedEventRouter: EventRouter
@@ -237,6 +243,26 @@ public final class AccountSession: Identifiable {
         state = .locked
     }
 
+    /// Notifies registered auth-readiness observers once this session is authenticated and live.
+    public func notifyAuthenticatedReady(
+        reason: AccountSessionAuthReadinessReason,
+        userID: String? = nil
+    ) {
+        guard !isClosed else { return }
+        let resolvedServer = serverURL.isEmpty ? store.serverURLString : serverURL
+        let resolvedUser = username ?? store.currentUser?.username
+        let resolvedUserID = userID ?? store.currentUser?.id ?? store.sharedData.cachedAccountUserId
+        let event = AccountSessionAuthReadinessEvent(
+            sessionID: id,
+            serverURL: resolvedServer,
+            userID: resolvedUserID,
+            username: resolvedUser,
+            reason: reason,
+            isEphemeral: isEphemeral
+        )
+        onAuthenticatedReady?(event)
+    }
+
     /// Forwards an app-level phase transition from `SceneRegistry` to the active sync controller.
     public func handleAppPhaseTransition(
         _ transition: HCAppPhaseTransition,
@@ -276,11 +302,18 @@ public final class AccountSession: Identifiable {
         let routerHook = eventRouter
         let mountedSync = syncCoordinator
         let mountedAuth = authController
+        let mountedLiveActivity = liveActivityCoordinator
+        let mountedDevicePolicy = devicePolicyCoordinator
         self.mountedEventRouter.beginStopping()
+        mountedLiveActivity?.prepareForClose(reason: reason)
+        mountedDevicePolicy?.prepareForClose(reason: reason)
         localStore = nil
         eventRouter = nil
         syncCoordinator = nil
         authController = nil
+        liveActivityCoordinator = nil
+        devicePolicyCoordinator = nil
+        onAuthenticatedReady = nil
         pendingDiskResetTarget = nil
         pendingPreMountDiskWipe = false
         isMountingLocalStore = false
@@ -307,6 +340,8 @@ public final class AccountSession: Identifiable {
             await mountedSync?.stop()
             await routerHook?.stop()
             await mountedAuth?.stop()
+            await mountedLiveActivity?.stop(reason: reason)
+            await mountedDevicePolicy?.stop(reason: reason)
             await teardown.finishNetworkRevocation()
             if let mountedLocalStore, !mountedLocalStore.isClosed, let endReason = reason.localStoreEndReason {
                 do {

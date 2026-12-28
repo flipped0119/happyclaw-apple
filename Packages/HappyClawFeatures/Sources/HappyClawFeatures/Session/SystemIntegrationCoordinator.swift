@@ -124,7 +124,7 @@ enum SystemIntegrationCoordinator {
             if prompt.count > 32_000 || (send && prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                 store.showToast("提示词不能为空且不能超过 32000 字符"); return false
             }
-        case .session, .files:
+        case .session, .files, .voiceAsk:
             break
         }
 
@@ -135,7 +135,7 @@ enum SystemIntegrationCoordinator {
         switch route {
         case let .newTask(value, _, _), let .session(value, _):
             targetWorkspaceQuery = value
-        case let .ask(_, optionalWs, _), let .files(optionalWs, _):
+        case let .ask(_, optionalWs, _), let .files(optionalWs, _), let .voiceAsk(optionalWs):
             targetWorkspaceQuery = optionalWs
         case .pending, .tab, .workItem:
             return true
@@ -183,6 +183,18 @@ enum SystemIntegrationCoordinator {
             }
             store.showWorkspaceFilesSheet = true
             return true
+        case .voiceAsk:
+            await store.refreshSessions(workspaceJid: ws.jid)
+            guard scope.isActive, !appLock.isLocked else { return false }
+            let list = store.sessionsByWorkspace[ws.jid] ?? []
+            if let session = (store.selectedWorkspaceJid == ws.jid ? list.first { $0.id == store.selectedSessionId } : nil) ?? list.first {
+                await store.selectSession(workspaceJid: ws.jid, sessionId: session.id, switchToChat: true)
+            } else {
+                store.selectedWorkspaceJid = ws.jid
+                store.selectedSessionId = nil
+                store.openChatDetail()
+            }
+            return scope.isActive && !appLock.isLocked
         case let .newTask(_, prompt, newSession), let .ask(prompt, _, newSession):
             if !store.composerText.isEmpty || !store.composerAttachments.isEmpty {
                 store.showToast("请先发送或清空当前草稿，再发起快捷任务"); return false

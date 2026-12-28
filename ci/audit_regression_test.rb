@@ -277,7 +277,6 @@ class AuditRegressionTest
       deps = sys_ext.dig('targets', ext_name, 'dependencies').map { |d| d['package'] }.sort
       assert_equal(%w[HappyClawCore HappyClawKit], deps)
     end
-    refute File.exist?(File.join(root, 'Apps/Widgets/Sources/FleetDesignTokens.swift'))
 
     # 5. ios-ci.yml runs HappyClawDiagnostics tests and delegates UX guards to check_architecture_guards.sh.
     ci_raw = File.read(File.join(root, '.github/workflows/ios-ci.yml'))

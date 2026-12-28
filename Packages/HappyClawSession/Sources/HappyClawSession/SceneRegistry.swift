@@ -63,10 +63,16 @@ public enum SceneRouteResolution: Equatable, Sendable {
 public struct PendingSceneRoute: Equatable, Sendable {
     public let route: HCSystemRoute
     public let accountSessionID: AccountSessionID?
+    public let trigger: HCSystemRouteTrigger?
 
-    public init(route: HCSystemRoute, accountSessionID: AccountSessionID? = nil) {
+    public init(
+        route: HCSystemRoute,
+        accountSessionID: AccountSessionID? = nil,
+        trigger: HCSystemRouteTrigger? = nil
+    ) {
         self.route = route
         self.accountSessionID = accountSessionID
+        self.trigger = trigger
     }
 }
 
@@ -213,39 +219,106 @@ public final class SceneRegistry {
         return .deferUntilActive
     }
 
-    public func enqueuePendingRoute(_ route: HCSystemRoute, accountSessionID: AccountSessionID? = nil) {
-        pendingRouteEntry = PendingSceneRoute(route: route, accountSessionID: accountSessionID)
+    public func enqueuePendingRoute(
+        _ route: HCSystemRoute,
+        accountSessionID: AccountSessionID? = nil,
+        trigger: HCSystemRouteTrigger? = nil
+    ) {
+        let normalizedTrigger = normalizeEnqueuedTrigger(trigger, for: accountSessionID)
+        pendingRouteEntry = PendingSceneRoute(
+            route: route,
+            accountSessionID: accountSessionID,
+            trigger: normalizedTrigger
+        )
+    }
+
+    public func pendingRouteEntry(
+        for accountSessionID: AccountSessionID?,
+        allowSignedOutRoute: Bool = true
+    ) -> PendingSceneRoute? {
+        guard let entry = pendingRouteEntry else { return nil }
+        let matchesAccount: Bool
+        if entry.accountSessionID == accountSessionID {
+            matchesAccount = true
+        } else if allowSignedOutRoute, entry.accountSessionID == nil, accountSessionID != nil {
+            matchesAccount = true
+        } else {
+            matchesAccount = false
+        }
+        guard matchesAccount else { return nil }
+        return PendingSceneRoute(
+            route: entry.route,
+            accountSessionID: entry.accountSessionID,
+            trigger: resolveTrigger(entry.trigger, for: accountSessionID)
+        )
+    }
+
+    public func takePendingRouteEntry(
+        for accountSessionID: AccountSessionID?,
+        allowSignedOutRoute: Bool = true
+    ) -> PendingSceneRoute? {
+        guard let resolved = pendingRouteEntry(
+            for: accountSessionID,
+            allowSignedOutRoute: allowSignedOutRoute
+        ) else {
+            return nil
+        }
+        pendingRouteEntry = nil
+        return resolved
+    }
+
+    public func takePendingRouteEntry() -> PendingSceneRoute? {
+        guard let entry = pendingRouteEntry else { return nil }
+        pendingRouteEntry = nil
+        return PendingSceneRoute(
+            route: entry.route,
+            accountSessionID: entry.accountSessionID,
+            trigger: resolveTrigger(entry.trigger, for: entry.accountSessionID)
+        )
     }
 
     public func pendingRoute(
         for accountSessionID: AccountSessionID?,
         allowSignedOutRoute: Bool = true
     ) -> HCSystemRoute? {
-        guard let entry = pendingRouteEntry else { return nil }
-        if entry.accountSessionID == accountSessionID {
-            return entry.route
-        }
-        if allowSignedOutRoute, entry.accountSessionID == nil, accountSessionID != nil {
-            return entry.route
-        }
-        return nil
+        pendingRouteEntry(for: accountSessionID, allowSignedOutRoute: allowSignedOutRoute)?.route
     }
 
     public func takePendingRoute(
         for accountSessionID: AccountSessionID?,
         allowSignedOutRoute: Bool = true
     ) -> HCSystemRoute? {
-        guard let route = pendingRoute(for: accountSessionID, allowSignedOutRoute: allowSignedOutRoute) else {
-            return nil
-        }
-        pendingRouteEntry = nil
-        return route
+        takePendingRouteEntry(for: accountSessionID, allowSignedOutRoute: allowSignedOutRoute)?.route
     }
 
     public func takePendingRoute() -> HCSystemRoute? {
-        let route = pendingRouteEntry?.route
-        pendingRouteEntry = nil
-        return route
+        takePendingRouteEntry()?.route
+    }
+
+    private func normalizeEnqueuedTrigger(
+        _ trigger: HCSystemRouteTrigger?,
+        for accountSessionID: AccountSessionID?
+    ) -> HCSystemRouteTrigger? {
+        guard let trigger else { return nil }
+        guard !trigger.isExpired(at: now()) else { return nil }
+        if let accountSessionID {
+            guard trigger.matchesSession(accountSessionID.rawValue) else { return nil }
+            return trigger.binding(to: accountSessionID.rawValue)
+        }
+        return trigger
+    }
+
+    private func resolveTrigger(
+        _ trigger: HCSystemRouteTrigger?,
+        for accountSessionID: AccountSessionID?
+    ) -> HCSystemRouteTrigger? {
+        guard let trigger else { return nil }
+        guard !trigger.isExpired(at: now()) else { return nil }
+        guard trigger.matchesSession(accountSessionID?.rawValue) else { return nil }
+        if let accountSessionID {
+            return trigger.binding(to: accountSessionID.rawValue)
+        }
+        return trigger
     }
 
     /// Clears the stored pending route. When `accountSessionID` is non-nil, only drops a route
