@@ -317,15 +317,16 @@ enum SystemIntegrationCoordinator {
     /// Debounced publication is driven by model changes, not a foreground polling timer.
     /// Enforces `writeGeneration` guards, `privacy-gate.json` synchronization with ENOSPC unlink
     /// fallback, and per-`kind` targeted timeline reloads (`HappyClawStatus` / `HappyClawActivity`).
+    @discardableResult
     static func publishSystemSnapshot(
         for store: AppStore,
         appLock: AppLockCoordinator = .shared,
         snapshotStoreProvider: () -> HCSystemSnapshotStore? = HCSystemSnapshotStore.configured,
         reloadWidgetTimelines: (@MainActor () -> Void)? = nil,
         reloadWidgetKinds: (@MainActor (Set<String>) -> Void)? = nil
-    ) {
-        guard store.persistsSessionState, let snapshotStore = snapshotStoreProvider() else { return }
-        guard let entry = metadata(for: store) else { return }
+    ) -> Bool {
+        guard store.persistsSessionState, let snapshotStore = snapshotStoreProvider() else { return false }
+        guard let entry = metadata(for: store) else { return false }
         entry.writeGeneration &+= 1
         let expectedWriteGen = entry.writeGeneration
 
@@ -348,7 +349,7 @@ enum SystemIntegrationCoordinator {
             forcePrivacyPolicyRedaction: forcePolicyRedaction
         )
 
-        guard entry.writeGeneration == expectedWriteGen else { return }
+        guard entry.writeGeneration == expectedWriteGen else { return false }
         do {
             try snapshotStore.write(snapshot)
             entry.lastPersistedAt = nowDate
@@ -363,6 +364,7 @@ enum SystemIntegrationCoordinator {
             } else {
                 defaultReloadWidgetTimelines(kinds: changedKinds.isEmpty ? [statusWidgetKind, activityWidgetKind] : changedKinds)
             }
+            return true
         } catch {
             // Fail closed on write error when tightening privacy (RFC-0002 §2.5 / §4.1).
             if snapshot.redactWhenLocked || snapshot.redactionState != .none {
@@ -370,6 +372,7 @@ enum SystemIntegrationCoordinator {
                 gateCache.unlinkAllSensitiveFiles(in: snapshotStore.directory)
             }
             store.showToast("小组件更新失败：\(error.localizedDescription)")
+            return false
         }
     }
 

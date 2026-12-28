@@ -1,9 +1,13 @@
 import AVFoundation
 import SwiftUI
+import HappyClawCore
 import HappyClawDiagnostics
 import HappyClawFeatures
 import HappyClawKit
 import HappyClawFeatureSupport
+#if canImport(ActivityKit) && canImport(UIKit)
+import ActivityKit
+#endif
 
 #if os(iOS)
 import UIKit
@@ -38,6 +42,26 @@ final class HappyClawAppDelegate: NSObject, UIApplicationDelegate {
             APNsPushCenter.shared.handleRegistrationError(error)
         }
     }
+
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any]
+    ) async -> UIBackgroundFetchResult {
+        guard let signal = HCSilentPushSignal.parse(userInfo: userInfo) else {
+            return .noData
+        }
+        guard let environment = await MainActor.run(body: { AppEnvironment.active }) else {
+            return .noData
+        }
+        switch await environment.handleSilentPushSignal(signal) {
+        case .newData:
+            return .newData
+        case .noData:
+            return .noData
+        case .failed:
+            return .failed
+        }
+    }
 }
 #endif
 
@@ -57,6 +81,21 @@ struct HappyClawApp: App {
         #endif
         // Wire HappyClawKit diagnostics before AppEnvironment starts its first restoreSavedSession() request.
         HCDiagnosticsLog.installSharedKitSink()
+        HCControlIntentBridge.registerDispatcher { route, trigger in
+            try await HappyClawIntentRouter.run(route, send: false, trigger: trigger)
+        }
+        #if canImport(ActivityKit) && canImport(UIKit)
+        AppEnvironment.registerDefaultLiveActivityHost(
+            activeInstanceIDsProvider: {
+                Activity<HCFleetActivityAttributes>.activities
+                    .filter { $0.activityState == .active || $0.activityState == .stale }
+                    .map(\.attributes.fleetInstanceId)
+            },
+            coordinatorFactory: { session, policyCoordinator in
+                LiveActivityCoordinator(session: session, policyCoordinator: policyCoordinator)
+            }
+        )
+        #endif
         let appEnv = AppEnvironment(voiceRecordingHost: HCVoiceRecordingHost(
             supportsSystemDictation: true,
             requestMicrophonePermission: { await AVAudioApplication.requestRecordPermission() },

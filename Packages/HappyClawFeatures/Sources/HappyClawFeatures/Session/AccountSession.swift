@@ -221,10 +221,14 @@ public final class AccountSession: Identifiable {
     /// (zero `.id` view-tree remounts during cold launch — RFC-0001 Amendment 1 §3 / 6.10).
     public func markLive(serverURL: String? = nil, username: String? = nil) {
         guard !isClosed else { return }
+        let wasRestoring = (state == .restoring)
         if let serverURL, !serverURL.isEmpty { self.serverURL = serverURL }
         if let username, !username.isEmpty { self.username = username }
         rebindWorkspacePreferences()
         state = .live
+        if wasRestoring || devicePolicyCoordinator?.activationState == .created {
+            notifyAuthenticatedReady(reason: .restoredLive)
+        }
     }
 
     func rebindWorkspacePreferences(userId: String? = nil) {
@@ -302,18 +306,12 @@ public final class AccountSession: Identifiable {
         let routerHook = eventRouter
         let mountedSync = syncCoordinator
         let mountedAuth = authController
-        let mountedLiveActivity = liveActivityCoordinator
-        let mountedDevicePolicy = devicePolicyCoordinator
         self.mountedEventRouter.beginStopping()
-        mountedLiveActivity?.prepareForClose(reason: reason)
-        mountedDevicePolicy?.prepareForClose(reason: reason)
+        let liveActivityTeardown = prepareLiveActivityTeardown(reason: reason)
         localStore = nil
         eventRouter = nil
         syncCoordinator = nil
         authController = nil
-        liveActivityCoordinator = nil
-        devicePolicyCoordinator = nil
-        onAuthenticatedReady = nil
         pendingDiskResetTarget = nil
         pendingPreMountDiskWipe = false
         isMountingLocalStore = false
@@ -340,8 +338,7 @@ public final class AccountSession: Identifiable {
             await mountedSync?.stop()
             await routerHook?.stop()
             await mountedAuth?.stop()
-            await mountedLiveActivity?.stop(reason: reason)
-            await mountedDevicePolicy?.stop(reason: reason)
+            await liveActivityTeardown.finishAfterScopeDrain(fallbackClient: teardown.oldClient)
             await teardown.finishNetworkRevocation()
             if let mountedLocalStore, !mountedLocalStore.isClosed, let endReason = reason.localStoreEndReason {
                 do {
