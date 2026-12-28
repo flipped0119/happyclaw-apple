@@ -75,6 +75,7 @@ public actor HappyClawAPIClient {
 
     public let baseURL: URL
     private var sessionToken: String?
+    var unsupportedUploadUntil: ContinuousClock.Instant?
     let transport: any HTTPTransport
     let decoder: JSONDecoder
     private let enableResponseCache: Bool
@@ -595,7 +596,7 @@ public actor HappyClawAPIClient {
             let chatJid: String
             let agentId: String
             let content: String
-            let attachments: [OutgoingImageAttachment]?
+            let attachments: [OutgoingMessageAttachment]?
             let followUpBehavior: String
             let clientMessageId: String
         }
@@ -604,7 +605,7 @@ public actor HappyClawAPIClient {
             chatJid: workspaceJid,
             agentId: sessionId,
             content: content,
-            attachments: attachments.isEmpty ? nil : attachments,
+            attachments: try await prepareAttachments(attachments),
             followUpBehavior: followUpBehavior.rawValue,
             clientMessageId: idempotencyKey
         )
@@ -688,8 +689,6 @@ public actor HappyClawAPIClient {
         subpath: String = "",
         sessionId: String? = nil
     ) async throws -> [UploadedFileResult] {
-        // 服务端返回 `files: string[]`（上传成功的文件名）；旧测试桩和其他实现可能给对象。两种都接受，
-        // 否则 39 字节的 TXT 也会因为解码失败报「数据解析失败」，而文件其实已经写入。
         struct UploadEnvelope: Decodable {
             let files: [UploadedFileEntry]?
         }
@@ -1229,7 +1228,7 @@ public actor HappyClawAPIClient {
         for key in etagCache.keys.filter(matchesPath) { etagCache.removeValue(forKey: key); etagCacheOrder.removeAll { $0 == key } }
     }
 
-    private static func isTransientNetworkError(_ error: URLError) -> Bool {
+    static func isTransientNetworkError(_ error: URLError) -> Bool {
         switch error.code {
         case .timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed, .cannotFindHost:
             return true

@@ -132,57 +132,44 @@ extension SessionsListContentView {
 
     func scopeTitleMenu(_ layout: HCConversationListToolbarLayout, style: ScopeTitleStyle) -> some View {
         let title = showWorkspaceDirectoryMode ? "工作区" : feedModel.scopeTitle
-        return Menu {
-            Section("工作区") {
-                Button {
-                    HCHaptics.selection()
+        let scope: SessionFeed.Scope? = showWorkspaceDirectoryMode ? nil : feedModel.scope
+        return WorkspaceScopeTrigger(
+            store: store, scene: scene, feed: feedModel, scope: scope, sidebar: isSidebarColumn,
+            extraActions: usesCardFeed ? [] : layout.overflowActions.filter {
+                $0 != .layoutToggle && $0 != .newWorkspace && ($0 != .workspaceFiles || activeTargetWorkspaceForNewSession != nil)
+            },
+            perform: { action in
+                switch action {
+                case .select(let selection):
                     showWorkspaceDirectoryMode = false
-                    feedModel.setScope(.all)
-                } label: {
-                    if feedModel.scope == .all && !showWorkspaceDirectoryMode {
-                        Label("全部", systemImage: "checkmark")
-                    } else {
-                        Text("全部")
+                    feedModel.setScope(selection)
+                case .icon(let workspace): workspaceForIconPicker = workspace
+                case .session(let jid): scene.newSessionWorkspaceJid = jid
+                case .toolbar(let item):
+                    switch item {
+                    case .layoutToggle: showWorkspaceDirectoryMode.toggle()
+                    case .newWorkspace: scene.showCreateWorkspace = true
+                    case .workspaceFiles: workspaceForFiles = activeTargetWorkspaceForNewSession
+                    case .commandPalette:
+                        scene.commandPaletteSearchOnly = false
+                        scene.commandPalettePresented = true
+                    case .inbox: scene.openInbox()
+                    case .newSession: scene.newSessionWorkspaceJid = activeTargetWorkspaceForNewSession?.jid
                     }
                 }
-                .accessibilityIdentifier("chat-list-scope-all")
-
-                ForEach(store.workspaces) { ws in
-                    let count = feedModel.conversationCount(in: ws.jid)
-                    let label = count > 0 ? "\(ws.name)（\(count)）" : ws.name
-                    let isCurrent = feedModel.scope == .workspace(ws.jid) && !showWorkspaceDirectoryMode
-                    Button {
-                        HCHaptics.selection()
-                        showWorkspaceDirectoryMode = false
-                        feedModel.setScope(.workspace(ws.jid))
-                    } label: {
-                        if isCurrent {
-                            Label(label, systemImage: "checkmark")
-                        } else if let emoji = ws.agentProfileAvatarEmoji, !emoji.isEmpty {
-                            Text("\(emoji) \(label)")
-                        } else {
-                            Text(label)
-                        }
-                    }
-                    .accessibilityIdentifier("chat-list-scope-\(ws.jid)")
-                }
             }
-
-            ForEach(Array((usesCardFeed ? [] : layout.menuSections).enumerated()), id: \.offset) { _, section in
-                Divider()
-                ForEach(section, id: \.self) { action in
-                    conversationListActionButton(action, inBar: false)
-                }
-            }
-        } label: {
+        ) { hasAttention in
             switch style {
             case .bar:
                 HStack(spacing: 4) {
                     Text(title)
-                        .font(.headline.weight(.semibold))
+                        .hcFont(.title, weight: .semibold)
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                    if hasAttention {
+                        Circle().fill(palette.accent).frame(width: 6, height: 6).fixedSize()
+                    }
                     Image(systemName: "chevron.down")
                         .hcFont(.micro, weight: .semibold)
                         .foregroundStyle(palette.textSecondary)
@@ -194,12 +181,15 @@ extension SessionsListContentView {
             case .header:
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(title)
-                        .font(.title3.weight(.bold))
+                        .hcScaledFont(size: 20, weight: .bold)
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .truncationMode(.middle)
                         .layoutPriority(1)
+                    if hasAttention {
+                        Circle().fill(palette.accent).frame(width: 6, height: 6).fixedSize()
+                    }
                     Image(systemName: "chevron.down")
                         .hcFont(.caption, weight: .semibold)
                         .foregroundStyle(palette.textSecondary)
@@ -208,8 +198,6 @@ extension SessionsListContentView {
                 .contentShape(Rectangle())
             }
         }
-        .accessibilityLabel("切换工作区或更多操作，当前：\(feedModel.scopeTitle)")
-        .accessibilityIdentifier("chat-list-scope-menu")
     }
 
     @ViewBuilder

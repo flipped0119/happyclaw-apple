@@ -48,8 +48,13 @@ extension SceneSession {
         let unkeyedAttachments = (activeSessionKey == nil && !isSubmittingDraft) ? composerAttachments : []
         let carriedPastedBlocks = (activeSessionKey == nil && !isSubmittingDraft) ? unkeyedPastedBlocks : []
 
+        isApplyingSelectionBatch = true
         selectedWorkspaceJid = workspaceJid
         selectedSessionId = sessionId
+        isApplyingSelectionBatch = false
+        if !isDisconnected {
+            environment.sceneRegistry.updateVisibleSession(scene: id, sessionKey: activeSessionKey, isMainWindow: isMainWindow)
+        }
         expandedWorkspaces.insert(workspaceJid)
         if persistDefaults, backing.persistsSessionState {
             // Persisted as account-scoped "most recently active window" (last-writer-wins) state:
@@ -63,6 +68,13 @@ extension SceneSession {
         }
 
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        if !isDisconnected {
+            let candidate = sessionId.isEmpty ? workspaceJid : key
+            let visible = environment.sceneRegistry.visibleSessionKeys
+            if visible.isEmpty || visible.contains(key) || (sessionId.isEmpty && visible.contains(workspaceJid)) {
+                accountSession?.selectTransportChat(candidate)
+            }
+        }
         let viewedAt = environment.now()
         backing.sharedData.systemUnreadCompletedAt.removeValue(forKey: key)
         if backing.sharedData.systemRunFailures[key] == true {

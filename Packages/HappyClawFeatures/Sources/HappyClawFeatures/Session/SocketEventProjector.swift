@@ -49,10 +49,12 @@ struct SocketEventProjector {
             store.wsConnected = true
             HCDiagnosticsLog.shared.record(category: .websocket, level: .info, title: "WebSocket 已连接")
             // The handshake outcome decides any pull (SyncCoordinator); nothing is fetched here.
+            store.accountSession?.handleWebSocketConnected(resuming: resuming)
             store.resume.handle(.socketConnected(resuming: resuming))
         case let .disconnected(_, closeCode):
             store.wsConnected = false
             store.sharedData.hasSyncedActiveRunSnapshot = false
+            store.accountSession?.handleWebSocketDisconnected()
             store.recentWebSocketMessageIdsBySessionKey = [:]
             if HappyClawWebSocketClient.isAuthFailureCloseCode(closeCode), case .connected(demo: false) = store.connectionState {
                 HCDiagnosticsLog.shared.record(category: .websocket, level: .warning, title: "WebSocket 鉴权失效（\(closeCode ?? 0)）")
@@ -68,6 +70,7 @@ struct SocketEventProjector {
                 title: gap ? "WS 断点续传存在缺口（已补发 \(replayed) 帧）" : "WS 无损断点续传（补发 \(replayed) 帧）"
             )
             store.resume.handle(.socketResumed(gap: gap))
+            store.accountSession?.handleWebSocketResumed(gap: gap)
         case let .newMessage(chatJid, message):
             recordRecentWebSocketMessage(id: message.id, for: chatJid)
             store.recordLiveMessageArrival(id: message.id, sendKey: message.sendKey, for: chatJid)
@@ -367,6 +370,7 @@ struct SocketEventProjector {
             store.flushAllPendingStreamDeltas()
             store.usageLimitWaits = Dictionary(waits.filter { $0.resumeAt != nil }.map { ($0.sessionKey, $0) }, uniquingKeysWith: { _, latest in latest })
             let previouslyActiveRunIds = store.activeRunIdBySessionKey
+            let previouslyStreamingKeys = store.sharedData.streamingSessionKeys
             let previouslyActiveKeys = Set(previouslyActiveRunIds.keys)
             var nextRunnerStates = Dictionary(runs.map { ($0.chatJid, "running") }, uniquingKeysWith: { _, latest in latest })
             for (jid, sessions) in store.sessionsByWorkspace {
@@ -395,6 +399,7 @@ struct SocketEventProjector {
                 invalidateInterruptFallback(for: run.chatJid)
             }
             store.activeRunIdBySessionKey = Dictionary(runs.map { ($0.chatJid, $0.runId) }, uniquingKeysWith: { _, latest in latest })
+            store.accountSession?.handleActiveRunSnapshotApplied(runs: runs, previouslyActiveRunIds: previouslyActiveRunIds, previouslyStreamingKeys: previouslyStreamingKeys)
             let candidateKeys = previouslyActiveKeys.union(store.reducerBySessionKey.keys)
             var idleTransitionKeys: [String] = []
             for key in candidateKeys {
@@ -443,12 +448,14 @@ struct SocketEventProjector {
             store.flushPendingStreamDeltas(for: chatJid)
             startRun(chatJid: chatJid, runId: runId)
             var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+            let fence = store.accountSession?.consumeStreamSnapshotFence(for: chatJid, runId: runId)
             reducer.applySnapshot(
                 snapshot,
-                requestedAt: store.sharedData.lastWebSocketConnectedAt,
+                requestedAt: fence?.requestedAt ?? store.sharedData.lastWebSocketConnectedAt,
                 nowMs: store.now().timeIntervalSince1970 * 1000
             )
             store.reducerBySessionKey[chatJid] = reducer
+            if fence?.satisfiesLatestInvalidation ?? true { store.sharedData.pendingStreamSnapshotSessionKeys.remove(chatJid) }
             if reducer.isInterrupted,
                !reducer.partialText.isEmpty || !reducer.steps.isEmpty || !reducer.workflowRuns.isEmpty {
                 if !reducer.workflowRuns.isEmpty {

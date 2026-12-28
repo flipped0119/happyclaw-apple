@@ -20,6 +20,7 @@ extension DemoHub {
             (components?.queryItems ?? []).map { ($0.name, $0.value ?? "") },
             uniquingKeysWith: { _, latest in latest }
         )
+        if let result = attachmentRoute(request, method: method, url: url, parts: rawSegments, query: query) { return result }
         let bodyDict = decodeJSONBody(request.httpBody)
 
         // Dispatch by (method, path segments).
@@ -123,7 +124,7 @@ extension DemoHub {
             return encodableOK(url, WorkItemsEnvelope(items: items))
         }
         if rawSegments.count >= 4, rawSegments[0] == "api", rawSegments[1] == "memory", rawSegments[2] == "workspaces" {
-            return handleMemoryRoute(workspaceJid: rawSegments[3], tail: Array(rawSegments.dropFirst(4)), url: url, query: query)
+            return handleMemoryRoute(method: method, workspaceJid: rawSegments[3], tail: Array(rawSegments.dropFirst(4)), url: url, query: query, rawBody: request.httpBody)
         }
         if rawSegments == ["api", "skills"], method == "GET" {
             return encodableOK(url, SkillsEnvelope(skills: lock.withLock { state.skills }))
@@ -198,6 +199,7 @@ extension DemoHub {
         for ws in workspaces {
             var entry: [String: Any] = [
                 "name": ws.name,
+                "icon_emoji": ws.iconEmoji as Any? ?? NSNull(),
                 "folder": ws.folder,
                 "can_modify": ws.canModify ?? true,
                 "read_only": ws.readOnly ?? false,
@@ -316,31 +318,7 @@ extension DemoHub {
     ) -> (Data, HTTPURLResponse) {
         if tail.isEmpty {
             if method == "PATCH" {
-                let pinnedAt: String? = lock.withLock {
-                    guard let idx = state.workspaces.firstIndex(where: { $0.jid == jid }) else { return nil }
-                    let old = state.workspaces[idx]
-                    let newName = (body["name"] as? String) ?? old.name
-                    let newWorkMode = (body["work_mode"] as? String) ?? old.workMode
-                    let newPinnedAt: String?
-                    if let isPinned = body["is_pinned"] as? Bool {
-                        newPinnedAt = isPinned ? isoNow() : nil
-                    } else {
-                        newPinnedAt = old.pinnedAt
-                    }
-                    state.workspaces[idx] = WorkspaceGroup(
-                        jid: old.jid, name: newName, folder: old.folder, addedAt: old.addedAt,
-                        interactionMode: old.interactionMode, workMode: newWorkMode, kind: old.kind,
-                        isHome: old.isHome, isMyHome: old.isMyHome, executionMode: old.executionMode,
-                        agentProfileId: old.agentProfileId, agentProfileName: old.agentProfileName,
-                        agentProfileAvatarEmoji: old.agentProfileAvatarEmoji, pinnedAt: newPinnedAt,
-                        lastMessageTime: old.lastMessageTime, readOnly: old.readOnly,
-                        customCwd: old.customCwd, canModify: old.canModify
-                    )
-                    return newPinnedAt
-                }
-                var resp: [String: Any] = ["success": true]
-                if let pinnedAt { resp["pinned_at"] = pinnedAt }
-                return jsonOK(url, resp)
+                return patchGroup(jid: jid, body: body, url: url)
             }
             if method == "DELETE" {
                 lock.withLock {
@@ -630,13 +608,12 @@ extension DemoHub {
         let parsedAttachments: [MessageAttachment]? = {
             guard let rawList = body["attachments"] as? [[String: Any]], !rawList.isEmpty else { return nil }
             let list: [MessageAttachment] = rawList.compactMap { dict in
+                if dict["ref"] is String, let bytes = try? JSONSerialization.data(withJSONObject: dict) {
+                    return try? JSONDecoder().decode(MessageAttachment.self, from: bytes)
+                }
                 guard let data = dict["data"] as? String else { return nil }
-                return MessageAttachment(
-                    type: (dict["type"] as? String) ?? "image",
-                    data: data,
-                    mimeType: dict["mimeType"] as? String,
-                    name: dict["name"] as? String ?? dict["fileName"] as? String
-                )
+                return MessageAttachment(type: dict["type"] as? String ?? "image", data: data,
+                    mimeType: dict["mimeType"] as? String, name: dict["name"] as? String ?? dict["fileName"] as? String)
             }
             return list.isEmpty ? nil : list
         }()

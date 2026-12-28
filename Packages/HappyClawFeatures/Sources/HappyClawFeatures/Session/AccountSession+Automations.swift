@@ -57,7 +57,7 @@ extension AccountSession {
         await automationsStore.cancelRun(id: id, runID: run.id, access: AutomationAccess(store: store))
     }
 
-    func markAutomationFailuresRead(id: String) async {
-        await automationsStore.markFailuresRead(id: id, access: AutomationAccess(store: store))
+    func markAutomationFailuresRead(id: String, runIDs: [String]? = nil) async {
+        await automationsStore.markFailuresRead(id: id, runIDs: runIDs, access: AutomationAccess(store: store))
     }
 }

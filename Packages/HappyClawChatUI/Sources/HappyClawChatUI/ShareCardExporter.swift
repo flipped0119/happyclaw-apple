@@ -143,6 +143,25 @@ public enum HCShareCardImageLoader {
         }
     }
 
+    public static func loadWithPolicy(
+        blocks: [MarkdownBlock],
+        sessionKey: String?,
+        images: MarkdownImageStore?,
+        fetch: @escaping @MainActor (MarkdownImageSource, String?) async -> MarkdownImageStore.CachedDownloadResult?
+    ) async -> [Int: HCShareCardImage] {
+        let requests = blocks.compactMap { block -> (id: Int, source: MarkdownImageSource)? in
+            if case .image(let id, _, let source) = block { return (id, source) }
+            return nil
+        }
+        guard !requests.isEmpty else { return [:] }
+        guard let images else {
+            return Dictionary(requests.map { ($0.id, HCShareCardImage.unavailable(failedReason)) }, uniquingKeysWith: { _, latest in latest })
+        }
+        return await load(requests, timeout: timeout) { source in
+            await loadWithPolicy(source, sessionKey: sessionKey, images: images, fetch: fetch)
+        }
+    }
+
     /// Runs `loadOne` for every request at once and waits at most `timeout` for all of them. An
     /// image whose load was cancelled (by the deadline or because the caller went away) and did
     /// not produce a bitmap is reported as timed out.
@@ -185,6 +204,18 @@ public enum HCShareCardImageLoader {
         images: MarkdownImageStore,
         fetch: @escaping @MainActor (MarkdownImageSource, String?) async -> Data?
     ) async -> HCShareCardImage {
+        await loadWithPolicy(source, sessionKey: sessionKey, images: images) { src, key in
+            guard let data = await fetch(src, key) else { return nil }
+            return MarkdownImageStore.CachedDownloadResult(data: data, cacheable: true)
+        }
+    }
+
+    public static func loadWithPolicy(
+        _ source: MarkdownImageSource,
+        sessionKey: String?,
+        images: MarkdownImageStore,
+        fetch: @escaping @MainActor (MarkdownImageSource, String?) async -> MarkdownImageStore.CachedDownloadResult?
+    ) async -> HCShareCardImage {
         let slot = slotKey(source, sessionKey: sessionKey)
         if let hit = images.decoded(forKey: slot) { return .bitmap(hit.bitmap.cgImage) }
         var cachedBytes = false
@@ -194,15 +225,23 @@ public enum HCShareCardImageLoader {
                                                                   hasDecoded: false, hasCachedBytes: cachedBytes)) {
             return .unavailable(reason)
         }
-        guard let data = await fetch(source, sessionKey) else {
+        let resetGen = images.resetGeneration
+        guard let fetched = await fetch(source, sessionKey) else {
             return .unavailable(Task.isCancelled ? timedOutReason : failedReason)
         }
+        guard images.resetGeneration == resetGen else { return .unavailable(failedReason) }
+        if !fetched.cacheable {
+            images.evictDecoded(forKey: slot)
+        }
+        let data = fetched.data
         let bitmap = await OffMainWork.run(priority: .userInitiated) {
             ChatImageCodec.bitmap(from: data, cacheKey: nil, maxDimension: 2048)
         }
-        guard !Task.isCancelled else { return .unavailable(timedOutReason) }
+        guard !Task.isCancelled, images.resetGeneration == resetGen else { return .unavailable(timedOutReason) }
         guard let bitmap else { return .unavailable("图片格式不受支持") }
-        images.storeDecoded(.init(data: data, bitmap: bitmap), forKey: slot)
+        if fetched.cacheable {
+            images.storeDecoded(.init(data: data, bitmap: bitmap), forKey: slot, expectedResetGeneration: resetGen)
+        }
         return .bitmap(bitmap.cgImage)
     }
 

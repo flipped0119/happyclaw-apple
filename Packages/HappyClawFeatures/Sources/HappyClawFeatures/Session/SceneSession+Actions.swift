@@ -67,7 +67,8 @@ extension SceneSession {
             generation: store.loginGeneration,
             workspaceJid: workspaceJid,
             sessionId: resolvedSessionId,
-            path: path
+            path: path,
+            userEpoch: store.sharedData.messageCacheUserEpoch
         )
     }
 
@@ -77,7 +78,8 @@ extension SceneSession {
             chatJid: chatJid,
             generation: store.loginGeneration,
             fallbackWorkspaceJid: selectedWorkspaceJid,
-            fallbackSessionId: selectedSessionId
+            fallbackSessionId: selectedSessionId,
+            userEpoch: store.sharedData.messageCacheUserEpoch
         )
     }
 

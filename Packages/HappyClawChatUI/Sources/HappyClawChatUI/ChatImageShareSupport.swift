@@ -75,12 +75,21 @@ public struct HCShareableImageTransfer: Transferable, Sendable {
         }
     }
 
+    private let loadOriginal: (@MainActor @Sendable () async -> Data?)?
+    private let isIdentityValid: (@MainActor @Sendable () -> Bool)?
     public let source: Source
     public let format: Format
     public let suggestedName: String
     public var isPNG: Bool { format == .png }
 
-    public init(data: Data, format: Format, suggestedName: String = "HappyClaw-Image") {
+    public init(
+        data: Data,
+        format: Format,
+        suggestedName: String = "HappyClaw-Image",
+        isIdentityValid: (@MainActor @Sendable () -> Bool)? = nil
+    ) {
+        self.loadOriginal = nil
+        self.isIdentityValid = isIdentityValid
         self.source = .rawData(data)
         self.format = format
         self.suggestedName = suggestedName
@@ -90,10 +99,49 @@ public struct HCShareableImageTransfer: Transferable, Sendable {
         self.init(data: data, format: isPNG ? .png : .jpeg, suggestedName: suggestedName)
     }
 
-    public init(base64: String, mimeType: String?, suggestedName: String = "HappyClaw-Image") {
+    public init(
+        base64: String,
+        mimeType: String?,
+        suggestedName: String = "HappyClaw-Image",
+        isIdentityValid: (@MainActor @Sendable () -> Bool)? = nil,
+        loadOriginal: (@MainActor @Sendable () async -> Data?)? = nil
+    ) {
+        self.loadOriginal = loadOriginal
+        self.isIdentityValid = isIdentityValid
         self.source = .base64(base64)
         self.format = Format.fromMimeType(mimeType)
         self.suggestedName = suggestedName
+    }
+
+    public enum ExportError: Error, Sendable {
+        case unavailable
+    }
+
+    public func exportData() async -> Data {
+        if let isIdentityValid, await isIdentityValid() == false { return Data() }
+        let loaded = await loadOriginal?()
+        if let isIdentityValid, await isIdentityValid() == false { return Data() }
+        return loaded ?? resolveData()
+    }
+
+    public func exportDataOrThrow() async throws -> Data {
+        if let isIdentityValid, await isIdentityValid() == false {
+            throw ExportError.unavailable
+        }
+        if let loaded = await loadOriginal?(), !loaded.isEmpty {
+            if let isIdentityValid, await isIdentityValid() == false {
+                throw ExportError.unavailable
+            }
+            return loaded
+        }
+        if let isIdentityValid, await isIdentityValid() == false {
+            throw ExportError.unavailable
+        }
+        let fallback = resolveData()
+        guard !fallback.isEmpty else {
+            throw ExportError.unavailable
+        }
+        return fallback
     }
 
     public func resolveData() -> Data {
@@ -106,25 +154,25 @@ public struct HCShareableImageTransfer: Transferable, Sendable {
     }
 
     public static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(exportedContentType: .png) { $0.resolveData() }
+        DataRepresentation(exportedContentType: .png) { try await $0.exportDataOrThrow() }
             .exportingCondition { $0.format == .png }
             .suggestedFileName { "\($0.suggestedName).png" }
-        DataRepresentation(exportedContentType: .gif) { $0.resolveData() }
+        DataRepresentation(exportedContentType: .gif) { try await $0.exportDataOrThrow() }
             .exportingCondition { $0.format == .gif }
             .suggestedFileName { "\($0.suggestedName).gif" }
-        DataRepresentation(exportedContentType: .webP) { $0.resolveData() }
+        DataRepresentation(exportedContentType: .webP) { try await $0.exportDataOrThrow() }
             .exportingCondition { $0.format == .webp }
             .suggestedFileName { "\($0.suggestedName).webp" }
-        DataRepresentation(exportedContentType: .heic) { $0.resolveData() }
+        DataRepresentation(exportedContentType: .heic) { try await $0.exportDataOrThrow() }
             .exportingCondition { $0.format == .heic }
             .suggestedFileName { "\($0.suggestedName).heic" }
-        DataRepresentation(exportedContentType: .heif) { $0.resolveData() }
+        DataRepresentation(exportedContentType: .heif) { try await $0.exportDataOrThrow() }
             .exportingCondition { $0.format == .heif }
             .suggestedFileName { "\($0.suggestedName).heif" }
-        DataRepresentation(exportedContentType: Format.avifType) { $0.resolveData() }
+        DataRepresentation(exportedContentType: Format.avifType) { try await $0.exportDataOrThrow() }
             .exportingCondition { $0.format == .avif }
             .suggestedFileName { "\($0.suggestedName).avif" }
-        DataRepresentation(exportedContentType: .jpeg) { $0.resolveData() }
+        DataRepresentation(exportedContentType: .jpeg) { try await $0.exportDataOrThrow() }
             .exportingCondition { $0.format == .jpeg }
             .suggestedFileName { "\($0.suggestedName).jpg" }
     }

@@ -16,8 +16,12 @@ extension DemoHub {
         if tail.isEmpty {
             if method == "GET" {
                 let subpath = query["path"] ?? ""
+                let agent = query["agentId"] ?? ""
                 let entries = lock.withLock {
-                    state.filesByWorkspaceAndSubpath["\(jid)::\(subpath)"] ?? (subpath.isEmpty ? HappyClawFixtures.files : [])
+                    if !agent.isEmpty, let scoped = state.filesByWorkspaceAndSubpath["\(jid)::\(agent)::\(subpath)"] {
+                        return scoped
+                    }
+                    return state.filesByWorkspaceAndSubpath["\(jid)::\(subpath)"] ?? (subpath.isEmpty ? HappyClawFixtures.files : [])
                 }
                 return encodableOK(url, FilesEnvelope(files: entries))
             }
@@ -35,7 +39,15 @@ extension DemoHub {
         if tail.count >= 2, tail[0] == "content" {
             let decodedPath = decodeBase64URLPath(tail[1])
             if method == "GET" {
-                let text = lock.withLock { state.fileContentsByPath[decodedPath] } ?? HappyClawFixtures.reviewText(path: decodedPath)
+                let agent = query["agentId"] ?? ""
+                let text = lock.withLock { () -> String? in
+                    if let (bytes, _) = state.workspaceBytes["\(jid)::\(agent)::\(decodedPath)"]
+                        ?? state.workspaceBytes["\(jid)::::\(decodedPath)"],
+                       let uploaded = String(data: bytes, encoding: .utf8) {
+                        return uploaded
+                    }
+                    return state.fileContentsByPath[decodedPath]
+                } ?? HappyClawFixtures.reviewText(path: decodedPath)
                 return encodableOK(url, WorkspaceTextContent(content: text, size: text.utf8.count))
             }
             if method == "PUT" {
@@ -210,9 +222,10 @@ extension DemoHub {
         return jsonError(url, status: 404, message: "Unsupported work item route")
     }
 
-    func handleMemoryRoute(workspaceJid: String, tail: [String], url: URL, query: [String: String]) -> (Data, HTTPURLResponse) {
-        if tail == ["dream"] {
-            return encodableOK(url, HappyClawFixtures.memoryDreamStatus(workspaceJid: workspaceJid))
+    func handleMemoryRoute(method: String, workspaceJid: String, tail: [String], url: URL,
+                           query: [String: String], rawBody: Data?) -> (Data, HTTPURLResponse) {
+        if tail.first == "dream" {
+            return handleDream(method: method, jid: workspaceJid, tail: tail, url: url, body: decodeJSONBody(rawBody))
         }
         guard tail.first == "items" else { return jsonError(url, status: 404, message: "Memory route not found") }
         let items = lock.withLock { state.memoriesByWorkspace[workspaceJid] ?? HappyClawFixtures.memories }
@@ -343,7 +356,7 @@ extension DemoHub {
         return obj
     }
 
-    private func decodeBase64URLPath(_ encoded: String) -> String {
+    func decodeBase64URLPath(_ encoded: String) -> String {
         var base64 = encoded.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         let rem = base64.count % 4
         if rem != 0 { base64.append(String(repeating: "=", count: 4 - rem)) }
@@ -373,9 +386,10 @@ extension DemoHub {
         return (data, http)
     }
 
-    func jsonError(_ url: URL, status: Int, message: String, code: String? = nil) -> (Data, HTTPURLResponse) {
+    func jsonError(_ url: URL, status: Int, message: String, code: String? = nil, explanation: String? = nil) -> (Data, HTTPURLResponse) {
         var obj: [String: Any] = ["error": message]
         if let code { obj["code"] = code }
+        if let explanation { obj["message"] = explanation }
         let data = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)
         let http = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
         return (data, http)

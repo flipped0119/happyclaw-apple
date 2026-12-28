@@ -543,3 +543,29 @@ struct WorkItemFoldingFixturesTests {
         #expect(bootstrap.sessionsByWorkspace.values.joined().allSatisfy { $0.sourceKind != "work_item" })
     }
 }
+
+extension DemoHubTests {
+    @Test func workspaceIconRoundTrip() async throws {
+        let hub = DemoHub()
+        let client = hub.makeAPIClient()
+        let workspaces = try await client.fetchWorkspaces()
+        let ws = try #require(workspaces.first { $0.readOnly != true })
+        for value in ["👩🏽‍💻", nil] {
+            let echo = try await client.updateWorkspaceIcon(jid: ws.jid, iconEmoji: value)
+            #expect(echo == value)
+            let rows = try await client.fetchWorkspaces()
+            let row = try #require(rows.first { $0.jid == ws.jid })
+            #expect(row.iconEmoji == value)
+            let bootstrap = try hub.decodeInitialBootstrap()
+            #expect(bootstrap.workspaces.first { $0.jid == ws.jid }?.iconEmoji == value)
+            let url = DemoHub.baseURL.appendingPathComponent("api/groups")
+            let (data, _) = try await hub.send(URLRequest(url: url))
+            let payload = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let groups = try #require(payload["groups"] as? [String: [String: Any]])
+            #expect(groups[ws.jid]?["icon_emoji"] != nil)
+        }
+        await #expect(throws: HappyClawAPIError.self) {
+            try await client.updateWorkspaceIcon(jid: ws.jid, iconEmoji: String(repeating: "🚀", count: 9))
+        }
+    }
+}

@@ -8,16 +8,19 @@ final class DemoEventConnection: EventTransportConnection, @unchecked Sendable {
     private var closed = false
     private var waiter: CheckedContinuation<EventTransportFrame, any Error>?
     private let onOpen: @Sendable () -> [EventTransportFrame]
+    private let onText: @Sendable (String) -> Void
     private let onClose: @Sendable () -> Void
     private let failProbePing: Bool
 
     init(
         failProbePing: Bool = false,
         onOpen: @escaping @Sendable () -> [EventTransportFrame],
+        onText: @escaping @Sendable (String) -> Void = { _ in },
         onClose: @escaping @Sendable () -> Void
     ) {
         self.failProbePing = failProbePing
         self.onOpen = onOpen
+        self.onText = onText
         self.onClose = onClose
     }
 
@@ -26,6 +29,8 @@ final class DemoEventConnection: EventTransportConnection, @unchecked Sendable {
             throw URLError(.networkConnectionLost)
         }
     }
+
+    func sendText(_ text: String) async throws { onText(text) }
 
     func open() async throws {
         let initial = onOpen()
@@ -107,22 +112,30 @@ extension DemoHub {
         let afterSeq = queryItems.first(where: { $0.name == "afterSeq" })?.value.flatMap(Int.init)
         let clientStreamId = queryItems.first(where: { $0.name == "streamId" })?.value
 
+        let active = queryItems.first { $0.name == "activeChatJid" }?.value
         let connection = DemoEventConnection(
             failProbePing: configuration.simulateLiveResume,
             onOpen: { [weak self] in
                 guard let self else { return [] }
-                return self.handleSocketOpen(afterSeq: afterSeq, clientStreamId: clientStreamId)
+                return self.handleSocketOpen(id: id, afterSeq: afterSeq, clientStreamId: clientStreamId)
             },
+            onText: { [weak self] text in self?.handleControl(text, id: id) },
             onClose: { [weak self] in
                 guard let self else { return }
-                self.lock.withLock { _ = self.state.wsConnections.removeValue(forKey: id) }
+                self.lock.withLock {
+                    self.state.activeChats[id] = nil
+                    self.state.wsConnections[id] = nil
+                }
             }
         )
-        lock.withLock { state.wsConnections[id] = connection }
+        lock.withLock {
+            state.wsConnections[id] = connection
+            state.activeChats[id] = active
+        }
         return connection
     }
 
-    private func handleSocketOpen(afterSeq: Int?, clientStreamId: String?) -> [EventTransportFrame] {
+    private func handleSocketOpen(id: UUID, afterSeq: Int?, clientStreamId: String?) -> [EventTransportFrame] {
         lock.withLock {
             #if DEBUG
             scheduleAutoStreamIfNeededLocked()
@@ -172,7 +185,38 @@ extension DemoHub {
             if let ackText = Self.serializeJSON(ack) {
                 frames.insert(.text(ackText), at: 0)
             }
+            if !isReconnect || gap {
+                frames += snapshotsLocked(for: state.activeChats[id])
+            }
             return frames
+        }
+    }
+
+    private func handleControl(_ text: String, id: UUID) {
+        guard let frame = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return }
+        let jid = frame["chatJid"] as? String
+        lock.withLock {
+            guard let connection = state.wsConnections[id] else { return }
+            switch frame["type"] as? String {
+            case "set_active_chat": state.activeChats[id] = jid
+            case "request_stream_snapshot":
+                guard let jid, !jid.isEmpty else { return }
+                for snapshot in snapshotsLocked(for: jid) { connection.push(snapshot) }
+            default: break
+            }
+        }
+    }
+
+    private func snapshotsLocked(for jid: String?) -> [EventTransportFrame] {
+        state.activeTurns.values.compactMap { turn in
+            guard !turn.interrupted else { return nil }
+            if let jid, jid != turn.sessionKey,
+               jid.contains("#agent:") || !turn.sessionKey.hasPrefix(jid + "#agent:") { return nil }
+            guard let text = Self.serializeJSON([
+                "type": "stream_snapshot", "chatJid": turn.sessionKey, "runId": turn.runId,
+                "snapshot": ["partialText": turn.partialText],
+            ]) else { return nil }
+            return .text(text)
         }
     }
 
@@ -204,6 +248,10 @@ extension DemoHub {
 
     /// 调用方须持有 `lock`。状态更新与帧入队共用同一临界区，保持序号及轮次事件顺序。
     func broadcastWSFrameLocked(_ rawPayload: [String: Any]) {
+        if let event = rawPayload["event"] as? [String: Any], event["eventType"] as? String == "text_delta",
+           let jid = rawPayload["chatJid"] as? String, let text = event["text"] as? String {
+            state.activeTurns[jid]?.partialText += text
+        }
         var payload = rawPayload
         let seq = state.nextWSSeq + 1
         payload["seq"] = seq

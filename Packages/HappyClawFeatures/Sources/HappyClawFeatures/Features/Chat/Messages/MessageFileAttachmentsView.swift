@@ -254,7 +254,8 @@ struct MessageFileAttachmentsView: View {
             chatJid: message.chatJid,
             generation: store.loginGeneration,
             fallbackWorkspaceJid: store.selectedWorkspaceJid,
-            fallbackSessionId: store.selectedSessionId
+            fallbackSessionId: store.selectedSessionId,
+            userEpoch: store.sharedData.messageCacheUserEpoch
         )
     }
 }

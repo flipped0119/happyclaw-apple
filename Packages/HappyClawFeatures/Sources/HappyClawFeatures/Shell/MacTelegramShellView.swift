@@ -117,8 +117,8 @@ struct MacTelegramShellView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .sheet(item: $workspaceForIconPicker) { workspace in
-            if let prefs = scene.accountSession?.workspaceSidebarPrefs {
-                WorkspaceIconPickerSheet(workspace: workspace, prefs: prefs)
+            if let account = scene.accountSession, workspace.readOnly != true {
+                WorkspaceIconPickerSheet(workspace: workspace, account: account)
                     .frame(minWidth: 360, minHeight: 390)
             }
         }

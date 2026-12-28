@@ -120,8 +120,7 @@ struct HCToolbarBadge: View {
     let palette: HappyClawPalette
 
     static func text(for count: Int) -> String? {
-        guard count > 0 else { return nil }
-        return count > 99 ? "99+" : "\(count)"
+        PendingInbox.badgeText(for: count)
     }
 
     var body: some View {

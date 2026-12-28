@@ -8,9 +8,13 @@ extension MarkdownImageStore {
     /// without one (review pane, streaming turn) the active session is used — the streaming row
     /// always renders the active session's reducer, so the two cannot diverge.
     func load(_ source: MarkdownImageSource, sessionKey: String?, for store: AppStore) async -> Data? {
+        await loadWithPolicy(source, sessionKey: sessionKey, for: store)?.data
+    }
+
+    func loadWithPolicy(_ source: MarkdownImageSource, sessionKey: String?, for store: AppStore) async -> CachedDownloadResult? {
         let context = Self.workspaceContext(of: store, sessionKey: sessionKey)
         let effective = Self.strippingCustomCwdPrefix(source, workspaceJid: context?.workspaceJid, in: store)
-        return await load(effective, workspace: context, scope: store.taskScope)
+        return await loadWithPolicy(effective, workspace: context, scope: store.taskScope)
     }
 
     /// Maps host-mode absolute paths under the workspace's `customCwd` (whose leading `/` was
@@ -35,6 +39,27 @@ extension MarkdownImageStore {
         } else {
             sessionId = store.selectedSessionId.flatMap { $0.isEmpty ? nil : $0 }
         }
-        return WorkspaceContext(client: client, workspaceJid: workspaceJid, sessionId: sessionId)
+        let cachedDownload: WorkspaceContext.CachedDownload?
+        if let session = store.accountSession {
+            let expectedEpoch = store.sharedData.messageCacheUserEpoch
+            cachedDownload = { @Sendable [weak session] workspaceJid, sessionId, path in
+                guard let session else { throw CancellationError() }
+                let valid = await MainActor.run {
+                    !session.isClosed && session.store.sharedData.messageCacheUserEpoch == expectedEpoch
+                }
+                guard valid else { throw CancellationError() }
+                let result = try await session.downloadWorkspaceFileCachedWithPolicy(
+                    workspaceJid: workspaceJid, sessionId: sessionId, path: path)
+                return CachedDownloadResult(data: result.data, cacheable: result.cacheable)
+            }
+        } else {
+            cachedDownload = nil
+        }
+        return WorkspaceContext(
+            client: client,
+            workspaceJid: workspaceJid,
+            sessionId: sessionId,
+            cachedDownload: cachedDownload
+        )
     }
 }

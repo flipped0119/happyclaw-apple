@@ -35,10 +35,15 @@ public final class AccountSession: Identifiable {
     public private(set) var voiceTranscriptionStatus = AudioTranscribeStatus(configured: false)
     let agentDirectory = AgentDirectory()
     public let workspaceSidebarPrefs: WorkspaceSidebarPrefsStore
+    @ObservationIgnored var iconEdits: [String: WorkspaceIconEditState] = [:]
+    @ObservationIgnored var iconEditEpoch: UInt64 = 0
     public let automationsStore: AutomationsStore
     let workItemsStore: WorkItemsStore
     public let backgroundTasksStore = BackgroundTasksStore()
     /// Markdown image bytes for this account only; dropped with the session.
+    @ObservationIgnored var fileCacheBinding: (String, FileETagDiskCache)?
+    @ObservationIgnored var fileCacheBaseDirectory = URL.cachesDirectory
+    @ObservationIgnored var transportChatJid: String?
     @ObservationIgnored let markdownImageStore = MarkdownImageStore()
     /// Touch-down session prefetch coordinator scoped to this account's taskScope (PM-487).
     @ObservationIgnored let sessionPressPrefetcher = SessionPressPrefetchCoordinator()
@@ -124,6 +129,10 @@ public final class AccountSession: Identifiable {
         self.syncCoordinator = coordinator
 
         store.bind(to: self)
+        store.sharedData.socketInstalled = { [weak self] in
+            guard let self, self.transportChatJid != nil else { return }
+            self.syncChatSelection()
+        }
         // Interactive sign-in creates the account before activating the store identity.
         rebindWorkspacePreferences()
         if let localStore {
@@ -327,6 +336,7 @@ public final class AccountSession: Identifiable {
             ? store.scopedDefaultsKey(AppStore.pendingLocalStoreDiskWipeDefaultsKey)
             : nil
         let userDefaults = store.userDefaults
+        let fileCache = fileETagCache
         let teardown = store.prepareForSessionClose(reason: reason)
         scope.cancelAll()
 
@@ -335,6 +345,7 @@ public final class AccountSession: Identifiable {
             // cleanly instead of deadlocking `scope.cancelAllAndWait()`.
             await teardown.disconnectSocket()
             await scope.cancelAllAndWait()
+            await teardown.clearFileCacheIfNeeded(fileCache)
             await mountedSync?.stop()
             await routerHook?.stop()
             await mountedAuth?.stop()

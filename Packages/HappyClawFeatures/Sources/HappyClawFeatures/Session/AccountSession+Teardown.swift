@@ -33,6 +33,10 @@ struct SessionCloseTeardown {
         }
     }
 
+    func clearFileCacheIfNeeded(_ cache: FileETagDiskCache?) async {
+        if case .signOut = reason { await cache?.clearAll() }
+    }
+
     func finishNetworkRevocation() async {
         guard let oldClient else { return }
         await AccountSessionAPNsTeardown.performNetworkRevocation(
@@ -298,6 +302,7 @@ extension AppStore {
 
         session.workspaceSidebarPrefs.resetForAccountUserChange(previousUserId: previousUserId, newUserId: newUserId)
         session.backgroundTasksStore.reset()
+        session.resetUserScopedTransportAndIconState(previousUserId: previousUserId)
         if appEnvironment?.currentSession === session { APNsPushCenter.shared.clearServerRegistration() }
 
         if session.isMountingLocalStore {

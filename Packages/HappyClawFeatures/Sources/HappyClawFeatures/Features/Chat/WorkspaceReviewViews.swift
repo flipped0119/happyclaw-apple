@@ -112,18 +112,34 @@ struct WorkspaceFilePreview: View {
                         Button("重新加载", systemImage: "arrow.clockwise") {
                             if dirty { confirmReload = true } else { Task { await load() } }
                         }
-                        if text != nil, WorkspaceFileKind.isEditable(target.path) {
-                            Button("编辑文本", systemImage: "pencil") { draft = text ?? ""; editing = true }.disabled(editing)
+                        if target.attachmentRef == nil {
+                            if text != nil, WorkspaceFileKind.isEditable(target.path) {
+                                Button("编辑文本", systemImage: "pencil") { draft = text ?? ""; editing = true }.disabled(editing)
+                            }
+                            Button("引用到对话", systemImage: "at") { scene.insertFileReferenceToComposer(target.path) }
+                            Button("删除文件", systemImage: "trash", role: .destructive) { confirmDelete = true }
                         }
-                        Button("引用到对话", systemImage: "at") { scene.insertFileReferenceToComposer(target.path) }
-                        Button("删除文件", systemImage: "trash", role: .destructive) { confirmDelete = true }
                     } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
                     .accessibilityLabel("文件操作").disabled(busy)
                 }
             }
             .task(id: target.id) { await load() }
             .onChange(of: store.loginGeneration) { _, _ in
+                text = nil
+                draft = ""
+                localURL = nil
                 quickLookURL = nil
+                exportFile = nil
+                isExporting = false
+                dismiss()
+            }
+            .onChange(of: store.currentUser?.id) { _, _ in
+                guard !store.reviewIsCurrent(target) else { return }
+                text = nil
+                draft = ""
+                localURL = nil
+                quickLookURL = nil
+                exportFile = nil
                 isExporting = false
                 dismiss()
             }
@@ -233,7 +249,7 @@ struct WorkspaceFilePreview: View {
         loading = true; localError = nil
         defer { if loadRequest == request { loading = false } }
         if kind.isTextBased {
-            let value = await store.readReviewText(target)
+            let value = await store.accountSession?.readReviewText(target)
             guard loadRequest == request, loadedTargetID == target.id, store.reviewIsCurrent(target), !Task.isCancelled else { return }
             if let value {
                 let (csv, json) = await computeStructuredPreview(for: value)
@@ -273,7 +289,7 @@ struct WorkspaceFilePreview: View {
         if existingRequest == nil { loadRequest = request }
         loading = true
         defer { if loadRequest == request { loading = false } }
-        let url = await store.downloadReviewFile(target)
+        let url = await store.accountSession?.downloadReviewFile(target)
         guard loadRequest == request, loadedTargetID == target.id, store.reviewIsCurrent(target), !Task.isCancelled, let url else { return }
         let fileBytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
         if kind == .image {
@@ -437,7 +453,10 @@ private struct GitFileDisclosure: View {
     @State private var error: String?
     @State private var retry = UUID()
     private var diffTarget: WorkspaceReviewTarget {
-        WorkspaceReviewTarget(generation: target.generation, workspaceJid: target.workspaceJid, sessionId: target.sessionId, path: "git:\(scope):\(file.path)")
+        WorkspaceReviewTarget(
+            generation: target.generation, workspaceJid: target.workspaceJid,
+            sessionId: target.sessionId, path: "git:\(scope):\(file.path)", userEpoch: target.userEpoch
+        )
     }
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {

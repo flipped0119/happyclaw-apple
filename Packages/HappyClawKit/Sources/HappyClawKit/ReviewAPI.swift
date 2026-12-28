@@ -67,10 +67,10 @@ public extension HappyClawAPIClient {
         return size
     }
 
-    private func workspaceDownloadURL(workspaceJid: String, sessionId: String?, path: String) throws -> URL {
+    internal func workspaceDownloadURL(workspaceJid: String, sessionId: String?, path: String, preview: Bool = false) throws -> URL {
         guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { throw HappyClawAPIError.invalidBaseURL }
         let basePath = components.percentEncodedPath.hasSuffix("/") ? String(components.percentEncodedPath.dropLast()) : components.percentEncodedPath
-        components.percentEncodedPath = basePath + "/api/groups/\(encodePathSegment(workspaceJid))/files/download/\(Self.encodedFilePath(path))"
+        components.percentEncodedPath = basePath + "/api/groups/\(encodePathSegment(workspaceJid))/files/\(preview ? "preview" : "download")/\(Self.encodedFilePath(path))"
         if let sessionId, !sessionId.isEmpty {
             components.queryItems = [URLQueryItem(name: "agentId", value: sessionId)]
         }
@@ -80,23 +80,12 @@ public extension HappyClawAPIClient {
 
     /// Fetch authenticated bytes; never expose the bearer token in a share URL.
     func downloadWorkspaceFile(workspaceJid: String, sessionId: String? = nil, path: String) async throws -> Data {
-        let url = try workspaceDownloadURL(workspaceJid: workspaceJid, sessionId: sessionId, path: path)
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-        req.httpShouldHandleCookies = false
-        if let token = currentSessionToken() { Self.applyAuthHeader(token: token, to: &req) }
-        let wire = try await Self.executeWireRequest(req, method: "GET", logTitle: "下载工作区文件", transport: transport)
-        let data = wire.data, http = wire.http
-        if http.statusCode == 401 { throw HappyClawAPIError.unauthorized }
-        guard (200..<300).contains(http.statusCode) else {
-            let parsed = Self.parseErrorEnvelope(data: data, response: http, decoder: decoder)
-            throw HappyClawAPIError.serverError(
-                status: http.statusCode,
-                message: parsed.message ?? "文件下载失败",
-                code: parsed.code,
-                retryAfter: parsed.retryAfter,
-                extra: parsed.extra
-            )
+        let response = try await downloadWorkspaceFile(workspaceJid: workspaceJid, sessionId: sessionId, path: path, ifNoneMatch: nil)
+        switch response {
+        case let .modified(data, _, _), let .modifiedNoStore(data, _):
+            return data
+        case .notModified, .notModifiedNoStore:
+            throw URLError(.badServerResponse)
         }
-        return data
     }
 }

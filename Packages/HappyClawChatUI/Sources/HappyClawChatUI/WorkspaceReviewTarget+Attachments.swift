@@ -10,25 +10,36 @@ import UIKit
 
 /// Immutable checkout and identity captured when opening a preview/review.
 public struct WorkspaceReviewTarget: Identifiable, Sendable, Equatable {
-    public var id: String { "\(generation)/\(workspaceJid)/\(sessionId ?? "")/\(path)" }
+    public var id: String {
+        if let attachmentRef {
+            return "\(generation)/\(userEpoch)/\(workspaceJid)/\(sessionId ?? "")/ref:\(attachmentRef)"
+        }
+        return "\(generation)/\(userEpoch)/\(workspaceJid)/\(sessionId ?? "")/path:\(path)"
+    }
     public let generation: UUID
+    public let userEpoch: UInt64
     public let workspaceJid: String
     public let sessionId: String?
     public let path: String
     /// Optional human-readable filename (e.g. `MessageAttachment.name`) used when `path` is opaque or lacks an extension.
     public let displayName: String?
+    public let attachmentRef: String?
 
     public init(
         generation: UUID,
         workspaceJid: String,
         sessionId: String?,
         path: String,
-        displayName: String? = nil
+        displayName: String? = nil,
+        attachmentRef: String? = nil,
+        userEpoch: UInt64 = 0
     ) {
         self.generation = generation
+        self.userEpoch = userEpoch
         self.workspaceJid = workspaceJid
         self.sessionId = sessionId
         self.path = path
+        self.attachmentRef = attachmentRef
         let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.displayName = (trimmed?.isEmpty == false) ? trimmed : nil
     }
@@ -81,10 +92,11 @@ public struct WorkspaceReviewTarget: Identifiable, Sendable, Equatable {
         chatJid: String,
         generation: UUID,
         fallbackWorkspaceJid: String?,
-        fallbackSessionId: String?
+        fallbackSessionId: String?,
+        userEpoch: UInt64 = 0
     ) -> WorkspaceReviewTarget? {
         guard attachment.isFile,
-              let rawPath = attachment.path,
+              let rawPath = attachment.ref ?? attachment.path,
               let normalizedPath = WorkspaceFilePreviewLogic.relativeAttachmentPath(rawPath) else {
             return nil
         }
@@ -111,7 +123,9 @@ public struct WorkspaceReviewTarget: Identifiable, Sendable, Equatable {
             workspaceJid: workspaceJid,
             sessionId: resolvedSessionId,
             path: normalizedPath,
-            displayName: attachment.name
+            displayName: attachment.name,
+            attachmentRef: attachment.ref,
+            userEpoch: userEpoch
         )
     }
 }

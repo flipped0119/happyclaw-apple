@@ -305,6 +305,7 @@ public struct MemoryDreamRunStats: Codable, Sendable, Equatable {
     public let superseded: Int
     public let forgotten: Int
     public let proposed: Int
+    public let hasProposedField: Bool
     public let droppedInvalid: Int
     public let droppedUnverified: Int
     public let circuitBroken: Bool
@@ -319,6 +320,7 @@ public struct MemoryDreamRunStats: Codable, Sendable, Equatable {
         superseded: Int = 0,
         forgotten: Int = 0,
         proposed: Int = 0,
+        hasProposedField: Bool = true,
         droppedInvalid: Int = 0,
         droppedUnverified: Int = 0,
         circuitBroken: Bool = false
@@ -332,6 +334,7 @@ public struct MemoryDreamRunStats: Codable, Sendable, Equatable {
         self.superseded = superseded
         self.forgotten = forgotten
         self.proposed = proposed
+        self.hasProposedField = hasProposedField
         self.droppedInvalid = droppedInvalid
         self.droppedUnverified = droppedUnverified
         self.circuitBroken = circuitBroken
@@ -364,7 +367,9 @@ public struct MemoryDreamRunStats: Codable, Sendable, Equatable {
         updated = (try? c.decodeIfPresent(Int.self, forKey: .updated)) ?? 0
         superseded = (try? c.decodeIfPresent(Int.self, forKey: .superseded)) ?? 0
         forgotten = (try? c.decodeIfPresent(Int.self, forKey: .forgotten)) ?? 0
-        proposed = (try? c.decodeIfPresent(Int.self, forKey: .proposed)) ?? 0
+        let decodedProposed = try? c.decodeIfPresent(Int.self, forKey: .proposed)
+        hasProposedField = decodedProposed != nil
+        proposed = decodedProposed ?? 0
         droppedInvalid = (try? c.decodeIfPresent(Int.self, forKey: .droppedInvalid))
             ?? (try? c.decodeIfPresent(Int.self, forKey: .droppedInvalidSnake)) ?? 0
         droppedUnverified = (try? c.decodeIfPresent(Int.self, forKey: .droppedUnverified))
@@ -383,7 +388,9 @@ public struct MemoryDreamRunStats: Codable, Sendable, Equatable {
         try c.encode(updated, forKey: .updated)
         try c.encode(superseded, forKey: .superseded)
         try c.encode(forgotten, forKey: .forgotten)
-        try c.encode(proposed, forKey: .proposed)
+        if hasProposedField {
+            try c.encode(proposed, forKey: .proposed)
+        }
         try c.encode(droppedInvalid, forKey: .droppedInvalid)
         try c.encode(droppedUnverified, forKey: .droppedUnverified)
         try c.encode(circuitBroken, forKey: .circuitBroken)
@@ -403,6 +410,10 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
     public let stats: MemoryDreamRunStats?
     public let undoState: MemoryDreamUndoState
     public let undoneAt: String?
+    public let operations: [MemoryDreamPlannedOperation]
+    public let droppedOperationsCount: Int
+    public let hasMalformedOperations: Bool
+    public let hasOperationsField: Bool
 
     public init(
         id: String,
@@ -416,7 +427,11 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         summary: String? = nil,
         stats: MemoryDreamRunStats? = nil,
         undoState: MemoryDreamUndoState = .none,
-        undoneAt: String? = nil
+        undoneAt: String? = nil,
+        operations: [MemoryDreamPlannedOperation] = [],
+        droppedOperationsCount: Int = 0,
+        hasMalformedOperations: Bool = false,
+        hasOperationsField: Bool = true
     ) {
         self.id = id
         self.workspaceJid = workspaceJid
@@ -430,10 +445,15 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         self.stats = stats
         self.undoState = undoState
         self.undoneAt = undoneAt
+        self.operations = operations
+        self.droppedOperationsCount = droppedOperationsCount
+        self.hasMalformedOperations = hasMalformedOperations
+        self.hasOperationsField = hasOperationsField
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, workspaceJid, trigger, status, reason, model, startedAt, finishedAt, summary, stats, undoState, undoneAt
+        case id, workspaceJid, trigger, status, reason, model, startedAt, finishedAt, summary, stats, undoState, undoneAt, operations
+        case droppedOperationsCount, hasMalformedOperations
         case workspaceJidSnake = "workspace_jid"
         case startedAtSnake = "started_at"
         case finishedAtSnake = "finished_at"
@@ -459,6 +479,25 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         undoState = (try? c.decodeIfPresent(MemoryDreamUndoState.self, forKey: .undoState))
             ?? (try? c.decodeIfPresent(MemoryDreamUndoState.self, forKey: .undoStateSnake))
             ?? .none
+        let storedDropped = max(0, (try? c.decodeIfPresent(Int.self, forKey: .droppedOperationsCount)) ?? 0)
+        let storedMalformed = (try? c.decodeIfPresent(Bool.self, forKey: .hasMalformedOperations)) ?? false
+        if c.contains(.operations), (try? c.decodeNil(forKey: .operations)) != true {
+            hasOperationsField = true
+            if let decodedOperations = try? c.decode(ResilientArray<MemoryDreamPlannedOperation>.self, forKey: .operations) {
+                operations = decodedOperations.elements
+                droppedOperationsCount = max(decodedOperations.droppedCount, storedDropped)
+                hasMalformedOperations = storedMalformed
+            } else {
+                operations = []
+                droppedOperationsCount = storedDropped
+                hasMalformedOperations = true
+            }
+        } else {
+            hasOperationsField = false
+            operations = []
+            droppedOperationsCount = storedDropped
+            hasMalformedOperations = storedMalformed
+        }
         undoneAt = (try? c.decodeIfPresent(String.self, forKey: .undoneAt))
             ?? (try? c.decodeIfPresent(String.self, forKey: .undoneAtSnake))
     }
@@ -476,6 +515,15 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         try c.encodeIfPresent(summary, forKey: .summary)
         try c.encodeIfPresent(stats, forKey: .stats)
         try c.encode(undoState, forKey: .undoState)
+        if hasOperationsField && !hasMalformedOperations {
+            try c.encode(operations, forKey: .operations)
+        }
+        if droppedOperationsCount > 0 {
+            try c.encode(droppedOperationsCount, forKey: .droppedOperationsCount)
+        }
+        if hasMalformedOperations {
+            try c.encode(true, forKey: .hasMalformedOperations)
+        }
         try c.encodeIfPresent(undoneAt, forKey: .undoneAt)
     }
 }

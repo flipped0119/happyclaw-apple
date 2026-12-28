@@ -52,4 +52,9 @@ final class ChatUIHostBridge: ChatUIHostContext {
         guard let images = store.accountSession?.markdownImageStore else { return nil }
         return await images.load(source, sessionKey: sessionKey, for: store)
     }
+
+    func loadMarkdownImageWithPolicy(_ source: MarkdownImageSource, sessionKey: String?) async -> MarkdownImageStore.CachedDownloadResult? {
+        guard let images = store.accountSession?.markdownImageStore else { return nil }
+        return await images.loadWithPolicy(source, sessionKey: sessionKey, for: store)
+    }
 }

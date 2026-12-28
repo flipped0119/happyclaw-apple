@@ -592,6 +592,7 @@ extension AppStore: EventRouterProjectionSink {
             detail: "\(reason)"
         )
         accountSession?.backgroundTasksStore.markAllStale()
+        accountSession?.handleWebSocketSequenceGap()
         _ = resume.handle(.sequenceGap)
     }
 
@@ -744,7 +745,10 @@ extension AppStore: EventRouterProjectionSink {
                     if var promoted = pendingOutgoing[item.id] {
                         if promoted.promotePersistedFlags(
                             draftCleared: item.draftClearedOnPersist,
-                            dispatched: item.hasDispatched
+                            dispatched: item.hasDispatched,
+                            chunkFinishInFlight: item.chunkFinishInFlight,
+                            incomingError: item.error,
+                            preparedAttachments: item.preparedAttachments
                         ) {
                             pendingOutgoing[item.id] = promoted
                             mirrorOutboxUpsertToEventRouter(promoted)

@@ -349,8 +349,8 @@ struct SessionsListContentView: View {
         // split view's sidebar column reports compact on an iPad too.
         .onAppear { feedModel.keepsSelectedWorkerVisible = hasDetailColumn }
         .sheet(item: $workspaceForIconPicker) { ws in
-            if let workspaceSidebarPrefs {
-                WorkspaceIconPickerSheet(workspace: ws, prefs: workspaceSidebarPrefs)
+            if let account = scene.accountSession, ws.readOnly != true {
+                WorkspaceIconPickerSheet(workspace: ws, account: account)
             }
         }
         .sheet(item: $workspaceForFiles) { ws in
