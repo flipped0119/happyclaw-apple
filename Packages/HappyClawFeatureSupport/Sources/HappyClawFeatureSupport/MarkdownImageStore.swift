@@ -437,6 +437,7 @@ public final class MarkdownImageStore {
     private func fetch(_ source: MarkdownImageSource,
                        workspace: WorkspaceContext?,
                        scope: AccountTaskScope) async -> CachedDownloadResult? {
+        let startGen = resetGeneration
         switch source {
         case .remote(let url):
             // Plain http is not fetched: no TLS for third-party content.
@@ -446,6 +447,7 @@ public final class MarkdownImageStore {
             if let hit = cachedData(forKey: key) { return CachedDownloadResult(data: hit, cacheable: true) }
             guard Self.allowsRemoteURL(url),
                   let data = await remoteFetcher(url),
+                  !Task.isCancelled, resetGeneration == startGen,
                   scope.isActive else { return nil }
             cache.setObject(data as NSData, forKey: key as NSString, cost: data.count)
             return CachedDownloadResult(data: data, cacheable: true)
@@ -460,6 +462,7 @@ public final class MarkdownImageStore {
             if let cachedDownload = workspace.cachedDownload {
                 let declaredSize = try? await workspace.client.workspaceFileSize(
                     workspaceJid: workspace.workspaceJid, sessionId: workspace.sessionId, path: path)
+                guard !Task.isCancelled, resetGeneration == startGen else { return nil }
                 if let declaredSize, declaredSize > Self.byteLimit { return nil }
                 fetched = try? await cachedDownload(workspace.workspaceJid, workspace.sessionId, path)
             } else if let raw = await workspaceFetcher(workspace, path) {
@@ -467,7 +470,8 @@ public final class MarkdownImageStore {
             } else {
                 fetched = nil
             }
-            guard let fetched, fetched.data.count <= Self.byteLimit, scope.isActive else { return nil }
+            guard let fetched, fetched.data.count <= Self.byteLimit,
+                  !Task.isCancelled, resetGeneration == startGen, scope.isActive else { return nil }
             if fetched.cacheable {
                 cache.setObject(fetched.data as NSData, forKey: key as NSString, cost: fetched.data.count)
                 let stamp = now()

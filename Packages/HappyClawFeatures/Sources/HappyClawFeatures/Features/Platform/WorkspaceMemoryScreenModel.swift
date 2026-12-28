@@ -10,12 +10,14 @@ final class WorkspaceMemoryScreenModel {
     struct Target: Equatable {
         let accountID: AccountSessionID
         let workspaceJid: String
+        let userEpoch: UInt64
 
         @MainActor
         init?(account: AccountSession?, workspaceJid: String?) {
             guard let account, !account.isClosed, let workspaceJid else { return nil }
             self.accountID = account.id
             self.workspaceJid = workspaceJid
+            self.userEpoch = account.store.sharedData.messageCacheUserEpoch
         }
     }
 
@@ -45,8 +47,9 @@ final class WorkspaceMemoryScreenModel {
     @ObservationIgnored private var mutationID: UUID?
 
     var canWriteDream: Bool {
-        guard !writesDenied, dreamStatus != nil, let target else { return false }
-        return dreamAccount?.canManageWorkspaceMemoryDream(workspaceJid: target.workspaceJid) == true
+        guard !writesDenied, dreamStatus != nil, let target, let account = dreamAccount,
+              Target(account: account, workspaceJid: target.workspaceJid) == target else { return false }
+        return account.canManageWorkspaceMemoryDream(workspaceJid: target.workspaceJid)
     }
 
     var isDreamRunning: Bool {
@@ -111,14 +114,18 @@ final class WorkspaceMemoryScreenModel {
                 query: query,
                 forceFresh: forceFresh
             )
-            guard requestID == request, account.taskScope.isActive else { return }
+            guard requestID == request, target == currentTarget,
+                  Target(account: account, workspaceJid: currentTarget.workspaceJid) == currentTarget,
+                  account.taskScope.isActive else { return }
             var seen = Set<String>()
             items = result.filter { seen.insert($0.id).inserted }
             unavailable = false
         } catch is CancellationError {
             return
         } catch {
-            guard requestID == request, account.taskScope.isActive else { return }
+            guard requestID == request, target == currentTarget,
+                  Target(account: account, workspaceJid: currentTarget.workspaceJid) == currentTarget,
+                  account.taskScope.isActive else { return }
             if let apiError = error as? HappyClawAPIError,
                apiError.knownCode?.isMissingRouteCode ?? (apiError.statusCode == 404 || apiError.statusCode == 405) {
                 // 老服务端缺少列表端点时不反复探测；搜索端点缺失不影响列表。
@@ -157,7 +164,9 @@ final class WorkspaceMemoryScreenModel {
                 workspaceJid: currentTarget.workspaceJid,
                 forceFresh: true
             )
-            guard dreamRequestID == request, target == currentTarget, account.taskScope.isActive else { return }
+            guard dreamRequestID == request, target == currentTarget,
+                  Target(account: account, workspaceJid: currentTarget.workspaceJid) == currentTarget,
+                  account.taskScope.isActive else { return }
             guard !Task.isCancelled else { return }
             dreamAccount = account
             dreamStatus = fetched
@@ -167,7 +176,9 @@ final class WorkspaceMemoryScreenModel {
         } catch is CancellationError {
             return
         } catch {
-            guard dreamRequestID == request, target == currentTarget, account.taskScope.isActive else { return }
+            guard dreamRequestID == request, target == currentTarget,
+                  Target(account: account, workspaceJid: currentTarget.workspaceJid) == currentTarget,
+                  account.taskScope.isActive else { return }
             // Non-blocking degradation: never overwrite `errorMessage` for the main memory list.
             if dreamStatus == nil {
                 dreamUnavailable = false
@@ -233,9 +244,16 @@ final class WorkspaceMemoryScreenModel {
             }
         }
 
+        let startTarget = target
+        func isSameMutationTarget() -> Bool {
+            !Task.isCancelled && mutationID == token && account.taskScope.isActive
+                && self.target == startTarget
+                && Target(account: account, workspaceJid: jid) == startTarget
+        }
+
         do {
             let response = try await perform(account, jid)
-            guard !Task.isCancelled, mutationID == token, account.taskScope.isActive else { return }
+            guard isSameMutationTarget() else { return }
             switch response {
             case .config(let config):
                 guard let status = dreamStatus else { return }
@@ -323,12 +341,12 @@ final class WorkspaceMemoryScreenModel {
             }
             dreamStatusStaleAfterMutation = true
             await loadDreamStatus(for: account, workspaceJid: jid, force: true)
-            guard mutationID == token, !Task.isCancelled, account.taskScope.isActive else { return }
+            guard isSameMutationTarget() else { return }
             await load(for: account, workspaceJid: jid, force: true, forceFresh: true)
         } catch is CancellationError {
             return
         } catch {
-            guard !Task.isCancelled, mutationID == token, account.taskScope.isActive else { return }
+            guard isSameMutationTarget() else { return }
             switch MemoryDreamActionError.from(error) {
             case .unsupportedOrForbidden(503):
                 dreamActionError = "服务器处于待机状态，请稍后重试"

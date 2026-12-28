@@ -202,7 +202,8 @@ extension HappyClawAPIClient {
     func prepareAttachments(
         _ images: [OutgoingImageAttachment],
         beforeStep: (@Sendable () async throws -> Void)? = nil,
-        beforeChunkFinish: (@Sendable () async throws -> Void)? = nil
+        beforeChunkFinish: (@Sendable () async throws -> Void)? = nil,
+        afterChunkFinish: (@Sendable (_ definitiveOutcome: Bool) async throws -> Void)? = nil
     ) async throws -> [OutgoingMessageAttachment]? {
         guard !images.isEmpty else { return nil }
         var result: [OutgoingMessageAttachment] = []
@@ -217,7 +218,8 @@ extension HappyClawAPIClient {
             do {
                 let item = try await uploadAttachmentSmartInternal(
                     data: data, filename: image.fileName, mimeType: image.mimeType,
-                    beforeStep: beforeStep, beforeChunkFinish: beforeChunkFinish
+                    beforeStep: beforeStep, beforeChunkFinish: beforeChunkFinish,
+                    afterChunkFinish: afterChunkFinish
                 )
                 result.append(.ref(item, image.fileName))
             } catch where Self.isUnsupportedAttachmentUpload(error) {
@@ -235,7 +237,8 @@ extension HappyClawAPIClient {
         data: Data, filename: String? = nil, mimeType: String,
         config: AttachmentUploadConfig = .init(), onProgress: UploadProgress? = nil,
         beforeStep: (@Sendable () async throws -> Void)? = nil,
-        beforeChunkFinish: (@Sendable () async throws -> Void)? = nil
+        beforeChunkFinish: (@Sendable () async throws -> Void)? = nil,
+        afterChunkFinish: (@Sendable (_ definitiveOutcome: Bool) async throws -> Void)? = nil
     ) async throws -> UploadedAttachmentRef {
         try await beforeStep?()
         if data.count <= min(config.chunkThresholdBytes, Self.uploadLimit) {
@@ -266,15 +269,35 @@ extension HappyClawAPIClient {
                 path: "/api/attachments/chunk/finish", bodyData: body,
                 headers: ["Content-Type": "application/json"], allowHTMLFallback: false
             )
-            return try Self.validateAttachmentReceipt(result, expectedSize: data.count, chunked: true)
+            let validated = try Self.validateAttachmentReceipt(result, expectedSize: data.count, chunked: true)
+            try await afterChunkFinish?(true)
+            return validated
         } catch where HappyClawAPIClient.isRetryableSendError(error) {
             // A transport timeout or 502/503/504 after `/chunk/finish` leaves commit state ambiguous;
             // surface a non-retryable error so outbox auto-replay never re-uploads under a new uploadId.
+            try? await afterChunkFinish?(false)
             throw HappyClawAPIError.serverError(
                 status: 500,
                 message: "附件上传完成状态未确认，请稍后确认历史记录后再重试",
                 code: "AMBIGUOUS_CHUNK_FINISH"
             )
+        } catch {
+            // Definitive non-commit rejections (e.g. 401/400/404/405/413/422/501) clear the in-flight finish fence;
+            // ambiguous 200 decode/receipt errors keep the fence set.
+            let isDefinitiveRejection: Bool = {
+                if error is ChunkUploadFallbackSignal { return true }
+                guard let apiError = error as? HappyClawAPIError else { return false }
+                switch apiError {
+                case .unauthorized, .validationFailed:
+                    return true
+                case let .serverError(status, _, code, _, _):
+                    return status < 500 && code != "INVALID_UPLOAD_RECEIPT" && code != "AMBIGUOUS_CHUNK_FINISH"
+                default:
+                    return false
+                }
+            }()
+            try? await afterChunkFinish?(isDefinitiveRejection)
+            throw error
         }
     }
 
@@ -307,6 +330,7 @@ extension HappyClawAPIClient {
         retryTransientErrors: Bool = true,
         beforeAttachmentStep: (@Sendable () async throws -> Void)? = nil,
         beforeChunkFinish: (@Sendable () async throws -> Void)? = nil,
+        afterChunkFinish: (@Sendable (_ definitiveOutcome: Bool) async throws -> Void)? = nil,
         beforeMessageDispatch: (@Sendable () async throws -> Void)?
     ) async throws -> MessageCreateResponse {
         struct SendBody: Encodable {
@@ -319,7 +343,10 @@ extension HappyClawAPIClient {
         }
         let idempotencyKey = clientMessageId ?? UUID().uuidString.lowercased()
         let prepared = try await prepareAttachments(
-            attachments, beforeStep: beforeAttachmentStep, beforeChunkFinish: beforeChunkFinish
+            attachments,
+            beforeStep: beforeAttachmentStep,
+            beforeChunkFinish: beforeChunkFinish,
+            afterChunkFinish: afterChunkFinish
         )
         try await beforeMessageDispatch?()
         let body = SendBody(

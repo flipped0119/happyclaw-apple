@@ -25,6 +25,7 @@ struct MemoryFeatureView: View {
     var body: some View {
         let account = scene.accountSession
         let workspaceJid = scene.selectedWorkspaceJid
+        let _ = account?.store.currentUser?.id
         let target = WorkspaceMemoryScreenModel.Target(account: account, workspaceJid: workspaceJid)
         let displaysTarget = target != nil && model.target == target
         let visibleItems = displaysTarget ? filtered(model.items) : []

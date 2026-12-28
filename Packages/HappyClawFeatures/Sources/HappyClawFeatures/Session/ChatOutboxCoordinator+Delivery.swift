@@ -221,6 +221,16 @@ extension ChatOutboxCoordinator {
                         throw CancellationError()
                     }
                 },
+                afterChunkFinish: { @MainActor definitiveOutcome in
+                    guard definitiveOutcome, isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
+                        return
+                    }
+                    store.pendingOutgoing[id]?.chunkFinishInFlight = false
+                    store.pendingOutgoing[id]?.canAutoRetry = true
+                    guard store.persistPendingOutbox() else {
+                        throw CancellationError()
+                    }
+                },
                 beforeMessageDispatch: { @MainActor in
                     guard isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
                         throw CancellationError()
@@ -228,7 +238,9 @@ extension ChatOutboxCoordinator {
                     if store.pendingOutgoing[id]?.chunkFinishInFlight == true {
                         store.pendingOutgoing[id]?.chunkFinishInFlight = false
                         store.pendingOutgoing[id]?.canAutoRetry = true
-                        _ = store.persistPendingOutbox()
+                        guard store.persistPendingOutbox() else {
+                            throw CancellationError()
+                        }
                     }
                     if automatic, clock().timeIntervalSince(createdAt) >= HCMessageOutboxStore.serverDedupWindow {
                         throw OutboxDedupWindowExpiredError()

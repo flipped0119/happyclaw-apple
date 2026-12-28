@@ -327,10 +327,14 @@ struct TransportSyncTests {
             #expect(data1 == Data("old".utf8))
             #expect(FileManager.default.fileExists(atPath: cache1.directory.path))
 
-            // Server recreates same username with a new user ID -> cache binding must partition & reset.
+            // Server recreates same username with a new user ID -> cache binding must partition & reset,
+            // and active-chat transport state + pending snapshot keys must clear.
+            account.store.sharedData.pendingStreamSnapshotSessionKeys.insert("w#agent:a")
             account.store.reconcileAuthenticatedAccountUser(UserPublic(id: "user-2", username: "alice"))
             let cache2 = try #require(account.fileETagCache)
             #expect(cache1.directory != cache2.directory)
+            #expect(account.transportChatJid == nil)
+            #expect(account.store.sharedData.pendingStreamSnapshotSessionKeys.isEmpty)
         }
     }
 

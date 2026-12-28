@@ -20,7 +20,18 @@ extension AccountSession {
         iconEditEpoch &+= 1
         iconEdits.removeAll()
         markdownImageStore.resetAll()
+        transportChatJid = nil
+        store.sharedData.pendingStreamSnapshotSessionKeys.removeAll()
         store.sharedData.streamSnapshotFencesBySessionKey.removeAll()
+        taskScope.cancel(key: "active-chat")
+        taskScope.cancel(key: "active-chat-snapshot")
+        taskScope.cancel(key: "visible-chat-snapshots")
+        if let socket = wsClient {
+            _ = taskScope.spawnKeyed("active-chat") { [weak self] in
+                guard let self, !self.isClosed, self.wsClient === socket, self.transportChatJid == nil else { return }
+                await socket.setActiveChatJid(nil)
+            }
+        }
         let oldBoundCache = fileCacheBinding?.1
         fileCacheBinding = nil
         var cachesToClear: [FileETagDiskCache] = []
@@ -211,7 +222,11 @@ extension AccountSession {
         }
     }
 
-    private func requestStreamSnapshotIfNeeded(for jid: String, on socket: HappyClawWebSocketClient) async {
+    private func requestStreamSnapshotIfNeeded(
+        for jid: String,
+        on socket: HappyClawWebSocketClient,
+        allowRetry: Bool = true
+    ) async {
         guard !self.store.sharedData.interruptedSessionKeys.contains(jid) else { return }
         let needsSnapshot = self.store.sharedData.pendingStreamSnapshotSessionKeys.contains(jid)
             || !self.store.sharedData.streamingSessionKeys.contains(jid)
@@ -244,7 +259,9 @@ extension AccountSession {
                         self.store.sharedData.streamSnapshotFencesBySessionKey[jid] = latest
                     }
                 }
-                self.scheduleSnapshotRequestRetry(for: jid, on: socket, connectionToken: currentConn, runId: activeRunId)
+                if allowRetry {
+                    self.scheduleSnapshotRequestRetry(for: jid, on: socket, connectionToken: currentConn, runId: activeRunId)
+                }
             }
         }
     }
@@ -265,7 +282,7 @@ extension AccountSession {
                         || !self.store.sharedData.streamingSessionKeys.contains(jid) else { return }
                 let visible = self.store.appEnvironment?.sceneRegistry.visibleSessionKeys ?? []
                 guard visible.contains(jid) || self.transportChatJid == jid else { return }
-                await self.requestStreamSnapshotIfNeeded(for: jid, on: socket)
+                await self.requestStreamSnapshotIfNeeded(for: jid, on: socket, allowRetry: false)
                 if self.store.sharedData.streamSnapshotFencesBySessionKey[jid]?.isEmpty == false {
                     return
                 }

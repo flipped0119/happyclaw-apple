@@ -834,6 +834,29 @@ extension WorkItemDetailAndDreamTests {
         await model.runDreamNow(for: account, workspaceJid: "w")
         #expect(model.isDreamRunning)
         #expect(model.latestUndoableRun == nil)
+
+        // Server user-ID recreation mid-preview discards stale preview and disables stale mutations.
+        account.store.activateIdentity(serverURL: "https://claw.example.com", username: "owner")
+        account.store.reconcileAuthenticatedAccountUser(UserPublic(id: "owner", username: "owner"))
+        let previewStarted = AsyncStream<Void>.makeStream()
+        let previewRelease = AsyncStream<Void>.makeStream()
+        transport.statusBodyHandler = { request in
+            if request.url?.path.hasSuffix("/run") == true {
+                previewStarted.continuation.finish()
+                for await _ in previewRelease.stream {}
+                return (200, #"{"skipped":false,"run":{"id":"old-user-preview","status":"dry_run","operations":[{"op":"create","title":"secret"}]}}"#)
+            }
+            return (200, #"{"workspaceJid":"w","runs":[]}"#)
+        }
+        await model.loadDreamStatus(for: account, workspaceJid: "w", force: true)
+        #expect(model.canWriteDream)
+        let previewTask = Task { await model.previewDream(for: account, workspaceJid: "w") }
+        for await _ in previewStarted.stream {}
+        account.store.reconcileAuthenticatedAccountUser(UserPublic(id: "new-owner", username: "owner"))
+        previewRelease.continuation.finish()
+        await previewTask.value
+        #expect(model.dryRunPreview == nil)
+        #expect(!model.canWriteDream)
         await account.close(reason: .cancelled).value
     }
 }
