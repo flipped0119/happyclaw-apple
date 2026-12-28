@@ -88,12 +88,64 @@ on:
         type: string
         required: false
         default: full
+      targets:
+        description: "Release target platforms to verify: ios, macos, or both"
+        type: string
+        required: false
+        default: ios
+      system_extensions:
+        description: "Override HAPPYCLAW_SYSTEM_EXTENSIONS (YES/NO; blank uses repo variable)"
+        type: string
+        required: false
+        default: ""
+      apns:
+        description: "Override HAPPYCLAW_APNS (YES/NO; blank uses repo variable)"
+        type: string
+        required: false
+        default: ""
+      icloud_kvs:
+        description: "Override HAPPYCLAW_ICLOUD_KVS (YES/NO; blank uses repo variable)"
+        type: string
+        required: false
+        default: ""
+      time_sensitive:
+        description: "Override HAPPYCLAW_TIME_SENSITIVE (YES/NO; blank uses repo variable)"
+        type: string
+        required: false
+        default: ""
+      mac_apns:
+        description: "Override HAPPYCLAW_MAC_APNS (YES/NO; blank uses repo variable)"
+        type: string
+        required: false
+        default: ""
+    outputs:
+      verified_targets:
+        description: "Platforms that actually completed verification with conclusion=success (ios, macos, both, or none)"
+        value: ${{ jobs.gate.outputs.verified_targets }}
+      executed_fingerprint:
+        description: "Canonical Release tests commit status context for the actually verified targets and 5-dim capabilities"
+        value: ${{ jobs.gate.outputs.executed_fingerprint }}
+      ext:
+        description: "Executed HAPPYCLAW_SYSTEM_EXTENSIONS (YES/NO)"
+        value: ${{ jobs.gate.outputs.ext }}
+      apns:
+        description: "Executed HAPPYCLAW_APNS (YES/NO)"
+        value: ${{ jobs.gate.outputs.apns }}
+      icloud:
+        description: "Executed HAPPYCLAW_ICLOUD_KVS (YES/NO)"
+        value: ${{ jobs.gate.outputs.icloud }}
+      ts:
+        description: "Executed HAPPYCLAW_TIME_SENSITIVE (YES/NO)"
+        value: ${{ jobs.gate.outputs.ts }}
+      mac_apns:
+        description: "Executed HAPPYCLAW_MAC_APNS (YES/NO)"
+        value: ${{ jobs.gate.outputs.mac_apns }}
 
 concurrency:
   # A literal prefix: in a called workflow github.workflow is the caller's name, and a group equal
   # to the caller's would deadlock. Manual workflow_dispatch runs get an isolated group so they
   # never cancel an in-flight PR build on the same branch.
-  group: ios-ci-${{ inputs.ref && format('release-{0}-{1}', inputs.ref, inputs.ui_scope || 'full') || (github.event_name == 'workflow_dispatch' && format('dispatch-{0}-{1}', github.ref, github.run_id) || github.ref) }}
+  group: ios-ci-${{ inputs.ref && format('release-{0}-{1}-{2}-{3}-{4}-{5}-{6}-{7}', inputs.ref, inputs.ui_scope || 'full', inputs.targets || 'ios', inputs.system_extensions || 'def', inputs.apns || 'def', inputs.icloud_kvs || 'def', inputs.time_sensitive || 'def', inputs.mac_apns || 'def') || (github.event_name == 'workflow_dispatch' && format('dispatch-{0}-{1}', github.ref, github.run_id) || github.ref) }}
   # Called from a release or manual dispatch: never cancel. Pull requests and main: a newer push replaces the run.
   cancel-in-progress: ${{ !(inputs.ref || github.event_name == 'workflow_dispatch') }}
 
@@ -544,15 +596,24 @@ jobs:
   build:
     name: Xcode 27 Build
     needs: [changes, pick-runner, repo-checks]
-    # Manual stage verification (`workflow_dispatch` with `run_macos: true`) or PRs labeled `run-macos-ci` (docs-only PRs skip it).
-    if: ${{ !cancelled() && needs.repo-checks.result == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.run_macos) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-macos-ci') && needs.changes.outputs.code != 'false')) }}
+    # Runs for: (1) release calls targeting macos/both or mac_apns=YES, (2) manual stage
+    # verification (`workflow_dispatch` with `run_macos: true`), or (3) PRs labeled `run-macos-ci`
+    # (docs-only PRs skip it).
+    if: ${{ !cancelled() && needs.repo-checks.result == 'success' && ((inputs.full && ((inputs.targets || 'ios') == 'macos' || (inputs.targets || 'ios') == 'both' || inputs.mac_apns == 'YES')) || (github.event_name == 'workflow_dispatch' && inputs.run_macos) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-macos-ci') && needs.changes.outputs.code != 'false')) }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
     timeout-minutes: 30
+    env:
+      HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ inputs.system_extensions != '' && inputs.system_extensions || (vars.ENABLE_SYSTEM_EXTENSIONS == 'YES' && 'YES' || 'NO') }}
+      HAPPYCLAW_APNS: ${{ inputs.apns != '' && inputs.apns || (vars.ENABLE_APNS == 'NO' && 'NO' || 'YES') }}
+      HAPPYCLAW_ICLOUD_KVS: ${{ inputs.icloud_kvs != '' && inputs.icloud_kvs || (vars.ENABLE_ICLOUD_KVS == 'NO' && 'NO' || 'YES') }}
+      HAPPYCLAW_TIME_SENSITIVE: ${{ inputs.time_sensitive != '' && inputs.time_sensitive || (vars.ENABLE_TIME_SENSITIVE == 'YES' && 'YES' || 'NO') }}
+      HAPPYCLAW_MAC_APNS: ${{ inputs.mac_apns != '' && inputs.mac_apns || (vars.ENABLE_MAC_APNS == 'YES' && 'YES' || 'NO') }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: Select and verify Xcode 27.1+ (iPhone Duo SDK)
@@ -575,6 +636,7 @@ jobs:
           ruby ci/test_project_capabilities.rb
 
       - name: Build iOS with system extensions (simulator, no tests run)
+        if: ${{ !inputs.full || (inputs.targets || 'ios') != 'macos' }}
         env:
           HAPPYCLAW_SYSTEM_EXTENSIONS: "YES"
         run: |
@@ -615,6 +677,7 @@ jobs:
       - name: Build HappyClawMac native macOS target
         run: |
           set -euo pipefail
+          echo "Building HappyClawMac with HAPPYCLAW_MAC_APNS=${HAPPYCLAW_MAC_APNS:-NO}"
           ruby ci/generate_project.rb
           xcodebuild \
             -project HappyClaw.xcodeproj \
@@ -626,6 +689,9 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             COMPILER_INDEX_STORE_ENABLE=NO \
             build
+          MAC_APP="$HC_DERIVED_DATA_ROOT/macos-debug/Build/Products/Debug/HappyClaw.app"
+          MAC_APNS_FLAG="$(plutil -extract HappyClawAPNsEnabled raw -o - "$MAC_APP/Contents/Info.plist")"
+          test "$MAC_APNS_FLAG" = "${HAPPYCLAW_MAC_APNS:-NO}"
           bash ci/check_binary_symbols.sh --app "$HC_DERIVED_DATA_ROOT/macos-debug/Build/Products/Debug/HappyClaw.app"
 
   # Pull requests only, advisory (not a required check, never fails the run): mutation testing of
@@ -743,18 +809,19 @@ jobs:
   ui-tests:
     name: iOS UI Tests (${{ (inputs.ui_scope || 'full') == 'smoke' && 'iPhone smoke' || 'full' }})
     needs: [pick-runner, repo-checks]
-    if: ${{ !cancelled() && needs.repo-checks.result == 'success' && (inputs.full || (github.event_name == 'workflow_dispatch' && inputs.ui_tests) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-ui-tests'))) }}
+    if: ${{ !cancelled() && needs.repo-checks.result == 'success' && ((inputs.full && (inputs.targets || 'ios') != 'macos') || (github.event_name == 'workflow_dispatch' && inputs.ui_tests) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-ui-tests'))) }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
     # Smoke: one iPhone plan. Full: iPhone and iPad concurrently on the Mac, but one after the other on
     # hosted runners (no concurrent destinations there), which a single iPad pass alone pushed past 60 min.
     # On the Mac the limits include up to 45 min waiting for the UI test lock (ui-test-lock.sh).
     timeout-minutes: ${{ (inputs.ui_scope || 'full') == 'smoke' && (needs.pick-runner.outputs.kind == 'self-hosted' && 75 || 30) || (needs.pick-runner.outputs.kind == 'self-hosted' && 95 || 120) }}
     env:
-      # Same switches as the TestFlight archive (release.yml). Unsigned simulator builds cannot
-      # carry production APNs or Team-prefixed iCloud KVS entitlements, so those two stay off.
-      HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ vars.ENABLE_SYSTEM_EXTENSIONS == 'YES' && 'YES' || '' }}
-      HAPPYCLAW_APNS: ""
-      HAPPYCLAW_ICLOUD_KVS: ""
+      # Full 5-dimensional capability propagation matching the release matrix (no hardcoded blanking).
+      HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ inputs.system_extensions != '' && inputs.system_extensions || (vars.ENABLE_SYSTEM_EXTENSIONS == 'YES' && 'YES' || 'NO') }}
+      HAPPYCLAW_APNS: ${{ inputs.apns != '' && inputs.apns || (vars.ENABLE_APNS == 'NO' && 'NO' || 'YES') }}
+      HAPPYCLAW_ICLOUD_KVS: ${{ inputs.icloud_kvs != '' && inputs.icloud_kvs || (vars.ENABLE_ICLOUD_KVS == 'NO' && 'NO' || 'YES') }}
+      HAPPYCLAW_TIME_SENSITIVE: ${{ inputs.time_sensitive != '' && inputs.time_sensitive || (vars.ENABLE_TIME_SENSITIVE == 'YES' && 'YES' || 'NO') }}
+      HAPPYCLAW_MAC_APNS: ${{ inputs.mac_apns != '' && inputs.mac_apns || (vars.ENABLE_MAC_APNS == 'YES' && 'YES' || 'NO') }}
       UI_SCOPE: ${{ inputs.ui_scope || 'full' }}
       RUN_IPAD: ${{ (inputs.ui_scope || 'full') == 'full' && !inputs.skip_ipad_ui_tests }}
 
@@ -823,7 +890,7 @@ jobs:
           EXPORT_XCRESULTS: ${{ runner.environment == 'github-hosted' && (github.event_name == 'workflow_dispatch' && inputs.export_xcresults || 'auto') || 'never' }}
         run: |
           set -euo pipefail
-          echo "Capabilities under test: SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS}"
+          echo "Capabilities under test: EXT=${HAPPYCLAW_SYSTEM_EXTENSIONS:-NO} APNS=${HAPPYCLAW_APNS:-NO} ICLOUD=${HAPPYCLAW_ICLOUD_KVS:-NO} TS=${HAPPYCLAW_TIME_SENSITIVE:-NO} MAC_APNS=${HAPPYCLAW_MAC_APNS:-NO}"
           # A dispatch `only_testing` filter may name any test, so it always runs against Full.
           if [ "$UI_SCOPE" = "smoke" ] && [ -z "$ONLY_TESTING" ]; then plan=Smoke; else plan=Full; fi
           # Each destination's simulators share its plan (no Xcode parallel-testing clones: those boot
@@ -835,10 +902,13 @@ jobs:
           SIM_GROUPS="${SIM_UDID_SHARDS:-$SIM_UDID}${SIM_UDID_IPAD:+;${SIM_UDID_IPAD_SHARDS:-$SIM_UDID_IPAD}}" \
             bash ci/run_ios_smoke_and_audit.sh
           PRODUCTS="$DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app"
-          if [ -z "$HAPPYCLAW_SYSTEM_EXTENSIONS" ]; then
+          if [[ "${HAPPYCLAW_SYSTEM_EXTENSIONS:-NO}" != "YES" ]]; then
             # Without system extensions the app embeds no widget or share extension.
             test ! -d "$PRODUCTS/PlugIns/HappyClawWidgets.appex"
             test ! -d "$PRODUCTS/PlugIns/HappyClawShare.appex"
+          else
+            test -d "$PRODUCTS/PlugIns/HappyClawWidgets.appex"
+            test -d "$PRODUCTS/PlugIns/HappyClawShare.appex"
           fi
 
       - name: Upload UI test screenshots and crash reports
@@ -882,16 +952,82 @@ jobs:
     needs: [changes, pick-runner, repo-checks, kit-tests, build, secrets, ui-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    outputs:
+      verified_targets: ${{ steps.check.outputs.verified_targets }}
+      executed_fingerprint: ${{ steps.check.outputs.executed_fingerprint }}
+      ext: ${{ steps.check.outputs.ext }}
+      apns: ${{ steps.check.outputs.apns }}
+      icloud: ${{ steps.check.outputs.icloud }}
+      ts: ${{ steps.check.outputs.ts }}
+      mac_apns: ${{ steps.check.outputs.mac_apns }}
     steps:
-      - name: Check job results
+      - name: Check job results & record real execution evidence
+        id: check
         env:
           RESULTS: ${{ toJSON(needs) }}
+          CAP_EXT: ${{ inputs.system_extensions != '' && inputs.system_extensions || (vars.ENABLE_SYSTEM_EXTENSIONS == 'YES' && 'YES' || 'NO') }}
+          CAP_APNS: ${{ inputs.apns != '' && inputs.apns || (vars.ENABLE_APNS == 'NO' && 'NO' || 'YES') }}
+          CAP_ICLOUD: ${{ inputs.icloud_kvs != '' && inputs.icloud_kvs || (vars.ENABLE_ICLOUD_KVS == 'NO' && 'NO' || 'YES') }}
+          CAP_TS: ${{ inputs.time_sensitive != '' && inputs.time_sensitive || (vars.ENABLE_TIME_SENSITIVE == 'YES' && 'YES' || 'NO') }}
+          CAP_MAC_APNS: ${{ inputs.mac_apns != '' && inputs.mac_apns || (vars.ENABLE_MAC_APNS == 'YES' && 'YES' || 'NO') }}
         run: |
           set -euo pipefail
-          echo "$RESULTS" | python3 -I -c '
-          import json, sys
-          bad = {k: v["result"] for k, v in json.load(sys.stdin).items() if v["result"] not in ("success", "skipped")}
+          python3 -I -c '
+          import json, os, sys
+
+          needs = json.loads(os.environ["RESULTS"])
+          bad = {k: v["result"] for k, v in needs.items() if v["result"] not in ("success", "skipped")}
           for k, r in bad.items():
               print(f"::error::{k}: {r}")
+
+          def norm(val: str) -> str:
+              return "YES" if val == "YES" else "NO"
+
+          ext = norm(os.environ.get("CAP_EXT", "NO"))
+          apns = norm(os.environ.get("CAP_APNS", "NO"))
+          icloud = norm(os.environ.get("CAP_ICLOUD", "NO"))
+          ts = norm(os.environ.get("CAP_TS", "NO"))
+          mac_apns = norm(os.environ.get("CAP_MAC_APNS", "NO"))
+
+          # Skipped/unexecuted jobs NEVER contribute verification evidence.
+          repo_ok = needs.get("repo-checks", {}).get("result") == "success"
+          kit_ok = needs.get("kit-tests", {}).get("result") == "success"
+          ui_ok = needs.get("ui-tests", {}).get("result") == "success"
+          build_ok = needs.get("build", {}).get("result") == "success"
+
+          ios_verified = repo_ok and kit_ok and ui_ok and not bad
+          macos_verified = repo_ok and kit_ok and build_ok and not bad
+
+          if ios_verified and macos_verified:
+              verified_targets = "both"
+          elif ios_verified:
+              verified_targets = "ios"
+          elif macos_verified:
+              verified_targets = "macos"
+          else:
+              verified_targets = "none"
+
+          def yn(flag: str) -> str:
+              return "Y" if flag == "YES" else "N"
+
+          fingerprint = ""
+          if verified_targets != "none":
+              fingerprint = (
+                  f"Release tests (targets={verified_targets},"
+                  f"ext={yn(ext)},apns={yn(apns)},icloud={yn(icloud)},"
+                  f"ts={yn(ts)},mac_apns={yn(mac_apns)})"
+              )
+
+          out_path = os.environ.get("GITHUB_OUTPUT")
+          if out_path:
+              with open(out_path, "a", encoding="utf-8") as fh:
+                  fh.write(f"verified_targets={verified_targets}\n")
+                  fh.write(f"executed_fingerprint={fingerprint}\n")
+                  fh.write(f"ext={ext}\n")
+                  fh.write(f"apns={apns}\n")
+                  fh.write(f"icloud={icloud}\n")
+                  fh.write(f"ts={ts}\n")
+                  fh.write(f"mac_apns={mac_apns}\n")
+
           sys.exit(1 if bad else 0)
           '

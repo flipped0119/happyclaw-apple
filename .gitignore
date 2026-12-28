@@ -15,6 +15,7 @@ scratch/
 
 Apps/iOS/HappyClaw.generated.entitlements
 Apps/Widgets/HappyClawWidgets.generated.entitlements
+Apps/macOS/HappyClawMac.generated.entitlements
 
 # Muter (ci/mutation_changed_files.sh) working copies and per-package config
 Packages/*_mutated*/

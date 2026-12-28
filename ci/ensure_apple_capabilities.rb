@@ -6,17 +6,25 @@ Encoding.default_external = Encoding::UTF_8
 # Idempotently provisions Apple Developer Bundle IDs and App ID capabilities via the
 # App Store Connect API v1 before `ci/generate_project.rb` and `xcodebuild archive`:
 #
+# Platform `--platform ios` (default):
 # - Main App (`IOS_BUNDLE_ID`, default `io.happyclaw.ios`):
 #   * `PUSH_NOTIFICATIONS` when `HAPPYCLAW_APNS=YES`
 #   * `ICLOUD` (`ICLOUD_VERSION = XCODE_6`, sufficient for `NSUbiquitousKeyValueStore`
 #     without CloudKit containers) when `HAPPYCLAW_ICLOUD_KVS=YES`
 #   * `APP_GROUPS` when `HAPPYCLAW_SYSTEM_EXTENSIONS=YES`
-# - Widget Extension (`<IOS_BUNDLE_ID>.widgets`):
+#   * `USERNOTIFICATIONS_TIMESENSITIVE` when `HAPPYCLAW_TIME_SENSITIVE=YES`
+#     (or read-only probe when `HAPPYCLAW_TIME_SENSITIVE=AUTO`)
+# - Widget Extension (`<IOS_BUNDLE_ID>.widgets`) & Share Extension (`<IOS_BUNDLE_ID>.share`):
 #   * Registers explicit Bundle ID (`platform: "IOS"`) + `APP_GROUPS` when
 #     `HAPPYCLAW_SYSTEM_EXTENSIONS=YES`
-# - Share Extension (`<IOS_BUNDLE_ID>.share`):
-#   * Registers explicit Bundle ID (`platform: "IOS"`) + `APP_GROUPS` when
-#     `HAPPYCLAW_SYSTEM_EXTENSIONS=YES`
+#
+# Platform `--platform macos`:
+# - Main macOS App (`BUNDLE_ID` / `MACOS_BUNDLE_ID` / `IOS_BUNDLE_ID`):
+#   * `PUSH_NOTIFICATIONS` when `HAPPYCLAW_MAC_APNS=YES` (aligns with macOS
+#     `com.apple.developer.aps-environment` entitlement)
+#
+# All disabled flags are normalized to `'NO'` (never empty string). In non-strict mode,
+# optional capability mutations downgrade to `'NO'` and are recorded in `GITHUB_STEP_SUMMARY`.
 #
 # Note: Apple's `POST /v1/bundleIds` endpoint only accepts `IOS` or `MAC_OS` (passing
 # `UNIVERSAL` returns HTTP 409 `ENTITY_ERROR.ATTRIBUTE.TYPE`).
@@ -32,6 +40,7 @@ require_relative 'asc_jwt'
 
 module AppleCapabilityProvisioner
   ASC_HOST = 'api.appstoreconnect.apple.com'
+  VALID_PLATFORMS = %w[ios macos].freeze
   RETRYABLE_STATUSES = [429, 500, 502, 503, 504].freeze
   RETRYABLE_ERRORS = [
     Net::OpenTimeout,
@@ -69,6 +78,31 @@ module AppleCapabilityProvisioner
     [Time.httpdate(raw) - now, 0.0].max
   rescue ArgumentError
     nil
+  end
+
+  def parse_platform(argv)
+    platform = 'ios'
+    i = 0
+    while i < argv.length
+      arg = argv[i]
+      if arg == '--platform'
+        val = argv[i + 1]
+        raise ArgumentError, 'Missing value for --platform (expected ios or macos)' if val.nil? || val.start_with?('--')
+
+        platform = val.strip.downcase
+        i += 2
+      elsif arg.start_with?('--platform=')
+        platform = arg.split('=', 2)[1].to_s.strip.downcase
+        i += 1
+      else
+        i += 1
+      end
+    end
+    unless VALID_PLATFORMS.include?(platform)
+      raise ArgumentError, "Unsupported --platform #{platform.inspect} (expected one of #{VALID_PLATFORMS.join(', ')})"
+    end
+
+    platform
   end
 
   def build_http_client(
@@ -271,25 +305,85 @@ module AppleCapabilityProvisioner
     raise "POST /v1/bundleIdCapabilities (#{capability_type} on #{identifier}) failed (#{res[:status]}): #{res[:raw_body]}"
   end
 
-  def requested_flags_from_env(env)
+  def requested_flags_from_env(env, platform: 'ios')
+    unless VALID_PLATFORMS.include?(platform)
+      raise ArgumentError, "Unsupported platform #{platform.inspect}"
+    end
+
+    if platform == 'macos'
+      return {
+        'HAPPYCLAW_MAC_APNS' => env['HAPPYCLAW_MAC_APNS'] == 'YES' ? 'YES' : 'NO'
+      }
+    end
+
+    ts_raw = env['HAPPYCLAW_TIME_SENSITIVE'].to_s.strip.upcase
+    ts_value = case ts_raw
+               when 'YES' then 'YES'
+               when 'AUTO' then 'AUTO'
+               else 'NO'
+               end
+
     {
       'HAPPYCLAW_APNS' => env['HAPPYCLAW_APNS'] == 'YES' ? 'YES' : 'NO',
       'HAPPYCLAW_ICLOUD_KVS' => env['HAPPYCLAW_ICLOUD_KVS'] == 'YES' ? 'YES' : 'NO',
-      'HAPPYCLAW_SYSTEM_EXTENSIONS' => env['HAPPYCLAW_SYSTEM_EXTENSIONS'] == 'YES' ? 'YES' : ''
+      'HAPPYCLAW_SYSTEM_EXTENSIONS' => env['HAPPYCLAW_SYSTEM_EXTENSIONS'] == 'YES' ? 'YES' : 'NO',
+      'HAPPYCLAW_TIME_SENSITIVE' => ts_value
     }
   end
 
-  def reconcile(env:, request:, log: $stdout, downgrades: nil)
+  def reconcile(env:, request:, platform: 'ios', log: $stdout, downgrades: nil)
+    unless VALID_PLATFORMS.include?(platform)
+      raise ArgumentError, "Unsupported platform #{platform.inspect}"
+    end
+
+    strict_all = env['STRICT_CAPABILITIES'] == '1' || env['STRICT_CAPABILITIES'] == 'YES'
+    resolved = requested_flags_from_env(env, platform: platform)
+
+    if platform == 'macos'
+      bundle_id = env.fetch('BUNDLE_ID', env.fetch('MACOS_BUNDLE_ID', env.fetch('IOS_BUNDLE_ID', 'io.happyclaw.ios'))).strip
+      bundle_id = 'io.happyclaw.ios' if bundle_id.empty?
+      strict_mac_apns = strict_all || env['STRICT_MAC_APNS'] == '1'
+
+      mac_bundle = ensure_bundle_id(bundle_id, name: 'HappyClaw', platform: 'MAC_OS', request: request, log: log)
+      mac_caps = list_capabilities(mac_bundle.fetch('id'), request: request)
+
+      if resolved['HAPPYCLAW_MAC_APNS'] == 'YES'
+        begin
+          ensure_capability(
+            mac_bundle.fetch('id'),
+            identifier: bundle_id,
+            capability_type: 'PUSH_NOTIFICATIONS',
+            existing_types: mac_caps,
+            request: request,
+            log: log
+          )
+        rescue StandardError => e
+          raise if strict_mac_apns
+
+          log.puts "::warning::Downgrading HAPPYCLAW_MAC_APNS=NO because macOS Push Notifications (com.apple.developer.aps-environment) could not be provisioned automatically: #{e.message}"
+          resolved['HAPPYCLAW_MAC_APNS'] = 'NO'
+          downgrades << {
+            key: 'HAPPYCLAW_MAC_APNS',
+            capability: 'PUSH_NOTIFICATIONS (com.apple.developer.aps-environment)',
+            reason: e.message
+          } if downgrades
+        end
+      end
+
+      return resolved
+    end
+
     bundle_id = env.fetch('BUNDLE_ID', env.fetch('IOS_BUNDLE_ID', 'io.happyclaw.ios')).strip
     bundle_id = 'io.happyclaw.ios' if bundle_id.empty?
 
-    resolved = requested_flags_from_env(env)
-    strict_apns = env['STRICT_APNS'] == '1'
-    strict_icloud = env['STRICT_ICLOUD_KVS'] == '1'
+    strict_apns = strict_all || env['STRICT_APNS'] == '1'
+    strict_icloud = strict_all || env['STRICT_ICLOUD_KVS'] == '1'
+    strict_extensions = strict_all || env['STRICT_SYSTEM_EXTENSIONS'] == '1'
+    strict_time_sensitive = strict_all || env['STRICT_TIME_SENSITIVE'] == '1'
 
     # Main App Bundle ID lookup/registration and initial capability listing intentionally fail fast:
     # if the ASC API key cannot read or register the primary App ID, signed archive cannot proceed.
-    # Only optional per-capability mutations below downgrade to NO in non-strict mode.
+    # Optional per-capability mutations below downgrade to NO in non-strict mode.
     main_bundle = ensure_bundle_id(bundle_id, name: 'HappyClaw', platform: 'IOS', request: request, log: log)
     main_caps = list_capabilities(main_bundle.fetch('id'), request: request)
 
@@ -332,37 +426,72 @@ module AppleCapabilityProvisioner
     end
 
     if resolved['HAPPYCLAW_SYSTEM_EXTENSIONS'] == 'YES'
-      ensure_capability(
-        main_bundle.fetch('id'),
-        identifier: bundle_id,
-        capability_type: 'APP_GROUPS',
-        existing_types: main_caps,
-        request: request,
-        log: log
-      )
-      widgets_id = "#{bundle_id}.widgets"
-      widgets_bundle = ensure_bundle_id(widgets_id, name: 'HappyClaw Widgets', platform: 'IOS', request: request, log: log)
-      widgets_caps = list_capabilities(widgets_bundle.fetch('id'), request: request)
-      ensure_capability(
-        widgets_bundle.fetch('id'),
-        identifier: widgets_id,
-        capability_type: 'APP_GROUPS',
-        existing_types: widgets_caps,
-        request: request,
-        log: log
-      )
+      begin
+        ensure_capability(
+          main_bundle.fetch('id'),
+          identifier: bundle_id,
+          capability_type: 'APP_GROUPS',
+          existing_types: main_caps,
+          request: request,
+          log: log
+        )
+        widgets_id = "#{bundle_id}.widgets"
+        widgets_bundle = ensure_bundle_id(widgets_id, name: 'HappyClaw Widgets', platform: 'IOS', request: request, log: log)
+        widgets_caps = list_capabilities(widgets_bundle.fetch('id'), request: request)
+        ensure_capability(
+          widgets_bundle.fetch('id'),
+          identifier: widgets_id,
+          capability_type: 'APP_GROUPS',
+          existing_types: widgets_caps,
+          request: request,
+          log: log
+        )
 
-      share_id = "#{bundle_id}.share"
-      share_bundle = ensure_bundle_id(share_id, name: 'HappyClaw Share', platform: 'IOS', request: request, log: log)
-      share_caps = list_capabilities(share_bundle.fetch('id'), request: request)
-      ensure_capability(
-        share_bundle.fetch('id'),
-        identifier: share_id,
-        capability_type: 'APP_GROUPS',
-        existing_types: share_caps,
-        request: request,
-        log: log
-      )
+        share_id = "#{bundle_id}.share"
+        share_bundle = ensure_bundle_id(share_id, name: 'HappyClaw Share', platform: 'IOS', request: request, log: log)
+        share_caps = list_capabilities(share_bundle.fetch('id'), request: request)
+        ensure_capability(
+          share_bundle.fetch('id'),
+          identifier: share_id,
+          capability_type: 'APP_GROUPS',
+          existing_types: share_caps,
+          request: request,
+          log: log
+        )
+      rescue StandardError => e
+        raise if strict_extensions
+
+        log.puts "::warning::Downgrading HAPPYCLAW_SYSTEM_EXTENSIONS=NO because system extensions / App Groups could not be provisioned automatically: #{e.message}"
+        resolved['HAPPYCLAW_SYSTEM_EXTENSIONS'] = 'NO'
+        downgrades << { key: 'HAPPYCLAW_SYSTEM_EXTENSIONS', capability: 'APP_GROUPS (.widgets/.share)', reason: e.message } if downgrades
+      end
+    end
+
+    if resolved['HAPPYCLAW_TIME_SENSITIVE'] == 'AUTO'
+      if main_caps.include?('USERNOTIFICATIONS_TIMESENSITIVE')
+        log.puts "Probed USERNOTIFICATIONS_TIMESENSITIVE on #{bundle_id}: enabled (resolving HAPPYCLAW_TIME_SENSITIVE=YES)"
+        resolved['HAPPYCLAW_TIME_SENSITIVE'] = 'YES'
+      else
+        log.puts "Probed USERNOTIFICATIONS_TIMESENSITIVE on #{bundle_id}: not enabled (resolving HAPPYCLAW_TIME_SENSITIVE=NO)"
+        resolved['HAPPYCLAW_TIME_SENSITIVE'] = 'NO'
+      end
+    elsif resolved['HAPPYCLAW_TIME_SENSITIVE'] == 'YES'
+      begin
+        ensure_capability(
+          main_bundle.fetch('id'),
+          identifier: bundle_id,
+          capability_type: 'USERNOTIFICATIONS_TIMESENSITIVE',
+          existing_types: main_caps,
+          request: request,
+          log: log
+        )
+      rescue StandardError => e
+        raise if strict_time_sensitive
+
+        log.puts "::warning::Downgrading HAPPYCLAW_TIME_SENSITIVE=NO because Time Sensitive Notifications could not be provisioned automatically: #{e.message}"
+        resolved['HAPPYCLAW_TIME_SENSITIVE'] = 'NO'
+        downgrades << { key: 'HAPPYCLAW_TIME_SENSITIVE', capability: 'USERNOTIFICATIONS_TIMESENSITIVE', reason: e.message } if downgrades
+      end
     end
 
     resolved
@@ -376,15 +505,16 @@ module AppleCapabilityProvisioner
     end
   end
 
-  def write_step_summary(path, requested:, resolved:, downgrades:)
+  def write_step_summary(path, platform: 'ios', requested:, resolved:, downgrades:)
+    label = platform == 'macos' ? 'macOS' : 'iOS'
     lines = []
-    lines << '### Apple Signing Capabilities'
+    lines << "### Apple Signing Capabilities (#{label})"
     lines << ''
     lines << '| Flag | Requested | Resolved |'
     lines << '| --- | --- | --- |'
     resolved.each do |key, final_val|
-      req_val = requested[key].to_s.empty? ? '(off)' : requested[key]
-      fin_val = final_val.to_s.empty? ? '(off)' : final_val
+      req_val = requested[key].to_s.empty? ? 'NO' : requested[key]
+      fin_val = final_val.to_s.empty? ? 'NO' : final_val
       lines << "| `#{key}` | `#{req_val}` | `#{fin_val}` |"
     end
     unless downgrades.empty?
@@ -404,6 +534,8 @@ module AppleCapabilityProvisioner
       return 0
     end
 
+    platform = parse_platform(argv)
+
     key_id = env.fetch('APP_STORE_CONNECT_KEY_ID')
     issuer_id = env.fetch('APP_STORE_CONNECT_ISSUER_ID')
     key_path = env.fetch('APP_STORE_CONNECT_KEY_PATH')
@@ -411,15 +543,21 @@ module AppleCapabilityProvisioner
 
     token = make_jwt(issuer_id, key_id, key_path)
     request = request_factory ? request_factory.call(token) : build_http_client(token)
-    requested = requested_flags_from_env(env)
+    requested = requested_flags_from_env(env, platform: platform)
     downgrades = []
-    resolved = reconcile(env: env, request: request, log: log, downgrades: downgrades)
+    resolved = reconcile(env: env, request: request, platform: platform, log: log, downgrades: downgrades)
 
     if argv.include?('--github-env') && env['GITHUB_ENV'] && !env['GITHUB_ENV'].empty?
       write_github_env(env['GITHUB_ENV'], resolved)
     end
     if env['GITHUB_STEP_SUMMARY'] && !env['GITHUB_STEP_SUMMARY'].empty?
-      write_step_summary(env['GITHUB_STEP_SUMMARY'], requested: requested, resolved: resolved, downgrades: downgrades)
+      write_step_summary(
+        env['GITHUB_STEP_SUMMARY'],
+        platform: platform,
+        requested: requested,
+        resolved: resolved,
+        downgrades: downgrades
+      )
     end
     0
   end
@@ -497,6 +635,18 @@ module AppleCapabilityProvisioner
     end
     raise 'Expected off-origin URL to be rejected' unless off_origin_rejected
 
+    # Platform CLI parsing checks
+    raise 'Expected default platform ios' unless parse_platform([]) == 'ios'
+    raise 'Expected --platform macos' unless parse_platform(['--platform', 'macos']) == 'macos'
+    raise 'Expected --platform=ios' unless parse_platform(['--platform=ios']) == 'ios'
+    invalid_plat_raised = false
+    begin
+      parse_platform(['--platform', 'tvos'])
+    rescue ArgumentError
+      invalid_plat_raised = true
+    end
+    raise 'Expected invalid --platform to raise ArgumentError' unless invalid_plat_raised
+
     # 2. Pagination test across relative & absolute `links.next` URLs with prefix decoys
     paged_seen = []
     paged_request = lambda do |method, url, _body|
@@ -569,7 +719,7 @@ module AppleCapabilityProvisioner
     raise "Expected deduplicated paged capabilities, got #{paged_caps.inspect}" unless paged_caps == %w[ICLOUD PUSH_NOTIFICATIONS] && cap_pages_seen.length == 2
 
     # 3. Full mock ASC store helper for scenario matrix
-    build_mock_asc = lambda do |initial_bundles: {}, initial_caps: {}, fail_rule: nil|
+    build_mock_asc = lambda do |initial_bundles: {}, initial_caps: {}, expected_platform: 'IOS', fail_rule: nil|
       calls = []
       bundles = initial_bundles.transform_values(&:dup)
       caps_by_bundle = initial_caps.transform_values(&:dup)
@@ -583,9 +733,9 @@ module AppleCapabilityProvisioner
         elsif method == :post && path == '/v1/bundleIds'
           ident = body.dig('data', 'attributes', 'identifier')
           plat = body.dig('data', 'attributes', 'platform')
-          raise "Expected IOS platform, got #{plat}" unless plat == 'IOS'
+          raise "Expected #{expected_platform} platform, got #{plat}" unless plat == expected_platform
 
-          created = { 'id' => "bid-#{ident}", 'attributes' => { 'identifier' => ident } }
+          created = { 'id' => "bid-#{ident}", 'attributes' => { 'identifier' => ident, 'platform' => plat } }
           bundles[ident] = created
           caps_by_bundle[created['id']] ||= []
           { status: 201, body: { 'data' => created }, raw_body: '' }
@@ -621,7 +771,7 @@ module AppleCapabilityProvisioner
         'BUNDLE_ID' => 'io.happyclaw.ios'
       }
 
-      # Scenario A: Default TestFlight stack (APNs + iCloud KVS) + idempotency
+      # Scenario A: Default TestFlight stack (APNs + iCloud KVS) + idempotency + normalized NO off-values
       asc_a = build_mock_asc.call(
         initial_bundles: {
           'io.happyclaw.ios.other' => { 'id' => 'bid-other', 'attributes' => { 'identifier' => 'io.happyclaw.ios.other' } },
@@ -645,12 +795,16 @@ module AppleCapabilityProvisioner
       assert_env_file_matches!(env_a, {
         'HAPPYCLAW_APNS' => 'YES',
         'HAPPYCLAW_ICLOUD_KVS' => 'YES',
-        'HAPPYCLAW_SYSTEM_EXTENSIONS' => ''
+        'HAPPYCLAW_SYSTEM_EXTENSIONS' => 'NO',
+        'HAPPYCLAW_TIME_SENSITIVE' => 'NO'
       })
       raise 'Default stack must NOT register .widgets' if asc_a[:bundles].key?('io.happyclaw.ios.widgets')
       raise 'Default stack must NOT register .share' if asc_a[:bundles].key?('io.happyclaw.ios.share')
       raise 'Expected ICLOUD & PUSH_NOTIFICATIONS on main' unless asc_a[:caps]['bid-main'].sort == %w[ICLOUD PUSH_NOTIFICATIONS]
-      raise 'Summary missing table' unless File.read(summary_a).include?('| `HAPPYCLAW_ICLOUD_KVS` | `YES` | `YES` |')
+      summary_a_text = File.read(summary_a)
+      raise 'Summary missing iOS heading' unless summary_a_text.include?('### Apple Signing Capabilities (iOS)')
+      raise 'Summary missing table' unless summary_a_text.include?('| `HAPPYCLAW_ICLOUD_KVS` | `YES` | `YES` |')
+      raise 'Summary missing normalized NO' unless summary_a_text.include?('| `HAPPYCLAW_SYSTEM_EXTENSIONS` | `NO` | `NO` |')
 
       # Second run must make 0 POST calls
       posts_before = asc_a[:calls].count { |m, _, _| m == :post }
@@ -661,7 +815,7 @@ module AppleCapabilityProvisioner
       )
       raise 'Expected 0 POST calls on idempotent rerun' unless asc_a[:calls].count { |m, _, _| m == :post } == posts_before
 
-      # Scenario B: `HAPPYCLAW_SYSTEM_EXTENSIONS=YES` happy path & unrescued failure path
+      # Scenario B: `HAPPYCLAW_SYSTEM_EXTENSIONS=YES` happy path, non-strict downgrade, and strict failure path
       asc_b = build_mock_asc.call(
         initial_bundles: { 'io.happyclaw.ios' => { 'id' => 'bid-main', 'attributes' => { 'identifier' => 'io.happyclaw.ios' } } },
         initial_caps: { 'bid-main' => [] }
@@ -679,13 +833,14 @@ module AppleCapabilityProvisioner
       assert_env_file_matches!(env_b, {
         'HAPPYCLAW_APNS' => 'NO',
         'HAPPYCLAW_ICLOUD_KVS' => 'NO',
-        'HAPPYCLAW_SYSTEM_EXTENSIONS' => 'YES'
+        'HAPPYCLAW_SYSTEM_EXTENSIONS' => 'YES',
+        'HAPPYCLAW_TIME_SENSITIVE' => 'NO'
       })
       raise 'Expected APP_GROUPS on main' unless asc_b[:caps]['bid-main'] == ['APP_GROUPS']
       raise 'Expected APP_GROUPS on .widgets' unless asc_b[:caps]['bid-io.happyclaw.ios.widgets'] == ['APP_GROUPS']
       raise 'Expected APP_GROUPS on .share' unless asc_b[:caps]['bid-io.happyclaw.ios.share'] == ['APP_GROUPS']
 
-      # System extensions failure must raise (no silent downgrade when user explicitly opted into APP_GROUPS extensions)
+      # Non-strict system extensions failure downgrades to NO and logs downgrade summary
       asc_b_fail = build_mock_asc.call(
         initial_bundles: { 'io.happyclaw.ios' => { 'id' => 'bid-main', 'attributes' => { 'identifier' => 'io.happyclaw.ios' } } },
         initial_caps: { 'bid-main' => [] },
@@ -695,15 +850,47 @@ module AppleCapabilityProvisioner
           end
         end
       )
+      env_b_deg = File.join(dir, 'env_b_deg')
+      summary_b_deg = File.join(dir, 'summary_b_deg.md')
+      run_cli(
+        argv: ['--github-env'],
+        env: base_cli_env.merge(
+          'GITHUB_ENV' => env_b_deg,
+          'GITHUB_STEP_SUMMARY' => summary_b_deg,
+          'HAPPYCLAW_SYSTEM_EXTENSIONS' => 'YES'
+        ),
+        request_factory: ->(_tok) { asc_b_fail[:request] },
+        log: StringIO.new
+      )
+      assert_env_file_matches!(env_b_deg, {
+        'HAPPYCLAW_APNS' => 'NO',
+        'HAPPYCLAW_ICLOUD_KVS' => 'NO',
+        'HAPPYCLAW_SYSTEM_EXTENSIONS' => 'NO',
+        'HAPPYCLAW_TIME_SENSITIVE' => 'NO'
+      })
+      raise 'Expected HAPPYCLAW_SYSTEM_EXTENSIONS downgrade in summary' unless File.read(summary_b_deg).include?('**`HAPPYCLAW_SYSTEM_EXTENSIONS`**')
+
+      # Strict system extensions failure must raise and leave GITHUB_ENV untouched
+      env_b_strict = File.join(dir, 'env_b_strict')
       sysext_raised = false
       begin
-        reconcile(env: { 'BUNDLE_ID' => 'io.happyclaw.ios', 'HAPPYCLAW_SYSTEM_EXTENSIONS' => 'YES' }, request: asc_b_fail[:request], log: StringIO.new)
+        run_cli(
+          argv: ['--github-env'],
+          env: base_cli_env.merge(
+            'GITHUB_ENV' => env_b_strict,
+            'HAPPYCLAW_SYSTEM_EXTENSIONS' => 'YES',
+            'STRICT_SYSTEM_EXTENSIONS' => '1'
+          ),
+          request_factory: ->(_tok) { asc_b_fail[:request] },
+          log: StringIO.new
+        )
       rescue StandardError
         sysext_raised = true
       end
-      raise 'Expected HAPPYCLAW_SYSTEM_EXTENSIONS=YES failure to raise' unless sysext_raised
+      raise 'Expected STRICT_SYSTEM_EXTENSIONS=1 failure to raise' unless sysext_raised
+      raise 'Expected STRICT_SYSTEM_EXTENSIONS=1 failure not to write GITHUB_ENV' if File.exist?(env_b_strict)
 
-      # Scenario C: Non-strict downgrades across APNs and iCloud KVS (403 & 409 non-enabled) + Step Summary
+      # Scenario C: Non-strict downgrades across APNs, iCloud KVS, and Time Sensitive (403 & 409) + Step Summary
       asc_c = build_mock_asc.call(
         initial_bundles: { 'io.happyclaw.ios' => { 'id' => 'bid-main', 'attributes' => { 'identifier' => 'io.happyclaw.ios' } } },
         initial_caps: { 'bid-main' => [] },
@@ -712,6 +899,8 @@ module AppleCapabilityProvisioner
             { status: 403, body: {}, raw_body: 'APNS_FORBIDDEN' }
           elsif method == :post && path == '/v1/bundleIdCapabilities' && body.dig('data', 'attributes', 'capabilityType') == 'ICLOUD'
             { status: 409, body: { 'errors' => [{ 'detail' => 'This capability cannot be enabled for this bundle' }] }, raw_body: 'cannot be enabled' }
+          elsif method == :post && path == '/v1/bundleIdCapabilities' && body.dig('data', 'attributes', 'capabilityType') == 'USERNOTIFICATIONS_TIMESENSITIVE'
+            { status: 403, body: {}, raw_body: 'TS_FORBIDDEN' }
           end
         end
       )
@@ -723,7 +912,8 @@ module AppleCapabilityProvisioner
           'GITHUB_ENV' => env_c,
           'GITHUB_STEP_SUMMARY' => summary_c,
           'HAPPYCLAW_APNS' => 'YES',
-          'HAPPYCLAW_ICLOUD_KVS' => 'YES'
+          'HAPPYCLAW_ICLOUD_KVS' => 'YES',
+          'HAPPYCLAW_TIME_SENSITIVE' => 'YES'
         ),
         request_factory: ->(_tok) { asc_c[:request] },
         log: StringIO.new
@@ -731,10 +921,11 @@ module AppleCapabilityProvisioner
       assert_env_file_matches!(env_c, {
         'HAPPYCLAW_APNS' => 'NO',
         'HAPPYCLAW_ICLOUD_KVS' => 'NO',
-        'HAPPYCLAW_SYSTEM_EXTENSIONS' => ''
+        'HAPPYCLAW_SYSTEM_EXTENSIONS' => 'NO',
+        'HAPPYCLAW_TIME_SENSITIVE' => 'NO'
       })
       summary_c_text = File.read(summary_c)
-      %w[HAPPYCLAW_APNS HAPPYCLAW_ICLOUD_KVS].each do |flag|
+      %w[HAPPYCLAW_APNS HAPPYCLAW_ICLOUD_KVS HAPPYCLAW_TIME_SENSITIVE].each do |flag|
         raise "Expected #{flag} in downgrade step summary" unless summary_c_text.include?("**`#{flag}`**")
       end
 
@@ -766,13 +957,15 @@ module AppleCapabilityProvisioner
       assert_env_file_matches!(env_d, {
         'HAPPYCLAW_APNS' => 'NO',
         'HAPPYCLAW_ICLOUD_KVS' => 'YES',
-        'HAPPYCLAW_SYSTEM_EXTENSIONS' => ''
+        'HAPPYCLAW_SYSTEM_EXTENSIONS' => 'NO',
+        'HAPPYCLAW_TIME_SENSITIVE' => 'NO'
       })
 
-      # Scenario E: Strict modes (`STRICT_APNS=1`, `STRICT_ICLOUD_KVS=1`) raise and leave GITHUB_ENV untouched
+      # Scenario E: Strict modes (`STRICT_APNS=1`, `STRICT_ICLOUD_KVS=1`, `STRICT_TIME_SENSITIVE=1`) raise and leave GITHUB_ENV untouched
       [
         ['STRICT_APNS', { 'HAPPYCLAW_APNS' => 'YES', 'STRICT_APNS' => '1' }],
-        ['STRICT_ICLOUD_KVS', { 'HAPPYCLAW_ICLOUD_KVS' => 'YES', 'STRICT_ICLOUD_KVS' => '1' }]
+        ['STRICT_ICLOUD_KVS', { 'HAPPYCLAW_ICLOUD_KVS' => 'YES', 'STRICT_ICLOUD_KVS' => '1' }],
+        ['STRICT_TIME_SENSITIVE', { 'HAPPYCLAW_TIME_SENSITIVE' => 'YES', 'STRICT_TIME_SENSITIVE' => '1' }]
       ].each do |label, strict_flags|
         strict_env_file = File.join(dir, "env_#{label}")
         raised = false
@@ -789,6 +982,110 @@ module AppleCapabilityProvisioner
         raise "Expected #{label}=1 to raise on provisioning failure" unless raised
         raise "Expected #{label}=1 failure not to write partial GITHUB_ENV" if File.exist?(strict_env_file)
       end
+
+      # Scenario F: TIME_SENSITIVE explicit YES & read-only AUTO probe
+      asc_ts = build_mock_asc.call(
+        initial_bundles: { 'io.happyclaw.ios' => { 'id' => 'bid-main', 'attributes' => { 'identifier' => 'io.happyclaw.ios' } } },
+        initial_caps: { 'bid-main' => [] }
+      )
+      probe_absent = reconcile(
+        env: { 'BUNDLE_ID' => 'io.happyclaw.ios', 'HAPPYCLAW_TIME_SENSITIVE' => 'AUTO' },
+        request: asc_ts[:request],
+        log: StringIO.new
+      )
+      raise "Expected AUTO probe to resolve NO when absent, got #{probe_absent.inspect}" unless probe_absent['HAPPYCLAW_TIME_SENSITIVE'] == 'NO'
+      raise 'AUTO probe must not POST capabilities' unless asc_ts[:calls].none? { |m, _, _| m == :post }
+
+      enable_ts = reconcile(
+        env: { 'BUNDLE_ID' => 'io.happyclaw.ios', 'HAPPYCLAW_TIME_SENSITIVE' => 'YES' },
+        request: asc_ts[:request],
+        log: StringIO.new
+      )
+      raise "Expected YES to enable USERNOTIFICATIONS_TIMESENSITIVE, got #{enable_ts.inspect}" unless enable_ts['HAPPYCLAW_TIME_SENSITIVE'] == 'YES'
+      raise 'Expected USERNOTIFICATIONS_TIMESENSITIVE in mock store' unless asc_ts[:caps]['bid-main'].include?('USERNOTIFICATIONS_TIMESENSITIVE')
+
+      probe_present = reconcile(
+        env: { 'BUNDLE_ID' => 'io.happyclaw.ios', 'HAPPYCLAW_TIME_SENSITIVE' => 'AUTO' },
+        request: asc_ts[:request],
+        log: StringIO.new
+      )
+      raise "Expected AUTO probe to resolve YES when present, got #{probe_present.inspect}" unless probe_present['HAPPYCLAW_TIME_SENSITIVE'] == 'YES'
+
+      # Scenario G: `--platform macos` (happy path, non-strict downgrade, strict fail, and NO path)
+      asc_mac = build_mock_asc.call(
+        initial_bundles: {},
+        initial_caps: {},
+        expected_platform: 'MAC_OS'
+      )
+      env_mac = File.join(dir, 'env_mac')
+      summary_mac = File.join(dir, 'summary_mac.md')
+      run_cli(
+        argv: ['--platform', 'macos', '--github-env'],
+        env: base_cli_env.merge(
+          'GITHUB_ENV' => env_mac,
+          'GITHUB_STEP_SUMMARY' => summary_mac,
+          'HAPPYCLAW_MAC_APNS' => 'YES'
+        ),
+        request_factory: ->(_tok) { asc_mac[:request] },
+        log: StringIO.new
+      )
+      assert_env_file_matches!(env_mac, { 'HAPPYCLAW_MAC_APNS' => 'YES' })
+      raise 'Expected MAC_OS Bundle ID registration' unless asc_mac[:bundles].dig('io.happyclaw.ios', 'attributes', 'platform') == 'MAC_OS'
+      raise 'Expected PUSH_NOTIFICATIONS on macOS bundle' unless asc_mac[:caps]['bid-io.happyclaw.ios'] == ['PUSH_NOTIFICATIONS']
+      raise 'Summary missing macOS heading' unless File.read(summary_mac).include?('### Apple Signing Capabilities (macOS)')
+
+      asc_mac_fail = build_mock_asc.call(
+        initial_bundles: { 'io.happyclaw.ios' => { 'id' => 'bid-mac', 'attributes' => { 'identifier' => 'io.happyclaw.ios', 'platform' => 'MAC_OS' } } },
+        initial_caps: { 'bid-mac' => [] },
+        expected_platform: 'MAC_OS',
+        fail_rule: lambda do |method, path, body, _calls|
+          if method == :post && path == '/v1/bundleIdCapabilities' && body.dig('data', 'attributes', 'capabilityType') == 'PUSH_NOTIFICATIONS'
+            { status: 403, body: {}, raw_body: 'MAC_APNS_FORBIDDEN' }
+          end
+        end
+      )
+      env_mac_deg = File.join(dir, 'env_mac_deg')
+      summary_mac_deg = File.join(dir, 'summary_mac_deg.md')
+      run_cli(
+        argv: ['--platform=macos', '--github-env'],
+        env: base_cli_env.merge(
+          'GITHUB_ENV' => env_mac_deg,
+          'GITHUB_STEP_SUMMARY' => summary_mac_deg,
+          'HAPPYCLAW_MAC_APNS' => 'YES'
+        ),
+        request_factory: ->(_tok) { asc_mac_fail[:request] },
+        log: StringIO.new
+      )
+      assert_env_file_matches!(env_mac_deg, { 'HAPPYCLAW_MAC_APNS' => 'NO' })
+      raise 'Expected HAPPYCLAW_MAC_APNS downgrade in summary' unless File.read(summary_mac_deg).include?('**`HAPPYCLAW_MAC_APNS`**')
+
+      env_mac_strict = File.join(dir, 'env_mac_strict')
+      mac_strict_raised = false
+      begin
+        run_cli(
+          argv: ['--platform', 'macos', '--github-env'],
+          env: base_cli_env.merge(
+            'GITHUB_ENV' => env_mac_strict,
+            'HAPPYCLAW_MAC_APNS' => 'YES',
+            'STRICT_MAC_APNS' => '1'
+          ),
+          request_factory: ->(_tok) { asc_mac_fail[:request] },
+          log: StringIO.new
+        )
+      rescue StandardError
+        mac_strict_raised = true
+      end
+      raise 'Expected STRICT_MAC_APNS=1 to raise' unless mac_strict_raised
+      raise 'Expected STRICT_MAC_APNS=1 failure not to write GITHUB_ENV' if File.exist?(env_mac_strict)
+
+      env_mac_off = File.join(dir, 'env_mac_off')
+      run_cli(
+        argv: ['--platform', 'macos', '--github-env'],
+        env: base_cli_env.merge('GITHUB_ENV' => env_mac_off, 'HAPPYCLAW_MAC_APNS' => 'NO'),
+        request_factory: ->(_tok) { asc_mac_fail[:request] },
+        log: StringIO.new
+      )
+      assert_env_file_matches!(env_mac_off, { 'HAPPYCLAW_MAC_APNS' => 'NO' })
 
       # Subprocess non-zero exit verification when invoked directly as a CLI without valid ASC credentials/key
       missing_key_ok = system(

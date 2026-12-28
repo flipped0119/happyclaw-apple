@@ -8,6 +8,7 @@ targets:
     settings:
       base:
         HAPPYCLAW_EXTENSIONS_ENABLED: YES
+        HAPPYCLAW_LIVE_ACTIVITIES_ENABLED: YES
         HAPPYCLAW_SHARED_APP_GROUP: $(HAPPYCLAW_APP_GROUP)
         HAPPYCLAW_SHARED_KEYCHAIN_GROUP: $(DEVELOPMENT_TEAM).$(HAPPYCLAW_BUNDLE_ID).shared
         CODE_SIGN_ENTITLEMENTS: Apps/iOS/HappyClaw.generated.entitlements
@@ -21,6 +22,7 @@ targets:
     platform: iOS
     sources:
       - path: ../Widgets/Sources
+      - path: ../iOS/Shared
     dependencies:
       - package: HappyClawKit
       - package: HappyClawCore

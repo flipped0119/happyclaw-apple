@@ -38,6 +38,12 @@ on:
         type: choice
         options: [both, ios, macos]
         default: both
+      system_extensions:
+        description: "Override iOS system extensions & Live Activities (auto = vars.ENABLE_SYSTEM_EXTENSIONS)"
+        type: choice
+        options: ["auto", "on", "off"]
+        required: false
+        default: "auto"
       marketing_version:
         description: "Override the marketing version (blank = tag or Config.defaults.xcconfig)"
         required: false
@@ -99,7 +105,15 @@ jobs:
       sha: ${{ steps.resolve.outputs.sha }}
       ios: ${{ steps.resolve.outputs.ios }}
       macos: ${{ steps.resolve.outputs.macos }}
+      targets: ${{ steps.resolve.outputs.targets }}
       tested: ${{ steps.resolve.outputs.tested }}
+      tested_fingerprint: ${{ steps.resolve.outputs.tested_fingerprint }}
+      requested_ext: ${{ steps.resolve.outputs.requested_ext }}
+      requested_apns: ${{ steps.resolve.outputs.requested_apns }}
+      requested_icloud: ${{ steps.resolve.outputs.requested_icloud }}
+      requested_ts: ${{ steps.resolve.outputs.requested_ts }}
+      requested_mac_apns: ${{ steps.resolve.outputs.requested_mac_apns }}
+      requested_fingerprint: ${{ steps.resolve.outputs.requested_fingerprint }}
       has_preexisting_release: ${{ steps.resolve.outputs.has_preexisting_release }}
     steps:
       - name: Resolve
@@ -108,6 +122,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           INPUT_REF: ${{ inputs.ref }}
           INPUT_TARGETS: ${{ inputs.targets }}
+          INPUT_SYSTEM_EXTENSIONS: ${{ inputs.system_extensions || 'auto' }}
+          VAR_ENABLE_SYSTEM_EXTENSIONS: ${{ vars.ENABLE_SYSTEM_EXTENSIONS == 'YES' && 'YES' || 'NO' }}
+          VAR_ENABLE_APNS: ${{ vars.ENABLE_APNS == 'NO' && 'NO' || 'YES' }}
+          VAR_ENABLE_ICLOUD_KVS: ${{ vars.ENABLE_ICLOUD_KVS == 'NO' && 'NO' || 'YES' }}
+          VAR_ENABLE_TIME_SENSITIVE: ${{ vars.ENABLE_TIME_SENSITIVE == 'YES' && 'YES' || 'NO' }}
+          VAR_ENABLE_MAC_APNS: ${{ vars.ENABLE_MAC_APNS == 'YES' && 'YES' || 'NO' }}
           FORCE_TESTS: ${{ inputs.force_tests && '1' || '' }}
         run: |
           set -euo pipefail
@@ -132,26 +152,91 @@ jobs:
           case "$targets" in (both|ios) ios=true ;; esac
           case "$targets" in (both|macos) macos=true ;; esac
 
+          case "${INPUT_SYSTEM_EXTENSIONS:-auto}" in
+            on) requested_ext="YES" ;;
+            off) requested_ext="NO" ;;
+            auto|"") requested_ext="${VAR_ENABLE_SYSTEM_EXTENSIONS}" ;;
+            *) echo "Invalid inputs.system_extensions: ${INPUT_SYSTEM_EXTENSIONS}" >&2; exit 1 ;;
+          esac
+          requested_apns="${VAR_ENABLE_APNS}"
+          requested_icloud="${VAR_ENABLE_ICLOUD_KVS}"
+          requested_ts="${VAR_ENABLE_TIME_SENSITIVE}"
+          requested_mac_apns="${VAR_ENABLE_MAC_APNS}"
+
+          format_release_fingerprint() {
+            local t="$1" ext="$2" apns="$3" icloud="$4" ts="$5" mac_apns="$6"
+            local ey="N" ay="N" iy="N" ty="N" my="N"
+            [ "$ext" = "YES" ] && ey="Y"
+            [ "$apns" = "YES" ] && ay="Y"
+            [ "$icloud" = "YES" ] && iy="Y"
+            [ "$ts" = "YES" ] && ty="Y"
+            [ "$mac_apns" = "YES" ] && my="Y"
+            printf 'Release tests (targets=%s,ext=%s,apns=%s,icloud=%s,ts=%s,mac_apns=%s)' \
+              "$t" "$ey" "$ay" "$iy" "$ty" "$my"
+          }
+
+          requested_fingerprint="$(format_release_fingerprint "$targets" "$requested_ext" "$requested_apns" "$requested_icloud" "$requested_ts" "$requested_mac_apns")"
+          both_fingerprint="$(format_release_fingerprint "both" "$requested_ext" "$requested_apns" "$requested_icloud" "$requested_ts" "$requested_mac_apns")"
+
           tested=false
-          state="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/status" \
-            --jq '[.statuses[] | select(.context == "Release tests")][0].state // ""' 2>/dev/null || true)"
           tested_via=""
+          tested_fingerprint=""
           if [ -z "$FORCE_TESTS" ]; then
-            if [ "$state" = "success" ]; then
-              tested=true; tested_via="this commit"
-            else
-              # A squash merge of an up-to-date PR has the same tree as the PR head. If the PR's CI
-              # already ran the unit tests and UI tests on that tree, the same code was tested.
+            statuses_json="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/status" 2>/dev/null || echo '{"statuses":[]}')"
+            matched_ctx="$(
+              STATUSES_JSON="$statuses_json" \
+              REQ_FP="$requested_fingerprint" \
+              BOTH_FP="$both_fingerprint" \
+              python3 -I -c '
+              import json, os
+              data = json.loads(os.environ["STATUSES_JSON"])
+              wanted = {os.environ["REQ_FP"], os.environ["BOTH_FP"]}
+              for st in data.get("statuses", []):
+                  if st.get("state") == "success" and st.get("context") in wanted:
+                      print(st["context"])
+                      break
+              ' 2>/dev/null || true
+            )"
+            if [ -n "$matched_ctx" ]; then
+              tested=true
+              tested_via="commit status (${matched_ctx})"
+              tested_fingerprint="$matched_ctx"
+            elif [ "$requested_ext" = "$VAR_ENABLE_SYSTEM_EXTENSIONS" ]; then
+              # A squash merge of an up-to-date PR has the same tree as the PR head. Count it only
+              # when every required target actually completed with conclusion=success (never skipped)
+              # under the default repository capability flags.
               tree="$(gh api "repos/${GITHUB_REPOSITORY}/git/commits/${sha}" --jq .tree.sha 2>/dev/null || true)"
               for head in $(gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/pulls" --jq '.[].head.sha' 2>/dev/null || true); do
                 head_tree="$(gh api "repos/${GITHUB_REPOSITORY}/git/commits/${head}" --jq .tree.sha 2>/dev/null || true)"
                 [ -n "$tree" ] && [ "$head_tree" = "$tree" ] || continue
-                ok="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${head}/check-runs?per_page=100" --jq '
-                  [.check_runs[] | select(.name == "SwiftPM Unit Tests" or (.name | startswith("iOS UI Tests")))] as $r
-                  | ($r | map(select(.name == "SwiftPM Unit Tests" and .conclusion == "success")) | length > 0)
-                    and ($r | map(select((.name | startswith("iOS UI Tests")) and .conclusion == "success")) | length > 0)
-                    and ($r | map(select(.conclusion != "success")) | length == 0)' 2>/dev/null || echo false)"
-                if [ "$ok" = true ]; then tested=true; tested_via="PR head ${head::12} (same tree)"; break; fi
+                need_ios="$ios"
+                need_macos="false"
+                if [ "$macos" = "true" ] || [ "$requested_mac_apns" = "YES" ]; then need_macos="true"; fi
+                ok="$(
+                  NEED_IOS="$need_ios" NEED_MACOS="$need_macos" \
+                  gh api "repos/${GITHUB_REPOSITORY}/commits/${head}/check-runs?per_page=100" 2>/dev/null | \
+                  python3 -I -c '
+                  import json, os, sys
+                  runs = json.load(sys.stdin).get("check_runs", [])
+                  need_ios = os.environ["NEED_IOS"] == "true"
+                  need_macos = os.environ["NEED_MACOS"] == "true"
+                  def has_success(pred):
+                      matched = [r for r in runs if pred(r.get("name", ""))]
+                      return bool(matched) and any(r.get("conclusion") == "success" for r in matched) and all(r.get("conclusion") == "success" for r in matched)
+                  ok = has_success(lambda n: n == "SwiftPM Unit Tests")
+                  if need_ios:
+                      ok = ok and has_success(lambda n: n.startswith("iOS UI Tests"))
+                  if need_macos:
+                      ok = ok and has_success(lambda n: n == "Xcode 27 Build")
+                  print("true" if ok else "false")
+                  ' 2>/dev/null || echo false
+                )"
+                if [ "$ok" = true ]; then
+                  tested=true
+                  tested_via="PR head ${head::12} (same tree)"
+                  tested_fingerprint="$requested_fingerprint"
+                  break
+                fi
               done
             fi
           fi
@@ -159,15 +244,24 @@ jobs:
             echo "sha=$sha"
             echo "ios=$ios"
             echo "macos=$macos"
+            echo "targets=$targets"
             echo "tested=$tested"
+            echo "tested_fingerprint=$tested_fingerprint"
+            echo "requested_ext=$requested_ext"
+            echo "requested_apns=$requested_apns"
+            echo "requested_icloud=$requested_icloud"
+            echo "requested_ts=$requested_ts"
+            echo "requested_mac_apns=$requested_mac_apns"
+            echo "requested_fingerprint=$requested_fingerprint"
             echo "has_preexisting_release=$has_preexisting_release"
           } >> "$GITHUB_OUTPUT"
           {
             echo "### Release ${sha::12}"
-            echo "- TestFlight: $ios"
-            echo "- macOS: $macos"
+            echo "- Targets: \`${targets}\` (TestFlight: \`$ios\`, macOS: \`$macos\`)"
+            echo "- Requested capability fingerprint: \`${requested_fingerprint}\`"
+            echo "- Capabilities: \`ext=${requested_ext}\`, \`apns=${requested_apns}\`, \`icloud=${requested_icloud}\`, \`ts=${requested_ts}\`, \`mac_apns=${requested_mac_apns}\`"
             if [ "$tested" = true ]; then
-              echo "- Release tests: already passed on ${tested_via}, skipped"
+              echo "- Release tests: already passed via ${tested_via}, skipped"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -188,26 +282,39 @@ jobs:
       # iPhone Smoke test plan only (~10 min); the full iPhone + iPad regression runs nightly.
       ui_scope: smoke
       skip_ipad_ui_tests: ${{ inputs.skip_ipad_ui_tests || false }}
+      targets: ${{ needs.resolve.outputs.targets }}
+      system_extensions: ${{ needs.resolve.outputs.requested_ext }}
+      apns: ${{ needs.resolve.outputs.requested_apns }}
+      icloud_kvs: ${{ needs.resolve.outputs.requested_icloud }}
+      time_sensitive: ${{ needs.resolve.outputs.requested_ts }}
+      mac_apns: ${{ needs.resolve.outputs.requested_mac_apns }}
 
   mark-tested:
     name: Mark commit as tested
     needs: [resolve, tests]
-    if: ${{ needs.tests.result == 'success' && !inputs.skip_ipad_ui_tests }}
+    if: ${{ needs.tests.result == 'success' && !inputs.skip_tests && !inputs.skip_ipad_ui_tests && needs.tests.outputs.verified_targets != '' && needs.tests.outputs.verified_targets != 'none' && needs.tests.outputs.executed_fingerprint != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       statuses: write
     steps:
-      - name: Set the "Release tests" commit status
+      - name: Set the verified capability fingerprint commit status
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.resolve.outputs.sha }}
+          CONTEXT: ${{ needs.tests.outputs.executed_fingerprint }}
+          VERIFIED_TARGETS: ${{ needs.tests.outputs.verified_targets }}
         run: |
           set -euo pipefail
+          if ! [[ "$CONTEXT" =~ ^Release\ tests\ \(targets=(ios|macos|both),ext=[YN],apns=[YN],icloud=[YN],ts=[YN],mac_apns=[YN]\)$ ]]; then
+            echo "::error::Refusing malformed Release tests context: ${CONTEXT}" >&2
+            exit 1
+          fi
           gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${SHA}" \
-            -f state=success -f context="Release tests" \
-            -f description="SwiftPM Release -O and iOS simulator UI tests passed" \
+            -f state=success -f context="$CONTEXT" \
+            -f description="Verified ${VERIFIED_TARGETS} release tests passed" \
             -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null
+          echo "Recorded commit status: \`${CONTEXT}\`" >> "$GITHUB_STEP_SUMMARY"
 
   # Runners are picked when the release starts, while the tests run. The jobs then wait for the
   # tests; on the self-hosted Mac they queue for a free instance.
@@ -273,9 +380,11 @@ jobs:
       IOS_APP_GROUP: ${{ vars.IOS_APP_GROUP || 'group.io.happyclaw.ios' }}
       TESTFLIGHT_GROUPS: ${{ inputs.groups || vars.TESTFLIGHT_GROUPS || '' }}
       TESTFLIGHT_EXTERNAL_GROUPS: ${{ vars.TESTFLIGHT_EXTERNAL_GROUPS || '' }}
-      HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ vars.ENABLE_SYSTEM_EXTENSIONS == 'YES' && 'YES' || '' }}
-      HAPPYCLAW_ICLOUD_KVS: ${{ vars.ENABLE_ICLOUD_KVS == 'NO' && 'NO' || 'YES' }}
-      HAPPYCLAW_APNS: ${{ vars.ENABLE_APNS == 'NO' && 'NO' || 'YES' }}
+      HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ needs.resolve.outputs.requested_ext }}
+      HAPPYCLAW_ICLOUD_KVS: ${{ needs.resolve.outputs.requested_icloud }}
+      HAPPYCLAW_APNS: ${{ needs.resolve.outputs.requested_apns }}
+      HAPPYCLAW_TIME_SENSITIVE: ${{ needs.resolve.outputs.requested_ts }}
+      HAPPYCLAW_MAC_APNS: ${{ needs.resolve.outputs.requested_mac_apns }}
 
     steps:
       - name: Validate required Apple secrets and variables
@@ -352,14 +461,16 @@ jobs:
           chmod 600 "$key_path"
           echo "APP_STORE_CONNECT_KEY_PATH=$key_path" >> "$GITHUB_ENV"
 
-      - name: Provision Apple Developer Bundle IDs & capabilities (APNs, iCloud KVS, App Group)
+      - name: Provision Apple Developer Bundle IDs & capabilities (APNs, iCloud KVS, App Group, Time Sensitive)
         env:
           BUNDLE_ID: ${{ env.IOS_BUNDLE_ID }}
           STRICT_APNS: ${{ vars.STRICT_CAPABILITIES == 'YES' && '1' || '0' }}
           STRICT_ICLOUD_KVS: ${{ vars.STRICT_CAPABILITIES == 'YES' && '1' || '0' }}
+          STRICT_SYSTEM_EXTENSIONS: ${{ vars.STRICT_CAPABILITIES == 'YES' && '1' || '0' }}
+          STRICT_TIME_SENSITIVE: ${{ vars.STRICT_CAPABILITIES == 'YES' && '1' || '0' }}
         run: |
           set -euo pipefail
-          ruby ci/ensure_apple_capabilities.rb --github-env
+          ruby ci/ensure_apple_capabilities.rb --platform ios --github-env
 
       - name: Check pre-release train and pick globally monotonic build number
         env:
@@ -444,15 +555,97 @@ jobs:
           key: spm-xcode27-${{ runner.os }}-${{ hashFiles('Packages/**/Package.swift', 'Packages/**/Package.resolved', 'project.yml') }}
           restore-keys: spm-xcode27-${{ runner.os }}-
 
-      - name: Generate Xcode project
+      - name: Verify resolved iOS capability fingerprint after provisioning
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.resolve.outputs.sha }}
+          SKIP_TESTS: ${{ inputs.skip_tests && 'true' || 'false' }}
+          STRICT_CAPABILITIES: ${{ vars.STRICT_CAPABILITIES == 'YES' && 'YES' || 'NO' }}
+          EXECUTED_FINGERPRINT: ${{ needs.tests.outputs.executed_fingerprint || needs.resolve.outputs.tested_fingerprint || '' }}
+          REQ_EXT: ${{ needs.resolve.outputs.requested_ext }}
+          REQ_APNS: ${{ needs.resolve.outputs.requested_apns }}
+          REQ_ICLOUD: ${{ needs.resolve.outputs.requested_icloud }}
+          REQ_TS: ${{ needs.resolve.outputs.requested_ts }}
+          REQ_MAC_APNS: ${{ needs.resolve.outputs.requested_mac_apns }}
         run: |
           set -euo pipefail
-          ruby ci/generate_project.rb
+          format_fp() {
+            local t="$1" e="$2" a="$3" i="$4" ts="$5" m="$6"
+            local ey="N" ay="N" iy="N" ty="N" my="N"
+            [ "$e" = "YES" ] && ey="Y"
+            [ "$a" = "YES" ] && ay="Y"
+            [ "$i" = "YES" ] && iy="Y"
+            [ "$ts" = "YES" ] && ty="Y"
+            [ "$m" = "YES" ] && my="Y"
+            printf 'Release tests (targets=%s,ext=%s,apns=%s,icloud=%s,ts=%s,mac_apns=%s)' "$t" "$ey" "$ay" "$iy" "$ty" "$my"
+          }
+          res_ext="${HAPPYCLAW_SYSTEM_EXTENSIONS:-NO}"
+          res_apns="${HAPPYCLAW_APNS:-NO}"
+          res_icloud="${HAPPYCLAW_ICLOUD_KVS:-NO}"
+          res_ts="${HAPPYCLAW_TIME_SENSITIVE:-NO}"
+          res_mac_apns="${HAPPYCLAW_MAC_APNS:-NO}"
 
-      - name: Regenerate Xcode project with full signed capabilities for Release archive
+          resolved_ios_fp="$(format_fp "ios" "$res_ext" "$res_apns" "$res_icloud" "$res_ts" "$res_mac_apns")"
+          resolved_both_fp="$(format_fp "both" "$res_ext" "$res_apns" "$res_icloud" "$res_ts" "$res_mac_apns")"
+          echo "RESOLVED_IOS_FINGERPRINT=$resolved_ios_fp" >> "$GITHUB_ENV"
+
+          degraded=false
+          if [ "$res_ext" != "$REQ_EXT" ] || [ "$res_apns" != "$REQ_APNS" ] || [ "$res_icloud" != "$REQ_ICLOUD" ] || [ "$res_ts" != "$REQ_TS" ]; then
+            degraded=true
+          fi
+
+          if [ "$SKIP_TESTS" = "true" ]; then
+            echo "::notice::skip_tests=true emergency override active; post-export signing audit remains mandatory."
+            exit 0
+          fi
+
+          if [ "$degraded" = "true" ] || { [ "$EXECUTED_FINGERPRINT" != "$resolved_ios_fp" ] && [ "$EXECUTED_FINGERPRINT" != "$resolved_both_fp" ]; }; then
+            if [ "$STRICT_CAPABILITIES" = "YES" ]; then
+              echo "::error::Resolved iOS capabilities (${resolved_ios_fp}) do not match executed tests (${EXECUTED_FINGERPRINT:-none}) under STRICT_CAPABILITIES=YES." >&2
+              exit 1
+            fi
+            statuses_json="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${RELEASE_SHA}/status" 2>/dev/null || echo '{"statuses":[]}')"
+            matched="$(
+              STATUSES_JSON="$statuses_json" FP_IOS="$resolved_ios_fp" FP_BOTH="$resolved_both_fp" \
+              python3 -I -c '
+              import json, os
+              data = json.loads(os.environ["STATUSES_JSON"])
+              wanted = {os.environ["FP_IOS"], os.environ["FP_BOTH"]}
+              for st in data.get("statuses", []):
+                  if st.get("state") == "success" and st.get("context") in wanted:
+                      print(st["context"])
+                      break
+              ' 2>/dev/null || true
+            )"
+            if [ -n "$matched" ]; then
+              echo "Found existing passing status for degraded iOS configuration: ${matched}"
+            else
+              echo "::warning::Capabilities downgraded (${EXECUTED_FINGERPRINT:-none} -> ${resolved_ios_fp}) with no matching passing status; running fallback verification build before archiving."
+              ruby ci/test_project_capabilities.rb
+              ruby ci/generate_project.rb
+              xcodebuild \
+                -project HappyClaw.xcodeproj \
+                -scheme HappyClaw \
+                -configuration Debug \
+                -destination "generic/platform=iOS Simulator" \
+                -derivedDataPath "${RUNNER_TEMP}/DerivedData-ios-degraded-verify" \
+                -clonedSourcePackagesDirPath "${CLONED_SOURCE_PACKAGES_DIR}" \
+                -skipPackagePluginValidation \
+                -skipMacroValidation \
+                ARCHS=arm64 \
+                ONLY_ACTIVE_ARCH=YES \
+                CODE_SIGNING_ALLOWED=NO \
+                COMPILER_INDEX_STORE_ENABLE=NO \
+                build-for-testing
+              bash ci/check_binary_symbols.sh --app "${RUNNER_TEMP}/DerivedData-ios-degraded-verify/Build/Products/Debug-iphonesimulator/HappyClaw.app"
+              rm -rf "${RUNNER_TEMP}/DerivedData-ios-degraded-verify"
+            fi
+          fi
+
+      - name: Generate Xcode project with resolved signed capabilities for Release archive
         run: |
           set -euo pipefail
-          echo "Resolved signing capabilities: APNS=${HAPPYCLAW_APNS:-} ICLOUD_KVS=${HAPPYCLAW_ICLOUD_KVS:-} SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS:-}"
+          echo "Resolved signing capabilities: APNS=${HAPPYCLAW_APNS:-NO} ICLOUD_KVS=${HAPPYCLAW_ICLOUD_KVS:-NO} SYSTEM_EXTENSIONS=${HAPPYCLAW_SYSTEM_EXTENSIONS:-NO} TIME_SENSITIVE=${HAPPYCLAW_TIME_SENSITIVE:-NO} MAC_APNS=${HAPPYCLAW_MAC_APNS:-NO}"
           ruby ci/generate_project.rb
 
       - name: Require the reusable signing certificate (self-hosted)
@@ -530,6 +723,163 @@ jobs:
             -authenticationKeyPath "${APP_STORE_CONNECT_KEY_PATH}" \
             -authenticationKeyID "${APP_STORE_CONNECT_KEY_ID}" \
             -authenticationKeyIssuerID "${APP_STORE_CONNECT_ISSUER_ID}"
+
+      - name: Post-export bidirectional iOS IPA signing & capability audit
+        run: |
+          set -euo pipefail
+          ipa_path="${EXPORT_PATH}/HappyClaw.ipa"
+          test -f "$ipa_path"
+          audit_dir="${RUNNER_TEMP}/ipa-audit"
+          rm -rf "$audit_dir"
+          mkdir -p "$audit_dir"
+          trap 'rm -rf "$audit_dir"' EXIT
+          ditto -x -k "$ipa_path" "$audit_dir"
+          app_dir="${audit_dir}/Payload/HappyClaw.app"
+          test -d "$app_dir"
+
+          codesign --verify --deep --strict --verbose=2 "$app_dir"
+
+          APP_DIR="$app_dir" python3 -I - <<'PY'
+          import os
+          import plistlib
+          import subprocess
+          import sys
+
+          app_dir = os.environ["APP_DIR"]
+          team = os.environ["APPLE_TEAM_ID"]
+          bundle_id = os.environ["IOS_BUNDLE_ID"]
+          app_group = os.environ["IOS_APP_GROUP"]
+
+          ext = os.environ.get("HAPPYCLAW_SYSTEM_EXTENSIONS", "NO") == "YES"
+          apns = os.environ.get("HAPPYCLAW_APNS", "NO") == "YES"
+          icloud = os.environ.get("HAPPYCLAW_ICLOUD_KVS", "NO") == "YES"
+          ts = os.environ.get("HAPPYCLAW_TIME_SENSITIVE", "NO") == "YES"
+
+          def read_plist(path: str) -> dict:
+              with open(path, "rb") as fh:
+                  return plistlib.load(fh)
+
+          def read_entitlements(path: str) -> dict:
+              raw = subprocess.check_output(
+                  ["codesign", "-d", "--entitlements", ":-", path],
+                  stderr=subprocess.DEVNULL,
+              )
+              return plistlib.loads(raw) if raw.strip() else {}
+
+          def fail(msg: str) -> None:
+              print(f"::error::iOS IPA post-export audit failed: {msg}", file=sys.stderr)
+              sys.exit(1)
+
+          info = read_plist(os.path.join(app_dir, "Info.plist"))
+          ent = read_entitlements(app_dir)
+
+          if info.get("CFBundleIdentifier") != bundle_id:
+              fail(f"CFBundleIdentifier mismatch: {info.get('CFBundleIdentifier')!r} != {bundle_id!r}")
+          if "remote-notification" not in (info.get("UIBackgroundModes") or []):
+              fail(f"Missing remote-notification in UIBackgroundModes: {info.get('UIBackgroundModes')!r}")
+
+          expected_yes_no = lambda flag: "YES" if flag else "NO"
+          for key, flag in [
+              ("HappyClawExtensionsEnabled", ext),
+              ("HappyClawLiveActivitiesEnabled", ext),
+              ("HappyClawAPNsEnabled", apns),
+              ("HappyClawICloudKVSEnabled", icloud),
+          ]:
+              if info.get(key) != expected_yes_no(flag):
+                  fail(f"Info.plist {key}={info.get(key)!r}, expected {expected_yes_no(flag)!r}")
+
+          widgets_appex = os.path.join(app_dir, "PlugIns", "HappyClawWidgets.appex")
+          share_appex = os.path.join(app_dir, "PlugIns", "HappyClawShare.appex")
+          shared_kc_group = f"{team}.{bundle_id}.shared"
+          main_kc_group = f"{team}.{bundle_id}"
+
+          if ext:
+              for la_key in ("NSSupportsLiveActivities", "NSSupportsLiveActivitiesFrequentUpdates"):
+                  val = info.get(la_key)
+                  if not (isinstance(val, bool) and val is True):
+                      fail(f"ext=YES requires Boolean true for {la_key}, got {type(val).__name__} {val!r}")
+
+              app_groups = ent.get("com.apple.security.application-groups")
+              if app_groups != [app_group]:
+                  fail(f"Main app application-groups mismatch (or duplicated): {app_groups!r} != {[app_group]!r}")
+
+              kc_groups = ent.get("keychain-access-groups") or []
+              if len(kc_groups) != len(set(kc_groups)):
+                  fail(f"Duplicate keychain-access-groups on main app: {kc_groups!r}")
+              for required_kc in (main_kc_group, shared_kc_group):
+                  if required_kc not in kc_groups:
+                      fail(f"Missing {required_kc!r} in main app keychain-access-groups: {kc_groups!r}")
+
+              if not os.path.isdir(widgets_appex):
+                  fail("ext=YES requires PlugIns/HappyClawWidgets.appex")
+              subprocess.check_call(["codesign", "--verify", "--strict", widgets_appex])
+              w_info = read_plist(os.path.join(widgets_appex, "Info.plist"))
+              w_ent = read_entitlements(widgets_appex)
+              if w_info.get("CFBundleIdentifier") != f"{bundle_id}.widgets":
+                  fail(f"Widgets bundle ID mismatch: {w_info.get('CFBundleIdentifier')!r}")
+              if (w_info.get("NSExtension") or {}).get("NSExtensionPointIdentifier") != "com.apple.widgetkit-extension":
+                  fail(f"Widgets NSExtensionPointIdentifier mismatch: {w_info.get('NSExtension')!r}")
+              if w_info.get("HappyClawAppGroup") != app_group:
+                  fail(f"Widgets HappyClawAppGroup mismatch: {w_info.get('HappyClawAppGroup')!r}")
+              if w_ent.get("com.apple.security.application-groups") != [app_group]:
+                  fail(f"Widgets application-groups mismatch: {w_ent.get('com.apple.security.application-groups')!r}")
+              if shared_kc_group in (w_ent.get("keychain-access-groups") or []):
+                  fail(f"Widgets must not carry shared keychain group {shared_kc_group!r}: {w_ent.get('keychain-access-groups')!r}")
+
+              if not os.path.isdir(share_appex):
+                  fail("ext=YES requires PlugIns/HappyClawShare.appex")
+              subprocess.check_call(["codesign", "--verify", "--strict", share_appex])
+              s_info = read_plist(os.path.join(share_appex, "Info.plist"))
+              s_ent = read_entitlements(share_appex)
+              if s_info.get("CFBundleIdentifier") != f"{bundle_id}.share":
+                  fail(f"Share bundle ID mismatch: {s_info.get('CFBundleIdentifier')!r}")
+              if s_ent.get("com.apple.security.application-groups") != [app_group]:
+                  fail(f"Share application-groups mismatch: {s_ent.get('com.apple.security.application-groups')!r}")
+              if shared_kc_group not in (s_ent.get("keychain-access-groups") or []):
+                  fail(f"Share missing shared keychain group {shared_kc_group!r}: {s_ent.get('keychain-access-groups')!r}")
+          else:
+              for la_key in ("NSSupportsLiveActivities", "NSSupportsLiveActivitiesFrequentUpdates"):
+                  if la_key in info:
+                      val = info[la_key]
+                      if not (isinstance(val, bool) and val is False):
+                          fail(f"ext=NO requires {la_key} to be absent or Boolean false, got {type(val).__name__} {val!r}")
+              if os.path.exists(widgets_appex):
+                  fail("ext=NO rollback must NOT embed PlugIns/HappyClawWidgets.appex")
+              if os.path.exists(share_appex):
+                  fail("ext=NO rollback must NOT embed PlugIns/HappyClawShare.appex")
+              if "com.apple.security.application-groups" in ent:
+                  fail(f"ext=NO rollback must NOT carry application-groups: {ent['com.apple.security.application-groups']!r}")
+              if shared_kc_group in (ent.get("keychain-access-groups") or []):
+                  fail(f"ext=NO rollback must NOT carry shared keychain group: {ent.get('keychain-access-groups')!r}")
+
+          # Bidirectional APNs entitlement check
+          if apns:
+              if ent.get("aps-environment") != "production":
+                  fail(f"apns=YES requires aps-environment=production, got {ent.get('aps-environment')!r}")
+          else:
+              if "aps-environment" in ent:
+                  fail(f"apns=NO must NOT carry aps-environment, got {ent.get('aps-environment')!r}")
+
+          # Bidirectional iCloud KVS entitlement check
+          expected_kvs = f"{team}.{bundle_id}"
+          if icloud:
+              if ent.get("com.apple.developer.ubiquity-kvstore-identifier") != expected_kvs:
+                  fail(f"icloud=YES requires ubiquity-kvstore-identifier={expected_kvs!r}, got {ent.get('com.apple.developer.ubiquity-kvstore-identifier')!r}")
+          else:
+              if "com.apple.developer.ubiquity-kvstore-identifier" in ent:
+                  fail(f"icloud=NO must NOT carry ubiquity-kvstore-identifier, got {ent.get('com.apple.developer.ubiquity-kvstore-identifier')!r}")
+
+          # Bidirectional Time Sensitive entitlement check
+          ts_key = "com.apple.developer.usernotifications.time-sensitive"
+          if ts:
+              if ent.get(ts_key) is not True:
+                  fail(f"ts=YES requires {ts_key}=true, got {ent.get(ts_key)!r}")
+          else:
+              if ts_key in ent:
+                  fail(f"ts=NO must NOT carry {ts_key}, got {ent.get(ts_key)!r}")
+
+          print(f"iOS IPA post-export audit passed (ext={ext}, apns={apns}, icloud={icloud}, ts={ts}).")
+          PY
 
       - name: Cleanup ephemeral API development certificates created by this runner
         if: always() && env.APP_STORE_CONNECT_KEY_PATH != '' && env.APPLE_DEV_CERT_P12_BASE64 == '' && env.USING_FIXED_DEV_CERT != 'true'
@@ -661,6 +1011,7 @@ jobs:
           # On the self-hosted Mac RUNNER_TEMP is only emptied when the next job of this instance
           # starts; the archive, its export and DerivedData take several GB until then.
           rm -rf "${RUNNER_TEMP:?}/HappyClaw.xcarchive" "${RUNNER_TEMP}/export" \
+            "${RUNNER_TEMP}/ipa-audit" "${RUNNER_TEMP}/DerivedData-ios-degraded-verify" \
             "${RUNNER_TEMP}/DerivedData-testflight-archive" "${RUNNER_TEMP}/SourcePackages-release" \
             "${RUNNER_TEMP}/upload-home"
 
@@ -716,6 +1067,12 @@ jobs:
           echo "BUILD_NUMBER=$build_number" >> "$GITHUB_ENV"
 
       - name: Generate Xcode project
+        env:
+          HAPPYCLAW_SYSTEM_EXTENSIONS: "NO"
+          HAPPYCLAW_ICLOUD_KVS: "NO"
+          HAPPYCLAW_APNS: "NO"
+          HAPPYCLAW_TIME_SENSITIVE: "NO"
+          HAPPYCLAW_MAC_APNS: "NO"
         run: |
           set -euo pipefail
           ruby ci/generate_project.rb
@@ -745,6 +1102,20 @@ jobs:
           bash "$symbol_guard" --archive "$archive_path"
 
           app_path="${archive_path}/Products/Applications/HappyClaw.app"
+          # Unsigned macOS artifact must never carry APNs capability or entitlement.
+          mac_apns_flag="$(plutil -extract HappyClawAPNsEnabled raw -o - "$app_path/Contents/Info.plist")"
+          if [ "$mac_apns_flag" != "NO" ]; then
+            echo "::error::Unsigned macOS HappyClawAPNsEnabled expected NO, got '${mac_apns_flag}'" >&2
+            exit 1
+          fi
+          if grep -q "aps-environment" Apps/macOS/HappyClawMac.entitlements; then
+            echo "::error::Unsigned macOS entitlements polluted with aps-environment" >&2
+            exit 1
+          fi
+          if codesign -d --entitlements :- "$app_path" 2>/dev/null | grep -q "aps-environment"; then
+            echo "::error::Unsigned macOS app bundle unexpectedly contains aps-environment entitlement" >&2
+            exit 1
+          fi
           xattr -rc "$app_path" || true
 
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
@@ -880,6 +1251,11 @@ jobs:
       IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID || 'io.happyclaw.ios' }}
       TESTFLIGHT_GROUPS: ${{ inputs.groups || vars.TESTFLIGHT_GROUPS || '' }}
       TESTFLIGHT_EXTERNAL_GROUPS: ${{ vars.TESTFLIGHT_EXTERNAL_GROUPS || '' }}
+      HAPPYCLAW_SYSTEM_EXTENSIONS: ${{ needs.resolve.outputs.requested_ext }}
+      HAPPYCLAW_ICLOUD_KVS: ${{ needs.resolve.outputs.requested_icloud }}
+      HAPPYCLAW_APNS: ${{ needs.resolve.outputs.requested_apns }}
+      HAPPYCLAW_TIME_SENSITIVE: ${{ needs.resolve.outputs.requested_ts }}
+      HAPPYCLAW_MAC_APNS: ${{ needs.resolve.outputs.requested_mac_apns }}
       ASC_PLATFORM: MAC_OS
 
     steps:
@@ -1035,9 +1411,90 @@ jobs:
           key: spm-xcode27-${{ runner.os }}-${{ hashFiles('Packages/**/Package.swift', 'Packages/**/Package.resolved', 'project.yml') }}
           restore-keys: spm-xcode27-${{ runner.os }}-
 
+      - name: Provision macOS Apple Developer Bundle ID & capabilities (APNs)
+        env:
+          BUNDLE_ID: ${{ env.IOS_BUNDLE_ID }}
+          STRICT_MAC_APNS: ${{ vars.STRICT_CAPABILITIES == 'YES' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          ruby ci/ensure_apple_capabilities.rb --platform macos --github-env
+
+      - name: Verify resolved macOS capability fingerprint after provisioning
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.resolve.outputs.sha }}
+          SKIP_TESTS: ${{ inputs.skip_tests && 'true' || 'false' }}
+          STRICT_CAPABILITIES: ${{ vars.STRICT_CAPABILITIES == 'YES' && 'YES' || 'NO' }}
+          EXECUTED_FINGERPRINT: ${{ needs.tests.outputs.executed_fingerprint || needs.resolve.outputs.tested_fingerprint || '' }}
+          REQ_EXT: ${{ needs.resolve.outputs.requested_ext }}
+          REQ_APNS: ${{ needs.resolve.outputs.requested_apns }}
+          REQ_ICLOUD: ${{ needs.resolve.outputs.requested_icloud }}
+          REQ_TS: ${{ needs.resolve.outputs.requested_ts }}
+          REQ_MAC_APNS: ${{ needs.resolve.outputs.requested_mac_apns }}
+        run: |
+          set -euo pipefail
+          format_fp() {
+            local t="$1" e="$2" a="$3" i="$4" ts="$5" m="$6"
+            local ey="N" ay="N" iy="N" ty="N" my="N"
+            [ "$e" = "YES" ] && ey="Y"
+            [ "$a" = "YES" ] && ay="Y"
+            [ "$i" = "YES" ] && iy="Y"
+            [ "$ts" = "YES" ] && ty="Y"
+            [ "$m" = "YES" ] && my="Y"
+            printf 'Release tests (targets=%s,ext=%s,apns=%s,icloud=%s,ts=%s,mac_apns=%s)' "$t" "$ey" "$ay" "$iy" "$ty" "$my"
+          }
+          res_mac_apns="${HAPPYCLAW_MAC_APNS:-NO}"
+          resolved_mac_fp="$(format_fp "macos" "$REQ_EXT" "$REQ_APNS" "$REQ_ICLOUD" "$REQ_TS" "$res_mac_apns")"
+          resolved_both_fp="$(format_fp "both" "$REQ_EXT" "$REQ_APNS" "$REQ_ICLOUD" "$REQ_TS" "$res_mac_apns")"
+          echo "RESOLVED_MAC_FINGERPRINT=$resolved_mac_fp" >> "$GITHUB_ENV"
+
+          if [ "$SKIP_TESTS" = "true" ]; then
+            echo "::notice::skip_tests=true emergency override active; post-export macOS PKG audit remains mandatory."
+            exit 0
+          fi
+
+          if [ "$res_mac_apns" != "$REQ_MAC_APNS" ] || { [ "$EXECUTED_FINGERPRINT" != "$resolved_mac_fp" ] && [ "$EXECUTED_FINGERPRINT" != "$resolved_both_fp" ]; }; then
+            if [ "$STRICT_CAPABILITIES" = "YES" ]; then
+              echo "::error::Resolved macOS capabilities (${resolved_mac_fp}) do not match executed tests (${EXECUTED_FINGERPRINT:-none}) under STRICT_CAPABILITIES=YES." >&2
+              exit 1
+            fi
+            statuses_json="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${RELEASE_SHA}/status" 2>/dev/null || echo '{"statuses":[]}')"
+            matched="$(
+              STATUSES_JSON="$statuses_json" FP_MAC="$resolved_mac_fp" FP_BOTH="$resolved_both_fp" \
+              python3 -I -c '
+              import json, os
+              data = json.loads(os.environ["STATUSES_JSON"])
+              wanted = {os.environ["FP_MAC"], os.environ["FP_BOTH"]}
+              for st in data.get("statuses", []):
+                  if st.get("state") == "success" and st.get("context") in wanted:
+                      print(st["context"])
+                      break
+              ' 2>/dev/null || true
+            )"
+            if [ -n "$matched" ]; then
+              echo "Found existing passing status for degraded macOS configuration: ${matched}"
+            else
+              echo "::warning::macOS capabilities downgraded (${EXECUTED_FINGERPRINT:-none} -> ${resolved_mac_fp}) with no matching passing status; running fallback macOS verification build before archiving."
+              ruby ci/generate_project.rb
+              xcodebuild \
+                -project HappyClaw.xcodeproj \
+                -scheme HappyClawMac \
+                -configuration Debug \
+                -destination "platform=macOS,arch=arm64" \
+                -derivedDataPath "${RUNNER_TEMP}/DerivedData-mac-degraded-verify" \
+                -clonedSourcePackagesDirPath "${CLONED_SOURCE_PACKAGES_DIR}" \
+                CODE_SIGNING_ALLOWED=NO \
+                COMPILER_INDEX_STORE_ENABLE=NO \
+                build
+              bash ci/check_binary_symbols.sh --app "${RUNNER_TEMP}/DerivedData-mac-degraded-verify/Build/Products/Debug/HappyClaw.app"
+              rm -rf "${RUNNER_TEMP}/DerivedData-mac-degraded-verify"
+            fi
+          fi
+
       - name: Generate Xcode project
         run: |
           set -euo pipefail
+          echo "Resolved macOS signing capabilities: MAC_APNS=${HAPPYCLAW_MAC_APNS:-NO}"
           ruby ci/generate_project.rb
 
       - name: Snapshot login keychain identities (self-hosted)
@@ -1100,6 +1557,73 @@ jobs:
             exit 1
           fi
           echo "MAC_TF_PKG_PATH=$pkg_path" >> "$GITHUB_ENV"
+
+      - name: Post-export bidirectional macOS PKG signing & capability audit
+        run: |
+          set -euo pipefail
+          test -f "${MAC_TF_PKG_PATH}"
+          pkg_audit_dir="${RUNNER_TEMP}/pkg-audit"
+          rm -rf "$pkg_audit_dir"
+          trap 'rm -rf "$pkg_audit_dir"' EXIT
+          pkgutil --expand-full "${MAC_TF_PKG_PATH}" "$pkg_audit_dir"
+
+          mac_app="$(find "$pkg_audit_dir" -type d -name 'HappyClaw.app' -print -quit)"
+          if [ -z "$mac_app" ] || [ ! -d "$mac_app" ]; then
+            echo "::error::Expanded macOS .pkg contains no HappyClaw.app" >&2
+            exit 1
+          fi
+
+          codesign --verify --deep --strict --verbose=2 "$mac_app"
+          test -f "$mac_app/Contents/embedded.provisionprofile"
+
+          MAC_APP="$mac_app" python3 -I - <<'PY'
+          import os
+          import plistlib
+          import subprocess
+          import sys
+
+          mac_app = os.environ["MAC_APP"]
+          bundle_id = os.environ["IOS_BUNDLE_ID"]
+          mac_apns = os.environ.get("HAPPYCLAW_MAC_APNS", "NO") == "YES"
+
+          def fail(msg: str) -> None:
+              print(f"::error::macOS PKG post-export audit failed: {msg}", file=sys.stderr)
+              sys.exit(1)
+
+          with open(os.path.join(mac_app, "Contents", "Info.plist"), "rb") as fh:
+              info = plistlib.load(fh)
+
+          raw_ent = subprocess.check_output(
+              ["codesign", "-d", "--entitlements", ":-", mac_app],
+              stderr=subprocess.DEVNULL,
+          )
+          ent = plistlib.loads(raw_ent) if raw_ent.strip() else {}
+
+          if info.get("CFBundleIdentifier") != bundle_id:
+              fail(f"CFBundleIdentifier mismatch: {info.get('CFBundleIdentifier')!r} != {bundle_id!r}")
+
+          expected_flag = "YES" if mac_apns else "NO"
+          if info.get("HappyClawAPNsEnabled") != expected_flag:
+              fail(f"HappyClawAPNsEnabled={info.get('HappyClawAPNsEnabled')!r}, expected {expected_flag!r}")
+
+          if ent.get("com.apple.security.app-sandbox") is not True:
+              fail(f"Missing com.apple.security.app-sandbox=true: {ent!r}")
+          if ent.get("com.apple.security.network.client") is not True:
+              fail(f"Missing com.apple.security.network.client=true: {ent!r}")
+
+          # macOS uses com.apple.developer.aps-environment (never iOS's aps-environment).
+          if "aps-environment" in ent:
+              fail(f"macOS bundle must not carry iOS aps-environment key: {ent['aps-environment']!r}")
+          mac_apns_key = "com.apple.developer.aps-environment"
+          if mac_apns:
+              if ent.get(mac_apns_key) != "production":
+                  fail(f"mac_apns=YES requires {mac_apns_key}=production, got {ent.get(mac_apns_key)!r}")
+          else:
+              if mac_apns_key in ent:
+                  fail(f"mac_apns=NO must NOT carry {mac_apns_key}, got {ent.get(mac_apns_key)!r}")
+
+          print(f"macOS PKG post-export audit passed (mac_apns={mac_apns}).")
+          PY
 
       - name: Cleanup temporary signing keychain
         if: always() && env.HAPPYCLAW_SIGNING_KEYCHAIN != ''
@@ -1183,5 +1707,6 @@ jobs:
         if: always() && runner.environment == 'self-hosted'
         run: |
           rm -rf "${RUNNER_TEMP:?}/HappyClawMac-TestFlight.xcarchive" "${RUNNER_TEMP}/export-macos" \
+            "${RUNNER_TEMP}/pkg-audit" "${RUNNER_TEMP}/DerivedData-mac-degraded-verify" \
             "${RUNNER_TEMP}/DerivedData-mac-testflight" "${RUNNER_TEMP}/SourcePackages-release" \
             "${RUNNER_TEMP}/upload-home-macos"
