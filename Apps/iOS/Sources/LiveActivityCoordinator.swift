@@ -193,7 +193,7 @@ actor HCActivityKitExecutor {
                     await onEvent(.activityFinished(activityID: activityID, attributes: attributes, dismissedByUser: false))
                     await self?.detachActivityObserver(activityID: activityID)
                     return
-                case .active, .stale: break
+                case .active, .stale, .pending: break
                 @unknown default: break
                 }
             }
@@ -328,7 +328,9 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
         let effectiveState = policyCoordinator.canPublishPlaintext() ? coreState : coreState.redactedCopy()
         let existing = await executor.enumerateActivities()
         guard !isClosing, generation == currentGen else { return }
-        let isEnabled = (preferences?.liveActivitiesEnabled ?? true) && (await executor.areActivitiesEnabled())
+        let authEnabled = await executor.areActivitiesEnabled()
+        guard !isClosing, generation == currentGen else { return }
+        let isEnabled = (preferences?.liveActivitiesEnabled ?? true) && authEnabled
         let plan = HCFleetLifecyclePlanner.plan(
             existingActivities: existing, expectedAccountHash: identity.accountHash, expectedBindingTag: identity.bindingTag,
             minAllowedPrivacyEpoch: policyCoordinator.localMinAllowedPrivacyEpoch,
@@ -411,7 +413,8 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
         guard !isClosing, let session, !session.isClosed, let client = session.apiClient,
               let policyCoordinator, let identity = policyCoordinator.currentBindingIdentity else { return }
         let capturedGen = generation
-        let isEnabled = (preferences?.liveActivitiesEnabled ?? true) && (await executor.areActivitiesEnabled())
+        let authEnabled = await executor.areActivitiesEnabled()
+        let isEnabled = (preferences?.liveActivitiesEnabled ?? true) && authEnabled
 
         for attempt in 1...Self.maxReconcileAttempts {
             guard !isClosing, generation == capturedGen, !session.isClosed else { return }
