@@ -29,6 +29,9 @@ let package = Package(
                 "HappyClawCore",
                 .product(name: "HappyClawKit", package: "HappyClawKit"),
             ],
+            resources: [
+                .copy("Fixtures"),
+            ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]

@@ -37,4 +37,40 @@ public enum HCInfoPlistFlag {
         }
         return isEnabled("HappyClawAPNsEnabled", in: infoDictionary)
     }
+
+    /// Evaluates whether Live Activities are enabled in the current iOS build Info.plist.
+    /// Requires `NSSupportsLiveActivities` to be enabled and, when present, `HappyClawLiveActivitiesEnabled`
+    /// to also be enabled (unexpanded `$(...)` build variables fail closed to `false`).
+    public static func isLiveActivitiesBuildEnabled(in infoDictionary: [String: Any]?) -> Bool {
+        guard let infoDictionary else { return false }
+        if infoDictionary["HappyClawLiveActivitiesEnabled"] != nil,
+           !isEnabled("HappyClawLiveActivitiesEnabled", in: infoDictionary) {
+            return false
+        }
+        return isEnabled("NSSupportsLiveActivities", in: infoDictionary)
+    }
+
+    public static func isLiveActivitiesBuildEnabled(in bundle: Bundle = .main) -> Bool {
+        isLiveActivitiesBuildEnabled(in: bundle.infoDictionary)
+    }
+
+    /// Evaluates whether frequent Live Activity push updates are enabled in Info.plist.
+    public static func isLiveActivitiesFrequentUpdatesEnabled(in infoDictionary: [String: Any]?) -> Bool {
+        isLiveActivitiesBuildEnabled(in: infoDictionary)
+            && isEnabled("NSSupportsLiveActivitiesFrequentUpdates", in: infoDictionary)
+    }
+
+    public static func isLiveActivitiesFrequentUpdatesEnabled(in bundle: Bundle = .main) -> Bool {
+        isLiveActivitiesFrequentUpdatesEnabled(in: bundle.infoDictionary)
+    }
+
+    /// Evaluates the macOS independent APNs capability flag (`HAPPYCLAW_MAC_APNS` → `HappyClawAPNsEnabled`).
+    /// Unlike iOS legacy fallback, macOS APNs defaults to `false` (fail-closed) when absent or unexpanded.
+    public static func isMacOSAPNsBuildEnabled(in infoDictionary: [String: Any]?) -> Bool {
+        isEnabled("HappyClawAPNsEnabled", in: infoDictionary)
+    }
+
+    public static func isMacOSAPNsBuildEnabled(in bundle: Bundle = .main) -> Bool {
+        isMacOSAPNsBuildEnabled(in: bundle.infoDictionary)
+    }
 }

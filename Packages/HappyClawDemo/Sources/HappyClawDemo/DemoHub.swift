@@ -229,6 +229,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         /// `--demo-autostream` was scheduled on the first socket connection.
         var autoStreamScheduled = false
         var recordedRequests: [URLRequest] = []
+        var pushState = DemoPushState()
 
         init(config: Configuration) {
             self.user = HappyClawFixtures.demoUser
@@ -551,6 +552,9 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         let latency = configuration.messageReadLatencyMs
         if latency > 0, Self.isSessionMessageRead(request) {
             try await Task.sleep(for: .milliseconds(latency))
+        }
+        if let pushResponse = handlePushAndNotificationRouteIfMatched(request) {
+            return pushResponse
         }
         return handleHTTP(request)
     }

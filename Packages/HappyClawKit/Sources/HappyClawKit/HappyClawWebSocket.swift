@@ -26,6 +26,7 @@ public enum HappyClawSocketEvent: Sendable {
     case contextUsage(chatJid: String, usage: ContextUsage)
     case runnerState(chatJid: String, state: String)
     case agentError(chatJid: String, message: String)
+    case fleetSnapshot(FleetSnapshotWireFrame)
 }
 
 typealias WebSocketRawMessage = EventTransportFrame

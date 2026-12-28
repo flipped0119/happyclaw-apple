@@ -96,6 +96,9 @@ extension HappyClawWebSocketClient {
             return decoded
         }
         switch type {
+        case "fleet_snapshot":
+            guard let frame = FleetSnapshotWireFrame.decode(from: data) else { return nil }
+            return .fleetSnapshot(frame)
         case "usage_limit_wait":
             guard !rawChatJid.isEmpty else { return nil }
             return .usageLimitWait(UsageLimitWait(chatJid: rawChatJid, agentId: agentId, resumeAt: json["resumeAt"] as? String, waitCount: json["waitCount"] as? Int))

@@ -22,13 +22,46 @@ public struct NonHTTPResponseError: Error, Sendable {
 /// Live `URLSession`-backed `HTTPTransport`.
 public struct URLSessionHTTPTransport: HTTPTransport, Sendable {
     public let session: URLSession
+    public let authorizedBaseURL: URL?
+    private let redirectDelegate: DeviceSecretRedirectDelegate?
 
-    public init(session: URLSession = HappyClawAPIClient.defaultSession) {
+    public init(
+        session: URLSession = HappyClawAPIClient.defaultSession,
+        authorizedBaseURL: URL? = nil,
+        redirectDelegate: DeviceSecretRedirectDelegate? = nil
+    ) {
         self.session = session
+        self.authorizedBaseURL = authorizedBaseURL
+        self.redirectDelegate = redirectDelegate
     }
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await session.data(for: request)
+        let activeDelegate: DeviceSecretRedirectDelegate?
+        if let redirectDelegate {
+            activeDelegate = redirectDelegate
+        } else if HCDeviceSecretRedirectPolicy.carriesDeviceSecret(request) || authorizedBaseURL != nil {
+            activeDelegate = DeviceSecretRedirectDelegate(authorizedBaseURL: authorizedBaseURL)
+        } else {
+            activeDelegate = nil
+        }
+
+        let data: Data
+        let response: URLResponse
+        do {
+            if let activeDelegate {
+                (data, response) = try await session.data(for: request, delegate: activeDelegate)
+            } else {
+                (data, response) = try await session.data(for: request)
+            }
+        } catch {
+            if let blocked = activeDelegate?.consumeLatestBlockedError() {
+                throw blocked
+            }
+            throw error
+        }
+        if let blocked = activeDelegate?.consumeLatestBlockedError() {
+            throw blocked
+        }
         guard let http = response as? HTTPURLResponse else {
             throw NonHTTPResponseError()
         }
@@ -164,10 +197,13 @@ public struct HappyClawTransports: Sendable {
         self.persistsState = persistsState
     }
 
-    public static func live(session: URLSession = HappyClawAPIClient.defaultSession) -> HappyClawTransports {
+    public static func live(
+        session: URLSession = HappyClawAPIClient.defaultSession,
+        authorizedBaseURL: URL? = nil
+    ) -> HappyClawTransports {
         let isDefault = session === HappyClawAPIClient.defaultSession
         return HappyClawTransports(
-            http: URLSessionHTTPTransport(session: session),
+            http: URLSessionHTTPTransport(session: session, authorizedBaseURL: authorizedBaseURL),
             events: URLSessionEventTransport(session: isDefault ? nil : session),
             enableResponseCacheByDefault: isDefault,
             persistsState: true

@@ -117,5 +117,88 @@ struct SystemSnapshotTests {
         #expect(!HCInfoPlistFlag.isAPNsBuildEnabled(in: ["HappyClawAPNsEnabled": "NO"]))
         #expect(!HCInfoPlistFlag.isAPNsBuildEnabled(in: ["HappyClawAPNsEnabled": "$(HAPPYCLAW_APNS_ENABLED)"]))
         #expect(HCInfoPlistFlag.isAPNsBuildEnabled(in: ["HappyClawAPNsEnabled": "YES"]))
+
+        // Live Activities and macOS APNs flags fail closed when absent or unexpanded.
+        #expect(!HCInfoPlistFlag.isLiveActivitiesBuildEnabled(in: nil))
+        #expect(!HCInfoPlistFlag.isLiveActivitiesBuildEnabled(in: ["NSSupportsLiveActivities": "$(HAPPYCLAW_LIVE_ACTIVITIES_ENABLED)"]))
+        #expect(!HCInfoPlistFlag.isLiveActivitiesBuildEnabled(in: ["NSSupportsLiveActivities": true, "HappyClawLiveActivitiesEnabled": "NO"]))
+        #expect(HCInfoPlistFlag.isLiveActivitiesBuildEnabled(in: ["NSSupportsLiveActivities": true, "HappyClawLiveActivitiesEnabled": "YES"]))
+        #expect(HCInfoPlistFlag.isLiveActivitiesFrequentUpdatesEnabled(in: [
+            "NSSupportsLiveActivities": true,
+            "HappyClawLiveActivitiesEnabled": "YES",
+            "NSSupportsLiveActivitiesFrequentUpdates": true,
+        ]))
+        #expect(!HCInfoPlistFlag.isMacOSAPNsBuildEnabled(in: nil))
+        #expect(!HCInfoPlistFlag.isMacOSAPNsBuildEnabled(in: [:]))
+        #expect(!HCInfoPlistFlag.isMacOSAPNsBuildEnabled(in: ["HappyClawAPNsEnabled": "$(HAPPYCLAW_MAC_APNS_ENABLED)"]))
+        #expect(HCInfoPlistFlag.isMacOSAPNsBuildEnabled(in: ["HappyClawAPNsEnabled": "YES"]))
+    }
+
+    @Test("Snapshot v2 separates status/activity/persisted timestamps, bindingTag entityKey, and enforces 65_536 B read cap")
+    func snapshotV2DualDomainFreshnessEntityKeyAndBoundedRead() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = HCSystemSnapshotStore(directory: directory)
+
+        let statusAt = Date(timeIntervalSince1970: 1_766_880_000)
+        let activityAt = Date(timeIntervalSince1970: 1_766_880_120)
+        let persistedAt = Date(timeIntervalSince1970: 1_766_880_200)
+        let entityKeyA = HCSystemSnapshotContent.WorkspaceSummary.makeEntityKey(
+            accountHash: "096ef27f70ecc78e",
+            bindingTag: "cf4c4732fd3b8f8a",
+            workspaceJid: "web:main"
+        )
+        let entityKeyB = HCSystemSnapshotContent.WorkspaceSummary.makeEntityKey(
+            accountHash: "096ef27f70ecc78e",
+            bindingTag: "1111111122222222",
+            workspaceJid: "web:main"
+        )
+        #expect(entityKeyA.hasPrefix("w:096ef27f:cf4c4732:"))
+        #expect(entityKeyA.count == "w:".count + 8 + 1 + 8 + 1 + 12)
+        #expect(entityKeyA != entityKeyB)
+
+        let content = HCSystemSnapshotContent(
+            accountHash: "096ef27f70ecc78e",
+            bindingTag: "cf4c4732fd3b8f8a",
+            privacyGeneration: 3,
+            connectionStatus: .connected,
+            running: 2,
+            pending: 1,
+            workspaces: [.init(entityKey: entityKeyA, jid: "web:main", name: "Main Workspace", runningCount: 2, pendingCount: 1)],
+            pendingItems: [.init(id: "wi-1", kind: "approval", title: "Approve PR", workspaceName: "Main", workspaceEntityKey: entityKeyA, deepLink: "https://evil.example/steal")],
+            activeTasks: [.init(id: "t-1", kind: "working", title: String(repeating: "测", count: 40), workspaceName: "Main", workspaceEntityKey: entityKeyA, workflowPhase: "Verify", progressDone: 2, progressTotal: 5, deepLink: "happyclaw://pending", isBackground: true)],
+            redactionState: .none
+        )
+        let snap = HCSystemSnapshot(
+            statusUpdatedAt: statusAt,
+            activityUpdatedAt: activityAt,
+            persistedAt: persistedAt,
+            content: content
+        )
+        try store.write(snap)
+
+        let loaded = try store.read()
+        #expect(loaded.schemaVersion == 2)
+        #expect(loaded.statusUpdatedAt == statusAt)
+        #expect(loaded.activityUpdatedAt == activityAt)
+        #expect(loaded.persistedAt == persistedAt)
+        #expect(loaded.pendingItems.first?.deepLink == HCSystemSnapshot.fallbackDeepLink)
+        #expect((loaded.activeTasks.first?.title.utf8.count ?? 999) <= HCSystemSnapshot.maxDisplayTextUTF8Bytes)
+        #expect(store.readForDisplay() == loaded)
+
+        // Unknown redactionState fails closed to .locked.
+        let unknownRedactionJSON = Data(#"{"updatedAt":1000,"running":1,"pending":0,"redactionState":"future_secret_mode"}"#.utf8)
+        let failClosed = try JSONDecoder().decode(HCSystemSnapshot.self, from: unknownRedactionJSON)
+        #expect(failClosed.redactionState == .locked)
+        #expect(failClosed.redactWhenLocked == true)
+
+        // Oversized snapshot file (> 65_536 B) throws fileTooLarge on read() and nil on readForDisplay().
+        let oversized = Data(repeating: 0x20, count: HCSystemSnapshotStore.maxReadBytes + 1)
+        try oversized.write(to: store.snapshotFileURL)
+        #expect(throws: HCSystemSnapshotStore.SnapshotReadError.fileTooLarge(limit: HCSystemSnapshotStore.maxReadBytes)) {
+            try store.read()
+        }
+        #expect(store.readForDisplay() == nil)
     }
 }

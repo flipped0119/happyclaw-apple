@@ -41,6 +41,7 @@ struct SocketEventProjector {
         case .channelAccountStatus, .backgroundTasksUpdated:
             // 渠道状态只在 Web 查看；保持兼容解码，但不触发原生管理页请求。
             break
+        case .fleetSnapshot: break
 
         case let .connected(resuming):
             store.recentWebSocketMessageIdsBySessionKey = [:]
