@@ -233,7 +233,7 @@ private struct HCSystemSnapshotObserver: View {
         Color.clear
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
-            .task(id: store.systemSnapshot) {
+            .task(id: SystemIntegrationCoordinator.systemSnapshotContent(for: store)) {
                 let scope = store.taskScope
                 do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
                 guard scope.isActive else { return }

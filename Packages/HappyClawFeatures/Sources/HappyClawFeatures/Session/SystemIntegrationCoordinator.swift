@@ -9,65 +9,450 @@ import WidgetKit
 
 @MainActor
 enum SystemIntegrationCoordinator {
-    static func systemSnapshot(for store: AppStore) -> HCSystemSnapshot {
-        guard case .connected = store.connectionState else { return HCSystemSnapshot(updatedAt: .distantPast) }
+    static let statusWidgetKind = "HappyClawStatus"
+    static let activityWidgetKind = "HappyClawActivity"
+    static let freshnessRepublishInterval: TimeInterval = 600
+
+    /// Per-store snapshot freshness, privacy generation, and write-generation metadata stored outside
+    /// frozen `AppStore` (RFC-0002 §4.1).
+    @MainActor
+    private final class SnapshotMetadataEntry {
+        weak var store: AppStore?
+        var statusUpdatedAt: Date?
+        var activityUpdatedAt: Date?
+        var lastPersistedAt: Date?
+        var writeGeneration: UInt64 = 0
+        var lastStatusHash: Int?
+        var lastActivityHash: Int?
+
+        init(store: AppStore) {
+            self.store = store
+        }
+    }
+
+    private static var snapshotMetadataByStore: [ObjectIdentifier: SnapshotMetadataEntry] = [:]
+
+    private static func metadata(for store: AppStore, create: Bool = true) -> SnapshotMetadataEntry? {
+        let deadKeys = snapshotMetadataByStore.compactMap { $0.value.store == nil ? $0.key : nil }
+        for key in deadKeys {
+            snapshotMetadataByStore.removeValue(forKey: key)
+        }
+        let key = ObjectIdentifier(store)
+        if let existing = snapshotMetadataByStore[key] {
+            return existing
+        }
+        guard create else { return nil }
+        let created = SnapshotMetadataEntry(store: store)
+        snapshotMetadataByStore[key] = created
+        return created
+    }
+
+    static func currentFreshnessTimestamps(for store: AppStore) -> (statusUpdatedAt: Date?, activityUpdatedAt: Date?, persistedAt: Date?) {
+        let entry = metadata(for: store, create: false)
+        return (entry?.statusUpdatedAt, entry?.activityUpdatedAt, entry?.lastPersistedAt)
+    }
+
+    static func resetSnapshotMetadata(for store: AppStore) {
+        snapshotMetadataByStore.removeValue(forKey: ObjectIdentifier(store))
+    }
+
+    static func noteStatusFreshness(for store: AppStore, at date: Date) {
+        metadata(for: store)?.statusUpdatedAt = date
+    }
+
+    static func noteActivityFreshness(for store: AppStore, at date: Date) {
+        metadata(for: store)?.activityUpdatedAt = date
+    }
+
+    /// Advances domain-specific freshness timestamps ONLY for domains that achieved a real fresh
+    /// server fetch, and triggers a snapshot republish whenever the last disk write is >= 10 minutes
+    /// old (or on first fresh sync) so widget `staleAt` resets accurately (RFC-0002 §4.1).
+    static func refreshSnapshotFreshness(
+        for store: AppStore,
+        statusFresh: Bool,
+        activityFresh: Bool,
+        at now: Date,
+        appLock: AppLockCoordinator = .shared,
+        snapshotStoreProvider: () -> HCSystemSnapshotStore? = HCSystemSnapshotStore.configured,
+        reloadWidgetKinds: (@MainActor (Set<String>) -> Void)? = nil
+    ) {
+        guard statusFresh || activityFresh else { return }
+        guard let entry = metadata(for: store) else { return }
+        if statusFresh { entry.statusUpdatedAt = now }
+        if activityFresh { entry.activityUpdatedAt = now }
+        let shouldRepublish: Bool = {
+            guard let lastPersisted = entry.lastPersistedAt else { return true }
+            let elapsed = now.timeIntervalSinceReferenceDate - lastPersisted.timeIntervalSinceReferenceDate
+            return elapsed < 0 || elapsed >= freshnessRepublishInterval
+        }()
+        guard shouldRepublish else { return }
+        publishSystemSnapshot(
+            for: store,
+            appLock: appLock,
+            snapshotStoreProvider: snapshotStoreProvider,
+            reloadWidgetTimelines: nil,
+            reloadWidgetKinds: reloadWidgetKinds
+        )
+    }
+
+    /// Pure, timestamp-free semantic snapshot content used as the stable `.task(id:)` debounce key
+    /// in `HappyClawRootView` (RFC-0002 §4.1).
+    static func systemSnapshotContent(
+        for store: AppStore,
+        appLock: AppLockCoordinator = .shared
+    ) -> HCSystemSnapshotContent {
+        let policyCoordinator = store.accountSession?.devicePolicyCoordinator as? APNsDevicePolicyCoordinator
+        let identity = policyCoordinator?.currentBindingIdentity
+        let resolvedAccountHash: String? = {
+            if let boundHash = identity?.accountHash, !boundHash.isEmpty {
+                return boundHash
+            }
+            let rawServer = store.accountSession?.serverURL.isEmpty == false
+                ? (store.accountSession?.serverURL ?? store.serverURLString)
+                : store.serverURLString
+            let normalized = ServerURLPolicy.normalize(rawServer)
+            guard !normalized.isEmpty,
+                  let userId = store.currentUser?.id.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !userId.isEmpty else {
+                return nil
+            }
+            return APNsIdentityHashing.accountHash(normalizedServerURL: normalized, userId: userId)
+        }()
+        let resolvedBindingTag = identity?.bindingTag
+        let privacyGeneration = policyCoordinator?.localPrivacyGeneration ?? 0
+
+        let connectionStatus: HCSystemSnapshotContent.ConnectionStatus = {
+            switch store.connectionState {
+            case .connected: return .connected
+            case .authenticating: return .connecting
+            case .signedOut: return .signedOut
+            }
+        }()
+
+        guard case .connected = store.connectionState else {
+            return HCSystemSnapshotContent(
+                accountHash: resolvedAccountHash,
+                bindingTag: resolvedBindingTag,
+                privacyGeneration: privacyGeneration,
+                connectionStatus: connectionStatus,
+                redactionState: (appLock.isLocked || appLock.isEnabled) ? .locked : .none
+            )
+        }
+
+        let redactionState: HCSystemSnapshotContent.RedactionState = {
+            if appLock.isLocked || appLock.isEnabled {
+                return .locked
+            }
+            if let policyCoordinator, !policyCoordinator.canPublishPlaintext() {
+                return .privacyPolicy
+            }
+            return .none
+        }()
+
         let runningSessions = store.workspaces.reduce(0) { total, ws in
             total + (store.sessionsByWorkspace[ws.jid] ?? []).filter {
                 store.isSessionRunning(workspaceJid: ws.jid, sessionId: $0.id)
             }.count
         }
-        let runningDelegations = store.sharedData.workItemsStore.itemsByWorkspace.values.joined().filter {
+        let openDelegations = store.sharedData.workItemsStore.itemsByWorkspace.values.joined().filter {
             $0.isDelegated && $0.isOpen && $0.stage != "failed" && $0.stage != "ready"
-        }.count
-        // The former activity rows tracked at most six delegated items.
-        let running = runningSessions + min(runningDelegations, 6)
-        let recent = store.workspaces.flatMap { ws in
-            (store.sessionsByWorkspace[ws.jid] ?? []).map { session in
-                (session.lastActiveAt ?? session.createdAt, HCSystemSnapshot.RecentSession(
-                    workspace: ws.jid, workspaceName: ws.name, session: session.id, name: session.name))
+        }
+        let running = runningSessions + min(openDelegations.count, 6)
+        let pendingItemsList = store.inboxItems.filter { $0.kind != .running }
+        let pending = pendingItemsList.count
+
+        let shouldStrip = redactionState != .none
+        let recent: [HCSystemSnapshot.RecentSession]
+        let workspaceSummaries: [HCSystemSnapshotContent.WorkspaceSummary]
+        let pendingSummaries: [HCSystemSnapshotContent.PendingItemSummary]
+        let activeTaskSummaries: [HCSystemSnapshotContent.ActiveTaskSummary]
+
+        if shouldStrip {
+            recent = []
+            workspaceSummaries = []
+            pendingSummaries = []
+            activeTaskSummaries = []
+        } else {
+            recent = store.workspaces.flatMap { ws in
+                (store.sessionsByWorkspace[ws.jid] ?? []).map { session in
+                    (session.lastActiveAt ?? session.createdAt, HCSystemSnapshot.RecentSession(
+                        workspace: ws.jid, workspaceName: ws.name, session: session.id, name: session.name))
+                }
+            }.sorted { $0.0 > $1.0 }.prefix(HCSystemSnapshotContent.maxRecentCount).map(\.1)
+
+            let workspaceNameByJid = Dictionary(
+                store.workspaces.map { ($0.jid, $0.name) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            let entityKeyByJid: [String: String] = {
+                guard let acc = resolvedAccountHash, !acc.isEmpty,
+                      let bind = resolvedBindingTag, !bind.isEmpty else {
+                    return [:]
+                }
+                return Dictionary(
+                    store.workspaces.map {
+                        ($0.jid, HCSystemSnapshotContent.WorkspaceSummary.makeEntityKey(
+                            accountHash: acc,
+                            bindingTag: bind,
+                            workspaceJid: $0.jid
+                        ))
+                    },
+                    uniquingKeysWith: { _, latest in latest }
+                )
+            }()
+
+            let workItemWorkspaceById = Dictionary(
+                store.sharedData.workItemsStore.items.compactMap { item -> (String, String)? in
+                    guard let jid = item.workspaceJid, !jid.isEmpty else { return nil }
+                    return (item.id, jid)
+                },
+                uniquingKeysWith: { _, latest in latest }
+            )
+
+            workspaceSummaries = store.workspaces.prefix(HCSystemSnapshotContent.maxWorkspaceCount).map { ws in
+                let wsRunning = (store.sessionsByWorkspace[ws.jid] ?? []).filter {
+                    store.isSessionRunning(workspaceJid: ws.jid, sessionId: $0.id)
+                }.count
+                let wsPending = pendingItemsList.filter { item in
+                    switch item.target {
+                    case let .session(key): return SessionAddress.split(key).workspaceJid == ws.jid
+                    case let .workItem(workItemId): return workItemWorkspaceById[workItemId] == ws.jid
+                    case .automation: return item.subtitle.contains(ws.name)
+                    }
+                }.count
+                let key = entityKeyByJid[ws.jid] ?? HCSystemSnapshotContent.WorkspaceSummary.makeEntityKey(
+                    accountHash: resolvedAccountHash ?? "00000000", bindingTag: resolvedBindingTag ?? "00000000", workspaceJid: ws.jid
+                )
+                return HCSystemSnapshotContent.WorkspaceSummary(
+                    entityKey: key, jid: ws.jid, name: ws.name, runningCount: wsRunning, pendingCount: wsPending
+                )
             }
-        }.sorted { $0.0 > $1.0 }.prefix(5).map(\.1)
-        return HCSystemSnapshot(updatedAt: .distantPast, running: running, pending: store.pendingInboxCount, recent: recent)
+
+            pendingSummaries = pendingItemsList.prefix(HCSystemSnapshotContent.maxPendingItemCount).map { item in
+                let kindLabel: String = switch item.kind {
+                case .question: "question"
+                case .approval: "approval"
+                case .failure: "failed"
+                case .running: "working"
+                }
+                let wsJid: String?
+                let deepLink: String
+                switch item.target {
+                case let .workItem(workItemId):
+                    wsJid = workItemWorkspaceById[workItemId]
+                    deepLink = "happyclaw://work-item?id=\(workItemId)"
+                case let .session(key):
+                    let (jid, sid) = SessionAddress.split(key)
+                    wsJid = jid
+                    if let sid, !sid.isEmpty {
+                        deepLink = "happyclaw://session?workspace=\(jid)&id=\(sid)"
+                    } else {
+                        deepLink = HCSystemSnapshot.fallbackDeepLink
+                    }
+                case .automation:
+                    wsJid = nil
+                    deepLink = HCSystemSnapshot.fallbackDeepLink
+                }
+                return HCSystemSnapshotContent.PendingItemSummary(
+                    id: item.id, kind: kindLabel, title: item.title,
+                    workspaceName: wsJid.flatMap { workspaceNameByJid[$0] } ?? item.subtitle,
+                    workspaceEntityKey: wsJid.flatMap { entityKeyByJid[$0] }, deepLink: deepLink
+                )
+            }
+
+            var tasks: [HCSystemSnapshotContent.ActiveTaskSummary] = []
+            for ws in store.workspaces {
+                for session in store.sessionsByWorkspace[ws.jid] ?? []
+                where store.isSessionRunning(workspaceJid: ws.jid, sessionId: session.id) {
+                    let key = SessionAddress.runtimeJid(workspaceJid: ws.jid, sessionId: session.id)
+                    let activeWorkflow = store.reducerBySessionKey[key]?.workflowRuns.last
+                    tasks.append(HCSystemSnapshotContent.ActiveTaskSummary(
+                        id: "sess:\(key)", kind: "working", title: session.name, subtitle: activeWorkflow?.summary,
+                        workspaceName: ws.name, workspaceEntityKey: entityKeyByJid[ws.jid],
+                        workflowPhase: activeWorkflow?.phases.last?.title ?? activeWorkflow?.status,
+                        deepLink: "happyclaw://session?workspace=\(ws.jid)&id=\(session.id)", isBackground: false
+                    ))
+                }
+            }
+            for item in openDelegations {
+                let wsJid = item.workspaceJid ?? ""
+                tasks.append(HCSystemSnapshotContent.ActiveTaskSummary(
+                    id: "wi:\(item.id)", kind: item.stage == "blocked" ? "blocked" : "working",
+                    title: item.title, subtitle: item.stage,
+                    workspaceName: workspaceNameByJid[wsJid] ?? wsJid, workspaceEntityKey: entityKeyByJid[wsJid],
+                    deepLink: "happyclaw://work-item?id=\(item.id)", isBackground: true
+                ))
+            }
+            activeTaskSummaries = Array(tasks.prefix(HCSystemSnapshotContent.maxActiveTaskCount))
+        }
+
+        return HCSystemSnapshotContent(
+            accountHash: resolvedAccountHash,
+            bindingTag: resolvedBindingTag,
+            privacyGeneration: privacyGeneration,
+            connectionStatus: connectionStatus,
+            running: running,
+            pending: pending,
+            recent: recent,
+            workspaces: workspaceSummaries,
+            pendingItems: pendingSummaries,
+            activeTasks: activeTaskSummaries,
+            redactionState: redactionState
+        )
+    }
+
+    static func systemSnapshot(for store: AppStore) -> HCSystemSnapshot {
+        guard case .connected = store.connectionState else { return HCSystemSnapshot(updatedAt: .distantPast) }
+        let content = systemSnapshotContent(for: store)
+        let entry = metadata(for: store, create: false)
+        return HCSystemSnapshot(
+            updatedAt: .distantPast,
+            statusUpdatedAt: entry?.statusUpdatedAt,
+            activityUpdatedAt: entry?.activityUpdatedAt,
+            persistedAt: entry?.lastPersistedAt,
+            content: content
+        )
     }
 
     /// Debounced publication is driven by model changes, not a foreground polling timer.
+    /// Enforces `writeGeneration` guards, `privacy-gate.json` synchronization with ENOSPC unlink
+    /// fallback, and per-`kind` targeted timeline reloads (`HappyClawStatus` / `HappyClawActivity`).
     static func publishSystemSnapshot(
         for store: AppStore,
         appLock: AppLockCoordinator = .shared,
         snapshotStoreProvider: () -> HCSystemSnapshotStore? = HCSystemSnapshotStore.configured,
-        reloadWidgetTimelines: (@MainActor () -> Void)? = nil
+        reloadWidgetTimelines: (@MainActor () -> Void)? = nil,
+        reloadWidgetKinds: (@MainActor (Set<String>) -> Void)? = nil
     ) {
         guard store.persistsSessionState, let snapshotStore = snapshotStoreProvider() else { return }
-        let snapshot = AppLockSecurityBridge.makePersistedSnapshot(base: systemSnapshot(for: store), appLock: appLock)
+        guard let entry = metadata(for: store) else { return }
+        entry.writeGeneration &+= 1
+        let expectedWriteGen = entry.writeGeneration
+
+        let policyCoordinator = store.accountSession?.devicePolicyCoordinator as? APNsDevicePolicyCoordinator
+        let content = systemSnapshotContent(for: store, appLock: appLock)
+        let base = HCSystemSnapshot(
+            updatedAt: .distantPast,
+            statusUpdatedAt: entry.statusUpdatedAt,
+            activityUpdatedAt: entry.activityUpdatedAt,
+            persistedAt: entry.lastPersistedAt,
+            content: content
+        )
+        let forcePolicyRedaction = policyCoordinator.map { !$0.canPublishPlaintext() } ?? false
+        let nowDate = store.now()
+        let snapshot = AppLockSecurityBridge.makePersistedSnapshot(
+            base: base,
+            appLock: appLock,
+            now: nowDate,
+            privacyGeneration: policyCoordinator?.localPrivacyGeneration ?? content.privacyGeneration,
+            forcePrivacyPolicyRedaction: forcePolicyRedaction
+        )
+
+        guard entry.writeGeneration == expectedWriteGen else { return }
         do {
             try snapshotStore.write(snapshot)
-            if let reloadWidgetTimelines {
+            entry.lastPersistedAt = nowDate
+
+            let changedKinds = computeChangedWidgetKinds(snapshot: snapshot, entry: entry)
+            if let reloadWidgetKinds {
+                if !changedKinds.isEmpty {
+                    reloadWidgetKinds(changedKinds)
+                }
+            } else if let reloadWidgetTimelines {
                 reloadWidgetTimelines()
             } else {
-                defaultReloadWidgetTimelines()
+                defaultReloadWidgetTimelines(kinds: changedKinds.isEmpty ? [statusWidgetKind, activityWidgetKind] : changedKinds)
             }
-        } catch { store.showToast("小组件更新失败：\(error.localizedDescription)") }
+        } catch {
+            // Fail closed on write error when tightening privacy (RFC-0002 §2.5 / §4.1).
+            if snapshot.redactWhenLocked || snapshot.redactionState != .none {
+                let gateCache = policyCoordinator?.privacyGateCache ?? HCFleetLocalPrivacyGateCache(directory: snapshotStore.directory)
+                gateCache.unlinkAllSensitiveFiles(in: snapshotStore.directory)
+            }
+            store.showToast("小组件更新失败：\(error.localizedDescription)")
+        }
     }
 
     static func publishEmptySystemSnapshot(
         for store: AppStore,
         snapshotStoreProvider: () -> HCSystemSnapshotStore? = HCSystemSnapshotStore.configured,
-        reloadWidgetTimelines: (@MainActor () -> Void)? = nil
+        reloadWidgetTimelines: (@MainActor () -> Void)? = nil,
+        reloadWidgetKinds: (@MainActor (Set<String>) -> Void)? = nil
     ) {
         guard let snapshotStore = snapshotStoreProvider() else { return }
+        if let entry = metadata(for: store) {
+            entry.writeGeneration &+= 1
+            entry.statusUpdatedAt = nil
+            entry.activityUpdatedAt = nil
+            entry.lastPersistedAt = nil
+            entry.lastStatusHash = nil
+            entry.lastActivityHash = nil
+        }
+        let gateCache = (store.accountSession?.devicePolicyCoordinator as? APNsDevicePolicyCoordinator)?.privacyGateCache
+            ?? HCFleetLocalPrivacyGateCache(directory: snapshotStore.directory)
+        gateCache.unlinkAllSensitiveFiles(in: snapshotStore.directory)
         do {
             try snapshotStore.write(HCSystemSnapshot())
-            if let reloadWidgetTimelines {
+            if let reloadWidgetKinds {
+                reloadWidgetKinds([statusWidgetKind, activityWidgetKind])
+            } else if let reloadWidgetTimelines {
                 reloadWidgetTimelines()
             } else {
-                defaultReloadWidgetTimelines()
+                defaultReloadWidgetTimelines(kinds: [statusWidgetKind, activityWidgetKind])
             }
         } catch { store.showToast("小组件清理失败：\(error.localizedDescription)") }
     }
 
-    private static func defaultReloadWidgetTimelines() {
+    private static func computeChangedWidgetKinds(
+        snapshot: HCSystemSnapshot,
+        entry: SnapshotMetadataEntry
+    ) -> Set<String> {
+        let statusStaleBucket = snapshot.statusUpdatedAt.map { Int($0.timeIntervalSince1970 / 600) } ?? -1
+        var statusHasher = Hasher()
+        statusHasher.combine(snapshot.accountHash)
+        statusHasher.combine(snapshot.bindingTag)
+        statusHasher.combine(snapshot.privacyGeneration)
+        statusHasher.combine(snapshot.connectionStatus)
+        statusHasher.combine(snapshot.redactionState)
+        statusHasher.combine(snapshot.redactWhenLocked)
+        statusHasher.combine(snapshot.running)
+        statusHasher.combine(snapshot.pending)
+        statusHasher.combine(snapshot.recent)
+        statusHasher.combine(snapshot.workspaces)
+        statusHasher.combine(snapshot.pendingItems)
+        statusHasher.combine(statusStaleBucket)
+        let statusHash = statusHasher.finalize()
+
+        let activityStaleBucket = snapshot.activityUpdatedAt.map { Int($0.timeIntervalSince1970 / 600) } ?? -1
+        var activityHasher = Hasher()
+        activityHasher.combine(snapshot.accountHash)
+        activityHasher.combine(snapshot.bindingTag)
+        activityHasher.combine(snapshot.privacyGeneration)
+        activityHasher.combine(snapshot.connectionStatus)
+        activityHasher.combine(snapshot.redactionState)
+        activityHasher.combine(snapshot.redactWhenLocked)
+        activityHasher.combine(snapshot.running)
+        activityHasher.combine(snapshot.activeTasks)
+        activityHasher.combine(activityStaleBucket)
+        let activityHash = activityHasher.finalize()
+
+        var changed: Set<String> = []
+        if entry.lastStatusHash != statusHash {
+            entry.lastStatusHash = statusHash
+            changed.insert(statusWidgetKind)
+        }
+        if entry.lastActivityHash != activityHash {
+            entry.lastActivityHash = activityHash
+            changed.insert(activityWidgetKind)
+        }
+        return changed
+    }
+
+    private static func defaultReloadWidgetTimelines(kinds: Set<String>) {
         #if canImport(UIKit) && canImport(WidgetKit)
-        WidgetCenter.shared.reloadTimelines(ofKind: "HappyClawStatus")
+        for kind in kinds {
+            WidgetCenter.shared.reloadTimelines(ofKind: kind)
+        }
         #endif
     }
 

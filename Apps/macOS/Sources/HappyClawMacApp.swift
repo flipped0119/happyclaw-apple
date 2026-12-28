@@ -9,10 +9,39 @@ import HappyClawFeatureSupport
 #if os(macOS)
 import AppKit
 
+/// macOS AppDelegate wiring APNs remote notification token callbacks into `APNsPushCenter.shared`
+/// when `HAPPYCLAW_MAC_APNS=YES` is enabled for signed macOS TestFlight builds (RFC-0002 §4.3).
+final class HappyClawMacAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            APNsPushCenter.shared.configureNotificationCenterDelegate()
+        }
+    }
+
+    func application(
+        _ application: NSApplication,
+        didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+    ) {
+        Task { @MainActor in
+            APNsPushCenter.shared.handleRegisteredDeviceToken(deviceToken)
+        }
+    }
+
+    func application(
+        _ application: NSApplication,
+        didFailToRegisterForRemoteNotificationsWithError error: any Error
+    ) {
+        Task { @MainActor in
+            APNsPushCenter.shared.handleRegistrationError(error)
+        }
+    }
+}
+
 /// Native macOS (Tahoe 26+) multi-window + MenuBarExtra client shell sharing the
 /// SwiftPM layers (`HappyClawKit` / `HappyClawCore` / `HappyClawSession` / `HappyClawDesignSystem` / `HappyClawFeatures`).
 @main
 struct HappyClawMacApp: App {
+    @NSApplicationDelegateAdaptor(HappyClawMacAppDelegate.self) private var appDelegate
     @State private var environment: AppEnvironment
 
     init() {

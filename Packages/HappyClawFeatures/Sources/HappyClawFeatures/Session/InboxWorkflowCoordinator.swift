@@ -96,37 +96,110 @@ enum InboxWorkflowCoordinator {
         skipMessageSessionKeys: Set<String> = [],
         store: AppStore
     ) async {
-        let scope = store.taskScope
-        guard store.apiClient != nil else { return }
-        // A request that arrives mid-refresh used to be dropped and its change lost until the next
-        // trigger. It now leaves one pending follow-up, so a burst of triggers costs exactly one more pass.
-        guard !store.isRefreshingInbox else { store.inboxRefreshPending = true; return }
-        store.isRefreshingInbox = true
-        defer { if !scope.isClosed { store.isRefreshingInbox = false } }
-        await performInboxRefresh(skipWorkspacesRefresh: skipWorkspacesRefresh, skipMessageSessionKeys: skipMessageSessionKeys, store: store)
-        while store.inboxRefreshPending, scope.isActive, store.apiClient != nil {
-            store.inboxRefreshPending = false
-            await performInboxRefresh(skipWorkspacesRefresh: false, skipMessageSessionKeys: [], store: store)
-        }
+        _ = await refreshInboxWithOutcome(
+            skipWorkspacesRefresh: skipWorkspacesRefresh,
+            skipMessageSessionKeys: skipMessageSessionKeys,
+            store: store
+        )
     }
 
-    private static func performInboxRefresh(skipWorkspacesRefresh: Bool, skipMessageSessionKeys: Set<String>, store: AppStore) async {
+    /// Structured-outcome inbox refresh bypassing the `Void` `AppStore.refreshInbox` wrapper so
+    /// `AppResumeController` and `SystemIntegrationCoordinator` only advance `statusUpdatedAt`
+    /// on genuine full-fresh server fetches (RFC-0002 §4.1).
+    static func refreshInboxWithOutcome(
+        skipWorkspacesRefresh: Bool = false,
+        skipMessageSessionKeys: Set<String> = [],
+        store: AppStore
+    ) async -> HCRefreshOutcome {
         let scope = store.taskScope
-        if !skipWorkspacesRefresh {
-            await store.refreshWorkspaces()
-            guard scope.isActive else { return }
+        guard scope.isActive, !Task.isCancelled else { return .cancelled }
+        guard store.apiClient != nil else { return .failed }
+        // A request that arrives mid-refresh leaves one pending follow-up so bursts cost one extra pass.
+        guard !store.isRefreshingInbox else {
+            store.inboxRefreshPending = true
+            return .reusedCache
         }
+        store.isRefreshingInbox = true
+        defer { if !scope.isClosed { store.isRefreshingInbox = false } }
+        var finalOutcome = await performInboxRefreshWithOutcome(
+            skipWorkspacesRefresh: skipWorkspacesRefresh,
+            skipMessageSessionKeys: skipMessageSessionKeys,
+            store: store
+        )
+        while store.inboxRefreshPending, scope.isActive, !Task.isCancelled, store.apiClient != nil {
+            store.inboxRefreshPending = false
+            finalOutcome = await performInboxRefreshWithOutcome(
+                skipWorkspacesRefresh: false,
+                skipMessageSessionKeys: [],
+                store: store
+            )
+        }
+        return finalOutcome
+    }
+
+    private static func performInboxRefreshWithOutcome(
+        skipWorkspacesRefresh: Bool,
+        skipMessageSessionKeys: Set<String>,
+        store: AppStore
+    ) async -> HCRefreshOutcome {
+        let scope = store.taskScope
+        guard scope.isActive, !Task.isCancelled else { return .cancelled }
+        var hadSuccess = false
+        var hadFailure = false
+
+        if !skipWorkspacesRefresh {
+            let errorBefore = store.chatError
+            store.chatError = nil
+            await store.refreshWorkspaces()
+            guard scope.isActive, !Task.isCancelled else { return .cancelled }
+            if store.chatError != nil {
+                hadFailure = true
+            } else {
+                if errorBefore != nil { store.chatError = errorBefore }
+                hadSuccess = true
+            }
+        }
+
         await store.loadAutomationsAndWorkItemsIfNeeded(force: true)
-        guard scope.isActive else { return }
+        guard scope.isActive, !Task.isCancelled else { return .cancelled }
         let ledger = store.sharedData.automationsStore
+        if ledger.overviewError != nil || store.domainErrors[PlatformDomainKey.workItems] != nil {
+            hadFailure = true
+        } else {
+            hadSuccess = true
+        }
+
         let access = AutomationAccess(store: store)
         for automation in ledger.items {
             await ledger.loadRuns(id: automation.id, access: access)
-            guard scope.isActive else { return }
+            guard scope.isActive, !Task.isCancelled else { return .cancelled }
         }
-        await store.refreshInboxQuestions(skipSessionKeys: skipMessageSessionKeys)
-        guard scope.isActive else { return }
+
+        let questionsOutcome = await store.refreshInboxQuestionsWithOutcome(skipSessionKeys: skipMessageSessionKeys)
+        guard scope.isActive, !Task.isCancelled else { return .cancelled }
+        switch questionsOutcome {
+        case .fetchedFresh, .coalescedFresh:
+            hadSuccess = true
+        case .partialFailure:
+            hadSuccess = true
+            hadFailure = true
+        case .failed:
+            hadFailure = true
+        case .cancelled:
+            return .cancelled
+        case .reusedCache:
+            break
+        }
+
         updateLocalBadge(count: pendingInboxCount(store: store), store: store)
+
+        if hadFailure {
+            return hadSuccess ? .partialFailure : .failed
+        }
+        if hadSuccess {
+            return .fetchedFresh
+        }
+        return .reusedCache
     }
 
     /// Process-level badge coordinator keyed by sink identity:
