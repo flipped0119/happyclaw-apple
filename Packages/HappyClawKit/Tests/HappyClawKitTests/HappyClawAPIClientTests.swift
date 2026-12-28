@@ -288,6 +288,9 @@ struct HappyClawAPIClientTests {
             if method == "DELETE" && path == "/api/groups/web:ios/sessions/sess-new" {
                 return self.jsonResponse(url: req.url!, status: 204, body: "")
             }
+            if method == "POST" && path == "/api/attachments/upload" {
+                return self.jsonResponse(url: req.url!, status: 404, body: "{}")
+            }
             if method == "POST" && path == "/api/messages" {
                 let bodyData: Data = {
                     if let direct = req.httpBody { return direct }

@@ -180,6 +180,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         let sessionId: String
         let task: Task<Void, Never>
         var interrupted: Bool = false
+        var partialText = ""
     }
 
     struct ModelOverrideState {
@@ -223,6 +224,10 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         var streamId: String = "demo-stream-1"
         var wsReplayBuffer: [BufferedFrame] = []
         var wsConnections: [UUID: DemoEventConnection] = [:]
+        var uploadChunks: [String: Data] = [:]
+        var attachmentBytes: [String: (Data, String)] = [:]
+        var workspaceBytes: [String: (Data, String)] = [:]
+        var activeChats: [UUID: String] = [:]
         var activeTurns: [String: ActiveTurnState] = [:]
         var dedupMessageByClientId: [String: (content: String, messageId: String, timestamp: String)] = [:]
         var liveResumeCount: Int = 0

@@ -1,0 +1,191 @@
+import Foundation
+import HappyClawCore
+@testable import HappyClawFeatures
+import HappyClawKit
+import HappyClawSession
+import Testing
+
+private actor SessionWire: EventTransportConnection {
+    let controls = AsyncStream<String>.makeStream()
+    let inbox = AsyncStream<EventTransportFrame>.makeStream()
+    private(set) var requests: [URLRequest] = []
+    let uploadStatus: Int
+
+    init(uploadStatus: Int) { self.uploadStatus = uploadStatus }
+    func open() {}
+    nonisolated func close() {
+        controls.continuation.finish()
+        inbox.continuation.finish()
+    }
+    func receive() async throws -> EventTransportFrame {
+        for await frame in inbox.stream { return frame }
+        throw CancellationError()
+    }
+    func sendText(_ text: String) { controls.continuation.yield(text) }
+
+    func respond(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+        requests.append(request)
+        let url = try #require(request.url)
+        let status: Int
+        let body: String
+        var headers = ["Content-Type": "application/json"]
+        if url.path.contains("/files/download/") {
+            let count = requests.filter { $0.url == url }.count
+            status = count == 2 ? 304 : 200
+            body = count == 1 ? "old" : count == 2 ? "" : "new"
+            headers["ETag"] = count < 3 ? "W/\"old\"" : "\"new\""
+        } else if url.path == "/api/attachments/guest.jpg" {
+            status = 404
+            body = #"{"error":"Unknown ref"}"#
+        } else if url.path == "/api/groups/w/messages/m/attachments/2/original" {
+            status = 200
+            headers["Content-Type"] = "image/jpeg"
+            body = "original"
+        } else if url.path == "/api/attachments/upload" {
+            status = uploadStatus
+            body = #"{"ref":"0123456789abcdef.png","mimeType":"image/png","name":"a.png","size":3}"#
+        } else {
+            status = 200
+            body = #"{"messageId":"m","timestamp":"2026-12-06T09:01:00Z","delivery":"started"}"#
+        }
+        return (Data(body.utf8), try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: headers)))
+    }
+}
+
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct TransportSyncTests {
+    private func withAccount(status: Int = 200,
+                             _ test: (AccountSession, SceneSession, SessionWire) async throws -> Void) async throws {
+        let suite = "transport-" + UUID().uuidString
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        let root = URL.temporaryDirectory.appending(component: suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let wire = SessionWire(uploadStatus: status)
+        let http = ClosureHTTPTransport { req in try await wire.respond(req) }
+        let env = AppEnvironment(keychain: InMemoryCredentialStore(), userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(), httpTransport: http,
+            eventTransport: ClosureEventTransport { _ in wire }, stateCacheDirectory: root,
+            localStoreRootDirectory: root, outboxDirectory: root, outboxRetryDelays: [],
+            isNetworkSatisfied: { true }, autoRestore: false, enableWebSocket: false,
+            registerAsActive: false, wireSystemServices: false)
+        let url = try #require(URL(string: "https://test.example"))
+        let (_, account) = env.replaceSession(reason: .switchAccount, state: .live, serverURL: url.absoluteString, username: "alice")
+        account.fileCacheBaseDirectory = root
+        let store = account.store
+        store.serverURLString = url.absoluteString
+        store.activateIdentity(serverURL: url.absoluteString, username: "alice")
+        store.apiClient = store.makeAPIClient(baseURL: url, sessionToken: "token")
+        store.connectionState = .connected(demo: false)
+        store.workspaces = [WorkspaceGroup(jid: "w", name: "Home", folder: "main", isHome: true, isMyHome: true)]
+        store.sessionsByWorkspace["w"] = ["a", "b"].map {
+            SessionInfo(id: $0, name: $0, status: "idle", createdAt: "2026-12-06T01:00:00Z")
+        }
+        let scene = env.makeSceneSession()
+        await scene.selectSession(workspaceJid: "w", sessionId: "a", loadContent: false)
+        do {
+            try await test(account, scene, wire)
+        } catch {
+            await account.closeAndWait(reason: .switchAccount)
+            throw error
+        }
+        await account.closeAndWait(reason: .switchAccount)
+    }
+
+    @Test func selectionAndResume() async throws {
+        try await withAccount { account, scene, wire in
+            let socket = HappyClawWebSocketClient(baseURL: try #require(URL(string: "https://test.example")),
+                sessionToken: "token", eventTransport: ClosureEventTransport { _ in wire })
+            account.store.wsClient = socket
+            await account.syncChatSelection()?.value
+            var stream = await socket.frames().makeAsyncIterator()
+            _ = await stream.next()
+            var controls = wire.controls.stream.makeAsyncIterator()
+            let key = "w#agent:b"
+            account.store.activeRunIdBySessionKey[key] = "run"
+            await scene.selectSession(workspaceJid: "w", sessionId: "b", loadContent: false)
+            for type in ["set_active_chat", "request_stream_snapshot"] {
+                let raw = try #require(await controls.next())
+                let frame = try JSONDecoder().decode([String: String].self, from: Data(raw.utf8))
+                #expect(frame == ["type": type, "chatJid": key])
+            }
+            var reducer = StreamTurnReducer()
+            reducer.start()
+            account.store.reducerBySessionKey[key] = reducer
+            await account.activeEventRouter.consume(socketFrame: .init(event: .resumed(replayed: 1, gap: false),
+                resumeAck: .init(afterSeq: 2, latestSeq: 3, replayed: 1, gap: false, streamId: "stream")))
+            #expect(account.store.reducerBySessionKey[key]?.isStreaming == true)
+            #expect(account.store.activeRunIdBySessionKey[key] == "run")
+            await socket.disconnect()
+        }
+    }
+
+    @Test func offlineSelectionRequestsSnapshotOnLosslessResume() async throws {
+        try await withAccount { account, scene, wire in
+            let socket = HappyClawWebSocketClient(baseURL: try #require(URL(string: "https://test.example")),
+                sessionToken: "token", eventTransport: ClosureEventTransport { _ in wire })
+            account.store.wsClient = socket
+            let key = "w#agent:b"
+            account.store.activeRunIdBySessionKey[key] = "run"
+            await scene.selectSession(workspaceJid: "w", sessionId: "b", loadContent: false)
+            // Drain selection while the transport is still closed.
+            await account.syncChatSelection()?.value
+            var stream = await socket.frames().makeAsyncIterator()
+            _ = await stream.next()
+            await account.activeEventRouter.consume(socketFrame: .init(event: .resumed(replayed: 0, gap: false),
+                resumeAck: .init(afterSeq: 2, latestSeq: 2, replayed: 0, gap: false, streamId: "stream")))
+            var controls = wire.controls.stream.makeAsyncIterator()
+            let raw = try #require(await controls.next())
+            let frame = try JSONDecoder().decode([String: String].self, from: Data(raw.utf8))
+            #expect(frame == ["type": "request_stream_snapshot", "chatJid": key])
+            await socket.disconnect()
+        }
+    }
+
+    @Test func guestOriginalFallsBackToMessage() async throws {
+        try await withAccount { account, _, wire in
+            let item = MessageAttachment(data: "dGh1bWI=", hasOriginal: true, ref: "guest.jpg")
+            let bytes = await loadOriginalAttachmentBytes(store: account.store, chatJid: "w", messageId: "m",
+                                                          index: 2, attachment: item)
+            #expect(bytes == Data("original".utf8))
+            let paths = await wire.requests.compactMap { $0.url?.path }.filter { $0.contains("/attachments/") }
+            #expect(paths == ["/api/attachments/guest.jpg", "/api/groups/w/messages/m/attachments/2/original"])
+        }
+    }
+
+    @Test func revalidationAndSignOut() async throws {
+        try await withAccount { account, _, wire in
+            let cache = try #require(account.fileETagCache)
+            for expected in ["old", "old", "new", "new"] {
+                let data = try await account.downloadWorkspaceFileCached(workspaceJid: "w", sessionId: "a", path: "doc")
+                #expect(data == Data(expected.utf8))
+            }
+            let requests = await wire.requests.filter { $0.url?.path.contains("/files/download/") == true }
+            let tags = requests.map { $0.value(forHTTPHeaderField: "If-None-Match") }
+            #expect(tags == [nil, "W/\"old\"", "W/\"old\"", "\"new\""])
+            #expect(FileManager.default.fileExists(atPath: cache.directory.path))
+            await account.closeAndWait(reason: .signOut())
+            #expect(!FileManager.default.fileExists(atPath: cache.directory.path))
+        }
+    }
+
+    @Test(arguments: [200, 404, 405]) func composer(status: Int) async throws {
+        try await withAccount(status: status) { _, scene, wire in
+            scene.composerText = "hello"
+            scene.composerAttachments = [.init(data: "QUFB", mimeType: "image/png", fileName: "a.png")]
+            let sent = await scene.sendCurrentDraft()
+            #expect(sent)
+            let requests = await wire.requests
+            #expect(requests.contains { $0.url?.path == "/api/attachments/upload" })
+            let body = try #require(requests.first { $0.url?.path == "/api/messages" }?.httpBody)
+            let json = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+            let item = try #require((json?["attachments"] as? [[String: Any]])?.first)
+            #expect(item["ref"] as? String == (status == 200 ? "0123456789abcdef.png" : nil))
+            #expect(item["data"] as? String == (status == 200 ? nil : "QUFB"))
+        }
+    }
+}

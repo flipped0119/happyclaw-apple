@@ -35,6 +35,17 @@ extension MarkdownImageStore {
         } else {
             sessionId = store.selectedSessionId.flatMap { $0.isEmpty ? nil : $0 }
         }
-        return WorkspaceContext(client: client, workspaceJid: workspaceJid, sessionId: sessionId)
+        let cachedDownload: WorkspaceContext.CachedDownload? = store.accountSession.map { session in
+            { workspaceJid, sessionId, path in
+                try await session.downloadWorkspaceFileCached(
+                    workspaceJid: workspaceJid, sessionId: sessionId, path: path)
+            }
+        }
+        return WorkspaceContext(
+            client: client,
+            workspaceJid: workspaceJid,
+            sessionId: sessionId,
+            cachedDownload: cachedDownload
+        )
     }
 }

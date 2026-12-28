@@ -6,6 +6,7 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
+import HappyClawSession
 
 #if canImport(UIKit)
 import UIKit
@@ -284,5 +285,17 @@ struct MessageShareCardContext: Identifiable {
         workspaceName = (scene?.selectedWorkspace ?? store.selectedWorkspace)?.name ?? "HappyClaw"
         sessionName = (scene?.selectedSession ?? store.selectedSession)?.name
         modelName = (scene?.activeModelSummary ?? store.activeModelSummary).model
+    }
+}
+
+extension HCShareableImageTransfer {
+    @MainActor
+    init(store: AppStore, chatJid: String, messageId: String, index: Int, attachment: MessageAttachment, suggestedName: String) {
+        let scope = store.taskScope
+        self.init(base64: attachment.data, mimeType: attachment.mimeType, suggestedName: suggestedName) { [weak store] in
+            guard let store, scope.isActive else { return nil }
+            return await loadOriginalAttachmentBytes(store: store, chatJid: chatJid, messageId: messageId,
+                                                     index: index, attachment: attachment)
+        }
     }
 }

@@ -101,11 +101,11 @@ struct MessageAttachmentsView: View {
             ZStack(alignment: .bottomTrailing) {
                 Group {
                     if fixedSquare {
-                        AttachmentBitmapView(attachment: item, contentMode: .fill)
+                        AttachmentBitmapView(attachment: item, account: store.accountSession, contentMode: .fill)
                             .frame(width: maxWidth, height: maxHeight)
                             .clipped()
                     } else {
-                        AttachmentBitmapView(attachment: item, contentMode: .fit, maxWidth: maxWidth, maxHeight: maxHeight)
+                        AttachmentBitmapView(attachment: item, account: store.accountSession, contentMode: .fit, maxWidth: maxWidth, maxHeight: maxHeight)
                     }
                 }
                 .clipShape(shape)
@@ -135,13 +135,9 @@ struct MessageAttachmentsView: View {
             Button {
                 HCHaptics.selection()
                 Task {
-                    let bytes: Data? = await {
-                        if item.hasOriginal == true,
-                           let orig = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: attachmentIndex) {
-                            return orig
-                        }
-                        return item.decodedData
-                    }()
+                    let original = await loadOriginalAttachmentBytes(store: store, chatJid: chatJid, messageId: messageId,
+                                                                     index: attachmentIndex, attachment: item)
+                    let bytes = original ?? item.decodedData
                     if let bytes, HCChatImageShareHelper.copyImageDataToPasteboard(bytes) {
                         HCHaptics.success()
                         store.showToast("已复制图片到剪贴板")
@@ -169,8 +165,7 @@ struct MessageAttachmentsView: View {
             // and isolates each message attachment by its own data + content-scoped name.
             ShareLink(
                 item: HCShareableImageTransfer(
-                    base64: item.data,
-                    mimeType: item.mimeType,
+                    store: store, chatJid: chatJid, messageId: messageId, index: attachmentIndex, attachment: item,
                     suggestedName: HCChatImageShareHelper.contentScopedFileName(
                         identity: "\(chatJid)#\(messageId)#\(attachmentIndex)",
                         ext: item.mimeType?.contains("png") == true ? "png" : "jpg"
@@ -219,7 +214,8 @@ struct ImageAttachmentLightboxView: View {
         if let originalRawData {
             return HCShareableImageTransfer(data: originalRawData, format: format, suggestedName: scoped)
         }
-        return HCShareableImageTransfer(base64: attachment.data, mimeType: attachment.mimeType, suggestedName: scoped)
+        return HCShareableImageTransfer(store: store, chatJid: chatJid, messageId: messageId,
+                                        index: attachmentIndex, attachment: attachment, suggestedName: scoped)
     }
 
     private var displayedImage: ChatBitmap? {
@@ -312,7 +308,7 @@ struct ImageAttachmentLightboxView: View {
                 return
             }
             if let thumbnail { thumbnailImage = thumbnail }
-            guard attachment.hasOriginal == true else {
+            guard attachment.hasOriginal == true || attachment.ref != nil else {
                 hasAttemptedLoad = true
                 return
             }
@@ -325,11 +321,8 @@ struct ImageAttachmentLightboxView: View {
                 isLoadingOriginal = false
                 hasAttemptedLoad = true
             }
-            if let data = await store.loadOriginalAttachment(
-                chatJid: chatJid,
-                messageId: messageId,
-                index: attachmentIndex
-            ) {
+            if let data = await loadOriginalAttachmentBytes(store: store, chatJid: chatJid, messageId: messageId,
+                                                            index: attachmentIndex, attachment: attachment) {
                 let bitmap = await OffMainWork.run(priority: .userInitiated) {
                     // Hash/decode away from the main actor; the stable lookup key restores cache hits.
                     let digest = HCHex.lowercase(SHA256.hash(data: data))
@@ -465,6 +458,7 @@ struct CameraImagePickerSheet: UIViewControllerRepresentable {
 
 struct AttachmentBitmapView: View {
     let attachment: MessageAttachment
+    var account: AccountSession? = nil
     var contentMode: ContentMode = .fill
     var maxWidth: CGFloat? = nil
     var maxHeight: CGFloat? = nil
@@ -493,6 +487,15 @@ struct AttachmentBitmapView: View {
                     .overlay(Image(systemName: "photo").foregroundStyle(.secondary))
             }
         }.task(id: attachment.contentDigest) {
+            if attachment.data.isEmpty, let ref = attachment.ref {
+                bitmap = nil
+                guard let data = try? await account?.fetchAttachmentRefCached(ref) else { return }
+                let image = await OffMainWork.run(priority: .userInitiated) {
+                    ChatImageCodec.bitmap(from: data, cacheKey: nil, maxDimension: 1600)
+                }
+                if !Task.isCancelled { bitmap = image }
+                return
+            }
             if bitmap == nil, let hit = ChatImageCodec.cachedAttachmentBitmap(attachment) { bitmap = hit; return }
             let value = await OffMainWork.run(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }
             guard !Task.isCancelled else { return }
@@ -514,6 +517,18 @@ struct AttachmentBitmapView: View {
     }
 }
 
+@MainActor
+func loadOriginalAttachmentBytes(store: AppStore, chatJid: String, messageId: String, index: Int,
+                                 attachment: MessageAttachment) async -> Data? {
+    let scope = store.taskScope
+    if let ref = attachment.ref, let bytes = try? await store.accountSession?.fetchAttachmentRefCached(ref) {
+        return bytes
+    }
+    // Guests can read the message even when the uploader-scoped ref returns 404.
+    guard attachment.hasOriginal == true, scope.isActive, !Task.isCancelled else { return nil }
+    return await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: index)
+}
+
 /// Saves a message attachment once per (message, index): the original when it exists (already
 /// loaded or fetched now), otherwise the preview, telling the user when only the preview was saved.
 @MainActor
@@ -521,9 +536,11 @@ private func saveAttachmentToPhotos(store: AppStore, chatJid: String, messageId:
                                     attachment: MessageAttachment, loadedOriginal: Data?) async {
     await HCPhotoLibrarySaver.saveOnce(key: HCPhotoLibrarySaver.attachmentKey(messageId, index), toast: store.showToast) {
         await HCPhotoLibrarySaver.attachmentSaveBytes(
-            loadedOriginal: loadedOriginal, hasOriginal: attachment.hasOriginal == true,
+            loadedOriginal: loadedOriginal, hasOriginal: attachment.hasOriginal == true || attachment.ref != nil,
             previewBase64: attachment.data
-        ) { await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: index) }
+        ) {
+            await loadOriginalAttachmentBytes(store: store, chatJid: chatJid, messageId: messageId, index: index, attachment: attachment)
+        }
     }
 }
 

@@ -75,12 +75,14 @@ public struct HCShareableImageTransfer: Transferable, Sendable {
         }
     }
 
+    private let loadOriginal: (@MainActor @Sendable () async -> Data?)?
     public let source: Source
     public let format: Format
     public let suggestedName: String
     public var isPNG: Bool { format == .png }
 
     public init(data: Data, format: Format, suggestedName: String = "HappyClaw-Image") {
+        self.loadOriginal = nil
         self.source = .rawData(data)
         self.format = format
         self.suggestedName = suggestedName
@@ -90,10 +92,20 @@ public struct HCShareableImageTransfer: Transferable, Sendable {
         self.init(data: data, format: isPNG ? .png : .jpeg, suggestedName: suggestedName)
     }
 
-    public init(base64: String, mimeType: String?, suggestedName: String = "HappyClaw-Image") {
+    public init(
+        base64: String,
+        mimeType: String?,
+        suggestedName: String = "HappyClaw-Image",
+        loadOriginal: (@MainActor @Sendable () async -> Data?)? = nil
+    ) {
+        self.loadOriginal = loadOriginal
         self.source = .base64(base64)
         self.format = Format.fromMimeType(mimeType)
         self.suggestedName = suggestedName
+    }
+
+    public func exportData() async -> Data {
+        await loadOriginal?() ?? resolveData()
     }
 
     public func resolveData() -> Data {
@@ -106,25 +118,25 @@ public struct HCShareableImageTransfer: Transferable, Sendable {
     }
 
     public static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(exportedContentType: .png) { $0.resolveData() }
+        DataRepresentation(exportedContentType: .png) { await $0.exportData() }
             .exportingCondition { $0.format == .png }
             .suggestedFileName { "\($0.suggestedName).png" }
-        DataRepresentation(exportedContentType: .gif) { $0.resolveData() }
+        DataRepresentation(exportedContentType: .gif) { await $0.exportData() }
             .exportingCondition { $0.format == .gif }
             .suggestedFileName { "\($0.suggestedName).gif" }
-        DataRepresentation(exportedContentType: .webP) { $0.resolveData() }
+        DataRepresentation(exportedContentType: .webP) { await $0.exportData() }
             .exportingCondition { $0.format == .webp }
             .suggestedFileName { "\($0.suggestedName).webp" }
-        DataRepresentation(exportedContentType: .heic) { $0.resolveData() }
+        DataRepresentation(exportedContentType: .heic) { await $0.exportData() }
             .exportingCondition { $0.format == .heic }
             .suggestedFileName { "\($0.suggestedName).heic" }
-        DataRepresentation(exportedContentType: .heif) { $0.resolveData() }
+        DataRepresentation(exportedContentType: .heif) { await $0.exportData() }
             .exportingCondition { $0.format == .heif }
             .suggestedFileName { "\($0.suggestedName).heif" }
-        DataRepresentation(exportedContentType: Format.avifType) { $0.resolveData() }
+        DataRepresentation(exportedContentType: Format.avifType) { await $0.exportData() }
             .exportingCondition { $0.format == .avif }
             .suggestedFileName { "\($0.suggestedName).avif" }
-        DataRepresentation(exportedContentType: .jpeg) { $0.resolveData() }
+        DataRepresentation(exportedContentType: .jpeg) { await $0.exportData() }
             .exportingCondition { $0.format == .jpeg }
             .suggestedFileName { "\($0.suggestedName).jpg" }
     }

@@ -361,7 +361,23 @@ public final class ChatOutboxCoordinator {
             var attachments: [OutgoingImageAttachment] = []
             for (index, attachment) in (userMessage.attachments ?? []).enumerated() where attachment.isImage {
                 let data: String
-                if attachment.hasOriginal == true {
+                if let ref = attachment.ref, !ref.isEmpty {
+                    if let account = store.accountSession,
+                       let fetched = try? await account.fetchAttachmentRefCached(ref),
+                       !fetched.isEmpty {
+                        guard scope.isActive else { return }
+                        data = fetched.base64EncodedString()
+                    } else if attachment.hasOriginal == true {
+                        guard let client = store.apiClient else { throw HappyClawAPIError.unauthorized }
+                        let original = try await client.fetchOriginalAttachment(chatJid: key, messageId: userMessage.id, index: index)
+                        guard scope.isActive else { return }
+                        data = original.base64EncodedString()
+                    } else if !attachment.data.isEmpty {
+                        data = attachment.data
+                    } else {
+                        throw HappyClawAPIError.serverError(status: 404, message: "附件原图不可用", code: nil)
+                    }
+                } else if attachment.hasOriginal == true {
                     guard let client = store.apiClient else { throw HappyClawAPIError.unauthorized }
                     let original = try await client.fetchOriginalAttachment(chatJid: key, messageId: userMessage.id, index: index)
                     guard scope.isActive else { return }

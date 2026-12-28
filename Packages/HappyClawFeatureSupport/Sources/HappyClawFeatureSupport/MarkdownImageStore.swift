@@ -26,7 +26,10 @@ public final class MarkdownImageStore {
                         workspaceJid: workspace.workspaceJid, sessionId: workspace.sessionId, path: path)
                 },
                 download: {
-                    try? await workspace.client.downloadWorkspaceFile(
+                    if let cachedDownload = workspace.cachedDownload {
+                        return try? await cachedDownload(workspace.workspaceJid, workspace.sessionId, path)
+                    }
+                    return try? await workspace.client.downloadWorkspaceFile(
                         workspaceJid: workspace.workspaceJid, sessionId: workspace.sessionId, path: path)
                 })
         },
@@ -39,14 +42,23 @@ public final class MarkdownImageStore {
 
     /// Where a workspace-relative image path is resolved: the session the message belongs to.
     public struct WorkspaceContext: Sendable {
+        public typealias CachedDownload = @Sendable (_ workspaceJid: String, _ sessionId: String?, _ path: String) async throws -> Data
+
         public let client: HappyClawAPIClient
         public let workspaceJid: String
         public let sessionId: String?
+        public let cachedDownload: CachedDownload?
 
-        public init(client: HappyClawAPIClient, workspaceJid: String, sessionId: String?) {
+        public init(
+            client: HappyClawAPIClient,
+            workspaceJid: String,
+            sessionId: String?,
+            cachedDownload: CachedDownload? = nil
+        ) {
             self.client = client
             self.workspaceJid = workspaceJid
             self.sessionId = sessionId
+            self.cachedDownload = cachedDownload
         }
     }
 

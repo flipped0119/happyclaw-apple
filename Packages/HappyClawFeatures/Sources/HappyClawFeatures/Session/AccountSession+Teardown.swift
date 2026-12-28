@@ -31,6 +31,10 @@ struct SessionCloseTeardown {
         }
     }
 
+    func clearFileCacheIfNeeded(_ cache: FileETagDiskCache?) async {
+        if case .signOut = reason { await cache?.clearAll() }
+    }
+
     func finishNetworkRevocation() async {
         guard let oldClient else { return }
         _ = await oldRegistration?.value
