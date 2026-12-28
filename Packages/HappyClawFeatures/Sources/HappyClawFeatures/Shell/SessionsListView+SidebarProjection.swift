@@ -11,11 +11,17 @@ struct WorkspaceSidebarProjection {
     let showsFilter: Bool
     let isFiltering: Bool
     let agentNames: [String: String]
+    let avatarJids: Set<String>
+    let activeSessionsOnly: Bool
+    private let activeKeys: Set<String>
     private let runningKeys: Set<String>
-    private let candidates: [String: HCWorkspaceAttentionCandidate]
+    private let unloadedActiveCountByWorkspace: [String: Int]
+    let candidates: [String: HCWorkspaceAttentionCandidate]
 
     @MainActor
     init(store: AppStore, account: AccountSession?, mode: HCWorkspaceSidebarFilterMode, query: String, manualOpen: Bool) {
+        avatarJids = HCWorkspaceIconResolver.avatarJids(in: store.workspaces)
+        activeSessionsOnly = mode == .active
         let prefs = account?.workspaceSidebarPrefs
         let archivedJids = prefs?.archivedJids ?? []
         let profiles = account?.agentDirectory.profiles ?? []
@@ -35,7 +41,6 @@ struct WorkspaceSidebarProjection {
         running.subtract(shared.interruptedSessionKeys)
         running.formUnion(shared.stoppingSessionKeys)
         let sessions = store.sessionsByWorkspace
-        var matchedSessions = Set<String>()
         for (jid, rows) in sessions {
             for row in rows {
                 if row.status == "error" {
@@ -46,9 +51,19 @@ struct WorkspaceSidebarProjection {
                         running.insert(key)
                     }
                 }
-                if !query.isEmpty && (row.name.localizedCaseInsensitiveContains(query)
-                    || row.lastMessagePreview?.localizedCaseInsensitiveContains(query) == true) {
-                    matchedSessions.insert(jid)
+            }
+        }
+        let allActiveKeys = running.union(waiting).union(shared.systemUnreadCompletedAt.keys)
+        var matchedSessions = Set<String>()
+        if !query.isEmpty {
+            for (jid, rows) in sessions {
+                for row in rows {
+                    let key = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: row.id)
+                    if mode == .active && !allActiveKeys.contains(key) { continue }
+                    if row.name.localizedCaseInsensitiveContains(query)
+                        || row.lastMessagePreview?.localizedCaseInsensitiveContains(query) == true {
+                        matchedSessions.insert(jid)
+                    }
                 }
             }
         }
@@ -58,7 +73,20 @@ struct WorkspaceSidebarProjection {
         }
         let waits = byWorkspace(waiting)
         let unread = byWorkspace(Set(shared.systemUnreadCompletedAt.keys))
+        activeKeys = allActiveKeys
         runningKeys = running
+        var unloadedActive: [String: Set<String>] = [:]
+        let loadedIdsByWorkspace = Dictionary(
+            sessions.map { ($0.key, Set($0.value.map(\.id))) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        for key in activeKeys {
+            let (wsJid, sid) = SessionAddress.split(key)
+            if let sid, !sid.isEmpty, loadedIdsByWorkspace[wsJid]?.contains(sid) != true {
+                unloadedActive[wsJid, default: []].insert(sid)
+            }
+        }
+        unloadedActiveCountByWorkspace = unloadedActive.mapValues(\.count)
         let runs = byWorkspace(running)
         var index: [String: HCWorkspaceAttentionCandidate] = [:]
         for workspace in store.workspaces {
@@ -106,8 +134,16 @@ struct WorkspaceSidebarProjection {
         )
     }
 
+    func isActive(_ jid: String, session: SessionInfo) -> Bool {
+        activeKeys.contains(SessionAddress.runtimeJid(workspaceJid: jid, sessionId: session.id))
+    }
+
     func isRunningOrStopping(_ jid: String, session: SessionInfo) -> Bool {
         runningKeys.contains(SessionAddress.runtimeJid(workspaceJid: jid, sessionId: session.id))
+    }
+
+    func unloadedActiveSessionCount(in jid: String) -> Int {
+        unloadedActiveCountByWorkspace[jid] ?? 0
     }
 
     func slice(_ group: HCWorkspaceAgentGroup, selected: String?, showAll: Bool) -> HCWorkspaceTopNSlice {

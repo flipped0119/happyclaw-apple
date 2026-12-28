@@ -39,23 +39,25 @@ struct RunStatusBar: View {
     }
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(alignment: .top, spacing: 7) {
             Circle()
                 .fill(statusColor)
                 .frame(width: 7, height: 7)
                 .fixedSize()
+                .padding(.top, 4)
                 .accessibilityLabel(isStopping ? "正在停止" : (status.isInterrupted ? "已停止" : "运行中"))
             Text(labelText)
-                .font(.caption.weight(.semibold))
+                .hcFont(.caption, weight: .semibold)
                 .foregroundStyle(palette.textPrimary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+                .lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
             RunStatusElapsedText(startedAt: status.runStartedAt, frozenAt: status.interruptedAt)
         }
+        .frame(minHeight: 16)
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         // Glass lives outside the 1Hz timeline: only the elapsed text is re-evaluated each tick.
-        .hcLiquidGlass(in: Capsule(), interactive: false)
+        .hcLiquidGlass(in: RoundedRectangle(cornerRadius: 15), interactive: false)
     }
 }
 

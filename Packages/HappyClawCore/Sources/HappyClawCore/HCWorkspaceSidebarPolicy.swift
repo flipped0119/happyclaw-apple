@@ -229,3 +229,72 @@ public enum HCWorkspaceSidebarFilterPolicy {
             .contains { $0.localizedCaseInsensitiveContains(term) }
     }
 }
+
+public enum HCWorkspaceResolvedIcon: Equatable, Sendable {
+    case emoji(String)
+    case automatic(HCWorkspaceAutoIconKind)
+}
+
+public enum HCWorkspaceIconResolver {
+    public static func resolve(
+        _ workspace: WorkspaceGroup, customIcon: String?, showsAgentAvatar: Bool
+    ) -> HCWorkspaceResolvedIcon {
+        if let icon = workspace.iconEmoji {
+            return .emoji(icon)
+        }
+        if workspace.iconEmojiKnown != true, let icon = WorkspaceGroup.normalizedIcon(customIcon) {
+            return .emoji(icon)
+        }
+        if showsAgentAvatar, let avatar = WorkspaceGroup.normalizedIcon(workspace.agentProfileAvatarEmoji) {
+            return .emoji(avatar)
+        }
+        return .automatic(.classify(workspace))
+    }
+
+    /// Count the whole agent group before archiving, searching or folding.
+    public static func avatarJids(in workspaces: [WorkspaceGroup]) -> Set<String> {
+        var result = Set<String>()
+        for group in HCWorkspaceTopNFolding.groupByAgent(workspaces) {
+            for ws in group.workspaces where group.workspaces.count == 1 || ws.isHome == true || ws.isMyHome == true {
+                result.insert(ws.jid)
+            }
+        }
+        return result
+    }
+}
+
+public extension HCWorkspaceAttentionProjection {
+    static func hasOtherWorkspaceAttention(
+        scope: SessionFeed.Scope, candidates: some Sequence<HCWorkspaceAttentionCandidate>
+    ) -> Bool {
+        guard case let .workspace(jid) = scope else { return false }
+        return candidates.contains { $0.id != jid && $0.primarySignal != nil }
+    }
+}
+
+public struct HCWorkspaceScopeSwitcherProjection: Sendable {
+    public let groups: [HCWorkspaceAgentGroup]
+    public let archived: [WorkspaceGroup]
+    public let attention: HCWorkspaceAttentionResult
+    public let isSearching: Bool
+
+    public init(candidates: [HCWorkspaceAttentionCandidate], query: String) {
+        var seen = Set<String>()
+        let unique = candidates.filter { seen.insert($0.id).inserted }
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        isSearching = !term.isEmpty
+        attention = HCWorkspaceAttentionProjection.project(isSearching ? [] : unique)
+        let matches = unique.filter {
+            HCWorkspaceSidebarFilterPolicy.matches(
+                workspace: $0.workspace, agentName: $0.agentName, mode: .all, query: term,
+                isRunning: $0.isRunning, hasUnreadOrAttention: $0.primarySignal != nil
+            )
+        }
+        let partition = HCWorkspaceArchivePartition.partition(
+            workspaces: matches.map(\.workspace), archivedJids: Set(matches.filter(\.isArchived).map(\.id)),
+            isSearching: false
+        )
+        groups = HCWorkspaceTopNFolding.groupByAgent(partition.active)
+        archived = partition.archived
+    }
+}

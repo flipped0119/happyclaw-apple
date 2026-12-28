@@ -5,7 +5,7 @@ import HappyClawDesignTokens
 import HappyClawKit
 
 /// Native `.insetGrouped` Workspace Memory v2 browser with `.searchable`, Toolbar kind filter `Menu`,
-/// read-only; adding, editing and forgetting memories happen in HappyClaw Web.
+/// Individual memory edits remain in HappyClaw Web.
 struct MemoryFeatureView: View {
     @Environment(SceneSession.self) private var scene
     @State private var model = WorkspaceMemoryScreenModel()
@@ -25,13 +25,15 @@ struct MemoryFeatureView: View {
     var body: some View {
         let account = scene.accountSession
         let workspaceJid = scene.selectedWorkspaceJid
+        let _ = account?.store.currentUser?.id
         let target = WorkspaceMemoryScreenModel.Target(account: account, workspaceJid: workspaceJid)
         let displaysTarget = target != nil && model.target == target
         let visibleItems = displaysTarget ? filtered(model.items) : []
         List {
             if displaysTarget, searchQuery.isEmpty, let dreamStatus = model.dreamStatus, let jid = workspaceJid {
                 Section {
-                    MemoryAutoDreamBannerView(status: dreamStatus, workspaceJid: jid)
+                    MemoryAutoDreamBannerView(status: dreamStatus, workspaceJid: jid, screen: model, account: account)
+                        .id(jid)
                         .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
                         .listRowBackground(Color.clear)
                 }

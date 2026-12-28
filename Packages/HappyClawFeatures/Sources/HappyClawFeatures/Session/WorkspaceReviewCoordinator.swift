@@ -12,11 +12,15 @@ enum WorkspaceReviewCoordinator {
 
     static func reviewTarget(store: AppStore, path: String = "") -> WorkspaceReviewTarget? {
         guard let workspaceJid = store.selectedWorkspaceJid, let sessionId = store.selectedSessionId else { return nil }
-        return WorkspaceReviewTarget(generation: store.loginGeneration, workspaceJid: workspaceJid, sessionId: sessionId, path: path)
+        return WorkspaceReviewTarget(
+            generation: store.loginGeneration, workspaceJid: workspaceJid,
+            sessionId: sessionId, path: path, userEpoch: store.sharedData.messageCacheUserEpoch
+        )
     }
 
     static func reviewIsCurrent(store: AppStore, _ target: WorkspaceReviewTarget) -> Bool {
         isGenerationActive(target.generation, in: store)
+            && store.sharedData.messageCacheUserEpoch == target.userEpoch
     }
 
     static func reviewRequest<T: Sendable>(store: AppStore, _ target: WorkspaceReviewTarget, operation: () async throws -> T) async -> T? {
@@ -68,6 +72,7 @@ enum WorkspaceReviewCoordinator {
     }
 
     static func saveReviewText(store: AppStore, _ target: WorkspaceReviewTarget, original: String, draft: String) async -> Bool {
+        guard target.attachmentRef == nil else { return false }
         guard reviewIsCurrent(store: store, target), !store.workflowBusyKeys.contains(target.id) else { return false }
         guard draft.utf8.count <= 512 * 1024 else { store.domainErrors[target.id] = "编辑内容不能超过 512 KB"; return false }
         guard let client = store.apiClient else { store.domainErrors[target.id] = "尚未连接服务器"; return false }
@@ -94,6 +99,7 @@ enum WorkspaceReviewCoordinator {
     }
 
     private static func mutateReviewDirectory(store: AppStore, _ target: WorkspaceReviewTarget, name: String?) async -> Bool {
+        guard target.attachmentRef == nil else { return false }
         guard reviewIsCurrent(store: store, target), !store.workflowBusyKeys.contains(target.id) else { return false }
         guard let client = store.apiClient else { store.domainErrors[target.id] = "尚未连接服务器"; return false }
         store.workflowBusyKeys.insert(target.id)

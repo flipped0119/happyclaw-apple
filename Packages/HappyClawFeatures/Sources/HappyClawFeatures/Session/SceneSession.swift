@@ -49,6 +49,7 @@ public final class SceneSession: Identifiable {
     /// Per-window speech-to-text dictation controller so switching sessions or dictating in one
     /// window never cancels or collides with a sibling window sharing the same `AccountSession`.
     let voiceDictation = ComposerVoiceDictation()
+    @ObservationIgnored var isApplyingSelectionBatch = false
 
     public var selectedWorkspaceJid: String? {
         didSet {
@@ -200,7 +201,7 @@ public final class SceneSession: Identifiable {
     @ObservationIgnored var hasProvisionalCacheSeed = false
     @ObservationIgnored var lastSubmittedClientMessageId: String?
     @ObservationIgnored private let activeMessagesMemo = ActiveMessagesMemo()
-    @ObservationIgnored private var isDisconnected = false
+    @ObservationIgnored private(set) var isDisconnected = false
 
     public init(
         id: SceneID = SceneID(),
@@ -552,6 +553,16 @@ public final class SceneSession: Identifiable {
             sessionKey: activeSessionKey,
             isMainWindow: isMainWindow
         )
+        guard !isApplyingSelectionBatch else { return }
+        let visible = environment.sceneRegistry.visibleSessionKeys
+        if let key = activeSessionKey {
+            // Background windows must not steal `activeChatJid` from foreground windows.
+            if visible.contains(key) {
+                accountSession?.selectTransportChat(key)
+            }
+        } else if let active = accountSession?.transportChatJid, !visible.contains(active) {
+            accountSession?.selectTransportChat(visible.first)
+        }
     }
 
     static func resolveInitialCacheSeedSelection(

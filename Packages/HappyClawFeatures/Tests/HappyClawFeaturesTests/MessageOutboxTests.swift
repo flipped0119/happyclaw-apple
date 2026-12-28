@@ -1202,6 +1202,9 @@ struct MessageOutboxTests {
 
             let sentPhotoData = LockedBox<[String]>([])
             transport.responseHandler = { req in
+                if req.url?.path == "/api/attachments/upload" {
+                    return outboxJSONResponse(url: req.url!, status: 404, body: "{}")
+                }
                 let json = try JSONDecoder().decode(HCJSON.self, from: readRequestBody(req))
                 for att in json["attachments"].array {
                     sentPhotoData.withLock { $0.append(att["data"].string) }

@@ -135,7 +135,7 @@ enum HCWorkspaceDirectorySwipeScope: Equatable, Sendable {
             if capabilities.hasWorkspaceSettings {
                 menu.append(HCDirectoryRowActionItem(id: .workspaceSettings, title: "工作区设置", systemImage: "gearshape"))
             }
-            if capabilities.hasSetWorkspaceIcon {
+            if capabilities.hasSetWorkspaceIcon && workspace.readOnly != true {
                 menu.append(HCDirectoryRowActionItem(id: .setWorkspaceIcon, title: "设置图标", systemImage: "face.smiling"))
             }
             if capabilities.canArchiveWorkspace && HCWorkspaceArchivePartition.canArchive(workspace) {
@@ -303,6 +303,7 @@ struct HCWorkspaceDirectoryRow: Identifiable, Equatable, Sendable {
     let id: String
     let kind: HCWorkspaceDirectoryRowKind
     var nextWorkItemLimit: Int? = nil
+    var fetchServerPageImmediately: Bool = false
 
     var swipeScope: HCWorkspaceDirectorySwipeScope {
         switch kind {
@@ -468,10 +469,13 @@ enum HCWorkspaceDirectoryLayout {
         in workspace: WorkspaceGroup,
         sessionsByWorkspace: [String: [SessionInfo]],
         trimmedQuery: String,
+        activeSessionsOnly: Bool = false,
+        isActive: (String, SessionInfo) -> Bool = { _, row in row.isRunning || row.status == "error" },
         isWorkspaceMatchedByQuery: (WorkspaceGroup) -> Bool = { _ in false }
     ) -> [SessionInfo] {
         matchedDirectorySessions(
             in: workspace, sessionsByWorkspace: sessionsByWorkspace, trimmedQuery: trimmedQuery,
+            activeSessionsOnly: activeSessionsOnly, isActive: isActive,
             isWorkspaceMatchedByQuery: isWorkspaceMatchedByQuery
         ).filter {
             HCMultiTaskDelegationPolicy.shouldShowSessionInFeed($0, isSearching: !trimmedQuery.isEmpty)
@@ -483,11 +487,16 @@ enum HCWorkspaceDirectoryLayout {
         sessionsByWorkspace: [String: [SessionInfo]],
         trimmedQuery: String,
         runningOnly: Bool = false,
+        activeSessionsOnly: Bool = false,
+        isActive: (String, SessionInfo) -> Bool = { _, row in row.isRunning || row.status == "error" },
         isRunning: (String, SessionInfo) -> Bool = { _, session in session.isRunning },
         isWorkspaceMatchedByQuery: (WorkspaceGroup) -> Bool = { _ in false }
     ) -> [SessionInfo] {
         let loaded = sessionsByWorkspace[workspace.jid] ?? []
-        let sessions = runningOnly ? loaded.filter { isRunning(workspace.jid, $0) } : loaded
+        let sessions = loaded.filter {
+            (!runningOnly || isRunning(workspace.jid, $0))
+                && (!activeSessionsOnly || isActive(workspace.jid, $0))
+        }
         guard !trimmedQuery.isEmpty else { return sessions }
         if workspace.name.localizedCaseInsensitiveContains(trimmedQuery)
             || workspace.folder.localizedCaseInsensitiveContains(trimmedQuery) || isWorkspaceMatchedByQuery(workspace) {
@@ -508,7 +517,10 @@ enum HCWorkspaceDirectoryLayout {
         visibleSessionLimit: (String) -> Int,
         initialSessionsPerWorkspace: Int,
         unloadedSessionCount: (String) -> Int = { _ in 0 },
+        unloadedActiveSessionCount: (String) -> Int = { _ in 0 },
         foldsIdleWhenCollapsed: Bool = false,
+        activeSessionsOnly: Bool = false,
+        isActive: (String, SessionInfo) -> Bool = { _, row in row.isRunning || row.status == "error" },
         isRunning: (String, SessionInfo) -> Bool = { _, session in session.isRunning },
         keepsVisibleWhenFolded: (String, SessionInfo) -> Bool = { _, _ in false },
         isWorkspaceMatchedByQuery: (WorkspaceGroup) -> Bool = { _ in false },
@@ -527,14 +539,25 @@ enum HCWorkspaceDirectoryLayout {
             let jid = workspace.jid
             let allSessions = groupWorkItems ? matchedDirectorySessions(
                 in: workspace, sessionsByWorkspace: sessionsByWorkspace, trimmedQuery: trimmedQuery,
-                runningOnly: isRunningFilterActive, isRunning: isRunning,
+                runningOnly: isRunningFilterActive,
+                activeSessionsOnly: activeSessionsOnly, isActive: isActive,
+                isRunning: isRunning,
                 isWorkspaceMatchedByQuery: isWorkspaceMatchedByQuery
             ) : matchedSessions(
                 in: workspace, sessionsByWorkspace: sessionsByWorkspace, trimmedQuery: trimmedQuery,
+                activeSessionsOnly: activeSessionsOnly, isActive: isActive,
                 isWorkspaceMatchedByQuery: isWorkspaceMatchedByQuery
             )
             let isExpanded = isSearching || isWorkspaceExpanded(jid)
-            let unloaded = isSearching ? 0 : unloadedSessionCount(jid)
+            let unloaded: Int = {
+                if isSearching { return 0 }
+                let serverUnloaded = unloadedSessionCount(jid)
+                if activeSessionsOnly {
+                    let missingActive = unloadedActiveSessionCount(jid)
+                    return missingActive > 0 ? min(missingActive, serverUnloaded) : 0
+                }
+                return serverUnloaded
+            }()
 
             func listItems(_ sessions: [SessionInfo]) -> [HCWorkItemSidebarListItem] {
                 groupWorkItems ? HCWorkItemSidebarGroupPolicy.listItems(from: sessions) : sessions.map { .session($0) }
@@ -592,7 +615,7 @@ enum HCWorkspaceDirectoryLayout {
                 if foldsIdleWhenCollapsed {
                     // Running sessions (same test as the header dot) and the caller's picks stay;
                     // sessions on an unloaded page cannot be kept and count as hidden.
-                    let keptVisible = allSessions.filter {
+                    let keptVisible = activeSessionsOnly ? allSessions : allSessions.filter {
                         isRunning(workspace.jid, $0) || keepsVisibleWhenFolded(workspace.jid, $0)
                     }
                     appendRows(listItems(keptVisible))
@@ -621,7 +644,16 @@ enum HCWorkspaceDirectoryLayout {
                         kind: .loading(workspaceJid: workspace.jid)
                     )
                 )
+            } else if isEmpty && remaining > 0 {
+                result.append(
+                    HCWorkspaceDirectoryRow(
+                        id: "ws-more#\(workspace.jid)",
+                        kind: .showMore(workspaceJid: workspace.jid, remaining: remaining),
+                        fetchServerPageImmediately: activeSessionsOnly && unloaded > 0
+                    )
+                )
             } else if isEmpty {
+                if activeSessionsOnly { continue }
                 result.append(
                     HCWorkspaceDirectoryRow(
                         id: "ws-empty#\(workspace.jid)",
@@ -631,10 +663,12 @@ enum HCWorkspaceDirectoryLayout {
             } else {
                 appendRows(visible)
                 if remaining > 0 {
+                    let locallyHidden = max(0, items.count - visible.count)
                     result.append(
                         HCWorkspaceDirectoryRow(
                             id: "ws-more#\(workspace.jid)",
-                            kind: .showMore(workspaceJid: workspace.jid, remaining: remaining)
+                            kind: .showMore(workspaceJid: workspace.jid, remaining: remaining),
+                            fetchServerPageImmediately: activeSessionsOnly && locallyHidden == 0 && unloaded > 0
                         )
                     )
                 } else if !isSearching && HCWorkItemSidebarGroupPolicy.visibleItems(
@@ -651,6 +685,23 @@ enum HCWorkspaceDirectoryLayout {
         }
 
         return result
+    }
+
+    @MainActor
+    @discardableResult
+    static func performShowMore(
+        in workspaceJid: String,
+        fetchServerPageImmediately: Bool,
+        store: AppStore
+    ) -> Task<Void, Never>? {
+        if fetchServerPageImmediately {
+            return store.taskScope.spawn { [weak store] in
+                guard let store else { return }
+                _ = await store.loadMoreSessions(workspaceJid: workspaceJid)
+            }
+        }
+        store.showMoreSessions(in: workspaceJid)
+        return nil
     }
 
     /// Splits the flat rows into one group per workspace (its header plus the rows under it), so

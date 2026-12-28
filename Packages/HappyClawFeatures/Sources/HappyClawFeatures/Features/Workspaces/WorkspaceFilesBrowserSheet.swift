@@ -64,7 +64,8 @@ struct WorkspaceFilesBrowserSheet: View {
             generation: store.loginGeneration,
             workspaceJid: workspace.jid,
             sessionId: normalizedSessionId,
-            path: path
+            path: path,
+            userEpoch: store.sharedData.messageCacheUserEpoch
         )
     }
 
@@ -474,41 +475,10 @@ struct WorkspaceFilesBrowserSheet: View {
         let filename = url.lastPathComponent
         let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
         do {
-            let data: Data = try await OffMainWork.run(priority: .userInitiated) {
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
-                   let size = values.fileSize,
-                   size > Self.maxUploadBytes {
-                    throw HappyClawAPIError.serverError(
-                        status: 413,
-                        message: "文件超过 50 MB 上限，请压缩后再上传",
-                        code: "FILE_TOO_LARGE"
-                    )
-                }
-                let raw = try Data(contentsOf: url)
-                if raw.count > Self.maxUploadBytes {
-                    throw HappyClawAPIError.serverError(
-                        status: 413,
-                        message: "文件超过 50 MB 上限，请压缩后再上传",
-                        code: "FILE_TOO_LARGE"
-                    )
-                }
-                return raw
-            }
-            let res = await store.uploadWorkspaceFileToDirectory(
-                workspaceJid: workspace.jid,
-                sessionId: normalizedSessionId,
-                subpath: currentSubpath,
-                filename: filename,
-                mimeType: mime,
-                data: data
-            )
-            if case .failure(let err) = res {
-                errorMessage = err.localizedDescription
-            } else {
-                await loadDirectory()
-            }
+            guard let account = store.accountSession else { throw HappyClawAPIError.unauthorized }
+            try await account.uploadWorkspaceFile(workspaceJid: workspace.jid, sessionId: normalizedSessionId,
+                targetPath: currentSubpath, fileURL: url, filename: filename, mimeType: mime, limit: Self.maxUploadBytes)
+            await loadDirectory()
         } catch {
             errorMessage = error.localizedDescription
         }

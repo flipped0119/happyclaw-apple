@@ -6,13 +6,13 @@ import HappyClawFeatureSupport
 extension HCShareCardImageLoader {
     /// Every image block of `blocks`, loaded or with the reason it is not.
     static func load(blocks: [MarkdownBlock], sessionKey: String?, store: AppStore) async -> [Int: HCShareCardImage] {
-        await load(
+        await loadWithPolicy(
             blocks: blocks,
             sessionKey: sessionKey,
             images: store.accountSession?.markdownImageStore
         ) { source, key in
             guard let images = store.accountSession?.markdownImageStore else { return nil }
-            return await images.load(source, sessionKey: key, for: store)
+            return await images.loadWithPolicy(source, sessionKey: key, for: store)
         }
     }
 
@@ -22,8 +22,8 @@ extension HCShareCardImageLoader {
         images: MarkdownImageStore,
         store: AppStore
     ) async -> HCShareCardImage {
-        await load(source, sessionKey: sessionKey, images: images) { src, key in
-            await images.load(src, sessionKey: key, for: store)
+        await loadWithPolicy(source, sessionKey: sessionKey, images: images) { src, key in
+            await images.loadWithPolicy(src, sessionKey: key, for: store)
         }
     }
 }

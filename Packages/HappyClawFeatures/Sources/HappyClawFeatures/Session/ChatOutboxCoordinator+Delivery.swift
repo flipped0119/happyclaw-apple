@@ -126,10 +126,14 @@ extension ChatOutboxCoordinator {
         pending.hiddenByTextEcho = false
         pending.isWaitingAutoRetry = false
         pending.error = nil
+        if !wasPreviouslyDispatched && !pending.attachments.isEmpty && pending.preparedAttachments == nil {
+            pending.preparedAttachments = [:]
+        }
         if !needsLazyAttachmentLoad { pending.hasDispatched = true }
         if resetRetryBudget {
             pending.autoRetryCount = 0
             pending.canAutoRetry = true
+            pending.chunkFinishInFlight = false
         }
         store.pendingOutgoing[id] = pending
         // Persist synchronously BEFORE transmitting so a crash or force-kill mid-flight keeps `clientMessageId` and `hasDispatched`.
@@ -177,6 +181,31 @@ extension ChatOutboxCoordinator {
             ? nil
             : pendingAttachments.map { $0.asMessageAttachment() }
 
+        // Backward-compatible upgrade migration: a previously dispatched pre-upgrade outbox entry
+        // has `wasPreviouslyDispatched == true` and `preparedAttachments == nil`; freeze it as `.inline`
+        // so retrying with the same `clientMessageId` preserves the original inline payload.
+        // Fresh new-format deliveries mark `preparedAttachments = [:]` (non-nil) before persisting
+        // `hasDispatched = true` so an interrupted first upload retries via binary/chunked upload.
+        if !pendingAttachments.isEmpty {
+            if wasPreviouslyDispatched, store.pendingOutgoing[id]?.preparedAttachments == nil {
+                let legacyInline = Dictionary(
+                    pendingAttachments.indices.map { ($0, PreparedMessageAttachment.inline) },
+                    uniquingKeysWith: { _, latest in latest }
+                )
+                store.pendingOutgoing[id]?.preparedAttachments = legacyInline
+                guard store.persistPendingOutbox() else {
+                    store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: false, error: store.chatError)
+                    return false
+                }
+            } else if store.pendingOutgoing[id]?.preparedAttachments == nil {
+                store.pendingOutgoing[id]?.preparedAttachments = [:]
+                guard store.persistPendingOutbox() else {
+                    store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: false, error: store.chatError)
+                    return false
+                }
+            }
+        }
+
         // After lazy attachment loading, persist `hasDispatched = true` before the HTTP request leaves.
         if store.pendingOutgoing[id]?.hasDispatched == false {
             store.pendingOutgoing[id]?.hasDispatched = true
@@ -187,6 +216,14 @@ extension ChatOutboxCoordinator {
             }
         }
 
+        struct OutboxDedupWindowExpiredError: Error {}
+        let createdAt = pending.createdAt
+        let userEpoch = store.sharedData.messageCacheUserEpoch
+        func isSameDeliveryIdentity() -> Bool {
+            scope.isActive
+                && store.sharedData.messageCacheUserEpoch == userEpoch
+                && store.apiClient === client
+        }
         do {
             let response = try await client.sendMessage(
                 workspaceJid: wsJid,
@@ -196,9 +233,61 @@ extension ChatOutboxCoordinator {
                 followUpBehavior: effectiveFollowUpMode,
                 clientMessageId: id,
                 // Automatic replays must return to the outbox for a fresh deadline check.
-                retryTransientErrors: !automatic
+                retryTransientErrors: !automatic,
+                preparedAttachmentsByIndex: store.pendingOutgoing[id]?.preparedAttachments ?? [:],
+                beforeAttachmentStep: { @MainActor in
+                    guard isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
+                        throw CancellationError()
+                    }
+                },
+                beforeChunkFinish: { @MainActor in
+                    guard isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
+                        throw CancellationError()
+                    }
+                    store.pendingOutgoing[id]?.chunkFinishInFlight = true
+                    store.pendingOutgoing[id]?.canAutoRetry = false
+                    guard store.persistPendingOutbox() else {
+                        throw CancellationError()
+                    }
+                },
+                afterChunkFinish: { @MainActor definitiveOutcome in
+                    guard definitiveOutcome, isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
+                        return
+                    }
+                    store.pendingOutgoing[id]?.chunkFinishInFlight = false
+                    store.pendingOutgoing[id]?.canAutoRetry = true
+                    guard store.persistPendingOutbox() else {
+                        throw CancellationError()
+                    }
+                },
+                onItemPrepared: { @MainActor index, prepared in
+                    guard isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
+                        throw CancellationError()
+                    }
+                    var map = store.pendingOutgoing[id]?.preparedAttachments ?? [:]
+                    map[index] = prepared
+                    store.pendingOutgoing[id]?.preparedAttachments = map
+                    guard store.persistPendingOutbox() else {
+                        throw CancellationError()
+                    }
+                },
+                beforeMessageDispatch: { @MainActor in
+                    guard isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
+                        throw CancellationError()
+                    }
+                    if store.pendingOutgoing[id]?.chunkFinishInFlight == true {
+                        store.pendingOutgoing[id]?.chunkFinishInFlight = false
+                        store.pendingOutgoing[id]?.canAutoRetry = true
+                        guard store.persistPendingOutbox() else {
+                            throw CancellationError()
+                        }
+                    }
+                    if automatic, clock().timeIntervalSince(createdAt) >= HCMessageOutboxStore.serverDedupWindow {
+                        throw OutboxDedupWindowExpiredError()
+                    }
+                }
             )
-            guard scope.isActive else { return false }
+            guard isSameDeliveryIdentity() else { return false }
             acknowledgePendingMessage(id)
             if response.cleared == true {
                 store.markAuthoritativeMessageReconcile(for: key)
@@ -268,7 +357,7 @@ extension ChatOutboxCoordinator {
             }
             return true
         } catch {
-            guard scope.isActive else { return false }
+            guard isSameDeliveryIdentity() else { return false }
             if case HappyClawAPIError.unauthorized = error {
                 if store.pendingOutgoing[id] != nil {
                     store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: true, error: "登录会话已过期，重新登录后将自动补发。")

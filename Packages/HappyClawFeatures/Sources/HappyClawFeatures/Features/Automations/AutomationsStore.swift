@@ -169,10 +169,17 @@ public final class AutomationsStore {
         }
     }
 
-    func markFailuresRead(id: String, access: AutomationAccess) async {
+    func markFailuresRead(id: String, runIDs: [String]? = nil, access: AutomationAccess) async {
         await performAction(access: access) { client, token in
             guard !self.deletedIDs.contains(id) else { return }
-            let unread = (self.runsByID[id] ?? []).filter { $0.isFailure && $0.readAt == nil }.map(\.id)
+            let currentUnread = (self.runsByID[id] ?? []).filter { $0.isFailure && $0.readAt == nil }.map(\.id)
+            let unread: [String]
+            if let runIDs {
+                let currentSet = Set(currentUnread)
+                unread = runIDs.filter { currentSet.contains($0) }
+            } else {
+                unread = currentUnread
+            }
             guard !unread.isEmpty else { return }
             try await client.markAutomationRunsRead(id: id, runIds: unread)
             guard self.actionToken == token, access.isCurrent() else { return }

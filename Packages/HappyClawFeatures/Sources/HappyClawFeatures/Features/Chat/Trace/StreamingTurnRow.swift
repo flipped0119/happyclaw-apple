@@ -155,6 +155,7 @@ struct StreamingTurnRow: View {
         Image(systemName: reducer.isInterrupted ? "stop.circle" : "sparkles")
             .font(ChatTraceStyle.caption2.weight(.semibold))
             .foregroundStyle(isStopping ? palette.warning : (reducer.isInterrupted ? palette.textMuted : palette.accent))
+            .fixedSize()
             .hcSymbolPulse(isActive: isActivelyGenerating)
     }
 
@@ -186,7 +187,7 @@ struct StreamingTurnRow: View {
             // of the turn. Avoid storing `headerIdealWidth` in `@State` so the 1 Hz elapsed timer
             // never invalidates the whole `StreamingTurnRow` body every second.
             Group {
-                if headerTwoLines {
+                if headerTwoLines || statusBadgeText.contains(where: \.isNewline) {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
                             streamingIdentityHeader
@@ -196,17 +197,21 @@ struct StreamingTurnRow: View {
                         HStack(alignment: .top, spacing: 6) {
                             streamingSparkleIcon
                                 .padding(.top, 5)
-                            HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted, maxLines: 2)
+                            HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted, maxLines: .max)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
+                        .frame(minHeight: 22)
                     }
                 } else {
-                    HStack(spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
                         streamingIdentityHeader
                         streamingSparkleIcon
-                        HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted, allowsTruncation: true)
+                            .padding(.top, 5)
+                        HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted, maxLines: .max)
                             .layoutPriority(-1)
                         Spacer(minLength: 6)
                         streamingElapsedTimer
+                            .padding(.top, 2)
                     }
                 }
             }

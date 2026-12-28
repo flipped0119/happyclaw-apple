@@ -175,66 +175,96 @@ struct PendingInboxView: View {
         let ledger = account?.automationsStore
         List {
             let errors = (ledger?.runErrors ?? [:]).sorted { $0.key < $1.key }.map { $0.value }
-            AutomationErrorRows(messages: [ledger?.overviewError].compactMap { $0 } + errors)
+            AutomationErrorRows(messages: [ledger?.overviewError, ledger?.actionError].compactMap { $0 } + errors)
             DomainLoadErrorRow(keys: ["workItems", "inboxQuestions"] + store.domainErrors.keys.filter { $0.hasPrefix("inboxTrace-") })
-            if store.inboxItems.isEmpty { ContentUnavailableView("暂无待处理事项", systemImage: "tray") }
-            ForEach(store.inboxItems) { item in
-                switch item.target {
-                case let .session(key):
-                    let (wsJid, sid) = SessionAddress.split(key)
-                    let stopping = sid.map { store.isSessionStopping(workspaceJid: wsJid, sessionId: $0) } ?? false
-                    HStack(spacing: 8) {
-                        Button { Task { await scene.openInboxSession(key) } } label: { row(item) }
-                            .buttonStyle(.plain)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        if item.kind == .running, let sid {
-                            Button {
-                                HCHaptics.medium()
-                                Task { _ = await store.interruptSession(workspaceJid: wsJid, sessionId: sid) }
-                            } label: {
-                                Label(stopping ? "停止中" : "中断", systemImage: "stop.circle.fill")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(.red)
-                            .controlSize(.small)
-                            .disabled(stopping)
-                            .accessibilityLabel(stopping ? "正在停止 \(item.subtitle)" : "中断 \(item.subtitle)")
-                        }
-                    }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        if item.kind == .running, let sid {
-                            Button {
-                                HCHaptics.medium()
-                                Task { _ = await store.interruptSession(workspaceJid: wsJid, sessionId: sid) }
-                            } label: {
-                                Label(stopping ? "停止中" : "中断", systemImage: "stop.circle.fill")
-                            }
-                            .tint(.red)
-                            .disabled(stopping)
-                        }
-                    }
-                case let .workItem(id):
-                    if let work = scene.accountSession?.workItemsStore.item(id: id) {
-                        NavigationLink { WorkItemDetailView(original: work) } label: { row(item) }
-                    }
-                case let .automation(id):
-                    if let account, let automation = ledger?.items.first(where: { $0.id == id }) {
-                        NavigationLink { AutomationDetailView(original: automation, account: account) } label: { row(item) }
-                    }
-                }
+            let items = store.inboxItems
+            let actions = items.filter { $0.kind != .running }
+            let running = items.filter { $0.kind == .running }
+            if items.isEmpty { ContentUnavailableView("暂无待处理事项", systemImage: "tray") }
+            if !actions.isEmpty {
+                Section("待你处理") { ForEach(actions) { inboxRow($0) } }
+            }
+            if !running.isEmpty {
+                Section("运行中") { ForEach(running) { inboxRow($0) } }
             }
         }
-        .navigationTitle("待处理收件箱（\(store.pendingInboxBadgeCount)）")
+        .navigationTitle("待处理收件箱（\(PendingInbox.badgeText(for: store.pendingInboxBadgeCount) ?? "0")）")
         .task { await store.refreshInbox() }
         .refreshable { await store.refreshInbox() }
     }
+
+    @ViewBuilder
+    private func inboxRow(_ item: PendingInboxItem) -> some View {
+        let account = scene.accountSession
+        switch item.target {
+        case let .session(key):
+            let (wsJid, sid) = SessionAddress.split(key)
+            let stopping = sid.map { store.isSessionStopping(workspaceJid: wsJid, sessionId: $0) } ?? false
+            HStack(spacing: 8) {
+                Button { Task { await scene.openInboxSession(key) } } label: { row(item) }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                if item.kind == .running, let sid {
+                    Button {
+                        HCHaptics.medium()
+                        Task { _ = await store.interruptSession(workspaceJid: wsJid, sessionId: sid) }
+                    } label: {
+                        Label(stopping ? "停止中" : "中断", systemImage: "stop.circle.fill")
+                            .hcFont(.caption, weight: .semibold)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                    .controlSize(.small)
+                    .disabled(stopping)
+                    .accessibilityLabel(stopping ? "正在停止 \(item.subtitle)" : "中断 \(item.subtitle)")
+                }
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                if item.kind == .running, let sid {
+                    Button {
+                        HCHaptics.medium()
+                        Task { _ = await store.interruptSession(workspaceJid: wsJid, sessionId: sid) }
+                    } label: {
+                        Label(stopping ? "停止中" : "中断", systemImage: "stop.circle.fill")
+                    }
+                    .tint(.red)
+                    .disabled(stopping)
+                }
+            }
+        case let .workItem(id):
+            if let work = scene.accountSession?.workItemsStore.item(id: id) {
+                NavigationLink { WorkItemDetailView(original: work) } label: { row(item) }
+            }
+        case let .automation(id):
+            if let account, let automation = account.automationsStore.items.first(where: { $0.id == id }) {
+                HStack {
+                    NavigationLink { AutomationDetailView(original: automation, account: account) } label: { row(item) }
+                        .buttonStyle(.plain)
+                    Spacer(minLength: 4)
+                    markRead(id, runIDs: item.unreadFailureRunIDs, account: account).buttonStyle(.bordered).controlSize(.small)
+                }
+                .swipeActions { markRead(id, runIDs: item.unreadFailureRunIDs, account: account) }
+            }
+        }
+    }
+
+    private func markRead(_ id: String, runIDs: [String], account: AccountSession) -> some View {
+        Button("标记已读") {
+            HCHaptics.light()
+            Task { await account.markAutomationFailuresRead(id: id, runIDs: runIDs) }
+        }
+        .disabled(account.automationsStore.isActing)
+    }
+
     private func row(_ item: PendingInboxItem) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon(item.kind)).frame(width: 28)
             VStack(alignment: .leading, spacing: 4) {
-                Text(item.title).font(.subheadline.weight(.semibold))
-                Text(item.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Text(item.title).hcFont(.meta, weight: .semibold)
+                if item.occurrenceCount > 1 {
+                    HCStatusBadge("\(item.occurrenceCount) 次失败", tone: .danger)
+                }
+                Text(item.subtitle).hcFont(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
         }.padding(.vertical, 4)
     }

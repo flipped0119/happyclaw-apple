@@ -17,14 +17,14 @@ extension AppStore {
             defer { self.endBusy(\.isLoadingSessions, request: busyRequest, scope: scope) }
 
             do {
-                let bulkFetch = SessionPagingCoordinator.beginBulkSessionFetch(store: self), syncRev = self.activeEventRouter.beginSessionSyncRevision()
+                let bulkFetch = SessionPagingCoordinator.beginBulkSessionFetch(store: self), syncRev = self.activeEventRouter.beginSessionSyncRevision(), iconRevs = self.accountSession?.captureWorkspaceIconRevisions() ?? [:]
                 defer { SessionPagingCoordinator.endBulkSessionFetch(store: self, token: bulkFetch.token); self.activeEventRouter.endSessionSyncRevision(syncRev.token) }
                 let snapshot = try await client.fetchWorkspacesWithSessions(includeSessions: true, sessionsLimit: SessionListPaging.pageSize)
-                let list = snapshot.workspaces
+                let list = self.accountSession?.reconcileRefreshedWorkspaces(snapshot.workspaces, sinceIconRevisions: iconRevs) ?? snapshot.workspaces
                 let bundledSessions = snapshot.sessionsByWorkspace
                 guard scope.isActive else { return false }
                 self.workspaces = list
-                self.saveStateCacheIfChanged("workspaces", value: list)
+                self.saveStateCacheIfChanged("workspaces", value: self.accountSession?.confirmedWorkspacesSnapshot(from: list) ?? list)
 
                 let savedWs = self.userDefaults.string(forKey: self.scopedDefaultsKey(Self.lastWorkspaceDefaultsKey))
                 let priorityJid = SceneSession.preferredPriorityWorkspaceJid(store: self, workspaces: list, savedWs: savedWs)
@@ -49,7 +49,7 @@ extension AppStore {
                         }
                     }
                     self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
-                    self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: syncRev.revision)
+                    self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: self.accountSession?.confirmedWorkspacesSnapshot(from: list) ?? list, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: syncRev.revision)
                 } else if let priorityJid {
                     do {
                         let fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: self, workspaceJid: priorityJid), prioSync = self.activeEventRouter.beginSessionSyncRevision()
@@ -60,7 +60,7 @@ extension AppStore {
                             priorityLoaded = window.isAuthoritative; self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: priorityJid, rawServerSessions: window.sessions, sinceAgentStatusRevision: fetch.revision))
                             self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
                             let replaced: Set<String> = (window.isAuthoritative && window.state == nil) ? [priorityJid] : []
-                            self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list, workspaceJid: priorityJid, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: prioSync.revision)
+                            self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: self.accountSession?.confirmedWorkspacesSnapshot() ?? self.workspaces, workspaceJid: priorityJid, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: prioSync.revision)
                         }
                     } catch {
                         guard scope.isActive else { return false }
@@ -113,7 +113,7 @@ extension AppStore {
                     }
                     guard scope.isActive else { return false }
                     self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
-                    self.activeEventRouter.enqueueWorkspacesAndSessionsCommit(workspaces: list, sessions: [])
+                    self.activeEventRouter.enqueueWorkspacesAndSessionsCommit(workspaces: self.accountSession?.confirmedWorkspacesSnapshot() ?? self.workspaces, sessions: [])
                     if let appEnvironment = self.appEnvironment {
                         guard await SceneSession.reconcileAfterWorkspacesRefresh(
                             store: self,
@@ -181,25 +181,22 @@ extension AppStore {
         }
         HCHaptics.medium()
         let targetPinned = !workspace.isPinned
-        let previous = workspaces
+        let previousPinnedAt = workspace.pinnedAt
         let optimisticTimestamp = targetPinned ? HCISO8601.plain.string(from: Date()) : nil
-        workspaces = Self.sortWorkspaces(
-            workspaces.map { $0.jid == workspace.jid ? $0.withPinnedAt(optimisticTimestamp) : $0 }
-        )
-        saveStateCacheIfChanged("workspaces", value: workspaces)
+        func applyPin(_ value: String?) {
+            workspaces = Self.sortWorkspaces(workspaces.map { $0.jid == workspace.jid ? $0.withPinnedAt(value) : $0 })
+            if let accountSession { accountSession.persistConfirmedWorkspaces() } else { saveStateCacheIfChanged("workspaces", value: workspaces) }
+        }
+        applyPin(optimisticTimestamp)
         guard let client = apiClient else { return }
         do {
             let serverPinnedAt = try await client.setWorkspacePinned(workspaceJid: workspace.jid, pinned: targetPinned)
             guard scope.isActive else { return }
-            workspaces = Self.sortWorkspaces(
-                workspaces.map { $0.jid == workspace.jid ? $0.withPinnedAt(serverPinnedAt) : $0 }
-            )
-            saveStateCacheIfChanged("workspaces", value: workspaces)
+            applyPin(serverPinnedAt)
             showToast(targetPinned ? "已置顶工作区「\(workspace.name)」" : "已取消置顶「\(workspace.name)」")
         } catch {
             guard scope.isActive else { return }
-            workspaces = previous
-            saveStateCacheIfChanged("workspaces", value: workspaces)
+            applyPin(previousPinnedAt)
             chatError = error.localizedDescription
             showToast("置顶失败：\(error.localizedDescription)")
         }

@@ -243,6 +243,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
         }
         #endif
         guard !Task.isCancelled, store.apiClient === client else { return }
+        if domains.contains(.messages) { store.accountSession?.handleWebSocketSequenceGap() }
         if domains.contains(.outbox) { store.schedulePendingOutboxDrain(resetRetryBudget: true) }
     }
 
@@ -391,18 +392,20 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     SessionPagingCoordinator.endBulkSessionFetch(store: store, token: bulkFetch.token)
                     store.activeEventRouter.endSessionSyncRevision(syncRev.token)
                 }
+                let iconRevs = store.accountSession?.captureWorkspaceIconRevisions() ?? [:]
                 let snapshot = try await client.fetchWorkspacesWithSessions(
                     includeSessions: true,
                     sessionsLimit: SessionListPaging.pageSize
                 )
                 guard scope.isActive, store.apiClient === client else { return false }
 
-                let list = snapshot.workspaces
+                let list = store.accountSession?.reconcileRefreshedWorkspaces(snapshot.workspaces, sinceIconRevisions: iconRevs) ?? snapshot.workspaces
+                let confirmedList = store.accountSession?.confirmedWorkspacesSnapshot(from: list) ?? list
                 // Stale-while-revalidate: never wipe existing workspaces if a partial/stub server
                 // returned an empty envelope; still persist non-empty refreshes cleanly.
                 if !list.isEmpty || store.workspaces.isEmpty {
                     store.workspaces = list
-                    store.saveStateCacheIfChanged("workspaces", value: list)
+                    store.saveStateCacheIfChanged("workspaces", value: confirmedList)
                 }
 
                 if let bundled = snapshot.sessionsByWorkspace {
@@ -450,7 +453,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     }
                     store.saveStateCacheIfChanged("sessions_by_workspace", value: store.sessionsByWorkspace)
                     store.activeEventRouter.enqueueWorkspacesAndSessionsCommit(
-                        workspaces: list.isEmpty ? nil : list,
+                        workspaces: confirmedList.isEmpty ? nil : confirmedList,
                         sessions: rowsToCommit,
                         replacedWorkspaceJids: replacedWorkspaceJids,
                         deletedSessionKeys: deletedSessionKeys,
@@ -493,8 +496,9 @@ final class AppStoreSyncExecutor: SyncExecuting {
                                 .map { SessionAddress.runtimeJid(workspaceJid: jid, sessionId: $0.id) }
                             let commitNow = store.now()
                             let replaced: Set<String> = (window.isAuthoritative && window.state == nil) ? [jid] : []
+                            let latestConfirmed = store.accountSession?.confirmedWorkspacesSnapshot() ?? confirmedList
                             store.activeEventRouter.enqueueWorkspacesAndSessionsCommit(
-                                workspaces: list.isEmpty ? nil : list,
+                                workspaces: latestConfirmed.isEmpty ? nil : latestConfirmed,
                                 sessions: reconciled.map {
                                     LocalSessionRow(workspaceJid: jid, session: $0, updatedAt: commitNow)
                                 },
@@ -511,9 +515,10 @@ final class AppStoreSyncExecutor: SyncExecuting {
                             )
                         }
                     }
-                    if !list.isEmpty {
+                    let finalConfirmed = store.accountSession?.confirmedWorkspacesSnapshot() ?? confirmedList
+                    if !finalConfirmed.isEmpty {
                         store.activeEventRouter.enqueueWorkspacesAndSessionsCommit(
-                            workspaces: list,
+                            workspaces: finalConfirmed,
                             sessions: []
                         )
                     }

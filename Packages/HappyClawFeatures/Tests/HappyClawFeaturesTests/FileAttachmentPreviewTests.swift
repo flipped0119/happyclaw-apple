@@ -530,6 +530,54 @@ struct FileAttachmentPreviewTests {
         coordinator.isExportingFile = false
     }
 
+    @Test("Attachment-ref review targets reject workspace delete and text save mutations without HTTP calls")
+    func attachmentRefTargetsRejectWorkspaceMutations() async throws {
+        let store = makeStore()
+        let captured = CapturedRequests()
+        transport.statusBodyHandler = { req in
+            captured.append(req)
+            return (200, "{}")
+        }
+        let attachment = MessageAttachment(
+            type: "file",
+            data: "",
+            mimeType: "text/plain",
+            name: "notes.txt",
+            ref: "abcdef0123456789.txt"
+        )
+        let target = try #require(WorkspaceReviewTarget.forFileAttachment(
+            attachment,
+            chatJid: "web:ws-1#agent:s1",
+            generation: store.loginGeneration,
+            fallbackWorkspaceJid: store.selectedWorkspaceJid,
+            fallbackSessionId: store.selectedSessionId
+        ))
+        #expect(target.attachmentRef == "abcdef0123456789.txt")
+        let workspacePathTarget = WorkspaceReviewTarget(
+            generation: store.loginGeneration,
+            workspaceJid: "web:ws-1",
+            sessionId: "s1",
+            path: "abcdef0123456789.txt"
+        )
+        #expect(target.id != workspacePathTarget.id)
+        #expect(await store.deleteReviewFile(target) == false)
+        #expect(await store.saveReviewText(target, original: "a", draft: "b") == false)
+        #expect(captured.all.isEmpty)
+
+        // Unavailable ref-only image export fails explicitly instead of producing an empty 0-byte file.
+        let emptyExport = HCShareableImageTransfer(base64: "", mimeType: "image/png", loadOriginal: { nil })
+        await #expect(throws: HCShareableImageTransfer.ExportError.self) {
+            _ = try await emptyExport.exportDataOrThrow()
+        }
+
+        // Initial userEpoch 0 -> 1 transition invalidates review targets created before user-ID recreation.
+        let epoch0Target = try #require(store.reviewTarget(path: "secret.txt"))
+        #expect(epoch0Target.userEpoch == 0)
+        #expect(store.reviewIsCurrent(epoch0Target) == true)
+        store.sharedData.messageCacheUserEpoch = 1
+        #expect(store.reviewIsCurrent(epoch0Target) == false)
+    }
+
     @Test("ChatFileAttachmentCoordinator handles download failure, mode upgrade in flight, and resetAll race safely")
     func coordinatorFailureModeUpgradeAndResetRace() async throws {
         let coordinator = ChatFileAttachmentCoordinator()

@@ -4,6 +4,7 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawFeatureSupport
 import HappyClawKit
+import HappyClawSession
 
 private extension SessionBackgroundTask {
     var canPollShellOutput: Bool { hasOutputFile || hasLiveOutput }
@@ -44,7 +45,6 @@ struct BackgroundTaskLogDetailView: View {
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.hcScenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let workspaceJid: String
     let sessionId: String
@@ -53,17 +53,15 @@ struct BackgroundTaskLogDetailView: View {
     @State private var outputState: OutputViewState = .idle
     @State private var transientPollError: String?
     @State private var isLoading = false
-    @State private var isFollowingBottom = true
-    @State private var isUserScrolling = false
-    @State private var commandExpanded = false
-    @State private var copiedCommand = false
-    @State private var copiedLog = false
-    @State private var copyResetTask: Task<Void, Never>?
+    @State private var follow = HCTerminalFollowState()
+    @State private var output = HCTerminalOutputSanitizer.sanitize("")
+    @State private var lastRawOutputFingerprint: String?
+    @State private var wrapLines = true
+    @State private var headerHeight: CGFloat?
     @State private var refreshToken: UInt64 = 0
     @State private var requestCounter: UInt64 = 0
 
     private static let pollInterval: Duration = .seconds(2)
-    private static let bottomAnchorID = "hc-bg-log-bottom-anchor"
 
     private enum OutputViewState: Equatable {
         case idle
@@ -95,7 +93,7 @@ struct BackgroundTaskLogDetailView: View {
                 .background(palette.canvas)
             }
         }
-        .navigationTitle(task?.title ?? "任务详情")
+        .navigationTitle(task?.resolvedTitle ?? "任务详情")
         #if canImport(UIKit)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -114,46 +112,60 @@ struct BackgroundTaskLogDetailView: View {
             )
         }()
 
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                metadataCard(task: task, activity: activity)
-                if let command = task.command, !command.isEmpty {
-                    commandCard(command: command)
-                }
-                if let summary = task.summary, !summary.isEmpty {
-                    summaryCard(summary: summary)
-                }
-                if let activity {
-                    BackgroundSubagentActivityView(
-                        snapshot: activity,
-                        isRunning: task.status.isRunning,
-                        isLoading: isLoading,
-                        onRefresh: { refreshToken &+= 1 }
-                    ) {
-                        outputBody(task: task)
+        return Group {
+            if let activity {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        header(task: task, activity: activity)
+                        BackgroundSubagentActivityView(
+                            snapshot: activity,
+                            isRunning: task.status.isRunning,
+                            isLoading: isLoading,
+                            onRefresh: { refreshToken &+= 1 }
+                        ) {
+                            outputBody(task: task)
+                        }
+                        if activity.hasContent, case let .failed(message) = outputState {
+                            Text(message)
+                                .hcFont(.caption)
+                                .foregroundStyle(palette.warning)
+                        } else if let transientPollError {
+                            Text("刷新失败（\(transientPollError)），保留上次记录")
+                                .hcFont(.caption)
+                                .foregroundStyle(palette.warning)
+                        }
                     }
-                    if activity.hasContent, case let .failed(message) = outputState {
-                        Text(message)
-                            .hcFont(.caption)
-                            .foregroundStyle(palette.warning)
-                    } else if let transientPollError {
-                        Text("刷新失败（\(transientPollError)），保留上次记录")
-                            .hcFont(.caption)
-                            .foregroundStyle(palette.warning)
-                    }
-                } else {
-                    outputSection(task: task)
+                    .padding(16)
                 }
+            } else {
+                GeometryReader { bounds in
+                    VStack(alignment: .leading, spacing: 8) {
+                        let limit = max(0, bounds.size.height * 0.52)
+                        ScrollView {
+                            header(task: task, activity: nil)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(height: min(headerHeight ?? limit, limit))
+                        outputSection(task: task)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    }
+                }
+                .padding(12)
             }
-            .padding(16)
         }
         .background(palette.canvas)
-        .onDisappear {
-            copyResetTask?.cancel()
-            copyResetTask = nil
-        }
         .task(id: plan) {
-            guard plan.mode != .idle else { return }
+            guard plan.mode != .idle else {
+                follow.finishRefresh()
+                if !task.isSubagentTask && !task.canPollShellOutput {
+                    output = HCTerminalOutputSanitizer.sanitize("")
+                    lastRawOutputFingerprint = nil
+                    follow = HCTerminalFollowState()
+                    outputState = .idle
+                }
+                return
+            }
             await fetchOutputOnce()
             guard plan.mode == .poll, !shouldStopPolling else { return }
             while !Task.isCancelled {
@@ -165,6 +177,18 @@ struct BackgroundTaskLogDetailView: View {
                 guard !Task.isCancelled, scenePhase == .active, !shouldStopPolling else { return }
                 await fetchOutputOnce()
                 if shouldStopPolling { return }
+            }
+        }
+    }
+
+    private func header(task: SessionBackgroundTask, activity: HCSubagentActivitySnapshot?) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            metadataCard(task: task, activity: activity)
+            if let command = task.command, !command.isEmpty {
+                BackgroundTaskCommandView(command: command)
+            }
+            if let summary = task.summary, !summary.isEmpty {
+                summaryCard(summary: summary)
             }
         }
     }
@@ -192,7 +216,7 @@ struct BackgroundTaskLogDetailView: View {
                 Image(systemName: symbolName)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(unifiedStatus == .failed ? palette.danger : palette.accent)
-                Text(task.title.isEmpty ? kindLabel : task.title)
+                Text(task.resolvedTitle.isEmpty ? kindLabel : task.resolvedTitle)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -260,52 +284,6 @@ struct BackgroundTaskLogDetailView: View {
         }
     }
 
-    private func commandCard(command: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Button {
-                    HCHaptics.selection()
-                    withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                        commandExpanded.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "chevron.right")
-                            .hcFont(.micro, weight: .semibold)
-                            .rotationEffect(.degrees(commandExpanded ? 90 : 0))
-                        Text("执行命令")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .foregroundStyle(palette.textSecondary)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                Spacer(minLength: 4)
-
-                Button {
-                    HCHaptics.selection()
-                    HCClipboard.copy(command)
-                    markCopied(isLog: false)
-                } label: {
-                    Label(copiedCommand ? "已复制" : "复制", systemImage: copiedCommand ? "checkmark" : "doc.on.doc")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(copiedCommand ? palette.success : palette.accent)
-                }
-                .buttonStyle(.plain)
-            }
-
-            Text(command)
-                .font(.caption2.monospaced())
-                .foregroundStyle(palette.textPrimary)
-                .lineLimit(commandExpanded ? nil : 2)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(12)
-        .hcPaperCard(cornerRadius: 14)
-    }
-
     private func summaryCard(summary: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("摘要")
@@ -327,60 +305,25 @@ struct BackgroundTaskLogDetailView: View {
     }
 
     private func outputSection(task: SessionBackgroundTask) -> some View {
-        let loadedTail = self.loadedTail
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("实时输出")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.textSecondary)
-                    switch loadedTail?.liveSource {
-                    case .sdkControl:
-                        HCStatusBadge("SDK 实时流", tone: .accent)
-                    case .file:
-                        HCStatusBadge("宿主机日志", tone: .neutral)
-                    default:
-                        EmptyView()
-                    }
-                    if let tail = loadedTail, tail.truncated {
+        VStack(alignment: .leading, spacing: 8) {
+            BackgroundTaskTerminalToolbar(
+                output: output, running: task.status.isRunning, follow: follow,
+                canRefresh: task.canPollShellOutput, wrapLines: $wrapLines
+            ) {
+                HCHaptics.light()
+                requestManualRefresh()
+            }
+            if let tail = loadedTail {
+                HStack(spacing: 8) {
+                    if tail.liveSource == .sdkControl { Text("SDK 实时流") }
+                    if tail.liveSource == .file { Text("宿主机日志") }
+                    if tail.truncated {
                         Text(tail.liveSource == .sdkControl ? "仅显示最后 8 KB" : "仅显示最后 64 KB")
-                            .hcFont(.micro)
-                            .foregroundStyle(palette.textMuted)
                     }
-                    if let tail = loadedTail, tail.totalBytes > 0 {
-                        Text("总大小 \(Self.formatBytes(tail.totalBytes))")
-                            .hcFont(.micro)
-                            .monospacedDigit()
-                            .foregroundStyle(palette.textMuted)
-                    }
+                    if tail.totalBytes > 0 { Text("总大小 \(Self.formatBytes(tail.totalBytes))") }
                 }
-                Spacer(minLength: 4)
-
-                if let text = loadedTail?.text, !text.isEmpty {
-                    Button {
-                        HCHaptics.selection()
-                        HCClipboard.copy(text)
-                        markCopied(isLog: true)
-                    } label: {
-                        Label(copiedLog ? "已复制" : "复制日志", systemImage: copiedLog ? "checkmark" : "doc.on.doc")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(copiedLog ? palette.success : palette.textSecondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if task.canPollShellOutput {
-                    Button {
-                        HCHaptics.light()
-                        refreshToken &+= 1
-                    } label: {
-                        Label("刷新", systemImage: "arrow.clockwise")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(palette.accent)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isLoading)
-                }
+                .hcFont(.micro)
+                .foregroundStyle(palette.textMuted)
             }
 
             if let transientPollError, case .loaded = outputState {
@@ -434,7 +377,7 @@ struct BackgroundTaskLogDetailView: View {
                         .foregroundStyle(palette.textSecondary)
                         .multilineTextAlignment(.center)
                     Button("重试") {
-                        refreshToken &+= 1
+                        requestManualRefresh()
                     }
                     .font(.caption.weight(.semibold))
                     .buttonStyle(.bordered)
@@ -462,8 +405,8 @@ struct BackgroundTaskLogDetailView: View {
                 let placeholder = task.status.isRunning ? "子代理正在运行，等待工具调用或输出…" : "暂无子代理执行详情"
                 emptyOutputNotice(icon: "person", title: isLoading ? "正在读取执行记录…" : placeholder, detail: nil)
 
-            case let .loaded(tail):
-                logScrollPane(text: tail.text)
+            case .loaded:
+                BackgroundTaskTerminalPane(text: output.text, wrapLines: wrapLines, follow: $follow)
 
             case .idle:
                 emptyOutputNotice(
@@ -472,70 +415,6 @@ struct BackgroundTaskLogDetailView: View {
                     detail: nil
                 )
             }
-        }
-    }
-
-    private func logScrollPane(text: String) -> some View {
-        ScrollViewReader { proxy in
-            ZStack(alignment: .bottomTrailing) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(text.isEmpty ? (isLoading ? "正在读取输出…" : "暂无输出") : text)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(text.isEmpty ? palette.textMuted : palette.textPrimary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                        Color.clear
-                            .frame(height: 1)
-                            .id(Self.bottomAnchorID)
-                    }
-                }
-                .defaultScrollAnchor(.bottom)
-                .onScrollPhaseChange { _, newPhase in
-                    isUserScrolling = (newPhase == .interacting || newPhase == .decelerating)
-                }
-                .onScrollGeometryChange(for: Bool.self) { geo in
-                    let distanceFromBottom = geo.contentSize.height - geo.visibleRect.maxY
-                    return distanceFromBottom <= 28
-                } action: { _, nearBottom in
-                    if nearBottom {
-                        if !isFollowingBottom {
-                            isFollowingBottom = true
-                        }
-                    } else if isUserScrolling && isFollowingBottom {
-                        // Only user-initiated upward scroll pauses auto-follow; content growth
-                        // during 2s polling or initial layout never detaches follow mode.
-                        isFollowingBottom = false
-                    }
-                }
-                .onChange(of: text) { _, _ in
-                    guard isFollowingBottom else { return }
-                    proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                }
-
-                if !isFollowingBottom && !text.isEmpty {
-                    Button {
-                        HCHaptics.selection()
-                        isFollowingBottom = true
-                        withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                        }
-                    } label: {
-                        Label("跟底", systemImage: "arrow.down.to.line")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(palette.accent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .hcLiquidGlass(in: Capsule(), interactive: true)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(10)
-                    .accessibilityLabel("恢复自动跟底")
-                }
-            }
-            .frame(minHeight: 180, maxHeight: 380)
-            .hcPaperCard(cornerRadius: 14)
         }
     }
 
@@ -561,14 +440,26 @@ struct BackgroundTaskLogDetailView: View {
         .hcPaperCard(cornerRadius: 14)
     }
 
+    private func requestManualRefresh() {
+        // Invalidate a polling request before restarting the task with its new identity.
+        requestCounter &+= 1
+        follow.beginRefresh(manual: true)
+        refreshToken &+= 1
+    }
+
     private func fetchOutputOnce() async {
-        guard !Task.isCancelled, let account = scene.accountSession, !account.isClosed else { return }
+        guard !Task.isCancelled else { return }
+        guard let account = scene.accountSession, !account.isClosed else {
+            follow.finishRefresh()
+            return
+        }
         requestCounter &+= 1
         let myRequest = requestCounter
         isLoading = true
         defer {
             if requestCounter == myRequest {
                 isLoading = false
+                follow.finishRefresh()
             }
         }
         let result = await account.fetchBackgroundTaskOutput(
@@ -579,10 +470,47 @@ struct BackgroundTaskLogDetailView: View {
         guard !Task.isCancelled, requestCounter == myRequest else { return }
         switch result {
         case let .available(tail):
-            transientPollError = nil
-            outputState = .loaded(tail)
+            if task?.isSubagentTask == false {
+                let rawText = tail.text
+                let previousFingerprint = lastRawOutputFingerprint
+                let processed: (fingerprint: String, sanitized: HCTerminalSanitizedOutput?, wasTruncated: Bool) =
+                    await OffMainWork.run(priority: .userInitiated) {
+                        let maxBytes = HCTerminalOutputPolicy.maxSanitizedInputBytes
+                        let wasTruncated = rawText.utf8.count > maxBytes
+                        let bounded = String(HCTerminalOutputSanitizer.boundedSuffix(rawText, maxInputBytes: maxBytes))
+                        let fingerprint = HCTerminalOutputSanitizer.fingerprint(bounded, maxInputBytes: maxBytes)
+                        if fingerprint == previousFingerprint {
+                            return (fingerprint, nil as HCTerminalSanitizedOutput?, wasTruncated)
+                        }
+                        return (fingerprint, HCTerminalOutputSanitizer.sanitize(bounded, maxInputBytes: maxBytes), wasTruncated)
+                    }
+                guard !Task.isCancelled, requestCounter == myRequest else { return }
+                transientPollError = nil
+                lastRawOutputFingerprint = processed.fingerprint
+                if let sanitized = processed.sanitized {
+                    output = sanitized
+                    follow.observe(sanitized, at: .now)
+                }
+                let metadataTail = BackgroundTaskOutputTail(
+                    text: "",
+                    truncated: tail.truncated || processed.wasTruncated,
+                    totalBytes: tail.totalBytes,
+                    missing: tail.missing,
+                    binary: tail.binary,
+                    waiting: tail.waiting,
+                    liveSource: tail.liveSource,
+                    subagentTrace: nil
+                )
+                outputState = .loaded(metadataTail)
+            } else {
+                transientPollError = nil
+                outputState = .loaded(tail)
+            }
         case .unavailableInEnvironment:
             transientPollError = nil
+            output = HCTerminalOutputSanitizer.sanitize("")
+            lastRawOutputFingerprint = nil
+            follow = HCTerminalFollowState()
             outputState = .unavailableInEnvironment
         case .cancelled:
             break
@@ -592,24 +520,6 @@ struct BackgroundTaskLogDetailView: View {
             } else {
                 outputState = .failed(message)
             }
-        }
-    }
-
-    private func markCopied(isLog: Bool) {
-        if isLog {
-            copiedLog = true
-        } else {
-            copiedCommand = true
-        }
-        copyResetTask?.cancel()
-        copyResetTask = Task { @MainActor in
-            do {
-                try await Task.sleep(for: .milliseconds(1500))
-            } catch {
-                return
-            }
-            copiedCommand = false
-            copiedLog = false
         }
     }
 

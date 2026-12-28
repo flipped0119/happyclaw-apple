@@ -18,6 +18,7 @@ public final class ChatImageMemoryCache: @unchecked Sendable {
     public func store(_ image: CGImage, forKey key: String, byteCost: Int) {
         cache.setObject(image, forKey: key as NSString, cost: max(1, byteCost))
     }
+    public func remove(forKey key: String) { cache.removeObject(forKey: key as NSString) }
     public func removeAll() { cache.removeAllObjects() }
 }
 

@@ -87,6 +87,12 @@ final class HCSharedAppData {
     /// Sessions whose reducer was interrupted; with `streamingSessionKeys` this answers
     /// `AppStore.isSessionRunning` without reading the per-token reducers.
     var interruptedSessionKeys: Set<String> = []
+    /// Sessions whose active run was learned from `active_runs` without receiving a `stream_snapshot` yet.
+    @ObservationIgnored var pendingStreamSnapshotSessionKeys: Set<String> = []
+    /// FIFO queue of outstanding request fences for on-demand `request_stream_snapshot` frames, scoped to connection + run + invalidation generation.
+    @ObservationIgnored var activeWebSocketConnectionToken = UUID()
+    @ObservationIgnored var streamSnapshotInvalidationGen: UInt64 = 0
+    @ObservationIgnored var streamSnapshotFencesBySessionKey: [String: [(id: UUID, requestedAt: Date, connectionToken: UUID, runId: String?, invalidationGen: UInt64)]] = [:]
     /// Per-session observable live-turn slots isolating observers from background-session deltas
     /// and unrelated reducer fields (e.g. `thinking_delta` never invalidates `todos` or `status`).
     @ObservationIgnored private var liveTurnCellsBySessionKey: [String: LiveTurnCell] = [:]
@@ -123,6 +129,8 @@ final class HCSharedAppData {
                 nextStreaming.remove(key)
                 nextWaiting.remove(key)
                 nextInterrupted.remove(key)
+                pendingStreamSnapshotSessionKeys.remove(key)
+                streamSnapshotFencesBySessionKey.removeValue(forKey: key)
                 liveTurnCellsBySessionKey[key]?.update(with: StreamTurnReducer())
             }
             // Handle added or mutated keys only.
@@ -131,6 +139,10 @@ final class HCSharedAppData {
                 liveTurnCellsBySessionKey[key]?.update(with: reducer)
                 if reducer.isInterrupted { nextInterrupted.insert(key) } else { nextInterrupted.remove(key) }
                 let isNowStreaming = !reducer.isInterrupted && reducer.isStreaming
+                if !isNowStreaming {
+                    pendingStreamSnapshotSessionKeys.remove(key)
+                    streamSnapshotFencesBySessionKey.removeValue(forKey: key)
+                }
                 let wasStreaming = prev.map { !$0.isInterrupted && $0.isStreaming } ?? false
                 if isNowStreaming != wasStreaming {
                     if isNowStreaming { nextStreaming.insert(key) } else { nextStreaming.remove(key) }
@@ -220,7 +232,10 @@ final class HCSharedAppData {
     var loginGeneration: UUID = UUID()
     var identityNamespace: String = "signed-out"
     var apiClient: HappyClawAPIClient? = nil
-    var wsClient: HappyClawWebSocketClient? = nil
+    @ObservationIgnored var socketInstalled: (() -> Void)?
+    var wsClient: HappyClawWebSocketClient? = nil {
+        didSet { if wsClient != nil { socketInstalled?() } }
+    }
     @ObservationIgnored var activeEventTransport: (any EventTransport)? = nil
     /// Whether the currently active session persists durable state (disk cache, outbox, iCloud KVS, APNs).
     /// Driven by `HappyClawTransports.persistsState` so ephemeral transports (e.g. `DemoHub`) stay isolated.

@@ -125,7 +125,7 @@ struct PlainMarkdownFormatterTests {
 
         #expect(items.first { $0.id == "work-question-w-blank-att" }?.title == "请确认发布分支")
         #expect(items.first { $0.id == "approval-w-blank-app" }?.title == "待批准工作项")
-        #expect(items.first { $0.id == "failure-auto-blank-r-blank" }?.subtitle == "详见 deploy.log")
+        #expect(items.first { $0.id == "failure-auto-blank" }?.subtitle == "详见 deploy.log")
         #expect(items.first { $0.id == "question-web:w#agent:s2" }?.title == "智能体等待你回答")
     }
 
@@ -204,7 +204,7 @@ struct PlainMarkdownFormatterTests {
         let approvalItem = items.first { $0.id == "approval-w-2" }
         #expect(approvalItem?.title == "批准 数据库迁移 (v12)")
 
-        let failureItem = items.first { $0.id == "failure-auto-1-r-1" }
+        let failureItem = items.first { $0.id == "failure-auto-1" }
         #expect(failureItem?.subtitle == "超时：curl 失败")
     }
 

@@ -180,6 +180,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         let sessionId: String
         let task: Task<Void, Never>
         var interrupted: Bool = false
+        var partialText = ""
     }
 
     struct ModelOverrideState {
@@ -211,6 +212,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         var workItemEventsByID = DemoHub.defaultWorkItemEventsByID()
         var backgroundTasksBySessionKey: [String: [SessionBackgroundTask]]
         var backgroundTaskOutputsByKey: [String: BackgroundTaskOutputTail]
+        var dreamsByWorkspace: [String: WorkspaceMemoryDreamStatus] = [:]
         var memoriesByWorkspace: [String: [WorkspaceMemoryItem]]
         var skills: [SkillItem]
         var mcpServers: [McpServerItem]
@@ -223,6 +225,10 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
         var streamId: String = "demo-stream-1"
         var wsReplayBuffer: [BufferedFrame] = []
         var wsConnections: [UUID: DemoEventConnection] = [:]
+        var uploadChunks: [String: Data] = [:]
+        var attachmentBytes: [String: (Data, String)] = [:]
+        var workspaceBytes: [String: (Data, String)] = [:]
+        var activeChats: [UUID: String] = [:]
         var activeTurns: [String: ActiveTurnState] = [:]
         var dedupMessageByClientId: [String: (content: String, messageId: String, timestamp: String)] = [:]
         var liveResumeCount: Int = 0
@@ -599,6 +605,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                 let execution_mode: String?
                 let agent_profile_id: String?
                 let agent_profile_name: String?
+                let icon_emoji: String?
                 let agent_profile_avatar_emoji: String?
                 let pinned_at: String?
                 let lastMessageTime: String?
@@ -632,7 +639,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                 lastMessageTime: raw.lastMessageTime,
                 readOnly: raw.read_only,
                 customCwd: raw.custom_cwd,
-                canModify: raw.can_modify
+                canModify: raw.can_modify, iconEmoji: raw.icon_emoji
             )
         }.sorted { lhs, rhs in
             let lHome = lhs.isHome == true || lhs.isMyHome == true

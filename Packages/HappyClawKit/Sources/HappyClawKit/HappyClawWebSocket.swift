@@ -173,6 +173,7 @@ internal final class URLSessionWebSocketTransport: NSObject, URLSessionWebSocket
         try await waitForPong(timeout: .nanoseconds(Int64(clamping: timeoutNanoseconds)), send: trigger, close: {})
     }
 
+    func sendText(_ text: String) async throws { try await task.send(.string(text)) }
     func sendPing() async throws {
         try await waitForPong(send: { [task] callback in
             task.sendPing(pongReceiveHandler: callback)
@@ -279,29 +280,34 @@ public actor HappyClawWebSocketClient {
         return .milliseconds(sampleMilliseconds(minMs...maxMs))
     }
 
-    private let baseURL: URL
+    let baseURL: URL
     private let sessionToken: String
     private let transportFactory: TransportFactory
     private let sleepHandler: SleepHandler
     private let fastReconnectSleepHandler: DurationSleepHandler
     private let silentGraceSleepHandler: DurationSleepHandler
     private static let maxBackoffSeconds: UInt64 = 16
-    private var activeTransport: (any WebSocketTransport)?
+    var activeChatJid: String?
+    var sentActiveChatJid: String?
+    var hasSentActiveChatOnCurrentConnection = false
+    var activeChatRetryTask: Task<Void, Never>?
+    var activeTransport: (any WebSocketTransport)?
     private var receiveTask: Task<Void, Never>?
     private var isStopped = false
     private var immediateReconnectRequested = false
-    private var isTransportConnected = false
+    var isTransportConnected = false
     private var hasOpenedBefore = false
     private var consecutiveRolloutFastReconnects = 0
     private var connectionGeneration: UInt64 = 0
+    var activeConnectionGeneration: UInt64 { connectionGeneration }
     /// Monotonically incremented on each new `activeTransport` instance so a stale probe
     /// failing on a replaced transport can never clear the new transport's connected flag.
     private var transportGeneration: UInt64 = 0
-    private var lastReceivedSeq: Int = 0
+    var lastReceivedSeq: Int = 0
     /// The `streamId` of the last `ws_resume_ack` that carried one. Sent back with the next
     /// `afterSeq` so the server can tell a cursor from an older sequence space (a restart) and
     /// answer `gap: true` instead of replaying the wrong frames. Only ever compared for equality.
-    private var lastStreamId: String?
+    var lastStreamId: String?
     /// The pending reconnect backoff (or fast rollout delay), so `resume()` can cut it short.
     private var backoffSleepTask: Task<Void, any Error>?
     /// Delayed `.disconnected` emitter during a `1001 Going Away` handover grace window.
@@ -328,8 +334,10 @@ public actor HappyClawWebSocketClient {
         baseURL: URL,
         sessionToken: String,
         eventTransport: any EventTransport,
-        sleepHandler: (@Sendable (UInt64) async throws -> Void)? = nil
+        sleepHandler: (@Sendable (UInt64) async throws -> Void)? = nil,
+        initialActiveChatJid: String? = nil
     ) {
+        self.activeChatJid = Self.normalizedActiveChatJid(initialActiveChatJid)
         self.baseURL = baseURL
         self.sessionToken = sessionToken
         self.transportFactory = { request in
@@ -501,6 +509,10 @@ public actor HappyClawWebSocketClient {
         transportGeneration &+= 1
         probingTransportGeneration = nil
         isTransportConnected = false
+        hasSentActiveChatOnCurrentConnection = false
+        sentActiveChatJid = nil
+        activeChatRetryTask?.cancel()
+        activeChatRetryTask = nil
         immediateReconnectRequested = false
         wakeFromBackoffRequested = false
         cancelSilentDisconnectTimer()
@@ -580,6 +592,7 @@ public actor HappyClawWebSocketClient {
 
         while !Task.isCancelled && !isStopped && generation == connectionGeneration {
             let resuming = lastReceivedSeq > 0
+            let openingChat = activeChatJid
             guard let wsURL = makeWebSocketURL() else {
                 continuation.yield(HappyClawSocketFrame(event: .disconnected(reason: "无效的 WebSocket 地址")))
                 break
@@ -608,7 +621,14 @@ public actor HappyClawWebSocketClient {
                 hasOpenedBefore = true
                 cancelSilentDisconnectTimer()
                 isTransportConnected = true
+                // Only `openingChat` rode on the connect URL query; if `activeChatJid` changed while `open()`
+                // was suspended, record `openingChat` as delivered and send a failure-aware correction.
+                sentActiveChatJid = openingChat
+                hasSentActiveChatOnCurrentConnection = true
                 immediateReconnectRequested = false
+                if openingChat != activeChatJid {
+                    await deliverActiveChatWithRetry(desired: activeChatJid, connectionGen: generation)
+                }
                 continuation.yield(HappyClawSocketFrame(event: .connected(resuming: resuming)))
 
                 let pingTask = Task {
@@ -664,6 +684,10 @@ public actor HappyClawWebSocketClient {
             if generation == connectionGeneration {
                 activeTransport = nil
                 isTransportConnected = false
+                hasSentActiveChatOnCurrentConnection = false
+                sentActiveChatJid = nil
+                activeChatRetryTask?.cancel()
+                activeChatRetryTask = nil
             }
 
             guard !isStopped && !Task.isCancelled && generation == connectionGeneration else {
@@ -762,30 +786,5 @@ public actor HappyClawWebSocketClient {
         let woken = wakeFromBackoffRequested
         wakeFromBackoffRequested = false
         return woken
-    }
-
-    private func makeWebSocketURL() -> URL? {
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
-            return nil
-        }
-        switch components.scheme?.lowercased() {
-        case "https": components.scheme = "wss"
-        case "http": components.scheme = "ws"
-        case "wss", "ws": break
-        default: return nil
-        }
-        let basePath = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
-        components.path = basePath + "/ws"
-        // `/ws?afterSeq=<last processed seq>&streamId=<stream of the last ack>`. Both are
-        // optional; a `streamId` without a cursor means nothing, so it only rides along.
-        if lastReceivedSeq > 0 {
-            var items = components.queryItems ?? []
-            items.append(URLQueryItem(name: "afterSeq", value: String(lastReceivedSeq)))
-            if let lastStreamId {
-                items.append(URLQueryItem(name: "streamId", value: lastStreamId))
-            }
-            components.queryItems = items
-        }
-        return components.url
     }
 }

@@ -6,11 +6,13 @@ import Photos
 private enum PhotoLibraryBackend {
     static let isSupported = true
 
-    static func save(_ data: Data) async -> HCPhotoLibrarySaver.Outcome {
+    static func save(_ data: Data, isIdentityValid: (@MainActor @Sendable () -> Bool)? = nil) async -> HCPhotoLibrarySaver.Outcome {
         guard !data.isEmpty else { return .failed }
+        if let isIdentityValid, await isIdentityValid() == false { return .failed }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         // Add-only access never reports `.limited`.
         guard status == .authorized else { return .denied }
+        if let isIdentityValid, await isIdentityValid() == false { return .failed }
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
@@ -24,7 +26,7 @@ private enum PhotoLibraryBackend {
 #else
 private enum PhotoLibraryBackend {
     static let isSupported = false
-    static func save(_ data: Data) async -> HCPhotoLibrarySaver.Outcome { .unsupported }
+    static func save(_ data: Data, isIdentityValid: (@MainActor @Sendable () -> Bool)? = nil) async -> HCPhotoLibrarySaver.Outcome { .unsupported }
 }
 #endif
 
@@ -40,7 +42,9 @@ public enum HCPhotoLibrarySaver {
     /// Whether this platform offers "save to Photos" at all.
     public static var isSupported: Bool { PhotoLibraryBackend.isSupported }
 
-    public static func save(_ data: Data) async -> Outcome { await PhotoLibraryBackend.save(data) }
+    public static func save(_ data: Data, isIdentityValid: (@MainActor @Sendable () -> Bool)? = nil) async -> Outcome {
+        await PhotoLibraryBackend.save(data, isIdentityValid: isIdentityValid)
+    }
 
     /// Toast copy for each outcome.
     public static func message(for outcome: Outcome) -> String {
@@ -62,9 +66,10 @@ public enum HCPhotoLibrarySaver {
     /// never gets duplicates; other images stay independent.
     @MainActor
     public static func saveOnce(key: String, toast: (String) -> Void,
+                         isIdentityValid: (@MainActor @Sendable () -> Bool)? = nil,
                          _ produce: @MainActor () async -> (data: Data?, previewOnly: Bool)) async {
         await saveOnce(key: key, toast: toast, produce) { data, previewOnly, toast in
-            await saveAndReport(data, previewOnly: previewOnly, toast: toast)
+            await saveAndReport(data, previewOnly: previewOnly, isIdentityValid: isIdentityValid, toast: toast)
         }
     }
 
@@ -82,13 +87,17 @@ public enum HCPhotoLibrarySaver {
     /// Saves image bytes to Photos and reports the result with a toast and haptic.
     /// `previewOnly` marks a fallback to the low-resolution thumbnail so the user knows.
     @MainActor
-    public static func saveAndReport(_ data: Data?, previewOnly: Bool = false, toast: (String) -> Void) async {
+    public static func saveAndReport(_ data: Data?, previewOnly: Bool = false,
+                                     isIdentityValid: (@MainActor @Sendable () -> Bool)? = nil,
+                                     toast: (String) -> Void) async {
+        if let isIdentityValid, !isIdentityValid() { return }
         guard let data else {
             HCHaptics.error()
             toast(message(for: .failed))
             return
         }
-        let outcome = await save(data)
+        let outcome = await save(data, isIdentityValid: isIdentityValid)
+        if let isIdentityValid, !isIdentityValid() { return }
         if outcome == .saved { HCHaptics.success() } else { HCHaptics.warning() }
         toast(outcome == .saved && previewOnly ? "原图不可用，已保存预览图到相册" : message(for: outcome))
     }

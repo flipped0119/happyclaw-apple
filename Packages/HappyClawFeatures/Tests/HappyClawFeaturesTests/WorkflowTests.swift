@@ -311,3 +311,32 @@ struct WorkflowTests {
     }
 
 }
+
+extension WorkflowTests {
+    @Test func inboxCountsOneBrokenAutomationAndClearsItInOneAction() async {
+        let store = makeStore()
+        let account = AccountSession(transports: store.transports, store: store)
+        transport.statusBodyHandler = { request in
+            #expect(request.url?.path == "/api/automations/a/runs/read")
+            let body = try? JSONDecoder().decode([String: [String]].self, from: request.httpBody ?? Data())
+            #expect(body?["runIds"]?.sorted() == ["r1", "r2"])
+            return (200, "{}")
+        }
+        store.handleSocketEvent(.runnerState(chatJid: "web:w#agent:s", state: "running"))
+        #expect(store.pendingInboxCount == 0)
+        account.automationsStore.replaceItems([AutomationItem(id: "a", name: "检查")])
+        for id in ["r1", "r2"] {
+            store.handleSocketEvent(.automationRunUpdated(id: "a", run: AutomationRunRecord(id: id, status: "failed")))
+        }
+        #expect(store.pendingInboxCount == 1)
+        #expect(store.inboxItems.first?.occurrenceCount == 2)
+        let capturedIDs = store.inboxItems.first?.unreadFailureRunIDs ?? []
+        #expect(capturedIDs.sorted() == ["r1", "r2"])
+        // A new failure arriving after the user tapped "mark read" must stay unread.
+        store.handleSocketEvent(.automationRunUpdated(id: "a", run: AutomationRunRecord(id: "r3", status: "failed")))
+        await account.markAutomationFailuresRead(id: "a", runIDs: capturedIDs)
+        #expect(store.pendingInboxCount == 1)
+        #expect(store.inboxItems.first?.unreadFailureRunIDs == ["r3"])
+        await account.close(reason: .cancelled).value
+    }
+}

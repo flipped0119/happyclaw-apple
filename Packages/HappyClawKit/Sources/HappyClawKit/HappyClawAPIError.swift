@@ -219,6 +219,10 @@ extension HappyClawAPIClient {
             return nil
         }()
         var extra: [String: HCJSON] = [:]
+        // Dream routes send the machine code in error and a separate explanation in message.
+        if let errorText, MemoryDreamActionError.codes.contains(errorText), let message = dict["message"] {
+            extra["message"] = message
+        }
         for (key, value) in dict where key != "error" && key != "message" && key != "code" {
             extra[key] = value
         }

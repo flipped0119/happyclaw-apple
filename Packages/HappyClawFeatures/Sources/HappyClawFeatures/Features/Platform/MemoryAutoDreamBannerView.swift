@@ -4,7 +4,7 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
-/// Pure view-model projection for the read-only Auto Dream status card shown at the top of
+/// Pure view-model projection for the Auto Dream status card shown at the top of
 /// `MemoryFeatureView`, keeping status wording and tone mapping deterministic and unit-testable.
 struct MemoryAutoDreamBannerPresentation: Sendable, Equatable {
     let switchLabel: String
@@ -159,14 +159,14 @@ struct MemoryAutoDreamBannerPresentation: Sendable, Equatable {
     }
 }
 
-/// Compact read-only Auto Dream status card shown at the top of `MemoryFeatureView`.
-/// Editing settings, dry-run previews, applying, and undoing stay on HappyClaw Web.
 struct MemoryAutoDreamBannerView: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let status: WorkspaceMemoryDreamStatus
     let workspaceJid: String
+    let screen: WorkspaceMemoryScreenModel
+    let account: AccountSession?
 
     var body: some View {
         let model = MemoryAutoDreamBannerPresentation.make(from: status)
@@ -222,8 +222,27 @@ struct MemoryAutoDreamBannerView: View {
 
             Divider()
 
+            if screen.canWriteDream {
+                MemoryDreamControls(
+                    screen: screen, account: account, jid: workspaceJid, config: status.config,
+                    isDisabled: screen.isMutatingDream || screen.isDreamRunning
+                )
+            }
+            if screen.isMutatingDream { ProgressView().controlSize(.small) }
+            if let notice = screen.dreamActionNotice {
+                Text(notice).hcFont(.caption).foregroundStyle(palette.textSecondary)
+            }
+            if let error = screen.dreamActionError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .hcFont(.caption, weight: .medium)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let run = screen.blockedRun, run.summary == nil || run.summary != model.latestSummaryText {
+                Text(run.summary ?? "请在 Web 中审阅变更后再试。").hcFont(.caption)
+            }
+
             OpenInWebButton(
-                title: "在 Web 配置 / 运行",
+                title: "在 Web 中配置",
                 route: .memory(workspaceJid: workspaceJid),
                 systemImage: "safari"
             )
@@ -234,5 +253,76 @@ struct MemoryAutoDreamBannerView: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .hcPaperCard(cornerRadius: 14)
+    }
+}
+
+private struct MemoryDreamControls: View {
+    let screen: WorkspaceMemoryScreenModel
+    let account: AccountSession?
+    let jid: String
+    let config: MemoryDreamConfig
+    let isDisabled: Bool
+    @State private var undoRun: MemoryDreamRunRecord?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("自动整理", isOn: Binding(get: { config.enabled }, set: { enabled in
+                guard enabled != config.enabled else { return }
+                HCHaptics.light()
+                Task { await screen.updateDreamConfig(for: account, workspaceJid: jid, enabled: enabled) }
+            }))
+            Picker("整理模式", selection: Binding(get: { config.mode }, set: { mode in
+                guard mode != config.mode, mode != .unknown else { return }
+                HCHaptics.light()
+                Task { await screen.updateDreamConfig(for: account, workspaceJid: jid, mode: mode) }
+            })) {
+                Text("提议确认").tag(MemoryDreamMode.propose)
+                Text("自动应用").tag(MemoryDreamMode.auto)
+                if config.mode == .unknown { Text("其他").tag(MemoryDreamMode.unknown) }
+            }
+            .pickerStyle(.segmented)
+
+            HStack {
+                Button("预览整理") {
+                    HCHaptics.light()
+                    Task { await screen.previewDream(for: account, workspaceJid: jid) }
+                }
+                Button("立即整理") {
+                    HCHaptics.light()
+                    Task { await screen.runDreamNow(for: account, workspaceJid: jid) }
+                }
+            }
+            .buttonStyle(.bordered)
+            if let run = screen.latestUndoableRun {
+                Button("撤回上次整理") { undoRun = run }
+                    .buttonStyle(.borderless)
+            }
+        }
+        .disabled(isDisabled)
+        .controlSize(.small)
+        .hcFont(.meta)
+        .confirmationDialog("撤回这次整理？", isPresented: Binding(
+            get: { undoRun != nil }, set: { if !$0 { undoRun = nil } }
+        ), titleVisibility: .visible, presenting: undoRun) { run in
+            Button("撤回整理", role: .destructive) {
+                HCHaptics.medium()
+                Task { await screen.undoDreamRun(runId: run.id, for: account, workspaceJid: jid) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { run in
+            let rawStamp = (run.finishedAt ?? run.startedAt)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail: String = {
+                guard let rawStamp, !rawStamp.isEmpty else { return "" }
+                return "批次 \(LocalDateTimeFormatter.string(from: rawStamp))："
+            }()
+            Text("\(detail)将恢复整理前的记忆。如有后续手动编辑，服务器会停止撤回。")
+        }
+        .sheet(isPresented: Binding(
+            get: { screen.dryRunPreview != nil }, set: { if !$0 { screen.dryRunPreview = nil } }
+        )) {
+            if let preview = screen.dryRunPreview {
+                MemoryAutoDreamPreviewSheet(result: preview)
+            }
+        }
     }
 }

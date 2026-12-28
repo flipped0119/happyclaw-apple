@@ -9,8 +9,34 @@ public struct PendingInboxItem: Identifiable, Sendable, Equatable {
     public let title: String
     public let subtitle: String
     public let target: Target
+    public let occurrenceCount: Int
+    public let unreadFailureRunIDs: [String]
+
+    public init(id: String, kind: Kind, title: String, subtitle: String, target: Target,
+                occurrenceCount: Int = 1, unreadFailureRunIDs: [String] = []) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.subtitle = subtitle
+        self.target = target
+        self.occurrenceCount = occurrenceCount
+        self.unreadFailureRunIDs = unreadFailureRunIDs
+    }
 }
 public enum PendingInbox {
+    public static func actionableCount(in items: [PendingInboxItem]) -> Int {
+        items.count - runningCount(in: items)
+    }
+
+    public static func runningCount(in items: [PendingInboxItem]) -> Int {
+        items.lazy.filter { $0.kind == .running }.count
+    }
+
+    public static func badgeText(for count: Int) -> String? {
+        guard count > 0 else { return nil }
+        return count > 99 ? "99+" : String(count)
+    }
+
     public static func build(workspaces: [WorkspaceGroup], sessions: [String: [SessionInfo]],
                              reducers: [String: StreamTurnReducer], runnerStates: [String: String],
                              workItems: [WorkItem], automations: [AutomationItem],
@@ -37,10 +63,12 @@ public enum PendingInbox {
             result.append(PendingInboxItem(id: "question-" + key, kind: .question,
                 title: title, subtitle: sessionName(key), target: .session(key)))
         }
-        for item in workItems where !item.isEnded {
+        for item in workItems where !WorkItemPolicy.isEnded(item) {
             let key = item.workspaceJid.flatMap { jid in item.agentId.map { SessionAddress.runtimeJid(workspaceJid: jid, sessionId: $0) } }
-            if item.stage == "answer", let key, !questionSessions.contains(key) {
-                questionSessions.insert(key)
+            let blocked = item.stage == "blocked" || item.lastReport == "blocked"
+                || item.attention?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            if item.stage == "answer" || (blocked && !item.needsApproval) {
+                if let key, !questionSessions.insert(key).inserted { continue }
                 let title = HCPlainMarkdownFormatter.displayText(item.attention)
                     ?? HCPlainMarkdownFormatter.displayText(item.title as String?)
                     ?? "工作项提问"
@@ -53,14 +81,19 @@ public enum PendingInbox {
                     subtitle: item.workspaceName ?? "待批准工作项", target: .workItem(item.id)))
             }
         }
-        for automation in automations {
+        var seenAutomations = Set<String>()
+        for automation in automations where seenAutomations.insert(automation.id).inserted {
             // Recent ledger page only; read failures disappear from the pending count.
-            for run in (runs[automation.id] ?? []).prefix(50) where run.isFailure && run.readAt == nil {
+            let failures = (runs[automation.id] ?? []).prefix(50).filter { $0.isFailure && $0.readAt == nil }
+            if let run = failures.first {
                 let subtitle = HCPlainMarkdownFormatter.displayText(run.failure)
                     ?? HCPlainMarkdownFormatter.displayText(run.summary)
                     ?? "运行失败"
-                result.append(PendingInboxItem(id: "failure-" + automation.id + "-" + run.id, kind: .failure, title: automation.name,
-                    subtitle: subtitle, target: .automation(automation.id)))
+                result.append(PendingInboxItem(
+                    id: "failure-" + automation.id, kind: .failure, title: automation.name,
+                    subtitle: subtitle, target: .automation(automation.id),
+                    occurrenceCount: failures.count, unreadFailureRunIDs: failures.map(\.id)
+                ))
             }
         }
         var running = Set(runnerStates.filter { $0.value == "running" }.keys)
