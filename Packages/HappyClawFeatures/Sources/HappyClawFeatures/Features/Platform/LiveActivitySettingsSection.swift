@@ -5,7 +5,6 @@ import HappyClawDesignTokens
 import HappyClawFeatureSupport
 
 /// Live Activity settings toggle and read-only diagnostic status section (RFC-0002 §3.3).
-/// Depends strictly on `AccountSessionLiveActivityHook` and `PreferencesStore.liveActivitiesEnabled`
 /// with zero reverse dependency on the iOS host app target or `ActivityKit`.
 struct LiveActivitySettingsSection: View {
     @Environment(AppEnvironment.self) private var environment
@@ -21,12 +20,8 @@ struct LiveActivitySettingsSection: View {
     }
 
     private var activationState: HCDevicePolicyActivationState {
-        if let hook = activeSession?.devicePolicyCoordinator {
-            return hook.activationState
-        }
-        return diagnosticSnapshot.activationState
+        diagnosticSnapshot.activationState
     }
-
     var body: some View {
         let prefs = environment.preferences
         let snapshot = diagnosticSnapshot
@@ -37,20 +32,6 @@ struct LiveActivitySettingsSection: View {
                     guard prefs.liveActivitiesEnabled != newValue else { return }
                     HCHaptics.selection()
                     prefs.liveActivitiesEnabled = newValue
-                    if let session = activeSession, !session.isClosed {
-                        session.taskScope.spawnKeyed("live-activity.preference-toggle") {
-                            if let policyHook = session.devicePolicyCoordinator,
-                               policyHook.activationState == .bound
-                               || policyHook.activationState == .policyApplied
-                               || policyHook.activationState == .registered {
-                                await policyHook.syncPrivacyPolicyIfNeeded(
-                                    reason: "live_activity_toggle"
-                                )
-                            } else {
-                                await session.liveActivityCoordinator?.handlePolicyOrPreferenceChange()
-                            }
-                        }
-                    }
                 }
             )) {
                 Label("灵动岛与锁屏实时活动", systemImage: "platter.filled.top.iphone")
@@ -107,7 +88,7 @@ struct LiveActivitySettingsSection: View {
         } header: {
             Text("灵动岛与实时活动")
         } footer: {
-            Text("开启后可在后台和锁屏通过推送实时查看运行中的会话、Workflow 阶段进度与待人工确认事项；开启应用锁时自动切换为匿名计数展示。")
+            Text("开启后可在后台和锁屏通过推送实时查看运行中的会话、Workflow 阶段进度与待人工确认事项；开启应用锁时结束实时活动，普通通知仅显示匿名信息。")
         }
     }
 
@@ -135,10 +116,8 @@ struct LiveActivitySettingsSection: View {
         switch state {
         case .created: return "未激活"
         case .authenticated: return "已认证"
-        case .bound: return "已绑定设备"
         case .policyApplied: return "策略已同步"
         case .registered: return "已就绪"
-        case .legacyConfirmed: return "兼容旧服务端"
         case .revoked: return "已注销"
         }
     }

@@ -77,53 +77,31 @@ public struct WorkItemNotificationActionRequest: Codable, Sendable, Equatable {
     public let action: WorkItemNotificationActionKind
     public let expectedVersion: Int
     public let deviceId: String
-    public let bindingId: String
     public let accountHash: String
-    public let approvalToken: String
 
     public init(
         action: WorkItemNotificationActionKind,
         expectedVersion: Int,
         deviceId: String,
-        bindingId: String,
-        accountHash: String,
-        approvalToken: String
+        accountHash: String
     ) {
         self.action = action
         self.expectedVersion = expectedVersion
         self.deviceId = deviceId
-        self.bindingId = bindingId
         self.accountHash = accountHash
-        self.approvalToken = approvalToken
     }
 
     enum CodingKeys: String, CodingKey {
         case action
         case expectedVersion = "expected_version"
         case deviceId = "device_id"
-        case bindingId = "binding_id"
         case accountHash = "account_hash"
-        case approvalToken = "approval_token"
     }
 }
 
 public struct WorkItemNotificationActionResponse: Codable, Sendable, Equatable {
-    public let success: Bool
-    public let item: WorkItem?
-    public let code: String?
-
-    public init(success: Bool, item: WorkItem? = nil, code: String? = nil) {
-        self.success = success
-        self.item = item
-        self.code = code
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        success = (try? c.decode(Bool.self, forKey: .success)) ?? false
-        item = try? c.decodeIfPresent(WorkItem.self, forKey: .item)
-        code = try? c.decodeIfPresent(String.self, forKey: .code)
-    }
+    public let item: WorkItem
+    public init(item: WorkItem) { self.item = item }
 }
 
 public extension HappyClawAPIClient {

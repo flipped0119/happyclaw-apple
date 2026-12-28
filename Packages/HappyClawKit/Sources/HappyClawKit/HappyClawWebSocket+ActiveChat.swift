@@ -82,6 +82,9 @@ extension HappyClawWebSocketClient {
         }
         let basePath = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
         components.path = basePath + "/ws"
+        if let deviceId, !deviceId.isEmpty {
+            components.queryItems = (components.queryItems ?? []) + [URLQueryItem(name: "device_id", value: deviceId)]
+        }
         // `/ws?afterSeq=<last processed seq>&streamId=<stream of the last ack>`. Both are
         // optional; a `streamId` without a cursor means nothing, so it only rides along.
         if lastReceivedSeq > 0 {

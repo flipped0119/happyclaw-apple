@@ -145,6 +145,7 @@ enum WorkspaceReviewCoordinator {
         store.domainErrors["badge"] = nil
         if !enabled {
             store.pendingBadgeEnabled = false
+            store.sharedData.pushController?.preferencesChanged()
             store.requestingBadgePermission = false
             store.userDefaults.set(false, forKey: "happyclaw.pending_badge_enabled.v1")
             store.badgeRequestedCount = nil
@@ -157,6 +158,7 @@ enum WorkspaceReviewCoordinator {
             let granted = try await store.badgeAuthorization.requestBadgePermission()
             guard isGenerationActive(generation, in: store), store.badgePreferenceRequest == request else { return }
             store.pendingBadgeEnabled = granted
+            store.sharedData.pushController?.preferencesChanged()
             store.userDefaults.set(granted, forKey: "happyclaw.pending_badge_enabled.v1")
             if !granted { store.domainErrors["badge"] = "角标权限未开启，请前往系统设置，允许 HappyClaw 显示标记。" }
             store.badgeRequestedCount = nil

@@ -209,6 +209,8 @@ public struct HCSystemSnapshot: Codable, Equatable, Sendable {
     public let accountHash: String?
     public let bindingTag: String?
     public let privacyGeneration: Int
+    /// Schema v2 stores the server privacy epoch under the original snapshot key.
+    public var privacyEpoch: Int { privacyGeneration }
     public let connectionStatus: HCSystemSnapshotContent.ConnectionStatus
     public let running: Int
     public let pending: Int

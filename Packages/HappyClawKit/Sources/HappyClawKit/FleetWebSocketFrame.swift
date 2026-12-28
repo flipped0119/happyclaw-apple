@@ -6,7 +6,7 @@ import Foundation
 /// Accepts both WS camelCase top-level keys (`fleetInstanceId`, `createdPrivacyEpoch`, `bindingTag`,
 /// `globalHidePreview`, `eventTs`, `contentState`) and REST snake_case equivalents.
 public struct FleetSnapshotWireFrame: Codable, Equatable, Hashable, Sendable {
-    public let fleetInstanceId: String
+    public let fleetInstanceId: String?
     public let createdPrivacyEpoch: Int
     public let bindingTag: String
     public let globalHidePreview: Bool
@@ -16,7 +16,7 @@ public struct FleetSnapshotWireFrame: Codable, Equatable, Hashable, Sendable {
     public let contentState: HCFleetWireState
 
     public init(
-        fleetInstanceId: String,
+        fleetInstanceId: String?,
         createdPrivacyEpoch: Int,
         bindingTag: String,
         globalHidePreview: Bool,
@@ -61,14 +61,8 @@ public struct FleetSnapshotWireFrame: Codable, Equatable, Hashable, Sendable {
         let camel = try decoder.container(keyedBy: CamelKeys.self)
         let snake = try decoder.container(keyedBy: SnakeKeys.self)
 
-        guard let fleetInstanceId = (try? camel.decode(String.self, forKey: .fleetInstanceId))
-            ?? (try? snake.decode(String.self, forKey: .fleet_instance_id)),
-              !fleetInstanceId.isEmpty else {
-            throw DecodingError.dataCorrupted(.init(
-                codingPath: decoder.codingPath,
-                debugDescription: "fleet_snapshot missing fleetInstanceId"
-            ))
-        }
+        let fleetInstanceId = (try? camel.decode(String.self, forKey: .fleetInstanceId))
+            ?? (try? snake.decode(String.self, forKey: .fleet_instance_id))
         guard let bindingTag = (try? camel.decode(String.self, forKey: .bindingTag))
             ?? (try? snake.decode(String.self, forKey: .binding_tag)),
               !bindingTag.isEmpty else {

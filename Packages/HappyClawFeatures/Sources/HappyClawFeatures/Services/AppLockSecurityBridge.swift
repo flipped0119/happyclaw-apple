@@ -228,8 +228,8 @@ enum AppLockSecurityBridge {
     /// - Locking, unlocking, or changing lock delay performs strictly local-only work (0 REST, 0 resync):
     ///   updates Keychain protection, revokes active Live Activity instances into `privacy-gate.json`
     ///   (unlinking on write failure), and republishes redacted/unredacted snapshots without faking freshness.
-    /// - Explicitly toggling App Lock on/off in Settings triggers at most 1 `PUT /device-policy`
-    ///   when an `APNsDevicePolicyCoordinator` is mounted.
+    /// - Explicitly toggling App Lock on/off in Settings triggers at most 1 `PUT /prefs`
+    ///   when an `LiveActivityController` is mounted.
     @discardableResult
     static func attach(
         store: AppStore,
@@ -285,29 +285,10 @@ enum AppLockSecurityBridge {
                 )
             }
 
-            if let policyCoordinator = store.accountSession?.devicePolicyCoordinator as? APNsDevicePolicyCoordinator {
-                if enabledToggled {
-                    // Explicit enable/disable switch toggle -> strict tighten/relax write order + <= 1 PUT.
-                    store.taskScope.spawnKeyed("applock.policy-toggle") {
-                        await policyCoordinator.handleAppLockToggle(
-                            enabled: coordinator.isEnabled,
-                            reason: "app_lock_toggle"
-                        )
-                    }
-                } else if coordinator.isLocked {
-                    // Lock transition -> 0 REST; locally tighten gate, revoke active islands, unlink on write failure.
-                    policyCoordinator.tightenPrivacyLocally(
-                        reason: "app_locked",
-                        bumpMinEpoch: false,
-                        additionalRevoked: []
-                    )
-                } else {
-                    // Unlock or lock-delay change -> strictly 0 REST, local snapshot refresh only.
-                    store.publishSystemSnapshot(appLock: coordinator)
-                }
-            } else {
-                store.publishSystemSnapshot(appLock: coordinator)
+            if enabledToggled {
+                store.sharedData.pushController?.preferencesChanged(lockEnabled: coordinator.isEnabled)
             }
+            store.publishSystemSnapshot(appLock: coordinator)
             // Cold-start case only: if protected Keychain credentials could not be read before
             // unlocking (no live client yet), resume restoration once using the freshly authenticated context.
             if !coordinator.isLocked,

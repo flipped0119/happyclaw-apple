@@ -271,7 +271,7 @@ extension ReviewFixTests {
     @Test("Token rotations never reuse another token's in-flight registration")
     func rotatedAPNsTokens() async {
         let store = store(), gate = FixGate(), started = AsyncStream.makeStream(of: Void.self)
-        await store.apiClient?.setAPNsRegistrationMode(.legacyConfirmed)
+        store.sharedData.pushController = testPushController(store, directory: store.stateCacheDirectory)
         transport.statusBodyHandler = { _ in started.continuation.yield(()); await gate.wait(); return (200, #"{"success":true}"#) }
         let first = Task { await store.syncAPNsTokenToServer("token-a") }
         for await _ in started.stream { break }

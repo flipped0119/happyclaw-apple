@@ -5,8 +5,8 @@ import HappyClawKit
 import HappyClawSession
 @preconcurrency import UserNotifications
 
-/// Outcome of handling an interactive APNs work-item notification action (`HC_APPROVE_WORK_ITEM_V2` /
-/// `HC_STOP_WORK_ITEM_V2`). Legacy `WORK_ITEM_APPROVAL` actions never perform silent writes and always
+/// Outcome of handling an interactive APNs work-item notification action (`HC_APPROVE_WORK_ITEM_V3` /
+/// `HC_STOP_WORK_ITEM_V3`). Legacy `WORK_ITEM_APPROVAL` actions never perform silent writes and always
 /// open work-item detail. Any precondition, version conflict (409), server downgrade (404/405), or
 /// network failure routes to the work item's detail view instead of dropping the user's decision.
 public enum WorkItemNotificationFallbackReason: Equatable, Sendable {
@@ -56,7 +56,7 @@ extension AppEnvironment {
             }
         }
 
-        guard !lock.effectiveIsLocked else {
+        guard !lock.isEnabled, !lock.effectiveIsLocked else {
             sceneRegistry.enqueuePendingRoute(detailRoute, accountSessionID: currentSession?.id)
             activeStore.schedulePendingAppLockDrain(on: lock)
             await notifyIfBackground("应用已锁定，轻点解锁并打开工作项详情继续\(actionVerb)。")
@@ -73,7 +73,7 @@ extension AppEnvironment {
         }
 
         // Re-check App Lock after awaiting restore in case lock engaged while restoring.
-        guard !lock.effectiveIsLocked else {
+        guard !lock.isEnabled, !lock.effectiveIsLocked else {
             sceneRegistry.enqueuePendingRoute(detailRoute, accountSessionID: currentSession?.id)
             activeStore.schedulePendingAppLockDrain(on: lock)
             await notifyIfBackground("应用已锁定，轻点解锁并打开工作项详情继续\(actionVerb)。")
@@ -101,55 +101,29 @@ extension AppEnvironment {
         }
 
         // RFC-0002 §2.2: Legacy V1 `WORK_ITEM_APPROVAL` actions NEVER execute silent writes; open detail only.
-        guard request.isVersionedV2 else {
+        guard request.isVersionedV3 else {
             _ = await routeSystemAction(detailRoute, send: false, appLock: lock, expectedAccountID: session.id)
             session.store.showToast("已打开工作项详情以确认最新状态")
             await notifyIfBackground("请打开工作项详情确认后继续\(actionVerb)。")
             return .fallbackToDetail(workItemId: workItemId, reason: .legacyActionRequiresDetail)
         }
 
-        // Cold-launch V2 notification actions may arrive after `initialRestoreTask` finishes `markLive()`
-        // while `APNsDevicePolicyCoordinator` is still finishing `GET /status` + `POST /device-bind`.
-        if let policyCoordinator = session.devicePolicyCoordinator as? APNsDevicePolicyCoordinator,
-           policyCoordinator.currentBindingIdentity == nil {
-            await policyCoordinator.ensureBoundIdentityForNotificationAction()
-        }
-        guard !lock.effectiveIsLocked else {
-            sceneRegistry.enqueuePendingRoute(detailRoute, accountSessionID: currentSession?.id)
-            activeStore.schedulePendingAppLockDrain(on: lock)
-            await notifyIfBackground("应用已锁定，轻点解锁并打开工作项详情继续\(actionVerb)。")
-            return .fallbackToDetail(workItemId: workItemId, reason: .appLocked)
-        }
-        guard !session.isClosed, currentSession === session else {
-            if currentSession == nil {
-                sceneRegistry.enqueuePendingRoute(detailRoute, accountSessionID: nil)
-                await notifyIfBackground("登录会话已过期，轻点重新登录后打开该工作项。")
-            }
-            return .fallbackToDetail(workItemId: workItemId, reason: .notSent)
-        }
-
-        guard request.hasCompleteV2Payload,
+        guard request.hasCompleteV3Payload,
               let expectedVersion = request.expectedVersion,
-              let approvalToken = request.approvalToken,
               let accountHash = request.accountHash,
-              let bindingTag = request.bindingTag,
-              let policyCoordinator = session.devicePolicyCoordinator as? APNsDevicePolicyCoordinator,
-              let identity = policyCoordinator.currentBindingIdentity,
-              identity.accountHash == accountHash,
-              identity.bindingTag == bindingTag else {
+              let controller = session.liveActivityCoordinator,
+              let identity = controller.identity, controller.accountHash == accountHash else {
             _ = await routeSystemAction(detailRoute, send: false, appLock: lock, expectedAccountID: session.id)
             session.store.showToast("通知审批凭据已过期或不匹配，已打开工作项详情")
             await notifyIfBackground("审批通知已过期或绑定已变更，轻点打开工作项详情确认。")
-            return .fallbackToDetail(workItemId: workItemId, reason: .versionConflict("invalid_or_mismatched_v2_payload"))
+            return .fallbackToDetail(workItemId: workItemId, reason: .versionConflict("invalid_or_mismatched_v3_payload"))
         }
 
         let endpointBody = WorkItemNotificationActionRequest(
             action: approve ? .approve : .stop,
             expectedVersion: expectedVersion,
             deviceId: identity.deviceId,
-            bindingId: identity.bindingId,
-            accountHash: accountHash,
-            approvalToken: approvalToken
+            accountHash: accountHash
         )
 
         let outcome = await session.actOnWorkItemFromNotification(id: workItemId, request: endpointBody)

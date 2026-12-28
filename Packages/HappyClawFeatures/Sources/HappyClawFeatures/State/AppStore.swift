@@ -1249,42 +1249,7 @@ public final class AppStore {
     }
 
     public func syncAPNsTokenToServer(_ deviceTokenHex: String) async {
-        let scope = taskScope
-        await identityCleanupTask?.value
-        guard scope.isActive, persistsSessionState, currentUser != nil, let client = apiClient else { return }
-        let bundleId = Bundle.main.bundleIdentifier ?? "io.happyclaw.ios"
-        #if DEBUG
-        let env = "sandbox"
-        #else
-        let env = "production"
-        #endif
-        sharedData.apnsTokensForCleanup.insert(deviceTokenHex)
-        let registration: Task<APNsRegistrationResult, Never>
-        let request: UUID
-        if sharedData.apnsRegistrationToken == deviceTokenHex, let existing = apnsRegistrationTask {
-            registration = existing
-            request = sharedData.apnsRegistrationRequest
-        } else {
-            let previous = apnsRegistrationTask
-            request = UUID(); sharedData.apnsRegistrationRequest = request
-            registration = Task {
-                _ = await previous?.value
-                let result = await client.registerAPNsDeviceToken(deviceTokenHex, bundleId: bundleId, environment: env, platform: APNsPushCenter.currentPlatform)
-                if !scope.isClosed, result.serverAccepted { registeredAPNsToken = deviceTokenHex }
-                return result
-            }
-            sharedData.apnsRegistrationToken = deviceTokenHex
-            apnsRegistrationTask = registration
-        }
-        let result = await registration.value
-        guard scope.isActive, sharedData.apnsRegistrationRequest == request else { return }
-        apnsRegistrationTask = nil
-        sharedData.apnsRegistrationToken = nil
-        if result.serverAccepted { registeredAPNsToken = deviceTokenHex }
-        APNsPushCenter.shared.applyRegistrationResult(result)
-        if result.serverAccepted {
-            showToast(result.serverConfigured == false ? "令牌已同步，但服务端未配置 APNs 密钥" : "APNs 推送已激活")
-        }
+        await sharedData.pushController?.syncToken(deviceTokenHex)
     }
 
     func wireAPNsCallbacks() {

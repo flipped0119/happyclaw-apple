@@ -101,10 +101,9 @@ enum SystemIntegrationCoordinator {
         for store: AppStore,
         appLock: AppLockCoordinator = .shared
     ) -> HCSystemSnapshotContent {
-        let policyCoordinator = store.accountSession?.devicePolicyCoordinator as? APNsDevicePolicyCoordinator
-        let identity = policyCoordinator?.currentBindingIdentity
+        let policyCoordinator = store.sharedData.pushController
         let resolvedAccountHash: String? = {
-            if let boundHash = identity?.accountHash, !boundHash.isEmpty {
+            if let boundHash = policyCoordinator?.accountHash, !boundHash.isEmpty {
                 return boundHash
             }
             let rawServer = store.accountSession?.serverURL.isEmpty == false
@@ -118,8 +117,8 @@ enum SystemIntegrationCoordinator {
             }
             return APNsIdentityHashing.accountHash(normalizedServerURL: normalized, userId: userId)
         }()
-        let resolvedBindingTag = identity?.bindingTag
-        let privacyGeneration = policyCoordinator?.localPrivacyGeneration ?? 0
+        let resolvedBindingTag = policyCoordinator?.gate.activeSessionTag
+        let privacyGeneration = policyCoordinator?.gate.minPrivacyEpoch ?? 0
 
         let connectionStatus: HCSystemSnapshotContent.ConnectionStatus = {
             switch store.connectionState {
@@ -330,7 +329,7 @@ enum SystemIntegrationCoordinator {
         entry.writeGeneration &+= 1
         let expectedWriteGen = entry.writeGeneration
 
-        let policyCoordinator = store.accountSession?.devicePolicyCoordinator as? APNsDevicePolicyCoordinator
+        let policyCoordinator = store.sharedData.pushController
         let content = systemSnapshotContent(for: store, appLock: appLock)
         let base = HCSystemSnapshot(
             updatedAt: .distantPast,
@@ -345,7 +344,7 @@ enum SystemIntegrationCoordinator {
             base: base,
             appLock: appLock,
             now: nowDate,
-            privacyGeneration: policyCoordinator?.localPrivacyGeneration ?? content.privacyGeneration,
+            privacyGeneration: policyCoordinator?.gate.minPrivacyEpoch ?? content.privacyGeneration,
             forcePrivacyPolicyRedaction: forcePolicyRedaction
         )
 
@@ -368,7 +367,7 @@ enum SystemIntegrationCoordinator {
         } catch {
             // Fail closed on write error when tightening privacy (RFC-0002 §2.5 / §4.1).
             if snapshot.redactWhenLocked || snapshot.redactionState != .none {
-                let gateCache = policyCoordinator?.privacyGateCache ?? HCFleetLocalPrivacyGateCache(directory: snapshotStore.directory)
+                let gateCache = policyCoordinator?.privacyStore ?? HCWidgetPrivacyStore(directory: snapshotStore.directory)
                 gateCache.unlinkAllSensitiveFiles(in: snapshotStore.directory)
             }
             store.showToast("小组件更新失败：\(error.localizedDescription)")
@@ -391,9 +390,10 @@ enum SystemIntegrationCoordinator {
             entry.lastStatusHash = nil
             entry.lastActivityHash = nil
         }
-        let gateCache = (store.accountSession?.devicePolicyCoordinator as? APNsDevicePolicyCoordinator)?.privacyGateCache
-            ?? HCFleetLocalPrivacyGateCache(directory: snapshotStore.directory)
+        let gateCache = (store.sharedData.pushController)?.privacyStore
+            ?? HCWidgetPrivacyStore(directory: snapshotStore.directory)
         gateCache.unlinkAllSensitiveFiles(in: snapshotStore.directory)
+        gateCache.write(HCWidgetPrivacyGate())
         do {
             try snapshotStore.write(HCSystemSnapshot())
             if let reloadWidgetKinds {

@@ -62,7 +62,6 @@ public final class AppEnvironment {
     /// In-flight cold-start credential restore task so background APNs quick actions can await
     /// `.authenticating → .connected` before falling back.
     @ObservationIgnored var initialRestoreTask: Task<Void, Never>?
-    @ObservationIgnored let liveActivityWiring = AppEnvironmentLiveActivityWiring()
 
     public init(
         keychain: any CredentialStoring = KeychainStore(),
@@ -435,7 +434,7 @@ public final class AppEnvironment {
             transports: transports
         ) { session in
             let store = session.store
-            store.apiClient = self.makeSessionBoundAPIClient(from: client, for: session, url: url, token: token)
+            store.apiClient = client
             store.serverURLString = url.absoluteString
             store.recordServerBookmark(serverURL: url.absoluteString, username: user.username)
             store.activateIdentity(serverURL: url.absoluteString, username: user.username)
@@ -454,7 +453,7 @@ public final class AppEnvironment {
         guard currentSession === next, !next.isClosed else { return false }
         await next.store.bootstrapConnectedState(baseURL: url, token: token)
         guard currentSession === next, !next.isClosed else { return false }
-        notifySessionAuthenticatedReady(next, reason: .interactiveSignIn, userID: user.id)
+        next.liveActivityCoordinator?.resume()
         await consumePendingRouteIfReady(for: next)
         return currentSession === next && !next.isClosed
     }
@@ -627,12 +626,11 @@ public final class AppEnvironment {
         localStore: LocalStore? = nil
     ) -> AccountSession {
         let scope = AccountTaskScope()
-        let bound = makeSessionBoundTransports(base: transports, serverURL: serverURL)
         let store = Self.makeStore(
             keychain: keychain,
             userDefaults: userDefaults,
             cloudStore: cloudStore,
-            transports: bound.transports,
+            transports: transports,
             stateCacheDirectory: stateCacheRootDirectory,
             outboxDirectory: outboxRootDirectory,
             outboxRetryDelays: outboxRetryDelays,
@@ -651,12 +649,17 @@ public final class AppEnvironment {
             state: state,
             serverURL: serverURL,
             username: username,
-            transports: bound.transports,
+            transports: transports,
             store: store,
             taskScope: scope,
             localStore: localStore
         )
-        attachLiveActivityCoordinators(to: session, sessionGeneration: bound.generation, wireSystemServices: wireSystemServices)
+        if wireSystemServices, transports.persistsState, !serverURL.isEmpty {
+            let server = ServerURLPolicy.normalize(serverURL)
+            store.sharedData.pushController = LiveActivityController(store: store, server: server,
+                interactive: state == .live, identityStore: APNsIdentityStore(server: server),
+                driver: LiveActivityController.makeDriver?())
+        }
         return session
     }
 
@@ -718,7 +721,7 @@ public final class AppEnvironment {
                 guard let self else { return }
                 Task { @MainActor in
                     await self.currentSession?.store.handleNetworkPathRestored()
-                    self.retryLiveActivityActivationIfNeeded()
+                    self.currentSession?.liveActivityCoordinator?.resume()
                 }
             }, onInterfaceChanged: { [weak self] in
                 _ = self?.currentSession?.store.resume.handle(.networkInterfaceChanged)

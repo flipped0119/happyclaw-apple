@@ -138,7 +138,8 @@ extension AppStore {
         let ws = HappyClawWebSocketClient(
             baseURL: baseURL,
             sessionToken: token,
-            eventTransport: eventTransport, initialActiveChatJid: accountSession?.transportChatJid ?? activeSessionKey
+            eventTransport: eventTransport, deviceId: sharedData.pushController?.identity?.deviceId,
+            initialActiveChatJid: accountSession?.transportChatJid ?? activeSessionKey
         )
         wsClient = ws
 

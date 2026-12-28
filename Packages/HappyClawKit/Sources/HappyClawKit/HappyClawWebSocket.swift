@@ -283,6 +283,7 @@ public actor HappyClawWebSocketClient {
 
     let baseURL: URL
     private let sessionToken: String
+    var deviceId: String?
     private let transportFactory: TransportFactory
     private let sleepHandler: SleepHandler
     private let fastReconnectSleepHandler: DurationSleepHandler
@@ -322,11 +323,11 @@ public actor HappyClawWebSocketClient {
     /// on the same transport without blocking probes on a newer replacement transport.
     private var probingTransportGeneration: UInt64?
 
-    public init(baseURL: URL, sessionToken: String, session: URLSession? = nil) {
+    public init(baseURL: URL, sessionToken: String, session: URLSession? = nil, deviceId: String? = nil) {
         self.init(
             baseURL: baseURL,
             sessionToken: sessionToken,
-            eventTransport: URLSessionEventTransport(session: session)
+            eventTransport: URLSessionEventTransport(session: session), deviceId: deviceId
         )
     }
 
@@ -335,11 +336,13 @@ public actor HappyClawWebSocketClient {
         baseURL: URL,
         sessionToken: String,
         eventTransport: any EventTransport,
+        deviceId: String? = nil,
         sleepHandler: (@Sendable (UInt64) async throws -> Void)? = nil,
         initialActiveChatJid: String? = nil
     ) {
         self.activeChatJid = Self.normalizedActiveChatJid(initialActiveChatJid)
         self.baseURL = baseURL
+        self.deviceId = deviceId
         self.sessionToken = sessionToken
         self.transportFactory = { request in
             eventTransport.connect(request: request)
@@ -458,14 +461,15 @@ public actor HappyClawWebSocketClient {
         }
     }
 
-    /// Reconnects as soon as possible after the network changes or on explicit user reconnect.
-    ///
-    /// - In a backoff sleep: cuts it short and connects now, with the backoff reset to 1 s.
-    /// - With an open transport: cycles it immediately.
-    /// - During a handshake: leaves it alone; its outcome arrives as `.connected` or
-    ///   `.disconnected`.
-    ///
-    /// There is no throttle here; callers debounce (`HCReconnectPlan`).
+    /// Ownership can be confirmed while the original, unbound handshake is still opening.
+    public func setDeviceId(_ id: String, rebind: Bool) {
+        deviceId = id
+        guard rebind, !isStopped else { return }
+        if activeTransport != nil && !isTransportConnected { immediateReconnectRequested = true }
+        resume()
+    }
+
+    /// Cycle a connected transport or wake backoff without resetting the replay cursor.
     public func resume() {
         guard !isStopped else { return }
         backoffResetRequested = true
@@ -619,6 +623,7 @@ public actor HappyClawWebSocketClient {
                     transport.close()
                     break
                 }
+                if immediateReconnectRequested { throw URLError(.cancelled) }
                 hasOpenedBefore = true
                 cancelSilentDisconnectTimer()
                 isTransportConnected = true

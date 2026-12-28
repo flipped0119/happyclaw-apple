@@ -208,45 +208,13 @@ final class AppStoreSyncExecutor: SyncExecuting {
     func didResume() {
         store?.accountSession?.backgroundTasksStore.markForegroundReturn()
         store?.schedulePendingOutboxDrain(resetRetryBudget: true)
-        if let account = store?.accountSession,
-           !account.isClosed,
-           let policyHook = account.devicePolicyCoordinator {
-            switch policyHook.activationState {
-            case .registered:
-                if let policyCoordinator = policyHook as? APNsDevicePolicyCoordinator {
-                    if policyCoordinator.pendingPolicySync {
-                        account.taskScope.spawnKeyed("apns.device-policy.sync-pending") {
-                            await policyCoordinator.syncPrivacyPolicyIfNeeded(reason: "foreground_resume")
-                        }
-                    }
-                    policyCoordinator.startForegroundPresenceLoopIfNeeded()
-                } else {
-                    account.taskScope.spawnKeyed("apns.presence.foreground") {
-                        await policyHook.sendForegroundPresenceIfEligible()
-                    }
-                }
-            case .created, .authenticated, .bound, .policyApplied:
-                store?.appEnvironment?.retryLiveActivityActivationIfNeeded()
-            case .legacyConfirmed, .revoked:
-                break
-            }
-        }
+        store?.sharedData.pushController?.resume()
     }
 
     func didSuspend() {
         guard let store else { return }
         store.appEnvironment?.cancelVoiceDictationInScenes(matching: store.accountSession)
         store.handleAppDidEnterBackground()
-        if let account = store.accountSession,
-           !account.isClosed,
-           let policyCoordinator = account.devicePolicyCoordinator as? APNsDevicePolicyCoordinator {
-            policyCoordinator.stopForegroundPresenceLoop()
-            if policyCoordinator.activationState == .registered {
-                account.taskScope.spawnKeyed("apns.presence.background") {
-                    await policyCoordinator.sendBackgroundPresenceIfEligible()
-                }
-            }
-        }
     }
 
     func resync(domains: Set<HCSyncDomain>, visibleSessionKeys explicitKeys: Set<String>, resumeID _: UUID) async {

@@ -41,7 +41,7 @@ struct SocketEventProjector {
         case .channelAccountStatus, .backgroundTasksUpdated:
             // 渠道状态只在 Web 查看；保持兼容解码，但不触发原生管理页请求。
             break
-        case let .fleetSnapshot(frame): applyFleetSnapshotFrame(frame)
+        case let .fleetSnapshot(frame): store.sharedData.pushController?.receive(frame)
 
         case let .connected(resuming):
             store.recentWebSocketMessageIdsBySessionKey = [:]
@@ -50,8 +50,7 @@ struct SocketEventProjector {
             HCDiagnosticsLog.shared.record(category: .websocket, level: .info, title: "WebSocket 已连接")
             // The handshake outcome decides any pull (SyncCoordinator); nothing is fetched here.
             store.accountSession?.handleWebSocketConnected(resuming: resuming)
-            (store.accountSession?.devicePolicyCoordinator as? APNsDevicePolicyCoordinator)?.handleWebSocketConnectedForPendingRebind()
-            store.appEnvironment?.retryLiveActivityActivationIfNeeded()
+            store.sharedData.pushController?.resume()
             store.resume.handle(.socketConnected(resuming: resuming))
         case let .disconnected(_, closeCode):
             store.wsConnected = false
