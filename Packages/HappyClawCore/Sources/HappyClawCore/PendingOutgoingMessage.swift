@@ -46,6 +46,9 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
     public var draftUpdatedAt: TimeInterval? = nil
     public var originWindow: UUID? = nil
     public var draftClearedOnPersist: Bool = false
+    /// Persisted immediately before `/api/attachments/chunk/finish` leaves the device so an app crash
+    /// or restart mid-finish never auto-replays a duplicate chunk upload under a fresh uploadId.
+    public var chunkFinishInFlight: Bool = false
 
     public var hasAttachments: Bool {
         !attachments.isEmpty || !persistedAttachmentRefs.isEmpty
@@ -71,7 +74,8 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
         draftText: String? = nil,
         draftUpdatedAt: TimeInterval? = nil,
         originWindow: UUID? = nil,
-        draftClearedOnPersist: Bool = false
+        draftClearedOnPersist: Bool = false,
+        chunkFinishInFlight: Bool = false
     ) {
         self.id = id
         self.sessionKey = sessionKey
@@ -93,6 +97,7 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
         self.draftUpdatedAt = draftUpdatedAt
         self.originWindow = originWindow
         self.draftClearedOnPersist = draftClearedOnPersist
+        self.chunkFinishInFlight = chunkFinishInFlight
     }
 
     /// Finds an in-flight, already-dispatched pending message that matches an untagged (legacy,

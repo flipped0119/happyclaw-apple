@@ -82,7 +82,7 @@ extension AccountSession {
             }
         }
         func sessionIsCurrent() -> Bool {
-            !isClosed && taskScope.isActive && client === apiClient
+            !isClosed && !taskScope.isClosed && client === apiClient
                 && store.currentUser?.id == userID && iconEditEpoch == epoch
         }
 
@@ -102,6 +102,11 @@ extension AccountSession {
                 }
             }
             guard !Task.isCancelled, sessionIsCurrent() else {
+                if sessionIsCurrent(), var currentEdit = self.iconEdits[jid], currentEdit.revision == revision {
+                    currentEdit.inFlightTask = nil
+                    self.iconEdits[jid] = currentEdit
+                    apply(currentEdit.rollbackServerIcon, known: currentEdit.rollbackIconKnown)
+                }
                 outcome = .failure(CancellationError())
                 return
             }
@@ -151,7 +156,21 @@ extension AccountSession {
         }
         edit.inFlightTask = serializedTask
         iconEdits[jid] = edit
-        await serializedTask.value
+        await withTaskCancellationHandler {
+            await serializedTask.value
+        } onCancel: {
+            serializedTask.cancel()
+        }
+        if Task.isCancelled, sessionIsCurrent(), let currentEdit = iconEdits[jid], currentEdit.revision == revision {
+            // If `AccountTaskScope.spawn` dropped the task before entry on cancellation,
+            // wait for any earlier edit to settle its rollback baseline and restore it.
+            if let previousTask { await previousTask.value }
+            if sessionIsCurrent(), var settled = iconEdits[jid], settled.revision == revision {
+                settled.inFlightTask = nil
+                iconEdits[jid] = settled
+                apply(settled.rollbackServerIcon, known: settled.rollbackIconKnown)
+            }
+        }
         return outcome
     }
 }

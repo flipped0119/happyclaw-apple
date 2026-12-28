@@ -391,9 +391,9 @@ struct ImageAttachmentLightboxView: View {
                 let data = loaded.data
                 let cacheable = loaded.cacheable
                 let bitmap = await OffMainWork.run(priority: .userInitiated) {
-                    // Bypass shared digest cache when the response prohibited storage (`no-store`).
-                    let digest: String? = cacheable ? HCHex.lowercase(SHA256.hash(data: data)) : nil
-                    guard let bitmap = ChatImageCodec.bitmap(from: data, cacheKey: digest) else { return nil as ChatBitmap? }
+                    // Decode without creating a second un-scoped SHA-256 alias in `ChatImageMemoryCache.shared`;
+                    // the account+user+message scoped `originalKey` below is the sole cache entry when cacheable.
+                    guard let bitmap = ChatImageCodec.bitmap(from: data, cacheKey: nil) else { return nil as ChatBitmap? }
                     return bitmap
                 }
                 guard !Task.isCancelled, scope.isActive,

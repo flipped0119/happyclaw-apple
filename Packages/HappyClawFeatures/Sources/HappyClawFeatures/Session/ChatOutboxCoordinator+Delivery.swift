@@ -130,6 +130,7 @@ extension ChatOutboxCoordinator {
         if resetRetryBudget {
             pending.autoRetryCount = 0
             pending.canAutoRetry = true
+            pending.chunkFinishInFlight = false
         }
         store.pendingOutgoing[id] = pending
         // Persist synchronously BEFORE transmitting so a crash or force-kill mid-flight keeps `clientMessageId` and `hasDispatched`.
@@ -210,9 +211,24 @@ extension ChatOutboxCoordinator {
                         throw CancellationError()
                     }
                 },
+                beforeChunkFinish: { @MainActor in
+                    guard isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
+                        throw CancellationError()
+                    }
+                    store.pendingOutgoing[id]?.chunkFinishInFlight = true
+                    store.pendingOutgoing[id]?.canAutoRetry = false
+                    guard store.persistPendingOutbox() else {
+                        throw CancellationError()
+                    }
+                },
                 beforeMessageDispatch: { @MainActor in
                     guard isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
                         throw CancellationError()
+                    }
+                    if store.pendingOutgoing[id]?.chunkFinishInFlight == true {
+                        store.pendingOutgoing[id]?.chunkFinishInFlight = false
+                        store.pendingOutgoing[id]?.canAutoRetry = true
+                        _ = store.persistPendingOutbox()
                     }
                     if automatic, clock().timeIntervalSince(createdAt) >= HCMessageOutboxStore.serverDedupWindow {
                         throw OutboxDedupWindowExpiredError()

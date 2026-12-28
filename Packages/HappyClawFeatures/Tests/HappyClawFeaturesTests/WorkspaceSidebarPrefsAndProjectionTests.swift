@@ -546,6 +546,34 @@ extension WorkspaceSidebarPrefsAndProjectionTests {
             let reconciled = account.reconcileRefreshedWorkspaces(staleFetched, sinceIconRevisions: inFlightRefreshRevs)
             #expect(reconciled.first?.iconEmoji == "🚀")
 
+            // Caller cancelling a queued icon edit cancels the queued PATCH and restores confirmed icon.
+            let firstStarted = AsyncStream<Void>.makeStream()
+            let firstRelease = AsyncStream<Void>.makeStream()
+            let patchCount = LockedBox(0)
+            transport.handler = { request in
+                if request.httpMethod == "PATCH" {
+                    let n = patchCount.withLock { c -> Int in c += 1; return c }
+                    if n == 1 {
+                        firstStarted.continuation.finish()
+                        for await _ in firstRelease.stream {}
+                        return StubHTTPTransport.response(for: request, body: #"{"icon_emoji":"🐛"}"#)
+                    }
+                    return StubHTTPTransport.response(for: request, body: #"{"icon_emoji":"🧪"}"#)
+                }
+                return StubHTTPTransport.response(for: request, body: "{}")
+            }
+            let firstEdit = Task { await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🐛") }
+            for await _ in firstStarted.stream {}
+            let queuedEdit = Task { await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🧪") }
+            await Task.yield()
+            queuedEdit.cancel()
+            firstRelease.continuation.finish()
+            _ = await firstEdit.value
+            _ = await queuedEdit.value
+            #expect(patchCount.value == 1)
+            #expect(account.iconEdits["w"]?.inFlightTask == nil)
+            #expect(account.store.workspaces.first?.iconEmoji == "🐛")
+
             // Stalled PATCH launched via taskScope.spawn cancels immediately when account closes.
             let stalledStarted = AsyncStream<Void>.makeStream()
             let stalledRelease = AsyncStream<Void>.makeStream()

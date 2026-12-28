@@ -107,7 +107,7 @@ public final class MarkdownImageStore {
     private struct Flight {
         let id: UUID
         let task: Task<Void, Never>
-        var waiters: [UUID: CheckedContinuation<Data?, Never>]
+        var waiters: [UUID: CheckedContinuation<CachedDownloadResult?, Never>]
     }
     private var inFlight: [String: Flight] = [:]
     #if DEBUG
@@ -116,24 +116,16 @@ public final class MarkdownImageStore {
     #endif
     public private(set) var resetGeneration: UInt64 = 0
     public func decoded(forKey key: String) -> Decoded? { decodedCache.object(forKey: key as NSString) }
+    public func evictDecoded(forKey key: String) { decodedCache.removeObject(forKey: key as NSString) }
     public func storeDecoded(_ decoded: Decoded, forKey key: String, expectedResetGeneration: UInt64? = nil) {
         if let expectedResetGeneration, expectedResetGeneration != resetGeneration { return }
-        let fp = Self.dataFingerprint(decoded.data)
-        if noStoreDataFingerprints.contains(fp) {
-            decodedCache.removeObject(forKey: key as NSString)
-            return
-        }
         let cost = decoded.data.count + decoded.bitmap.cgImage.bytesPerRow * decoded.bitmap.cgImage.height
         decodedCache.setObject(decoded, forKey: key as NSString, cost: cost)
-        decodedKeysByFingerprint[fp, default: []].insert(key)
+        decodedKeysByFingerprint[FileETagDiskCache.digest(decoded.data), default: []].insert(key)
         recordPixelSize(CGSize(width: decoded.bitmap.cgImage.width, height: decoded.bitmap.cgImage.height), forKey: key)
     }
 
-    private var noStoreDataFingerprints: Set<String> = []
     private var decodedKeysByFingerprint: [String: Set<String>] = [:]
-    private static func dataFingerprint(_ data: Data) -> String {
-        FileETagDiskCache.digest(data)
-    }
 
     /// Pixel size of every image decoded for a slot. Outlives the decoded bitmap (a few bytes
     /// each), so a row whose bitmap was evicted still reserves the final height while it reloads.
@@ -187,7 +179,6 @@ public final class MarkdownImageStore {
         decodedCache.removeAllObjects()
         workspaceFetchedAt.removeAll()
         pixelSizes.removeAll()
-        noStoreDataFingerprints.removeAll()
         decodedKeysByFingerprint.removeAll()
     }
 
@@ -388,6 +379,12 @@ public final class MarkdownImageStore {
     public func load(_ source: MarkdownImageSource,
                      workspace: WorkspaceContext?,
                      scope: AccountTaskScope) async -> Data? {
+        await loadWithPolicy(source, workspace: workspace, scope: scope)?.data
+    }
+
+    public func loadWithPolicy(_ source: MarkdownImageSource,
+                               workspace: WorkspaceContext?,
+                               scope: AccountTaskScope) async -> CachedDownloadResult? {
         let flightKey: String
         switch source {
         case .remote(let url): flightKey = Self.remoteCacheKey(url)
@@ -399,7 +396,7 @@ public final class MarkdownImageStore {
         // download itself is cancelled once no row is waiting on it.
         let waiter = UUID()
         let result = await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
+            await withCheckedContinuation { (continuation: CheckedContinuation<CachedDownloadResult?, Never>) in
                 if Task.isCancelled { continuation.resume(returning: nil); return }
                 if inFlight[flightKey] != nil {
                     inFlight[flightKey]?.waiters[waiter] = continuation
@@ -407,8 +404,8 @@ public final class MarkdownImageStore {
                 }
                 let id = UUID()
                 let task = Task {
-                    let data = await self.fetch(source, workspace: workspace, scope: scope)
-                    self.complete(flightKey, id: id, data: data)
+                    let fetched = await self.fetch(source, workspace: workspace, scope: scope)
+                    self.complete(flightKey, id: id, result: fetched)
                 }
                 inFlight[flightKey] = Flight(id: id, task: task, waiters: [waiter: continuation])
             }
@@ -431,32 +428,32 @@ public final class MarkdownImageStore {
     }
 
     /// Hands the result to every row still waiting; a flight that was abandoned (or replaced) is ignored.
-    private func complete(_ key: String, id: UUID, data: Data?) {
+    private func complete(_ key: String, id: UUID, result: CachedDownloadResult?) {
         guard let flight = inFlight[key], flight.id == id else { return }
         inFlight[key] = nil
-        for continuation in flight.waiters.values { continuation.resume(returning: data) }
+        for continuation in flight.waiters.values { continuation.resume(returning: result) }
     }
 
     private func fetch(_ source: MarkdownImageSource,
                        workspace: WorkspaceContext?,
-                       scope: AccountTaskScope) async -> Data? {
+                       scope: AccountTaskScope) async -> CachedDownloadResult? {
         switch source {
         case .remote(let url):
             // Plain http is not fetched: no TLS for third-party content.
             // Keyed by URL alone: once the user has loaded a URL, other copies of it show without
             // asking again (nothing new is disclosed to that host by reusing the cached bytes).
             let key = Self.remoteCacheKey(url)
-            if let hit = cachedData(forKey: key) { return hit }
+            if let hit = cachedData(forKey: key) { return CachedDownloadResult(data: hit, cacheable: true) }
             guard Self.allowsRemoteURL(url),
                   let data = await remoteFetcher(url),
                   scope.isActive else { return nil }
             cache.setObject(data as NSData, forKey: key as NSString, cost: data.count)
-            return data
+            return CachedDownloadResult(data: data, cacheable: true)
         case .workspace(let path):
             guard let workspace, Self.isImagePath(path) else { return nil }
             let key = Self.workspaceCacheKey(path, workspace)
             if let at = workspaceFetchedAt[key], now().timeIntervalSince(at) < Self.workspaceTTL,
-               let hit = cachedData(forKey: key) { return hit }
+               let hit = cachedData(forKey: key) { return CachedDownloadResult(data: hit, cacheable: true) }
             // Bytes from the user's own authenticated workspace; oversized files are refused
             // by declared size before download (see `boundedWorkspaceFetch`) and checked again here.
             let fetched: CachedDownloadResult?
@@ -479,15 +476,13 @@ public final class MarkdownImageStore {
             } else {
                 cache.removeObject(forKey: key as NSString)
                 workspaceFetchedAt.removeValue(forKey: key)
-                let fp = Self.dataFingerprint(fetched.data)
-                if noStoreDataFingerprints.count >= 64 { noStoreDataFingerprints.removeAll(keepingCapacity: true) }
-                noStoreDataFingerprints.insert(fp)
+                let fp = FileETagDiskCache.digest(fetched.data)
                 // Evict any previously cached decoded bitmaps for these bytes immediately (e.g. 304 no-store).
                 for slot in decodedKeysByFingerprint.removeValue(forKey: fp) ?? [] {
                     decodedCache.removeObject(forKey: slot as NSString)
                 }
             }
-            return fetched.data
+            return fetched
         }
     }
 }

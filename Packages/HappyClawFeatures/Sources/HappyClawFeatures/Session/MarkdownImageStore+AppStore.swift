@@ -8,9 +8,13 @@ extension MarkdownImageStore {
     /// without one (review pane, streaming turn) the active session is used — the streaming row
     /// always renders the active session's reducer, so the two cannot diverge.
     func load(_ source: MarkdownImageSource, sessionKey: String?, for store: AppStore) async -> Data? {
+        await loadWithPolicy(source, sessionKey: sessionKey, for: store)?.data
+    }
+
+    func loadWithPolicy(_ source: MarkdownImageSource, sessionKey: String?, for store: AppStore) async -> CachedDownloadResult? {
         let context = Self.workspaceContext(of: store, sessionKey: sessionKey)
         let effective = Self.strippingCustomCwdPrefix(source, workspaceJid: context?.workspaceJid, in: store)
-        return await load(effective, workspace: context, scope: store.taskScope)
+        return await loadWithPolicy(effective, workspace: context, scope: store.taskScope)
     }
 
     /// Maps host-mode absolute paths under the workspace's `customCwd` (whose leading `/` was

@@ -244,6 +244,31 @@ extension AccountSession {
                         self.store.sharedData.streamSnapshotFencesBySessionKey[jid] = latest
                     }
                 }
+                self.scheduleSnapshotRequestRetry(for: jid, on: socket, connectionToken: currentConn, runId: activeRunId)
+            }
+        }
+    }
+
+    private func scheduleSnapshotRequestRetry(
+        for jid: String,
+        on socket: HappyClawWebSocketClient,
+        connectionToken: UUID,
+        runId: String?
+    ) {
+        _ = taskScope.spawnKeyed("snapshot-retry:\(jid)") { [weak self] in
+            for attempt in 1...2 {
+                try? await Task.sleep(for: .milliseconds(150 * attempt))
+                guard let self, !Task.isCancelled, !self.isClosed, self.wsClient === socket,
+                      self.store.sharedData.activeWebSocketConnectionToken == connectionToken,
+                      self.store.activeRunIdBySessionKey[jid] == runId,
+                      self.store.sharedData.pendingStreamSnapshotSessionKeys.contains(jid)
+                        || !self.store.sharedData.streamingSessionKeys.contains(jid) else { return }
+                let visible = self.store.appEnvironment?.sceneRegistry.visibleSessionKeys ?? []
+                guard visible.contains(jid) || self.transportChatJid == jid else { return }
+                await self.requestStreamSnapshotIfNeeded(for: jid, on: socket)
+                if self.store.sharedData.streamSnapshotFencesBySessionKey[jid]?.isEmpty == false {
+                    return
+                }
             }
         }
     }

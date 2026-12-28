@@ -617,6 +617,20 @@ struct TransportSyncTests {
                 isIdentityValid: { false }, loadOriginal: { nil }
             )
             #expect(savedBytes == nil && previewOnly == false)
+
+            // 6. Persisted chunkFinishInFlight survives app restart as non-auto-retryable (never auto-replays).
+            let outboxDir = URL.temporaryDirectory.appending(component: "chunk-finish-restart-\(UUID())")
+            defer { try? FileManager.default.removeItem(at: outboxDir) }
+            let inFlightChunk = PendingOutgoingMessage(
+                id: "chunk-restart-1", sessionKey: "w#agent:a", content: "big",
+                attachments: [], mode: .queue, timestamp: "2026-12-06T09:00:00Z",
+                createdAt: Date(), isSending: true, canAutoRetry: false, chunkFinishInFlight: true
+            )
+            #expect(HCMessageOutboxStore.saveSync([inFlightChunk], in: outboxDir))
+            let restored = try HCMessageOutboxStore.load(in: outboxDir)
+            #expect(restored.first?.id == "chunk-restart-1")
+            #expect(restored.first?.canAutoRetry == false)
+            #expect(restored.first?.chunkFinishInFlight == true)
         }
     }
 }

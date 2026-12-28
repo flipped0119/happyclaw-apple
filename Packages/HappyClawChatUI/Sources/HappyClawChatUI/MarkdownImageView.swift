@@ -358,18 +358,23 @@ public struct MarkdownImageView: View {
             if !alreadyShown { phase = .loading }
         }
         let resetGen = images.resetGeneration
-        var fetched = await host.loadMarkdownImage(effectiveSource, sessionKey: sessionKey)
+        var fetched = await host.loadMarkdownImageWithPolicy(effectiveSource, sessionKey: sessionKey)
         // If a subdirectory document referenced a workspace-root path (e.g. `![a](/assets/a.png)` or
         // a `customCwd` absolute path), fall back from `baseDirectory + path` to the unprefixed source.
         if fetched == nil, effectiveSource != source, !Task.isCancelled {
-            fetched = await host.loadMarkdownImage(source, sessionKey: sessionKey)
+            fetched = await host.loadMarkdownImageWithPolicy(source, sessionKey: sessionKey)
         }
-        guard let data = fetched else {
+        guard let fetched else {
             // A failed refresh keeps a still-valid image that was restored for this slot.
             if !Task.isCancelled, !phaseIsLoaded { phase = .failed("图片无法加载") }
             return
         }
+        let data = fetched.data
+        let cacheable = fetched.cacheable
         guard images.resetGeneration == resetGen else { return }
+        if !cacheable {
+            images.evictDecoded(forKey: slot)
+        }
         // Unchanged bytes: the shown bitmap is still right, so skip hashing and decoding again.
         if case .loaded(let shownData, _, let shown) = phase, shown == slot, shownData.count == data.count, shownData == data { return }
         // Decoded bitmaps live only in the store's account-scoped cache (no second shared copy).
@@ -378,7 +383,9 @@ public struct MarkdownImageView: View {
         }
         guard !Task.isCancelled, images.resetGeneration == resetGen else { return }
         guard let bitmap else { phase = .failed("图片格式不受支持"); return }
-        images.storeDecoded(.init(data: data, bitmap: bitmap), forKey: slot, expectedResetGeneration: resetGen)
+        if cacheable {
+            images.storeDecoded(.init(data: data, bitmap: bitmap), forKey: slot, expectedResetGeneration: resetGen)
+        }
         phase = .loaded(data, bitmap, slot: slot)
     }
 }

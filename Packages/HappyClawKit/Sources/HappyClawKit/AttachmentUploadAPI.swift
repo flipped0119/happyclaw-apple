@@ -201,7 +201,8 @@ extension HappyClawAPIClient {
 
     func prepareAttachments(
         _ images: [OutgoingImageAttachment],
-        beforeStep: (@Sendable () async throws -> Void)? = nil
+        beforeStep: (@Sendable () async throws -> Void)? = nil,
+        beforeChunkFinish: (@Sendable () async throws -> Void)? = nil
     ) async throws -> [OutgoingMessageAttachment]? {
         guard !images.isEmpty else { return nil }
         var result: [OutgoingMessageAttachment] = []
@@ -215,7 +216,8 @@ extension HappyClawAPIClient {
             }
             do {
                 let item = try await uploadAttachmentSmartInternal(
-                    data: data, filename: image.fileName, mimeType: image.mimeType, beforeStep: beforeStep
+                    data: data, filename: image.fileName, mimeType: image.mimeType,
+                    beforeStep: beforeStep, beforeChunkFinish: beforeChunkFinish
                 )
                 result.append(.ref(item, image.fileName))
             } catch where Self.isUnsupportedAttachmentUpload(error) {
@@ -232,7 +234,8 @@ extension HappyClawAPIClient {
     private func uploadAttachmentSmartInternal(
         data: Data, filename: String? = nil, mimeType: String,
         config: AttachmentUploadConfig = .init(), onProgress: UploadProgress? = nil,
-        beforeStep: (@Sendable () async throws -> Void)? = nil
+        beforeStep: (@Sendable () async throws -> Void)? = nil,
+        beforeChunkFinish: (@Sendable () async throws -> Void)? = nil
     ) async throws -> UploadedAttachmentRef {
         try await beforeStep?()
         if data.count <= min(config.chunkThresholdBytes, Self.uploadLimit) {
@@ -254,6 +257,7 @@ extension HappyClawAPIClient {
             return data.subdata(in: start..<(start + length))
         }
         try await beforeStep?()
+        try await beforeChunkFinish?()
         let body = try JSONEncoder().encode(
             FinishUpload(uploadId: id, size: data.count, filename: filename ?? "attachment", mimeType: mimeType)
         )
@@ -302,6 +306,7 @@ extension HappyClawAPIClient {
         clientMessageId: String? = nil,
         retryTransientErrors: Bool = true,
         beforeAttachmentStep: (@Sendable () async throws -> Void)? = nil,
+        beforeChunkFinish: (@Sendable () async throws -> Void)? = nil,
         beforeMessageDispatch: (@Sendable () async throws -> Void)?
     ) async throws -> MessageCreateResponse {
         struct SendBody: Encodable {
@@ -313,7 +318,9 @@ extension HappyClawAPIClient {
             let clientMessageId: String
         }
         let idempotencyKey = clientMessageId ?? UUID().uuidString.lowercased()
-        let prepared = try await prepareAttachments(attachments, beforeStep: beforeAttachmentStep)
+        let prepared = try await prepareAttachments(
+            attachments, beforeStep: beforeAttachmentStep, beforeChunkFinish: beforeChunkFinish
+        )
         try await beforeMessageDispatch?()
         let body = SendBody(
             chatJid: workspaceJid,

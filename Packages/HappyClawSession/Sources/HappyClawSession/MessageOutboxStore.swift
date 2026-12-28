@@ -159,6 +159,7 @@ public enum HCMessageOutboxStore {
         let quotedReply: PersistedQuote?
         let draftClearedOnPersist: Bool?
         let hasDispatched: Bool?
+        let chunkFinishInFlight: Bool?
     }
 
     private static func safeFileComponent(_ raw: String) -> String {
@@ -362,6 +363,9 @@ public enum HCMessageOutboxStore {
                 if !withinDedupWindow {
                     canAutoRetry = false
                     restoredError = "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
+                } else if entry.chunkFinishInFlight == true {
+                    canAutoRetry = false
+                    restoredError = "上次附件上传完成时应用中断，请确认历史记录后手动重试或删除。"
                 } else if entry.wasSending {
                     canAutoRetry = true
                     restoredError = "上次发送中断，正在确认并重发（已保留原消息编号避免重复）。"
@@ -390,7 +394,8 @@ public enum HCMessageOutboxStore {
                         draftText: entry.draftText,
                         draftUpdatedAt: entry.draftUpdatedAt,
                         originWindow: nil,
-                        draftClearedOnPersist: entry.draftClearedOnPersist ?? false
+                        draftClearedOnPersist: entry.draftClearedOnPersist ?? false,
+                        chunkFinishInFlight: entry.chunkFinishInFlight ?? false
                     )
                 )
             }
@@ -572,7 +577,8 @@ public enum HCMessageOutboxStore {
                     draftUpdatedAt: item.draftUpdatedAt,
                     quotedReply: item.quotedReply.map(PersistedQuote.init(from:)),
                     draftClearedOnPersist: item.draftClearedOnPersist ? true : nil,
-                    hasDispatched: item.hasDispatched ? true : nil
+                    hasDispatched: item.hasDispatched ? true : nil,
+                    chunkFinishInFlight: item.chunkFinishInFlight ? true : nil
                 )
             )
         }
