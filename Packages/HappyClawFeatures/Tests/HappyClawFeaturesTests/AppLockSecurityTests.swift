@@ -463,12 +463,15 @@ struct AppLockSecurityTests {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let recordedPaths = LockedBox<[String]>([])
+        let (prefsStream, prefsContinuation) = AsyncStream<Void>.makeStream()
+        defer { prefsContinuation.finish() }
         let futureLeaseMs = Int64(Date().timeIntervalSince1970 * 1_000) + 7 * 86_400_000
 
         let stubTransport = StubHTTPTransport { req in
             let path = req.url?.path ?? ""
             recordedPaths.withLock { $0.append("\(req.httpMethod ?? "GET") \(path)") }
             if path == "/api/push/apns/prefs" {
+                defer { prefsContinuation.yield() }
                 let data = try #require(req.httpBody)
                 let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
                 let hidden = body["hide_preview"] as? Bool == true
@@ -521,21 +524,17 @@ struct AppLockSecurityTests {
         let observerToken = AppLockSecurityBridge.attach(store: session.store, appLock: lock, extensionStoreProvider: { nil })
         defer { lock.removeStateChangeObserver(observerToken) }
 
-        func waitForPrefsPut() async {
-            let deadline = Date().addingTimeInterval(2.0)
-            while Date() < deadline {
-                if recordedPaths.value.contains("PUT /api/push/apns/prefs") { break }
-                try? await Task.sleep(for: .milliseconds(10))
-            }
-            for _ in 0..<5 { await Task.yield() }
-        }
+        var prefsIterator = prefsStream.makeAsyncIterator()
+        // Drain the initial startAndReconcile PUT /prefs signal before step 1.
+        _ = await prefsIterator.next()
 
         // 1. Explicit enable toggle -> at most 1 PUT /prefs
         recordedPaths.value = []
         #expect(await lock.setEnabled(true))
         let gate = try #require(controller.privacyStore.currentGate())
         #expect(gate.hidePreview && gate.fullPreviewLeaseUntilMs == nil && gate.minPrivacyEpoch == previous + 1)
-        await waitForPrefsPut()
+        _ = await prefsIterator.next()
+        for _ in 0..<5 { await Task.yield() }
         let enablePuts = recordedPaths.value.filter { $0 == "PUT /api/push/apns/prefs" }
         #expect(enablePuts.count <= 1)
         #expect(enablePuts.count == 1)
@@ -547,13 +546,14 @@ struct AppLockSecurityTests {
         lock.lockIfEnabled()
         await lock.unlock()
         #expect(await lock.setLockDelay(.fiveMinutes))
-        try? await Task.sleep(for: .milliseconds(50))
+        for _ in 0..<25 { await Task.yield() }
         #expect(recordedPaths.value.isEmpty)
 
         // 3. Explicit disable toggle -> at most 1 PUT /prefs
         recordedPaths.value = []
         #expect(await lock.setEnabled(false))
-        await waitForPrefsPut()
+        _ = await prefsIterator.next()
+        for _ in 0..<5 { await Task.yield() }
         let disablePuts = recordedPaths.value.filter { $0 == "PUT /api/push/apns/prefs" }
         #expect(disablePuts.count <= 1)
         #expect(disablePuts.count == 1)
