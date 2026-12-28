@@ -249,9 +249,15 @@ final class WorkspaceMemoryScreenModel {
             case .undo(let result):
                 dreamActionNotice = "已撤回整理，恢复 \(result.restoredCount) 条记忆"
             case .run(let result):
+                if result.state?.running == true {
+                    serverConfirmedRunning = true
+                }
                 if result.skipped {
                     dreamActionNotice = result.skipReason.flatMap(MemoryAutoDreamBannerPresentation.localizedGateReason)
                         ?? "已跳过本次整理"
+                    if result.state?.running == true {
+                        await loadDreamStatus(for: account, workspaceJid: jid, force: true)
+                    }
                     return
                 }
                 if let run = result.run, run.status == .blocked {

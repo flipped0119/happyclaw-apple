@@ -142,9 +142,14 @@ struct MessageAttachmentsView: View {
 
             Button {
                 HCHaptics.selection()
+                let scope = store.taskScope
+                let userEpoch = store.sharedData.messageCacheUserEpoch
                 Task {
-                    let original = await loadOriginalAttachmentBytes(store: store, chatJid: chatJid, messageId: messageId,
-                                                                     index: attachmentIndex, attachment: item)
+                    let original = await loadOriginalAttachmentBytes(
+                        store: store, chatJid: chatJid, messageId: messageId,
+                        index: attachmentIndex, attachment: item, expectedUserEpoch: userEpoch
+                    )
+                    guard scope.isActive, store.sharedData.messageCacheUserEpoch == userEpoch else { return }
                     let bytes = original ?? item.decodedData
                     if let bytes, HCChatImageShareHelper.copyImageDataToPasteboard(bytes) {
                         HCHaptics.success()
@@ -220,7 +225,17 @@ struct ImageAttachmentLightboxView: View {
         )
         let scoped = file.hasSuffix("." + ext) ? String(file.dropLast(ext.count + 1)) : file
         if let originalRawData {
-            return HCShareableImageTransfer(data: originalRawData, format: format, suggestedName: scoped)
+            let scope = store.taskScope
+            let userEpoch = store.sharedData.messageCacheUserEpoch
+            return HCShareableImageTransfer(
+                data: originalRawData,
+                format: format,
+                suggestedName: scoped,
+                isIdentityValid: { [weak store] in
+                    guard let store else { return false }
+                    return scope.isActive && store.sharedData.messageCacheUserEpoch == userEpoch
+                }
+            )
         }
         return HCShareableImageTransfer(store: store, chatJid: chatJid, messageId: messageId,
                                         index: attachmentIndex, attachment: attachment, suggestedName: scoped)
@@ -575,12 +590,21 @@ func loadOriginalAttachmentBytes(store: AppStore, chatJid: String, messageId: St
 @MainActor
 private func saveAttachmentToPhotos(store: AppStore, chatJid: String, messageId: String, index: Int,
                                     attachment: MessageAttachment, loadedOriginal: Data?) async {
+    let scope = store.taskScope
+    let userEpoch = store.sharedData.messageCacheUserEpoch
+    let isIdentityValid: @MainActor () -> Bool = { [weak store] in
+        guard let store else { return false }
+        return scope.isActive && store.sharedData.messageCacheUserEpoch == userEpoch
+    }
     await HCPhotoLibrarySaver.saveOnce(key: HCPhotoLibrarySaver.attachmentKey(messageId, index), toast: store.showToast) {
         await HCPhotoLibrarySaver.attachmentSaveBytes(
             loadedOriginal: loadedOriginal, hasOriginal: attachment.hasOriginal == true || attachment.ref != nil,
-            previewBase64: attachment.data
+            previewBase64: attachment.data, isIdentityValid: isIdentityValid
         ) {
-            await loadOriginalAttachmentBytes(store: store, chatJid: chatJid, messageId: messageId, index: index, attachment: attachment)
+            await loadOriginalAttachmentBytes(
+                store: store, chatJid: chatJid, messageId: messageId, index: index,
+                attachment: attachment, expectedUserEpoch: userEpoch
+            )
         }
     }
 }
@@ -590,9 +614,12 @@ extension HCPhotoLibrarySaver {
     /// else the preview. `previewOnly` is true when an original exists but could not be obtained.
     @MainActor
     static func attachmentSaveBytes(loadedOriginal: Data?, hasOriginal: Bool, previewBase64: String,
+                                    isIdentityValid: (@MainActor () -> Bool)? = nil,
                                     loadOriginal: @MainActor () async -> Data?) async -> (Data?, Bool) {
+        if let isIdentityValid, !isIdentityValid() { return (nil, false) }
         var bytes = loadedOriginal
         if bytes == nil, hasOriginal { bytes = await loadOriginal() }
+        if let isIdentityValid, !isIdentityValid() { return (nil, false) }
         return (bytes ?? Data(base64Encoded: previewBase64, options: .ignoreUnknownCharacters), bytes == nil && hasOriginal)
     }
 }

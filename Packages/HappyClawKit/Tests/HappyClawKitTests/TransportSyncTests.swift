@@ -420,5 +420,19 @@ struct TransportSyncTests {
         } catch {
             #expect(!HappyClawAPIClient.isRetryableSendError(error))
         }
+
+        // Public uploadAttachmentBinary & uploadAttachmentSmart also reject invalid receipts (empty ref / wrong size).
+        let badPublicAPI = try client { req in
+            if req.url?.lastPathComponent == "chunk" {
+                return try Self.reply(req, 200, #"{"size":5}"#)
+            }
+            return try Self.reply(req, 200, #"{"ref":"","mimeType":"image/png","size":1}"#)
+        }
+        await #expect(throws: HappyClawAPIError.self) {
+            _ = try await badPublicAPI.uploadAttachmentBinary(data: Data("abcde".utf8), mimeType: "image/png")
+        }
+        await #expect(throws: HappyClawAPIError.self) {
+            _ = try await badPublicAPI.uploadAttachmentChunked(data: Data("abcde".utf8), mimeType: "image/png")
+        }
     }
 }

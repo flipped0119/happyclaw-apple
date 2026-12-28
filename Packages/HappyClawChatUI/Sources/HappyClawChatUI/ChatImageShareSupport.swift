@@ -82,9 +82,14 @@ public struct HCShareableImageTransfer: Transferable, Sendable {
     public let suggestedName: String
     public var isPNG: Bool { format == .png }
 
-    public init(data: Data, format: Format, suggestedName: String = "HappyClaw-Image") {
+    public init(
+        data: Data,
+        format: Format,
+        suggestedName: String = "HappyClaw-Image",
+        isIdentityValid: (@MainActor @Sendable () -> Bool)? = nil
+    ) {
         self.loadOriginal = nil
-        self.isIdentityValid = nil
+        self.isIdentityValid = isIdentityValid
         self.source = .rawData(data)
         self.format = format
         self.suggestedName = suggestedName

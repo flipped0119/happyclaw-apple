@@ -61,8 +61,9 @@ extension AccountSession {
     }
 
     func handleWebSocketSequenceGap() {
-        // Keep any pre-gap FIFO fences so a late pre-gap response pops its own earlier timestamp
-        // while the replacement request appends a fresh post-gap timestamp behind it.
+        // Bump invalidation generation while keeping pre-gap FIFO fences so a late pre-gap response
+        // pops its own earlier timestamp and does NOT clear pending recovery for hidden chats.
+        store.sharedData.streamSnapshotInvalidationGen &+= 1
         invalidateStreamSnapshotCompleteness()
         requestVisibleMissingSnapshotsIfNeeded()
     }
@@ -87,11 +88,12 @@ extension AccountSession {
         requestVisibleMissingSnapshotsIfNeeded()
     }
 
-    func consumeStreamSnapshotFence(for chatJid: String, runId: String?) -> Date? {
+    func consumeStreamSnapshotFence(for chatJid: String, runId: String?) -> (requestedAt: Date?, satisfiesLatestInvalidation: Bool) {
         guard var queue = store.sharedData.streamSnapshotFencesBySessionKey[chatJid], !queue.isEmpty else {
-            return store.sharedData.lastWebSocketConnectedAt
+            return (store.sharedData.lastWebSocketConnectedAt, true)
         }
         let currentConn = store.sharedData.activeWebSocketConnectionToken
+        let currentGen = store.sharedData.streamSnapshotInvalidationGen
         // Discard fences from stale connections or different runs; pop the oldest matching FIFO entry.
         while !queue.isEmpty {
             let entry = queue.removeFirst()
@@ -102,11 +104,11 @@ extension AccountSession {
                 } else {
                     store.sharedData.streamSnapshotFencesBySessionKey[chatJid] = queue
                 }
-                return entry.requestedAt
+                return (entry.requestedAt, entry.invalidationGen >= currentGen)
             }
         }
         store.sharedData.streamSnapshotFencesBySessionKey.removeValue(forKey: chatJid)
-        return store.sharedData.lastWebSocketConnectedAt
+        return (store.sharedData.lastWebSocketConnectedAt, true)
     }
 
     func reconcileTransportVisibility(activatedKey: String?, registry: SceneRegistry) {
@@ -200,11 +202,17 @@ extension AccountSession {
         if activeRunId != nil || self.store.runnerStates[jid] == "running"
             || self.store.isSessionRunning(workspaceJid: address.workspaceJid, sessionId: address.sessionId ?? "") {
             let currentConn = self.store.sharedData.activeWebSocketConnectionToken
+            let currentGen = self.store.sharedData.streamSnapshotInvalidationGen
             var queue = (self.store.sharedData.streamSnapshotFencesBySessionKey[jid] ?? []).filter {
                 $0.connectionToken == currentConn && $0.runId == activeRunId
             }
-            if queue.count >= 8 { queue.removeFirst(queue.count - 7) }
-            queue.append((requestedAt: self.store.now(), connectionToken: currentConn, runId: activeRunId))
+            // Bound outstanding snapshot requests by coalescing redundant same-generation retries
+            // instead of ever discarding an already-sent request's fence.
+            if queue.count >= 8, queue.last?.invalidationGen == currentGen {
+                self.store.sharedData.streamSnapshotFencesBySessionKey[jid] = queue
+                return
+            }
+            queue.append((requestedAt: self.store.now(), connectionToken: currentConn, runId: activeRunId, invalidationGen: currentGen))
             self.store.sharedData.streamSnapshotFencesBySessionKey[jid] = queue
             await socket.requestStreamSnapshot(chatJid: jid)
         }

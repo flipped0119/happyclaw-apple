@@ -447,14 +447,14 @@ struct SocketEventProjector {
             store.flushPendingStreamDeltas(for: chatJid)
             startRun(chatJid: chatJid, runId: runId)
             var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+            let fence = store.accountSession?.consumeStreamSnapshotFence(for: chatJid, runId: runId)
             reducer.applySnapshot(
                 snapshot,
-                requestedAt: store.accountSession?.consumeStreamSnapshotFence(for: chatJid, runId: runId)
-                    ?? store.sharedData.lastWebSocketConnectedAt,
+                requestedAt: fence?.requestedAt ?? store.sharedData.lastWebSocketConnectedAt,
                 nowMs: store.now().timeIntervalSince1970 * 1000
             )
             store.reducerBySessionKey[chatJid] = reducer
-            store.sharedData.pendingStreamSnapshotSessionKeys.remove(chatJid)
+            if fence?.satisfiesLatestInvalidation ?? true { store.sharedData.pendingStreamSnapshotSessionKeys.remove(chatJid) }
             if reducer.isInterrupted,
                !reducer.partialText.isEmpty || !reducer.steps.isEmpty || !reducer.workflowRuns.isEmpty {
                 if !reducer.workflowRuns.isEmpty {

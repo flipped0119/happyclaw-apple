@@ -818,6 +818,22 @@ extension WorkItemDetailAndDreamTests {
         #expect(model.dreamActionNotice?.contains("后台运行") == true)
         #expect(model.isDreamRunning)
         #expect(model.latestUndoableRun == nil)
+
+        // Skipped response with state.running == true followed by failed status GET must also retain running lock.
+        failAfterRun.withLock { $0 = false }
+        transport.statusBodyHandler = { request in
+            if request.url?.path.hasSuffix("/run") == true {
+                failAfterRun.withLock { $0 = true }
+                return (200, #"{"skipped":true,"skipReason":"conversation_busy","state":{"running":true}}"#)
+            }
+            if failAfterRun.value { return (500, #"{"error":"boom"}"#) }
+            return (200, #"{"workspaceJid":"w","runs":[{"id":"r1","status":"changed","undoState":"available"}]}"#)
+        }
+        await model.loadDreamStatus(for: account, workspaceJid: "w", force: true)
+        #expect(!model.isDreamRunning)
+        await model.runDreamNow(for: account, workspaceJid: "w")
+        #expect(model.isDreamRunning)
+        #expect(model.latestUndoableRun == nil)
         await account.close(reason: .cancelled).value
     }
 }

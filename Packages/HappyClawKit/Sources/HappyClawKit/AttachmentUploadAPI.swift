@@ -277,8 +277,9 @@ extension HappyClawAPIClient {
     public func uploadAttachmentBinary(data: Data, filename: String? = nil, mimeType: String) async throws -> UploadedAttachmentRef {
         guard data.count <= Self.uploadLimit else { throw HappyClawAPIError.validationFailed("Attachment exceeds 16 MiB") }
         let name = (filename ?? "attachment").addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))
-        return try await requestRawBody("POST", path: "/api/attachments/upload", bodyData: data,
+        let result: UploadedAttachmentRef = try await requestRawBody("POST", path: "/api/attachments/upload", bodyData: data,
             extraHeaders: ["Content-Type": mimeType, "X-Filename": name ?? "attachment"])
+        return try Self.validateAttachmentReceipt(result, expectedSize: data.count, chunked: false)
     }
 
     public func uploadAttachmentSmart(data: Data, filename: String? = nil, mimeType: String,
@@ -382,8 +383,11 @@ extension HappyClawAPIClient {
             let body = try JSONEncoder().encode(
                 FinishUpload(uploadId: id, size: data.count, filename: filename ?? "attachment", mimeType: mimeType)
             )
-            return try await postChunkRoute(path: "/api/attachments/chunk/finish", bodyData: body,
-                                            headers: ["Content-Type": "application/json"], allowHTMLFallback: false)
+            let result: UploadedAttachmentRef = try await postChunkRoute(
+                path: "/api/attachments/chunk/finish", bodyData: body,
+                headers: ["Content-Type": "application/json"], allowHTMLFallback: false
+            )
+            return try Self.validateAttachmentReceipt(result, expectedSize: data.count, chunked: true)
         } catch {
             throw Self.unwrapFallbackError(error)
         }
@@ -415,8 +419,11 @@ extension HappyClawAPIClient {
                 throw HappyClawAPIError.validationFailed("Invalid chunk upload parameters")
             }
             let body = try JSONEncoder().encode(finish)
-            return try await postChunkRoute(path: "/api/attachments/chunk/finish", bodyData: body,
-                                            headers: ["Content-Type": "application/json"], allowHTMLFallback: false)
+            let result: UploadedAttachmentRef = try await postChunkRoute(
+                path: "/api/attachments/chunk/finish", bodyData: body,
+                headers: ["Content-Type": "application/json"], allowHTMLFallback: false
+            )
+            return try Self.validateAttachmentReceipt(result, expectedSize: finish.size, chunked: true)
         } catch {
             throw Self.unwrapFallbackError(error)
         }

@@ -402,8 +402,18 @@ struct TransportSyncTests {
             await account.requestActiveChatSnapshotIfNeeded()?.value
             _ = try #require(await controls.next()) // overlapping request_stream_snapshot for B
             #expect(account.store.sharedData.streamSnapshotFencesBySessionKey[keyB]?.count == 2)
-            #expect(account.consumeStreamSnapshotFence(for: keyB, runId: "run-b") == earliestFence)
+            let consumed = account.consumeStreamSnapshotFence(for: keyB, runId: "run-b")
+            #expect(consumed.requestedAt == earliestFence)
+            #expect(consumed.satisfiesLatestInvalidation == true)
             #expect(account.store.sharedData.streamSnapshotFencesBySessionKey[keyB]?.count == 1)
+
+            // A pre-gap response arriving for a hidden chat after a sequence gap must NOT clear pending recovery.
+            account.store.sharedData.streamSnapshotInvalidationGen &+= 1
+            account.store.sharedData.pendingStreamSnapshotSessionKeys.insert(keyB)
+            await account.activeEventRouter.consume(socketFrame: .init(
+                event: .streamSnapshot(chatJid: keyB, runId: "run-b", snapshot: .init(partialText: "pre-gap"))
+            ))
+            #expect(account.store.sharedData.pendingStreamSnapshotSessionKeys.contains(keyB))
 
             // Disconnecting rotates the connection token and clears stale snapshot fences.
             account.handleWebSocketDisconnected()
@@ -583,6 +593,20 @@ struct TransportSyncTests {
             await #expect(throws: HCShareableImageTransfer.ExportError.self) {
                 _ = try await transfer.exportDataOrThrow()
             }
+
+            // 5. Already-loaded raw-data transfer and Photos save helper also respect identity invalidation.
+            let rawValid = LockedBox(true)
+            let rawTransfer = HCShareableImageTransfer(data: Data("raw".utf8), format: .png, suggestedName: "photo",
+                                                       isIdentityValid: { rawValid.value })
+            rawValid.withLock { $0 = false }
+            await #expect(throws: HCShareableImageTransfer.ExportError.self) {
+                _ = try await rawTransfer.exportDataOrThrow()
+            }
+            let (savedBytes, previewOnly) = await HCPhotoLibrarySaver.attachmentSaveBytes(
+                loadedOriginal: nil, hasOriginal: true, previewBase64: "QUFB",
+                isIdentityValid: { false }, loadOriginal: { nil }
+            )
+            #expect(savedBytes == nil && previewOnly == false)
         }
     }
 }
