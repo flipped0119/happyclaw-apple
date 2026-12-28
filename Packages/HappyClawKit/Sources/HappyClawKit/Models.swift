@@ -120,6 +120,7 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
     public let agentProfileId: String?
     public let agentProfileName: String?
     public let agentProfileAvatarEmoji: String?
+    public let iconEmoji: String?
     public let pinnedAt: String?
     public let lastMessageTime: String?
     public let readOnly: Bool?
@@ -148,8 +149,10 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
         customCwd: String? = nil,
         canModify: Bool? = nil,
         conversationNavMode: String? = nil,
-        conversationSource: String? = nil
+        conversationSource: String? = nil,
+        iconEmoji: String? = nil
     ) {
+        self.iconEmoji = Self.normalizedIcon(iconEmoji)
         self.jid = jid
         self.name = name
         self.folder = folder
@@ -177,7 +180,26 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
         return !pinnedAt.isEmpty
     }
 
+    public init(from decoder: Decoder) throws {
+        enum Key: CodingKey { case jid }
+        let jid = try decoder.container(keyedBy: Key.self).decode(String.self, forKey: .jid)
+        self = try WorkspaceGroupPayload(from: decoder).workspace(jid: jid)
+    }
+
+    public static func normalizedIcon(_ value: String?) -> String? {
+        guard let icon = value?.trimmingCharacters(in: .whitespacesAndNewlines), !icon.isEmpty else { return nil }
+        return icon
+    }
+
     public func withPinnedAt(_ pinnedAt: String?) -> WorkspaceGroup {
+        copy(pinnedAt: pinnedAt, iconEmoji: iconEmoji)
+    }
+
+    public func withIconEmoji(_ iconEmoji: String?) -> WorkspaceGroup {
+        copy(pinnedAt: pinnedAt, iconEmoji: iconEmoji)
+    }
+
+    private func copy(pinnedAt: String?, iconEmoji: String?) -> WorkspaceGroup {
         WorkspaceGroup(
             jid: jid,
             name: name,
@@ -198,62 +220,8 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
             customCwd: customCwd,
             canModify: canModify,
             conversationNavMode: conversationNavMode,
-            conversationSource: conversationSource
-        )
-    }
-}
-
-/// The list route keys groups by jid, while creation returns the jid alongside the group.
-struct WorkspaceGroupPayload: Decodable {
-    private let name, folder: String
-    private let addedAt, interactionMode, conversationNavMode, conversationSource, workMode, kind: String?
-    private let isHome, isMyHome, readOnly, canModify: Bool?
-    private let executionMode, agentProfileId, agentProfileName, agentProfileAvatarEmoji: String?
-    private let pinnedAt, lastMessageTime, customCwd: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case name, folder, kind, added_at, addedAt, interaction_mode, interactionMode
-        case conversation_nav_mode, conversationNavMode, conversation_source, conversationSource
-        case work_mode, workMode, is_home, isHome, is_my_home, isMyHome, execution_mode, executionMode
-        case agent_profile_id, agentProfileId, agent_profile_name, agentProfileName
-        case agent_profile_avatar_emoji, agentProfileAvatarEmoji, pinned_at, pinnedAt
-        case last_message_time, lastMessageTime, read_only, readOnly, custom_cwd, customCwd, can_modify, canModify
-    }
-
-    init(from decoder: Decoder) throws {
-        let keys = try decoder.container(keyedBy: CodingKeys.self)
-        func metadata<T: Decodable>(_ first: CodingKeys, _ second: CodingKeys) -> T? {
-            (try? keys.decode(T.self, forKey: first)) ?? (try? keys.decode(T.self, forKey: second))
-        }
-        name = try keys.decode(String.self, forKey: .name)
-        folder = try keys.decode(String.self, forKey: .folder)
-        addedAt = metadata(.added_at, .addedAt)
-        interactionMode = metadata(.interaction_mode, .interactionMode)
-        conversationNavMode = metadata(.conversation_nav_mode, .conversationNavMode)
-        conversationSource = metadata(.conversation_source, .conversationSource)
-        workMode = metadata(.work_mode, .workMode)
-        kind = try? keys.decode(String.self, forKey: .kind)
-        isHome = metadata(.is_home, .isHome)
-        isMyHome = metadata(.is_my_home, .isMyHome)
-        executionMode = metadata(.execution_mode, .executionMode)
-        agentProfileId = metadata(.agent_profile_id, .agentProfileId)
-        agentProfileName = metadata(.agent_profile_name, .agentProfileName)
-        agentProfileAvatarEmoji = metadata(.agent_profile_avatar_emoji, .agentProfileAvatarEmoji)
-        pinnedAt = metadata(.pinned_at, .pinnedAt)
-        lastMessageTime = metadata(.lastMessageTime, .last_message_time)
-        readOnly = metadata(.read_only, .readOnly)
-        customCwd = metadata(.custom_cwd, .customCwd)
-        canModify = metadata(.can_modify, .canModify)
-    }
-
-    func workspace(jid: String, fallbackCwd: String? = nil) -> WorkspaceGroup {
-        WorkspaceGroup(
-            jid: jid, name: name, folder: folder, addedAt: addedAt, interactionMode: interactionMode,
-            workMode: workMode, kind: kind, isHome: isHome, isMyHome: isMyHome, executionMode: executionMode,
-            agentProfileId: agentProfileId, agentProfileName: agentProfileName,
-            agentProfileAvatarEmoji: agentProfileAvatarEmoji, pinnedAt: pinnedAt,
-            lastMessageTime: lastMessageTime, readOnly: readOnly, customCwd: customCwd ?? fallbackCwd,
-            canModify: canModify, conversationNavMode: conversationNavMode, conversationSource: conversationSource
+            conversationSource: conversationSource,
+            iconEmoji: iconEmoji
         )
     }
 }

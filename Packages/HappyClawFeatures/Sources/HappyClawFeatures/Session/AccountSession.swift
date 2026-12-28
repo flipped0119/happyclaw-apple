@@ -35,6 +35,7 @@ public final class AccountSession: Identifiable {
     public private(set) var voiceTranscriptionStatus = AudioTranscribeStatus(configured: false)
     let agentDirectory = AgentDirectory()
     public let workspaceSidebarPrefs: WorkspaceSidebarPrefsStore
+    @ObservationIgnored var iconEdits: [String: WorkspaceIconEditState] = [:]
     public let automationsStore: AutomationsStore
     let workItemsStore: WorkItemsStore
     public let backgroundTasksStore = BackgroundTasksStore()

@@ -242,3 +242,183 @@ struct WorkspaceSidebarPrefsAndProjectionTests {
         }
     }
 }
+
+extension WorkspaceSidebarPrefsAndProjectionTests {
+    private func installIconClient(_ account: AccountSession, transport: StubHTTPTransport) throws {
+        let url = try #require(URL(string: "https://icons.example"))
+        account.store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "test", transport: transport)
+        account.store.workspaces = [WorkspaceGroup(jid: "w", name: "W", folder: "f", iconEmoji: "🌱")]
+        account.workspaceSidebarPrefs.setCustomIcon("💻", for: "w")
+    }
+
+    @Test(arguments: [200, 403])
+    func optimisticClear(status: Int) async throws {
+        try await withAccount { _, account in
+            let transport = StubHTTPTransport { request in
+                await MainActor.run {
+                    #expect(account.store.workspaces.first?.iconEmoji == nil)
+                    #expect(account.workspaceSidebarPrefs.customIcon(for: "w") == nil)
+                }
+                return StubHTTPTransport.response(for: request, status: status, body: #"{"icon_emoji":null}"#)
+            }
+            try installIconClient(account, transport: transport)
+            let result = await account.updateWorkspaceIcon(jid: "w", iconEmoji: "  ")
+            if status == 200 {
+                let value = try result.get()
+                #expect(value == nil)
+                #expect(account.store.workspaces.first?.iconEmoji == nil)
+                #expect(account.workspaceSidebarPrefs.customIcons.isEmpty)
+            } else {
+                #expect(throws: HappyClawAPIError.self) { try result.get() }
+                #expect(account.store.workspaces.first?.iconEmoji == "🌱")
+                #expect(account.workspaceSidebarPrefs.customIcon(for: "w") == "💻")
+                #expect(account.store.platformToast?.contains("失败") == true)
+            }
+        }
+    }
+
+    @Test(arguments: [200, 500])
+    func newerIconWins(staleStatus: Int) async throws {
+        try await withAccount { _, account in
+            let started = AsyncStream<Void>.makeStream()
+            let release = AsyncStream<Void>.makeStream()
+            let transport = StubHTTPTransport { request in
+                started.continuation.finish()
+                for await _ in release.stream {}
+                return StubHTTPTransport.response(for: request, status: staleStatus, body: #"{"icon_emoji":"🐛"}"#)
+            }
+            try installIconClient(account, transport: transport)
+            let first = Task { await account.updateWorkspaceIcon(jid: "w", iconEmoji: " 🐛 ") }
+            for await _ in started.stream {}
+            #expect(account.store.workspaces.first?.iconEmoji == "🐛")
+            #expect(account.workspaceSidebarPrefs.customIcons.isEmpty)
+            transport.handler = { request in
+                StubHTTPTransport.response(for: request, body: #"{"iconEmoji":" 👩🏽‍💻 "}"#)
+            }
+            let result = await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🚀")
+            release.continuation.finish()
+            _ = await first.value
+            let echo = try result.get()
+            #expect(echo == "👩🏽‍💻")
+            #expect(account.store.workspaces.first?.iconEmoji == echo)
+            #expect(account.workspaceSidebarPrefs.customIcons.isEmpty)
+            #expect(account.store.platformToast == nil)
+        }
+    }
+
+    @Test(arguments: [200, 403])
+    func overlappingIconRollback(firstStatus: Int) async throws {
+        try await withAccount { _, account in
+            let started = AsyncStream<Void>.makeStream()
+            let release = AsyncStream<Void>.makeStream()
+            let transport = StubHTTPTransport { request in
+                started.continuation.finish()
+                for await _ in release.stream {}
+                return StubHTTPTransport.response(for: request, status: firstStatus, body: #"{"icon_emoji":"🐛"}"#)
+            }
+            try installIconClient(account, transport: transport)
+            let first = Task { await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🐛") }
+            for await _ in started.stream {}
+            transport.handler = { request in
+                release.continuation.finish()
+                _ = await first.value
+                await MainActor.run {
+                    #expect(account.store.workspaces.first?.iconEmoji == "🚀")
+                    #expect(account.workspaceSidebarPrefs.customIcon(for: "w") == nil)
+                }
+                return StubHTTPTransport.response(for: request, status: 403, body: "{}")
+            }
+            let result = await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🚀")
+            #expect(throws: HappyClawAPIError.self) { try result.get() }
+            #expect(account.store.workspaces.first?.iconEmoji == (firstStatus == 200 ? "🐛" : "🌱"))
+            #expect(account.workspaceSidebarPrefs.customIcon(for: "w") == (firstStatus == 200 ? nil : "💻"))
+        }
+    }
+
+    @Test func cancelledIconEditRestoresLegacy() async throws {
+        try await withAccount { _, account in
+            try installIconClient(account, transport: StubHTTPTransport { _ in throw CancellationError() })
+            await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🌐")
+            #expect(account.store.workspaces.first?.iconEmoji == "🌱")
+            #expect(account.workspaceSidebarPrefs.customIcon(for: "w") == "💻")
+            #expect(account.store.platformToast == nil)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func activeSessionRows(expanded: Bool) async throws {
+        try await withAccount { _, account in
+            let ws = WorkspaceGroup(jid: "web:w", name: "W", folder: "")
+            let store = account.store
+            store.workspaces = [ws]
+            let active = ["run", "stop", "error", "question", "answer", "unread", "failure", "usage"]
+            store.sessionsByWorkspace[ws.jid] = (["idle"] + active).map {
+                SessionInfo(id: $0, name: $0, status: $0 == "error" ? "error" : "idle", createdAt: "")
+            }
+            let shared = store.sharedData
+            shared.runnerStates["web:w#agent:run"] = "running"
+            shared.stoppingSessionKeys.insert("web:w#agent:stop")
+            shared.waitingQuestionSessionKeys.insert("web:w#agent:question")
+            shared.workItemsStore.merge(WorkItem(
+                id: "answer-item", title: "等待回答", status: "open", workspaceName: ws.name,
+                updatedAt: "2026-12-05T10:10:00Z", workspaceJid: ws.jid, agentId: "answer", stage: "answer",
+                attention: "请选择发布通道"
+            ))
+            shared.systemUnreadCompletedAt["web:w#agent:unread"] = Date()
+            shared.systemRunFailures["web:w#agent:failure"] = true
+            shared.usageLimitWaits["web:w#agent:usage"] = UsageLimitWait(chatJid: ws.jid, agentId: "usage", resumeAt: nil)
+            let projection = WorkspaceSidebarProjection(store: store, account: account, mode: .active, query: "", manualOpen: false)
+            let rows = HCWorkspaceDirectoryLayout.rows(
+                workspaces: [ws], sessionsByWorkspace: store.sessionsByWorkspace, trimmedQuery: "",
+                isLoadingSessions: false, isWorkspaceExpanded: { _ in expanded }, visibleSessionLimit: { _ in 10 },
+                initialSessionsPerWorkspace: 10, unloadedSessionCount: { _ in 99 }, foldsIdleWhenCollapsed: true,
+                activeSessionsOnly: projection.activeSessionsOnly, isActive: projection.isActive,
+                isRunning: projection.isRunningOrStopping
+            )
+            #expect(rows.count == active.count + 1)
+            let ids = rows.compactMap { row -> String? in
+                if case .session(_, let session) = row.kind { return session.id }
+                return nil
+            }
+            #expect(ids == active)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func editIconCapability(readOnly: Bool) {
+        let ws = WorkspaceGroup(jid: "w", name: "W", folder: "", isHome: true, readOnly: readOnly)
+        let actions = HCWorkspaceDirectorySwipeScope.workspace(workspace: ws, canDeleteAndPin: false)
+            .resolvedActions(capabilities: HCDirectoryActionCapabilities(hasSetWorkspaceIcon: true))
+        #expect(actions.contextMenu.contains { $0.id == .setWorkspaceIcon } == !readOnly)
+    }
+
+    @Test func activeModePreservesWorkItemGrouping() async throws {
+        try await withAccount { _, account in
+            let ws = WorkspaceGroup(jid: "web:w", name: "W", folder: "")
+            let store = account.store
+            store.workspaces = [ws]
+            store.sessionsByWorkspace[ws.jid] = [
+                SessionInfo(id: "idle-chat", name: "Idle", createdAt: ""),
+                SessionInfo(id: "idle-worker", name: "Idle Worker", createdAt: "", sourceKind: "work_item"),
+                SessionInfo(id: "run-worker", name: "Run Worker", createdAt: "", sourceKind: "work_item")
+            ]
+            store.sharedData.runnerStates["web:w#agent:run-worker"] = "running"
+            let projection = WorkspaceSidebarProjection(store: store, account: account, mode: .active, query: "", manualOpen: false)
+            let rows = HCWorkspaceDirectoryLayout.rows(
+                workspaces: [ws], sessionsByWorkspace: store.sessionsByWorkspace, trimmedQuery: "",
+                isLoadingSessions: false, isWorkspaceExpanded: { _ in true }, visibleSessionLimit: { _ in 10 },
+                initialSessionsPerWorkspace: 10, unloadedSessionCount: { _ in 5 }, foldsIdleWhenCollapsed: true,
+                activeSessionsOnly: projection.activeSessionsOnly, isActive: projection.isActive,
+                isRunning: projection.isRunningOrStopping,
+                groupWorkItems: true, forceExpandWorkItems: true
+            )
+            let workerIds = rows.compactMap { row -> String? in
+                if case .workItemSession(_, let session) = row.kind { return session.id }
+                return nil
+            }
+            #expect(workerIds == ["run-worker"])
+            #expect(rows.contains { if case .workItemGroupHeader = $0.kind { return true }; return false })
+            #expect(!rows.contains { if case .showMore = $0.kind { return true }; return false })
+        }
+    }
+}

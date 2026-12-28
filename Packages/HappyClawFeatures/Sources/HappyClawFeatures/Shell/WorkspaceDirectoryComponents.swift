@@ -135,7 +135,7 @@ enum HCWorkspaceDirectorySwipeScope: Equatable, Sendable {
             if capabilities.hasWorkspaceSettings {
                 menu.append(HCDirectoryRowActionItem(id: .workspaceSettings, title: "工作区设置", systemImage: "gearshape"))
             }
-            if capabilities.hasSetWorkspaceIcon {
+            if capabilities.hasSetWorkspaceIcon && workspace.readOnly != true {
                 menu.append(HCDirectoryRowActionItem(id: .setWorkspaceIcon, title: "设置图标", systemImage: "face.smiling"))
             }
             if capabilities.canArchiveWorkspace && HCWorkspaceArchivePartition.canArchive(workspace) {
@@ -468,10 +468,13 @@ enum HCWorkspaceDirectoryLayout {
         in workspace: WorkspaceGroup,
         sessionsByWorkspace: [String: [SessionInfo]],
         trimmedQuery: String,
+        activeSessionsOnly: Bool = false,
+        isActive: (String, SessionInfo) -> Bool = { _, row in row.isRunning || row.status == "error" },
         isWorkspaceMatchedByQuery: (WorkspaceGroup) -> Bool = { _ in false }
     ) -> [SessionInfo] {
         matchedDirectorySessions(
             in: workspace, sessionsByWorkspace: sessionsByWorkspace, trimmedQuery: trimmedQuery,
+            activeSessionsOnly: activeSessionsOnly, isActive: isActive,
             isWorkspaceMatchedByQuery: isWorkspaceMatchedByQuery
         ).filter {
             HCMultiTaskDelegationPolicy.shouldShowSessionInFeed($0, isSearching: !trimmedQuery.isEmpty)
@@ -483,11 +486,16 @@ enum HCWorkspaceDirectoryLayout {
         sessionsByWorkspace: [String: [SessionInfo]],
         trimmedQuery: String,
         runningOnly: Bool = false,
+        activeSessionsOnly: Bool = false,
+        isActive: (String, SessionInfo) -> Bool = { _, row in row.isRunning || row.status == "error" },
         isRunning: (String, SessionInfo) -> Bool = { _, session in session.isRunning },
         isWorkspaceMatchedByQuery: (WorkspaceGroup) -> Bool = { _ in false }
     ) -> [SessionInfo] {
         let loaded = sessionsByWorkspace[workspace.jid] ?? []
-        let sessions = runningOnly ? loaded.filter { isRunning(workspace.jid, $0) } : loaded
+        let sessions = loaded.filter {
+            (!runningOnly || isRunning(workspace.jid, $0))
+                && (!activeSessionsOnly || isActive(workspace.jid, $0))
+        }
         guard !trimmedQuery.isEmpty else { return sessions }
         if workspace.name.localizedCaseInsensitiveContains(trimmedQuery)
             || workspace.folder.localizedCaseInsensitiveContains(trimmedQuery) || isWorkspaceMatchedByQuery(workspace) {
@@ -509,6 +517,8 @@ enum HCWorkspaceDirectoryLayout {
         initialSessionsPerWorkspace: Int,
         unloadedSessionCount: (String) -> Int = { _ in 0 },
         foldsIdleWhenCollapsed: Bool = false,
+        activeSessionsOnly: Bool = false,
+        isActive: (String, SessionInfo) -> Bool = { _, row in row.isRunning || row.status == "error" },
         isRunning: (String, SessionInfo) -> Bool = { _, session in session.isRunning },
         keepsVisibleWhenFolded: (String, SessionInfo) -> Bool = { _, _ in false },
         isWorkspaceMatchedByQuery: (WorkspaceGroup) -> Bool = { _ in false },
@@ -527,14 +537,17 @@ enum HCWorkspaceDirectoryLayout {
             let jid = workspace.jid
             let allSessions = groupWorkItems ? matchedDirectorySessions(
                 in: workspace, sessionsByWorkspace: sessionsByWorkspace, trimmedQuery: trimmedQuery,
-                runningOnly: isRunningFilterActive, isRunning: isRunning,
+                runningOnly: isRunningFilterActive,
+                activeSessionsOnly: activeSessionsOnly, isActive: isActive,
+                isRunning: isRunning,
                 isWorkspaceMatchedByQuery: isWorkspaceMatchedByQuery
             ) : matchedSessions(
                 in: workspace, sessionsByWorkspace: sessionsByWorkspace, trimmedQuery: trimmedQuery,
+                activeSessionsOnly: activeSessionsOnly, isActive: isActive,
                 isWorkspaceMatchedByQuery: isWorkspaceMatchedByQuery
             )
             let isExpanded = isSearching || isWorkspaceExpanded(jid)
-            let unloaded = isSearching ? 0 : unloadedSessionCount(jid)
+            let unloaded = isSearching || activeSessionsOnly ? 0 : unloadedSessionCount(jid)
 
             func listItems(_ sessions: [SessionInfo]) -> [HCWorkItemSidebarListItem] {
                 groupWorkItems ? HCWorkItemSidebarGroupPolicy.listItems(from: sessions) : sessions.map { .session($0) }
@@ -592,7 +605,7 @@ enum HCWorkspaceDirectoryLayout {
                 if foldsIdleWhenCollapsed {
                     // Running sessions (same test as the header dot) and the caller's picks stay;
                     // sessions on an unloaded page cannot be kept and count as hidden.
-                    let keptVisible = allSessions.filter {
+                    let keptVisible = activeSessionsOnly ? allSessions : allSessions.filter {
                         isRunning(workspace.jid, $0) || keepsVisibleWhenFolded(workspace.jid, $0)
                     }
                     appendRows(listItems(keptVisible))
@@ -622,6 +635,7 @@ enum HCWorkspaceDirectoryLayout {
                     )
                 )
             } else if isEmpty {
+                if activeSessionsOnly { continue }
                 result.append(
                     HCWorkspaceDirectoryRow(
                         id: "ws-empty#\(workspace.jid)",

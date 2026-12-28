@@ -599,6 +599,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                 let execution_mode: String?
                 let agent_profile_id: String?
                 let agent_profile_name: String?
+                let icon_emoji: String?
                 let agent_profile_avatar_emoji: String?
                 let pinned_at: String?
                 let lastMessageTime: String?
@@ -632,7 +633,7 @@ public final class DemoHub: HTTPTransport, EventTransport, @unchecked Sendable {
                 lastMessageTime: raw.lastMessageTime,
                 readOnly: raw.read_only,
                 customCwd: raw.custom_cwd,
-                canModify: raw.can_modify
+                canModify: raw.can_modify, iconEmoji: raw.icon_emoji
             )
         }.sorted { lhs, rhs in
             let lHome = lhs.isHome == true || lhs.isMyHome == true

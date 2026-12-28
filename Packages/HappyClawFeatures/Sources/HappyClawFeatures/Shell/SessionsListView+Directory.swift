@@ -18,19 +18,13 @@ extension SessionsListContentView {
             initialSessionsPerWorkspace: AppStore.initialSessionsPerWorkspace,
             unloadedSessionCount: { store.unloadedSessionCount(in: $0) },
             foldsIdleWhenCollapsed: usesCardFeed,
+            activeSessionsOnly: projection.activeSessionsOnly, isActive: projection.isActive,
             // Live run state, not the list payload's status: header dot and fold agree.
             isRunning: projection.isRunningOrStopping,
             // Folding hides only idle sessions: anything that wants attention stays out.
             keepsVisibleWhenFolded: { wsJid, session in
-                if scene.selectedWorkspaceJid == wsJid && scene.selectedSessionId == session.id { return true }
-                if session.status == "error" { return true }
-                let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: session.id)
-                let shared = store.sharedData
-                return shared.waitingQuestionSessionKeys.contains(key)
-                    || shared.workItemsStore.waitingAnswerKeys.contains(key)
-                    || shared.systemRunFailures[key] == true
-                    || shared.usageLimitWaits[key] != nil
-                    || shared.systemUnreadCompletedAt[key] != nil
+                projection.isActive(wsJid, session: session)
+                    || (scene.selectedWorkspaceJid == wsJid && scene.selectedSessionId == session.id)
             },
             isWorkspaceMatchedByQuery: { projection.matchesWorkspaceHeader($0, query: trimmedQuery) },
             groupWorkItems: true,
@@ -60,7 +54,7 @@ extension SessionsListContentView {
             query: trimmedQuery, manualOpen: directoryFilterBarManualOpen
         )
         if trimmedQuery.isEmpty {
-            WorkspaceAttentionSectionView(result: projection.attention, prefs: workspaceSidebarPrefs) { item in
+            WorkspaceAttentionSectionView(result: projection.attention, avatarJids: projection.avatarJids, prefs: workspaceSidebarPrefs) { item in
                 if let sessionId = item.targetSessionId {
                     openSession(workspaceJid: item.id, sessionId: sessionId)
                 } else {
@@ -89,14 +83,14 @@ extension SessionsListContentView {
         }
         if let workspaceSidebarPrefs, !projection.archived.isEmpty {
             WorkspaceArchivedSectionView(
-                workspaces: projection.archived, isSearching: !trimmedQuery.isEmpty,
+                workspaces: projection.archived, avatarJids: projection.avatarJids, isSearching: !trimmedQuery.isEmpty,
                 expanded: $archivedSectionExpanded, prefs: workspaceSidebarPrefs,
                 isWorkspaceExpanded: { scene.isWorkspaceExpanded($0) },
                 toggleWorkspace: { scene.toggleWorkspaceExpanded($0) },
                 onSetIcon: { workspaceForIconPicker = $0 }
             ) { workspace in
                 ForEach(workspaceDirectoryFlatRows([workspace], projection: projection).dropFirst()) { row in
-                    workspaceDirectoryRowView(row)
+                    workspaceDirectoryRowView(row, avatarJids: projection.avatarJids)
                 }
             }
         }
@@ -111,20 +105,20 @@ extension SessionsListContentView {
             // Keep the workspace header and session rows separate so swipe actions stay scoped.
             ForEach(HCWorkspaceDirectoryLayout.groups(rows)) { card in
                 Section {
-                    ForEach(card.rows) { row in workspaceDirectoryRowView(row) }
+                    ForEach(card.rows) { row in workspaceDirectoryRowView(row, avatarJids: projection.avatarJids) }
                 } header: {
                     VStack(alignment: .leading, spacing: 8) {
                         if card.id == rows.first?.id {
                             directoryAgentHeading(group, projection: projection)
                         }
-                        workspaceDirectoryRowView(card.header)
+                        workspaceDirectoryRowView(card.header, avatarJids: projection.avatarJids)
                     }
                     .textCase(nil)
                 }
             }
         } else {
             Section {
-                ForEach(rows) { row in workspaceDirectoryRowView(row) }
+                ForEach(rows) { row in workspaceDirectoryRowView(row, avatarJids: projection.avatarJids) }
             } header: {
                 directoryAgentHeading(group, projection: projection)
             }
@@ -244,7 +238,7 @@ extension SessionsListContentView {
         )
     }
 
-    private func workspaceDirectoryRowView(_ row: HCWorkspaceDirectoryRow) -> some View {
+    private func workspaceDirectoryRowView(_ row: HCWorkspaceDirectoryRow, avatarJids: Set<String>) -> some View {
         let isSelectedSession: Bool = {
             if case let .session(workspace, session) = row.swipeScope {
                 return scene.selectedWorkspaceJid == workspace.jid && scene.selectedSessionId == session.id
@@ -254,7 +248,7 @@ extension SessionsListContentView {
         // Wrap the `switch row.kind` inside a concrete `HStack` and apply row background + actions
         // uniformly outside so SwiftUI `List` sees a single fixed row type and stays lazy (PM-541).
         return HStack(spacing: 0) {
-            workspaceDirectoryRowContent(row)
+            workspaceDirectoryRowContent(row, avatarJids: avatarJids)
         }
         .listRowBackground(
             directoryRowBackground == nil && !isSelectedSession
@@ -268,12 +262,12 @@ extension SessionsListContentView {
     }
 
     @ViewBuilder
-    private func workspaceDirectoryRowContent(_ row: HCWorkspaceDirectoryRow) -> some View {
+    private func workspaceDirectoryRowContent(_ row: HCWorkspaceDirectoryRow, avatarJids: Set<String>) -> some View {
         switch row.kind {
         case let .workspaceHeader(workspace, isProtectedHome, totalSessionCount, hasRunning, isExpanded, isSearching):
             workspaceDirectoryHeaderRow(
                 workspace: workspace,
-                isProtectedHome: isProtectedHome,
+                showsAgentAvatar: avatarJids.contains(workspace.jid), isProtectedHome: isProtectedHome,
                 totalSessionCount: totalSessionCount,
                 hasRunning: hasRunning,
                 isExpanded: isExpanded,
@@ -363,6 +357,7 @@ extension SessionsListContentView {
 
     private func workspaceDirectoryHeaderRow(
         workspace: WorkspaceGroup,
+        showsAgentAvatar: Bool,
         isProtectedHome: Bool,
         totalSessionCount: Int,
         hasRunning: Bool,
@@ -379,7 +374,8 @@ extension SessionsListContentView {
             } label: {
                 HStack(spacing: 8) {
                     WorkspaceSidebarIcon(
-                        workspace: workspace, customIcon: workspaceSidebarPrefs?.customIcon(for: workspace.jid)
+                        workspace: workspace, showsAgentAvatar: showsAgentAvatar,
+                        customIcon: workspaceSidebarPrefs?.customIcon(for: workspace.jid)
                     )
                     Text(workspace.name)
                         .font(usesCardFeed ? .footnote.weight(.semibold) : .subheadline.weight(.semibold))
@@ -409,8 +405,9 @@ extension SessionsListContentView {
                         ProgressView().controlSize(.mini)
                     } else {
                         Text("\(totalSessionCount)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .hcFont(.caption).monospacedDigit()
+                            .fixedSize()
+                            .foregroundStyle(palette.textSecondary)
                     }
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
