@@ -344,7 +344,7 @@ extension DemoHub {
         return obj
     }
 
-    private func decodeBase64URLPath(_ encoded: String) -> String {
+    func decodeBase64URLPath(_ encoded: String) -> String {
         var base64 = encoded.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         let rem = base64.count % 4
         if rem != 0 { base64.append(String(repeating: "=", count: 4 - rem)) }

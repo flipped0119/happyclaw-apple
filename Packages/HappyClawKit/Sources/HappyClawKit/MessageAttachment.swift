@@ -12,12 +12,18 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
     public let size: Int?
     public let agentId: String?
 
+    public let ref: String?
+    public let sha256: String?
+    public let width: Int?
+    public let height: Int?
+    public let url: String?
+
     /// Lazily derived and shared across value copies; JSON decoding does no image decoding or hashing.
     private let digestStorage: AttachmentDigest
-    public var contentDigest: String { digestStorage.value }
+    public var contentDigest: String { ref.map { "ref:" + $0 } ?? digestStorage.value }
 
     enum CodingKeys: String, CodingKey {
-        case type, data, mimeType, name, hasOriginal, originalBytes, path, size, agentId
+        case type, data, mimeType, name, hasOriginal, originalBytes, path, size, agentId, ref, sha256, width, height, url
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -25,6 +31,7 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
     }
 
     public var id: String {
+        if let ref, !ref.isEmpty { return "\(type):ref:\(ref)" }
         if isFile {
             return "\(type):\(agentId ?? ""):\(path ?? ""):\(name ?? ""):\(contentDigest)"
         }
@@ -45,18 +52,23 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
             path: try? c.decodeIfPresent(String.self, forKey: .path),
             size: try? c.decodeIfPresent(Int.self, forKey: .size),
             agentId: (try? c.decodeIfPresent(String.self, forKey: .agentId))
-                ?? (try? legacy.decodeIfPresent(String.self, forKey: .agent_id))
+                ?? (try? legacy.decodeIfPresent(String.self, forKey: .agent_id)),
+            ref: try? c.decodeIfPresent(String.self, forKey: .ref),
+            sha256: try? c.decodeIfPresent(String.self, forKey: .sha256),
+            width: try? c.decodeIfPresent(Int.self, forKey: .width),
+            height: try? c.decodeIfPresent(Int.self, forKey: .height),
+            url: try? c.decodeIfPresent(String.self, forKey: .url)
         )
     }
 
     public var isImage: Bool {
         type != "file"
             && (type == "image" || (mimeType?.hasPrefix("image/") ?? false))
-            && (!data.isEmpty || hasOriginal == true)
+            && (!data.isEmpty || hasOriginal == true || ref?.isEmpty == false)
     }
 
     public var isFile: Bool {
-        type == "file" && !(path?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        type == "file" && (ref?.isEmpty == false || !(path?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true))
     }
 
     public var decodedData: Data? {
@@ -72,7 +84,12 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
         originalBytes: Int? = nil,
         path: String? = nil,
         size: Int? = nil,
-        agentId: String? = nil
+        agentId: String? = nil,
+        ref: String? = nil,
+        sha256: String? = nil,
+        width: Int? = nil,
+        height: Int? = nil,
+        url: String? = nil
     ) {
         self.type = type
         self.data = data
@@ -83,6 +100,11 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
         self.path = path
         self.size = size
         self.agentId = agentId
+        self.ref = ref
+        self.sha256 = sha256
+        self.width = width
+        self.height = height
+        self.url = url
         self.digestStorage = AttachmentDigest(data)
     }
 }

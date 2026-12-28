@@ -168,7 +168,7 @@ struct ChatRowActionPresenter: ViewModifier {
         let windowBox = self.hostWindowBox
         let hasLocalModal = { self.action != nil || self.presentedImage != nil || self.presentedMermaid != nil }
         fileCoordinator.hooks = ChatFileAttachmentCoordinator.Hooks(
-            download: { target in await store.downloadReviewFile(target) },
+            download: { target in await store.accountSession?.downloadReviewFile(target) },
             isTargetCurrent: { target in store.reviewIsCurrent(target) },
             errorMessage: { id in store.domainErrors[id] },
             showToast: { message in store.showToast(message) },

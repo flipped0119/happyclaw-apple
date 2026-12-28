@@ -63,6 +63,7 @@ extension SceneSession {
         }
 
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        accountSession?.selectTransportChat(sessionId.isEmpty ? workspaceJid : key)
         let viewedAt = environment.now()
         backing.sharedData.systemUnreadCompletedAt.removeValue(forKey: key)
         if backing.sharedData.systemRunFailures[key] == true {

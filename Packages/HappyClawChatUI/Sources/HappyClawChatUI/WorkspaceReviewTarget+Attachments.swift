@@ -17,18 +17,21 @@ public struct WorkspaceReviewTarget: Identifiable, Sendable, Equatable {
     public let path: String
     /// Optional human-readable filename (e.g. `MessageAttachment.name`) used when `path` is opaque or lacks an extension.
     public let displayName: String?
+    public let attachmentRef: String?
 
     public init(
         generation: UUID,
         workspaceJid: String,
         sessionId: String?,
         path: String,
-        displayName: String? = nil
+        displayName: String? = nil,
+        attachmentRef: String? = nil
     ) {
         self.generation = generation
         self.workspaceJid = workspaceJid
         self.sessionId = sessionId
         self.path = path
+        self.attachmentRef = attachmentRef
         let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.displayName = (trimmed?.isEmpty == false) ? trimmed : nil
     }
@@ -84,7 +87,7 @@ public struct WorkspaceReviewTarget: Identifiable, Sendable, Equatable {
         fallbackSessionId: String?
     ) -> WorkspaceReviewTarget? {
         guard attachment.isFile,
-              let rawPath = attachment.path,
+              let rawPath = attachment.ref ?? attachment.path,
               let normalizedPath = WorkspaceFilePreviewLogic.relativeAttachmentPath(rawPath) else {
             return nil
         }
@@ -111,7 +114,8 @@ public struct WorkspaceReviewTarget: Identifiable, Sendable, Equatable {
             workspaceJid: workspaceJid,
             sessionId: resolvedSessionId,
             path: normalizedPath,
-            displayName: attachment.name
+            displayName: attachment.name,
+            attachmentRef: attachment.ref
         )
     }
 }

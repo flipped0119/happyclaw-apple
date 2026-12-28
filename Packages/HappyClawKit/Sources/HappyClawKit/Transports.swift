@@ -71,6 +71,7 @@ public protocol EventTransportConnection: Sendable {
     var closeCode: Int? { get }
     func open() async throws
     func receive() async throws -> EventTransportFrame
+    func sendText(_ text: String) async throws
     func sendPing() async throws
     func probePing(timeout: Duration) async throws
     func close()
@@ -78,6 +79,7 @@ public protocol EventTransportConnection: Sendable {
 
 public extension EventTransportConnection {
     var closeCode: Int? { nil }
+    func sendText(_ text: String) async throws {}
     func sendPing() async throws {}
     func probePing(timeout: Duration) async throws { try await sendPing() }
     var frames: EventFrameSequence { EventFrameSequence(connection: self) }

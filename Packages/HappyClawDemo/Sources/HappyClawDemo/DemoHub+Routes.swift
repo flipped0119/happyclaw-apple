@@ -20,6 +20,7 @@ extension DemoHub {
             (components?.queryItems ?? []).map { ($0.name, $0.value ?? "") },
             uniquingKeysWith: { _, latest in latest }
         )
+        if let result = attachmentRoute(request, method: method, url: url, parts: rawSegments, query: query) { return result }
         let bodyDict = decodeJSONBody(request.httpBody)
 
         // Dispatch by (method, path segments).
@@ -607,13 +608,12 @@ extension DemoHub {
         let parsedAttachments: [MessageAttachment]? = {
             guard let rawList = body["attachments"] as? [[String: Any]], !rawList.isEmpty else { return nil }
             let list: [MessageAttachment] = rawList.compactMap { dict in
+                if dict["ref"] is String, let bytes = try? JSONSerialization.data(withJSONObject: dict) {
+                    return try? JSONDecoder().decode(MessageAttachment.self, from: bytes)
+                }
                 guard let data = dict["data"] as? String else { return nil }
-                return MessageAttachment(
-                    type: (dict["type"] as? String) ?? "image",
-                    data: data,
-                    mimeType: dict["mimeType"] as? String,
-                    name: dict["name"] as? String ?? dict["fileName"] as? String
-                )
+                return MessageAttachment(type: dict["type"] as? String ?? "image", data: data,
+                    mimeType: dict["mimeType"] as? String, name: dict["name"] as? String ?? dict["fileName"] as? String)
             }
             return list.isEmpty ? nil : list
         }()

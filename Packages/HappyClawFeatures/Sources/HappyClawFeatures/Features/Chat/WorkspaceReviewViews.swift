@@ -112,7 +112,7 @@ struct WorkspaceFilePreview: View {
                         Button("重新加载", systemImage: "arrow.clockwise") {
                             if dirty { confirmReload = true } else { Task { await load() } }
                         }
-                        if text != nil, WorkspaceFileKind.isEditable(target.path) {
+                        if text != nil, target.attachmentRef == nil, WorkspaceFileKind.isEditable(target.path) {
                             Button("编辑文本", systemImage: "pencil") { draft = text ?? ""; editing = true }.disabled(editing)
                         }
                         Button("引用到对话", systemImage: "at") { scene.insertFileReferenceToComposer(target.path) }
@@ -233,7 +233,7 @@ struct WorkspaceFilePreview: View {
         loading = true; localError = nil
         defer { if loadRequest == request { loading = false } }
         if kind.isTextBased {
-            let value = await store.readReviewText(target)
+            let value = await store.accountSession?.readReviewText(target)
             guard loadRequest == request, loadedTargetID == target.id, store.reviewIsCurrent(target), !Task.isCancelled else { return }
             if let value {
                 let (csv, json) = await computeStructuredPreview(for: value)
@@ -273,7 +273,7 @@ struct WorkspaceFilePreview: View {
         if existingRequest == nil { loadRequest = request }
         loading = true
         defer { if loadRequest == request { loading = false } }
-        let url = await store.downloadReviewFile(target)
+        let url = await store.accountSession?.downloadReviewFile(target)
         guard loadRequest == request, loadedTargetID == target.id, store.reviewIsCurrent(target), !Task.isCancelled, let url else { return }
         let fileBytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
         if kind == .image {

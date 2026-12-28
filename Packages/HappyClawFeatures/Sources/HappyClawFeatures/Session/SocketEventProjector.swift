@@ -67,6 +67,7 @@ struct SocketEventProjector {
                 title: gap ? "WS 断点续传存在缺口（已补发 \(replayed) 帧）" : "WS 无损断点续传（补发 \(replayed) 帧）"
             )
             store.resume.handle(.socketResumed(gap: gap))
+            if !gap { store.accountSession?.requestActiveChatSnapshotIfNeeded() }
         case let .newMessage(chatJid, message):
             recordRecentWebSocketMessage(id: message.id, for: chatJid)
             store.recordLiveMessageArrival(id: message.id, sendKey: message.sendKey, for: chatJid)
