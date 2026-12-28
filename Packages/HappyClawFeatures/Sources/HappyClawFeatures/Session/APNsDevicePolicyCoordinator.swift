@@ -291,7 +291,10 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
                 await session.liveActivityCoordinator?.handlePolicyOrPreferenceChange()
             }
             if activationState == .bound || activationState == .policyApplied || activationState == .registered {
-                _ = await pushPolicyToServer(reason: reason)
+                let synced = await pushPolicyToServer(reason: reason)
+                if synced, !isPreparedForClose, let session, !session.isClosed {
+                    await session.liveActivityCoordinator?.handlePolicyOrPreferenceChange()
+                }
             }
         } else {
             let neededRebind = bumpLocalMinAllowedPrivacyEpochAndPersist()

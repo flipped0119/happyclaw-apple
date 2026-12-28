@@ -240,12 +240,12 @@ enum SystemIntegrationCoordinator {
                 switch item.target {
                 case let .workItem(workItemId):
                     wsJid = workItemWorkspaceById[workItemId]
-                    deepLink = "happyclaw://work-item?id=\(workItemId)"
+                    deepLink = HCSystemRoute.workItem(id: workItemId).url.absoluteString
                 case let .session(key):
                     let (jid, sid) = SessionAddress.split(key)
                     wsJid = jid
                     if let sid, !sid.isEmpty {
-                        deepLink = "happyclaw://session?workspace=\(jid)&id=\(sid)"
+                        deepLink = HCSystemRoute.session(workspace: jid, id: sid).url.absoluteString
                     } else {
                         deepLink = HCSystemSnapshot.fallbackDeepLink
                     }
@@ -270,7 +270,7 @@ enum SystemIntegrationCoordinator {
                         id: "sess:\(key)", kind: "working", title: session.name, subtitle: activeWorkflow?.summary,
                         workspaceName: ws.name, workspaceEntityKey: entityKeyByJid[ws.jid],
                         workflowPhase: activeWorkflow?.phases.last?.title ?? activeWorkflow?.status,
-                        deepLink: "happyclaw://session?workspace=\(ws.jid)&id=\(session.id)", isBackground: false
+                        deepLink: HCSystemRoute.session(workspace: ws.jid, id: session.id).url.absoluteString, isBackground: false
                     ))
                 }
             }
@@ -280,7 +280,7 @@ enum SystemIntegrationCoordinator {
                     id: "wi:\(item.id)", kind: item.stage == "blocked" ? "blocked" : "working",
                     title: item.title, subtitle: item.stage,
                     workspaceName: workspaceNameByJid[wsJid] ?? wsJid, workspaceEntityKey: entityKeyByJid[wsJid],
-                    deepLink: "happyclaw://work-item?id=\(item.id)", isBackground: true
+                    deepLink: HCSystemRoute.workItem(id: item.id).url.absoluteString, isBackground: true
                 ))
             }
             activeTaskSummaries = Array(tasks.prefix(HCSystemSnapshotContent.maxActiveTaskCount))
@@ -361,8 +361,8 @@ enum SystemIntegrationCoordinator {
                 }
             } else if let reloadWidgetTimelines {
                 reloadWidgetTimelines()
-            } else {
-                defaultReloadWidgetTimelines(kinds: changedKinds.isEmpty ? [statusWidgetKind, activityWidgetKind] : changedKinds)
+            } else if !changedKinds.isEmpty {
+                defaultReloadWidgetTimelines(kinds: changedKinds)
             }
             return true
         } catch {

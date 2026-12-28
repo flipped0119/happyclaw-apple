@@ -376,6 +376,10 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
                 await executor.enqueueEnd(activityID: item.activityId, state: endState, immediate: true)
             }
         }
+        guard !policyCoordinator.pendingPolicySync else {
+            await refreshCachedRuntimeSummary()
+            return
+        }
         await ensurePushToStartTokenUploadedIfNeeded()
         await reconcileWithServer()
     }

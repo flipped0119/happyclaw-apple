@@ -54,8 +54,11 @@ public final class MutableDeviceBindingSnapshotProvider: DeviceBindingSnapshotPr
         state.withLock { $0.lastHandshakeBindingId }
     }
 
-    public func recordHandshakeBindingId(_ bindingId: String?) {
-        state.withLock { $0.lastHandshakeBindingId = bindingId }
+    public func recordHandshakeBindingId(_ bindingId: String?, expectedGeneration: UInt64) {
+        state.withLock { storage in
+            guard storage.generation == expectedGeneration else { return }
+            storage.lastHandshakeBindingId = bindingId
+        }
     }
 
     public func currentBindingSnapshot() -> DeviceBindingTransportSnapshot? {
@@ -166,7 +169,8 @@ public struct DeviceBoundEventTransport: EventTransport, Sendable {
         let decorated = decoratedRequest(for: request)
         if let mutable = provider as? MutableDeviceBindingSnapshotProvider {
             mutable.recordHandshakeBindingId(
-                decorated.value(forHTTPHeaderField: HCDeviceSecretRedirectPolicy.bindingIdHeader)
+                decorated.value(forHTTPHeaderField: HCDeviceSecretRedirectPolicy.bindingIdHeader),
+                expectedGeneration: expectedSessionGeneration
             )
         }
         return base.connect(request: decorated)

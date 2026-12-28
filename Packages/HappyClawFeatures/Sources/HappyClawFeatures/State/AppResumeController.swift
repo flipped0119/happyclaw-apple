@@ -210,19 +210,25 @@ final class AppStoreSyncExecutor: SyncExecuting {
         store?.schedulePendingOutboxDrain(resetRetryBudget: true)
         if let account = store?.accountSession,
            !account.isClosed,
-           let policyHook = account.devicePolicyCoordinator,
-           policyHook.activationState == .registered {
-            if let policyCoordinator = policyHook as? APNsDevicePolicyCoordinator {
-                if policyCoordinator.pendingPolicySync {
-                    account.taskScope.spawnKeyed("apns.device-policy.sync-pending") {
-                        await policyCoordinator.syncPrivacyPolicyIfNeeded(reason: "foreground_resume")
+           let policyHook = account.devicePolicyCoordinator {
+            switch policyHook.activationState {
+            case .registered:
+                if let policyCoordinator = policyHook as? APNsDevicePolicyCoordinator {
+                    if policyCoordinator.pendingPolicySync {
+                        account.taskScope.spawnKeyed("apns.device-policy.sync-pending") {
+                            await policyCoordinator.syncPrivacyPolicyIfNeeded(reason: "foreground_resume")
+                        }
+                    }
+                    policyCoordinator.startForegroundPresenceLoopIfNeeded()
+                } else {
+                    account.taskScope.spawnKeyed("apns.presence.foreground") {
+                        await policyHook.sendForegroundPresenceIfEligible()
                     }
                 }
-                policyCoordinator.startForegroundPresenceLoopIfNeeded()
-            } else {
-                account.taskScope.spawnKeyed("apns.presence.foreground") {
-                    await policyHook.sendForegroundPresenceIfEligible()
-                }
+            case .created, .authenticated, .bound, .policyApplied:
+                store?.appEnvironment?.retryLiveActivityActivationIfNeeded()
+            case .legacyConfirmed, .revoked:
+                break
             }
         }
     }

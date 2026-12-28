@@ -90,6 +90,29 @@ extension AppEnvironment {
         return await session.store.performSystemRoute(route, send: true, appLock: lock)
     }
 
+    /// App Intent / ControlWidget entry point: returns `true` when `routeSystemAction` succeeded
+    /// immediately OR legitimately deferred a non-send route into `SceneRegistry` while an
+    /// authenticated `.connected` cold-launch session awaits its first `.active` scene.
+    @discardableResult
+    public func routeSystemActionForIntent(
+        _ route: HCSystemRoute,
+        send: Bool = false,
+        appLock: AppLockCoordinator? = nil,
+        trigger: HCSystemRouteTrigger? = nil
+    ) async -> Bool {
+        if await routeSystemAction(route, send: send, appLock: appLock, trigger: trigger) {
+            return true
+        }
+        guard !send,
+              let session = currentSession,
+              !session.isClosed,
+              case .connected = session.store.connectionState,
+              sceneRegistry.pendingRouteEntry(for: session.id)?.route == route else {
+            return false
+        }
+        return true
+    }
+
     private func sanitizedSystemRouteTrigger(
         _ trigger: HCSystemRouteTrigger?,
         for accountSessionID: AccountSessionID?

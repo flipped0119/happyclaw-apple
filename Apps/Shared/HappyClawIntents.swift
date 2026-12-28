@@ -33,7 +33,7 @@ enum HappyClawIntentRouter {
         }
         guard !appLock.effectiveIsLocked else { throw IntentFailure.appLocked }
         let resolvedTrigger = trigger ?? .trustedAppIntent(now: environment.now())
-        guard await environment.routeSystemAction(
+        guard await environment.routeSystemActionForIntent(
             route,
             send: send,
             appLock: appLock,

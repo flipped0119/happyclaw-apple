@@ -51,6 +51,7 @@ struct SocketEventProjector {
             // The handshake outcome decides any pull (SyncCoordinator); nothing is fetched here.
             store.accountSession?.handleWebSocketConnected(resuming: resuming)
             (store.accountSession?.devicePolicyCoordinator as? APNsDevicePolicyCoordinator)?.handleWebSocketConnectedForPendingRebind()
+            store.appEnvironment?.retryLiveActivityActivationIfNeeded()
             store.resume.handle(.socketConnected(resuming: resuming))
         case let .disconnected(_, closeCode):
             store.wsConnected = false
