@@ -288,7 +288,7 @@ public final class HCCoalescedRefresh {
                 return .cancelled
             }
             if outcome == .fetchedFresh {
-                self.lastSucceededAt[key] = Date()
+                self.lastSucceededAt[key] = now
             }
             return outcome
         }

@@ -38,7 +38,7 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
     @ObservationIgnored private let bindingStore: any APNsBindingRecordStoring
     @ObservationIgnored private let transportProvider: MutableDeviceBindingSnapshotProvider?
     @ObservationIgnored private let expectedSessionGeneration: UInt64
-    @ObservationIgnored private let appLock: AppLockCoordinator
+    @ObservationIgnored let appLock: AppLockCoordinator
     @ObservationIgnored private let preferences: PreferencesStore?
     @ObservationIgnored public let privacyGateCache: HCFleetLocalPrivacyGateCache
     @ObservationIgnored private let snapshotStoreProvider: @Sendable () -> HCSystemSnapshotStore?
@@ -50,8 +50,11 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
     @ObservationIgnored private var normalizedServerURL: String?
     @ObservationIgnored private var inFlightPendingFlushTask: Task<APNsRegistrationResult?, Never>?
     @ObservationIgnored private var inFlightPendingFlushToken: String?
-    @ObservationIgnored private var isPreparedForClose: Bool = false
-    @ObservationIgnored private var didReconnectWebSocketForBinding: Bool = false
+    @ObservationIgnored var isPreparedForClose: Bool = false
+    @ObservationIgnored private var lastReconnectedBindingId: String?
+    @ObservationIgnored var activeActivationTask: Task<Void, Never>?
+    @ObservationIgnored var foregroundPresenceTask: Task<Void, Never>?
+    var associatedSession: AccountSession? { session }
 
     public init(
         session: AccountSession,
@@ -159,6 +162,19 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
     // MARK: - Five-State Activation (RFC-0002 §3.3)
 
     public func activateIfAuthenticated(reason: AccountSessionAuthReadinessReason) async {
+        if let existing = activeActivationTask {
+            await existing.value
+            if activationState == .registered || activationState == .legacyConfirmed || activationState == .revoked { return }
+        }
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            await self?.runActivateIfAuthenticated(reason: reason)
+        }
+        activeActivationTask = task
+        await task.value
+        if activeActivationTask == task { activeActivationTask = nil }
+    }
+
+    private func runActivateIfAuthenticated(reason: AccountSessionAuthReadinessReason) async {
         guard !isPreparedForClose, let session, !session.isClosed,
               session.store.persistsSessionState, let client = session.apiClient else { return }
         let rawServerURL = session.serverURL.isEmpty ? session.store.serverURLString : session.serverURL
@@ -237,6 +253,9 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
         }
         guard !isPreparedForClose, !session.isClosed, session.apiClient === client else { return }
         activationState = .registered
+        if session.store.appEnvironment?.sceneRegistry.hasForegroundScene == true {
+            startForegroundPresenceLoopIfNeeded()
+        }
 
         // Step 5: Reconcile Live Activities.
         await session.liveActivityCoordinator?.startAndReconcile()
@@ -314,47 +333,24 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
         }
     }
 
-    // MARK: - Device Presence Heartbeat (RFC-0002 §2.4 & §4.3)
+    // MARK: - Live Activity Admission, Record Persistence & Teardown
 
-    public func sendForegroundPresenceIfEligible() async { await sendPresence(foreground: true) }
-    public func sendBackgroundPresenceIfEligible() async { await sendPresence(foreground: false) }
-
-    private func sendPresence(foreground: Bool) async {
-        guard !isPreparedForClose, let session, !session.isClosed,
-              let client = session.apiClient, let identity = currentBindingIdentity,
-              activationState == .policyApplied || activationState == .registered else { return }
-        let shouldRenew = !appLock.isEnabled && !appLock.effectiveIsLocked && !pendingPolicySync
-            && confirmedPolicy?.privacyMode == .full && !latestGlobalHidePreview
-        let startedEpoch = beginGlobalPrivacyRequest()
-        let body = APNsDevicePresenceRequest(
-            deviceId: identity.deviceId, deviceSecret: identity.deviceSecret, bindingId: identity.bindingId,
-            foreground: foreground, visibleChatJid: session.store.activeSessionKey,
-            visibleAgentId: session.store.selectedSessionId,
-            renewFullPreview: shouldRenew ? true : nil,
-            expectedPolicyRevision: shouldRenew ? confirmedPolicy?.policyRevision : nil
-        )
-        do {
-            let response = try await client.sendAPNsDevicePresence(body)
-            guard !isPreparedForClose, !session.isClosed, session.apiClient === client else { return }
-            observeGlobalHidePreview(response.globalHidePreview, reportsPreviewPolicy: true, startedEpoch: startedEpoch)
-            if let existing = confirmedPolicy {
-                let updated = updatingPolicy(
-                    existing,
-                    fullPreviewLeaseUntilMs: response.fullPreviewLeaseUntilMs ?? existing.fullPreviewLeaseUntilMs,
-                    globalHidePreview: latestGlobalHidePreview
-                )
-                confirmedPolicy = updated
-                updatePersistedBindingRecord { $0.confirmedPolicySummary = updated }
-            }
-            persistPrivacyGateAndSnapshot(tightening: !canPublishPlaintext())
-        } catch let error as HappyClawAPIError where Self.isBindingConflict(error) {
-            lastDiagnosticMessage = "设备绑定已变更，暂停在场心跳"
-        } catch {
-            HCDiagnosticSink.record(category: .app, level: .warning, title: "APNs device presence heartbeat failed", detail: error.localizedDescription)
+    func applyPresenceResponse(fullPreviewLeaseUntilMs: Int64?) {
+        if let existing = confirmedPolicy {
+            let updated = updatingPolicy(
+                existing,
+                fullPreviewLeaseUntilMs: fullPreviewLeaseUntilMs ?? existing.fullPreviewLeaseUntilMs,
+                globalHidePreview: latestGlobalHidePreview
+            )
+            confirmedPolicy = updated
+            updatePersistedBindingRecord { $0.confirmedPolicySummary = updated }
         }
+        persistPrivacyGateAndSnapshot(tightening: !canPublishPlaintext())
     }
 
-    // MARK: - Live Activity Admission, Record Persistence & Teardown
+    func setLastDiagnosticMessage(_ message: String?) {
+        lastDiagnosticMessage = message
+    }
 
     @discardableResult
     public func admitLiveActivityInstanceIfEligible(fleetInstanceId: String, createdPrivacyEpoch: Int, contentRedacted: Bool) -> Bool {
@@ -388,8 +384,9 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
         saveRecordLoggingFailure(record)
     }
 
-    public func recordOrdinaryAPNsRegistrationId(_ registrationId: String, forToken token: String) {
-        guard !registrationId.isEmpty, !token.isEmpty, let bindingId = currentBindingIdentity?.bindingId else { return }
+    public func recordOrdinaryAPNsRegistrationId(_ registrationId: String, forBindingId explicitBindingId: String? = nil, forToken token: String) {
+        guard !registrationId.isEmpty, !token.isEmpty,
+              let bindingId = explicitBindingId ?? currentBindingIdentity?.bindingId, !bindingId.isEmpty else { return }
         updatePersistedBindingRecord { $0.setOrdinaryRegistrationId(registrationId, bindingId: bindingId, token: token) }
     }
 
@@ -399,6 +396,7 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
         if let store = session?.store {
             AccountSessionAPNsTeardown.stashContext(captureAPNsTeardownContext(), for: store)
         }
+        stopForegroundPresenceLoop()
         isPreparedForClose = true
         activationState = .revoked
         transportProvider?.advanceGeneration()
@@ -460,7 +458,7 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
         let serverEpoch = record.confirmedPolicySummary?.privacyEpoch ?? 1
         if let gate, gate.accountHash == accountHash, gate.bindingTag == record.bindingTag {
             revokedFleetInstanceIds = gate.revokedFleetInstanceIds
-            if gate.redacted && gate.minAllowedPrivacyEpoch >= record.minAllowedPrivacyEpoch {
+            if gate.redacted && (gate.minAllowedPrivacyEpoch > record.minAllowedPrivacyEpoch || record.confirmedPolicySummary?.privacyMode == .full) {
                 let nextFloor = min(max(record.minAllowedPrivacyEpoch, max(gate.minAllowedPrivacyEpoch, serverEpoch)) + 1, HCFleetLocalPrivacyGate.maxPrivacyEpoch)
                 localMinAllowedPrivacyEpoch = nextFloor
                 record.minAllowedPrivacyEpoch = nextFloor
@@ -652,8 +650,8 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
             sessionGeneration: expectedSessionGeneration, authorizedBaseURL: baseURL,
             deviceId: identity.deviceId, deviceSecret: identity.deviceSecret, bindingId: identity.bindingId
         )
-        if transportProvider.install(snapshot), session.store.wsConnected, !didReconnectWebSocketForBinding, let wsClient = session.wsClient {
-            didReconnectWebSocketForBinding = true
+        if transportProvider.install(snapshot), session.store.wsConnected, lastReconnectedBindingId != identity.bindingId, let wsClient = session.wsClient {
+            lastReconnectedBindingId = identity.bindingId
             session.taskScope.spawnKeyed("apns.ws.rebind") {
                 await wsClient.disconnect()
                 await wsClient.resume()
@@ -662,6 +660,14 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
     }
 
     private func transitionAPNsModeAndFlush(client: HappyClawAPIClient, mode: HappyClawAPIClient.APNsRegistrationMode, bindingId: String?) async {
+        if case .bound = mode {
+            await client.setBoundOrdinaryAPNsRegisteredHandler { [weak self] boundId, token, regId in
+                Task { @MainActor [weak self] in
+                    guard let self, !self.isPreparedForClose else { return }
+                    self.recordOrdinaryAPNsRegistrationId(regId, forBindingId: boundId, forToken: token)
+                }
+            }
+        }
         let pendingToken = await client.pendingOrdinaryAPNsRegistration()?.deviceTokenHex
         inFlightPendingFlushToken = pendingToken
         let flushTask = Task<APNsRegistrationResult?, Never> { await client.setAPNsRegistrationModeAndFlushPending(mode) }
@@ -670,9 +676,7 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
         inFlightPendingFlushTask = nil
         inFlightPendingFlushToken = nil
         guard !isPreparedForClose else { return }
-        if let result, result.serverAccepted, let token = pendingToken,
-           let regId = result.registrationId, !regId.isEmpty, let bindingId {
-            updatePersistedBindingRecord { $0.setOrdinaryRegistrationId(regId, bindingId: bindingId, token: token) }
+        if let result, result.serverAccepted {
             APNsPushCenter.shared.applyRegistrationResult(result)
         }
     }
@@ -775,7 +779,7 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
         return false
     }
 
-    private static func isBindingConflict(_ error: HappyClawAPIError) -> Bool {
+    static func isBindingConflict(_ error: HappyClawAPIError) -> Bool {
         isRebindRequired(error) || isStaleBindingEpoch(error) || isBindingMismatch(error)
     }
 

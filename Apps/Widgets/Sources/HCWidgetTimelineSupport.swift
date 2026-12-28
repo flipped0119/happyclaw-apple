@@ -16,11 +16,14 @@ enum HCWidgetTimelineDomain: Sendable {
     static let staleInterval: TimeInterval = 30 * 60
 
     func updatedAt(in snapshot: HCSystemSnapshot) -> Date {
+        if snapshot.schemaVersion < 2 {
+            return snapshot.updatedAt
+        }
         switch self {
         case .status:
-            return snapshot.statusUpdatedAt ?? snapshot.updatedAt
+            return snapshot.statusUpdatedAt ?? .distantPast
         case .activity:
-            return snapshot.activityUpdatedAt ?? snapshot.updatedAt
+            return snapshot.activityUpdatedAt ?? .distantPast
         }
     }
 

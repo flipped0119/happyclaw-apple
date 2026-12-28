@@ -145,11 +145,12 @@ extension AppEnvironment {
         let wrappedHTTP: any HTTPTransport
         if let urlHTTP = base.http as? URLSessionHTTPTransport {
             let resolvedBase = authorizedURL ?? urlHTTP.authorizedBaseURL
-            let delegate = resolvedBase.map { DeviceSecretRedirectDelegate(authorizedBaseURL: $0) }
+            // Pass `redirectDelegate: nil` so `URLSessionHTTPTransport.send(_:)` allocates an isolated
+            // `DeviceSecretRedirectDelegate(authorizedBaseURL: resolvedBase)` per concurrent request.
             wrappedHTTP = URLSessionHTTPTransport(
                 session: urlHTTP.session,
                 authorizedBaseURL: resolvedBase,
-                redirectDelegate: delegate
+                redirectDelegate: nil
             )
         } else {
             wrappedHTTP = base.http
@@ -279,32 +280,43 @@ extension AppEnvironment {
     ) async -> HCSilentPushRefreshOutcome {
         guard signal.kind == "widgets" else { return .noData }
         let cappedDeadline: Duration = deadline < .seconds(20) ? deadline : .seconds(20)
-        let workTask = Task<HCSilentPushRefreshOutcome?, Never> { @MainActor [weak self] in
-            guard let self else { return .noData }
-            return await self.executeSilentPushRefresh(
-                signal,
-                snapshotStoreProvider: snapshotStoreProvider,
-                reloadWidgetKinds: reloadWidgetKinds
-            )
+        let gate = OutcomeContinuationGate<HCSilentPushRefreshOutcome>()
+        let workTask = Task<Void, Never> { @MainActor [weak self] in
+            let outcome: HCSilentPushRefreshOutcome
+            if let self {
+                outcome = await self.executeSilentPushRefresh(
+                    signal,
+                    snapshotStoreProvider: snapshotStoreProvider,
+                    reloadWidgetKinds: reloadWidgetKinds
+                )
+            } else {
+                outcome = .noData
+            }
+            gate.finish(outcome)
         }
-        return await withTaskGroup(of: HCSilentPushRefreshOutcome?.self) { group in
-            group.addTask {
-                await workTask.value
+        let timerTask = Task<Void, Never> {
+            do {
+                try await Task.sleep(for: cappedDeadline)
+                workTask.cancel()
+                gate.finish(.failed)
+            } catch {
+                // Cancelled once workTask completes in time.
             }
-            group.addTask {
-                do {
-                    try await Task.sleep(for: cappedDeadline)
-                    workTask.cancel()
-                    return nil
-                } catch {
-                    return nil
-                }
+        }
+        let result = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                gate.attach(continuation)
             }
-            let first = await group.next() ?? nil
+        } onCancel: {
             workTask.cancel()
-            group.cancelAll()
-            return first ?? .failed
+            timerTask.cancel()
+            gate.finish(.failed)
         }
+        timerTask.cancel()
+        if result == .failed {
+            workTask.cancel()
+        }
+        return result
     }
 
     func lastCommittedSilentPushSyncRev(for accountHash: String) -> Int64? {
@@ -415,51 +427,51 @@ extension AppEnvironment {
         return APNsIdentityHashing.accountHash(normalizedServerURL: normalized, userId: userId)
     }
 
-    private static func awaitCancellableTask(_ task: Task<Void, Never>) async -> Bool {
-        if Task.isCancelled { return false }
-        final class ContinuationGate: @unchecked Sendable {
-            private enum State {
-                case pending
-                case waiting(CheckedContinuation<Bool, Never>)
-                case done(Bool)
-            }
-            private let lock = OSAllocatedUnfairLock<State>(initialState: .pending)
+    private final class OutcomeContinuationGate<Value: Sendable>: @unchecked Sendable {
+        private enum State {
+            case pending
+            case waiting(CheckedContinuation<Value, Never>)
+            case done(Value)
+        }
+        private let lock = OSAllocatedUnfairLock<State>(initialState: .pending)
 
-            func attach(_ continuation: CheckedContinuation<Bool, Never>) {
-                let immediate: Bool? = lock.withLock { state in
-                    switch state {
-                    case .pending:
-                        state = .waiting(continuation)
-                        return nil
-                    case let .done(value):
-                        return value
-                    case .waiting:
-                        return nil
-                    }
-                }
-                if let immediate {
-                    continuation.resume(returning: immediate)
+        func attach(_ continuation: CheckedContinuation<Value, Never>) {
+            let immediate: Value? = lock.withLock { state in
+                switch state {
+                case .pending:
+                    state = .waiting(continuation)
+                    return nil
+                case let .done(value):
+                    return value
+                case .waiting:
+                    return nil
                 }
             }
-
-            func finish(_ value: Bool) {
-                let pending: CheckedContinuation<Bool, Never>? = lock.withLock { state in
-                    switch state {
-                    case .pending:
-                        state = .done(value)
-                        return nil
-                    case let .waiting(cont):
-                        state = .done(value)
-                        return cont
-                    case .done:
-                        return nil
-                    }
-                }
-                pending?.resume(returning: value)
+            if let immediate {
+                continuation.resume(returning: immediate)
             }
         }
 
-        let gate = ContinuationGate()
+        func finish(_ value: Value) {
+            let pending: CheckedContinuation<Value, Never>? = lock.withLock { state in
+                switch state {
+                case .pending:
+                    state = .done(value)
+                    return nil
+                case let .waiting(cont):
+                    state = .done(value)
+                    return cont
+                case .done:
+                    return nil
+                }
+            }
+            pending?.resume(returning: value)
+        }
+    }
+
+    private static func awaitCancellableTask(_ task: Task<Void, Never>) async -> Bool {
+        if Task.isCancelled { return false }
+        let gate = OutcomeContinuationGate<Bool>()
         let waiter = Task {
             await task.value
             gate.finish(true)

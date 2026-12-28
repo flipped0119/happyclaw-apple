@@ -1,6 +1,7 @@
 import Foundation
 import HappyClawCore
 import HappyClawKit
+import os
 
 @MainActor
 public extension AccountSession {
@@ -68,26 +69,79 @@ public extension AccountSession {
 
     /// Refreshes visible sessions' SDK background tasks after reconnect / foreground resume.
     func refreshVisibleBackgroundTasks(keys: Set<String>, force: Bool = false) async {
-        guard taskScope.isActive, !isClosed else { return }
-        guard store.currentUser?.role != "guest", apiClient != nil else { return }
+        _ = await refreshVisibleBackgroundTasksWithOutcome(keys: keys, force: force)
+    }
+
+    /// Structured-outcome variant so `AppResumeController` advances `activityUpdatedAt` ONLY when
+    /// at least one real background-task fetch succeeded without failures (RFC-0002 §4.1).
+    func refreshVisibleBackgroundTasksWithOutcome(keys: Set<String>, force: Bool = false) async -> HCRefreshOutcome {
+        guard taskScope.isActive, !isClosed, !Task.isCancelled else { return .cancelled }
+        guard store.currentUser?.role != "guest", let client = apiClient else { return .reusedCache }
         let effectiveForce = force && !backgroundTasksStore.isEndpointUnsupported
         let targets: [(workspaceJid: String, sessionId: String)] = keys.sorted().compactMap { key in
             let (wsJid, sid) = SessionAddress.split(key)
             guard !wsJid.isEmpty, let sid, !sid.isEmpty else { return nil }
             return (wsJid, sid)
         }
-        guard !targets.isEmpty else { return }
-        await withTaskGroup(of: Void.self) { group in
+        guard !targets.isEmpty else { return .reusedCache }
+        var hadFresh = false
+        var hadFailure = false
+        await withTaskGroup(of: HCRefreshOutcome.self) { group in
             for target in targets {
                 group.addTask { [weak self] in
-                    await self?.loadBackgroundTasksIfStale(
+                    await self?.loadBackgroundTasksWithOutcome(
+                        client: client,
                         workspaceJid: target.workspaceJid,
                         sessionId: target.sessionId,
                         force: effectiveForce
-                    )
+                    ) ?? .cancelled
+                }
+            }
+            for await outcome in group {
+                switch outcome {
+                case .fetchedFresh, .coalescedFresh: hadFresh = true
+                case .failed, .partialFailure: hadFailure = true
+                case .reusedCache, .cancelled: break
                 }
             }
         }
+        guard taskScope.isActive, !isClosed, !Task.isCancelled else { return .cancelled }
+        if hadFailure { return hadFresh ? .partialFailure : .failed }
+        return hadFresh ? .fetchedFresh : .reusedCache
+    }
+
+    private func loadBackgroundTasksWithOutcome(
+        client: HappyClawAPIClient,
+        workspaceJid: String,
+        sessionId: String,
+        force: Bool
+    ) async -> HCRefreshOutcome {
+        guard taskScope.isActive, !isClosed, !Task.isCancelled else { return .cancelled }
+        let observed = OSAllocatedUnfairLock<HCRefreshOutcome>(initialState: .reusedCache)
+        await backgroundTasksStore.loadIfStale(
+            workspaceJid: workspaceJid,
+            sessionId: sessionId,
+            force: force
+        ) { wsJid, sid in
+            do {
+                let result = try await client.fetchBackgroundTasksOutcome(workspaceJid: wsJid, sessionId: sid)
+                observed.withLock { $0 = result.endpointUnsupported ? .reusedCache : .fetchedFresh }
+                return result
+            } catch is CancellationError {
+                observed.withLock { $0 = .cancelled }
+                throw CancellationError()
+            } catch let error as URLError where error.code == .cancelled {
+                observed.withLock { $0 = .cancelled }
+                throw error
+            } catch let error as HappyClawAPIError where error.statusCode == 403 {
+                observed.withLock { $0 = .reusedCache }
+                throw error
+            } catch {
+                observed.withLock { $0 = .failed }
+                throw error
+            }
+        }
+        return observed.withLock { $0 }
     }
 
     /// Fetches the bounded UTF-8 tail output for a single SDK background task without exposing

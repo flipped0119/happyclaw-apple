@@ -108,6 +108,26 @@ extension AppEnvironment {
             return .fallbackToDetail(workItemId: workItemId, reason: .legacyActionRequiresDetail)
         }
 
+        // Cold-launch V2 notification actions may arrive after `initialRestoreTask` finishes `markLive()`
+        // while `APNsDevicePolicyCoordinator` is still finishing `GET /status` + `POST /device-bind`.
+        if let policyCoordinator = session.devicePolicyCoordinator as? APNsDevicePolicyCoordinator,
+           policyCoordinator.currentBindingIdentity == nil {
+            await policyCoordinator.ensureBoundIdentityForNotificationAction()
+        }
+        guard !lock.effectiveIsLocked else {
+            sceneRegistry.enqueuePendingRoute(detailRoute, accountSessionID: currentSession?.id)
+            activeStore.schedulePendingAppLockDrain(on: lock)
+            await notifyIfBackground("应用已锁定，轻点解锁并打开工作项详情继续\(actionVerb)。")
+            return .fallbackToDetail(workItemId: workItemId, reason: .appLocked)
+        }
+        guard !session.isClosed, currentSession === session else {
+            if currentSession == nil {
+                sceneRegistry.enqueuePendingRoute(detailRoute, accountSessionID: nil)
+                await notifyIfBackground("登录会话已过期，轻点重新登录后打开该工作项。")
+            }
+            return .fallbackToDetail(workItemId: workItemId, reason: .notSent)
+        }
+
         guard request.hasCompleteV2Payload,
               let expectedVersion = request.expectedVersion,
               let approvalToken = request.approvalToken,

@@ -144,7 +144,7 @@ enum AppLockSecurityBridge {
             if let s = base.statusUpdatedAt, let a = base.activityUpdatedAt {
                 return s.timeIntervalSinceReferenceDate >= a.timeIntervalSinceReferenceDate ? s : a
             }
-            return base.statusUpdatedAt ?? base.activityUpdatedAt ?? now
+            return base.statusUpdatedAt ?? base.activityUpdatedAt ?? .distantPast
         }()
         let resolvedRedactionState: HCSystemSnapshotContent.RedactionState = {
             if appLock.isLocked || appLock.isEnabled {

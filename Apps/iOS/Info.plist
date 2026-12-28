@@ -16,10 +16,8 @@
     <string>$(DEVELOPMENT_TEAM).$(HAPPYCLAW_BUNDLE_ID)</string>
     <key>HappyClawAPNsEnabled</key>
     <string>$(HAPPYCLAW_APNS_ENABLED)</string>
-    <key>NSSupportsLiveActivities</key>
-    <string>$(HAPPYCLAW_LIVE_ACTIVITIES_ENABLED)</string>
-    <key>NSSupportsLiveActivitiesFrequentUpdates</key>
-    <string>$(HAPPYCLAW_LIVE_ACTIVITIES_ENABLED)</string>
+    <key>HappyClawTimeSensitiveEnabled</key>
+    <string>$(HAPPYCLAW_TIME_SENSITIVE_ENABLED)</string>
     <key>UIBackgroundModes</key>
     <array>
         <string>remote-notification</string>

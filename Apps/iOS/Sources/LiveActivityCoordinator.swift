@@ -376,14 +376,6 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
     func stop(reason: AccountCloseReason) async {
         await executor.stopObserving()
         await executor.endAllActivitiesImmediate(redactedState: HCFleetState(rev: 0, eventTs: Int64(now().timeIntervalSince1970), redacted: true))
-        let shouldDeleteDeviceTokens: Bool = {
-            if reason.revokesServerSession || reason == .switchAccount { return true }
-            if case .signOut = reason { return true }
-            return false
-        }()
-        if shouldDeleteDeviceTokens {
-            await sendDeviceTokenDelete(reason: .signOut)
-        }
         primaryActivityID = nil
         currentFleetInstanceID = nil
         lastActivityPushTokenByID.removeAll()
@@ -548,17 +540,20 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
         let claimedCoreState = HCFleetState(wire: claim.contentState)
         let effectiveState = policyCoordinator.canPublishPlaintext() ? claimedCoreState : claimedCoreState.redactedCopy()
         let staleDate = Date(timeIntervalSince1970: TimeInterval(max(effectiveState.eventTs, claim.eventTs)) + Self.staleDateHorizonSeconds)
+        let admitted = policyCoordinator.admitLiveActivityInstanceIfEligible(
+            fleetInstanceId: claim.fleetInstanceId, createdPrivacyEpoch: claim.privacyEpoch, contentRedacted: effectiveState.redacted
+        )
         do {
             let newActivityID = try await executor.requestActivity(attributes: attributes, contentState: effectiveState, staleDate: staleDate)
             primaryActivityID = newActivityID
             currentFleetInstanceID = claim.fleetInstanceId
-            _ = policyCoordinator.admitLiveActivityInstanceIfEligible(
-                fleetInstanceId: claim.fleetInstanceId, createdPrivacyEpoch: claim.privacyEpoch, contentRedacted: effectiveState.redacted
-            )
             await executor.observeActivity(activityID: newActivityID) { [weak self] event in
                 await self?.handleExecutorEvent(event, expectedGeneration: expectedGeneration)
             }
         } catch {
+            if admitted {
+                policyCoordinator.revokeLiveActivityInstance(claim.fleetInstanceId)
+            }
             await abortClaim(client: client, identity: identity, claim: claim)
             lastStatusMessage = "启动本地灵动岛失败，已回滚服务端占位：\(error.localizedDescription)"
         }

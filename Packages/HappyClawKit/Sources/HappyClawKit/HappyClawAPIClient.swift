@@ -83,6 +83,8 @@ public actor HappyClawAPIClient {
     private var pendingOrdinaryAPNsToken: PendingOrdinaryAPNsRegistration?
     private var inFlightAPNsFlushTask: Task<APNsRegistrationResult?, Never>?
     private var apnsModeGeneration: UInt64 = 0
+    var boundOrdinaryAPNsRegistrationIds: [String: [String: String]] = [:]
+    var onBoundOrdinaryAPNsRegistered: (@Sendable (_ bindingId: String, _ deviceTokenHex: String, _ registrationId: String) -> Void)?
     let pendingCacheInvalidations = PendingCacheInvalidationQueue()
     private var cacheGeneration: UInt64 = 0
     private var inFlightGets: [String: InFlightGET] = [:]
@@ -178,17 +180,12 @@ public actor HappyClawAPIClient {
     private func runSingleFlightAPNsFlush() async -> APNsRegistrationResult? {
         let task = Task<APNsRegistrationResult?, Never> { [self] in
             var lastResult: APNsRegistrationResult?
-            while let pending = await self.takePendingOrdinaryAPNsRegistrationIfFlushable() {
+            while let pending = self.takePendingOrdinaryAPNsRegistrationIfFlushable() {
                 let result = await self.registerAPNsDeviceTokenAccordingToMode(
-                    pending.deviceTokenHex,
-                    bundleId: pending.bundleId,
-                    environment: pending.environment,
-                    platform: pending.platform
+                    pending.deviceTokenHex, bundleId: pending.bundleId, environment: pending.environment, platform: pending.platform
                 )
                 lastResult = result
-                if !result.serverAccepted {
-                    break
-                }
+                if !result.serverAccepted { break }
             }
             return lastResult
         }

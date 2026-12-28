@@ -313,4 +313,36 @@ struct HCFleetStateAndBudgetTests {
         #expect(await failWaiter.value == .partialFailure)
         #expect(!refresh.isFresh("inbox", ttl: 60))
     }
+
+    @Test("HCCoalescedRefresh records lastSucceededAt using injected clock instead of wall-clock Date()")
+    @MainActor
+    func coalescedRefreshUsesInjectedClockForCooldown() async {
+        let refresh = HCCoalescedRefresh()
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        var calls = 0
+
+        let first = await refresh.runWithOutcome(key: "status", ttl: 30, now: t0) {
+            calls += 1
+            return .fetchedFresh
+        }
+        #expect(first == .fetchedFresh)
+        #expect(calls == 1)
+
+        // 10s later on the injected clock (still years before real wall clock): must reuse cache.
+        let withinTTL = await refresh.runWithOutcome(key: "status", ttl: 30, now: t0.addingTimeInterval(10)) {
+            calls += 1
+            return .fetchedFresh
+        }
+        #expect(withinTTL == .reusedCache)
+        #expect(calls == 1)
+        #expect(refresh.isFresh("status", ttl: 30, now: t0.addingTimeInterval(10)))
+
+        // 31s later on the injected clock: expired -> fetches fresh again.
+        let expired = await refresh.runWithOutcome(key: "status", ttl: 30, now: t0.addingTimeInterval(31)) {
+            calls += 1
+            return .fetchedFresh
+        }
+        #expect(expired == .fetchedFresh)
+        #expect(calls == 2)
+    }
 }

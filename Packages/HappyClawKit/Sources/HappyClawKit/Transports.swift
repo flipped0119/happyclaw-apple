@@ -35,15 +35,18 @@ public struct URLSessionHTTPTransport: HTTPTransport, Sendable {
         self.redirectDelegate = redirectDelegate
     }
 
-    public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let activeDelegate: DeviceSecretRedirectDelegate?
+    public func makeRedirectDelegate(for request: URLRequest) -> DeviceSecretRedirectDelegate? {
         if let redirectDelegate {
-            activeDelegate = redirectDelegate
-        } else if HCDeviceSecretRedirectPolicy.carriesDeviceSecret(request) || authorizedBaseURL != nil {
-            activeDelegate = DeviceSecretRedirectDelegate(authorizedBaseURL: authorizedBaseURL)
-        } else {
-            activeDelegate = nil
+            return redirectDelegate
         }
+        if HCDeviceSecretRedirectPolicy.carriesDeviceSecret(request) || authorizedBaseURL != nil {
+            return DeviceSecretRedirectDelegate(authorizedBaseURL: authorizedBaseURL)
+        }
+        return nil
+    }
+
+    public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let activeDelegate = makeRedirectDelegate(for: request)
 
         let data: Data
         let response: URLResponse

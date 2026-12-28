@@ -212,8 +212,12 @@ final class AppStoreSyncExecutor: SyncExecuting {
            !account.isClosed,
            let policyHook = account.devicePolicyCoordinator,
            policyHook.activationState == .registered {
-            account.taskScope.spawnKeyed("apns.presence.foreground") {
-                await policyHook.sendForegroundPresenceIfEligible()
+            if let policyCoordinator = policyHook as? APNsDevicePolicyCoordinator {
+                policyCoordinator.startForegroundPresenceLoopIfNeeded()
+            } else {
+                account.taskScope.spawnKeyed("apns.presence.foreground") {
+                    await policyHook.sendForegroundPresenceIfEligible()
+                }
             }
         }
     }
@@ -224,10 +228,12 @@ final class AppStoreSyncExecutor: SyncExecuting {
         store.handleAppDidEnterBackground()
         if let account = store.accountSession,
            !account.isClosed,
-           let policyCoordinator = account.devicePolicyCoordinator as? APNsDevicePolicyCoordinator,
-           policyCoordinator.activationState == .registered {
-            account.taskScope.spawnKeyed("apns.presence.background") {
-                await policyCoordinator.sendBackgroundPresenceIfEligible()
+           let policyCoordinator = account.devicePolicyCoordinator as? APNsDevicePolicyCoordinator {
+            policyCoordinator.stopForegroundPresenceLoop()
+            if policyCoordinator.activationState == .registered {
+                account.taskScope.spawnKeyed("apns.presence.background") {
+                    await policyCoordinator.sendBackgroundPresenceIfEligible()
+                }
             }
         }
     }
@@ -364,10 +370,8 @@ final class AppStoreSyncExecutor: SyncExecuting {
                store.apiClient === client,
                domains.contains(.messages) || domains.contains(.sessions) {
                 group.addTask {
-                    await account.refreshVisibleBackgroundTasks(keys: keys, force: true)
-                    let closed = await MainActor.run { account.isClosed }
-                    guard !Task.isCancelled, !closed else { return [.activity(.cancelled)] }
-                    return [.activity(.fetchedFresh)]
+                    let outcome = await account.refreshVisibleBackgroundTasksWithOutcome(keys: keys, force: true)
+                    return [.activity(outcome)]
                 }
             }
             for await batch in group {

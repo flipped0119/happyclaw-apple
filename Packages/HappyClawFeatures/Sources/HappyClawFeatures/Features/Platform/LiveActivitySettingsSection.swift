@@ -39,10 +39,16 @@ struct LiveActivitySettingsSection: View {
                     prefs.liveActivitiesEnabled = newValue
                     if let session = activeSession, !session.isClosed {
                         session.taskScope.spawnKeyed("live-activity.preference-toggle") {
-                            await session.devicePolicyCoordinator?.syncPrivacyPolicyIfNeeded(
-                                reason: "live_activity_toggle"
-                            )
-                            await session.liveActivityCoordinator?.handlePolicyOrPreferenceChange()
+                            if let policyHook = session.devicePolicyCoordinator,
+                               policyHook.activationState == .bound
+                               || policyHook.activationState == .policyApplied
+                               || policyHook.activationState == .registered {
+                                await policyHook.syncPrivacyPolicyIfNeeded(
+                                    reason: "live_activity_toggle"
+                                )
+                            } else {
+                                await session.liveActivityCoordinator?.handlePolicyOrPreferenceChange()
+                            }
                         }
                     }
                 }

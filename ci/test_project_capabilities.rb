@@ -30,12 +30,13 @@ macos_plist_json, macos_plist_status = Open3.capture2e('plutil', '-convert', 'js
 raise macos_plist_json unless macos_plist_status.success?
 macos_info_plist = JSON.parse(macos_plist_json)
 
-raise 'Apps/iOS/Info.plist must bind NSSupportsLiveActivities to $(HAPPYCLAW_LIVE_ACTIVITIES_ENABLED)' unless ios_info_plist['NSSupportsLiveActivities'] == '$(HAPPYCLAW_LIVE_ACTIVITIES_ENABLED)'
-raise 'Apps/iOS/Info.plist must bind NSSupportsLiveActivitiesFrequentUpdates to $(HAPPYCLAW_LIVE_ACTIVITIES_ENABLED)' unless ios_info_plist['NSSupportsLiveActivitiesFrequentUpdates'] == '$(HAPPYCLAW_LIVE_ACTIVITIES_ENABLED)'
+raise 'Apps/iOS/Info.plist must NOT hardcode string NSSupportsLiveActivities (synthesized as Boolean via INFOPLIST_KEY_*)' if ios_info_plist.key?('NSSupportsLiveActivities')
+raise 'Apps/iOS/Info.plist must NOT hardcode string NSSupportsLiveActivitiesFrequentUpdates (synthesized as Boolean via INFOPLIST_KEY_*)' if ios_info_plist.key?('NSSupportsLiveActivitiesFrequentUpdates')
 raise 'Apps/iOS/Info.plist must bind HappyClawLiveActivitiesEnabled to $(HAPPYCLAW_LIVE_ACTIVITIES_ENABLED)' unless ios_info_plist['HappyClawLiveActivitiesEnabled'] == '$(HAPPYCLAW_LIVE_ACTIVITIES_ENABLED)'
+raise 'Apps/iOS/Info.plist must bind HappyClawTimeSensitiveEnabled to $(HAPPYCLAW_TIME_SENSITIVE_ENABLED)' unless ios_info_plist['HappyClawTimeSensitiveEnabled'] == '$(HAPPYCLAW_TIME_SENSITIVE_ENABLED)'
 raise 'Apps/iOS/Info.plist must declare remote-notification background mode' unless Array(ios_info_plist['UIBackgroundModes']).include?('remote-notification')
 raise 'Apps/macOS/Info.plist must bind HappyClawAPNsEnabled to $(HAPPYCLAW_MAC_APNS_ENABLED)' unless macos_info_plist['HappyClawAPNsEnabled'] == '$(HAPPYCLAW_MAC_APNS_ENABLED)'
-checks += 5
+checks += 6
 
 begin
   [false, true].repeated_permutation(flags.length) do |extensions, icloud, apns, time_sensitive, mac_apns|

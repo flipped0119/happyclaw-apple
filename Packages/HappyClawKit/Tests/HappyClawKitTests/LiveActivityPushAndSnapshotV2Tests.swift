@@ -530,4 +530,92 @@ struct LiveActivityPushAndSnapshotV2Tests {
         )
         #expect(act.success)
     }
+
+    @Test("URLSessionHTTPTransport with nil redirectDelegate isolates per-request delegates without cross-task error theft")
+    func urlSessionHTTPTransportIsolatesPerRequestRedirectDelegateUnderConcurrency() async throws {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+
+        let baseURL = try #require(URL(string: "https://claw.example.com"))
+        let transport = URLSessionHTTPTransport(
+            session: session,
+            authorizedBaseURL: baseURL,
+            redirectDelegate: nil
+        )
+
+        var secretReq = URLRequest(url: baseURL.appendingPathComponent("api/redirect-secret"))
+        secretReq.setValue(validSecret, forHTTPHeaderField: HCDeviceSecretRedirectPolicy.deviceSecretHeader)
+        let okReq = URLRequest(url: baseURL.appendingPathComponent("api/groups"))
+
+        let delegateA = try #require(transport.makeRedirectDelegate(for: secretReq))
+        let delegateB = try #require(transport.makeRedirectDelegate(for: okReq))
+        #expect(delegateA !== delegateB)
+
+        // Simulate Request A hitting a blocked cross-origin redirect while Request B runs concurrently.
+        let taskA = session.dataTask(with: secretReq)
+        defer { taskA.cancel() }
+        let secretURL = try #require(secretReq.url)
+        let redirectResponse = try #require(HTTPURLResponse(
+            url: secretURL,
+            statusCode: 302,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Location": "https://evil.example.com/steal"]
+        ))
+        let evilReq = URLRequest(url: try #require(URL(string: "https://evil.example.com/steal")))
+        let allowedRequest = await withCheckedContinuation { cont in
+            delegateA.urlSession(
+                session,
+                task: taskA,
+                willPerformHTTPRedirection: redirectResponse,
+                newRequest: evilReq
+            ) { resolved in
+                cont.resume(returning: resolved)
+            }
+        }
+        #expect(allowedRequest == nil)
+
+        // Concurrent Request B MUST NOT steal Request A's blocked error.
+        #expect(delegateB.consumeLatestBlockedError() == nil)
+        // Request A MUST still observe its own DeviceSecretRedirectError.
+        let blockedA = delegateA.consumeLatestBlockedError()
+        #expect(blockedA == .crossOriginOrUnauthorizedRedirect(statusCode: 302, targetURL: "https://evil.example.com/steal"))
+    }
+
+    @Test("HappyClawAPIClient records bound ordinary APNs registration_id for post-activation registrations")
+    func postActivationBoundOrdinaryAPNsRecordsRegistrationId() async throws {
+        let baseURL = try #require(URL(string: "https://claw.example.com"))
+        let transport = StubHTTPTransport { req in
+            StubHTTPTransport.response(
+                for: req,
+                body: #"{"success":true,"configured":true,"mode":"direct","registration_id":"reg-post-42"}"#
+            )
+        }
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok", transport: transport)
+        let identity = APNsDeviceIdentity(
+            deviceId: "dev-1",
+            deviceSecret: validSecret,
+            bindingId: "bind-post-1",
+            bindingTag: APNsIdentityHashing.bindingTag(for: "bind-post-1"),
+            accountHash: APNsIdentityHashing.accountHash(normalizedServerURL: "https://claw.example.com", userId: "u1"),
+            bindingEpoch: 1,
+            serverGeneration: 1
+        )
+        let callbackBox = LockedBox<[(String, String, String)]>([])
+        await client.setBoundOrdinaryAPNsRegisteredHandler { bindingId, token, regId in
+            callbackBox.withLock { $0.append((bindingId, token, regId)) }
+        }
+        _ = await client.setAPNsRegistrationModeAndFlushPending(.bound(identity))
+
+        let tokenHex = String(repeating: "ab", count: 32)
+        let result = await client.registerAPNsDeviceToken(tokenHex, bundleId: "io.happyclaw", environment: "production")
+        #expect(result.serverAccepted)
+        #expect(result.registrationId == "reg-post-42")
+        let recorded = await client.boundOrdinaryAPNsRegistrationIds(forBindingId: "bind-post-1")
+        #expect(recorded[tokenHex] == "reg-post-42")
+        let callbacks = callbackBox.withLock { $0 }
+        #expect(callbacks.count == 1)
+        #expect(callbacks.first?.0 == "bind-post-1")
+        #expect(callbacks.first?.1 == tokenHex)
+        #expect(callbacks.first?.2 == "reg-post-42")
+    }
 }

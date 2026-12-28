@@ -50,12 +50,13 @@ struct AccountSessionLiveActivityTeardown {
             return
         }
 
+        let latestRevision = (mountedDevicePolicy as? APNsDevicePolicyCoordinator)?.lastBindingTokenRevision ?? capturedBindingTokenRevision
         let deleteRequest = APNsLiveActivityDeleteTokenRequest.device(
             deviceId: identity.deviceId,
             deviceSecret: identity.deviceSecret,
             bindingId: identity.bindingId,
             deleteOpId: UUID().uuidString.lowercased(),
-            expectedBindingTokenRevision: capturedBindingTokenRevision,
+            expectedBindingTokenRevision: latestRevision,
             reason: .signOut
         )
         do {

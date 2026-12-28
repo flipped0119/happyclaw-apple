@@ -118,6 +118,15 @@ enum AccountSessionAPNsTeardown {
             return nil
         }()
 
+        // Merge any post-activation or mid-flush bound registrations recorded directly inside `oldClient`.
+        if let bound = resolvedIdentity {
+            let clientRecorded = await oldClient.boundOrdinaryAPNsRegistrationIds(forBindingId: bound.bindingId)
+            for (token, regId) in clientRecorded where !token.isEmpty && !regId.isEmpty {
+                tokensToUnregister.insert(token)
+                registrationIdsByToken[token] = regId
+            }
+        }
+
         for token in tokensToUnregister.sorted() where !token.isEmpty {
             do {
                 if let bound = resolvedIdentity {

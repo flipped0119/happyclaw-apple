@@ -26,8 +26,8 @@ class AuditRegressionTest
     assert(value.include?(expected), "Missing #{expected.inspect}")
   end
 
-  def refute(condition)
-    assert(!condition, 'Expected false')
+  def refute(condition, message = 'Expected false')
+    assert(!condition, message)
   end
 
   def refute_empty(value)
@@ -176,8 +176,15 @@ class AuditRegressionTest
     assert_includes ios_plist, '<string>$(DEVELOPMENT_TEAM).$(HAPPYCLAW_BUNDLE_ID)</string>'
     assert_includes ios_plist, '<key>HappyClawLiveActivitiesEnabled</key>'
     assert_includes ios_plist, '<string>$(HAPPYCLAW_LIVE_ACTIVITIES_ENABLED)</string>'
-    assert_includes ios_plist, '<key>NSSupportsLiveActivities</key>'
-    assert_includes ios_plist, '<key>NSSupportsLiveActivitiesFrequentUpdates</key>'
+    assert_includes ios_plist, '<key>HappyClawTimeSensitiveEnabled</key>'
+    assert_includes ios_plist, '<string>$(HAPPYCLAW_TIME_SENSITIVE_ENABLED)</string>'
+    refute ios_plist.include?('<key>NSSupportsLiveActivities</key>'),
+           'NSSupportsLiveActivities must be synthesized as native Boolean via INFOPLIST_KEY_NSSupportsLiveActivities, not <string> in Info.plist'
+    refute ios_plist.include?('<key>NSSupportsLiveActivitiesFrequentUpdates</key>'),
+           'NSSupportsLiveActivitiesFrequentUpdates must be synthesized as native Boolean via INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates, not <string> in Info.plist'
+    gen_script = File.read(File.join(root, 'ci/generate_project.rb'))
+    assert_includes gen_script, "INFOPLIST_KEY_NSSupportsLiveActivities"
+    assert_includes gen_script, "INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates"
     assert_includes ios_plist, '<key>UIBackgroundModes</key>'
     assert_includes ios_plist, '<string>remote-notification</string>'
     refute ios_plist.include?('HappyClawWatchEnabled')
