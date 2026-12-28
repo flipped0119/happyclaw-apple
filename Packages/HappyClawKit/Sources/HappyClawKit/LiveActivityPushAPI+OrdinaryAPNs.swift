@@ -191,6 +191,7 @@ public extension HappyClawAPIClient {
 
     internal func runSingleFlightAPNsFlush() async -> APNsRegistrationResult? {
         let task = Task<APNsRegistrationResult?, Never> { [self] in
+            defer { self.clearInFlightAPNsFlushTaskIfMatching() }
             var lastResult: APNsRegistrationResult?
             while let pending = self.takePendingOrdinaryAPNsRegistrationIfFlushable() {
                 let result = await self.registerAPNsDeviceTokenAccordingToMode(
@@ -205,9 +206,11 @@ public extension HappyClawAPIClient {
             return lastResult
         }
         inFlightAPNsFlushTask = task
-        let outcome = await task.value
+        return await task.value
+    }
+
+    private func clearInFlightAPNsFlushTaskIfMatching() {
         inFlightAPNsFlushTask = nil
-        return outcome
     }
 
     private func takePendingOrdinaryAPNsRegistrationIfFlushable() -> PendingOrdinaryAPNsRegistration? {

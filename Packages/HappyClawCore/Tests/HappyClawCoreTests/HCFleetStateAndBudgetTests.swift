@@ -463,4 +463,44 @@ struct HCFleetStateAndBudgetTests {
             isLiveActivityEnabled: false
         ))
     }
+
+    @Test("resolveActivityFinishedHandling keeps surviving primary un-revoked and suppresses userDismissed on duplicate collapse")
+    func resolveActivityFinishedHandlingProtectsSurvivingPrimaryOnDuplicateEndOrDismissal() {
+        let primary = HCFleetExistingActivity(
+            activityId: "A1", accountHash: "acc", bindingTag: "tag",
+            fleetInstanceId: "F1", privacyEpoch: 2, startAttemptId: "s1",
+            lastRev: 5, lastEventTs: 1_766_880_100, isStale: false
+        )
+
+        // Duplicate A2 ends or is swiped away while primary A1 owns F1 -> must NOT revoke F1 or report userDismissed.
+        let dupEnded = HCFleetLifecyclePlanner.resolveActivityFinishedHandling(
+            finishedActivityId: "A2", finishedFleetInstanceId: "F1",
+            primaryActivityId: "A1", currentFleetInstanceId: "F1",
+            survivingActivities: [primary], dismissedByUser: false
+        )
+        #expect(!dupEnded.shouldRevokeInstance && !dupEnded.reportUserDismissed)
+
+        let dupDismissed = HCFleetLifecyclePlanner.resolveActivityFinishedHandling(
+            finishedActivityId: "A2", finishedFleetInstanceId: "F1",
+            primaryActivityId: "A1", currentFleetInstanceId: "F1",
+            survivingActivities: [primary], dismissedByUser: true
+        )
+        #expect(!dupDismissed.shouldRevokeInstance && !dupDismissed.reportUserDismissed)
+
+        // Even if primaryActivityId is nil, another surviving activity owning F1 protects F1.
+        let survivingProtects = HCFleetLifecyclePlanner.resolveActivityFinishedHandling(
+            finishedActivityId: "A2", finishedFleetInstanceId: "F1",
+            primaryActivityId: nil, currentFleetInstanceId: nil,
+            survivingActivities: [primary], dismissedByUser: true
+        )
+        #expect(!survivingProtects.shouldRevokeInstance && !survivingProtects.reportUserDismissed)
+
+        // Sole activity A1 dismissed by user with no surviving sibling -> MUST revoke F1 and report userDismissed.
+        let soleDismissed = HCFleetLifecyclePlanner.resolveActivityFinishedHandling(
+            finishedActivityId: "A1", finishedFleetInstanceId: "F1",
+            primaryActivityId: "A1", currentFleetInstanceId: "F1",
+            survivingActivities: [], dismissedByUser: true
+        )
+        #expect(soleDismissed.shouldRevokeInstance && soleDismissed.reportUserDismissed)
+    }
 }

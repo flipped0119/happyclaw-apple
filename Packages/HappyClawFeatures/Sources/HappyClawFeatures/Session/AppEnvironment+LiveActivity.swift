@@ -261,7 +261,14 @@ extension AppEnvironment {
             session.taskScope.spawnKeyed("apns.device-policy.activate") {
                 await policyHook.activateIfAuthenticated(reason: .restoredLive)
             }
-        case .registered, .legacyConfirmed, .revoked:
+        case .registered:
+            if let policyCoordinator = policyHook as? APNsDevicePolicyCoordinator,
+               policyCoordinator.pendingPolicySync {
+                session.taskScope.spawnKeyed("apns.device-policy.sync-pending") {
+                    await policyCoordinator.syncPrivacyPolicyIfNeeded(reason: "network_recovered")
+                }
+            }
+        case .legacyConfirmed, .revoked:
             break
         }
     }

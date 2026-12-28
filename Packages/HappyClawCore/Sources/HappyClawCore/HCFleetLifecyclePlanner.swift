@@ -281,6 +281,31 @@ public enum HCFleetLifecyclePlanner {
         return !isSurvivingAuthoritative
     }
 
+    /// Decides whether an ActivityKit `.ended`/`.dismissed` callback for `finishedActivityId` should
+    /// revoke `finishedFleetInstanceId` locally and whether `.userDismissed` may be reported to the server.
+    /// If another active/stale activity still owns `finishedFleetInstanceId` (duplicate collapse),
+    /// neither local revocation nor server-side user-dismissal tombstoning may fire (RFC-0002 §2.4 case ②).
+    public static func resolveActivityFinishedHandling(
+        finishedActivityId: String,
+        finishedFleetInstanceId: String,
+        primaryActivityId: String?,
+        currentFleetInstanceId: String?,
+        survivingActivities: [HCFleetExistingActivity],
+        dismissedByUser: Bool
+    ) -> (shouldRevokeInstance: Bool, reportUserDismissed: Bool) {
+        guard !finishedFleetInstanceId.isEmpty else { return (false, false) }
+        let primaryStillOwns = primaryActivityId != nil
+            && primaryActivityId != finishedActivityId
+            && currentFleetInstanceId == finishedFleetInstanceId
+        let anotherActivityOwns = survivingActivities.contains {
+            $0.activityId != finishedActivityId && $0.fleetInstanceId == finishedFleetInstanceId
+        }
+        if primaryStillOwns || anotherActivityOwns {
+            return (shouldRevokeInstance: false, reportUserDismissed: false)
+        }
+        return (shouldRevokeInstance: true, reportUserDismissed: dismissedByUser)
+    }
+
     private static func monotonicEndState(
         for activity: HCFleetExistingActivity,
         desired: HCFleetState

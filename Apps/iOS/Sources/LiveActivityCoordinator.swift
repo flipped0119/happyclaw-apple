@@ -280,6 +280,7 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
     private var primaryActivityID: String?
     private var currentFleetInstanceID: String?
     private var lastSubmittedStartToken: (bindingId: String, tokenHex: String)?
+    private var inFlightStartToken: (bindingId: String, tokenHex: String)?
     private var lastActivityPushTokenByID: [String: String] = [:]
     private var lastReconcileAt: Date?
     private var lastStatusMessage: String?
@@ -609,6 +610,18 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
            submitted.tokenHex == tokenHex {
             return
         }
+        if let inFlight = inFlightStartToken,
+           inFlight.bindingId == identity.bindingId,
+           inFlight.tokenHex == tokenHex {
+            return
+        }
+        inFlightStartToken = (bindingId: identity.bindingId, tokenHex: tokenHex)
+        defer {
+            if inFlightStartToken?.bindingId == identity.bindingId,
+               inFlightStartToken?.tokenHex == tokenHex {
+                inFlightStartToken = nil
+            }
+        }
         var nextSeq = 1
         policyCoordinator.updatePersistedBindingRecord { record in
             record.startTokenOpSeq += 1
@@ -681,7 +694,19 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
         guard let session, let client = session.apiClient, let policyCoordinator,
               let identity = policyCoordinator.currentBindingIdentity,
               attributes.accountHash == identity.accountHash, attributes.bindingTag == identity.bindingTag else { return }
-        policyCoordinator.revokeLiveActivityInstance(attributes.fleetInstanceId)
+        let surviving = await executor.enumerateActivities()
+        let handling = HCFleetLifecyclePlanner.resolveActivityFinishedHandling(
+            finishedActivityId: activityID,
+            finishedFleetInstanceId: attributes.fleetInstanceId,
+            primaryActivityId: primaryActivityID,
+            currentFleetInstanceId: currentFleetInstanceID,
+            survivingActivities: surviving,
+            dismissedByUser: reason == .userDismissed
+        )
+        if handling.shouldRevokeInstance {
+            policyCoordinator.revokeLiveActivityInstance(attributes.fleetInstanceId)
+        }
+        let effectiveReason: APNsLiveActivityDeleteTokenRequest.ActivityEndReason = handling.reportUserDismissed ? .userDismissed : .ended
         var nextSeq = 1
         policyCoordinator.updatePersistedBindingRecord { record in
             nextSeq = (record.tokenOpSeqByActivityId[activityID] ?? 0) + 1
@@ -689,7 +714,7 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
         }
         if let resp = try? await client.deleteLiveActivityToken(.activityFinished(
             deviceId: identity.deviceId, deviceSecret: identity.deviceSecret, bindingId: identity.bindingId,
-            fleetInstanceId: attributes.fleetInstanceId, activityId: activityID, tokenOpSeq: nextSeq, reason: reason
+            fleetInstanceId: attributes.fleetInstanceId, activityId: activityID, tokenOpSeq: nextSeq, reason: effectiveReason
         )) {
             policyCoordinator.updateBindingTokenRevision(resp.bindingTokenRevision)
         }

@@ -536,4 +536,122 @@ struct RFC0002Round2RegressionTests {
         let closeTask = env.closeCurrentSession(reason: .cancelled)
         await closeTask?.value
     }
+
+    @Test("pendingPolicySync converges automatically on network recovery and foreground resume with generation bump")
+    func pendingPolicySyncRetriesOnNetworkRecoveryAndForegroundResumeWithGenerationBump() async throws {
+        let suite = "io.happyclaw.r2.pendingpolicy.\(UUID().uuidString)"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hc-r2-pendpol-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let nowDate = Date(timeIntervalSince1970: 1_766_880_000)
+        let leaseMs = Int64((1_766_880_000 + 86_400 * 7) * 1_000)
+        let bindingId = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
+        let bindingTag = APNsIdentityHashing.bindingTag(for: bindingId)
+        let failPolicyPut = LockedBox<Bool>(false)
+        let policyPutCount = LockedBox<Int>(0)
+
+        let transport = StubHTTPTransport { req in
+            switch (req.httpMethod ?? "GET", req.url?.path ?? "") {
+            case ("GET", "/api/push/apns/status"):
+                return r2Response(req, body: #"{"configured":true,"mode":"direct","device_bind_supported":true,"hide_preview":false}"#)
+            case ("POST", "/api/push/apns/device-bind"):
+                return r2Response(req, body: """
+                {"success":true,"reused":false,"binding_id":"\(bindingId)","binding_tag":"\(bindingTag)","binding_epoch":1,"server_generation":1,"binding_token_revision":0,"policy":\(r2PolicyJSON(rev: 0, epoch: 1, mode: "redacted", leaseUntilMs: leaseMs))}
+                """)
+            case ("PUT", "/api/push/apns/device-policy"):
+                policyPutCount.withLock { $0 += 1 }
+                if failPolicyPut.withLock({ $0 }) {
+                    return r2Response(req, status: 503, body: #"{"error":"offline"}"#)
+                }
+                let reqJson = req.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                let rev = (reqJson?["policy_revision"] as? Int) ?? 2
+                let epoch = (reqJson?["minimum_privacy_epoch"] as? Int) ?? 2
+                let mode = (reqJson?["privacy_mode"] as? String) ?? "full"
+                return r2Response(req, body: """
+                {"success":true,"applied":true,"binding_id":"\(bindingId)","policy":\(r2PolicyJSON(rev: rev, epoch: epoch, mode: mode, leaseUntilMs: leaseMs))}
+                """)
+            case ("POST", "/api/push/apns/device-presence"):
+                return r2Response(req, body: """
+                {"success":true,"global_hide_preview":false,"full_preview_lease_until_ms":\(leaseMs)}
+                """)
+            default:
+                return r2Response(req, body: "{}")
+            }
+        }
+
+        let lock = AppLockCoordinator(userDefaults: defaults, authenticator: { _ in .succeeded })
+        let gateCache = HCFleetLocalPrivacyGateCache(directory: dir)
+        let snapshotStore = HCSystemSnapshotStore(directory: dir)
+        let env = AppEnvironment(
+            keychain: R2CredStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: transport,
+            eventTransport: ClosureEventTransport { _ in R2ControllableConnection() },
+            stateCacheDirectory: dir,
+            isNetworkSatisfied: { true },
+            now: { nowDate },
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        env.configureLiveActivityWiring(
+            bindingStore: APNsBindingKeychainStore(backing: R2KeychainBacking()),
+            appLock: lock,
+            privacyGateCache: gateCache,
+            snapshotStoreProvider: { snapshotStore },
+            reloadWidgetTimelines: {},
+            coordinatorFactory: { _, _ in R2SpyLiveActivityHook() }
+        )
+
+        let url = try #require(URL(string: "https://pendpol.example.com"))
+        let user = UserPublic(id: "u-pp", username: "alice", role: "admin")
+        let client = HappyClawAPIClient(baseURL: url, sessionToken: "tok", transport: transport)
+        let committed = try await env.commitAuthenticatedSession(client: client, url: url, user: user, token: "tok")
+        #expect(committed)
+        let session = try #require(env.currentSession)
+        let policy = try #require(session.devicePolicyCoordinator as? APNsDevicePolicyCoordinator)
+        await r2Settle { policy.activationState == .registered }
+        #expect(policy.canPublishPlaintext())
+
+        // 1. Offline App Lock enable -> disable leaves pendingPolicySync == true and redacted.
+        failPolicyPut.withLock { $0 = true }
+        #expect(await lock.setEnabled(true))
+        await policy.handleAppLockToggle(enabled: true)
+        #expect(await lock.setEnabled(false))
+        await policy.handleAppLockToggle(enabled: false)
+        #expect(policy.pendingPolicySync)
+        #expect(!policy.canPublishPlaintext())
+        let genBeforeRecovery = policy.localPrivacyGeneration
+
+        // 2. Network recovery calls retryLiveActivityActivationIfNeeded() -> converges PUT /device-policy!
+        failPolicyPut.withLock { $0 = false }
+        env.retryLiveActivityActivationIfNeeded()
+        await r2Settle { !policy.pendingPolicySync && policy.canPublishPlaintext() }
+        #expect(!policy.pendingPolicySync)
+        #expect(policy.canPublishPlaintext())
+        #expect(policy.localPrivacyGeneration > genBeforeRecovery)
+        #expect(policy.allowedFleetInstanceIds.isEmpty)
+        #expect(gateCache.currentGate()?.redacted == false)
+
+        // 3. Offline App Lock enable -> online foreground resume (didResume) converges redacted PUT!
+        failPolicyPut.withLock { $0 = true }
+        #expect(await lock.setEnabled(true))
+        await policy.handleAppLockToggle(enabled: true)
+        #expect(policy.pendingPolicySync)
+        let putsBeforeResume = policyPutCount.withLock { $0 }
+
+        failPolicyPut.withLock { $0 = false }
+        AppStoreSyncExecutor(store: session.store).didResume()
+        await r2Settle { !policy.pendingPolicySync && policyPutCount.withLock { $0 } > putsBeforeResume }
+        #expect(!policy.pendingPolicySync)
+        #expect(policy.confirmedPolicy?.privacyMode == .redacted)
+
+        let closeTask = env.closeCurrentSession(reason: .cancelled)
+        await closeTask?.value
+    }
 }

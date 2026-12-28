@@ -269,9 +269,15 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
     public func syncPrivacyPolicyIfNeeded(reason: String) async {
         guard !isPreparedForClose, let session, !session.isClosed,
               activationState == .bound || activationState == .policyApplied || activationState == .registered else { return }
+        let wasPlaintext = canPublishPlaintext()
         _ = await pushPolicyToServer(reason: reason)
         guard !isPreparedForClose, !session.isClosed else { return }
-        persistPrivacyGateAndSnapshot(tightening: !canPublishPlaintext())
+        let nowPlaintext = canPublishPlaintext()
+        if !wasPlaintext && nowPlaintext {
+            allowedFleetInstanceIds = []
+            localPrivacyGeneration += 1
+        }
+        persistPrivacyGateAndSnapshot(tightening: !nowPlaintext)
         await session.liveActivityCoordinator?.handlePolicyOrPreferenceChange()
     }
 
@@ -769,29 +775,5 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
         do { try bindingStore.save(record) } catch {
             HCDiagnosticSink.record(category: .app, level: .warning, title: "Failed to persist APNs device binding record", detail: error.localizedDescription)
         }
-    }
-
-    private static func isRebindRequired(_ error: HappyClawAPIError) -> Bool {
-        if case let .serverError(status, _, code, _, _) = error, status == 409 { return code?.lowercased() == "rebind_required" }
-        return false
-    }
-
-    private static func isStaleBindingEpoch(_ error: HappyClawAPIError) -> Bool {
-        if case let .serverError(status, _, code, _, _) = error, status == 409 { return code?.lowercased() == "stale_binding_epoch" }
-        return false
-    }
-
-    private static func isBindingMismatch(_ error: HappyClawAPIError) -> Bool {
-        if case let .serverError(status, _, code, _, _) = error, status == 409 { return code?.lowercased() == "binding_mismatch" }
-        return false
-    }
-
-    static func isBindingConflict(_ error: HappyClawAPIError) -> Bool {
-        isRebindRequired(error) || isStaleBindingEpoch(error) || isBindingMismatch(error)
-    }
-
-    private static func extractMinNextEpoch(from error: HappyClawAPIError) -> Int? {
-        guard case let .serverError(_, _, _, _, extra) = error, case let .number(value) = extra["min_next_epoch"] else { return nil }
-        return Int(value)
     }
 }

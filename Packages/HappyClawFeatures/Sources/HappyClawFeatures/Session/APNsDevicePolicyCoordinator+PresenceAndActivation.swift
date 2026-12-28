@@ -45,7 +45,8 @@ extension APNsDevicePolicyCoordinator {
 
     /// Avoids exhausting WidgetKit's daily reload budget on 60s foreground presence heartbeats:
     /// only rewrites `system-snapshot.json` / `privacy-gate.json` and reloads timelines when
-    /// tightening, transitioning redacted -> plaintext, or within 5 minutes of persisted gate lease expiry.
+    /// tightening, transitioning redacted -> plaintext, clamping a server-shortened lease,
+    /// or within 5 minutes of persisted gate lease expiry.
     private func reconcileWidgetGateAfterPresence(previousPersistedPlaintext: Bool?) {
         let nowMs = currentTimeMs()
         let nowCanPublish = canPublishPlaintext(atMs: nowMs)
@@ -55,8 +56,10 @@ extension APNsDevicePolicyCoordinator {
             }
             return
         }
+        let effectiveLeaseMs = currentPlaintextLeaseExpiresAtMs(atMs: nowMs) ?? 0
+        let leaseShortened = effectiveLeaseMs < lastPersistedGateLeaseExpiresAtMs
         let remainingGateLeaseMs = lastPersistedGateLeaseExpiresAtMs - nowMs
-        if lastPersistedGatePlaintext != true || remainingGateLeaseMs < Self.widgetGateLeaseRenewalThresholdMs {
+        if lastPersistedGatePlaintext != true || leaseShortened || remainingGateLeaseMs < Self.widgetGateLeaseRenewalThresholdMs {
             persistPrivacyGateAndSnapshot(tightening: false)
         }
     }
@@ -162,5 +165,31 @@ extension APNsDevicePolicyCoordinator {
            !isPreparedForClose {
             APNsPushCenter.shared.applyRegistrationResult(result)
         }
+    }
+
+    // MARK: - Binding Conflict Helpers
+
+    static func isRebindRequired(_ error: HappyClawAPIError) -> Bool {
+        if case let .serverError(status, _, code, _, _) = error, status == 409 { return code?.lowercased() == "rebind_required" }
+        return false
+    }
+
+    static func isStaleBindingEpoch(_ error: HappyClawAPIError) -> Bool {
+        if case let .serverError(status, _, code, _, _) = error, status == 409 { return code?.lowercased() == "stale_binding_epoch" }
+        return false
+    }
+
+    static func isBindingMismatch(_ error: HappyClawAPIError) -> Bool {
+        if case let .serverError(status, _, code, _, _) = error, status == 409 { return code?.lowercased() == "binding_mismatch" }
+        return false
+    }
+
+    static func isBindingConflict(_ error: HappyClawAPIError) -> Bool {
+        isRebindRequired(error) || isStaleBindingEpoch(error) || isBindingMismatch(error)
+    }
+
+    static func extractMinNextEpoch(from error: HappyClawAPIError) -> Int? {
+        guard case let .serverError(_, _, _, _, extra) = error, case let .number(value) = extra["min_next_epoch"] else { return nil }
+        return Int(value)
     }
 }

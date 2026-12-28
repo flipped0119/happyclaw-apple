@@ -213,6 +213,11 @@ final class AppStoreSyncExecutor: SyncExecuting {
            let policyHook = account.devicePolicyCoordinator,
            policyHook.activationState == .registered {
             if let policyCoordinator = policyHook as? APNsDevicePolicyCoordinator {
+                if policyCoordinator.pendingPolicySync {
+                    account.taskScope.spawnKeyed("apns.device-policy.sync-pending") {
+                        await policyCoordinator.syncPrivacyPolicyIfNeeded(reason: "foreground_resume")
+                    }
+                }
                 policyCoordinator.startForegroundPresenceLoopIfNeeded()
             } else {
                 account.taskScope.spawnKeyed("apns.presence.foreground") {
