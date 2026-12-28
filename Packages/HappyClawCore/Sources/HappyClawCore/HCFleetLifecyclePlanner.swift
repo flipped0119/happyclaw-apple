@@ -119,7 +119,7 @@ public enum HCFleetLifecyclePlanner {
     ) -> HCFleetReconcilePlan {
         // 1. Partition activities into foreign/invalid vs matching current account/binding/epoch.
         var matching: [HCFleetExistingActivity] = []
-        var foreignIds: [String] = []
+        var foreignActivities: [HCFleetExistingActivity] = []
 
         for activity in existingActivities {
             let matchesIdentity = activity.accountHash == expectedAccountHash
@@ -134,9 +134,10 @@ public enum HCFleetLifecyclePlanner {
             if matchesIdentity && matchesAuthoritativeInstance {
                 matching.append(activity)
             } else {
-                foreignIds.append(activity.activityId)
+                foreignActivities.append(activity)
             }
         }
+        let foreignIds = foreignActivities.map(\.activityId)
 
         // 2. Choose at most one primary activity (highest rev -> highest eventTs -> stable activityId)
         //    and collapse any duplicate islands immediately.
@@ -146,20 +147,33 @@ public enum HCFleetLifecyclePlanner {
             return lhs.activityId < rhs.activityId
         }
         let primary = sortedMatching.first
-        let duplicateIds = sortedMatching.dropFirst().map(\.activityId)
+        let duplicateActivities = Array(sortedMatching.dropFirst())
+        let duplicateIds = duplicateActivities.map(\.activityId)
 
         var actions: [HCFleetLifecycleAction] = []
-        for id in foreignIds {
-            actions.append(.end(activityId: id, state: desiredContentState.redactedCopy(), immediate: true))
+        for activity in foreignActivities {
+            actions.append(.end(
+                activityId: activity.activityId,
+                state: monotonicEndState(for: activity, desired: desiredContentState.redactedCopy()),
+                immediate: true
+            ))
         }
-        for id in duplicateIds {
-            actions.append(.end(activityId: id, state: desiredContentState.redactedCopy(), immediate: true))
+        for activity in duplicateActivities {
+            actions.append(.end(
+                activityId: activity.activityId,
+                state: monotonicEndState(for: activity, desired: desiredContentState.redactedCopy()),
+                immediate: true
+            ))
         }
 
         // 3. Disabled feature tears down all activities immediately.
         if !isLiveActivityEnabled {
             if let primary {
-                actions.append(.end(activityId: primary.activityId, state: desiredContentState.redactedCopy(), immediate: true))
+                actions.append(.end(
+                    activityId: primary.activityId,
+                    state: monotonicEndState(for: primary, desired: desiredContentState.redactedCopy()),
+                    immediate: true
+                ))
             }
             if actions.isEmpty {
                 actions.append(.noOp(reason: "live_activity_disabled"))
@@ -193,7 +207,11 @@ public enum HCFleetLifecyclePlanner {
         if let primary {
             if shouldEndPrimary {
                 let immediate = desiredContentState.done == 0 && desiredContentState.failed == 0
-                actions.append(.end(activityId: primary.activityId, state: desiredContentState, immediate: immediate))
+                actions.append(.end(
+                    activityId: primary.activityId,
+                    state: monotonicEndState(for: primary, desired: desiredContentState),
+                    immediate: immediate
+                ))
                 return HCFleetReconcilePlan(
                     primaryActivityId: nil,
                     actions: actions,
@@ -240,6 +258,24 @@ public enum HCFleetLifecyclePlanner {
             actions: actions,
             duplicateActivityIdsToEnd: duplicateIds,
             foreignActivityIdsToEnd: foreignIds
+        )
+    }
+
+    private static func monotonicEndState(
+        for activity: HCFleetExistingActivity,
+        desired: HCFleetState
+    ) -> HCFleetState {
+        HCFleetState(
+            v: desired.v,
+            rev: max(desired.rev, activity.lastRev + 1),
+            eventTs: max(desired.eventTs, activity.lastEventTs + 1),
+            needsYou: desired.needsYou,
+            working: desired.working,
+            failed: desired.failed,
+            done: desired.done,
+            redacted: desired.redacted,
+            items: desired.items,
+            avatarLook: desired.avatarLook
         )
     }
 }

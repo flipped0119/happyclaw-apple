@@ -783,6 +783,7 @@ jobs:
               ("HappyClawExtensionsEnabled", ext),
               ("HappyClawLiveActivitiesEnabled", ext),
               ("HappyClawAPNsEnabled", apns),
+              ("HappyClawTimeSensitiveEnabled", ts),
               ("HappyClawICloudKVSEnabled", icloud),
           ]:
               if info.get(key) != expected_yes_no(flag):

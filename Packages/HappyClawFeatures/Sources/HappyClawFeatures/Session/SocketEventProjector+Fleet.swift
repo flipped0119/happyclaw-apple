@@ -23,9 +23,9 @@ extension SocketEventProjector {
         guard let session = store.accountSession, !session.isClosed else { return }
 
         if let policyCoordinator = session.devicePolicyCoordinator as? APNsDevicePolicyCoordinator {
-            if let expectedBindingTag = policyCoordinator.currentBindingIdentity?.bindingTag,
-               !expectedBindingTag.isEmpty,
-               expectedBindingTag != frame.bindingTag {
+            guard let expectedBindingTag = policyCoordinator.currentBindingIdentity?.bindingTag,
+                  !expectedBindingTag.isEmpty,
+                  expectedBindingTag == frame.bindingTag else {
                 return
             }
             policyCoordinator.handleWebSocketGlobalHidePreview(frame.globalHidePreview)

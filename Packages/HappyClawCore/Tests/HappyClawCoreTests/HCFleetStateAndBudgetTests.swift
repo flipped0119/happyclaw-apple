@@ -345,4 +345,69 @@ struct HCFleetStateAndBudgetTests {
         #expect(expired == .fetchedFresh)
         #expect(calls == 2)
     }
+
+    @Test("HCFleetLifecyclePlanner emits strictly monotonic rev and eventTs on foreign, duplicate, disabled, and idle ends")
+    func lifecyclePlannerEndStatesAreStrictlyMonotonicAgainstIdleZeroTimestamp() {
+        let idleZero = HCFleetState(rev: 0, eventTs: 0, redacted: false)
+        let foreign = HCFleetExistingActivity(
+            activityId: "act-foreign",
+            accountHash: "other-account",
+            bindingTag: "other-binding",
+            fleetInstanceId: "inst-foreign",
+            privacyEpoch: 1,
+            startAttemptId: "attempt-1",
+            lastRev: 12,
+            lastEventTs: 1_766_880_500,
+            isStale: false
+        )
+        let primary = HCFleetExistingActivity(
+            activityId: "act-primary",
+            accountHash: "acc-1",
+            bindingTag: "bind-1",
+            fleetInstanceId: "inst-1",
+            privacyEpoch: 2,
+            startAttemptId: "attempt-1",
+            lastRev: 9,
+            lastEventTs: 1_766_880_400,
+            isStale: false
+        )
+        let duplicate = HCFleetExistingActivity(
+            activityId: "act-dup",
+            accountHash: "acc-1",
+            bindingTag: "bind-1",
+            fleetInstanceId: "inst-1",
+            privacyEpoch: 2,
+            startAttemptId: "attempt-1",
+            lastRev: 7,
+            lastEventTs: 1_766_880_300,
+            isStale: false
+        )
+
+        let planDisabled = HCFleetLifecyclePlanner.plan(
+            existingActivities: [foreign, primary, duplicate],
+            expectedAccountHash: "acc-1",
+            expectedBindingTag: "bind-1",
+            minAllowedPrivacyEpoch: 2,
+            authoritativeInstanceId: "inst-1",
+            authoritativeState: .idle,
+            desiredContentState: idleZero,
+            isLiveActivityEnabled: false,
+            isForeground: true,
+            isTransientlyDisconnected: false
+        )
+        let endedById: [String: HCFleetState] = Dictionary(
+            planDisabled.actions.compactMap { action in
+                if case let .end(id, state, _) = action { return (id, state) }
+                return nil
+            },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        #expect(endedById.count == 3)
+        #expect(endedById["act-foreign"]?.rev == 13)
+        #expect(endedById["act-foreign"]?.eventTs == 1_766_880_501)
+        #expect(endedById["act-dup"]?.rev == 8)
+        #expect(endedById["act-dup"]?.eventTs == 1_766_880_301)
+        #expect(endedById["act-primary"]?.rev == 10)
+        #expect(endedById["act-primary"]?.eventTs == 1_766_880_401)
+    }
 }

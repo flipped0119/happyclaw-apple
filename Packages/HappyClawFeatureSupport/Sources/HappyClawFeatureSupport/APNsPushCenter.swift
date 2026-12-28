@@ -466,11 +466,12 @@ public final class APNsPushCenter: NSObject {
 
     nonisolated private static func firstPayloadInt(in userInfo: [AnyHashable: Any], keys: [String]) -> Int? {
         for key in keys {
+            if let numVal = userInfo[key] as? NSNumber {
+                guard CFGetTypeID(numVal) != CFBooleanGetTypeID() else { continue }
+                return numVal.intValue
+            }
             if let intVal = userInfo[key] as? Int {
                 return intVal
-            }
-            if let numVal = userInfo[key] as? NSNumber {
-                return numVal.intValue
             }
             if let strVal = trimmedString(userInfo[key]), let parsed = Int(strVal) {
                 return parsed

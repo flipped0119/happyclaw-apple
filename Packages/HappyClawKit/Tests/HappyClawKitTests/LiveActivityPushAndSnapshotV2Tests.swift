@@ -618,4 +618,57 @@ struct LiveActivityPushAndSnapshotV2Tests {
         #expect(callbacks.first?.1 == tokenHex)
         #expect(callbacks.first?.2 == "reg-post-42")
     }
+
+    @Test("HappyClawAPIClient retains pending ordinary APNs token on transient 500 failure and re-registers on controlled rebind")
+    func pendingOrdinaryAPNsTokenRetainedOnTransientFailureAndReRegisteredAfterControlledRebind() async throws {
+        let baseURL = try #require(URL(string: "https://claw.example.com"))
+        let failFirst = LockedBox<Bool>(true)
+        let seenBindingIds = LockedBox<[String]>([])
+        let transport = StubHTTPTransport { req in
+            if let body = req.httpBody,
+               let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+               let bid = json["binding_id"] as? String {
+                seenBindingIds.withLock { $0.append(bid) }
+            }
+            if failFirst.withLock({ let was = $0; $0 = false; return was }) {
+                return StubHTTPTransport.response(for: req, status: 500, body: #"{"error":"temp"}"#)
+            }
+            return StubHTTPTransport.response(
+                for: req,
+                body: #"{"success":true,"configured":true,"mode":"direct","registration_id":"reg-retry-ok"}"#
+            )
+        }
+        let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok", transport: transport)
+        let tokenHex = String(repeating: "ef", count: 32)
+        // Queue while unresolved.
+        let deferred = await client.registerAPNsDeviceToken(tokenHex, bundleId: "io.happyclaw", environment: "production")
+        #expect(deferred.deferredPendingModeResolution)
+
+        let id1 = APNsDeviceIdentity(
+            deviceId: "dev-1", deviceSecret: validSecret, bindingId: "bind-epoch-1",
+            bindingTag: APNsIdentityHashing.bindingTag(for: "bind-epoch-1"),
+            accountHash: APNsIdentityHashing.accountHash(normalizedServerURL: "https://claw.example.com", userId: "u1"),
+            bindingEpoch: 1, serverGeneration: 1
+        )
+        // First flush hits 500: pending token MUST be retained for subsequent retry.
+        let firstAttempt = await client.setAPNsRegistrationModeAndFlushPending(.bound(id1))
+        #expect(firstAttempt?.serverAccepted == false)
+        #expect(await client.pendingOrdinaryAPNsRegistration()?.deviceTokenHex == tokenHex)
+
+        // Retry succeeds.
+        let secondAttempt = await client.setAPNsRegistrationModeAndFlushPending(.bound(id1))
+        #expect(secondAttempt?.serverAccepted == true)
+        #expect(await client.pendingOrdinaryAPNsRegistration() == nil)
+
+        // Controlled rebind to id2: reRegisterLastOrdinaryAPNsTokenIfAvailable submits under bind-epoch-2.
+        let id2 = APNsDeviceIdentity(
+            deviceId: "dev-1", deviceSecret: validSecret, bindingId: "bind-epoch-2",
+            bindingTag: APNsIdentityHashing.bindingTag(for: "bind-epoch-2"),
+            accountHash: id1.accountHash, bindingEpoch: 2, serverGeneration: 1
+        )
+        await client.setAPNsRegistrationMode(.bound(id2))
+        let rebindReg = await client.reRegisterLastOrdinaryAPNsTokenIfAvailable()
+        #expect(rebindReg?.serverAccepted == true)
+        #expect(seenBindingIds.withLock { $0 } == ["bind-epoch-1", "bind-epoch-1", "bind-epoch-2"])
+    }
 }

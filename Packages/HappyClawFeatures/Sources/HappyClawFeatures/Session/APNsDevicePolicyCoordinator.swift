@@ -36,8 +36,8 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
 
     @ObservationIgnored private weak var session: AccountSession?
     @ObservationIgnored private let bindingStore: any APNsBindingRecordStoring
-    @ObservationIgnored private let transportProvider: MutableDeviceBindingSnapshotProvider?
-    @ObservationIgnored private let expectedSessionGeneration: UInt64
+    @ObservationIgnored let transportProvider: MutableDeviceBindingSnapshotProvider?
+    @ObservationIgnored let expectedSessionGeneration: UInt64
     @ObservationIgnored let appLock: AppLockCoordinator
     @ObservationIgnored private let preferences: PreferencesStore?
     @ObservationIgnored public let privacyGateCache: HCFleetLocalPrivacyGateCache
@@ -51,7 +51,8 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
     @ObservationIgnored private var inFlightPendingFlushTask: Task<APNsRegistrationResult?, Never>?
     @ObservationIgnored private var inFlightPendingFlushToken: String?
     @ObservationIgnored var isPreparedForClose: Bool = false
-    @ObservationIgnored private var lastReconnectedBindingId: String?
+    @ObservationIgnored var lastReconnectedBindingId: String?
+    @ObservationIgnored var pendingWebSocketRebindId: String?
     @ObservationIgnored var activeActivationTask: Task<Void, Never>?
     @ObservationIgnored var foregroundPresenceTask: Task<Void, Never>?
     var associatedSession: AccountSession? { session }
@@ -326,10 +327,10 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
         if wroteGate, let session, !session.isClosed {
             SystemIntegrationCoordinator.publishSystemSnapshot(
                 for: session.store, appLock: appLock,
-                snapshotStoreProvider: snapshotStoreProvider, reloadWidgetTimelines: reloadWidgetTimelines
+                snapshotStoreProvider: snapshotStoreProvider, reloadWidgetTimelines: { self.triggerWidgetReload() }
             )
         } else {
-            reloadWidgetTimelines?()
+            triggerWidgetReload()
         }
     }
 
@@ -492,7 +493,8 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
             observeGlobalHidePreview(response.policy.globalHidePreview, reportsPreviewPolicy: true, startedEpoch: startedEpoch)
             return response
         } catch let error as HappyClawAPIError {
-            if allowRebindRetry, Self.isRebindRequired(error) {
+            if allowRebindRetry,
+               Self.isRebindRequired(error) || (record.bindingId == nil && Self.isStaleBindingEpoch(error)) {
                 let minNext = Self.extractMinNextEpoch(from: error) ?? (record.bindingEpoch + 1)
                 record.bindingEpoch = max(record.bindingEpoch + 1, minNext)
                 record.serverGeneration = nil
@@ -624,7 +626,9 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
         if let identity = currentBindingIdentity {
             let baseURL = await client.baseURL
             installTransportSnapshot(for: identity, baseURL: baseURL, session: session)
-            await client.setAPNsRegistrationMode(.bound(identity))
+            await transitionAPNsModeAndFlush(client: client, mode: .bound(identity), bindingId: identity.bindingId)
+            await reRegisterOrdinaryAPNsAfterControlledRebind(client: client)
+            await session.liveActivityCoordinator?.handlePolicyOrPreferenceChange()
         }
         return true
     }
@@ -641,21 +645,6 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
     private func persistCurrentMinAllowedEpochToKeychain() {
         updatePersistedBindingRecord {
             $0.minAllowedPrivacyEpoch = min(max(localMinAllowedPrivacyEpoch, HCFleetLocalPrivacyGate.minPrivacyEpoch), HCFleetLocalPrivacyGate.maxPrivacyEpoch)
-        }
-    }
-
-    private func installTransportSnapshot(for identity: APNsDeviceIdentity, baseURL: URL, session: AccountSession) {
-        guard let transportProvider else { return }
-        let snapshot = DeviceBindingTransportSnapshot(
-            sessionGeneration: expectedSessionGeneration, authorizedBaseURL: baseURL,
-            deviceId: identity.deviceId, deviceSecret: identity.deviceSecret, bindingId: identity.bindingId
-        )
-        if transportProvider.install(snapshot), session.store.wsConnected, lastReconnectedBindingId != identity.bindingId, let wsClient = session.wsClient {
-            lastReconnectedBindingId = identity.bindingId
-            session.taskScope.spawnKeyed("apns.ws.rebind") {
-                await wsClient.disconnect()
-                await wsClient.resume()
-            }
         }
     }
 
@@ -720,26 +709,30 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
         }
     }
 
+    private func triggerWidgetReload() {
+        if let reloadWidgetTimelines { reloadWidgetTimelines() } else { SystemIntegrationCoordinator.reloadAllWidgetTimelines() }
+    }
+
     private func persistPrivacyGateAndSnapshot(tightening: Bool) {
         if tightening {
             let wroteGate = writeRedactedGateOrUnlink()
             if wroteGate, let session, !session.isClosed {
                 SystemIntegrationCoordinator.publishSystemSnapshot(
                     for: session.store, appLock: appLock,
-                    snapshotStoreProvider: snapshotStoreProvider, reloadWidgetTimelines: reloadWidgetTimelines
+                    snapshotStoreProvider: snapshotStoreProvider, reloadWidgetTimelines: { self.triggerWidgetReload() }
                 )
             } else {
-                reloadWidgetTimelines?()
+                triggerWidgetReload()
             }
         } else {
             if let session, !session.isClosed {
                 SystemIntegrationCoordinator.publishSystemSnapshot(
                     for: session.store, appLock: appLock,
-                    snapshotStoreProvider: snapshotStoreProvider, reloadWidgetTimelines: nil
+                    snapshotStoreProvider: snapshotStoreProvider, reloadWidgetTimelines: {}
                 )
             }
             _ = writeCurrentPrivacyGate()
-            reloadWidgetTimelines?()
+            triggerWidgetReload()
         }
     }
 

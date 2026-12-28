@@ -62,6 +62,12 @@ public extension HappyClawAPIClient {
                 identity: nil
             )
         case let .bound(identity):
+            lastOrdinaryAPNsRegistrationAttempt = PendingOrdinaryAPNsRegistration(
+                deviceTokenHex: deviceTokenHex,
+                bundleId: bundleId,
+                environment: environment,
+                platform: platform
+            )
             return await sendAPNsRegisterRequest(
                 deviceTokenHex: deviceTokenHex,
                 bundleId: bundleId,
@@ -168,6 +174,62 @@ public extension HappyClawAPIClient {
 
     func boundOrdinaryAPNsRegistrationIds(forBindingId bindingId: String) -> [String: String] {
         boundOrdinaryAPNsRegistrationIds[bindingId] ?? [:]
+    }
+
+    /// Re-registers the session's last ordinary APNs token under the current `.bound(identity)` mode
+    /// after a controlled rebind creates a new `bindingId` and wipes server-side token rows (RFC-0002 §2.3).
+    func reRegisterLastOrdinaryAPNsTokenIfAvailable() async -> APNsRegistrationResult? {
+        guard case .bound = currentAPNsRegistrationMode(),
+              let last = lastOrdinaryAPNsRegistrationAttempt else { return nil }
+        return await registerAPNsDeviceTokenAccordingToMode(
+            last.deviceTokenHex,
+            bundleId: last.bundleId,
+            environment: last.environment,
+            platform: last.platform
+        )
+    }
+
+    internal func runSingleFlightAPNsFlush() async -> APNsRegistrationResult? {
+        let task = Task<APNsRegistrationResult?, Never> { [self] in
+            var lastResult: APNsRegistrationResult?
+            while let pending = self.takePendingOrdinaryAPNsRegistrationIfFlushable() {
+                let result = await self.registerAPNsDeviceTokenAccordingToMode(
+                    pending.deviceTokenHex, bundleId: pending.bundleId, environment: pending.environment, platform: pending.platform
+                )
+                lastResult = result
+                if !result.serverAccepted {
+                    self.restorePendingOrdinaryAPNsRegistrationIfEmpty(pending)
+                    break
+                }
+            }
+            return lastResult
+        }
+        inFlightAPNsFlushTask = task
+        let outcome = await task.value
+        inFlightAPNsFlushTask = nil
+        return outcome
+    }
+
+    private func takePendingOrdinaryAPNsRegistrationIfFlushable() -> PendingOrdinaryAPNsRegistration? {
+        switch apnsRegistrationMode {
+        case .legacyConfirmed, .bound:
+            guard let pending = pendingOrdinaryAPNsToken else { return nil }
+            pendingOrdinaryAPNsToken = nil
+            return pending
+        case .unresolved, .revoked:
+            return nil
+        }
+    }
+
+    private func restorePendingOrdinaryAPNsRegistrationIfEmpty(_ pending: PendingOrdinaryAPNsRegistration) {
+        switch apnsRegistrationMode {
+        case .legacyConfirmed, .bound:
+            if pendingOrdinaryAPNsToken == nil {
+                pendingOrdinaryAPNsToken = pending
+            }
+        case .unresolved, .revoked:
+            break
+        }
     }
 
     private func recordBoundOrdinaryAPNsRegistration(

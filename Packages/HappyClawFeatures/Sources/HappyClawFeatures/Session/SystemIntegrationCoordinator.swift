@@ -451,6 +451,10 @@ enum SystemIntegrationCoordinator {
         return changed
     }
 
+    static func reloadAllWidgetTimelines() {
+        defaultReloadWidgetTimelines(kinds: [statusWidgetKind, activityWidgetKind])
+    }
+
     private static func defaultReloadWidgetTimelines(kinds: Set<String>) {
         #if canImport(UIKit) && canImport(WidgetKit)
         for kind in kinds {

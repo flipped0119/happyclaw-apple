@@ -175,12 +175,14 @@ struct SystemIntegrationCoordinatorTests {
         store.sharedData.workItemsStore.applyOverview([
             WorkItem(id: "review", title: "Review", status: "open", workspaceJid: "web:home", stage: "approval")
         ])
+        SystemIntegrationCoordinator.noteStatusFreshness(for: store, at: store.now())
         SystemIntegrationCoordinator.publishSystemSnapshot(
             for: store, appLock: lock, snapshotStoreProvider: { snapshots }, reloadWidgetTimelines: reload
         )
         let active = try snapshots.read()
         #expect(reloads.count == 1)
         #expect(active.updatedAt != .distantPast)
+        #expect(active.statusUpdatedAt == active.updatedAt)
         #expect(active.running == 1)
         #expect(active.pending == 1)
         #expect(!active.redactWhenLocked)
@@ -198,6 +200,7 @@ struct SystemIntegrationCoordinatorTests {
         let redacted = try snapshots.read()
         #expect(reloads.count == 2)
         #expect(redacted.redactWhenLocked)
+        #expect(redacted.updatedAt == active.updatedAt)
         #expect(redacted.recent.isEmpty)
         #expect(redacted.running == active.running)
         #expect(redacted.pending == active.pending)

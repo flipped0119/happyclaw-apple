@@ -79,11 +79,12 @@ public actor HappyClawAPIClient {
     let transport: any HTTPTransport
     let decoder: JSONDecoder
     private let enableResponseCache: Bool
-    private var apnsRegistrationMode: APNsRegistrationMode = .unresolved
-    private var pendingOrdinaryAPNsToken: PendingOrdinaryAPNsRegistration?
-    private var inFlightAPNsFlushTask: Task<APNsRegistrationResult?, Never>?
+    var apnsRegistrationMode: APNsRegistrationMode = .unresolved
+    var pendingOrdinaryAPNsToken: PendingOrdinaryAPNsRegistration?
+    var inFlightAPNsFlushTask: Task<APNsRegistrationResult?, Never>?
     private var apnsModeGeneration: UInt64 = 0
     var boundOrdinaryAPNsRegistrationIds: [String: [String: String]] = [:]
+    var lastOrdinaryAPNsRegistrationAttempt: PendingOrdinaryAPNsRegistration?
     var onBoundOrdinaryAPNsRegistered: (@Sendable (_ bindingId: String, _ deviceTokenHex: String, _ registrationId: String) -> Void)?
     let pendingCacheInvalidations = PendingCacheInvalidationQueue()
     private var cacheGeneration: UInt64 = 0
@@ -175,35 +176,6 @@ public actor HappyClawAPIClient {
     public func awaitInFlightOrdinaryAPNsFlush() async -> APNsRegistrationResult? {
         guard let existing = inFlightAPNsFlushTask else { return nil }
         return await existing.value
-    }
-
-    private func runSingleFlightAPNsFlush() async -> APNsRegistrationResult? {
-        let task = Task<APNsRegistrationResult?, Never> { [self] in
-            var lastResult: APNsRegistrationResult?
-            while let pending = self.takePendingOrdinaryAPNsRegistrationIfFlushable() {
-                let result = await self.registerAPNsDeviceTokenAccordingToMode(
-                    pending.deviceTokenHex, bundleId: pending.bundleId, environment: pending.environment, platform: pending.platform
-                )
-                lastResult = result
-                if !result.serverAccepted { break }
-            }
-            return lastResult
-        }
-        inFlightAPNsFlushTask = task
-        let outcome = await task.value
-        inFlightAPNsFlushTask = nil
-        return outcome
-    }
-
-    private func takePendingOrdinaryAPNsRegistrationIfFlushable() -> PendingOrdinaryAPNsRegistration? {
-        switch apnsRegistrationMode {
-        case .legacyConfirmed, .bound:
-            guard let pending = pendingOrdinaryAPNsToken else { return nil }
-            pendingOrdinaryAPNsToken = nil
-            return pending
-        case .unresolved, .revoked:
-            return nil
-        }
     }
 
     public func setSessionToken(_ token: String?) {

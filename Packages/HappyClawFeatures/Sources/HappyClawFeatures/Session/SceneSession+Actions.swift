@@ -407,7 +407,7 @@ extension SceneSession {
                 composerText = prompt
                 isSwitchingSessionDraft = false
                 newSessionWorkspaceJid = ws.jid
-                backing.showToast("请确认创建新会话；提示词已填入草稿")
+                backing.showToast(prompt.isEmpty ? "请确认创建新会话" : "请确认创建新会话；提示词已填入草稿")
                 return true
             }
             if newSession {

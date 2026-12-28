@@ -216,9 +216,20 @@ actor HCActivityKitExecutor {
             if let endCmd = pendingEnds.removeValue(forKey: activityID) {
                 pendingUpdates.removeValue(forKey: activityID)
                 if let activity = Self.resolveActivityNonisolated(id: activityID) {
-                    let content = ActivityContent(state: endCmd.state, staleDate: nil)
+                    let current = activity.content.state
+                    let nowFloor: Int64 = endCmd.immediate ? Int64(Date().timeIntervalSince1970) : 0
+                    let clampedEventTs = max(endCmd.state.eventTs, max(current.eventTs + 1, nowFloor))
+                    let clampedRev = max(endCmd.state.rev, current.rev + 1)
+                    let clampedState = HCFleetState(
+                        v: endCmd.state.v, rev: clampedRev, eventTs: clampedEventTs,
+                        needsYou: endCmd.state.needsYou, working: endCmd.state.working,
+                        failed: endCmd.state.failed, done: endCmd.state.done,
+                        redacted: endCmd.state.redacted, items: endCmd.state.items,
+                        avatarLook: endCmd.state.avatarLook
+                    )
+                    let content = ActivityContent(state: clampedState, staleDate: nil)
                     let policy: ActivityUIDismissalPolicy = endCmd.immediate ? .immediate : (endCmd.dismissalDate.map { .after($0) } ?? .default)
-                    let ts = Date(timeIntervalSince1970: TimeInterval(max(0, endCmd.state.eventTs)))
+                    let ts = Date(timeIntervalSince1970: TimeInterval(max(1, clampedEventTs)))
                     await activity.end(content, dismissalPolicy: policy, timestamp: ts)
                 }
                 recordEnded(activityID: activityID)
@@ -268,7 +279,7 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
     private var isClosing: Bool = false
     private var primaryActivityID: String?
     private var currentFleetInstanceID: String?
-    private var lastSubmittedStartTokenHex: String?
+    private var lastSubmittedStartToken: (bindingId: String, tokenHex: String)?
     private var lastActivityPushTokenByID: [String: String] = [:]
     private var lastReconcileAt: Date?
     private var lastStatusMessage: String?
@@ -294,7 +305,7 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
             isFeatureEnabled: preferences?.liveActivitiesEnabled ?? true,
             activeActivityCount: cachedRuntimeSummary.activeActivityCount,
             primaryActivityID: primaryActivityID, fleetInstanceID: currentFleetInstanceID,
-            hasPushToStartToken: lastSubmittedStartTokenHex != nil || cachedRuntimeSummary.hasPushToStartToken,
+            hasPushToStartToken: lastSubmittedStartToken != nil || cachedRuntimeSummary.hasPushToStartToken,
             hasActivityPushToken: !lastActivityPushTokenByID.isEmpty,
             lastReconcileAt: lastReconcileAt, lastStatusMessage: lastStatusMessage,
             activationState: policyCoordinator?.activationState ?? .created
@@ -349,6 +360,7 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
         if !(preferences?.liveActivitiesEnabled ?? true) {
             await executor.endAllActivitiesImmediate(redactedState: HCFleetState(rev: 0, eventTs: Int64(now().timeIntervalSince1970), redacted: true))
             await sendDeviceTokenDelete(reason: .disabled)
+            lastSubmittedStartToken = nil
             primaryActivityID = nil
             currentFleetInstanceID = nil
             lastStatusMessage = "已关闭灵动岛实时活动"
@@ -363,6 +375,7 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
                 await executor.enqueueEnd(activityID: item.activityId, state: endState, immediate: true)
             }
         }
+        await ensurePushToStartTokenUploadedIfNeeded()
         await reconcileWithServer()
     }
 
@@ -378,6 +391,7 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
         await executor.endAllActivitiesImmediate(redactedState: HCFleetState(rev: 0, eventTs: Int64(now().timeIntervalSince1970), redacted: true))
         primaryActivityID = nil
         currentFleetInstanceID = nil
+        lastSubmittedStartToken = nil
         lastActivityPushTokenByID.removeAll()
         await refreshCachedRuntimeSummary()
     }
@@ -407,6 +421,9 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
         let capturedGen = generation
         let authEnabled = await executor.areActivitiesEnabled()
         let isEnabled = (preferences?.liveActivitiesEnabled ?? true) && authEnabled
+        if isEnabled {
+            await ensurePushToStartTokenUploadedIfNeeded()
+        }
 
         for attempt in 1...Self.maxReconcileAttempts {
             guard !isClosing, generation == capturedGen, !session.isClosed else { return }
@@ -566,10 +583,21 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
         ))
     }
 
+    private func ensurePushToStartTokenUploadedIfNeeded() async {
+        guard !isClosing, (preferences?.liveActivitiesEnabled ?? true),
+              let hex = await executor.currentPushToStartTokenHex(), !hex.isEmpty else { return }
+        await uploadPushToStartToken(hex)
+    }
+
     private func uploadPushToStartToken(_ tokenHex: String) async {
-        guard !isClosing, !tokenHex.isEmpty, tokenHex != lastSubmittedStartTokenHex,
+        guard !isClosing, !tokenHex.isEmpty,
               let session, !session.isClosed, let client = session.apiClient,
               let policyCoordinator, let identity = policyCoordinator.currentBindingIdentity else { return }
+        if let submitted = lastSubmittedStartToken,
+           submitted.bindingId == identity.bindingId,
+           submitted.tokenHex == tokenHex {
+            return
+        }
         var nextSeq = 1
         policyCoordinator.updatePersistedBindingRecord { record in
             record.startTokenOpSeq += 1
@@ -582,7 +610,7 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
                 bundleId: Bundle.main.bundleIdentifier, environment: Self.currentAPNsEnvironment
             ))
             guard !isClosing else { return }
-            lastSubmittedStartTokenHex = tokenHex
+            lastSubmittedStartToken = (bindingId: identity.bindingId, tokenHex: tokenHex)
             policyCoordinator.updateBindingTokenRevision(resp.bindingTokenRevision)
         } catch {
             lastStatusMessage = "上报灵动岛启动令牌失败：\(error.localizedDescription)"

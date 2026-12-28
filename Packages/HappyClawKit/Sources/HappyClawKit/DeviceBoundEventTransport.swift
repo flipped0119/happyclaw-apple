@@ -37,16 +37,25 @@ public final class MutableDeviceBindingSnapshotProvider: DeviceBindingSnapshotPr
     private struct Storage: Sendable {
         var generation: UInt64
         var snapshot: DeviceBindingTransportSnapshot?
+        var lastHandshakeBindingId: String?
     }
 
     private let state: OSAllocatedUnfairLock<Storage>
 
     public init(initialGeneration: UInt64 = 1, snapshot: DeviceBindingTransportSnapshot? = nil) {
-        self.state = OSAllocatedUnfairLock(initialState: Storage(generation: initialGeneration, snapshot: snapshot))
+        self.state = OSAllocatedUnfairLock(initialState: Storage(generation: initialGeneration, snapshot: snapshot, lastHandshakeBindingId: nil))
     }
 
     public var currentGeneration: UInt64 {
         state.withLock { $0.generation }
+    }
+
+    public var lastHandshakeBindingId: String? {
+        state.withLock { $0.lastHandshakeBindingId }
+    }
+
+    public func recordHandshakeBindingId(_ bindingId: String?) {
+        state.withLock { $0.lastHandshakeBindingId = bindingId }
     }
 
     public func currentBindingSnapshot() -> DeviceBindingTransportSnapshot? {
@@ -72,7 +81,10 @@ public final class MutableDeviceBindingSnapshotProvider: DeviceBindingSnapshotPr
 
     /// Clears the current binding snapshot without changing the generation.
     public func clearSnapshot() {
-        state.withLock { $0.snapshot = nil }
+        state.withLock {
+            $0.snapshot = nil
+            $0.lastHandshakeBindingId = nil
+        }
     }
 
     /// Advances the session generation and clears any previous binding snapshot, immediately
@@ -82,6 +94,7 @@ public final class MutableDeviceBindingSnapshotProvider: DeviceBindingSnapshotPr
         state.withLock { storage in
             storage.generation &+= 1
             storage.snapshot = nil
+            storage.lastHandshakeBindingId = nil
             return storage.generation
         }
     }
@@ -150,7 +163,13 @@ public struct DeviceBoundEventTransport: EventTransport, Sendable {
     }
 
     public func connect(request: URLRequest) -> any EventTransportConnection {
-        base.connect(request: decoratedRequest(for: request))
+        let decorated = decoratedRequest(for: request)
+        if let mutable = provider as? MutableDeviceBindingSnapshotProvider {
+            mutable.recordHandshakeBindingId(
+                decorated.value(forHTTPHeaderField: HCDeviceSecretRedirectPolicy.bindingIdHeader)
+            )
+        }
+        return base.connect(request: decorated)
     }
 }
 
