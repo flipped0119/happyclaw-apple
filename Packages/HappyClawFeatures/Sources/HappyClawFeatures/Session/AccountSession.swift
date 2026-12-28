@@ -58,6 +58,12 @@ public final class AccountSession: Identifiable {
     @ObservationIgnored public var syncCoordinator: (any AccountSessionSyncCoordinatorHook)?
     /// Account-scoped auth & AppLock controller mounted by `#98`.
     @ObservationIgnored public var authController: (any AccountSessionAuthControllerHook)?
+    /// Account-scoped Fleet Live Activity coordinator mounted by RFC-0002.
+    @ObservationIgnored public var liveActivityCoordinator: (any AccountSessionLiveActivityHook)?
+    /// Account-scoped APNs device-binding & privacy policy coordinator mounted by RFC-0002.
+    @ObservationIgnored public var devicePolicyCoordinator: (any AccountSessionDevicePolicyHook)?
+    /// Optional auth-readiness observer invoked when this session becomes authenticated and live.
+    @ObservationIgnored public var onAuthenticatedReady: AccountSessionAuthReadinessHandler?
 
     /// Concrete `EventRouter` instance mounted on this session (`#111`).
     @ObservationIgnored public let mountedEventRouter: EventRouter
@@ -224,10 +230,14 @@ public final class AccountSession: Identifiable {
     /// (zero `.id` view-tree remounts during cold launch — RFC-0001 Amendment 1 §3 / 6.10).
     public func markLive(serverURL: String? = nil, username: String? = nil) {
         guard !isClosed else { return }
+        let wasRestoring = (state == .restoring)
         if let serverURL, !serverURL.isEmpty { self.serverURL = serverURL }
         if let username, !username.isEmpty { self.username = username }
         rebindWorkspacePreferences()
         state = .live
+        if wasRestoring || devicePolicyCoordinator?.activationState == .created {
+            notifyAuthenticatedReady(reason: .restoredLive)
+        }
     }
 
     func rebindWorkspacePreferences(userId: String? = nil) {
@@ -244,6 +254,26 @@ public final class AccountSession: Identifiable {
     public func markLocked() {
         guard !isClosed else { return }
         state = .locked
+    }
+
+    /// Notifies registered auth-readiness observers once this session is authenticated and live.
+    public func notifyAuthenticatedReady(
+        reason: AccountSessionAuthReadinessReason,
+        userID: String? = nil
+    ) {
+        guard !isClosed else { return }
+        let resolvedServer = serverURL.isEmpty ? store.serverURLString : serverURL
+        let resolvedUser = username ?? store.currentUser?.username
+        let resolvedUserID = userID ?? store.currentUser?.id ?? store.sharedData.cachedAccountUserId
+        let event = AccountSessionAuthReadinessEvent(
+            sessionID: id,
+            serverURL: resolvedServer,
+            userID: resolvedUserID,
+            username: resolvedUser,
+            reason: reason,
+            isEphemeral: isEphemeral
+        )
+        onAuthenticatedReady?(event)
     }
 
     /// Forwards an app-level phase transition from `SceneRegistry` to the active sync controller.
@@ -286,6 +316,7 @@ public final class AccountSession: Identifiable {
         let mountedSync = syncCoordinator
         let mountedAuth = authController
         self.mountedEventRouter.beginStopping()
+        let liveActivityTeardown = prepareLiveActivityTeardown(reason: reason)
         localStore = nil
         eventRouter = nil
         syncCoordinator = nil
@@ -318,6 +349,7 @@ public final class AccountSession: Identifiable {
             await mountedSync?.stop()
             await routerHook?.stop()
             await mountedAuth?.stop()
+            await liveActivityTeardown.finishAfterScopeDrain(fallbackClient: teardown.oldClient)
             await teardown.finishNetworkRevocation()
             if let mountedLocalStore, !mountedLocalStore.isClosed, let endReason = reason.localStoreEndReason {
                 do {

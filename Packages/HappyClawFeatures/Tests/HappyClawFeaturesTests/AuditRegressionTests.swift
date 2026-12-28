@@ -244,6 +244,7 @@ struct AuditRegressionTests {
     @Test("Signout unregisters APNs using the old client before logout")
     func unregisterPush() async {
         let store = makeStore()
+        await store.apiClient?.setAPNsRegistrationMode(.legacyConfirmed)
         let requests = AuditRequests()
         transport.statusBodyHandler = { request in
             await requests.record(request)

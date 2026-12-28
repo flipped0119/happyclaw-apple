@@ -26,8 +26,8 @@ class AuditRegressionTest
     assert(value.include?(expected), "Missing #{expected.inspect}")
   end
 
-  def refute(condition)
-    assert(!condition, 'Expected false')
+  def refute(condition, message = 'Expected false')
+    assert(!condition, message)
   end
 
   def refute_empty(value)
@@ -73,7 +73,37 @@ class AuditRegressionTest
     assert_equal './.github/workflows/ios-ci.yml', jobs.dig('tests', 'uses')
     assert_equal true, jobs.dig('tests', 'with', 'full')
     assert_includes jobs.dig('tests', 'if'), "needs.resolve.outputs.tested != 'true'"
-    assert_includes jobs.dig('mark-tested', 'steps', 0, 'run'), 'context="Release tests"'
+    %w[targets system_extensions apns icloud_kvs time_sensitive mac_apns].each do |cap_input|
+      assert(jobs.dig('tests', 'with').key?(cap_input), "release.yml tests job must propagate #{cap_input}")
+    end
+    assert_equal %w[auto on off], on_block.dig('workflow_dispatch', 'inputs', 'system_extensions', 'options')
+
+    mark_tested_if = jobs.dig('mark-tested', 'if').to_s
+    assert_includes mark_tested_if, '!inputs.skip_tests'
+    assert_includes mark_tested_if, 'needs.tests.outputs.verified_targets'
+    assert_includes mark_tested_if, 'needs.tests.outputs.executed_fingerprint'
+    mark_tested_run = jobs.dig('mark-tested', 'steps', 0, 'run').to_s
+    assert_includes mark_tested_run, 'targets=(ios|macos|both),ext=[YN],apns=[YN],icloud=[YN],ts=[YN],mac_apns=[YN]'
+    assert_includes mark_tested_run, 'context="$CONTEXT"'
+
+    # TestFlight must not run ci/generate_project.rb twice back-to-back, and must run post-export bidirectional audits.
+    tf_steps = jobs.dig('testflight', 'steps') || []
+    tf_gen_steps = tf_steps.select { |st| st['name'].to_s.include?('Generate Xcode project') || st['name'].to_s.include?('Regenerate Xcode project') }
+    assert_equal 1, tf_gen_steps.length
+    tf_audit = tf_steps.find { |st| st['name'].to_s.include?('Post-export bidirectional iOS IPA') }
+    assert(!tf_audit.nil?, 'testflight job must run post-export bidirectional iOS IPA audit')
+    assert_includes tf_audit['run'].to_s, 'NSSupportsLiveActivities'
+    assert_includes tf_audit['run'].to_s, 'HappyClawWidgets.appex'
+    assert_includes tf_audit['run'].to_s, 'HappyClawShare.appex'
+    assert_includes tf_audit['run'].to_s, 'com.apple.developer.usernotifications.time-sensitive'
+
+    mac_tf_steps = jobs.dig('mac-testflight', 'steps') || []
+    mac_cap_step = mac_tf_steps.find { |st| st['run'].to_s.include?('ensure_apple_capabilities.rb --platform macos') }
+    assert(!mac_cap_step.nil?, 'mac-testflight job must provision macOS capabilities via --platform macos')
+    mac_pkg_audit = mac_tf_steps.find { |st| st['name'].to_s.include?('Post-export bidirectional macOS PKG') }
+    assert(!mac_pkg_audit.nil?, 'mac-testflight job must run post-export bidirectional macOS PKG audit')
+    assert_includes mac_pkg_audit['run'].to_s, 'pkgutil --expand-full'
+    assert_includes mac_pkg_audit['run'].to_s, 'com.apple.developer.aps-environment'
     %w[testflight macos].each do |job|
       assert_includes jobs.dig(job, 'if'), "needs.tests.result == 'success' || needs.tests.result == 'skipped'"
       checkout = jobs.dig(job, 'steps').find { |st| st['name'] == 'Checkout' }
@@ -144,21 +174,49 @@ class AuditRegressionTest
     ios_plist = File.read(File.join(root, 'Apps/iOS/Info.plist'))
     assert_includes ios_plist, '<key>HappyClawICloudKVSEnabled</key>'
     assert_includes ios_plist, '<string>$(DEVELOPMENT_TEAM).$(HAPPYCLAW_BUNDLE_ID)</string>'
-    refute ios_plist.include?('HappyClawLiveActivitiesEnabled')
-    refute ios_plist.include?('NSSupportsLiveActivities')
+    assert_includes ios_plist, '<key>HappyClawLiveActivitiesEnabled</key>'
+    assert_includes ios_plist, '<string>$(HAPPYCLAW_LIVE_ACTIVITIES_ENABLED)</string>'
+    assert_includes ios_plist, '<key>HappyClawTimeSensitiveEnabled</key>'
+    assert_includes ios_plist, '<string>$(HAPPYCLAW_TIME_SENSITIVE_ENABLED)</string>'
+    refute ios_plist.include?('<key>NSSupportsLiveActivities</key>'),
+           'NSSupportsLiveActivities must be synthesized as native Boolean via INFOPLIST_KEY_NSSupportsLiveActivities, not <string> in Info.plist'
+    refute ios_plist.include?('<key>NSSupportsLiveActivitiesFrequentUpdates</key>'),
+           'NSSupportsLiveActivitiesFrequentUpdates must be synthesized as native Boolean via INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates, not <string> in Info.plist'
+    gen_script = File.read(File.join(root, 'ci/generate_project.rb'))
+    assert_includes gen_script, "INFOPLIST_KEY_NSSupportsLiveActivities"
+    assert_includes gen_script, "INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates"
+    assert_includes ios_plist, '<key>UIBackgroundModes</key>'
+    assert_includes ios_plist, '<string>remote-notification</string>'
     refute ios_plist.include?('HappyClawWatchEnabled')
 
     widget_plist = File.read(File.join(root, 'Apps/Widgets/Info.plist'))
     assert_includes widget_plist, '<string>$(HAPPYCLAW_SHARED_APP_GROUP)</string>'
 
     sys_ext = YAML.load_file(File.join(root, 'Apps/iOS/system-extensions.yml'))
+    assert([true, 'YES'].include?(sys_ext.dig('targets', 'HappyClaw', 'settings', 'base', 'HAPPYCLAW_LIVE_ACTIVITIES_ENABLED')),
+           'system-extensions.yml must enable HAPPYCLAW_LIVE_ACTIVITIES_ENABLED')
     assert_equal '$(HAPPYCLAW_APP_GROUP)', sys_ext.dig('targets', 'HappyClawWidgets', 'settings', 'base', 'HAPPYCLAW_SHARED_APP_GROUP')
+    widget_src_paths = (sys_ext.dig('targets', 'HappyClawWidgets', 'sources') || []).map { |s| s['path'] }
+    assert_includes widget_src_paths, '../Widgets/Sources'
+    assert_includes widget_src_paths, '../iOS/Shared'
+    refute (sys_ext.dig('targets', 'HappyClawWidgets', 'entitlements', 'properties') || {}).key?('keychain-access-groups')
 
     refute File.exist?(File.join(root, 'Apps/iOS/live-activities.yml'))
 
     macos_plist = File.read(File.join(root, 'Apps/macOS/Info.plist'))
     refute macos_plist.include?('HappyClawICloudKVSEnabled')
+    assert_includes macos_plist, '<key>HappyClawAPNsEnabled</key>'
+    assert_includes macos_plist, '<string>$(HAPPYCLAW_MAC_APNS_ENABLED)</string>'
     refute File.exist?(File.join(root, 'Apps/Widgets/HappyClawWidgets.entitlements'))
+
+    # ios-ci.yml must propagate all 5 capabilities without hardcoded blanking and use explicit YES extension check.
+    ui_env = ci_workflow.dig('jobs', 'ui-tests', 'env') || {}
+    refute ui_env['HAPPYCLAW_APNS'].to_s.empty?
+    refute ui_env['HAPPYCLAW_ICLOUD_KVS'].to_s.empty?
+    assert_includes ui_env['HAPPYCLAW_SYSTEM_EXTENSIONS'].to_s, "'NO'"
+    ui_run = (ui_steps.find { |st| st['run'].to_s.include?('ci/run_ios_smoke_and_audit.sh') } || {})['run'].to_s
+    assert_includes ui_run, '[[ "${HAPPYCLAW_SYSTEM_EXTENSIONS:-NO}" != "YES" ]]'
+    assert_includes ci_workflow.dig('jobs', 'build', 'if').to_s, "inputs.mac_apns == 'YES'"
   end
 
   # QA 2026-12-07：界面文案、无障碍与布局类问题，逻辑部分见 QA20261207Tests.swift。
@@ -277,7 +335,6 @@ class AuditRegressionTest
       deps = sys_ext.dig('targets', ext_name, 'dependencies').map { |d| d['package'] }.sort
       assert_equal(%w[HappyClawCore HappyClawKit], deps)
     end
-    refute File.exist?(File.join(root, 'Apps/Widgets/Sources/FleetDesignTokens.swift'))
 
     # 5. ios-ci.yml runs HappyClawDiagnostics tests and delegates UX guards to check_architecture_guards.sh.
     ci_raw = File.read(File.join(root, '.github/workflows/ios-ci.yml'))

@@ -128,19 +128,59 @@ enum AppLockSecurityBridge {
     }
 
     /// Builds a persistence-safe widget snapshot reflecting current App Lock state.
+    /// Redaction rewrites NEVER advance authentic `statusUpdatedAt` or `activityUpdatedAt` freshness
+    /// timestamps (RFC-0002 §4.1); they advance only `persistedAt` and `privacyGeneration`.
     static func makePersistedSnapshot(
         base: HCSystemSnapshot,
-        appLock: AppLockCoordinator
+        appLock: AppLockCoordinator,
+        now: Date = Date(),
+        privacyGeneration overrideGeneration: Int? = nil,
+        forcePrivacyPolicyRedaction: Bool = false
     ) -> HCSystemSnapshot {
-        let nowSnapshot = HCSystemSnapshot(
-            updatedAt: Date(),
+        let resolvedUpdatedAt: Date = {
+            if base.updatedAt != .distantPast {
+                return base.updatedAt
+            }
+            if let s = base.statusUpdatedAt, let a = base.activityUpdatedAt {
+                return s.timeIntervalSinceReferenceDate >= a.timeIntervalSinceReferenceDate ? s : a
+            }
+            return base.statusUpdatedAt ?? base.activityUpdatedAt ?? .distantPast
+        }()
+        let resolvedRedactionState: HCSystemSnapshotContent.RedactionState = {
+            if appLock.isLocked || appLock.isEnabled {
+                return .locked
+            }
+            if forcePrivacyPolicyRedaction {
+                return .privacyPolicy
+            }
+            return base.redactionState
+        }()
+        let shouldRedact = appLock.isLocked || appLock.isEnabled || resolvedRedactionState != .none
+        let prepared = HCSystemSnapshot(
+            schemaVersion: HCSystemSnapshot.currentSchemaVersion,
+            updatedAt: resolvedUpdatedAt,
+            statusUpdatedAt: base.statusUpdatedAt,
+            activityUpdatedAt: base.activityUpdatedAt,
+            persistedAt: now,
+            accountHash: base.accountHash,
+            bindingTag: base.bindingTag,
+            privacyGeneration: overrideGeneration ?? base.privacyGeneration,
+            connectionStatus: base.connectionStatus,
             running: base.running,
             pending: base.pending,
-            recent: base.recent
-        )
-        return nowSnapshot.redactedForPersistence(
-            isLocked: appLock.isLocked,
+            recent: shouldRedact ? [] : base.recent,
+            workspaces: shouldRedact ? [] : base.workspaces,
+            pendingItems: shouldRedact ? [] : base.pendingItems,
+            activeTasks: shouldRedact ? [] : base.activeTasks,
+            redactionState: resolvedRedactionState,
+            redactWhenLocked: shouldRedact,
             appLock: appLock.persistedLockState
+        )
+        return prepared.redactedForPersistence(
+            isLocked: appLock.isLocked,
+            appLock: appLock.persistedLockState,
+            persistedAt: now,
+            privacyGeneration: overrideGeneration ?? base.privacyGeneration
         )
     }
 
@@ -184,15 +224,23 @@ enum AppLockSecurityBridge {
         return store.keychain.readCredentials(authenticationContext: authenticationContext)
     }
 
-    /// Attaches a weak observer from `appLock` to `store` so lock/unlock/enable/disable transitions
-    /// update Keychain protection and widget snapshots locally without triggering any REST calls.
+    /// Attaches a weak observer from `appLock` to `store` enforcing the RFC-0002 §4.3 REST matrix:
+    /// - Locking, unlocking, or changing lock delay performs strictly local-only work (0 REST, 0 resync):
+    ///   updates Keychain protection, revokes active Live Activity instances into `privacy-gate.json`
+    ///   (unlinking on write failure), and republishes redacted/unredacted snapshots without faking freshness.
+    /// - Explicitly toggling App Lock on/off in Settings triggers at most 1 `PUT /device-policy`
+    ///   when an `APNsDevicePolicyCoordinator` is mounted.
     @discardableResult
     static func attach(
         store: AppStore,
         appLock: AppLockCoordinator = .shared,
         extensionStoreProvider: @escaping @Sendable () -> (any CredentialStoring)? = { KeychainStore.extensionStore() }
     ) -> UUID {
-        appLock.addStateChangeObserver { [weak store] coordinator in
+        var lastObservedEnabled = appLock.isEnabled
+        return appLock.addStateChangeObserver { [weak store] coordinator in
+            let enabledToggled = coordinator.isEnabled != lastObservedEnabled
+            lastObservedEnabled = coordinator.isEnabled
+
             guard let store, store.persistsSessionState else { return }
             let authContext = coordinator.lastAuthenticatedContext?.rawValue
             let isLiveConnected = if case .connected = store.connectionState { true } else { false }
@@ -236,7 +284,30 @@ enum AppLockSecurityBridge {
                     isAppLocked: false
                 )
             }
-            store.publishSystemSnapshot(appLock: coordinator)
+
+            if let policyCoordinator = store.accountSession?.devicePolicyCoordinator as? APNsDevicePolicyCoordinator {
+                if enabledToggled {
+                    // Explicit enable/disable switch toggle -> strict tighten/relax write order + <= 1 PUT.
+                    store.taskScope.spawnKeyed("applock.policy-toggle") {
+                        await policyCoordinator.handleAppLockToggle(
+                            enabled: coordinator.isEnabled,
+                            reason: "app_lock_toggle"
+                        )
+                    }
+                } else if coordinator.isLocked {
+                    // Lock transition -> 0 REST; locally tighten gate, revoke active islands, unlink on write failure.
+                    policyCoordinator.tightenPrivacyLocally(
+                        reason: "app_locked",
+                        bumpMinEpoch: false,
+                        additionalRevoked: []
+                    )
+                } else {
+                    // Unlock or lock-delay change -> strictly 0 REST, local snapshot refresh only.
+                    store.publishSystemSnapshot(appLock: coordinator)
+                }
+            } else {
+                store.publishSystemSnapshot(appLock: coordinator)
+            }
             // Cold-start case only: if protected Keychain credentials could not be read before
             // unlocking (no live client yet), resume restoration once using the freshly authenticated context.
             if !coordinator.isLocked,

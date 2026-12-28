@@ -15,7 +15,9 @@ struct SessionCloseTeardown {
     let oldSocket: HappyClawWebSocketClient?
     let oldClient: HappyClawAPIClient?
     let oldRegistration: Task<APNsRegistrationResult, Never>?
+    let oldRegistrationToken: String?
     let deviceTokens: Set<String>
+    let apnsTeardownContext: APNsSessionTeardownContext
     let revokeSession: Bool
     let reason: AccountCloseReason
 
@@ -37,30 +39,15 @@ struct SessionCloseTeardown {
 
     func finishNetworkRevocation() async {
         guard let oldClient else { return }
-        _ = await oldRegistration?.value
-        guard revokeSession else { return }
-        for token in deviceTokens {
-            do {
-                try await oldClient.unregisterAPNsDeviceToken(token)
-            } catch {
-                HCDiagnosticSink.record(
-                    category: .app,
-                    level: .warning,
-                    title: "APNs device token unregister failed during session close",
-                    detail: "reason=\(reason) error=\(error.localizedDescription)"
-                )
-            }
-        }
-        do {
-            try await oldClient.logout()
-        } catch {
-            HCDiagnosticSink.record(
-                category: .app,
-                level: .warning,
-                title: "Server session logout failed during session close",
-                detail: "reason=\(reason) error=\(error.localizedDescription)"
-            )
-        }
+        await AccountSessionAPNsTeardown.performNetworkRevocation(
+            oldClient: oldClient,
+            oldRegistration: oldRegistration,
+            oldRegistrationToken: oldRegistrationToken,
+            deviceTokens: deviceTokens,
+            context: apnsTeardownContext,
+            revokeSession: revokeSession,
+            reason: reason
+        )
     }
 }
 
@@ -94,7 +81,11 @@ extension AppStore {
         let oldClient = captureClientForSessionTeardown(clearCredentials: clearCredentials)
         let oldSocket = wsClient
         let oldRegistration = apnsRegistrationTask
-        let deviceTokens = collectAPNsTokensForTeardown(wasPersistent: wasPersistent)
+        let capturedTokens = AccountSessionAPNsTeardown.collectSessionOwnedAPNsTokens(
+            wasPersistent: wasPersistent,
+            store: self
+        )
+        let apnsTeardownContext = AccountSessionAPNsTeardown.captureContext(from: self)
         let previousCleanup = identityCleanupTask
 
         clearDurableSessionArtifacts(
@@ -140,7 +131,9 @@ extension AppStore {
             oldSocket: oldSocket,
             oldClient: oldClient,
             oldRegistration: oldRegistration,
-            deviceTokens: deviceTokens,
+            oldRegistrationToken: capturedTokens.inFlightToken,
+            deviceTokens: capturedTokens.tokens,
+            apnsTeardownContext: apnsTeardownContext,
             revokeSession: reason.revokesServerSession,
             reason: reason
         )
@@ -158,17 +151,6 @@ extension AppStore {
             return nil
         }
         return makeAPIClient(baseURL: url, sessionToken: credentials.sessionToken)
-    }
-
-    private func collectAPNsTokensForTeardown(wasPersistent: Bool) -> Set<String> {
-        guard wasPersistent else { return [] }
-        var deviceTokens = sharedData.apnsTokensForCleanup
-        if let token = sharedData.apnsRegistrationToken
-            ?? registeredAPNsToken
-            ?? APNsPushCenter.shared.deviceTokenHex {
-            deviceTokens.insert(token)
-        }
-        return deviceTokens
     }
 
     private func clearDurableSessionArtifacts(

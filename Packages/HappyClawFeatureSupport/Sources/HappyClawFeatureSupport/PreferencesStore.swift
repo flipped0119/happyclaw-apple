@@ -18,6 +18,7 @@ public final class PreferencesStore {
     public static let hapticsEnabledKey = "happyclaw.ios.haptics_enabled.v1"
     public static let iCloudSyncEnabledKey = "happyclaw.ios.icloud_sync_enabled.v1"
     public static let iCloudKeychainEnabledKey = "happyclaw.ios.icloud_keychain_enabled.v1"
+    public static let liveActivitiesEnabledKey = "happyclaw.ios.live_activities_enabled.v1"
     public static let bookmarksDefaultsKey = "happyclaw.ios.server_bookmarks.v1"
 
     @ObservationIgnored private let userDefaults: UserDefaults
@@ -27,6 +28,7 @@ public final class PreferencesStore {
     @ObservationIgnored public var onCloudSyncRequested: (@MainActor (Bool) -> Void)?
     @ObservationIgnored public var changeKeychainSync: (@MainActor (Bool) throws -> Void)?
     @ObservationIgnored public var onKeychainSyncError: (@MainActor (String) -> Void)?
+    @ObservationIgnored public var onLiveActivitiesEnabledChanged: (@MainActor (Bool) -> Void)?
 
     private var storedAppearance: AppearancePreferences
     private var cloudSyncPreference: Bool
@@ -52,6 +54,15 @@ public final class PreferencesStore {
             guard oldValue != hapticsEnabled else { return }
             userDefaults.set(hapticsEnabled, forKey: Self.hapticsEnabledKey)
             HCHaptics.isEnabled = hapticsEnabled
+        }
+    }
+
+    /// Whether Fleet Live Activities (Dynamic Island / Lock Screen) are enabled on this device (default `true`).
+    public var liveActivitiesEnabled: Bool {
+        didSet {
+            guard oldValue != liveActivitiesEnabled else { return }
+            userDefaults.set(liveActivitiesEnabled, forKey: Self.liveActivitiesEnabledKey)
+            onLiveActivitiesEnabledChanged?(liveActivitiesEnabled)
         }
     }
 
@@ -118,6 +129,8 @@ public final class PreferencesStore {
         self.appearanceUpdatedAt = stamp.isFinite && stamp > 0 ? stamp : 0
         self.hapticsEnabled = userDefaults.object(forKey: Self.hapticsEnabledKey) == nil
             || userDefaults.bool(forKey: Self.hapticsEnabledKey)
+        self.liveActivitiesEnabled = userDefaults.object(forKey: Self.liveActivitiesEnabledKey) == nil
+            || userDefaults.bool(forKey: Self.liveActivitiesEnabledKey)
         self.voicePreferences = loadVoicePreferences ? VoicePreferencesPersistence.load(from: userDefaults) : HCVoicePreferences()
         self.savedServerBookmarks = userDefaults.data(forKey: Self.bookmarksDefaultsKey)
             .flatMap { try? JSONDecoder().decode([SavedServerBookmark].self, from: $0) } ?? []

@@ -52,12 +52,40 @@ public actor HappyClawAPIClient {
         let generation: UInt64
     }
 
+    public enum APNsRegistrationMode: Sendable, Equatable {
+        case unresolved
+        case legacyConfirmed
+        case bound(APNsDeviceIdentity)
+        case revoked
+    }
+
+    public struct PendingOrdinaryAPNsRegistration: Sendable, Equatable {
+        public let deviceTokenHex: String
+        public let bundleId: String
+        public let environment: String
+        public let platform: String
+
+        public init(deviceTokenHex: String, bundleId: String, environment: String, platform: String) {
+            self.deviceTokenHex = deviceTokenHex
+            self.bundleId = bundleId
+            self.environment = environment
+            self.platform = platform
+        }
+    }
+
     public let baseURL: URL
     private var sessionToken: String?
     var unsupportedUploadUntil: ContinuousClock.Instant?
     let transport: any HTTPTransport
     let decoder: JSONDecoder
     private let enableResponseCache: Bool
+    var apnsRegistrationMode: APNsRegistrationMode = .unresolved
+    var pendingOrdinaryAPNsToken: PendingOrdinaryAPNsRegistration?
+    var inFlightAPNsFlushTask: Task<APNsRegistrationResult?, Never>?
+    private var apnsModeGeneration: UInt64 = 0
+    var boundOrdinaryAPNsRegistrationIds: [String: [String: String]] = [:]
+    var lastOrdinaryAPNsRegistrationAttempt: PendingOrdinaryAPNsRegistration?
+    var onBoundOrdinaryAPNsRegistered: (@Sendable (_ bindingId: String, _ deviceTokenHex: String, _ registrationId: String) -> Void)?
     let pendingCacheInvalidations = PendingCacheInvalidationQueue()
     private var cacheGeneration: UInt64 = 0
     private var inFlightGets: [String: InFlightGET] = [:]
@@ -94,9 +122,66 @@ public actor HappyClawAPIClient {
         self.init(
             baseURL: baseURL,
             sessionToken: sessionToken,
-            transport: URLSessionHTTPTransport(session: session),
+            transport: URLSessionHTTPTransport(session: session, authorizedBaseURL: baseURL),
             enableResponseCache: enableResponseCache ?? (session === Self.defaultSession)
         )
+    }
+
+    public func setAPNsRegistrationMode(_ mode: APNsRegistrationMode) {
+        apnsRegistrationMode = mode
+        apnsModeGeneration &+= 1
+        if mode == .revoked {
+            pendingOrdinaryAPNsToken = nil
+        }
+    }
+
+    public func currentAPNsRegistrationMode() -> APNsRegistrationMode {
+        apnsRegistrationMode
+    }
+
+    public func pendingOrdinaryAPNsRegistration() -> PendingOrdinaryAPNsRegistration? {
+        pendingOrdinaryAPNsToken
+    }
+
+    func recordPendingOrdinaryAPNsRegistration(_ pending: PendingOrdinaryAPNsRegistration) {
+        pendingOrdinaryAPNsToken = pending
+    }
+
+    func clearPendingOrdinaryAPNsRegistration() {
+        pendingOrdinaryAPNsToken = nil
+    }
+
+    /// Transitions `apnsRegistrationMode` and, for `.legacyConfirmed` or `.bound`, performs a
+    /// single-flight flush of any deferred `pendingOrdinaryAPNsToken` queued while `.unresolved`.
+    @discardableResult
+    public func setAPNsRegistrationModeAndFlushPending(_ mode: APNsRegistrationMode) async -> APNsRegistrationResult? {
+        setAPNsRegistrationMode(mode)
+        return await flushPendingOrdinaryAPNsTokenIfReady()
+    }
+
+    @discardableResult
+    public func flushPendingOrdinaryAPNsTokenIfReady() async -> APNsRegistrationResult? {
+        if let existing = inFlightAPNsFlushTask {
+            let genBeforeWait = apnsModeGeneration
+            let previousOutcome = await existing.value
+            if apnsModeGeneration != genBeforeWait, inFlightAPNsFlushTask == nil, pendingOrdinaryAPNsToken != nil {
+                if case .legacyConfirmed = apnsRegistrationMode { return await runSingleFlightAPNsFlush() }
+                if case .bound = apnsRegistrationMode { return await runSingleFlightAPNsFlush() }
+            }
+            return previousOutcome
+        }
+        guard case .legacyConfirmed = apnsRegistrationMode, pendingOrdinaryAPNsToken != nil else {
+            if case .bound = apnsRegistrationMode, pendingOrdinaryAPNsToken != nil {
+                return await runSingleFlightAPNsFlush()
+            }
+            return nil
+        }
+        return await runSingleFlightAPNsFlush()
+    }
+
+    public func awaitInFlightOrdinaryAPNsFlush() async -> APNsRegistrationResult? {
+        guard let existing = inFlightAPNsFlushTask else { return nil }
+        return await existing.value
     }
 
     public func setSessionToken(_ token: String?) {
@@ -1211,133 +1296,6 @@ public actor HappyClawAPIClient {
         }
         // Distinguish the genuine Apple Passkey Bridge HTML from a stock SPA fallback or 404.
         return body.contains("happyclaw://pair") || body.contains("passkey/apple-bridge") || body.contains("navigator.credentials.get")
-    }
-
-    static func extractSessionCookieToken(from response: HTTPURLResponse, url: URL) -> String? {
-        var stringHeaders: [String: String] = [:]
-        var rawSetCookieValues: [String] = []
-        for (key, value) in response.allHeaderFields {
-            if let k = key as? String, let v = value as? String {
-                stringHeaders[k] = v
-                if k.caseInsensitiveCompare("Set-Cookie") == .orderedSame {
-                    rawSetCookieValues.append(v)
-                }
-            }
-        }
-
-        let isHTTPS = url.scheme?.lowercased() == "https"
-        // Enforce RFC 6265 __Host- Secure prefix semantics: never accept __Host- cookies over plaintext HTTP.
-        let preferredNames = isHTTPS
-            ? ["__Host-happyclaw_session", "happyclaw_session"]
-            : ["happyclaw_session"]
-
-        // 1. Try Foundation's parser first, skipping expired or plaintext-Secure cookies.
-        let now = Date()
-        let cookies = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: url)
-        for name in preferredNames {
-            if let cookie = cookies.first(where: {
-                $0.name == name
-                    && !$0.value.isEmpty
-                    && (isHTTPS || !$0.isSecure)
-                    && ($0.expiresDate.map { $0 > now } ?? true)
-            }) {
-                return "cookie:\(cookie.name)=\(cookie.value)"
-            }
-        }
-
-        // 2. Fallback raw Set-Cookie parsing for dual Set-Cookie headers where one clears
-        //    the alternate cookie with Max-Age=0, or HTTP/2 comma-joined headers with Expires dates.
-        for name in preferredNames {
-            for headerValue in rawSetCookieValues {
-                if let value = extractNonEmptyCookieValue(named: name, from: headerValue, isHTTPS: isHTTPS) {
-                    return "cookie:\(name)=\(value)"
-                }
-            }
-        }
-
-        if let first = cookies.first(where: {
-            $0.name.lowercased().contains("session")
-                && !$0.value.isEmpty
-                && (isHTTPS || (!$0.isSecure && !$0.name.hasPrefix("__Host-")))
-                && ($0.expiresDate.map { $0 > now } ?? true)
-        }) {
-            return "cookie:\(first.name)=\(first.value)"
-        }
-        return nil
-    }
-
-    private static func splitSetCookieHeader(_ rawHeader: String) -> [String] {
-        var directives: [String] = []
-        var segmentStart = rawHeader.startIndex
-        var inQuotes = false
-        var index = rawHeader.startIndex
-
-        while index < rawHeader.endIndex {
-            let ch = rawHeader[index]
-            if ch == "\"" {
-                inQuotes.toggle()
-            } else if ch == "," && !inQuotes {
-                let nextStart = rawHeader.index(after: index)
-                if startsNewCookieDirective(rawHeader[nextStart...]) {
-                    directives.append(String(rawHeader[segmentStart..<index]))
-                    segmentStart = nextStart
-                }
-            }
-            index = rawHeader.index(after: index)
-        }
-        if segmentStart <= rawHeader.endIndex {
-            directives.append(String(rawHeader[segmentStart..<rawHeader.endIndex]))
-        }
-        return directives
-    }
-
-    private static func startsNewCookieDirective(_ remainder: Substring) -> Bool {
-        let trimmed = remainder.drop { $0 == " " || $0 == "\t" }
-        guard !trimmed.isEmpty else { return false }
-        let firstToken = trimmed.prefix { $0 != ";" && $0 != "," }
-        guard let eqIndex = firstToken.firstIndex(of: "=") else { return false }
-        let namePart = firstToken[..<eqIndex]
-        guard !namePart.isEmpty else { return false }
-        return !namePart.contains { $0.isWhitespace }
-    }
-
-    private static func extractNonEmptyCookieValue(named name: String, from rawHeader: String, isHTTPS: Bool) -> String? {
-        for directive in splitSetCookieHeader(rawHeader) {
-            let parts = directive.split(separator: ";", omittingEmptySubsequences: false)
-            guard let nameValue = parts.first,
-                  let eqIndex = nameValue.firstIndex(of: "=") else { continue }
-            let cookieName = nameValue[..<eqIndex].trimmingCharacters(in: .whitespaces)
-            guard cookieName == name else { continue }
-            let valueStart = nameValue.index(after: eqIndex)
-            let value = nameValue[valueStart...].trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
-            guard !value.isEmpty else { continue }
-
-            var isSecure = false
-            var isExpired = false
-            for rawAttr in parts.dropFirst() {
-                let attr = rawAttr.trimmingCharacters(in: .whitespaces)
-                guard !attr.isEmpty else { continue }
-                if attr.caseInsensitiveCompare("Secure") == .orderedSame {
-                    isSecure = true
-                    continue
-                }
-                if let attrEq = attr.firstIndex(of: "=") {
-                    let attrName = attr[..<attrEq].trimmingCharacters(in: .whitespaces)
-                    if attrName.caseInsensitiveCompare("Max-Age") == .orderedSame {
-                        let valStart = attr.index(after: attrEq)
-                        let attrValue = attr[valStart...].trimmingCharacters(in: .whitespaces)
-                        if let seconds = Int(attrValue), seconds <= 0 {
-                            isExpired = true
-                        }
-                    }
-                }
-            }
-            if (!isHTTPS && isSecure) || isExpired {
-                continue
-            }
-            return value
-        }
-        return nil
     }
 }
 

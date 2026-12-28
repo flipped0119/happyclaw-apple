@@ -179,11 +179,28 @@ public enum HCStateCache {
     }
 }
 
+/// Explicit outcome returned by coalesced domain refreshes so callers advance widget / snapshot
+/// freshness ONLY on real server fetches (`.fetchedFresh` / `.coalescedFresh`), never on cache
+/// reuse, partial failures, failures, or cancellations (RFC-0002 §4.1).
+public enum HCRefreshOutcome: String, Equatable, Sendable, Codable {
+    case fetchedFresh
+    case coalescedFresh
+    case reusedCache
+    case partialFailure
+    case failed
+    case cancelled
+
+    public var isFreshSuccess: Bool {
+        self == .fetchedFresh || self == .coalescedFresh
+    }
+}
+
 /// Coalesces overlapping refreshes per logical domain key (adapted from Persona's `CoalescedRefresh`, MIT)
 /// with optional stale-while-revalidate TTL so switching tabs never storms the server.
 @MainActor
 public final class HCCoalescedRefresh {
     private var inFlight: [String: Task<Void, Never>] = [:]
+    private var inFlightOutcomes: [String: Task<HCRefreshOutcome, Never>] = [:]
     private var generation = UUID()
     private var lastSucceededAt: [String: Date] = [:]
 
@@ -191,7 +208,8 @@ public final class HCCoalescedRefresh {
 
     public func isFresh(_ key: String, ttl: TimeInterval, now: Date = Date()) -> Bool {
         guard let last = lastSucceededAt[key] else { return false }
-        return now.timeIntervalSince(last) < ttl
+        let elapsed = now.timeIntervalSinceReferenceDate - last.timeIntervalSinceReferenceDate
+        return elapsed >= 0 && elapsed < ttl
     }
 
     /// 合并同键刷新并跳过有效 TTL。写入成功后可用 `afterCurrent` 等待旧请求，再取最新结果，
@@ -228,6 +246,58 @@ public final class HCCoalescedRefresh {
         await task.value
     }
 
+    /// Coalesced refresh variant that propagates the real `HCRefreshOutcome` to both the initiating
+    /// caller and all coalesced waiters (waiters observing a fresh fetch receive `.coalescedFresh`;
+    /// `.partialFailure`, `.failed`, `.cancelled`, and `.reusedCache` are surfaced faithfully).
+    public func runWithOutcome(
+        key: String,
+        ttl: TimeInterval = 30,
+        force: Bool = false,
+        afterCurrent: Bool = false,
+        now: Date = Date(),
+        operation: @escaping @MainActor () async -> HCRefreshOutcome
+    ) async -> HCRefreshOutcome {
+        if !force && !afterCurrent && isFresh(key, ttl: ttl, now: now) {
+            return .reusedCache
+        }
+        let generation = self.generation
+        if let existing = inFlightOutcomes[key] {
+            let outcome = await existing.value
+            if !afterCurrent {
+                guard !Task.isCancelled else { return .cancelled }
+                return outcome == .fetchedFresh ? .coalescedFresh : outcome
+            }
+            guard self.generation == generation, !Task.isCancelled else {
+                return .cancelled
+            }
+            if let next = inFlightOutcomes[key] {
+                let nextOutcome = await next.value
+                guard !Task.isCancelled else { return .cancelled }
+                return nextOutcome == .fetchedFresh ? .coalescedFresh : nextOutcome
+            }
+        }
+
+        let task = Task<HCRefreshOutcome, Never> { @MainActor in
+            defer {
+                if self.generation == generation {
+                    self.inFlightOutcomes.removeValue(forKey: key)
+                }
+            }
+            let outcome = await operation()
+            guard self.generation == generation, !Task.isCancelled else {
+                return .cancelled
+            }
+            if outcome == .fetchedFresh {
+                self.lastSucceededAt[key] = now
+            }
+            return outcome
+        }
+        inFlightOutcomes[key] = task
+        let result = await task.value
+        guard !Task.isCancelled else { return .cancelled }
+        return result
+    }
+
     public func invalidate(_ key: String) {
         lastSucceededAt.removeValue(forKey: key)
     }
@@ -238,6 +308,10 @@ public final class HCCoalescedRefresh {
             task.cancel()
         }
         inFlight.removeAll()
+        for task in inFlightOutcomes.values {
+            task.cancel()
+        }
+        inFlightOutcomes.removeAll()
         lastSucceededAt.removeAll()
     }
 }

@@ -80,22 +80,31 @@ extension AppStore {
     /// recently active sessions (four in flight at most). Persisted AskUserQuestion steps remain pending
     /// after the runner has settled.
     func refreshInboxQuestions(skipSessionKeys: Set<String> = []) async {
+        _ = await refreshInboxQuestionsWithOutcome(skipSessionKeys: skipSessionKeys)
+    }
+
+    /// Structured-outcome variant that never swallows partial network failures (RFC-0002 §4.1).
+    func refreshInboxQuestionsWithOutcome(skipSessionKeys: Set<String> = []) async -> HCRefreshOutcome {
         let scope = taskScope
-        guard let client = apiClient else { return }
+        guard scope.isActive, !Task.isCancelled else { return .cancelled }
+        guard let client = apiClient else { return .failed }
         let questionsStore = sharedData.inboxQuestionsStore
+        var endpointFailed = false
         if questionsStore.shouldTryEndpoint(now: Date()) {
             do {
                 if let questions = try await client.fetchPendingQuestions() {
-                    guard scope.isActive else { return }
+                    guard scope.isActive, !Task.isCancelled else { return .cancelled }
                     questionsStore.applyServer(questions)
                     domainErrors[PlatformDomainKey.inboxQuestions] = nil
-                    return
+                    return .fetchedFresh
                 }
-                guard scope.isActive else { return }
+                guard scope.isActive, !Task.isCancelled else { return .cancelled }
                 questionsStore.markUnsupported(now: Date())
             } catch {
-                guard scope.isActive else { return }
-                // A transient failure (timeout, 5xx) still shows what the local scan finds.
+                guard scope.isActive, !Task.isCancelled else { return .cancelled }
+                // A transient failure (timeout, 5xx) still shows what the local scan finds,
+                // but MUST NOT be reported as a clean fresh fetch.
+                endpointFailed = true
                 domainErrors[PlatformDomainKey.inboxQuestions] = "提问同步失败：\(error.localizedDescription)"
             }
         }
@@ -103,6 +112,7 @@ extension AppStore {
             skip: skipSessionKeys, limit: InboxQuestionsStore.fallbackSessionLimit)
         let now = Date()
         var errors: [String] = []
+        var succeededCount = 0
         await withTaskGroup(of: InboxSessionRead.self) { group in
             var index = 0
             @MainActor func enqueue(_ address: (String, String)) {
@@ -138,7 +148,7 @@ extension AppStore {
             }
             while index < min(4, addresses.count) { enqueue(addresses[index]); index += 1 }
             for await result in group {
-                guard scope.isActive else { group.cancelAll(); return }
+                guard scope.isActive, !Task.isCancelled else { group.cancelAll(); return }
                 let sessionStillExists = sessionsByWorkspace[result.workspaceJid]?.contains(where: { $0.id == result.sessionId }) == true
                 let currentReconcileGen = authoritativeMessageReconcileGenBySessionKey[result.key] ?? 0
                 if let page = result.page, sessionStillExists, currentReconcileGen == result.reconcileGen {
@@ -149,11 +159,23 @@ extension AppStore {
                     // One assignment per batch: turnTracesByKey's didSet copies and re-orders on each write.
                     if !fetched.isEmpty { turnTracesByKey.merge(fetched) { $1 } }
                 }
-                if let error = result.error { errors.append(error) }
+                if let error = result.error {
+                    errors.append(error)
+                } else if result.page != nil {
+                    succeededCount += 1
+                }
                 if index < addresses.count { enqueue(addresses[index]); index += 1 }
             }
         }
-        guard scope.isActive else { return }
-        domainErrors[PlatformDomainKey.inboxQuestions] = errors.isEmpty ? nil : "部分会话提问同步失败（\(errors.count)）：\(errors.first ?? "")"
+        guard scope.isActive, !Task.isCancelled else { return .cancelled }
+        if !errors.isEmpty {
+            domainErrors[PlatformDomainKey.inboxQuestions] = "部分会话提问同步失败（\(errors.count)）：\(errors.first ?? "")"
+            return succeededCount > 0 ? .partialFailure : .failed
+        }
+        if endpointFailed {
+            return succeededCount > 0 ? .partialFailure : .failed
+        }
+        domainErrors[PlatformDomainKey.inboxQuestions] = nil
+        return .fetchedFresh
     }
 }

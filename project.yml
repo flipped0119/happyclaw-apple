@@ -1,5 +1,6 @@
 # Canonical project generation entry point: `ruby ci/generate_project.rb`
-# (synthesizes `Apps/iOS/HappyClaw.generated.entitlements` and injects `HAPPYCLAW_*_ENABLED`
+# (synthesizes `Apps/iOS/HappyClaw.generated.entitlements`, optional
+# `Apps/macOS/HappyClawMac.generated.entitlements`, and injects `HAPPYCLAW_*_ENABLED`
 # target build settings).
 name: HappyClaw
 include:
@@ -58,6 +59,7 @@ targets:
     sources:
       - path: Apps/Shared
       - path: Apps/iOS/Sources
+      - path: Apps/iOS/Shared
       - path: Apps/iOS/Assets.xcassets
       # iOS 26+ layered icon (Icon Composer format): light, dark and tinted from one file.
       - path: Apps/iOS/AppIcon.icon
@@ -82,7 +84,12 @@ targets:
       base:
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: NO
+        GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: Apps/iOS/Info.plist
+        INFOPLIST_KEY_NSSupportsLiveActivities: $(HAPPYCLAW_LIVE_ACTIVITIES_ENABLED)
+        INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates: $(HAPPYCLAW_LIVE_ACTIVITIES_ENABLED)
+        HAPPYCLAW_LIVE_ACTIVITIES_ENABLED: NO
+        HAPPYCLAW_TIME_SENSITIVE_ENABLED: NO
         PRODUCT_NAME: HappyClaw
         PRODUCT_BUNDLE_IDENTIFIER: $(HAPPYCLAW_BUNDLE_ID)
         INFOPLIST_KEY_CFBundleDisplayName: HappyClaw
@@ -145,6 +152,9 @@ targets:
       - path: Apps/iOS/AppIcon.icon
         type: file
         buildPhase: resources
+    # Default macOS entitlements (unsigned / APNs off). When HAPPYCLAW_MAC_APNS=YES,
+    # ci/generate_project.rb switches this target to Apps/macOS/HappyClawMac.generated.entitlements
+    # with com.apple.developer.aps-environment: production.
     entitlements:
       path: Apps/macOS/HappyClawMac.entitlements
       properties:
@@ -171,6 +181,7 @@ targets:
       base:
         INFOPLIST_FILE: Apps/macOS/Info.plist
         CODE_SIGN_ENTITLEMENTS: Apps/macOS/HappyClawMac.entitlements
+        HAPPYCLAW_MAC_APNS_ENABLED: NO
         PRODUCT_NAME: HappyClaw
         PRODUCT_BUNDLE_IDENTIFIER: $(HAPPYCLAW_MAC_BUNDLE_ID)
         INFOPLIST_KEY_CFBundleDisplayName: HappyClaw

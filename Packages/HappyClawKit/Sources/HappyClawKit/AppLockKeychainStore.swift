@@ -103,7 +103,7 @@ public struct HCAppLockState: Codable, Equatable, Sendable {
             if a.enabled && b.enabled {
                 switch (a.lastActiveAt, b.lastActiveAt) {
                 case let (da?, db?):
-                    lastActive = min(da, db)
+                    lastActive = da.timeIntervalSinceReferenceDate <= db.timeIntervalSinceReferenceDate ? da : db
                 default:
                     lastActive = nil
                 }
@@ -285,5 +285,245 @@ public final class CompositeAppLockStateStore: AppLockStateStoring, Sendable {
     public func clear() {
         primary.clear()
         mirror.clear()
+    }
+}
+
+// MARK: - Device-Only APNs Binding Record & Keychain Store (RFC-0002 §2.3)
+
+/// Complete local non-synchronizable installation & binding recovery record scoped per
+/// normalized server URL (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, `kSecAttrSynchronizable = false`).
+public struct APNsPersistedBindingRecord: Codable, Equatable, Sendable {
+    public var normalizedServerURL: String
+    public var deviceId: String
+    public var deviceSecret: String
+    public var bindingEpoch: Int
+    public var userId: String?
+    public var accountHash: String?
+    public var bindingId: String?
+    public var bindingTag: String?
+    public var serverGeneration: Int?
+    public var confirmedPolicySummary: ConfirmedDevicePolicy?
+    public var minAllowedPrivacyEpoch: Int
+    public var startTokenOpSeq: Int
+    public var tokenOpSeqByActivityId: [String: Int]
+    public var reconciliationGen: Int
+    /// Ordinary APNs `registration_id` values scoped by `"\(normalizedServerURL)|\(bindingId)|\(token)"`.
+    public var ordinaryRegistrationIdsByScopeKey: [String: String]
+
+    public init(
+        normalizedServerURL: String,
+        deviceId: String = UUID().uuidString.lowercased(),
+        deviceSecret: String = APNsIdentityHashing.generateDeviceSecretHex(),
+        bindingEpoch: Int = 1,
+        userId: String? = nil,
+        accountHash: String? = nil,
+        bindingId: String? = nil,
+        bindingTag: String? = nil,
+        serverGeneration: Int? = nil,
+        confirmedPolicySummary: ConfirmedDevicePolicy? = nil,
+        minAllowedPrivacyEpoch: Int = 1,
+        startTokenOpSeq: Int = 0,
+        tokenOpSeqByActivityId: [String: Int] = [:],
+        reconciliationGen: Int = 0,
+        ordinaryRegistrationIdsByScopeKey: [String: String] = [:]
+    ) {
+        self.normalizedServerURL = normalizedServerURL
+        self.deviceId = deviceId
+        self.deviceSecret = deviceSecret
+        self.bindingEpoch = max(1, bindingEpoch)
+        self.userId = userId
+        self.accountHash = accountHash
+        self.bindingId = bindingId
+        self.bindingTag = bindingTag
+        self.serverGeneration = serverGeneration
+        self.confirmedPolicySummary = confirmedPolicySummary
+        self.minAllowedPrivacyEpoch = min(
+            max(minAllowedPrivacyEpoch, HCFleetLocalPrivacyGate.minPrivacyEpoch),
+            HCFleetLocalPrivacyGate.maxPrivacyEpoch
+        )
+        self.startTokenOpSeq = max(0, startTokenOpSeq)
+        self.tokenOpSeqByActivityId = tokenOpSeqByActivityId
+        self.reconciliationGen = max(0, reconciliationGen)
+        self.ordinaryRegistrationIdsByScopeKey = ordinaryRegistrationIdsByScopeKey
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.normalizedServerURL = try c.decode(String.self, forKey: .normalizedServerURL)
+        self.deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId) ?? UUID().uuidString.lowercased()
+        self.deviceSecret = try c.decodeIfPresent(String.self, forKey: .deviceSecret) ?? APNsIdentityHashing.generateDeviceSecretHex()
+        self.bindingEpoch = max(1, try c.decodeIfPresent(Int.self, forKey: .bindingEpoch) ?? 1)
+        self.userId = try c.decodeIfPresent(String.self, forKey: .userId)
+        self.accountHash = try c.decodeIfPresent(String.self, forKey: .accountHash)
+        self.bindingId = try c.decodeIfPresent(String.self, forKey: .bindingId)
+        self.bindingTag = try c.decodeIfPresent(String.self, forKey: .bindingTag)
+        self.serverGeneration = try c.decodeIfPresent(Int.self, forKey: .serverGeneration)
+        self.confirmedPolicySummary = try c.decodeIfPresent(ConfirmedDevicePolicy.self, forKey: .confirmedPolicySummary)
+        let decodedMinEpoch = try c.decodeIfPresent(Int.self, forKey: .minAllowedPrivacyEpoch) ?? 1
+        self.minAllowedPrivacyEpoch = min(
+            max(decodedMinEpoch, HCFleetLocalPrivacyGate.minPrivacyEpoch),
+            HCFleetLocalPrivacyGate.maxPrivacyEpoch
+        )
+        self.startTokenOpSeq = max(0, try c.decodeIfPresent(Int.self, forKey: .startTokenOpSeq) ?? 0)
+        self.tokenOpSeqByActivityId = try c.decodeIfPresent([String: Int].self, forKey: .tokenOpSeqByActivityId) ?? [:]
+        self.reconciliationGen = max(0, try c.decodeIfPresent(Int.self, forKey: .reconciliationGen) ?? 0)
+        self.ordinaryRegistrationIdsByScopeKey = try c.decodeIfPresent([String: String].self, forKey: .ordinaryRegistrationIdsByScopeKey) ?? [:]
+    }
+
+    public static func ordinaryRegistrationScopeKey(
+        normalizedServerURL: String,
+        bindingId: String,
+        token: String
+    ) -> String {
+        "\(normalizedServerURL)|\(bindingId)|\(token)"
+    }
+
+    public func ordinaryRegistrationId(bindingId: String, token: String) -> String? {
+        ordinaryRegistrationIdsByScopeKey[
+            Self.ordinaryRegistrationScopeKey(
+                normalizedServerURL: normalizedServerURL,
+                bindingId: bindingId,
+                token: token
+            )
+        ]
+    }
+
+    public mutating func setOrdinaryRegistrationId(
+        _ registrationId: String?,
+        bindingId: String,
+        token: String
+    ) {
+        let key = Self.ordinaryRegistrationScopeKey(
+            normalizedServerURL: normalizedServerURL,
+            bindingId: bindingId,
+            token: token
+        )
+        if let registrationId, !registrationId.isEmpty {
+            ordinaryRegistrationIdsByScopeKey[key] = registrationId
+        } else {
+            ordinaryRegistrationIdsByScopeKey.removeValue(forKey: key)
+        }
+    }
+
+    public var currentDeviceIdentity: APNsDeviceIdentity? {
+        guard let bindingId, !bindingId.isEmpty,
+              let bindingTag, !bindingTag.isEmpty,
+              let accountHash, !accountHash.isEmpty else {
+            return nil
+        }
+        return APNsDeviceIdentity(
+            deviceId: deviceId,
+            deviceSecret: deviceSecret,
+            bindingId: bindingId,
+            bindingTag: bindingTag,
+            accountHash: accountHash,
+            bindingEpoch: bindingEpoch,
+            serverGeneration: serverGeneration ?? 1
+        )
+    }
+
+    public mutating func resetBindingScopedStateForNewBinding(
+        userId: String,
+        accountHash: String,
+        bindingId: String,
+        bindingTag: String,
+        serverGeneration: Int,
+        confirmedPolicy: ConfirmedDevicePolicy
+    ) {
+        self.userId = userId
+        self.accountHash = accountHash
+        self.bindingId = bindingId
+        self.bindingTag = bindingTag
+        self.serverGeneration = serverGeneration
+        self.confirmedPolicySummary = confirmedPolicy
+        self.minAllowedPrivacyEpoch = max(1, confirmedPolicy.privacyEpoch)
+        self.startTokenOpSeq = 0
+        self.tokenOpSeqByActivityId = [:]
+        self.reconciliationGen = 0
+        self.ordinaryRegistrationIdsByScopeKey = [:]
+    }
+}
+
+public protocol APNsBindingRecordStoring: Sendable {
+    func load(forNormalizedServerURL normalizedServerURL: String) -> APNsPersistedBindingRecord?
+    func save(_ record: APNsPersistedBindingRecord) throws
+    func clear(forNormalizedServerURL normalizedServerURL: String)
+}
+
+/// Device-only non-synchronizable Keychain store for `APNsPersistedBindingRecord` (RFC-0002 §2.3).
+/// Each normalized server URL maps to its own Keychain account (`apns.binding.<sha256-16>`),
+/// preserving `device_secret`, `binding_epoch`, and `minAllowedPrivacyEpoch` across app restarts
+/// and ENOSPC App Group file unlinks.
+public final class APNsBindingKeychainStore: APNsBindingRecordStoring, Sendable {
+    public static let defaultService = "io.happyclaw.apns.device-binding"
+
+    private let service: String
+    private let backing: any KeychainSecItemBacking
+
+    public init(
+        service: String = APNsBindingKeychainStore.defaultService,
+        backing: any KeychainSecItemBacking = SystemKeychainSecItemBacking()
+    ) {
+        self.service = service
+        self.backing = backing
+    }
+
+    public static func accountKey(forNormalizedServerURL normalizedServerURL: String) -> String {
+        let digest = APNsIdentityHashing.sha256PrefixHex(normalizedServerURL, byteCount: 16)
+        return "apns.binding.\(digest)"
+    }
+
+    public func load(forNormalizedServerURL normalizedServerURL: String) -> APNsPersistedBindingRecord? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: Self.accountKey(forNormalizedServerURL: normalizedServerURL),
+            kSecAttrSynchronizable as String: false,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        let (status, result) = backing.copyMatching(query)
+        guard status == errSecSuccess, let data = result as? Data else {
+            return nil
+        }
+        return try? JSONDecoder().decode(APNsPersistedBindingRecord.self, from: data)
+    }
+
+    public func save(_ record: APNsPersistedBindingRecord) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(record)
+        let account = Self.accountKey(forNormalizedServerURL: record.normalizedServerURL)
+        let addQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: data,
+            kSecAttrSynchronizable as String: false,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        var status = backing.add(addQuery)
+        if status == errSecDuplicateItem {
+            let match: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+                kSecAttrSynchronizable as String: false,
+            ]
+            status = backing.update(match, attributes: [kSecValueData as String: data])
+        }
+        guard status == errSecSuccess else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+    }
+
+    public func clear(forNormalizedServerURL normalizedServerURL: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: Self.accountKey(forNormalizedServerURL: normalizedServerURL),
+            kSecAttrSynchronizable as String: false,
+        ]
+        _ = backing.delete(query)
     }
 }

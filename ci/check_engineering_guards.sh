@@ -6,14 +6,24 @@ cd "$ROOT_DIR"
 
 echo "Running HappyClaw Apple engineering & crash-safety guards..."
 
+# Production Swift directories shared by rules 1, 2, and 11 (skip optional directories that do not exist yet).
+PROD_SWIFT_DIRS=(Apps/iOS/Sources Apps/macOS/Sources)
+AMBIENT_EXTRA_DIRS=()
+for extra_dir in Apps/Widgets/Sources Apps/iOS/Shared; do
+  if [[ -d "$extra_dir" ]]; then
+    PROD_SWIFT_DIRS+=("$extra_dir")
+    AMBIENT_EXTRA_DIRS+=("$extra_dir")
+  fi
+done
+
 # 1. Forbid Dictionary(uniqueKeysWithValues:) in production Sources/Apps (crashes via fatalError on duplicate server/cache keys)
-if grep -rn --include='*.swift' "Dictionary(uniqueKeysWithValues:" Apps/iOS/Sources Apps/macOS/Sources Packages/*/Sources 2>/dev/null; then
+if grep -rn --include='*.swift' "Dictionary(uniqueKeysWithValues:" "${PROD_SWIFT_DIRS[@]}" Packages/*/Sources 2>/dev/null; then
   echo "ERROR: Found Dictionary(uniqueKeysWithValues:) in production code. Use Dictionary(..., uniquingKeysWith: { _, latest in latest }) instead." >&2
   exit 1
 fi
 
 # 2. Forbid dangerous force-unwraps / fatal traps in production Sources/Apps (POSIX ERE compatible on BSD & GNU grep)
-if grep -rnE --include='*.swift' '(^|[^[:alnum:]_])(try!|as!|fatalError\(|preconditionFailure\()' Apps/iOS/Sources Apps/macOS/Sources Packages/*/Sources 2>/dev/null; then
+if grep -rnE --include='*.swift' '(^|[^[:alnum:]_])(try!|as!|fatalError\(|preconditionFailure\()' "${PROD_SWIFT_DIRS[@]}" Packages/*/Sources 2>/dev/null; then
   echo "ERROR: Found force-unwrap or unconditional trap (try!, as!, fatalError, preconditionFailure) in production code." >&2
   exit 1
 fi
@@ -92,6 +102,9 @@ STAGE2_SCAN_DIRS=(
   Apps/ShareExtension
   Apps/Widgets
 )
+if [[ -d "Apps/iOS/Shared" ]]; then
+  STAGE2_SCAN_DIRS+=(Apps/iOS/Shared)
+fi
 MOTION_SYSTEM_FILE="Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/MotionSystem.swift"
 MOTION_VIOLATIONS="$(
   grep -rnE --include='*.swift' \
@@ -164,7 +177,7 @@ fi
 #     haptic generators are not pre-warmed per event (prepare() before each trigger costs a Taptic spin-up).
 AMBIENT_VIOLATIONS="$(
   grep -rnE --include='*.swift' '\.repeatForever\(|TimelineView\(\.animation|TimelineView\(\.periodic\(from:[^)]*by: *0?\.[0-9]' \
-    Packages/*/Sources 2>/dev/null \
+    ${AMBIENT_EXTRA_DIRS[@]+"${AMBIENT_EXTRA_DIRS[@]}"} Packages/*/Sources 2>/dev/null \
     | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
 )"
 if [[ -n "$AMBIENT_VIOLATIONS" ]]; then
@@ -181,7 +194,7 @@ fi
 #     Fixed point sizes need an explicit `hc-allow-fixed-font: <reason>` marker on the same line.
 FIXED_FONT_VIOLATIONS="$(
   grep -rnE --include='*.swift' '\.system\([[:space:]]*size:' \
-    Apps/iOS/Sources Apps/macOS/Sources Packages/*/Sources 2>/dev/null \
+    "${PROD_SWIFT_DIRS[@]}" Packages/*/Sources 2>/dev/null \
     | grep -v 'hc-allow-fixed-font' \
     | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
 )"

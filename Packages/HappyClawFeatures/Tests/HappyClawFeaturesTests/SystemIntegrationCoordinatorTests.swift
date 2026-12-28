@@ -175,12 +175,14 @@ struct SystemIntegrationCoordinatorTests {
         store.sharedData.workItemsStore.applyOverview([
             WorkItem(id: "review", title: "Review", status: "open", workspaceJid: "web:home", stage: "approval")
         ])
+        SystemIntegrationCoordinator.noteStatusFreshness(for: store, at: store.now())
         SystemIntegrationCoordinator.publishSystemSnapshot(
             for: store, appLock: lock, snapshotStoreProvider: { snapshots }, reloadWidgetTimelines: reload
         )
         let active = try snapshots.read()
         #expect(reloads.count == 1)
         #expect(active.updatedAt != .distantPast)
+        #expect(active.statusUpdatedAt == active.updatedAt)
         #expect(active.running == 1)
         #expect(active.pending == 1)
         #expect(!active.redactWhenLocked)
@@ -198,6 +200,7 @@ struct SystemIntegrationCoordinatorTests {
         let redacted = try snapshots.read()
         #expect(reloads.count == 2)
         #expect(redacted.redactWhenLocked)
+        #expect(redacted.updatedAt == active.updatedAt)
         #expect(redacted.recent.isEmpty)
         #expect(redacted.running == active.running)
         #expect(redacted.pending == active.pending)
@@ -241,8 +244,11 @@ struct SystemIntegrationCoordinatorTests {
         let defaults = try #require(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
-        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
-        let snapshots = HCSystemSnapshotStore(directory: missing)
+        // Place a regular file at the snapshot directory path so `createDirectory` / `write` fails deterministically.
+        let blockerFile = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        try Data("blocker".utf8).write(to: blockerFile)
+        defer { try? FileManager.default.removeItem(at: blockerFile) }
+        let snapshots = HCSystemSnapshotStore(directory: blockerFile)
         let store = makeStore(defaults, persistent: true)
         connect(store)
         let lock = AppLockCoordinator(userDefaults: defaults)

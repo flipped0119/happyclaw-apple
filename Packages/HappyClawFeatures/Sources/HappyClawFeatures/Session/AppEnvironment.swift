@@ -62,6 +62,7 @@ public final class AppEnvironment {
     /// In-flight cold-start credential restore task so background APNs quick actions can await
     /// `.authenticating → .connected` before falling back.
     @ObservationIgnored var initialRestoreTask: Task<Void, Never>?
+    @ObservationIgnored let liveActivityWiring = AppEnvironmentLiveActivityWiring()
 
     public init(
         keychain: any CredentialStoring = KeychainStore(),
@@ -233,7 +234,7 @@ public final class AppEnvironment {
         // background, pre-select that session on the activating main window BEFORE folding `.active`
         // into `SceneRegistry` so the single foreground `AppResumeController` resync includes it
         // with zero duplicate REST fetch (P0-4).
-        var deferredRouteForPostResume: HCSystemRoute?
+        var deferredEntryForPostResume: PendingSceneRoute?
         var consumedSessionRouteBeforeResume = false
         if phase == .active,
            scene.isMainWindow,
@@ -241,12 +242,12 @@ public final class AppEnvironment {
            let session = currentSession,
            !session.isClosed,
            case .connected = session.store.connectionState,
-           let pending = sceneRegistry.pendingRoute(
+           let pending = sceneRegistry.pendingRouteEntry(
                for: session.id,
                allowSignedOutRoute: !session.isEphemeral
            ) {
-            if case let .session(workspace, sessionId) = pending {
-                _ = sceneRegistry.takePendingRoute(
+            if case let .session(workspace, sessionId) = pending.route {
+                _ = sceneRegistry.takePendingRouteEntry(
                     for: session.id,
                     allowSignedOutRoute: !session.isEphemeral
                 )
@@ -258,7 +259,7 @@ public final class AppEnvironment {
                 sceneRegistry.updateVisibleSession(scene: scene.id, sessionKey: key, isMainWindow: scene.isMainWindow)
                 consumedSessionRouteBeforeResume = true
             } else {
-                deferredRouteForPostResume = sceneRegistry.takePendingRoute(
+                deferredEntryForPostResume = sceneRegistry.takePendingRouteEntry(
                     for: session.id,
                     allowSignedOutRoute: !session.isEphemeral
                 )
@@ -284,9 +285,9 @@ public final class AppEnvironment {
                     )
                 }
             }
-        } else if let route = deferredRouteForPostResume, let session = currentSession {
+        } else if let entry = deferredEntryForPostResume, let session = currentSession {
             session.taskScope.spawn {
-                _ = await scene.applySystemRoute(route)
+                _ = await scene.applySystemRoute(entry.route, trigger: entry.trigger)
             }
         }
     }
@@ -434,7 +435,7 @@ public final class AppEnvironment {
             transports: transports
         ) { session in
             let store = session.store
-            store.apiClient = client
+            store.apiClient = self.makeSessionBoundAPIClient(from: client, for: session, url: url, token: token)
             store.serverURLString = url.absoluteString
             store.recordServerBookmark(serverURL: url.absoluteString, username: user.username)
             store.activateIdentity(serverURL: url.absoluteString, username: user.username)
@@ -453,6 +454,7 @@ public final class AppEnvironment {
         guard currentSession === next, !next.isClosed else { return false }
         await next.store.bootstrapConnectedState(baseURL: url, token: token)
         guard currentSession === next, !next.isClosed else { return false }
+        notifySessionAuthenticatedReady(next, reason: .interactiveSignIn, userID: user.id)
         await consumePendingRouteIfReady(for: next)
         return currentSession === next && !next.isClosed
     }
@@ -554,65 +556,7 @@ public final class AppEnvironment {
     }
 
     // MARK: - Process-Level Routing (Notifications & App Intents)
-
-    /// Routes an App Intent, Spotlight, or URL system action via `SceneRegistry.resolveTargetScene(for:)`.
-    @discardableResult
-    public func routeSystemAction(
-        _ route: HCSystemRoute,
-        send: Bool = false,
-        appLock: AppLockCoordinator? = nil,
-        expectedAccountID: AccountSessionID? = nil
-    ) async -> Bool {
-        let lock = appLock ?? .shared
-        if let expectedAccountID, currentSession?.id != expectedAccountID {
-            HCDiagnosticSink.record(
-                category: .app,
-                level: .warning,
-                title: "Dropped system route for stale account session",
-                detail: "expected=\(expectedAccountID) current=\(currentSession?.id.description ?? "nil")"
-            )
-            return false
-        }
-        guard !lock.effectiveIsLocked else {
-            if !send {
-                sceneRegistry.enqueuePendingRoute(route, accountSessionID: currentSession?.id)
-                activeStore.schedulePendingAppLockDrain(on: lock)
-            }
-            return false
-        }
-        guard let session = currentSession, !session.isClosed else {
-            if !send {
-                sceneRegistry.enqueuePendingRoute(route, accountSessionID: nil)
-            }
-            return false
-        }
-        guard case .connected = session.store.connectionState else {
-            if !send {
-                sceneRegistry.enqueuePendingRoute(route, accountSessionID: session.id)
-            }
-            return false
-        }
-
-        let targetSessionKey: String? = {
-            if case let .session(ws, sid) = route {
-                return SessionAddress.runtimeJid(workspaceJid: ws, sessionId: sid)
-            }
-            return nil
-        }()
-
-        let resolution = sceneRegistry.resolveTargetScene(for: targetSessionKey)
-        if let targetID = resolution.targetSceneID, let scene = sceneSession(for: targetID) {
-            let skipFetch = session.isResyncInFlight && targetSessionKey != nil
-            return await scene.applySystemRoute(route, send: send, appLock: lock, skipContentFetch: skipFetch)
-        }
-
-        if !send {
-            sceneRegistry.enqueuePendingRoute(route, accountSessionID: session.id)
-            return false
-        }
-        // Explicit send intents (e.g. Siri Shortcut) execute directly on the active AccountSession.
-        return await session.store.performSystemRoute(route, send: true, appLock: lock)
-    }
+    // `routeSystemAction(_:send:appLock:expectedAccountID:trigger:)` lives in `AppEnvironment+Routing.swift`.
 
     /// Immediately consumes any pending route belonging to `session` (or enqueued while signed out,
     /// when `session` is non-ephemeral) once `session` reaches `.live` and `.connected`.
@@ -630,17 +574,18 @@ public final class AppEnvironment {
               case .connected = session.store.connectionState else {
             return false
         }
-        guard let route = sceneRegistry.takePendingRoute(
+        guard let entry = sceneRegistry.takePendingRouteEntry(
             for: session.id,
             allowSignedOutRoute: !session.isEphemeral
         ) else {
             return false
         }
         return await routeSystemAction(
-            route,
+            entry.route,
             send: false,
             appLock: lock,
-            expectedAccountID: session.id
+            expectedAccountID: session.id,
+            trigger: entry.trigger
         )
     }
 
@@ -682,11 +627,12 @@ public final class AppEnvironment {
         localStore: LocalStore? = nil
     ) -> AccountSession {
         let scope = AccountTaskScope()
+        let bound = makeSessionBoundTransports(base: transports, serverURL: serverURL)
         let store = Self.makeStore(
             keychain: keychain,
             userDefaults: userDefaults,
             cloudStore: cloudStore,
-            transports: transports,
+            transports: bound.transports,
             stateCacheDirectory: stateCacheRootDirectory,
             outboxDirectory: outboxRootDirectory,
             outboxRetryDelays: outboxRetryDelays,
@@ -700,16 +646,18 @@ public final class AppEnvironment {
         )
         store.appEnvironment = self
 
-        return AccountSession(
+        let session = AccountSession(
             id: AccountSessionID(scope.id),
             state: state,
             serverURL: serverURL,
             username: username,
-            transports: transports,
+            transports: bound.transports,
             store: store,
             taskScope: scope,
             localStore: localStore
         )
+        attachLiveActivityCoordinators(to: session, sessionGeneration: bound.generation, wireSystemServices: wireSystemServices)
+        return session
     }
 
     private static func makeStore(
@@ -770,6 +718,7 @@ public final class AppEnvironment {
                 guard let self else { return }
                 Task { @MainActor in
                     await self.currentSession?.store.handleNetworkPathRestored()
+                    self.retryLiveActivityActivationIfNeeded()
                 }
             }, onInterfaceChanged: { [weak self] in
                 _ = self?.currentSession?.store.resume.handle(.networkInterfaceChanged)

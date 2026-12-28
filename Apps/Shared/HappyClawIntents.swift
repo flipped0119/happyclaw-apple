@@ -11,7 +11,8 @@ enum HappyClawIntentRouter {
         _ route: HCSystemRoute,
         send: Bool = false,
         appLock: AppLockCoordinator? = nil,
-        environment explicitEnvironment: AppEnvironment? = nil
+        environment explicitEnvironment: AppEnvironment? = nil,
+        trigger: HCSystemRouteTrigger? = nil
     ) async throws {
         let appLock = appLock ?? .shared
         guard !appLock.effectiveIsLocked else { throw IntentFailure.appLocked }
@@ -31,7 +32,13 @@ enum HappyClawIntentRouter {
             }
         }
         guard !appLock.effectiveIsLocked else { throw IntentFailure.appLocked }
-        guard await environment.routeSystemAction(route, send: send, appLock: appLock) else {
+        let resolvedTrigger = trigger ?? .trustedAppIntent(now: environment.now())
+        guard await environment.routeSystemActionForIntent(
+            route,
+            send: send,
+            appLock: appLock,
+            trigger: resolvedTrigger
+        ) else {
             throw IntentFailure.unavailable
         }
     }

@@ -378,7 +378,7 @@ struct AppLockSecurityTests {
         #expect(redacted.appLock?.lastActiveAt == nil)
     }
 
-    @Test("5.11: App Lock persistence, locking, and unlocking trigger 0 REST requests on an active session")
+    @Test("5.11 + RFC-0002 §4.3: App Lock locking, unlocking, and delay changes trigger 0 REST requests even with a bound device policy coordinator")
     func appLockLifecycleAndUnlockTriggerZeroRESTRequests() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -443,6 +443,7 @@ struct AppLockSecurityTests {
         #expect(backing.interactiveProtectedReadCount == 0)
         await lock.unlock()
         #expect(lock.isLocked == false)
+        #expect(await lock.setLockDelay(.fiveMinutes))
         #expect(await lock.setEnabled(false))
 
         // Drain any scheduled MainActor work without sleeping.
@@ -451,6 +452,134 @@ struct AppLockSecurityTests {
         }
         #expect(transport.recordedRequests.isEmpty)
         #expect(backing.interactiveProtectedReadCount == 0)
+    }
+
+    @Test("RFC-0002 §4.3: Explicit App Lock toggle sends at most 1 PUT /device-policy while lock/unlock/delay changes send 0 REST")
+    func appLockExplicitToggleSendsAtMostOnePolicyPutAndLockUnlockSendZero() async throws {
+        let (defaults, suite) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("hc-lock-policy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let recordedPaths = LockedBox<[String]>([])
+        let serverState = LockedBox<(epoch: Int, revision: Int)>((1, 1))
+        let futureLeaseMs = Int64(Date().timeIntervalSince1970 * 1_000) + 7 * 86_400_000
+        let bindingId = "33333333-3333-4333-8333-333333333333"
+        let bindingTag = APNsIdentityHashing.bindingTag(for: bindingId)
+
+        let stubTransport = StubHTTPTransport { req in
+            let path = req.url?.path ?? ""
+            recordedPaths.withLock { $0.append("\(req.httpMethod ?? "GET") \(path)") }
+            if path == "/api/push/apns/status" {
+                return StubHTTPTransport.response(
+                    for: req,
+                    body: #"{"available":true,"mode":"direct","hide_preview":false,"device_count":1,"devices":[],"device_bind_supported":true,"live_activity_supported":true}"#
+                )
+            }
+            if path == "/api/push/apns/device-bind" {
+                return StubHTTPTransport.response(
+                    for: req,
+                    body: """
+                    {"success":true,"reused":false,"binding_id":"\(bindingId)","binding_tag":"\(bindingTag)","binding_epoch":1,"server_generation":1,"binding_token_revision":1,"policy":{"policy_revision":1,"privacy_epoch":1,"privacy_mode":"full","full_preview_lease_until_ms":\(futureLeaseMs),"global_hide_preview":false,"badge_enabled":true,"time_sensitive_enabled":false,"live_activity_enabled":true,"supports_versioned_work_item_actions":true}}
+                    """
+                )
+            }
+            if path == "/api/push/apns/device-policy" {
+                if let bodyData = req.httpBody,
+                   let json = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any] {
+                    let minEpoch = json["minimum_privacy_epoch"] as? Int
+                    let (nextEpoch, nextRev) = serverState.withLock { st -> (Int, Int) in
+                        st.revision += 1
+                        st.epoch = max(st.epoch + 1, minEpoch ?? st.epoch)
+                        return (st.epoch, st.revision)
+                    }
+                    let mode = (json["privacy_mode"] as? String) ?? "redacted"
+                    return StubHTTPTransport.response(
+                        for: req,
+                        body: """
+                        {"success":true,"applied":true,"binding_id":"\(bindingId)","policy":{"policy_revision":\(nextRev),"privacy_epoch":\(nextEpoch),"privacy_mode":"\(mode)","full_preview_lease_until_ms":\(futureLeaseMs),"global_hide_preview":false,"badge_enabled":true,"time_sensitive_enabled":false,"live_activity_enabled":true,"supports_versioned_work_item_actions":true}}
+                        """
+                    )
+                }
+            }
+            return StubHTTPTransport.response(for: req, body: #"{"success":true}"#)
+        }
+
+        let backing = SecurityTestKeychainBacking()
+        let primaryKeychain = KeychainStore(service: "io.happyclaw.ios", backing: backing)
+        let lockStore = KeychainAppLockStore(service: KeychainAppLockStore.defaultPrimaryService, backing: backing)
+        let creds = ServerCredentials(serverURL: "https://claw.example.com", username: "alice", sessionToken: "live-tok")
+        try primaryKeychain.save(creds, synchronizable: false)
+
+        let env = AppEnvironment(
+            keychain: primaryKeychain,
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: stubTransport,
+            stateCacheDirectory: tempDir,
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let (_, session) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: creds.serverURL,
+            username: creds.username
+        )
+        session.store.serverURLString = creds.serverURL
+        session.store.currentUser = UserPublic(id: "u-lock", username: "alice", displayName: "Alice", role: "member")
+        session.store.apiClient = session.store.makeAPIClient(
+            baseURL: try #require(URL(string: creds.serverURL)),
+            sessionToken: creds.sessionToken
+        )
+        session.store.connectionState = .connected(demo: false)
+
+        let lock = AppLockCoordinator(userDefaults: defaults, lockStateStore: lockStore, authenticator: { _ in .succeeded })
+        let policyCoordinator = APNsDevicePolicyCoordinator(
+            session: session,
+            bindingStore: APNsBindingKeychainStore(service: "io.happyclaw.lock.test.\(UUID().uuidString)", backing: backing),
+            appLock: lock,
+            preferences: env.preferences,
+            privacyGateCache: HCFleetLocalPrivacyGateCache(directory: tempDir),
+            snapshotStoreProvider: { HCSystemSnapshotStore(directory: tempDir) },
+            reloadWidgetTimelines: {}
+        )
+        session.devicePolicyCoordinator = policyCoordinator
+        await policyCoordinator.activateIfAuthenticated(reason: .interactiveSignIn)
+        #expect(policyCoordinator.activationState == .registered)
+
+        let observerToken = AppLockSecurityBridge.attach(store: session.store, appLock: lock, extensionStoreProvider: { nil })
+        defer { lock.removeStateChangeObserver(observerToken) }
+
+        // 1. Explicit enable toggle -> at most 1 PUT /device-policy
+        recordedPaths.value = []
+        #expect(await lock.setEnabled(true))
+        for _ in 0..<25 { await Task.yield() }
+        let enablePuts = recordedPaths.value.filter { $0 == "PUT /api/push/apns/device-policy" }
+        #expect(enablePuts.count <= 1)
+        #expect(enablePuts.count == 1)
+
+        // 2. Delay change, lock, and unlock -> strictly 0 REST requests!
+        recordedPaths.value = []
+        #expect(await lock.setLockDelay(.oneMinute))
+        lock.lockIfEnabled()
+        await lock.unlock()
+        #expect(await lock.setLockDelay(.fiveMinutes))
+        for _ in 0..<25 { await Task.yield() }
+        #expect(recordedPaths.value.isEmpty)
+
+        // 3. Explicit disable toggle -> at most 1 PUT /device-policy
+        recordedPaths.value = []
+        #expect(await lock.setEnabled(false))
+        for _ in 0..<25 { await Task.yield() }
+        let disablePuts = recordedPaths.value.filter { $0 == "PUT /api/push/apns/device-policy" }
+        #expect(disablePuts.count <= 1)
+        #expect(disablePuts.count == 1)
+
+        await env.closeCurrentSession(reason: .cancelled)?.value
     }
 
     @Test("Blocking #1: Locking clears only plaintext and preserves protected extension credentials with zero interactive Keychain reads")

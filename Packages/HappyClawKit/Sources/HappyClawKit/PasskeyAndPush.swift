@@ -516,10 +516,13 @@ public struct APNsServerStatus: Codable, Sendable, Equatable {
     public let reportsPreviewPolicy: Bool
     public let deviceCount: Int
     public let devices: [APNsRegisteredDevice]
+    public let deviceBindSupported: Bool
+    public let liveActivitySupported: Bool?
 
     public init(
         available: Bool, mode: String? = nil, hidePreview: Bool? = nil,
-        deviceCount: Int? = nil, devices: [APNsRegisteredDevice] = []
+        deviceCount: Int? = nil, devices: [APNsRegisteredDevice] = [],
+        deviceBindSupported: Bool = false, liveActivitySupported: Bool? = nil
     ) {
         self.available = available
         self.mode = mode
@@ -527,13 +530,15 @@ public struct APNsServerStatus: Codable, Sendable, Equatable {
         self.reportsPreviewPolicy = hidePreview != nil
         self.deviceCount = deviceCount ?? devices.count
         self.devices = devices
+        self.deviceBindSupported = deviceBindSupported
+        self.liveActivitySupported = liveActivitySupported
     }
 
     private enum CodingKeys: String, CodingKey {
-        case available, mode, hidePreview, deviceCount, devices
+        case available, mode, hidePreview, deviceCount, devices, deviceBindSupported, liveActivitySupported
     }
     private enum SnakeKeys: String, CodingKey {
-        case hide_preview, device_count
+        case hide_preview, device_count, device_bind_supported, live_activity_supported
     }
 
     public init(from decoder: Decoder) throws {
@@ -546,7 +551,11 @@ public struct APNsServerStatus: Codable, Sendable, Equatable {
                 ?? (try? keys.decode(Bool.self, forKey: .hidePreview)),
             deviceCount: (try? snake.decode(Int.self, forKey: .device_count))
                 ?? (try? keys.decode(Int.self, forKey: .deviceCount)),
-            devices: (try? keys.decode(ResilientArray<APNsRegisteredDevice>.self, forKey: .devices))?.elements ?? []
+            devices: (try? keys.decode(ResilientArray<APNsRegisteredDevice>.self, forKey: .devices))?.elements ?? [],
+            deviceBindSupported: (try? snake.decode(Bool.self, forKey: .device_bind_supported))
+                ?? (try? keys.decode(Bool.self, forKey: .deviceBindSupported)) ?? false,
+            liveActivitySupported: (try? snake.decode(Bool.self, forKey: .live_activity_supported))
+                ?? (try? keys.decode(Bool.self, forKey: .liveActivitySupported))
         )
     }
 
@@ -557,6 +566,8 @@ public struct APNsServerStatus: Codable, Sendable, Equatable {
         if reportsPreviewPolicy { try keys.encode(hidePreview, forKey: .hidePreview) }
         try keys.encode(deviceCount, forKey: .deviceCount)
         try keys.encode(devices, forKey: .devices)
+        if deviceBindSupported { try keys.encode(true, forKey: .deviceBindSupported) }
+        try keys.encodeIfPresent(liveActivitySupported, forKey: .liveActivitySupported)
     }
 }
 
@@ -567,6 +578,8 @@ public struct APNsRegistrationResult: Sendable, Equatable {
     public let mode: String?
     public let hidePreview: Bool?
     public let replacedPreviousAccount: Bool?
+    public let registrationId: String?
+    public let deferredPendingModeResolution: Bool
     public let message: String
 
     public init(
@@ -575,6 +588,8 @@ public struct APNsRegistrationResult: Sendable, Equatable {
         mode: String? = nil,
         hidePreview: Bool? = nil,
         replacedPreviousAccount: Bool? = nil,
+        registrationId: String? = nil,
+        deferredPendingModeResolution: Bool = false,
         message: String
     ) {
         self.serverAccepted = serverAccepted
@@ -582,6 +597,8 @@ public struct APNsRegistrationResult: Sendable, Equatable {
         self.mode = mode
         self.hidePreview = hidePreview
         self.replacedPreviousAccount = replacedPreviousAccount
+        self.registrationId = registrationId
+        self.deferredPendingModeResolution = deferredPendingModeResolution
         self.message = message
     }
 }
@@ -660,64 +677,12 @@ extension HappyClawAPIClient {
         environment: String = "production",
         platform: String = "ios"
     ) async -> APNsRegistrationResult {
-        struct RegisterBody: Encodable {
-            let device_token: String
-            let bundle_id: String
-            let platform: String
-            let environment: String
-        }
-        struct RegisterResponse: Decodable {
-            let success: Bool?
-            let configured: Bool?
-            let mode: String?
-            let hide_preview: Bool?
-            let replaced_previous_account: Bool?
-            let hidePreview: Bool?
-            let replacedPreviousAccount: Bool?
-        }
-        do {
-            let response: RegisterResponse = try await request(
-                "POST",
-                path: "/api/push/apns/register",
-                body: RegisterBody(
-                    device_token: deviceTokenHex,
-                    bundle_id: bundleId,
-                    platform: platform,
-                    environment: environment
-                )
-            )
-            let hidePreview = response.hide_preview ?? response.hidePreview
-            let replaced = response.replaced_previous_account ?? response.replacedPreviousAccount
-            if response.success == false {
-                return APNsRegistrationResult(
-                    serverAccepted: false, serverConfigured: response.configured, mode: response.mode,
-                    hidePreview: hidePreview, replacedPreviousAccount: replaced,
-                    message: "服务端拒绝了 APNs 设备令牌注册，请重新同步。"
-                )
-            }
-            let modeSuffix = response.mode.map { "（\($0)）" } ?? ""
-            let message = response.configured == false
-                ? "设备令牌已保存，但服务端尚未配置 APNs 密钥（需设置 APNS_KEY_PATH / APNS_KEY_ID / APNS_TEAM_ID 或 APNS_RELAY_URL）"
-                : "APNs 设备令牌已注册到服务端\(modeSuffix)"
-            return APNsRegistrationResult(
-                serverAccepted: true,
-                serverConfigured: response.configured,
-                mode: response.mode,
-                hidePreview: hidePreview,
-                replacedPreviousAccount: replaced,
-                message: message + (replaced == true ? "（已从旧账号改绑至当前账号）" : "")
-            )
-        } catch let HappyClawAPIError.serverError(status, _, _, _, _) where status == 404 || status == 405 {
-            return APNsRegistrationResult(
-                serverAccepted: false,
-                message: "设备已获取 APNs 令牌；当前服务端尚未启用 /api/push/apns/register 路由"
-            )
-        } catch {
-            return APNsRegistrationResult(
-                serverAccepted: false,
-                message: "APNs 服务端同步暂未成功：\(error.localizedDescription)"
-            )
-        }
+        await registerAPNsDeviceTokenAccordingToMode(
+            deviceTokenHex,
+            bundleId: bundleId,
+            environment: environment,
+            platform: platform
+        )
     }
 
     public func sendTestAPNsPush() async -> APNsTestPushResult {

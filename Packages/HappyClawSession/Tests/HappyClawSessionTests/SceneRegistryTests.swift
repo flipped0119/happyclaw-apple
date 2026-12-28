@@ -193,4 +193,84 @@ struct SceneRegistryTests {
         #expect(registry.takePendingRoute(for: accountB, allowSignedOutRoute: true) == signedOutRoute)
         #expect(registry.pendingRouteEntry == nil)
     }
+
+    @Test("Pending route preserves trusted trigger within TTL, binds sessionUUID, and expires cleanly")
+    func pendingRouteTriggerQueuingBindingAndExpiration() {
+        let clock = FixedStepClock(start: 2_000)
+        let registry = SceneRegistry(now: { clock.now })
+        let accountA = AccountSessionID()
+        let accountB = AccountSessionID()
+        let route = HCSystemRoute.voiceAsk(workspace: "web:home")
+
+        // Unbound trigger enqueued for accountA is automatically bound to accountA.rawValue.
+        let trigger = HCSystemRouteTrigger.trustedAppIntent(now: clock.now, ttl: 15)
+        registry.enqueuePendingRoute(route, accountSessionID: accountA, trigger: trigger)
+        let peeked = registry.pendingRouteEntry(for: accountA)
+        #expect(peeked?.route == route)
+        #expect(peeked?.trigger?.source == .trustedAppIntent)
+        #expect(peeked?.trigger?.sessionUUID == accountA.rawValue)
+        #expect(registry.pendingRouteEntry(for: accountB) == nil)
+
+        // Still valid at t + 14.9s.
+        clock.advance(by: 14.9)
+        let almostExpired = registry.pendingRouteEntry(for: accountA)
+        #expect(almostExpired?.trigger?.allowsAutoVoiceActivation(at: clock.now, sessionUUID: accountA.rawValue) == true)
+
+        // At exact expiration boundary (t + 15.0s), route survives for navigation but trigger is invalidated.
+        clock.advance(by: 0.1)
+        let expiredEntry = registry.takePendingRouteEntry(for: accountA)
+        #expect(expiredEntry?.route == route)
+        #expect(expiredEntry?.trigger == nil)
+        #expect(registry.pendingRouteEntry == nil)
+    }
+
+    @Test("Pending route drops already-expired or cross-session triggers on enqueue and signed-out adoption")
+    func pendingRouteTriggerSessionBindingIsolation() {
+        let clock = FixedStepClock(start: 3_000)
+        let registry = SceneRegistry(now: { clock.now })
+        let accountA = AccountSessionID()
+        let accountB = AccountSessionID()
+        let route = HCSystemRoute.voiceAsk(workspace: nil)
+
+        // Already-expired trigger is dropped at enqueue time.
+        let staleTrigger = HCSystemRouteTrigger(
+            source: .trustedAppIntent,
+            expiresAt: clock.now,
+            sessionUUID: accountA.rawValue
+        )
+        registry.enqueuePendingRoute(route, accountSessionID: accountA, trigger: staleTrigger)
+        #expect(registry.pendingRouteEntry?.trigger == nil)
+
+        // Trigger bound to accountB cannot be attached to accountA's pending route.
+        let wrongSessionTrigger = HCSystemRouteTrigger.trustedAppIntent(
+            now: clock.now,
+            ttl: 15,
+            sessionUUID: accountB.rawValue
+        )
+        registry.enqueuePendingRoute(route, accountSessionID: accountA, trigger: wrongSessionTrigger)
+        #expect(registry.pendingRouteEntry?.trigger == nil)
+
+        // Signed-out route with unbound trigger is adopted and bound by the next authenticated session within TTL.
+        let unboundTrigger = HCSystemRouteTrigger.trustedAppIntent(now: clock.now, ttl: 15)
+        registry.enqueuePendingRoute(route, accountSessionID: nil, trigger: unboundTrigger)
+        clock.advance(by: 5)
+        let adoptedByB = registry.takePendingRouteEntry(for: accountB, allowSignedOutRoute: true)
+        #expect(adoptedByB?.route == route)
+        #expect(adoptedByB?.trigger?.sessionUUID == accountB.rawValue)
+        #expect(adoptedByB?.trigger?.allowsAutoVoiceActivation(at: clock.now, sessionUUID: accountB.rawValue) == true)
+
+        // Signed-out route with trigger explicitly pinned to accountA must not grant trusted trigger to accountB.
+        let pinnedToA = HCSystemRouteTrigger.trustedAppIntent(
+            now: clock.now,
+            ttl: 15,
+            sessionUUID: accountA.rawValue
+        )
+        registry.enqueuePendingRoute(route, accountSessionID: nil, trigger: pinnedToA)
+        let adoptedByWrongAccount = registry.pendingRouteEntry(for: accountB, allowSignedOutRoute: true)
+        #expect(adoptedByWrongAccount?.route == route)
+        #expect(adoptedByWrongAccount?.trigger == nil)
+        let adoptedByOwner = registry.takePendingRouteEntry(for: accountA, allowSignedOutRoute: true)
+        #expect(adoptedByOwner?.route == route)
+        #expect(adoptedByOwner?.trigger?.sessionUUID == accountA.rawValue)
+    }
 }

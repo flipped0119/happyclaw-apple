@@ -264,21 +264,22 @@ extension SceneSession {
         _ route: HCSystemRoute,
         send: Bool = false,
         appLock: AppLockCoordinator? = nil,
-        skipContentFetch: Bool = false
+        skipContentFetch: Bool = false,
+        trigger: HCSystemRouteTrigger? = nil
     ) async -> Bool {
         let lock = appLock ?? .shared
         guard let session = accountSession, !session.isClosed else { return false }
         let backing = session.store
         guard !lock.isLocked else {
             if !send {
-                environment.sceneRegistry.enqueuePendingRoute(route, accountSessionID: session.id)
+                environment.sceneRegistry.enqueuePendingRoute(route, accountSessionID: session.id, trigger: trigger)
                 backing.schedulePendingAppLockDrain(on: lock)
             }
             return false
         }
         guard case .connected = backing.connectionState else {
             if !send {
-                environment.sceneRegistry.enqueuePendingRoute(route, accountSessionID: session.id)
+                environment.sceneRegistry.enqueuePendingRoute(route, accountSessionID: session.id, trigger: trigger)
             }
             backing.showToast("请先登录，再继续快捷操作")
             return false
@@ -307,7 +308,7 @@ extension SceneSession {
                 backing.showToast("提示词不能为空且不能超过 32000 字符")
                 return false
             }
-        case .session, .files:
+        case .session, .files, .voiceAsk:
             break
         }
 
@@ -318,7 +319,7 @@ extension SceneSession {
         switch route {
         case let .newTask(value, _, _), let .session(value, _):
             targetWorkspaceQuery = value
-        case let .ask(_, optionalWs, _), let .files(optionalWs, _):
+        case let .ask(_, optionalWs, _), let .files(optionalWs, _), let .voiceAsk(optionalWs):
             targetWorkspaceQuery = optionalWs
         case .pending, .tab, .workItem:
             return true
@@ -364,6 +365,34 @@ extension SceneSession {
             }
             openWorkspaceFiles()
             return true
+        case .voiceAsk:
+            selectedTab = .chat
+            await backing.refreshSessions(workspaceJid: ws.jid)
+            guard scope.isActive, !lock.effectiveIsLocked else { return false }
+            let list = backing.sessionsByWorkspace[ws.jid] ?? []
+            let targetSession = (selectedWorkspaceJid == ws.jid ? list.first { $0.id == selectedSessionId } : nil) ?? list.first
+            if let targetSession {
+                await selectSession(workspaceJid: ws.jid, sessionId: targetSession.id, switchToChat: true, loadContent: true)
+            } else {
+                selectedWorkspaceJid = ws.jid
+                selectedSessionId = nil
+                openChatDetail()
+            }
+            guard scope.isActive, !lock.effectiveIsLocked else { return false }
+            // Only an unexpired `.trustedAppIntent` bound to this active session may auto-start the microphone.
+            // External URLs (`happyclaw://voice-ask`) or expired triggers only navigate to the composer.
+            if let trigger,
+               trigger.allowsAutoVoiceActivation(at: environment.now(), sessionUUID: session.id.rawValue),
+               voiceDictation.state == .idle {
+                voiceDictation.toggle(
+                    environment: environment,
+                    scene: self,
+                    currentText: composerText
+                ) { [weak self] nextText in
+                    self?.composerText = nextText
+                }
+            }
+            return true
         case let .newTask(_, prompt, newSession), let .ask(prompt, _, newSession):
             if !composerText.isEmpty || !composerAttachments.isEmpty || !composerPastedBlocks.isEmpty {
                 backing.showToast("请先发送或清空当前草稿，再发起快捷任务")
@@ -378,7 +407,7 @@ extension SceneSession {
                 composerText = prompt
                 isSwitchingSessionDraft = false
                 newSessionWorkspaceJid = ws.jid
-                backing.showToast("请确认创建新会话；提示词已填入草稿")
+                backing.showToast(prompt.isEmpty ? "请确认创建新会话" : "请确认创建新会话；提示词已填入草稿")
                 return true
             }
             if newSession {
