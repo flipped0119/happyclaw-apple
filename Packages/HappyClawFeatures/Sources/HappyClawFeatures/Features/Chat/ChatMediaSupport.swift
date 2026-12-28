@@ -206,6 +206,7 @@ struct ImageAttachmentLightboxView: View {
     @State private var originalRawData: Data?
     @State private var isLoadingOriginal = false
     @State private var hasAttemptedLoad = false
+    @State private var ownerUserEpoch: UInt64?
 
     init(chatJid: String, messageId: String, attachmentIndex: Int, attachment: MessageAttachment) {
         self.chatJid = chatJid
@@ -224,21 +225,34 @@ struct ImageAttachmentLightboxView: View {
             ext: ext
         )
         let scoped = file.hasSuffix("." + ext) ? String(file.dropLast(ext.count + 1)) : file
+        let scope = store.taskScope
+        let boundEpoch = ownerUserEpoch ?? store.sharedData.messageCacheUserEpoch
         if let originalRawData {
-            let scope = store.taskScope
-            let userEpoch = store.sharedData.messageCacheUserEpoch
             return HCShareableImageTransfer(
                 data: originalRawData,
                 format: format,
                 suggestedName: scoped,
                 isIdentityValid: { [weak store] in
                     guard let store else { return false }
-                    return scope.isActive && store.sharedData.messageCacheUserEpoch == userEpoch
+                    return scope.isActive && store.sharedData.messageCacheUserEpoch == boundEpoch
                 }
             )
         }
-        return HCShareableImageTransfer(store: store, chatJid: chatJid, messageId: messageId,
-                                        index: attachmentIndex, attachment: attachment, suggestedName: scoped)
+        return HCShareableImageTransfer(
+            base64: attachment.data,
+            mimeType: attachment.mimeType,
+            suggestedName: scoped,
+            isIdentityValid: { [weak store] in
+                guard let store else { return false }
+                return scope.isActive && store.sharedData.messageCacheUserEpoch == boundEpoch
+            }
+        ) { [weak store] in
+            guard let store, scope.isActive, store.sharedData.messageCacheUserEpoch == boundEpoch else { return nil }
+            return await loadOriginalAttachmentBytes(
+                store: store, chatJid: chatJid, messageId: messageId,
+                index: attachmentIndex, attachment: attachment, expectedUserEpoch: boundEpoch
+            )
+        }
     }
 
     private var displayedImage: ChatBitmap? {
@@ -290,6 +304,8 @@ struct ImageAttachmentLightboxView: View {
         }
         .hcLightboxChrome(status: lightboxStatus, dismiss: { HCHaptics.light(); dismiss() }) {
             Button {
+                let boundEpoch = ownerUserEpoch ?? store.sharedData.messageCacheUserEpoch
+                guard store.taskScope.isActive, store.sharedData.messageCacheUserEpoch == boundEpoch else { return }
                 let bytes = originalRawData ?? attachment.decodedData
                 if let bytes, HCChatImageShareHelper.copyImageDataToPasteboard(bytes) {
                     HCHaptics.success()
@@ -303,9 +319,13 @@ struct ImageAttachmentLightboxView: View {
 
             if HCPhotoLibrarySaver.isSupported {
                 Button {
+                    let boundEpoch = ownerUserEpoch ?? store.sharedData.messageCacheUserEpoch
                     Task {
-                        await saveAttachmentToPhotos(store: store, chatJid: chatJid, messageId: messageId,
-                                                     index: attachmentIndex, attachment: attachment, loadedOriginal: originalRawData)
+                        await saveAttachmentToPhotos(
+                            store: store, chatJid: chatJid, messageId: messageId,
+                            index: attachmentIndex, attachment: attachment,
+                            loadedOriginal: originalRawData, expectedUserEpoch: boundEpoch
+                        )
                     }
                 } label: { HCLightboxIconLabel(systemName: "square.and.arrow.down") }
                 .buttonStyle(HCTactileButtonStyle(.icon))
@@ -317,8 +337,23 @@ struct ImageAttachmentLightboxView: View {
             }
             .accessibilityLabel("分享图片")
         }
-        .onChange(of: store.loginGeneration) { _, _ in dismiss() }
+        .onChange(of: store.loginGeneration) { _, _ in
+            originalImage = nil
+            originalRawData = nil
+            thumbnailImage = nil
+            dismiss()
+        }
+        .onChange(of: store.currentUser?.id) { _, _ in
+            if let ownerUserEpoch, store.sharedData.messageCacheUserEpoch != ownerUserEpoch {
+                originalImage = nil
+                originalRawData = nil
+                thumbnailImage = nil
+                dismiss()
+            }
+        }
         .task(id: "\(chatJid)#\(messageId)#\(attachmentIndex)") {
+            let capturedEpoch = store.sharedData.messageCacheUserEpoch
+            ownerUserEpoch = capturedEpoch
             originalImage = nil
             originalRawData = nil
             thumbnailImage = ChatImageCodec.cachedAttachmentBitmap(attachment)
@@ -326,7 +361,7 @@ struct ImageAttachmentLightboxView: View {
             hasAttemptedLoad = false
             let scope = store.taskScope
             let thumbnail = await OffMainWork.run(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }
-            guard scope.isActive else {
+            guard scope.isActive, store.sharedData.messageCacheUserEpoch == capturedEpoch else {
                 hasAttemptedLoad = true
                 return
             }
@@ -335,7 +370,8 @@ struct ImageAttachmentLightboxView: View {
                 hasAttemptedLoad = true
                 return
             }
-            let originalKey = "original:" + store.identityNamespace + ":" + chatJid + ":" + messageId + ":" + String(attachmentIndex)
+            let userTag = store.currentUser?.id ?? ""
+            let originalKey = "original:\(store.identityNamespace):\(userTag):\(chatJid):\(messageId):\(attachmentIndex)"
             if let hit = ChatImageMemoryCache.shared.image(forKey: originalKey) {
                 originalImage = ChatBitmap(cgImage: hit)
             }
@@ -344,15 +380,18 @@ struct ImageAttachmentLightboxView: View {
                 isLoadingOriginal = false
                 hasAttemptedLoad = true
             }
-            if let data = await loadOriginalAttachmentBytes(store: store, chatJid: chatJid, messageId: messageId,
-                                                            index: attachmentIndex, attachment: attachment) {
+            if let data = await loadOriginalAttachmentBytes(
+                store: store, chatJid: chatJid, messageId: messageId,
+                index: attachmentIndex, attachment: attachment, expectedUserEpoch: capturedEpoch
+            ) {
                 let bitmap = await OffMainWork.run(priority: .userInitiated) {
                     // Hash/decode away from the main actor; the stable lookup key restores cache hits.
                     let digest = HCHex.lowercase(SHA256.hash(data: data))
                     guard let bitmap = ChatImageCodec.bitmap(from: data, cacheKey: digest) else { return nil as ChatBitmap? }
                     return bitmap
                 }
-                guard !Task.isCancelled, scope.isActive else { return }
+                guard !Task.isCancelled, scope.isActive,
+                      store.sharedData.messageCacheUserEpoch == capturedEpoch else { return }
                 if let bitmap {
                     ChatImageMemoryCache.shared.store(bitmap.cgImage, forKey: originalKey, byteCost: bitmap.cgImage.bytesPerRow * bitmap.cgImage.height)
                     originalImage = bitmap
@@ -589,9 +628,10 @@ func loadOriginalAttachmentBytes(store: AppStore, chatJid: String, messageId: St
 /// loaded or fetched now), otherwise the preview, telling the user when only the preview was saved.
 @MainActor
 private func saveAttachmentToPhotos(store: AppStore, chatJid: String, messageId: String, index: Int,
-                                    attachment: MessageAttachment, loadedOriginal: Data?) async {
+                                    attachment: MessageAttachment, loadedOriginal: Data?,
+                                    expectedUserEpoch: UInt64? = nil) async {
     let scope = store.taskScope
-    let userEpoch = store.sharedData.messageCacheUserEpoch
+    let userEpoch = expectedUserEpoch ?? store.sharedData.messageCacheUserEpoch
     let isIdentityValid: @MainActor () -> Bool = { [weak store] in
         guard let store else { return false }
         return scope.isActive && store.sharedData.messageCacheUserEpoch == userEpoch

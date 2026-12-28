@@ -429,6 +429,23 @@ extension HappyClawAPIClient {
         }
     }
 
+    private static func validateWorkspaceFileReceipt(_ file: UploadedWorkspaceFile, expectedSize: Int, chunked: Bool) throws -> UploadedWorkspaceFile {
+        let validName = !file.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let validPath = !file.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let validSize = file.size == nil || file.size == expectedSize
+        guard validName && validPath && validSize else {
+            if chunked {
+                throw HappyClawAPIError.serverError(
+                    status: 500,
+                    message: "文件上传回执异常，请刷新文件列表确认后重试",
+                    code: "INVALID_UPLOAD_RECEIPT"
+                )
+            }
+            throw HappyClawAPIError.decodingError("Invalid workspace file upload receipt")
+        }
+        return file
+    }
+
     public func uploadWorkspaceFileChunked(workspaceJid: String, sessionId: String? = nil, targetPath: String,
                                             fileURL: URL, filename: String, mimeType: String? = nil, uploadId: String? = nil,
                                             maxBytes: Int? = nil, config: AttachmentUploadConfig = .init(),
@@ -455,14 +472,15 @@ extension HappyClawAPIClient {
                         headers: ["Content-Type": "application/json"],
                         allowHTMLFallback: false
                     )
+                    let validated = try Self.validateWorkspaceFileReceipt(response.file, expectedSize: finish.size, chunked: true)
                     invalidateResponseCache(forMutationPath: "/api/groups/\(encodePathSegment(workspaceJid))/files")
-                    return response.file
+                    return validated
                 }
                 try await beforeStep?()
                 let emptyFiles = try await uploadWorkspaceFile(workspaceJid: workspaceJid, fileName: filename,
                     data: Data(), mimeType: mime, subpath: targetPath, sessionId: sessionId)
                 guard let file = emptyFiles.first else { throw HappyClawAPIError.decodingError("Missing uploaded file") }
-                return file
+                return try Self.validateWorkspaceFileReceipt(file, expectedSize: 0, chunked: false)
             } catch where Self.isUnsupportedChunkRoute(error) {
                 unsupportedUploadUntil = .now.advanced(by: .seconds(300))
             } catch {
@@ -476,6 +494,6 @@ extension HappyClawAPIClient {
         let files = try await uploadWorkspaceFile(workspaceJid: workspaceJid, fileName: filename,
             data: data, mimeType: mime, subpath: targetPath, sessionId: sessionId)
         guard let file = files.first else { throw HappyClawAPIError.decodingError("Missing uploaded file") }
-        return file
+        return try Self.validateWorkspaceFileReceipt(file, expectedSize: data.count, chunked: false)
     }
 }

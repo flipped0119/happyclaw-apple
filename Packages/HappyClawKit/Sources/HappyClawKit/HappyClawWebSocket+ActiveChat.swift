@@ -11,19 +11,26 @@ extension HappyClawWebSocketClient {
         let jid = Self.normalizedActiveChatJid(chatJid)
         guard activeChatJid != jid else { return }
         activeChatJid = jid
-        await sendChatControl("set_active_chat", jid: jid)
+        _ = await sendChatControl("set_active_chat", jid: jid)
     }
 
-    public func requestStreamSnapshot(chatJid: String) async {
-        guard let jid = Self.normalizedActiveChatJid(chatJid) else { return }
-        await sendChatControl("request_stream_snapshot", jid: jid)
+    @discardableResult
+    public func requestStreamSnapshot(chatJid: String) async -> Bool {
+        guard let jid = Self.normalizedActiveChatJid(chatJid) else { return false }
+        return await sendChatControl("request_stream_snapshot", jid: jid)
     }
 
-    func sendChatControl(_ type: String, jid: String?) async {
-        guard isTransportConnected, let activeTransport else { return }
+    @discardableResult
+    func sendChatControl(_ type: String, jid: String?) async -> Bool {
+        guard isTransportConnected, let activeTransport else { return false }
         let frame: [String: Any] = ["type": type, "chatJid": jid as Any? ?? NSNull()]
-        guard let data = try? JSONSerialization.data(withJSONObject: frame) else { return }
-        try? await activeTransport.sendText(String(decoding: data, as: UTF8.self))
+        guard let data = try? JSONSerialization.data(withJSONObject: frame) else { return false }
+        do {
+            try await activeTransport.sendText(String(decoding: data, as: UTF8.self))
+            return true
+        } catch {
+            return false
+        }
     }
 
     func makeWebSocketURL() -> URL? {

@@ -98,6 +98,11 @@ struct MemoryDreamMutationTests {
         let omittedDetails = client("POST", "run", #"{"skipped":false,"run":{"id":"p3","status":"dry_run","stats":{"sessionsScanned":4}}}"#)
         let sparseRun = try #require(try await omittedDetails.runMemoryDream(workspaceJid: "web:w", dryRun: true).run)
         #expect(!sparseRun.hasOperationsField && sparseRun.stats?.hasProposedField == false)
+        // Encoding/decoding round trip preserves sparse/incomplete preview metadata.
+        let roundTrippedSparse = try JSONDecoder().decode(MemoryDreamRunRecord.self, from: JSONEncoder().encode(sparseRun))
+        #expect(!roundTrippedSparse.hasOperationsField && roundTrippedSparse.stats?.hasProposedField == false)
+        let roundTrippedBad = try JSONDecoder().decode(MemoryDreamRunRecord.self, from: JSONEncoder().encode(badRun))
+        #expect(!roundTrippedBad.hasOperationsField)
 
         for unacked in ["{}", #"{"success":false}"#, #"{"success":false,"config":{"enabled":true}}"#, #"{"enabled":false}"#] {
             let api = client("PATCH", "config", unacked)

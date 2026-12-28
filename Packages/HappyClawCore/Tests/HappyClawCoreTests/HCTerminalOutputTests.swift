@@ -14,6 +14,7 @@ struct HCTerminalOutputTests {
             ("\(esc)]0;title\u{7}a\(esc)]8;;url\(st)b\(esc)]8;;\(st)", "ab", 1),
             ("\(esc)P1\n2\(st)\(esc)X3\(st)\(esc)^4\(st)\(esc)_5\(st)", "", 0),
             ("\(esc)(B\(esc))0\(esc)*a\(esc)+1\(esc)M\(esc)=\(esc)>x", "x", 1),
+            ("\(esc)(%5clean", "clean", 1),
             ("a\r\nb\r\n", "a\nb\n", 2), ("\r\r", "", 0),
             ("10%\r50%\r100%\r\r\nx\ry\r\r", "100%\ny", 2),
             ("\r进度\r\n\r\n完成🙂\r", "进度\n\n完成🙂", 3),

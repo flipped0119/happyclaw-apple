@@ -388,7 +388,9 @@ public struct MemoryDreamRunStats: Codable, Sendable, Equatable {
         try c.encode(updated, forKey: .updated)
         try c.encode(superseded, forKey: .superseded)
         try c.encode(forgotten, forKey: .forgotten)
-        try c.encode(proposed, forKey: .proposed)
+        if hasProposedField {
+            try c.encode(proposed, forKey: .proposed)
+        }
         try c.encode(droppedInvalid, forKey: .droppedInvalid)
         try c.encode(droppedUnverified, forKey: .droppedUnverified)
         try c.encode(circuitBroken, forKey: .circuitBroken)
@@ -510,7 +512,9 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         try c.encodeIfPresent(summary, forKey: .summary)
         try c.encodeIfPresent(stats, forKey: .stats)
         try c.encode(undoState, forKey: .undoState)
-        try c.encode(operations, forKey: .operations)
+        if hasOperationsField && !hasMalformedOperations && droppedOperationsCount == 0 {
+            try c.encode(operations, forKey: .operations)
+        }
         try c.encodeIfPresent(undoneAt, forKey: .undoneAt)
     }
 }

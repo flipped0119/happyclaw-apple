@@ -434,5 +434,20 @@ struct TransportSyncTests {
         await #expect(throws: HappyClawAPIError.self) {
             _ = try await badPublicAPI.uploadAttachmentChunked(data: Data("abcde".utf8), mimeType: "image/png")
         }
+        // Workspace chunk finish with mismatched size is also rejected without multipart replay.
+        let badWsFileURL = URL.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: badWsFileURL) }
+        try Data("abcde".utf8).write(to: badWsFileURL)
+        let badWsTrace = UploadTrace()
+        let badWsAPI = try client { req in
+            _ = await badWsTrace.record(req)
+            if req.url?.lastPathComponent == "chunk" { return try Self.reply(req, 200, #"{"size":5}"#) }
+            return try Self.reply(req, 200, #"{"file":{"name":"a.txt","path":"docs/a.txt","size":1}}"#)
+        }
+        await #expect(throws: HappyClawAPIError.self) {
+            _ = try await badWsAPI.uploadWorkspaceFileChunked(workspaceJid: "w", sessionId: nil, targetPath: "docs",
+                                                              fileURL: badWsFileURL, filename: "a.txt")
+        }
+        #expect(await badWsTrace.requests.compactMap { $0.url?.path } == ["/api/attachments/chunk", "/api/attachments/chunk/finish"])
     }
 }

@@ -92,7 +92,7 @@ final class HCSharedAppData {
     /// FIFO queue of outstanding request fences for on-demand `request_stream_snapshot` frames, scoped to connection + run + invalidation generation.
     @ObservationIgnored var activeWebSocketConnectionToken = UUID()
     @ObservationIgnored var streamSnapshotInvalidationGen: UInt64 = 0
-    @ObservationIgnored var streamSnapshotFencesBySessionKey: [String: [(requestedAt: Date, connectionToken: UUID, runId: String?, invalidationGen: UInt64)]] = [:]
+    @ObservationIgnored var streamSnapshotFencesBySessionKey: [String: [(id: UUID, requestedAt: Date, connectionToken: UUID, runId: String?, invalidationGen: UInt64)]] = [:]
     /// Per-session observable live-turn slots isolating observers from background-session deltas
     /// and unrelated reducer fields (e.g. `thinking_delta` never invalidates `todos` or `status`).
     @ObservationIgnored private var liveTurnCellsBySessionKey: [String: LiveTurnCell] = [:]

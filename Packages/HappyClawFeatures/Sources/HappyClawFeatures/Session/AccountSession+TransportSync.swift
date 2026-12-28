@@ -104,7 +104,13 @@ extension AccountSession {
                 } else {
                     store.sharedData.streamSnapshotFencesBySessionKey[chatJid] = queue
                 }
-                return (entry.requestedAt, entry.invalidationGen >= currentGen)
+                let satisfied = entry.invalidationGen >= currentGen
+                // If an older pre-gap response freed capacity while a newer invalidation is still pending
+                // and no post-gap request is already queued for this visible chat, dispatch recovery now.
+                if !satisfied, queue.allSatisfy({ $0.invalidationGen < currentGen }) {
+                    requestVisibleMissingSnapshotsIfNeeded()
+                }
+                return (entry.requestedAt, satisfied)
             }
         }
         store.sharedData.streamSnapshotFencesBySessionKey.removeValue(forKey: chatJid)
@@ -206,15 +212,26 @@ extension AccountSession {
             var queue = (self.store.sharedData.streamSnapshotFencesBySessionKey[jid] ?? []).filter {
                 $0.connectionToken == currentConn && $0.runId == activeRunId
             }
-            // Bound outstanding snapshot requests by coalescing redundant same-generation retries
-            // instead of ever discarding an already-sent request's fence.
-            if queue.count >= 8, queue.last?.invalidationGen == currentGen {
+            // Enforce a hard bound across all invalidation generations; once capacity drains,
+            // `consumeStreamSnapshotFence` dispatches any deferred post-gap recovery automatically.
+            if queue.count >= 8 {
                 self.store.sharedData.streamSnapshotFencesBySessionKey[jid] = queue
                 return
             }
-            queue.append((requestedAt: self.store.now(), connectionToken: currentConn, runId: activeRunId, invalidationGen: currentGen))
+            let fenceId = UUID()
+            queue.append((id: fenceId, requestedAt: self.store.now(), connectionToken: currentConn, runId: activeRunId, invalidationGen: currentGen))
             self.store.sharedData.streamSnapshotFencesBySessionKey[jid] = queue
-            await socket.requestStreamSnapshot(chatJid: jid)
+            let sent = await socket.requestStreamSnapshot(chatJid: jid)
+            if !sent {
+                if var latest = self.store.sharedData.streamSnapshotFencesBySessionKey[jid] {
+                    latest.removeAll { $0.id == fenceId }
+                    if latest.isEmpty {
+                        self.store.sharedData.streamSnapshotFencesBySessionKey.removeValue(forKey: jid)
+                    } else {
+                        self.store.sharedData.streamSnapshotFencesBySessionKey[jid] = latest
+                    }
+                }
+            }
         }
     }
 
@@ -290,6 +307,7 @@ extension AccountSession {
         if target.attachmentRef == nil, WorkspaceFileKind.isEditable(target.path) {
             return await store.readReviewText(target)
         }
+        let userEpoch = store.sharedData.messageCacheUserEpoch
         return await store.reviewRequest(target) {
             let data: Data
             if let ref = target.attachmentRef {
@@ -301,6 +319,8 @@ extension AccountSession {
                     data = try await downloadWorkspaceFileCached(workspaceJid: target.workspaceJid, sessionId: target.sessionId, path: target.path)
                 }
             }
+            guard !isClosed, store.reviewIsCurrent(target),
+                  store.sharedData.messageCacheUserEpoch == userEpoch else { throw CancellationError() }
             guard data.count <= 512 * 1024, let text = String(data: data, encoding: .utf8) else {
                 throw HappyClawAPIError.decodingError("文件过大或不是 UTF-8 文本，请下载后查看")
             }
@@ -309,16 +329,24 @@ extension AccountSession {
     }
 
     func downloadReviewFile(_ target: WorkspaceReviewTarget) async -> URL? {
-        await store.reviewRequest(target) {
+        let userEpoch = store.sharedData.messageCacheUserEpoch
+        return await store.reviewRequest(target) {
             let data: Data
             if let ref = target.attachmentRef {
                 data = try await fetchAttachmentRefCached(ref)
             } else {
                 data = try await downloadWorkspaceFileCached(workspaceJid: target.workspaceJid, sessionId: target.sessionId, path: target.path)
             }
-            guard !isClosed, store.reviewIsCurrent(target) else { throw CancellationError() }
+            guard !isClosed, store.reviewIsCurrent(target),
+                  store.sharedData.messageCacheUserEpoch == userEpoch else { throw CancellationError() }
             let name = target.downloadFileName
-            return try await OffMainWork.run(priority: .userInitiated) { try ShareFiles.write(data, name: name) }
+            let exportedURL = try await OffMainWork.run(priority: .userInitiated) { try ShareFiles.write(data, name: name) }
+            guard !isClosed, store.reviewIsCurrent(target),
+                  store.sharedData.messageCacheUserEpoch == userEpoch else {
+                try? FileManager.default.removeItem(at: exportedURL)
+                throw CancellationError()
+            }
+            return exportedURL
         }
     }
 

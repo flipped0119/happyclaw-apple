@@ -407,13 +407,23 @@ struct TransportSyncTests {
             #expect(consumed.satisfiesLatestInvalidation == true)
             #expect(account.store.sharedData.streamSnapshotFencesBySessionKey[keyB]?.count == 1)
 
-            // A pre-gap response arriving for a hidden chat after a sequence gap must NOT clear pending recovery.
+            // A pre-gap response arriving after a sequence gap must NOT clear pending recovery,
+            // and for a visible chat it triggers a replacement post-gap snapshot request.
             account.store.sharedData.streamSnapshotInvalidationGen &+= 1
             account.store.sharedData.pendingStreamSnapshotSessionKeys.insert(keyB)
             await account.activeEventRouter.consume(socketFrame: .init(
                 event: .streamSnapshot(chatJid: keyB, runId: "run-b", snapshot: .init(partialText: "pre-gap"))
             ))
             #expect(account.store.sharedData.pendingStreamSnapshotSessionKeys.contains(keyB))
+            var replacementTargets = Set<String>()
+            for _ in 0..<2 {
+                let raw = try #require(await controls.next())
+                let frame = try JSONDecoder().decode([String: String].self, from: Data(raw.utf8))
+                if frame["type"] == "request_stream_snapshot", let jid = frame["chatJid"] {
+                    replacementTargets.insert(jid)
+                }
+            }
+            #expect(replacementTargets == [keyA, keyB])
 
             // Disconnecting rotates the connection token and clears stale snapshot fences.
             account.handleWebSocketDisconnected()

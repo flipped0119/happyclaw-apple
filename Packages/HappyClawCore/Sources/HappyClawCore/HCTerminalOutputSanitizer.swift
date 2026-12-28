@@ -108,7 +108,6 @@ public enum HCTerminalOutputSanitizer {
                 case 0x5B: state = .csi
                 case 0x5D: state = .osc
                 case 0x50, 0x58, 0x5E, 0x5F: state = .stringControl
-                case 0x28, 0x29, 0x2A, 0x2B: state = .charset
                 case 0x20...0x2F: state = .escIntermediate
                 case 0x30...0x7E: state = .normal
                 case 0x1B: state = .esc
