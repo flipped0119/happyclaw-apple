@@ -23,3 +23,12 @@ regexes = [
 description = "HappyClawAPIClientTests 里的假会话令牌样本"
 regexTarget = "secret"
 regexes = ['''^tok123\.sig456$''']
+
+[[allowlists]]
+description = "RFC-0002 单测里故意构造的假 V2 审批令牌与假十六进制会话令牌样本（DemoHubLiveActivityTests / LiveActivityAndWidgetRefreshTests）"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = [
+  '''^eyJ2IjoyfQ\.sig$''',
+  '''^aabbccddeeff00112233445566778899$''',
+]
