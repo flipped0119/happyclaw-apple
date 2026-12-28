@@ -97,4 +97,19 @@ struct TransportSyncTests {
         }
         #expect(jid == "w#agent:s" && snap.partialText == "partial")
     }
+
+    @Test func chunkUploadedTextServesThroughContentEndpoint() async throws {
+        let hub = DemoHub()
+        let client = HappyClawAPIClient(baseURL: DemoHub.baseURL, sessionToken: "demo", transport: hub)
+        let url = URL.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("hello-demo-chunk".utf8).write(to: url)
+        let uploaded = try await client.uploadWorkspaceFileChunked(
+            workspaceJid: "web:demo", sessionId: "s1", targetPath: "docs",
+            fileURL: url, filename: "note.txt", mimeType: "text/plain"
+        )
+        #expect(uploaded.path == "docs/note.txt")
+        let content = try await client.fetchFileContent(workspaceJid: "web:demo", sessionId: "s1", path: "docs/note.txt")
+        #expect(content.content == "hello-demo-chunk")
+    }
 }

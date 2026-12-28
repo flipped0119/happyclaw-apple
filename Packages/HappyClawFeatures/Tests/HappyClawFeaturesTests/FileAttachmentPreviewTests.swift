@@ -553,9 +553,22 @@ struct FileAttachmentPreviewTests {
             fallbackSessionId: store.selectedSessionId
         ))
         #expect(target.attachmentRef == "abcdef0123456789.txt")
+        let workspacePathTarget = WorkspaceReviewTarget(
+            generation: store.loginGeneration,
+            workspaceJid: "web:ws-1",
+            sessionId: "s1",
+            path: "abcdef0123456789.txt"
+        )
+        #expect(target.id != workspacePathTarget.id)
         #expect(await store.deleteReviewFile(target) == false)
         #expect(await store.saveReviewText(target, original: "a", draft: "b") == false)
         #expect(captured.all.isEmpty)
+
+        // Unavailable ref-only image export fails explicitly instead of producing an empty 0-byte file.
+        let emptyExport = HCShareableImageTransfer(base64: "", mimeType: "image/png", loadOriginal: { nil })
+        await #expect(throws: HCShareableImageTransfer.ExportError.self) {
+            _ = try await emptyExport.exportDataOrThrow()
+        }
     }
 
     @Test("ChatFileAttachmentCoordinator handles download failure, mode upgrade in flight, and resetAll race safely")

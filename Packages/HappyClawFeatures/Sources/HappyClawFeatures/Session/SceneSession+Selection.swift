@@ -48,8 +48,11 @@ extension SceneSession {
         let unkeyedAttachments = (activeSessionKey == nil && !isSubmittingDraft) ? composerAttachments : []
         let carriedPastedBlocks = (activeSessionKey == nil && !isSubmittingDraft) ? unkeyedPastedBlocks : []
 
+        isApplyingSelectionBatch = true
         selectedWorkspaceJid = workspaceJid
         selectedSessionId = sessionId
+        isApplyingSelectionBatch = false
+        environment.sceneRegistry.updateVisibleSession(scene: id, sessionKey: activeSessionKey, isMainWindow: isMainWindow)
         expandedWorkspaces.insert(workspaceJid)
         if persistDefaults, backing.persistsSessionState {
             // Persisted as account-scoped "most recently active window" (last-writer-wins) state:

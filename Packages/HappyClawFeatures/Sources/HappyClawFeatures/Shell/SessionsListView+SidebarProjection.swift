@@ -15,6 +15,7 @@ struct WorkspaceSidebarProjection {
     let activeSessionsOnly: Bool
     private let activeKeys: Set<String>
     private let runningKeys: Set<String>
+    private let unloadedActiveCountByWorkspace: [String: Int]
     let candidates: [String: HCWorkspaceAttentionCandidate]
 
     @MainActor
@@ -65,6 +66,18 @@ struct WorkspaceSidebarProjection {
         let unread = byWorkspace(Set(shared.systemUnreadCompletedAt.keys))
         activeKeys = running.union(waiting).union(shared.systemUnreadCompletedAt.keys)
         runningKeys = running
+        var unloadedActive: [String: Set<String>] = [:]
+        let loadedIdsByWorkspace = Dictionary(
+            sessions.map { ($0.key, Set($0.value.map(\.id))) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        for key in activeKeys {
+            let (wsJid, sid) = SessionAddress.split(key)
+            if let sid, !sid.isEmpty, loadedIdsByWorkspace[wsJid]?.contains(sid) != true {
+                unloadedActive[wsJid, default: []].insert(sid)
+            }
+        }
+        unloadedActiveCountByWorkspace = unloadedActive.mapValues(\.count)
         let runs = byWorkspace(running)
         var index: [String: HCWorkspaceAttentionCandidate] = [:]
         for workspace in store.workspaces {
@@ -118,6 +131,10 @@ struct WorkspaceSidebarProjection {
 
     func isRunningOrStopping(_ jid: String, session: SessionInfo) -> Bool {
         runningKeys.contains(SessionAddress.runtimeJid(workspaceJid: jid, sessionId: session.id))
+    }
+
+    func unloadedActiveSessionCount(in jid: String) -> Int {
+        unloadedActiveCountByWorkspace[jid] ?? 0
     }
 
     func slice(_ group: HCWorkspaceAgentGroup, selected: String?, showAll: Bool) -> HCWorkspaceTopNSlice {

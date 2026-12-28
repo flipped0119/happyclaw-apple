@@ -36,6 +36,7 @@ public final class AccountSession: Identifiable {
     let agentDirectory = AgentDirectory()
     public let workspaceSidebarPrefs: WorkspaceSidebarPrefsStore
     @ObservationIgnored var iconEdits: [String: WorkspaceIconEditState] = [:]
+    @ObservationIgnored var iconEditEpoch: UInt64 = 0
     public let automationsStore: AutomationsStore
     let workItemsStore: WorkItemsStore
     public let backgroundTasksStore = BackgroundTasksStore()

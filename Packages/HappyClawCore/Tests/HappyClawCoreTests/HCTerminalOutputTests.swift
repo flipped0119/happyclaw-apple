@@ -32,6 +32,10 @@ struct HCTerminalOutputTests {
         let bounded = HCTerminalOutputSanitizer.sanitize(oversized, maxInputBytes: 8)
         #expect(bounded.text.hasSuffix("ok"))
         #expect(bounded.text.utf8.count <= 8)
+        // Fingerprinting hashes only the bounded suffix so an unchanged tail yields the same digest.
+        let oversizedWithDifferentHead = "PREFIX" + oversized
+        #expect(HCTerminalOutputSanitizer.fingerprint(oversized, maxInputBytes: 8)
+            == HCTerminalOutputSanitizer.fingerprint(oversizedWithDifferentHead, maxInputBytes: 8))
     }
 
     @Test func quiet() {

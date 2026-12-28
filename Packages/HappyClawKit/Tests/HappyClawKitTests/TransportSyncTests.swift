@@ -246,9 +246,18 @@ struct TransportSyncTests {
         #expect(item.url == "/api/attachments/r" && item.sha256 == "abc")
         let legacy = try JSONDecoder().decode(MessageAttachment.self, from: Data(#"{"type":"image","data":"YQ==","width":false}"#.utf8))
         #expect(legacy.isImage && legacy.width == nil && legacy.ref == nil)
+        // Empty or whitespace-only refs normalize to nil and preserve distinct inline digests.
+        let emptyRefA = MessageAttachment(type: "image", data: "QUFB", ref: "")
+        let emptyRefB = MessageAttachment(type: "image", data: "QkJC", ref: "   ")
+        #expect(emptyRefA.ref == nil && emptyRefB.ref == nil)
+        #expect(emptyRefA.contentDigest != emptyRefB.contentDigest)
     }
 
-    @Test func chunkFinishDecodeErrorDoesNotRetryMultipart() async throws {
+    @Test(arguments: [
+        ("application/json", #"{"unexpected":true}"#),
+        ("text/html", "<html>Proxy Error</html>")
+    ])
+    func chunkFinishAmbiguousResponseDoesNotRetryMultipart(contentType: String, body: String) async throws {
         let url = URL.temporaryDirectory.appending(component: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
         try Data("abcde".utf8).write(to: url)
@@ -257,7 +266,11 @@ struct TransportSyncTests {
             _ = await trace.record(req)
             switch req.url?.lastPathComponent {
             case "chunk": return try Self.reply(req, 200, #"{"size":5}"#)
-            case "finish": return try Self.reply(req, 200, #"{"unexpected":true}"#)
+            case "finish":
+                let u = try #require(req.url)
+                return (Data(body.utf8),
+                        try #require(HTTPURLResponse(url: u, statusCode: 200, httpVersion: nil,
+                                                     headerFields: ["Content-Type": contentType])))
             default: return try Self.reply(req, 200, #"{"files":["dup.txt"]}"#)
             }
         }
@@ -266,7 +279,7 @@ struct TransportSyncTests {
                                                          fileURL: url, filename: "a.txt")
             Issue.record("Expected decodingError")
         } catch HappyClawAPIError.decodingError {
-            // Expected: committed finish with malformed JSON must not duplicate via multipart fallback.
+            // Expected: potentially committed finish must never replay via multipart fallback.
         }
         let paths = await trace.requests.compactMap { $0.url?.path }
         #expect(paths == ["/api/attachments/chunk", "/api/attachments/chunk/finish"])

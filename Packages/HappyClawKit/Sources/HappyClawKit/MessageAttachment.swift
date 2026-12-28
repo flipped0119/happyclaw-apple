@@ -100,7 +100,8 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
         self.path = path
         self.size = size
         self.agentId = agentId
-        self.ref = ref
+        let trimmedRef = ref?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.ref = (trimmedRef?.isEmpty == false) ? trimmedRef : nil
         self.sha256 = sha256
         self.width = width
         self.height = height

@@ -40,6 +40,7 @@ final class WorkspaceMemoryScreenModel {
     var dryRunPreview: MemoryDreamRunResult?
     private weak var dreamAccount: AccountSession?
     private var writesDenied = false
+    private var dreamStatusStaleAfterMutation = false
     @ObservationIgnored private var mutationID: UUID?
 
     var canWriteDream: Bool {
@@ -48,7 +49,9 @@ final class WorkspaceMemoryScreenModel {
     }
 
     var latestUndoableRun: MemoryDreamRunRecord? {
-        guard let latestChanged = dreamStatus?.runs.first(where: { $0.status == .changed }),
+        guard !dreamStatusStaleAfterMutation,
+              dreamStatus?.state.running != true,
+              let latestChanged = dreamStatus?.runs.first(where: { $0.status == .changed }),
               latestChanged.undoState == .available else {
             return nil
         }
@@ -61,6 +64,7 @@ final class WorkspaceMemoryScreenModel {
         activeDreamAction = nil
         dreamAccount = nil
         writesDenied = false
+        dreamStatusStaleAfterMutation = false
         dreamActionError = nil
         dreamActionNotice = nil
         dryRunPreview = nil
@@ -76,7 +80,7 @@ final class WorkspaceMemoryScreenModel {
         dreamUnavailable = false
     }
 
-    func load(for account: AccountSession?, workspaceJid: String?, query: String? = nil, force: Bool = false) async {
+    func load(for account: AccountSession?, workspaceJid: String?, query: String? = nil, force: Bool = false, forceFresh: Bool = false) async {
         guard !Task.isCancelled else { return }
         let currentTarget = Target(account: account, workspaceJid: workspaceJid)
         if target != currentTarget {
@@ -96,7 +100,11 @@ final class WorkspaceMemoryScreenModel {
             }
         }
         do {
-            let result = try await account.readWorkspaceMemory(workspaceJid: currentTarget.workspaceJid, query: query)
+            let result = try await account.readWorkspaceMemory(
+                workspaceJid: currentTarget.workspaceJid,
+                query: query,
+                forceFresh: forceFresh
+            )
             guard requestID == request, account.taskScope.isActive else { return }
             var seen = Set<String>()
             items = result.filter { seen.insert($0.id).inserted }
@@ -147,6 +155,7 @@ final class WorkspaceMemoryScreenModel {
             guard !Task.isCancelled else { return }
             dreamAccount = account
             dreamStatus = fetched
+            dreamStatusStaleAfterMutation = false
             dreamUnavailable = (fetched == nil)
         } catch is CancellationError {
             return
@@ -161,8 +170,11 @@ final class WorkspaceMemoryScreenModel {
 
     func updateDreamConfig(for account: AccountSession?, workspaceJid: String?,
                            enabled: Bool? = nil, mode: MemoryDreamMode? = nil) async {
+        let existingConfig = dreamStatus?.config ?? MemoryDreamConfig()
         await mutate(.updatingConfig, account, workspaceJid) { account, jid in
-            .config(try await account.updateWorkspaceMemoryDreamConfig(workspaceJid: jid, enabled: enabled, mode: mode))
+            .config(try await account.updateWorkspaceMemoryDreamConfig(
+                workspaceJid: jid, enabled: enabled, mode: mode, merging: existingConfig
+            ))
         }
     }
 
@@ -179,6 +191,12 @@ final class WorkspaceMemoryScreenModel {
     }
 
     func undoDreamRun(runId: String, for account: AccountSession?, workspaceJid: String?) async {
+        guard !Task.isCancelled, !isMutatingDream, canWriteDream, let account, account === dreamAccount,
+              let jid = workspaceJid, let target, target == Target(account: account, workspaceJid: jid) else { return }
+        guard let currentUndoable = latestUndoableRun, currentUndoable.id == runId else {
+            dreamActionError = "该整理批次状态已变化，请刷新后再试"
+            return
+        }
         await mutate(.undoing, account, workspaceJid) { account, jid in
             .undo(try await account.undoWorkspaceMemoryDreamRun(workspaceJid: jid, runId: runId))
         }
@@ -269,9 +287,10 @@ final class WorkspaceMemoryScreenModel {
                     dreamActionNotice = run.summary ?? "已完成整理"
                 }
             }
+            dreamStatusStaleAfterMutation = true
             await loadDreamStatus(for: account, workspaceJid: jid, force: true)
             guard mutationID == token, !Task.isCancelled, account.taskScope.isActive else { return }
-            await load(for: account, workspaceJid: jid, force: true)
+            await load(for: account, workspaceJid: jid, force: true, forceFresh: true)
         } catch is CancellationError {
             return
         } catch {

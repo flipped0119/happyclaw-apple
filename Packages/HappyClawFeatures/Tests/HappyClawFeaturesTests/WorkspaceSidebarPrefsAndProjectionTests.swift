@@ -286,24 +286,40 @@ extension WorkspaceSidebarPrefsAndProjectionTests {
         try await withAccount { _, account in
             let started = AsyncStream<Void>.makeStream()
             let release = AsyncStream<Void>.makeStream()
+            let patchBodies = LockedBox<[String]>([])
             let transport = StubHTTPTransport { request in
-                started.continuation.finish()
-                for await _ in release.stream {}
-                return StubHTTPTransport.response(for: request, status: staleStatus, body: #"{"icon_emoji":"🐛"}"#)
+                let raw = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+                let count = patchBodies.withLock { list -> Int in
+                    list.append(raw)
+                    return list.count
+                }
+                if count == 1 {
+                    started.continuation.finish()
+                    for await _ in release.stream {}
+                    return StubHTTPTransport.response(for: request, status: staleStatus, body: #"{"icon_emoji":"🐛"}"#)
+                }
+                return StubHTTPTransport.response(for: request, body: #"{"iconEmoji":" 👩🏽‍💻 "}"#)
             }
             try installIconClient(account, transport: transport)
             let first = Task { await account.updateWorkspaceIcon(jid: "w", iconEmoji: " 🐛 ") }
             for await _ in started.stream {}
             #expect(account.store.workspaces.first?.iconEmoji == "🐛")
             #expect(account.workspaceSidebarPrefs.customIcon(for: "w") == "💻")
-            transport.handler = { request in
-                StubHTTPTransport.response(for: request, body: #"{"iconEmoji":" 👩🏽‍💻 "}"#)
-            }
-            let result = await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🚀")
+            // Intermediate edit ("🎯") is superseded before first finishes -> coalesced, never sent.
+            let superseded = Task { await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🎯") }
+            await Task.yield()
+            let second = Task { await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🚀") }
+            await Task.yield()
+            // Serialized queue holds second PATCH until first finishes, while showing optimistic 🚀 immediately.
+            #expect(account.store.workspaces.first?.iconEmoji == "🚀")
+            #expect(patchBodies.value.count == 1)
             release.continuation.finish()
             _ = await first.value
+            _ = await superseded.value
+            let result = await second.value
             let echo = try result.get()
             #expect(echo == "👩🏽‍💻")
+            #expect(patchBodies.value.count == 2)
             #expect(account.store.workspaces.first?.iconEmoji == echo)
             #expect(account.workspaceSidebarPrefs.customIcons.isEmpty)
             #expect(account.store.platformToast == nil)
@@ -315,55 +331,58 @@ extension WorkspaceSidebarPrefsAndProjectionTests {
         try await withAccount { _, account in
             let started = AsyncStream<Void>.makeStream()
             let release = AsyncStream<Void>.makeStream()
+            let callCount = LockedBox(0)
             let transport = StubHTTPTransport { request in
-                started.continuation.finish()
-                for await _ in release.stream {}
-                return StubHTTPTransport.response(for: request, status: firstStatus, body: #"{"icon_emoji":"🐛"}"#)
-            }
-            try installIconClient(account, transport: transport)
-            let first = Task { await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🐛") }
-            for await _ in started.stream {}
-            transport.handler = { request in
-                release.continuation.finish()
-                _ = await first.value
+                let index = callCount.withLock { n -> Int in n += 1; return n }
+                if index == 1 {
+                    started.continuation.finish()
+                    for await _ in release.stream {}
+                    return StubHTTPTransport.response(for: request, status: firstStatus, body: #"{"icon_emoji":"🐛"}"#)
+                }
                 await MainActor.run {
                     #expect(account.store.workspaces.first?.iconEmoji == "🚀")
                     #expect(account.workspaceSidebarPrefs.customIcon(for: "w") == (firstStatus == 200 ? nil : "💻"))
                 }
                 return StubHTTPTransport.response(for: request, status: 403, body: "{}")
             }
-            let result = await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🚀")
+            try installIconClient(account, transport: transport)
+            let first = Task { await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🐛") }
+            for await _ in started.stream {}
+            let second = Task { await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🚀") }
+            await Task.yield()
+            release.continuation.finish()
+            _ = await first.value
+            let result = await second.value
             #expect(throws: HappyClawAPIError.self) { try result.get() }
             #expect(account.store.workspaces.first?.iconEmoji == (firstStatus == 200 ? "🐛" : "🌱"))
             #expect(account.workspaceSidebarPrefs.customIcon(for: "w") == (firstStatus == 200 ? nil : "💻"))
         }
     }
 
-    @Test func lateFirstIconSuccessReconcilesAfterNewerFailure() async throws {
+    @Test func userIdChangeResetsIconEditState() async throws {
         try await withAccount { _, account in
             let started = AsyncStream<Void>.makeStream()
-            let releaseFirst = AsyncStream<Void>.makeStream()
+            let release = AsyncStream<Void>.makeStream()
             let transport = StubHTTPTransport { request in
                 started.continuation.finish()
-                for await _ in releaseFirst.stream {}
+                for await _ in release.stream {}
                 return StubHTTPTransport.response(for: request, status: 200, body: #"{"icon_emoji":"🐛"}"#)
             }
             try installIconClient(account, transport: transport)
-            let first = Task { await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🐛") }
+            let oldTask = Task { await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🐛") }
             for await _ in started.stream {}
-            transport.handler = { request in
-                StubHTTPTransport.response(for: request, status: 403, body: "{}")
-            }
-            // Newer edit B fails BEFORE older edit A completes.
-            let secondResult = await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🚀")
-            #expect(throws: HappyClawAPIError.self) { try secondResult.get() }
-            #expect(account.store.workspaces.first?.iconEmoji == "🌱")
-            #expect(account.workspaceSidebarPrefs.customIcon(for: "w") == "💻")
-            // Older edit A now succeeds on the server: client must reconcile to A's confirmed icon.
-            releaseFirst.continuation.finish()
-            _ = await first.value
-            #expect(account.store.workspaces.first?.iconEmoji == "🐛")
-            #expect(account.workspaceSidebarPrefs.customIcons.isEmpty)
+            // User ID recreated mid-flight -> iconEdits must reset for the new user.
+            account.store.reconcileAuthenticatedAccountUser(UserPublic(id: "new-user", username: "alex"))
+            #expect(account.iconEdits.isEmpty)
+            account.store.workspaces = [WorkspaceGroup(jid: "w", name: "W", folder: "f", iconEmoji: "🎯")]
+            transport.handler = { StubHTTPTransport.response(for: $0, status: 403, body: "{}") }
+            let newResult = await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🚀")
+            #expect(throws: HappyClawAPIError.self) { try newResult.get() }
+            // Rollback must restore new user's baseline ("🎯"), never previous user's icon ("🌱"/"🐛").
+            #expect(account.store.workspaces.first?.iconEmoji == "🎯")
+            release.continuation.finish()
+            _ = await oldTask.value
+            #expect(account.store.workspaces.first?.iconEmoji == "🎯")
         }
     }
 
@@ -438,6 +457,33 @@ extension WorkspaceSidebarPrefsAndProjectionTests {
                 return nil
             }
             #expect(ids == active)
+        }
+    }
+
+    @Test func unloadedActiveSessionEmitsLoadMoreInActiveFilter() async throws {
+        try await withAccount { _, account in
+            let ws = WorkspaceGroup(jid: "web:w", name: "W", folder: "")
+            let store = account.store
+            store.workspaces = [ws]
+            // Page 1 only has an idle session; a running session lives on an unloaded later page.
+            store.sessionsByWorkspace[ws.jid] = [SessionInfo(id: "idle-1", name: "Idle", status: "idle", createdAt: "")]
+            store.sharedData.runnerStates["web:w#agent:page2-runner"] = "running"
+            let projection = WorkspaceSidebarProjection(store: store, account: account, mode: .active, query: "", manualOpen: false)
+            #expect(projection.unloadedActiveSessionCount(in: ws.jid) == 1)
+            let rows = HCWorkspaceDirectoryLayout.rows(
+                workspaces: [ws], sessionsByWorkspace: store.sessionsByWorkspace, trimmedQuery: "",
+                isLoadingSessions: false, isWorkspaceExpanded: { _ in true }, visibleSessionLimit: { _ in 10 },
+                initialSessionsPerWorkspace: 10, unloadedSessionCount: { _ in 25 },
+                unloadedActiveSessionCount: { projection.unloadedActiveSessionCount(in: $0) },
+                foldsIdleWhenCollapsed: true, activeSessionsOnly: projection.activeSessionsOnly,
+                isActive: projection.isActive, isRunning: projection.isRunningOrStopping
+            )
+            // Must surface a showMore row for the 1 unloaded active session (not the 25 idle ones).
+            let showMoreRemaining = rows.compactMap { row -> Int? in
+                if case let .showMore(_, remaining) = row.kind { return remaining }
+                return nil
+            }
+            #expect(showMoreRemaining == [1])
         }
     }
 

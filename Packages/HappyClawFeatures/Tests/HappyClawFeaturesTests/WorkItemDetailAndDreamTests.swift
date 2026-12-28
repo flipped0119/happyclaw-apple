@@ -730,4 +730,48 @@ extension WorkItemDetailAndDreamTests {
         #expect(itemReads.value == 2)
         await account.close(reason: .cancelled).value
     }
+
+    @Test func dreamUndoRevalidatesBatchAndSparsePatchPreservesExistingConfig() async throws {
+        let transport = StubHTTPTransport()
+        let failStatus = LockedBox(false)
+        let undoCalls = LockedBox(0)
+        transport.statusBodyHandler = { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/config") {
+                return (200, #"{"mode":"auto"}"#)
+            }
+            if path.hasSuffix("/run") {
+                failStatus.withLock { $0 = true }
+                return (200, #"{"skipped":false,"run":{"id":"r2","status":"changed"}}"#)
+            }
+            if path.hasSuffix("/undo") {
+                undoCalls.withLock { $0 += 1 }
+                return (200, #"{"run":{"id":"r1","undoState":"undone"},"restoredCount":1}"#)
+            }
+            if path.hasSuffix("/items") { return (200, #"{"items":[]}"#) }
+            if failStatus.value { return (500, #"{"error":"boom"}"#) }
+            return (200, #"{"workspaceJid":"w","config":{"enabled":true,"mode":"propose","model":"small-v2","minSessions":5},"runs":[{"id":"r1","status":"changed","undoState":"available"}]}"#)
+        }
+        let account = try owner(transport)
+        let model = WorkspaceMemoryScreenModel()
+        await model.loadDreamStatus(for: account, workspaceJid: "w")
+        // Sparse PATCH returning only {"mode":"auto"} must preserve enabled=true, model="small-v2", minSessions=5.
+        await model.updateDreamConfig(for: account, workspaceJid: "w", mode: .auto)
+        #expect(model.dreamStatus?.config.enabled == true)
+        #expect(model.dreamStatus?.config.mode == .auto)
+        #expect(model.dreamStatus?.config.model == "small-v2")
+        #expect(model.dreamStatus?.config.minSessions == 5)
+
+        // Submitting an unrelated/stale batch ID must be rejected without calling /undo.
+        await model.undoDreamRun(runId: "r-old", for: account, workspaceJid: "w")
+        #expect(undoCalls.value == 0)
+        #expect(model.dreamActionError != nil)
+
+        // After a consolidation whose status refresh fails, stale r1 must NOT remain eligible for undo.
+        await model.runDreamNow(for: account, workspaceJid: "w")
+        #expect(model.latestUndoableRun == nil)
+        await model.undoDreamRun(runId: "r1", for: account, workspaceJid: "w")
+        #expect(undoCalls.value == 0)
+        await account.close(reason: .cancelled).value
+    }
 }

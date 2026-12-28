@@ -48,6 +48,7 @@ struct SocketEventProjector {
             store.wsConnected = true
             HCDiagnosticsLog.shared.record(category: .websocket, level: .info, title: "WebSocket 已连接")
             // The handshake outcome decides any pull (SyncCoordinator); nothing is fetched here.
+            store.accountSession?.handleWebSocketConnected(resuming: resuming)
             store.resume.handle(.socketConnected(resuming: resuming))
         case let .disconnected(_, closeCode):
             store.wsConnected = false
@@ -67,7 +68,7 @@ struct SocketEventProjector {
                 title: gap ? "WS 断点续传存在缺口（已补发 \(replayed) 帧）" : "WS 无损断点续传（补发 \(replayed) 帧）"
             )
             store.resume.handle(.socketResumed(gap: gap))
-            if !gap { store.accountSession?.requestActiveChatSnapshotIfNeeded() }
+            store.accountSession?.handleWebSocketResumed(gap: gap)
         case let .newMessage(chatJid, message):
             recordRecentWebSocketMessage(id: message.id, for: chatJid)
             store.recordLiveMessageArrival(id: message.id, sendKey: message.sendKey, for: chatJid)
@@ -367,6 +368,7 @@ struct SocketEventProjector {
             store.flushAllPendingStreamDeltas()
             store.usageLimitWaits = Dictionary(waits.filter { $0.resumeAt != nil }.map { ($0.sessionKey, $0) }, uniquingKeysWith: { _, latest in latest })
             let previouslyActiveRunIds = store.activeRunIdBySessionKey
+            let previouslyStreamingKeys = store.sharedData.streamingSessionKeys
             let previouslyActiveKeys = Set(previouslyActiveRunIds.keys)
             var nextRunnerStates = Dictionary(runs.map { ($0.chatJid, "running") }, uniquingKeysWith: { _, latest in latest })
             for (jid, sessions) in store.sessionsByWorkspace {
@@ -382,9 +384,6 @@ struct SocketEventProjector {
 
             for run in runs {
                 let parsedStart = run.startedAt.flatMap(HCISO8601.date(from:)) ?? Date()
-                if previouslyActiveRunIds[run.chatJid] != run.runId || !store.sharedData.streamingSessionKeys.contains(run.chatJid) {
-                    store.sharedData.pendingStreamSnapshotSessionKeys.insert(run.chatJid)
-                }
                 startRun(chatJid: run.chatJid, runId: run.runId)
                 var reducer = store.reducerBySessionKey[run.chatJid] ?? StreamTurnReducer()
                 if let saved = store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: run.chatJid),
@@ -398,6 +397,7 @@ struct SocketEventProjector {
                 invalidateInterruptFallback(for: run.chatJid)
             }
             store.activeRunIdBySessionKey = Dictionary(runs.map { ($0.chatJid, $0.runId) }, uniquingKeysWith: { _, latest in latest })
+            store.accountSession?.handleActiveRunSnapshotApplied(runs: runs, previouslyActiveRunIds: previouslyActiveRunIds, previouslyStreamingKeys: previouslyStreamingKeys)
             let candidateKeys = previouslyActiveKeys.union(store.reducerBySessionKey.keys)
             var idleTransitionKeys: [String] = []
             for key in candidateKeys {

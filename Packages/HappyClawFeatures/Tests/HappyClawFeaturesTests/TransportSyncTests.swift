@@ -251,4 +251,71 @@ struct TransportSyncTests {
             #expect(paths == ["/api/attachments/guest.jpg", "/api/groups/w/messages/m/attachments/2/original"])
         }
     }
+
+    @Test func replayGapAndLateActiveRunsAndImplicitSelectionSync() async throws {
+        try await withAccount { account, scene, wire in
+            let socket = HappyClawWebSocketClient(baseURL: try #require(URL(string: "https://test.example")),
+                sessionToken: "token", eventTransport: ClosureEventTransport { _ in wire })
+            account.store.wsClient = socket
+            await account.syncChatSelection()?.value
+            var stream = await socket.frames().makeAsyncIterator()
+            _ = await stream.next()
+            var controls = wire.controls.stream.makeAsyncIterator()
+
+            let bgKey = "w#agent:b"
+            // Implicitly select B (e.g. composer directly sets selectedSessionId) BEFORE active_runs arrives.
+            scene.selectedSessionId = "b"
+            let setRaw = try #require(await controls.next())
+            let setFrame = try JSONDecoder().decode([String: String].self, from: Data(setRaw.utf8))
+            #expect(setFrame == ["type": "set_active_chat", "chatJid": bgKey])
+
+            // active_runs arrives AFTER B was selected -> must immediately request B's snapshot.
+            let run = ActiveRunEntry(chatJid: bgKey, runId: "run-1", startedAt: "2026-12-06T09:00:00Z")
+            await account.activeEventRouter.consume(socketFrame: .init(
+                event: .activeRunSnapshot(runs: [run], queuedChatJids: [], usageLimitWaits: [])
+            ))
+            let snapRaw = try #require(await controls.next())
+            let snapFrame = try JSONDecoder().decode([String: String].self, from: Data(snapRaw.utf8))
+            #expect(snapFrame == ["type": "request_stream_snapshot", "chatJid": bgKey])
+
+            // Deliver snapshot, switch to A, then suffer a replay gap with the SAME runId still active on B.
+            await account.activeEventRouter.consume(socketFrame: .init(
+                event: .streamSnapshot(chatJid: bgKey, runId: "run-1", snapshot: .init(partialText: "part1"))
+            ))
+            await scene.selectSession(workspaceJid: "w", sessionId: "a", loadContent: false)
+            _ = try #require(await controls.next()) // set_active_chat w#agent:a
+
+            await account.activeEventRouter.consume(socketFrame: .init(
+                event: .resumed(replayed: 0, gap: true),
+                resumeAck: .init(afterSeq: 1, latestSeq: 9, replayed: 0, gap: true, streamId: "stream")
+            ))
+            #expect(account.store.sharedData.pendingStreamSnapshotSessionKeys.contains(bgKey))
+            await account.activeEventRouter.consume(socketFrame: .init(
+                event: .activeRunSnapshot(runs: [run], queuedChatJids: [], usageLimitWaits: [])
+            ))
+            // Selecting B after the replay gap must request a fresh snapshot even though runId is unchanged.
+            await scene.selectSession(workspaceJid: "w", sessionId: "b", loadContent: false)
+            for type in ["set_active_chat", "request_stream_snapshot"] {
+                let raw = try #require(await controls.next())
+                let frame = try JSONDecoder().decode([String: String].self, from: Data(raw.utf8))
+                #expect(frame == ["type": type, "chatJid": bgKey])
+            }
+            await socket.disconnect()
+        }
+    }
+
+    @Test func fileETagCacheIsolatesAcrossUserIdRecreation() async throws {
+        try await withAccount { account, _, _ in
+            account.store.reconcileAuthenticatedAccountUser(UserPublic(id: "user-1", username: "alice"))
+            let cache1 = try #require(account.fileETagCache)
+            let data1 = try await account.downloadWorkspaceFileCached(workspaceJid: "w", sessionId: "a", path: "doc")
+            #expect(data1 == Data("old".utf8))
+            #expect(FileManager.default.fileExists(atPath: cache1.directory.path))
+
+            // Server recreates same username with a new user ID -> cache binding must partition & reset.
+            account.store.reconcileAuthenticatedAccountUser(UserPublic(id: "user-2", username: "alice"))
+            let cache2 = try #require(account.fileETagCache)
+            #expect(cache1.directory != cache2.directory)
+        }
+    }
 }

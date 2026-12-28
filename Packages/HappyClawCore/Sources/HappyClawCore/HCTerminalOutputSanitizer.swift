@@ -24,9 +24,36 @@ public enum HCTerminalOutputSanitizer {
         case stringControlEsc
     }
 
-    public static func fingerprint(_ raw: String) -> String {
-        let digest = SHA256.hash(data: Data(raw.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
+    public static func boundedSuffix(
+        _ raw: String,
+        maxInputBytes: Int = HCTerminalOutputPolicy.maxSanitizedInputBytes
+    ) -> Substring {
+        let utf8 = raw.utf8
+        guard maxInputBytes > 0, utf8.count > maxInputBytes else {
+            return raw[...]
+        }
+        var start = utf8.index(utf8.endIndex, offsetBy: -maxInputBytes)
+        // Advance past any UTF-8 continuation bytes so multi-byte characters are not split.
+        while start < utf8.endIndex, (utf8[start] & 0xC0) == 0x80 {
+            start = utf8.index(after: start)
+        }
+        return raw[start...]
+    }
+
+    public static func fingerprint(
+        _ raw: String,
+        maxInputBytes: Int = HCTerminalOutputPolicy.maxSanitizedInputBytes
+    ) -> String {
+        let suffix = boundedSuffix(raw, maxInputBytes: maxInputBytes)
+        var hasher = SHA256()
+        let hashedContiguous = suffix.utf8.withContiguousStorageIfAvailable { buf -> Bool in
+            hasher.update(bufferPointer: UnsafeRawBufferPointer(buf))
+            return true
+        } ?? false
+        if !hashedContiguous {
+            hasher.update(data: Data(suffix.utf8))
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     /// Single-pass O(n) sanitizer that bounds oversized inputs, removes complete and truncated
@@ -36,18 +63,7 @@ public enum HCTerminalOutputSanitizer {
         _ raw: String,
         maxInputBytes: Int = HCTerminalOutputPolicy.maxSanitizedInputBytes
     ) -> HCTerminalSanitizedOutput {
-        let utf8 = raw.utf8
-        let slice: Substring.UTF8View
-        if maxInputBytes > 0, utf8.count > maxInputBytes {
-            var start = utf8.index(utf8.endIndex, offsetBy: -maxInputBytes)
-            // Advance past any UTF-8 continuation bytes so multi-byte characters are not split.
-            while start < utf8.endIndex, (utf8[start] & 0xC0) == 0x80 {
-                start = utf8.index(after: start)
-            }
-            slice = raw[start...].utf8
-        } else {
-            slice = raw[...].utf8
-        }
+        let slice = boundedSuffix(raw, maxInputBytes: maxInputBytes).utf8
 
         var cleaned: [UInt8] = []
         cleaned.reserveCapacity(slice.count)

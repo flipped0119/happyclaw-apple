@@ -177,7 +177,15 @@ private struct MacWorkspaceSection<SessionRow: View>: View {
         let limit = isSearching ? sessions.count : store.visibleSessionLimit(for: workspace.jid)
         let items = HCWorkItemSidebarGroupPolicy.listItems(from: sessions)
         let visible = HCWorkItemSidebarGroupPolicy.visibleItems(items, conversationLimit: limit)
-        let unloaded = isSearching || projection.activeSessionsOnly ? 0 : store.unloadedSessionCount(in: workspace.jid)
+        let unloaded: Int = {
+            if isSearching { return 0 }
+            let serverUnloaded = store.unloadedSessionCount(in: workspace.jid)
+            if projection.activeSessionsOnly {
+                let missingActive = projection.unloadedActiveSessionCount(in: workspace.jid)
+                return missingActive > 0 ? min(missingActive, serverUnloaded) : 0
+            }
+            return serverUnloaded
+        }()
         let remaining = max(0, items.count - visible.count) + unloaded
 
         VStack(alignment: .leading, spacing: 2) {

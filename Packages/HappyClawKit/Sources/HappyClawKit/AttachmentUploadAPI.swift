@@ -113,7 +113,8 @@ extension HappyClawAPIClient {
     private func postChunkRoute<Response: Decodable>(
         path: String,
         bodyData: Data,
-        headers: [String: String]
+        headers: [String: String],
+        allowHTMLFallback: Bool
     ) async throws -> Response {
         var req = URLRequest(url: baseURL.appending(path: path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))),
                              cachePolicy: .reloadIgnoringLocalCacheData)
@@ -143,7 +144,10 @@ extension HappyClawAPIClient {
             throw apiError
         }
         if Self.isHTMLFallbackResponse(data: wire.data, http: http) {
-            throw ChunkUploadFallbackSignal.unsupportedRoute(.decodingError("Unexpected HTML response"))
+            if allowHTMLFallback {
+                throw ChunkUploadFallbackSignal.unsupportedRoute(.decodingError("Unexpected HTML response"))
+            }
+            throw HappyClawAPIError.decodingError("Unexpected HTML response")
         }
         do {
             return try decoder.decode(Response.self, from: wire.data)
@@ -231,7 +235,8 @@ extension HappyClawAPIClient {
                 let ack: ChunkUploadAck = try await postChunkRoute(
                     path: "/api/attachments/chunk",
                     bodyData: bytes,
-                    headers: ["Content-Type": "application/octet-stream", "X-Upload-Id": id, "X-Offset": String(offset)]
+                    headers: ["Content-Type": "application/octet-stream", "X-Upload-Id": id, "X-Offset": String(offset)],
+                    allowHTMLFallback: true
                 )
                 guard let next = ack.size ?? ack.receivedBytes, next == offset + length else {
                     throw HappyClawAPIError.decodingError("Invalid acknowledged upload offset")
@@ -261,7 +266,7 @@ extension HappyClawAPIClient {
                 FinishUpload(uploadId: id, size: data.count, filename: filename ?? "attachment", mimeType: mimeType)
             )
             return try await postChunkRoute(path: "/api/attachments/chunk/finish", bodyData: body,
-                                            headers: ["Content-Type": "application/json"])
+                                            headers: ["Content-Type": "application/json"], allowHTMLFallback: false)
         } catch {
             throw Self.unwrapFallbackError(error)
         }
@@ -293,7 +298,7 @@ extension HappyClawAPIClient {
             }
             let body = try JSONEncoder().encode(finish)
             return try await postChunkRoute(path: "/api/attachments/chunk/finish", bodyData: body,
-                                            headers: ["Content-Type": "application/json"])
+                                            headers: ["Content-Type": "application/json"], allowHTMLFallback: false)
         } catch {
             throw Self.unwrapFallbackError(error)
         }
@@ -315,7 +320,8 @@ extension HappyClawAPIClient {
                     let response: ChunkedWorkspaceFileResult = try await postChunkRoute(
                         path: "/api/attachments/chunk/finish",
                         bodyData: body,
-                        headers: ["Content-Type": "application/json"]
+                        headers: ["Content-Type": "application/json"],
+                        allowHTMLFallback: false
                     )
                     invalidateResponseCache(forMutationPath: "/api/groups/\(encodePathSegment(workspaceJid))/files")
                     return response.file

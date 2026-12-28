@@ -592,6 +592,7 @@ extension AppStore: EventRouterProjectionSink {
             detail: "\(reason)"
         )
         accountSession?.backgroundTasksStore.markAllStale()
+        accountSession?.invalidateStreamSnapshotCompleteness()
         _ = resume.handle(.sequenceGap)
     }
 

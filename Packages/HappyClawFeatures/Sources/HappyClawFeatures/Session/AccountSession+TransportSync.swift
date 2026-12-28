@@ -6,6 +6,51 @@ import HappyClawSession
 
 @MainActor
 extension AccountSession {
+    func resetUserScopedTransportAndIconState() {
+        iconEditEpoch &+= 1
+        iconEdits.removeAll()
+        let oldCache = fileCacheBinding?.1
+        fileCacheBinding = nil
+        if let oldCache {
+            Task(priority: .utility) {
+                await oldCache.clearAll()
+            }
+        }
+    }
+
+    func handleWebSocketConnected(resuming: Bool) {
+        if !resuming {
+            invalidateStreamSnapshotCompleteness()
+        }
+    }
+
+    func handleWebSocketResumed(gap: Bool) {
+        if gap {
+            invalidateStreamSnapshotCompleteness()
+        } else {
+            requestActiveChatSnapshotIfNeeded()
+        }
+    }
+
+    func invalidateStreamSnapshotCompleteness() {
+        let keys = store.sharedData.streamingSessionKeys.union(store.activeRunIdBySessionKey.keys)
+        store.sharedData.pendingStreamSnapshotSessionKeys.formUnion(keys)
+    }
+
+    func handleActiveRunSnapshotApplied(
+        runs: [ActiveRunEntry],
+        previouslyActiveRunIds: [String: String],
+        previouslyStreamingKeys: Set<String>
+    ) {
+        for run in runs {
+            if previouslyActiveRunIds[run.chatJid] != run.runId || !previouslyStreamingKeys.contains(run.chatJid) {
+                store.sharedData.pendingStreamSnapshotSessionKeys.insert(run.chatJid)
+            }
+        }
+        // Reevaluate the already-selected chat in case selection happened before `active_runs` arrived.
+        requestActiveChatSnapshotIfNeeded()
+    }
+
     func selectTransportChat(_ jid: String?) {
         transportChatJid = jid
         syncChatSelection()
@@ -42,29 +87,38 @@ extension AccountSession {
 
     var fileETagCache: FileETagDiskCache? {
         guard transports.persistsState else { return nil }
-        let hash = descriptor.identity?.directoryName ?? store.identityNamespace
-        guard !hash.isEmpty, hash != "signed-out" else { return nil }
-        if let (current, cache) = fileCacheBinding, current == hash { return cache }
-        let cache = FileETagDiskCache(accountHash: hash, baseDirectory: fileCacheBaseDirectory)
-        fileCacheBinding = (hash, cache)
+        let baseHash = descriptor.identity?.directoryName ?? store.identityNamespace
+        guard !baseHash.isEmpty, baseHash != "signed-out" else { return nil }
+        let userPart = store.currentUser?.id ?? store.sharedData.cachedAccountUserId ?? ""
+        let cacheKey = userPart.isEmpty
+            ? baseHash
+            : "\(baseHash)-\(FileETagDiskCache.digest(Data(userPart.utf8)).prefix(16))"
+        if let (current, cache) = fileCacheBinding, current == cacheKey { return cache }
+        let cache = FileETagDiskCache(accountHash: cacheKey, baseDirectory: fileCacheBaseDirectory)
+        fileCacheBinding = (cacheKey, cache)
         return cache
     }
 
     private func cachedFile(_ components: [String], fetch: (HappyClawAPIClient, String?) async throws -> ConditionalFileFetchResult) async throws -> Data {
         guard !isClosed, let client = apiClient else { throw HappyClawAPIError.unauthorized }
+        let userEpoch = store.sharedData.messageCacheUserEpoch
         let cache = fileETagCache
         let key = FileETagDiskCache.digest(try JSONEncoder().encode(components))
         let hit = await cache?.load(forKey: key)
         try Task.checkCancellation()
-        guard !isClosed, client === apiClient else { throw CancellationError() }
+        guard !isClosed, client === apiClient, store.sharedData.messageCacheUserEpoch == userEpoch,
+              fileETagCache === cache else { throw CancellationError() }
         let result = try await fetch(client, hit?.etag)
-        guard !isClosed, client === apiClient, fileETagCache === cache else { throw CancellationError() }
+        try Task.checkCancellation()
+        guard !isClosed, client === apiClient, store.sharedData.messageCacheUserEpoch == userEpoch,
+              fileETagCache === cache else { throw CancellationError() }
         switch result {
         case let .notModified(tag):
             guard let hit else { throw URLError(.badServerResponse) }
             await cache?.touch(forKey: key, etag: tag, expectedETag: hit.etag)
             try Task.checkCancellation()
-            guard !isClosed, client === apiClient, fileETagCache === cache else { throw CancellationError() }
+            guard !isClosed, client === apiClient, store.sharedData.messageCacheUserEpoch == userEpoch,
+                  fileETagCache === cache else { throw CancellationError() }
             return hit.data
         case let .modified(data, tag, type):
             if let tag, !tag.isEmpty {
@@ -73,7 +127,8 @@ extension AccountSession {
                 await cache?.remove(forKey: key)
             }
             try Task.checkCancellation()
-            guard !isClosed, client === apiClient, fileETagCache === cache else { throw CancellationError() }
+            guard !isClosed, client === apiClient, store.sharedData.messageCacheUserEpoch == userEpoch,
+                  fileETagCache === cache else { throw CancellationError() }
             return data
         }
     }
@@ -147,12 +202,9 @@ extension AccountSession {
             throw HappyClawAPIError.serverError(status: 413, message: "文件超过 50 MB 上限，请压缩后再上传", code: "FILE_TOO_LARGE")
         }
         guard !isClosed, client === apiClient else { throw CancellationError() }
-        if size == 0 {
-            _ = try await client.uploadWorkspaceFile(workspaceJid: workspaceJid, fileName: filename, data: Data(),
-                mimeType: mimeType, subpath: targetPath, sessionId: sessionId)
-        } else {
-            _ = try await client.uploadWorkspaceFileChunked(workspaceJid: workspaceJid, sessionId: sessionId,
-                targetPath: targetPath, fileURL: fileURL, filename: filename, mimeType: mimeType, maxBytes: limit)
-        }
+        // Always open the file through the actual-byte upload path (even when cached metadata reports 0)
+        // so file-provider size drift or post-stat growth is validated against real file bytes.
+        _ = try await client.uploadWorkspaceFileChunked(workspaceJid: workspaceJid, sessionId: sessionId,
+            targetPath: targetPath, fileURL: fileURL, filename: filename, mimeType: mimeType, maxBytes: limit)
     }
 }

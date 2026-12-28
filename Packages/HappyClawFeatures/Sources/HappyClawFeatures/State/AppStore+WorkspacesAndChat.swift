@@ -181,25 +181,22 @@ extension AppStore {
         }
         HCHaptics.medium()
         let targetPinned = !workspace.isPinned
-        let previous = workspaces
+        let previousPinnedAt = workspace.pinnedAt
         let optimisticTimestamp = targetPinned ? HCISO8601.plain.string(from: Date()) : nil
-        workspaces = Self.sortWorkspaces(
-            workspaces.map { $0.jid == workspace.jid ? $0.withPinnedAt(optimisticTimestamp) : $0 }
-        )
-        saveStateCacheIfChanged("workspaces", value: workspaces)
+        func applyPin(_ value: String?) {
+            workspaces = Self.sortWorkspaces(workspaces.map { $0.jid == workspace.jid ? $0.withPinnedAt(value) : $0 })
+            if let accountSession { accountSession.persistConfirmedWorkspaces() } else { saveStateCacheIfChanged("workspaces", value: workspaces) }
+        }
+        applyPin(optimisticTimestamp)
         guard let client = apiClient else { return }
         do {
             let serverPinnedAt = try await client.setWorkspacePinned(workspaceJid: workspace.jid, pinned: targetPinned)
             guard scope.isActive else { return }
-            workspaces = Self.sortWorkspaces(
-                workspaces.map { $0.jid == workspace.jid ? $0.withPinnedAt(serverPinnedAt) : $0 }
-            )
-            saveStateCacheIfChanged("workspaces", value: workspaces)
+            applyPin(serverPinnedAt)
             showToast(targetPinned ? "已置顶工作区「\(workspace.name)」" : "已取消置顶「\(workspace.name)」")
         } catch {
             guard scope.isActive else { return }
-            workspaces = previous
-            saveStateCacheIfChanged("workspaces", value: workspaces)
+            applyPin(previousPinnedAt)
             chatError = error.localizedDescription
             showToast("置顶失败：\(error.localizedDescription)")
         }

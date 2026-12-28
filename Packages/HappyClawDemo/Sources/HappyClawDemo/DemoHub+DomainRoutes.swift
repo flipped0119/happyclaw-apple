@@ -35,7 +35,15 @@ extension DemoHub {
         if tail.count >= 2, tail[0] == "content" {
             let decodedPath = decodeBase64URLPath(tail[1])
             if method == "GET" {
-                let text = lock.withLock { state.fileContentsByPath[decodedPath] } ?? HappyClawFixtures.reviewText(path: decodedPath)
+                let agent = query["agentId"] ?? ""
+                let text = lock.withLock { () -> String? in
+                    if let (bytes, _) = state.workspaceBytes["\(jid)::\(agent)::\(decodedPath)"]
+                        ?? state.workspaceBytes["\(jid)::::\(decodedPath)"],
+                       let uploaded = String(data: bytes, encoding: .utf8) {
+                        return uploaded
+                    }
+                    return state.fileContentsByPath[decodedPath]
+                } ?? HappyClawFixtures.reviewText(path: decodedPath)
                 return encodableOK(url, WorkspaceTextContent(content: text, size: text.utf8.count))
             }
             if method == "PUT" {

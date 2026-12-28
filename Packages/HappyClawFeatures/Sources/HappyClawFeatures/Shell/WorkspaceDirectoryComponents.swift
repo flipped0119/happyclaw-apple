@@ -516,6 +516,7 @@ enum HCWorkspaceDirectoryLayout {
         visibleSessionLimit: (String) -> Int,
         initialSessionsPerWorkspace: Int,
         unloadedSessionCount: (String) -> Int = { _ in 0 },
+        unloadedActiveSessionCount: (String) -> Int = { _ in 0 },
         foldsIdleWhenCollapsed: Bool = false,
         activeSessionsOnly: Bool = false,
         isActive: (String, SessionInfo) -> Bool = { _, row in row.isRunning || row.status == "error" },
@@ -547,7 +548,15 @@ enum HCWorkspaceDirectoryLayout {
                 isWorkspaceMatchedByQuery: isWorkspaceMatchedByQuery
             )
             let isExpanded = isSearching || isWorkspaceExpanded(jid)
-            let unloaded = isSearching || activeSessionsOnly ? 0 : unloadedSessionCount(jid)
+            let unloaded: Int = {
+                if isSearching { return 0 }
+                let serverUnloaded = unloadedSessionCount(jid)
+                if activeSessionsOnly {
+                    let missingActive = unloadedActiveSessionCount(jid)
+                    return missingActive > 0 ? min(missingActive, serverUnloaded) : 0
+                }
+                return serverUnloaded
+            }()
 
             func listItems(_ sessions: [SessionInfo]) -> [HCWorkItemSidebarListItem] {
                 groupWorkItems ? HCWorkItemSidebarGroupPolicy.listItems(from: sessions) : sessions.map { .session($0) }
@@ -632,6 +641,13 @@ enum HCWorkspaceDirectoryLayout {
                     HCWorkspaceDirectoryRow(
                         id: "ws-loading#\(workspace.jid)",
                         kind: .loading(workspaceJid: workspace.jid)
+                    )
+                )
+            } else if isEmpty && remaining > 0 {
+                result.append(
+                    HCWorkspaceDirectoryRow(
+                        id: "ws-more#\(workspace.jid)",
+                        kind: .showMore(workspaceJid: workspace.jid, remaining: remaining)
                     )
                 )
             } else if isEmpty {

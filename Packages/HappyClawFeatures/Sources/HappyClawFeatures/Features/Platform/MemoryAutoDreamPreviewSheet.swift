@@ -8,6 +8,8 @@ struct MemoryAutoDreamPreviewSheet: View {
 
     var body: some View {
         let operations = result.run?.operations ?? []
+        let proposedCount = result.run?.stats?.proposed ?? 0
+        let isIncompletePreview = proposedCount > operations.count
         NavigationStack {
             List {
                 Section("预览摘要") {
@@ -15,14 +17,29 @@ struct MemoryAutoDreamPreviewSheet: View {
                         Label("变动量超过保护阈值，直接运行将被拦截。请先在 Web 中审阅。", systemImage: "exclamationmark.triangle")
                             .hcFont(.meta, weight: .semibold)
                     }
+                    if isIncompletePreview {
+                        Label(
+                            operations.isEmpty
+                                ? "服务器报告了 \(proposedCount) 项拟议变更，但未返回可审阅明细，请先在 Web 中核对。"
+                                : "仅解析出 \(operations.count)/\(proposedCount) 项拟议变更，请在 Web 中核对完整明细。",
+                            systemImage: "exclamationmark.triangle"
+                        )
+                        .hcFont(.meta, weight: .semibold)
+                    }
                     if let summary = result.run?.summary { Text(summary).hcFont(.meta) }
                     if let stats = result.run?.stats {
                         LabeledContent("已扫描会话", value: String(stats.sessionsScanned))
                     }
-                    LabeledContent("建议变更", value: String(max(operations.count, result.run?.stats?.proposed ?? 0)))
+                    LabeledContent("建议变更", value: String(max(operations.count, proposedCount)))
                 }
-                if operations.isEmpty {
+                if operations.isEmpty && proposedCount == 0 {
                     ContentUnavailableView("本次预览未发现需要整理的新变更", systemImage: "checkmark.circle")
+                } else if operations.isEmpty {
+                    ContentUnavailableView(
+                        "预览明细不完整",
+                        systemImage: "exclamationmark.triangle",
+                        description: Text("服务器报告了 \(proposedCount) 项拟议变更，但未能展示明细，请先在 Web 中确认后再应用。")
+                    )
                 } else {
                     Section("拟议变更") {
                         // A preview is immutable. Even identical proposals have distinct positions.

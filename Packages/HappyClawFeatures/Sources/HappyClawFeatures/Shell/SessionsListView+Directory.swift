@@ -17,6 +17,7 @@ extension SessionsListContentView {
             visibleSessionLimit: { store.visibleSessionLimit(for: $0) },
             initialSessionsPerWorkspace: AppStore.initialSessionsPerWorkspace,
             unloadedSessionCount: { store.unloadedSessionCount(in: $0) },
+            unloadedActiveSessionCount: { projection.unloadedActiveSessionCount(in: $0) },
             foldsIdleWhenCollapsed: usesCardFeed,
             activeSessionsOnly: projection.activeSessionsOnly, isActive: projection.isActive,
             // Live run state, not the list payload's status: header dot and fold agree.

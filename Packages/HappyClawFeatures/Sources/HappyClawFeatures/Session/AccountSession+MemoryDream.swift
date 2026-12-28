@@ -8,10 +8,14 @@ extension AccountSession {
         return workspace?.canModify != false && workspace?.readOnly != true
     }
 
-    func updateWorkspaceMemoryDreamConfig(workspaceJid: String, enabled: Bool? = nil,
-                                          mode: MemoryDreamMode? = nil) async throws -> MemoryDreamConfig {
+    func updateWorkspaceMemoryDreamConfig(
+        workspaceJid: String,
+        enabled: Bool? = nil,
+        mode: MemoryDreamMode? = nil,
+        merging existing: MemoryDreamConfig = MemoryDreamConfig()
+    ) async throws -> MemoryDreamConfig {
         try await withManagementClient {
-            try await $0.updateMemoryDreamConfig(workspaceJid: workspaceJid, enabled: enabled, mode: mode)
+            try await $0.updateMemoryDreamConfig(workspaceJid: workspaceJid, enabled: enabled, mode: mode, merging: existing)
         }
     }
 

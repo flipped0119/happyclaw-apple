@@ -11,7 +11,8 @@ struct WorkspaceIconPickerSheet: View {
     @State private var input = ""
 
     private var currentIcon: String? {
-        workspace.iconEmoji ?? account.workspaceSidebarPrefs.customIcon(for: workspace.jid)
+        if let icon = workspace.iconEmoji { return icon }
+        return workspace.iconEmojiKnown == true ? nil : account.workspaceSidebarPrefs.customIcon(for: workspace.jid)
     }
 
     private static let presets = [

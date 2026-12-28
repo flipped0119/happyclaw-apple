@@ -469,12 +469,14 @@ struct BackgroundTaskLogDetailView: View {
                 let previousFingerprint = lastRawOutputFingerprint
                 let processed: (fingerprint: String, sanitized: HCTerminalSanitizedOutput?, wasTruncated: Bool) =
                     await OffMainWork.run(priority: .userInitiated) {
-                        let wasTruncated = rawText.utf8.count > HCTerminalOutputPolicy.maxSanitizedInputBytes
-                        let fingerprint = HCTerminalOutputSanitizer.fingerprint(rawText)
+                        let maxBytes = HCTerminalOutputPolicy.maxSanitizedInputBytes
+                        let wasTruncated = rawText.utf8.count > maxBytes
+                        let bounded = String(HCTerminalOutputSanitizer.boundedSuffix(rawText, maxInputBytes: maxBytes))
+                        let fingerprint = HCTerminalOutputSanitizer.fingerprint(bounded, maxInputBytes: maxBytes)
                         if fingerprint == previousFingerprint {
                             return (fingerprint, nil as HCTerminalSanitizedOutput?, wasTruncated)
                         }
-                        return (fingerprint, HCTerminalOutputSanitizer.sanitize(rawText), wasTruncated)
+                        return (fingerprint, HCTerminalOutputSanitizer.sanitize(bounded, maxInputBytes: maxBytes), wasTruncated)
                     }
                 guard !Task.isCancelled, requestCounter == myRequest else { return }
                 transientPollError = nil
@@ -500,6 +502,9 @@ struct BackgroundTaskLogDetailView: View {
             }
         case .unavailableInEnvironment:
             transientPollError = nil
+            output = HCTerminalOutputSanitizer.sanitize("")
+            lastRawOutputFingerprint = nil
+            follow = HCTerminalFollowState()
             outputState = .unavailableInEnvironment
         case .cancelled:
             break

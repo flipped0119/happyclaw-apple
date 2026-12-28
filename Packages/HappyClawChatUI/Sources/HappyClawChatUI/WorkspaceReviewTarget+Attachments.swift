@@ -10,7 +10,12 @@ import UIKit
 
 /// Immutable checkout and identity captured when opening a preview/review.
 public struct WorkspaceReviewTarget: Identifiable, Sendable, Equatable {
-    public var id: String { "\(generation)/\(workspaceJid)/\(sessionId ?? "")/\(path)" }
+    public var id: String {
+        if let attachmentRef {
+            return "\(generation)/\(workspaceJid)/\(sessionId ?? "")/ref:\(attachmentRef)"
+        }
+        return "\(generation)/\(workspaceJid)/\(sessionId ?? "")/path:\(path)"
+    }
     public let generation: UUID
     public let workspaceJid: String
     public let sessionId: String?
