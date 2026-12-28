@@ -17,14 +17,14 @@ extension AppStore {
             defer { self.endBusy(\.isLoadingSessions, request: busyRequest, scope: scope) }
 
             do {
-                let bulkFetch = SessionPagingCoordinator.beginBulkSessionFetch(store: self), syncRev = self.activeEventRouter.beginSessionSyncRevision()
+                let bulkFetch = SessionPagingCoordinator.beginBulkSessionFetch(store: self), syncRev = self.activeEventRouter.beginSessionSyncRevision(), iconRevs = self.accountSession?.captureWorkspaceIconRevisions() ?? [:]
                 defer { SessionPagingCoordinator.endBulkSessionFetch(store: self, token: bulkFetch.token); self.activeEventRouter.endSessionSyncRevision(syncRev.token) }
                 let snapshot = try await client.fetchWorkspacesWithSessions(includeSessions: true, sessionsLimit: SessionListPaging.pageSize)
-                let list = snapshot.workspaces
+                let list = self.accountSession?.reconcileRefreshedWorkspaces(snapshot.workspaces, sinceIconRevisions: iconRevs) ?? snapshot.workspaces
                 let bundledSessions = snapshot.sessionsByWorkspace
                 guard scope.isActive else { return false }
                 self.workspaces = list
-                self.saveStateCacheIfChanged("workspaces", value: list)
+                self.saveStateCacheIfChanged("workspaces", value: self.accountSession?.confirmedWorkspacesSnapshot(from: list) ?? list)
 
                 let savedWs = self.userDefaults.string(forKey: self.scopedDefaultsKey(Self.lastWorkspaceDefaultsKey))
                 let priorityJid = SceneSession.preferredPriorityWorkspaceJid(store: self, workspaces: list, savedWs: savedWs)
@@ -49,7 +49,7 @@ extension AppStore {
                         }
                     }
                     self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
-                    self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: syncRev.revision)
+                    self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: self.accountSession?.confirmedWorkspacesSnapshot(from: list) ?? list, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: syncRev.revision)
                 } else if let priorityJid {
                     do {
                         let fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: self, workspaceJid: priorityJid), prioSync = self.activeEventRouter.beginSessionSyncRevision()
@@ -60,7 +60,7 @@ extension AppStore {
                             priorityLoaded = window.isAuthoritative; self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: priorityJid, rawServerSessions: window.sessions, sinceAgentStatusRevision: fetch.revision))
                             self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
                             let replaced: Set<String> = (window.isAuthoritative && window.state == nil) ? [priorityJid] : []
-                            self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: list, workspaceJid: priorityJid, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: prioSync.revision)
+                            self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: self.accountSession?.confirmedWorkspacesSnapshot(from: list) ?? list, workspaceJid: priorityJid, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: prioSync.revision)
                         }
                     } catch {
                         guard scope.isActive else { return false }
@@ -113,7 +113,7 @@ extension AppStore {
                     }
                     guard scope.isActive else { return false }
                     self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
-                    self.activeEventRouter.enqueueWorkspacesAndSessionsCommit(workspaces: list, sessions: [])
+                    self.activeEventRouter.enqueueWorkspacesAndSessionsCommit(workspaces: self.accountSession?.confirmedWorkspacesSnapshot(from: list) ?? list, sessions: [])
                     if let appEnvironment = self.appEnvironment {
                         guard await SceneSession.reconcileAfterWorkspacesRefresh(
                             store: self,

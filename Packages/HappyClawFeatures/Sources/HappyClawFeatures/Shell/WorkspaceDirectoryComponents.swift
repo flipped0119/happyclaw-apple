@@ -303,6 +303,7 @@ struct HCWorkspaceDirectoryRow: Identifiable, Equatable, Sendable {
     let id: String
     let kind: HCWorkspaceDirectoryRowKind
     var nextWorkItemLimit: Int? = nil
+    var fetchServerPageImmediately: Bool = false
 
     var swipeScope: HCWorkspaceDirectorySwipeScope {
         switch kind {
@@ -647,7 +648,8 @@ enum HCWorkspaceDirectoryLayout {
                 result.append(
                     HCWorkspaceDirectoryRow(
                         id: "ws-more#\(workspace.jid)",
-                        kind: .showMore(workspaceJid: workspace.jid, remaining: remaining)
+                        kind: .showMore(workspaceJid: workspace.jid, remaining: remaining),
+                        fetchServerPageImmediately: activeSessionsOnly && unloaded > 0
                     )
                 )
             } else if isEmpty {
@@ -661,10 +663,12 @@ enum HCWorkspaceDirectoryLayout {
             } else {
                 appendRows(visible)
                 if remaining > 0 {
+                    let locallyHidden = max(0, items.count - visible.count)
                     result.append(
                         HCWorkspaceDirectoryRow(
                             id: "ws-more#\(workspace.jid)",
-                            kind: .showMore(workspaceJid: workspace.jid, remaining: remaining)
+                            kind: .showMore(workspaceJid: workspace.jid, remaining: remaining),
+                            fetchServerPageImmediately: activeSessionsOnly && locallyHidden == 0 && unloaded > 0
                         )
                     )
                 } else if !isSearching && HCWorkItemSidebarGroupPolicy.visibleItems(
@@ -681,6 +685,23 @@ enum HCWorkspaceDirectoryLayout {
         }
 
         return result
+    }
+
+    @MainActor
+    @discardableResult
+    static func performShowMore(
+        in workspaceJid: String,
+        fetchServerPageImmediately: Bool,
+        store: AppStore
+    ) -> Task<Void, Never>? {
+        if fetchServerPageImmediately {
+            return store.taskScope.spawn { [weak store] in
+                guard let store else { return }
+                _ = await store.loadMoreSessions(workspaceJid: workspaceJid)
+            }
+        }
+        store.showMoreSessions(in: workspaceJid)
+        return nil
     }
 
     /// Splits the flat rows into one group per workspace (its header plus the rows under it), so

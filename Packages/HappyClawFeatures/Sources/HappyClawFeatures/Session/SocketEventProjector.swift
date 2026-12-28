@@ -448,7 +448,8 @@ struct SocketEventProjector {
             var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             reducer.applySnapshot(
                 snapshot,
-                requestedAt: store.sharedData.lastWebSocketConnectedAt,
+                requestedAt: store.sharedData.streamSnapshotRequestedAtBySessionKey.removeValue(forKey: chatJid)
+                    ?? store.sharedData.lastWebSocketConnectedAt,
                 nowMs: store.now().timeIntervalSince1970 * 1000
             )
             store.reducerBySessionKey[chatJid] = reducer

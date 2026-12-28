@@ -323,4 +323,38 @@ struct TransportSyncTests {
             #expect(error.statusCode == 413)
         }
     }
+
+    @Test func composerLargeImageAmbiguousChunkFinishDoesNotFallbackInline() async throws {
+        // 5 MiB exceeds the 4 MiB default chunk threshold -> uses /chunk + /chunk/finish.
+        let largeData = Data(repeating: 0x41, count: 5 * 1024 * 1024)
+        let trace = UploadTrace()
+        let api = try client { req in
+            _ = await trace.record(req)
+            switch req.url?.lastPathComponent {
+            case "chunk":
+                let offset = Int(req.value(forHTTPHeaderField: "X-Offset") ?? "0") ?? 0
+                let next = offset + (req.httpBody?.count ?? 0)
+                return try Self.reply(req, 200, #"{"size":\#(next)}"#)
+            case "finish":
+                let u = try #require(req.url)
+                return (Data("<html>Gateway</html>".utf8),
+                        try #require(HTTPURLResponse(url: u, statusCode: 200, httpVersion: nil,
+                                                     headerFields: ["Content-Type": "text/html"])))
+            default:
+                return try Self.reply(req, 200, #"{"messageId":"m","timestamp":"t","delivery":"started"}"#)
+            }
+        }
+        do {
+            _ = try await api.sendMessage(
+                workspaceJid: "w", sessionId: "s", content: "hi",
+                attachments: [.init(data: largeData.base64EncodedString(), mimeType: "image/png")]
+            )
+            Issue.record("Expected decodingError without inline fallback")
+        } catch HappyClawAPIError.decodingError {
+            // Expected: must not resend 5 MiB inline to /api/messages after ambiguous /chunk/finish.
+        }
+        let paths = await trace.requests.compactMap { $0.url?.path }
+        #expect(!paths.contains("/api/messages"))
+        #expect(paths.last == "/api/attachments/chunk/finish")
+    }
 }

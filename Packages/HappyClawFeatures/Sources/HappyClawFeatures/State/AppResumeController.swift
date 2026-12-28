@@ -391,18 +391,20 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     SessionPagingCoordinator.endBulkSessionFetch(store: store, token: bulkFetch.token)
                     store.activeEventRouter.endSessionSyncRevision(syncRev.token)
                 }
+                let iconRevs = store.accountSession?.captureWorkspaceIconRevisions() ?? [:]
                 let snapshot = try await client.fetchWorkspacesWithSessions(
                     includeSessions: true,
                     sessionsLimit: SessionListPaging.pageSize
                 )
                 guard scope.isActive, store.apiClient === client else { return false }
 
-                let list = snapshot.workspaces
+                let list = store.accountSession?.reconcileRefreshedWorkspaces(snapshot.workspaces, sinceIconRevisions: iconRevs) ?? snapshot.workspaces
+                let confirmedList = store.accountSession?.confirmedWorkspacesSnapshot(from: list) ?? list
                 // Stale-while-revalidate: never wipe existing workspaces if a partial/stub server
                 // returned an empty envelope; still persist non-empty refreshes cleanly.
                 if !list.isEmpty || store.workspaces.isEmpty {
                     store.workspaces = list
-                    store.saveStateCacheIfChanged("workspaces", value: list)
+                    store.saveStateCacheIfChanged("workspaces", value: confirmedList)
                 }
 
                 if let bundled = snapshot.sessionsByWorkspace {
@@ -450,7 +452,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     }
                     store.saveStateCacheIfChanged("sessions_by_workspace", value: store.sessionsByWorkspace)
                     store.activeEventRouter.enqueueWorkspacesAndSessionsCommit(
-                        workspaces: list.isEmpty ? nil : list,
+                        workspaces: confirmedList.isEmpty ? nil : confirmedList,
                         sessions: rowsToCommit,
                         replacedWorkspaceJids: replacedWorkspaceJids,
                         deletedSessionKeys: deletedSessionKeys,

@@ -302,12 +302,15 @@ final class WorkspaceMemoryScreenModel {
                 writesDenied = true
                 dreamActionNotice = "当前仅可查看自动整理状态"
             case .undoConflict:
+                dreamStatusStaleAfterMutation = true
                 dreamActionError = "部分记忆在整理后被手动编辑。为避免覆盖后续修改，已取消撤回。"
                 await loadDreamStatus(for: account, workspaceJid: jid, force: true)
             case .undoExpired:
+                dreamStatusStaleAfterMutation = true
                 dreamActionError = "该批次已超过 45 天撤回期限"
                 await loadDreamStatus(for: account, workspaceJid: jid, force: true)
             case .undoUnavailable:
+                dreamStatusStaleAfterMutation = true
                 dreamActionError = "该批次已无法撤回"
                 await loadDreamStatus(for: account, workspaceJid: jid, force: true)
             case .alreadyRunning:

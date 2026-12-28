@@ -479,11 +479,84 @@ extension WorkspaceSidebarPrefsAndProjectionTests {
                 isActive: projection.isActive, isRunning: projection.isRunningOrStopping
             )
             // Must surface a showMore row for the 1 unloaded active session (not the 25 idle ones).
-            let showMoreRemaining = rows.compactMap { row -> Int? in
-                if case let .showMore(_, remaining) = row.kind { return remaining }
-                return nil
+            let showMoreRows = rows.filter {
+                if case .showMore = $0.kind { return true }
+                return false
             }
-            #expect(showMoreRemaining == [1])
+            #expect(showMoreRows.count == 1)
+            #expect(showMoreRows.first?.fetchServerPageImmediately == true)
+            if case let .showMore(_, remaining)? = showMoreRows.first?.kind {
+                #expect(remaining == 1)
+            }
+
+            // First Show More tap with 50 idle sessions loaded must page the server immediately (not just bump limit).
+            let requestedPages = LockedBox<[String]>([])
+            let pageTransport = StubHTTPTransport { request in
+                if let path = request.url?.path, path.contains("/agents") {
+                    requestedPages.withLock { $0.append(request.url?.query ?? "") }
+                    return StubHTTPTransport.response(for: request, body: #"{"agents":[{"id":"page2-runner","name":"Runner","status":"running","created_at":"2026-12-06T00:00:00Z"}],"has_more":false,"total":51}"#)
+                }
+                return StubHTTPTransport.response(for: request, body: "{}")
+            }
+            store.apiClient = HappyClawAPIClient(baseURL: try #require(URL(string: "https://paging.example")), sessionToken: "t", transport: pageTransport)
+            store.sessionsByWorkspace[ws.jid] = (0..<50).map {
+                SessionInfo(id: "idle-\($0)", name: "Idle \($0)", status: "idle", createdAt: "")
+            }
+            store.sessionPageStateByWorkspace[ws.jid] = SessionPageState(total: 51, hasMore: true)
+            let loadTask = HCWorkspaceDirectoryLayout.performShowMore(in: ws.jid, fetchServerPageImmediately: true, store: store)
+            await loadTask?.value
+            #expect(requestedPages.value.count == 1)
+            #expect(store.sessionsByWorkspace[ws.jid]?.contains { $0.id == "page2-runner" } == true)
+        }
+    }
+
+    @Test func workspaceRefreshDoesNotOverwriteNewerConfirmedIconAndScopeCloseCancelsStalledPatch() async throws {
+        try await withAccount { _, account in
+            let patchStarted = AsyncStream<Void>.makeStream()
+            let patchRelease = AsyncStream<Void>.makeStream()
+            let transport = StubHTTPTransport { request in
+                if request.httpMethod == "PATCH" {
+                    patchStarted.continuation.finish()
+                    return try await withTaskCancellationHandler {
+                        for await _ in patchRelease.stream {}
+                        return StubHTTPTransport.response(for: request, body: #"{"icon_emoji":"🚀"}"#)
+                    } onCancel: {
+                        patchRelease.continuation.finish()
+                    }
+                }
+                return StubHTTPTransport.response(for: request, body: "{}")
+            }
+            try installIconClient(account, transport: transport)
+            // Capture revisions BEFORE a newer icon edit confirms; stale refresh must preserve 🚀.
+            let staleRevs = account.captureWorkspaceIconRevisions()
+            patchRelease.continuation.finish()
+            let confirmed = await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🚀")
+            #expect((try? confirmed.get()) == "🚀")
+            let staleFetched = [WorkspaceGroup(jid: "w", name: "W", folder: "f", iconEmoji: "🌱")]
+            let reconciled = account.reconcileRefreshedWorkspaces(staleFetched, sinceIconRevisions: staleRevs)
+            #expect(reconciled.first?.iconEmoji == "🚀")
+
+            // Stalled PATCH launched via taskScope.spawn cancels immediately when account closes.
+            let stalledStarted = AsyncStream<Void>.makeStream()
+            let stalledRelease = AsyncStream<Void>.makeStream()
+            transport.handler = { request in
+                if request.httpMethod == "PATCH" {
+                    stalledStarted.continuation.finish()
+                    return try await withTaskCancellationHandler {
+                        for await _ in stalledRelease.stream {}
+                        throw CancellationError()
+                    } onCancel: {
+                        stalledRelease.continuation.finish()
+                    }
+                }
+                return StubHTTPTransport.response(for: request, body: "{}")
+            }
+            _ = account.taskScope.spawn {
+                _ = await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🧪")
+            }
+            for await _ in stalledStarted.stream {}
+            await account.close(reason: .switchAccount).value
+            #expect(account.isClosed)
         }
     }
 

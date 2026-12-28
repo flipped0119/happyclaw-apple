@@ -772,6 +772,24 @@ extension WorkItemDetailAndDreamTests {
         #expect(model.latestUndoableRun == nil)
         await model.undoDreamRun(runId: "r1", for: account, workspaceJid: "w")
         #expect(undoCalls.value == 0)
+
+        // Rejected undo followed by failed status GET must invalidate r1 immediately.
+        failStatus.withLock { $0 = false }
+        await model.loadDreamStatus(for: account, workspaceJid: "w", force: true)
+        #expect(model.latestUndoableRun?.id == "r1")
+        transport.statusBodyHandler = { request in
+            if request.url?.path.hasSuffix("/undo") == true {
+                undoCalls.withLock { $0 += 1 }
+                return (409, #"{"error":"undo_expired","message":"已过期"}"#)
+            }
+            return (500, #"{"error":"boom"}"#)
+        }
+        await model.undoDreamRun(runId: "r1", for: account, workspaceJid: "w")
+        #expect(undoCalls.value == 1)
+        #expect(model.latestUndoableRun == nil)
+        // Repeating undo must be blocked client-side until fresh status loads.
+        await model.undoDreamRun(runId: "r1", for: account, workspaceJid: "w")
+        #expect(undoCalls.value == 1)
         await account.close(reason: .cancelled).value
     }
 }

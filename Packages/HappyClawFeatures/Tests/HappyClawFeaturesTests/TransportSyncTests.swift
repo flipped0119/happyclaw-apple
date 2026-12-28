@@ -318,4 +318,49 @@ struct TransportSyncTests {
             #expect(cache1.directory != cache2.directory)
         }
     }
+
+    @Test func liveSequenceJumpRequestsSnapshotImmediatelyAndWindowDisconnectReassignsChat() async throws {
+        try await withAccount { account, sceneA, wire in
+            let socket = HappyClawWebSocketClient(baseURL: try #require(URL(string: "https://test.example")),
+                sessionToken: "token", eventTransport: ClosureEventTransport { _ in wire })
+            account.store.wsClient = socket
+            await account.syncChatSelection()?.value
+            var stream = await socket.frames().makeAsyncIterator()
+            _ = await stream.next()
+            var controls = wire.controls.stream.makeAsyncIterator()
+
+            let keyA = "w#agent:a"
+            let keyB = "w#agent:b"
+            // Mark A actively streaming and settled with an earlier snapshot.
+            let runA = ActiveRunEntry(chatJid: keyA, runId: "run-a", startedAt: "2026-12-06T09:00:00Z")
+            await account.activeEventRouter.consume(socketFrame: .init(
+                event: .activeRunSnapshot(runs: [runA], queuedChatJids: [], usageLimitWaits: [])
+            ))
+            _ = try #require(await controls.next()) // initial request_stream_snapshot for A
+            await account.activeEventRouter.consume(socketFrame: .init(
+                event: .streamSnapshot(chatJid: keyA, runId: "run-a", snapshot: .init(partialText: "ok"))
+            ))
+            #expect(!account.store.sharedData.pendingStreamSnapshotSessionKeys.contains(keyA))
+
+            // Simulate a live sequence jump on an already-connected socket (no subsequent active_runs frame!).
+            account.store.eventRouterDidDetectGap(.sequenceJump)
+            let gapSnapRaw = try #require(await controls.next())
+            let gapSnapFrame = try JSONDecoder().decode([String: String].self, from: Data(gapSnapRaw.utf8))
+            #expect(gapSnapFrame == ["type": "request_stream_snapshot", "chatJid": keyA])
+            #expect(account.store.sharedData.streamSnapshotRequestedAtBySessionKey[keyA] != nil)
+
+            // Open second window showing B, then disconnect window B -> transportChatJid must fall back to A.
+            let env = try #require(account.store.appEnvironment)
+            let sceneB = env.makeSceneSession()
+            await sceneB.selectSession(workspaceJid: "w", sessionId: "b", loadContent: false)
+            _ = try #require(await controls.next()) // set_active_chat w#agent:b
+            #expect(account.transportChatJid == keyB)
+            sceneB.disconnect()
+            let fallbackRaw = try #require(await controls.next())
+            let fallbackFrame = try JSONDecoder().decode([String: String].self, from: Data(fallbackRaw.utf8))
+            #expect(fallbackFrame == ["type": "set_active_chat", "chatJid": keyA])
+            #expect(account.transportChatJid == keyA)
+            await socket.disconnect()
+        }
+    }
 }

@@ -303,9 +303,14 @@ private struct MacWorkspaceSection<SessionRow: View>: View {
                     }
                 }
                 if remaining > 0 {
+                    let fetchImmediately = projection.activeSessionsOnly && items.count <= visible.count && unloaded > 0
                     Button {
                         withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                            store.showMoreSessions(in: workspace.jid)
+                            HCWorkspaceDirectoryLayout.performShowMore(
+                                in: workspace.jid,
+                                fetchServerPageImmediately: fetchImmediately,
+                                store: store
+                            )
                         }
                     } label: {
                         Text("展开更多（剩余 \(remaining) 条）")

@@ -404,6 +404,7 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
     public let undoState: MemoryDreamUndoState
     public let undoneAt: String?
     public let operations: [MemoryDreamPlannedOperation]
+    public let droppedOperationsCount: Int
 
     public init(
         id: String,
@@ -418,7 +419,8 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         stats: MemoryDreamRunStats? = nil,
         undoState: MemoryDreamUndoState = .none,
         undoneAt: String? = nil,
-        operations: [MemoryDreamPlannedOperation] = []
+        operations: [MemoryDreamPlannedOperation] = [],
+        droppedOperationsCount: Int = 0
     ) {
         self.id = id
         self.workspaceJid = workspaceJid
@@ -433,6 +435,7 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         self.undoState = undoState
         self.undoneAt = undoneAt
         self.operations = operations
+        self.droppedOperationsCount = droppedOperationsCount
     }
 
     enum CodingKeys: String, CodingKey {
@@ -462,7 +465,9 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         undoState = (try? c.decodeIfPresent(MemoryDreamUndoState.self, forKey: .undoState))
             ?? (try? c.decodeIfPresent(MemoryDreamUndoState.self, forKey: .undoStateSnake))
             ?? .none
-        operations = (try? c.decode(ResilientArray<MemoryDreamPlannedOperation>.self, forKey: .operations))?.elements ?? []
+        let decodedOperations = try? c.decode(ResilientArray<MemoryDreamPlannedOperation>.self, forKey: .operations)
+        operations = decodedOperations?.elements ?? []
+        droppedOperationsCount = decodedOperations?.droppedCount ?? 0
         undoneAt = (try? c.decodeIfPresent(String.self, forKey: .undoneAt))
             ?? (try? c.decodeIfPresent(String.self, forKey: .undoneAtSnake))
     }

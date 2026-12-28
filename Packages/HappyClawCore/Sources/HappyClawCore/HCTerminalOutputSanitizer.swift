@@ -112,7 +112,9 @@ public enum HCTerminalOutputSanitizer {
                 case 0x20...0x2F: state = .escIntermediate
                 case 0x30...0x7E: state = .normal
                 case 0x1B: state = .esc
-                default: state = .normal
+                default:
+                    state = .normal
+                    if byte == 0x09 || byte == 0x0A || byte == 0x0D || byte >= 0x80 { continue }
                 }
 
             case .escIntermediate:
@@ -124,13 +126,17 @@ public enum HCTerminalOutputSanitizer {
                     state = .esc
                 } else {
                     state = .normal
+                    if byte == 0x09 || byte == 0x0A || byte == 0x0D || byte >= 0x80 { continue }
                 }
 
             case .charset:
                 if byte == 0x1B {
                     state = .esc
+                } else if (0x20...0x7E).contains(byte) {
+                    state = .normal
                 } else {
                     state = .normal
+                    if byte == 0x09 || byte == 0x0A || byte == 0x0D || byte >= 0x80 { continue }
                 }
 
             case .csi:
@@ -140,11 +146,9 @@ public enum HCTerminalOutputSanitizer {
                     state = .normal
                 } else if byte == 0x1B {
                     state = .esc
-                } else if byte == 0x0A {
-                    state = .normal
-                    cleaned.append(byte)
                 } else {
                     state = .normal
+                    if byte == 0x09 || byte == 0x0A || byte == 0x0D || byte >= 0x80 { continue }
                 }
 
             case .osc:

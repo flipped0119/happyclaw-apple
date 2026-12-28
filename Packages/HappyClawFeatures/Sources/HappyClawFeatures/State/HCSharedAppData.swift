@@ -89,6 +89,8 @@ final class HCSharedAppData {
     var interruptedSessionKeys: Set<String> = []
     /// Sessions whose active run was learned from `active_runs` without receiving a `stream_snapshot` yet.
     @ObservationIgnored var pendingStreamSnapshotSessionKeys: Set<String> = []
+    /// Per-session request timestamp for on-demand `request_stream_snapshot` frames (freshness fence).
+    @ObservationIgnored var streamSnapshotRequestedAtBySessionKey: [String: Date] = [:]
     /// Per-session observable live-turn slots isolating observers from background-session deltas
     /// and unrelated reducer fields (e.g. `thinking_delta` never invalidates `todos` or `status`).
     @ObservationIgnored private var liveTurnCellsBySessionKey: [String: LiveTurnCell] = [:]

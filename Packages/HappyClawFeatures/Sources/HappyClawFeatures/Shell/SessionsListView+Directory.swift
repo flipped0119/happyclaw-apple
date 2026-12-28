@@ -310,7 +310,11 @@ extension SessionsListContentView {
         case let .showMore(workspaceJid, remaining):
             Button {
                 withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
-                    store.showMoreSessions(in: workspaceJid)
+                    HCWorkspaceDirectoryLayout.performShowMore(
+                        in: workspaceJid,
+                        fetchServerPageImmediately: row.fetchServerPageImmediately,
+                        store: store
+                    )
                 }
             } label: {
                 Label("展开更多会话（剩余 \(remaining) 条）", systemImage: "chevron.down.circle")

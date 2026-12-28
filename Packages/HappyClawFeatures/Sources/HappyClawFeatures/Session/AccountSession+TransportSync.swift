@@ -26,10 +26,15 @@ extension AccountSession {
 
     func handleWebSocketResumed(gap: Bool) {
         if gap {
-            invalidateStreamSnapshotCompleteness()
+            handleWebSocketSequenceGap()
         } else {
             requestActiveChatSnapshotIfNeeded()
         }
+    }
+
+    func handleWebSocketSequenceGap() {
+        invalidateStreamSnapshotCompleteness()
+        requestActiveChatSnapshotIfNeeded()
     }
 
     func invalidateStreamSnapshotCompleteness() {
@@ -80,6 +85,7 @@ extension AccountSession {
             let address = SessionAddress.split(jid)
             if self.store.activeRunIdBySessionKey[jid] != nil || self.store.runnerStates[jid] == "running"
                 || self.store.isSessionRunning(workspaceJid: address.workspaceJid, sessionId: address.sessionId ?? "") {
+                self.store.sharedData.streamSnapshotRequestedAtBySessionKey[jid] = self.store.now()
                 await socket.requestStreamSnapshot(chatJid: jid)
             }
         }

@@ -215,6 +215,12 @@ public final class AppEnvironment {
     func unregisterSceneSession(_ scene: SceneSession) {
         sceneSessionsByID.removeValue(forKey: scene.id)
         sceneRegistry.remove(scene: scene.id)
+        if let current = currentSession, !current.isClosed {
+            let remaining = sceneRegistry.visibleSessionKeys
+            if let active = current.transportChatJid, !remaining.contains(active) {
+                current.selectTransportChat(remaining.first)
+            }
+        }
     }
 
     /// Single entry point invoked by `HappyClawSceneView` whenever a window's `scenePhase` changes.

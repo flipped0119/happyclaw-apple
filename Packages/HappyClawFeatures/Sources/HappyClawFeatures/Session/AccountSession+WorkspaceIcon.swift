@@ -3,14 +3,42 @@ import HappyClawKit
 
 struct WorkspaceIconEditState {
     var revision: UInt64 = 0
+    var confirmedRevision: UInt64 = 0
     var inFlightTask: Task<Void, Never>?
     var rollbackServerIcon: String?
     var rollbackIconKnown: Bool?
 }
 
 extension AccountSession {
-    func confirmedWorkspacesSnapshot() -> [WorkspaceGroup] {
-        store.workspaces.map { workspace in
+    func captureWorkspaceIconRevisions() -> [String: UInt64] {
+        iconEdits.mapValues(\.revision)
+    }
+
+    /// Reconciles a `/api/groups` refresh against any icon edits that started or confirmed
+    /// after `sinceIconRevisions` was captured, preventing stale GETs from overwriting newer icons.
+    func reconcileRefreshedWorkspaces(
+        _ fetched: [WorkspaceGroup],
+        sinceIconRevisions: [String: UInt64]
+    ) -> [WorkspaceGroup] {
+        let currentByJid = Dictionary(store.workspaces.map { ($0.jid, $0) }, uniquingKeysWith: { _, latest in latest })
+        return fetched.map { workspace in
+            guard let edit = iconEdits[workspace.jid] else { return workspace }
+            let startRev = sinceIconRevisions[workspace.jid] ?? 0
+            if edit.inFlightTask != nil {
+                if let current = currentByJid[workspace.jid] {
+                    return workspace.withIconEmoji(current.iconEmoji, iconEmojiKnown: current.iconEmojiKnown)
+                }
+                return workspace
+            }
+            if edit.confirmedRevision > startRev {
+                return workspace.withIconEmoji(edit.rollbackServerIcon, iconEmojiKnown: edit.rollbackIconKnown)
+            }
+            return workspace
+        }
+    }
+
+    func confirmedWorkspacesSnapshot(from source: [WorkspaceGroup]? = nil) -> [WorkspaceGroup] {
+        (source ?? store.workspaces).map { workspace in
             guard let edit = iconEdits[workspace.jid], edit.inFlightTask != nil else {
                 return workspace
             }
@@ -63,16 +91,17 @@ extension AccountSession {
         apply(normalized, known: true)
 
         var outcome: Result<String?, Error> = .failure(CancellationError())
-        let serializedTask = Task<Void, Never> { @MainActor in
+        let serializedTask = taskScope.spawn { [weak self] in
             if let previousTask {
                 await previousTask.value
             }
+            guard let self else { return }
             defer {
                 if self.iconEditEpoch == epoch, self.iconEdits[jid]?.revision == revision {
                     self.iconEdits[jid]?.inFlightTask = nil
                 }
             }
-            guard sessionIsCurrent() else {
+            guard !Task.isCancelled, sessionIsCurrent() else {
                 outcome = .failure(CancellationError())
                 return
             }
@@ -83,10 +112,11 @@ extension AccountSession {
             }
             do {
                 let persisted = try await client.updateWorkspaceIcon(jid: jid, iconEmoji: normalized)
-                guard sessionIsCurrent(), var currentEdit = self.iconEdits[jid] else {
+                guard !Task.isCancelled, sessionIsCurrent(), var currentEdit = self.iconEdits[jid] else {
                     outcome = .failure(CancellationError())
                     return
                 }
+                currentEdit.confirmedRevision = max(currentEdit.confirmedRevision, revision)
                 currentEdit.rollbackServerIcon = persisted
                 currentEdit.rollbackIconKnown = true
                 let isLatest = currentEdit.revision == revision

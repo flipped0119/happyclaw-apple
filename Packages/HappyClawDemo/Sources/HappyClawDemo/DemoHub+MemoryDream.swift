@@ -31,6 +31,19 @@ extension DemoHub {
                     state.dreamsByWorkspace[jid] = WorkspaceMemoryDreamStatus(
                         workspaceJid: jid, config: status.config, state: snapshot, metrics: status.metrics, runs: [run] + status.runs
                     )
+                    if let created = run.operations.first {
+                        var memories = state.memoriesByWorkspace[jid] ?? HappyClawFixtures.memories
+                        let item = WorkspaceMemoryItem(
+                            id: "dream-\(run.id)",
+                            kind: created.kind ?? .decision,
+                            title: created.title ?? "发布前验证",
+                            content: created.content ?? "",
+                            updatedAt: run.finishedAt
+                        )
+                        memories.removeAll { $0.id == item.id }
+                        memories.insert(item, at: 0)
+                        state.memoriesByWorkspace[jid] = memories
+                    }
                 }
                 return encodableOK(url, MemoryDreamRunResult(skipped: false, run: run, state: snapshot))
             }
@@ -56,6 +69,10 @@ extension DemoHub {
                 workspaceJid: jid, config: status.config, state: status.state, metrics: status.metrics,
                 runs: status.runs.map { $0.id == run.id ? undone : $0 }
             )
+            if var memories = state.memoriesByWorkspace[jid] {
+                memories.removeAll { $0.id == "dream-\(run.id)" }
+                state.memoriesByWorkspace[jid] = memories
+            }
             let count = run.stats.map { $0.created + $0.updated + $0.superseded + $0.forgotten } ?? 0
             return encodableOK(url, MemoryDreamUndoResult(run: undone, restoredCount: max(1, count)))
         }

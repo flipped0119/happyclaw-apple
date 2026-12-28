@@ -130,6 +130,14 @@ public extension HappyClawAPIClient {
             "PATCH", path: "/api/memory/workspaces/\(encodePathSegment(workspaceJid))/dream/config",
             body: Patch(enabled: enabled, mode: mode)
         )
+        let acknowledgedEnabled = enabled == nil || response.patch.enabled != nil
+        let acknowledgedMode = mode == nil || response.patch.mode != nil
+        let hasAnyField = response.patch.enabled != nil || response.patch.mode != nil
+            || response.patch.minHours != nil || response.patch.minSessions != nil
+            || response.patch.hasModelConfigId || response.patch.hasModel
+        guard acknowledgedEnabled && acknowledgedMode && hasAnyField else {
+            throw HappyClawAPIError.decodingError("服务器未确认自动整理配置变更")
+        }
         return response.patch.merged(into: existing)
     }
 

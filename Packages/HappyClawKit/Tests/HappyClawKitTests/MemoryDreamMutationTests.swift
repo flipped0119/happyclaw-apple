@@ -77,4 +77,20 @@ struct MemoryDreamMutationTests {
         let extra = HappyClawAPIError.serverError(status: 409, message: "运行中", code: nil, extra: ["error": .string("already_running")])
         #expect(MemoryDreamActionError.from(extra) == .alreadyRunning(message: "运行中"))
     }
+
+    @Test func droppedOperationsCountAndUnacknowledgedConfigPatch() async throws {
+        let preview = client("POST", "run", """
+        {"skipped":false,"run":{"id":"p","status":"dry_run","operations":[null,{"bad":true}]}}
+        """)
+        let run = try #require(try await preview.runMemoryDream(workspaceJid: "web:w", dryRun: true).run)
+        #expect(run.operations.isEmpty)
+        #expect(run.droppedOperationsCount == 2)
+
+        for unacked in ["{}", #"{"success":false}"#] {
+            let api = client("PATCH", "config", unacked)
+            await #expect(throws: HappyClawAPIError.self) {
+                _ = try await api.updateMemoryDreamConfig(workspaceJid: "web:w", enabled: true)
+            }
+        }
+    }
 }

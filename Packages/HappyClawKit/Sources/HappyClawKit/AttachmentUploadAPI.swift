@@ -81,8 +81,6 @@ extension HappyClawAPIClient {
     private static func isUnsupportedAttachmentUpload(_ error: any Error) -> Bool {
         if error is ChunkUploadFallbackSignal { return true }
         guard let error = error as? HappyClawAPIError else { return false }
-        // Legacy servers and SPA proxies can return a successful response with no upload payload.
-        if case .decodingError = error { return true }
         return error.statusCode == 404 || error.statusCode == 405 || error.statusCode == 501
     }
 
@@ -114,7 +112,8 @@ extension HappyClawAPIClient {
         path: String,
         bodyData: Data,
         headers: [String: String],
-        allowHTMLFallback: Bool
+        allowHTMLFallback: Bool,
+        treatDecodeErrorAsUnsupported: Bool = false
     ) async throws -> Response {
         var req = URLRequest(url: baseURL.appending(path: path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))),
                              cachePolicy: .reloadIgnoringLocalCacheData)
@@ -152,7 +151,11 @@ extension HappyClawAPIClient {
         do {
             return try decoder.decode(Response.self, from: wire.data)
         } catch {
-            throw HappyClawAPIError.decodingError(error.localizedDescription)
+            let apiError = HappyClawAPIError.decodingError(error.localizedDescription)
+            if treatDecodeErrorAsUnsupported {
+                throw ChunkUploadFallbackSignal.unsupportedRoute(apiError)
+            }
+            throw apiError
         }
     }
 
@@ -188,14 +191,42 @@ extension HappyClawAPIClient {
                 continue
             }
             do {
-                let item = try await uploadAttachmentSmart(data: data, filename: image.fileName, mimeType: image.mimeType)
+                let item = try await uploadAttachmentSmartInternal(data: data, filename: image.fileName, mimeType: image.mimeType)
                 result.append(.ref(item, image.fileName))
             } catch where Self.isUnsupportedAttachmentUpload(error) {
                 unsupportedUploadUntil = .now.advanced(by: .seconds(300))
                 return images.map(OutgoingMessageAttachment.inline)
+            } catch {
+                throw Self.unwrapFallbackError(error)
             }
         }
         return result
+    }
+
+    private func uploadAttachmentSmartInternal(data: Data, filename: String? = nil, mimeType: String,
+                                               config: AttachmentUploadConfig = .init(), onProgress: UploadProgress? = nil) async throws -> UploadedAttachmentRef {
+        if data.count <= min(config.chunkThresholdBytes, Self.uploadLimit) {
+            guard data.count <= Self.uploadLimit else { throw HappyClawAPIError.validationFailed("Attachment exceeds 16 MiB") }
+            let name = (filename ?? "attachment").addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))
+            let result: UploadedAttachmentRef = try await postChunkRoute(
+                path: "/api/attachments/upload",
+                bodyData: data,
+                headers: ["Content-Type": mimeType, "X-Filename": name ?? "attachment"],
+                allowHTMLFallback: true,
+                treatDecodeErrorAsUnsupported: true
+            )
+            onProgress?(data.count, data.count)
+            return result
+        }
+        let id = try await sendChunks(total: data.count, uploadId: nil, config: config, progress: onProgress) { offset, length in
+            let start = data.startIndex + offset
+            return data.subdata(in: start..<(start + length))
+        }
+        let body = try JSONEncoder().encode(
+            FinishUpload(uploadId: id, size: data.count, filename: filename ?? "attachment", mimeType: mimeType)
+        )
+        return try await postChunkRoute(path: "/api/attachments/chunk/finish", bodyData: body,
+                                        headers: ["Content-Type": "application/json"], allowHTMLFallback: false)
     }
 
     public func uploadAttachmentBinary(data: Data, filename: String? = nil, mimeType: String) async throws -> UploadedAttachmentRef {

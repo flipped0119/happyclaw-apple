@@ -19,6 +19,9 @@ struct HCTerminalOutputTests {
             ("\r进度\r\n\r\n完成🙂\r", "进度\n\n完成🙂", 3),
             ("hello\(esc)[31", "hello", 1),
             ("hello\(esc)]0;unterminated title", "hello", 1),
+            ("\(esc)[31你好", "你好", 1),
+            ("\(esc)你好", "你好", 1),
+            ("\(esc) 你好", "你好", 1),
             ("a\u{0}\u{7}\u{8}\u{7F}\u{85}b\tc\nd", "ab\tc\nd", 2),
             ("\u{9B}31mred\u{9B}0m", "red", 1)
         ]
