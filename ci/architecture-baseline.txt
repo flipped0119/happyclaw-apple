@@ -11,7 +11,7 @@ file Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/PersonaAdapted
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore+WorkspacesAndChat.swift 1014
 file Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppStore.swift 1649
 file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient+Platform.swift 822
-file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient.swift 1375
+file Packages/HappyClawKit/Sources/HappyClawKit/HappyClawAPIClient.swift 1374
 file Packages/HappyClawKit/Sources/HappyClawKit/PlatformModels.swift 1007
 if_os Apps/iOS/Sources 2
 if_os Apps/macOS/Sources 1
