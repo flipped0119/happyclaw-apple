@@ -3,6 +3,7 @@ import Foundation
 public enum HCTerminalOutputPolicy {
     public static let quietOutputThresholdSeconds: TimeInterval = 60
     public static let followBottomThresholdPt: Double = 32
+    public static let maxSanitizedInputBytes: Int = 512 * 1024
 
     public static func formatQuietDuration(quietSeconds: TimeInterval) -> String? {
         guard quietSeconds.isFinite, quietSeconds >= quietOutputThresholdSeconds else { return nil }

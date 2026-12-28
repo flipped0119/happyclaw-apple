@@ -10,14 +10,17 @@ public struct PendingInboxItem: Identifiable, Sendable, Equatable {
     public let subtitle: String
     public let target: Target
     public let occurrenceCount: Int
+    public let unreadFailureRunIDs: [String]
 
-    public init(id: String, kind: Kind, title: String, subtitle: String, target: Target, occurrenceCount: Int = 1) {
+    public init(id: String, kind: Kind, title: String, subtitle: String, target: Target,
+                occurrenceCount: Int = 1, unreadFailureRunIDs: [String] = []) {
         self.id = id
         self.kind = kind
         self.title = title
         self.subtitle = subtitle
         self.target = target
         self.occurrenceCount = occurrenceCount
+        self.unreadFailureRunIDs = unreadFailureRunIDs
     }
 }
 public enum PendingInbox {
@@ -86,8 +89,11 @@ public enum PendingInbox {
                 let subtitle = HCPlainMarkdownFormatter.displayText(run.failure)
                     ?? HCPlainMarkdownFormatter.displayText(run.summary)
                     ?? "运行失败"
-                result.append(PendingInboxItem(id: "failure-" + automation.id, kind: .failure, title: automation.name,
-                    subtitle: subtitle, target: .automation(automation.id), occurrenceCount: failures.count))
+                result.append(PendingInboxItem(
+                    id: "failure-" + automation.id, kind: .failure, title: automation.name,
+                    subtitle: subtitle, target: .automation(automation.id),
+                    occurrenceCount: failures.count, unreadFailureRunIDs: failures.map(\.id)
+                ))
             }
         }
         var running = Set(runnerStates.filter { $0.value == "running" }.keys)

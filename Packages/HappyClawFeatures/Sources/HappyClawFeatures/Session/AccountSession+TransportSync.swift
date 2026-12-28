@@ -7,7 +7,6 @@ import HappyClawSession
 @MainActor
 extension AccountSession {
     func selectTransportChat(_ jid: String?) {
-        guard transportChatJid != jid else { return }
         transportChatJid = jid
         syncChatSelection()
     }
@@ -29,8 +28,10 @@ extension AccountSession {
         guard !isClosed, let socket = wsClient, let jid = transportChatJid else { return nil }
         return taskScope.spawnKeyed("active-chat-snapshot") { [weak self] in
             guard let self, !Task.isCancelled, self.wsClient === socket, self.transportChatJid == jid,
-                  !self.store.sharedData.streamingSessionKeys.contains(jid),
                   !self.store.sharedData.interruptedSessionKeys.contains(jid) else { return }
+            let needsSnapshot = self.store.sharedData.pendingStreamSnapshotSessionKeys.contains(jid)
+                || !self.store.sharedData.streamingSessionKeys.contains(jid)
+            guard needsSnapshot else { return }
             let address = SessionAddress.split(jid)
             if self.store.activeRunIdBySessionKey[jid] != nil || self.store.runnerStates[jid] == "running"
                 || self.store.isSessionRunning(workspaceJid: address.workspaceJid, sessionId: address.sessionId ?? "") {
@@ -62,6 +63,8 @@ extension AccountSession {
         case let .notModified(tag):
             guard let hit else { throw URLError(.badServerResponse) }
             await cache?.touch(forKey: key, etag: tag, expectedETag: hit.etag)
+            try Task.checkCancellation()
+            guard !isClosed, client === apiClient, fileETagCache === cache else { throw CancellationError() }
             return hit.data
         case let .modified(data, tag, type):
             if let tag, !tag.isEmpty {
@@ -69,6 +72,8 @@ extension AccountSession {
             } else {
                 await cache?.remove(forKey: key)
             }
+            try Task.checkCancellation()
+            guard !isClosed, client === apiClient, fileETagCache === cache else { throw CancellationError() }
             return data
         }
     }
@@ -147,7 +152,7 @@ extension AccountSession {
                 mimeType: mimeType, subpath: targetPath, sessionId: sessionId)
         } else {
             _ = try await client.uploadWorkspaceFileChunked(workspaceJid: workspaceJid, sessionId: sessionId,
-                targetPath: targetPath, fileURL: fileURL, filename: filename, mimeType: mimeType)
+                targetPath: targetPath, fileURL: fileURL, filename: filename, mimeType: mimeType, maxBytes: limit)
         }
     }
 }

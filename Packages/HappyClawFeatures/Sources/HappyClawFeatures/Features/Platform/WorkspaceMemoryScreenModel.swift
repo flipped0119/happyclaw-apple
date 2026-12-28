@@ -48,7 +48,11 @@ final class WorkspaceMemoryScreenModel {
     }
 
     var latestUndoableRun: MemoryDreamRunRecord? {
-        dreamStatus?.runs.first { $0.status == .changed && $0.undoState == .available }
+        guard let latestChanged = dreamStatus?.runs.first(where: { $0.status == .changed }),
+              latestChanged.undoState == .available else {
+            return nil
+        }
+        return latestChanged
     }
 
     private func resetForTarget(_ nextTarget: Target?) {
@@ -238,15 +242,32 @@ final class WorkspaceMemoryScreenModel {
                     return
                 }
                 if kind == .previewing {
-                    dryRunPreview = result
-                    return
+                    guard let run = result.run else {
+                        dreamActionError = "服务器返回了无效的预览结果，请稍后重试"
+                        return
+                    }
+                    switch run.status {
+                    case .dryRun, .noChange:
+                        dryRunPreview = result
+                        return
+                    case .changed:
+                        dreamActionError = "服务器未以预览模式执行，已直接应用整理，正在刷新记忆列表。"
+                    default:
+                        dreamActionError = "服务器返回了未知的预览结果，正在刷新状态。"
+                    }
+                } else {
+                    guard let run = result.run else {
+                        dreamActionError = "服务器返回了无效的整理结果，请稍后重试"
+                        await loadDreamStatus(for: account, workspaceJid: jid, force: true)
+                        return
+                    }
+                    guard run.status == .changed else {
+                        dreamActionNotice = run.summary ?? "本次没有记忆变更"
+                        await loadDreamStatus(for: account, workspaceJid: jid, force: true)
+                        return
+                    }
+                    dreamActionNotice = run.summary ?? "已完成整理"
                 }
-                guard result.run?.status == .changed else {
-                    dreamActionNotice = result.run?.summary ?? "本次没有记忆变更"
-                    await loadDreamStatus(for: account, workspaceJid: jid, force: true)
-                    return
-                }
-                dreamActionNotice = result.run?.summary ?? "已完成整理"
             }
             await loadDreamStatus(for: account, workspaceJid: jid, force: true)
             guard mutationID == token, !Task.isCancelled, account.taskScope.isActive else { return }

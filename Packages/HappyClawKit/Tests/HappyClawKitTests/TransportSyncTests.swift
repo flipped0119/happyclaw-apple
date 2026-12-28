@@ -247,4 +247,67 @@ struct TransportSyncTests {
         let legacy = try JSONDecoder().decode(MessageAttachment.self, from: Data(#"{"type":"image","data":"YQ==","width":false}"#.utf8))
         #expect(legacy.isImage && legacy.width == nil && legacy.ref == nil)
     }
+
+    @Test func chunkFinishDecodeErrorDoesNotRetryMultipart() async throws {
+        let url = URL.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("abcde".utf8).write(to: url)
+        let trace = UploadTrace()
+        let api = try client { req in
+            _ = await trace.record(req)
+            switch req.url?.lastPathComponent {
+            case "chunk": return try Self.reply(req, 200, #"{"size":5}"#)
+            case "finish": return try Self.reply(req, 200, #"{"unexpected":true}"#)
+            default: return try Self.reply(req, 200, #"{"files":["dup.txt"]}"#)
+            }
+        }
+        do {
+            _ = try await api.uploadWorkspaceFileChunked(workspaceJid: "w", sessionId: "s", targetPath: "docs",
+                                                         fileURL: url, filename: "a.txt")
+            Issue.record("Expected decodingError")
+        } catch HappyClawAPIError.decodingError {
+            // Expected: committed finish with malformed JSON must not duplicate via multipart fallback.
+        }
+        let paths = await trace.requests.compactMap { $0.url?.path }
+        #expect(paths == ["/api/attachments/chunk", "/api/attachments/chunk/finish"])
+    }
+
+    @Test func chunkHTMLFallbackAndMaxBytesBound() async throws {
+        let url = URL.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("abcde".utf8).write(to: url)
+        let trace = UploadTrace()
+        let api = try client { req in
+            _ = await trace.record(req)
+            if req.url?.lastPathComponent == "chunk" {
+                let u = try #require(req.url)
+                return (Data("<html>App</html>".utf8),
+                        try #require(HTTPURLResponse(url: u, statusCode: 200, httpVersion: nil,
+                                                     headerFields: ["Content-Type": "text/html"])))
+            }
+            return try Self.reply(req, 200, #"{"files":["a.txt"]}"#)
+        }
+        // Exceeding maxBytes rejects before chunk upload.
+        do {
+            _ = try await api.uploadWorkspaceFileChunked(workspaceJid: "w", sessionId: nil, targetPath: "",
+                                                         fileURL: url, filename: "a.txt", maxBytes: 4)
+            Issue.record("Expected 413")
+        } catch let error as HappyClawAPIError {
+            #expect(error.statusCode == 413)
+        }
+        #expect(await trace.requests.isEmpty)
+
+        // HTML SPA response triggers multipart fallback and caches unsupported status.
+        let uploaded = try await api.uploadWorkspaceFileChunked(workspaceJid: "w", sessionId: nil, targetPath: "",
+                                                                fileURL: url, filename: "a.txt", maxBytes: 5)
+        #expect(uploaded.path == "a.txt")
+        // Multipart fallback path also enforces maxBytes against actual opened file bytes.
+        do {
+            _ = try await api.uploadWorkspaceFileChunked(workspaceJid: "w", sessionId: nil, targetPath: "",
+                                                         fileURL: url, filename: "a.txt", maxBytes: 4)
+            Issue.record("Expected 413 on fallback read")
+        } catch let error as HappyClawAPIError {
+            #expect(error.statusCode == 413)
+        }
+    }
 }

@@ -530,6 +530,34 @@ struct FileAttachmentPreviewTests {
         coordinator.isExportingFile = false
     }
 
+    @Test("Attachment-ref review targets reject workspace delete and text save mutations without HTTP calls")
+    func attachmentRefTargetsRejectWorkspaceMutations() async throws {
+        let store = makeStore()
+        let captured = CapturedRequests()
+        transport.statusBodyHandler = { req in
+            captured.append(req)
+            return (200, "{}")
+        }
+        let attachment = MessageAttachment(
+            type: "file",
+            data: "",
+            mimeType: "text/plain",
+            name: "notes.txt",
+            ref: "abcdef0123456789.txt"
+        )
+        let target = try #require(WorkspaceReviewTarget.forFileAttachment(
+            attachment,
+            chatJid: "web:ws-1#agent:s1",
+            generation: store.loginGeneration,
+            fallbackWorkspaceJid: store.selectedWorkspaceJid,
+            fallbackSessionId: store.selectedSessionId
+        ))
+        #expect(target.attachmentRef == "abcdef0123456789.txt")
+        #expect(await store.deleteReviewFile(target) == false)
+        #expect(await store.saveReviewText(target, original: "a", draft: "b") == false)
+        #expect(captured.all.isEmpty)
+    }
+
     @Test("ChatFileAttachmentCoordinator handles download failure, mode upgrade in flight, and resetAll race safely")
     func coordinatorFailureModeUpgradeAndResetRace() async throws {
         let coordinator = ChatFileAttachmentCoordinator()

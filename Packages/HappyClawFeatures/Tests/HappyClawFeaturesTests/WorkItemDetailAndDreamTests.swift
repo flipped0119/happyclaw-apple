@@ -695,4 +695,39 @@ extension WorkItemDetailAndDreamTests {
         #expect(model.dreamActionError == nil)
         await account.close(reason: .cancelled).value
     }
+
+    @Test func dreamPreviewValidatesOutcomeAndRefreshesIfChanged() async throws {
+        let transport = StubHTTPTransport()
+        let itemReads = LockedBox(0)
+        let runPayload = LockedBox(#"{"skipped":false}"#)
+        transport.statusBodyHandler = { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/run") { return (200, runPayload.value) }
+            if path.hasSuffix("/items") {
+                itemReads.withLock { $0 += 1 }
+                return (200, #"{"items":[{"id":"v\#(itemReads.value)","kind":"fact","title":"T","content":"C"}]}"#)
+            }
+            return (200, #"{"workspaceJid":"w","runs":[{"id":"r2","status":"changed","undoState":"expired"},{"id":"r1","status":"changed","undoState":"available"}]}"#)
+        }
+        let account = try owner(transport)
+        let model = WorkspaceMemoryScreenModel()
+        await model.load(for: account, workspaceJid: "w")
+        await model.loadDreamStatus(for: account, workspaceJid: "w")
+        // Newer changed run is expired: must NOT silently offer older batch r1 as "latest".
+        #expect(model.latestUndoableRun == nil)
+
+        // Missing run in dry-run preview surfaces an error instead of presenting empty preview sheet.
+        await model.previewDream(for: account, workspaceJid: "w")
+        #expect(model.dryRunPreview == nil)
+        #expect(model.dreamActionError != nil)
+        #expect(itemReads.value == 1)
+
+        // Server ignoring dryRun and returning `.changed` surfaces an error and refreshes authoritative memory.
+        runPayload.withLock { $0 = #"{"skipped":false,"run":{"id":"r3","status":"changed"}}"# }
+        await model.previewDream(for: account, workspaceJid: "w")
+        #expect(model.dryRunPreview == nil)
+        #expect(model.dreamActionError?.contains("预览模式") == true)
+        #expect(itemReads.value == 2)
+        await account.close(reason: .cancelled).value
+    }
 }

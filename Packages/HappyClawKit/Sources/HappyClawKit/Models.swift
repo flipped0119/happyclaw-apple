@@ -121,6 +121,7 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
     public let agentProfileName: String?
     public let agentProfileAvatarEmoji: String?
     public let iconEmoji: String?
+    public let iconEmojiKnown: Bool?
     public let pinnedAt: String?
     public let lastMessageTime: String?
     public let readOnly: Bool?
@@ -150,9 +151,11 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
         canModify: Bool? = nil,
         conversationNavMode: String? = nil,
         conversationSource: String? = nil,
-        iconEmoji: String? = nil
+        iconEmoji: String? = nil,
+        iconEmojiKnown: Bool? = nil
     ) {
         self.iconEmoji = Self.normalizedIcon(iconEmoji)
+        self.iconEmojiKnown = iconEmojiKnown ?? (self.iconEmoji != nil ? true : nil)
         self.jid = jid
         self.name = name
         self.folder = folder
@@ -192,14 +195,14 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
     }
 
     public func withPinnedAt(_ pinnedAt: String?) -> WorkspaceGroup {
-        copy(pinnedAt: pinnedAt, iconEmoji: iconEmoji)
+        copy(pinnedAt: pinnedAt, iconEmoji: iconEmoji, iconEmojiKnown: iconEmojiKnown)
     }
 
-    public func withIconEmoji(_ iconEmoji: String?) -> WorkspaceGroup {
-        copy(pinnedAt: pinnedAt, iconEmoji: iconEmoji)
+    public func withIconEmoji(_ iconEmoji: String?, iconEmojiKnown: Bool? = true) -> WorkspaceGroup {
+        copy(pinnedAt: pinnedAt, iconEmoji: iconEmoji, iconEmojiKnown: iconEmojiKnown)
     }
 
-    private func copy(pinnedAt: String?, iconEmoji: String?) -> WorkspaceGroup {
+    private func copy(pinnedAt: String?, iconEmoji: String?, iconEmojiKnown: Bool?) -> WorkspaceGroup {
         WorkspaceGroup(
             jid: jid,
             name: name,
@@ -221,7 +224,8 @@ public struct WorkspaceGroup: Codable, Sendable, Identifiable, Hashable {
             canModify: canModify,
             conversationNavMode: conversationNavMode,
             conversationSource: conversationSource,
-            iconEmoji: iconEmoji
+            iconEmoji: iconEmoji,
+            iconEmojiKnown: iconEmojiKnown
         )
     }
 }

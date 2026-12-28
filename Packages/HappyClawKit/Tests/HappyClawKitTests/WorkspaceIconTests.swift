@@ -14,6 +14,7 @@ struct WorkspaceIconTests {
             let data = Data(#"{"jid":"w","name":"W","folder":"f"\#(fields)}"#.utf8)
             let ws = try JSONDecoder().decode(WorkspaceGroup.self, from: data)
             #expect(ws.iconEmoji == expected)
+            #expect(ws.iconEmojiKnown == (fields.isEmpty ? nil : true))
             #expect(ws.withPinnedAt("now").iconEmoji == expected)
             let copy = try JSONDecoder().decode(WorkspaceGroup.self, from: JSONEncoder().encode(ws))
             #expect(copy == ws)

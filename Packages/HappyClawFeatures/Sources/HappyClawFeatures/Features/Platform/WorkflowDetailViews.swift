@@ -241,17 +241,17 @@ struct PendingInboxView: View {
                     NavigationLink { AutomationDetailView(original: automation, account: account) } label: { row(item) }
                         .buttonStyle(.plain)
                     Spacer(minLength: 4)
-                    markRead(id, account: account).buttonStyle(.bordered).controlSize(.small)
+                    markRead(id, runIDs: item.unreadFailureRunIDs, account: account).buttonStyle(.bordered).controlSize(.small)
                 }
-                .swipeActions { markRead(id, account: account) }
+                .swipeActions { markRead(id, runIDs: item.unreadFailureRunIDs, account: account) }
             }
         }
     }
 
-    private func markRead(_ id: String, account: AccountSession) -> some View {
+    private func markRead(_ id: String, runIDs: [String], account: AccountSession) -> some View {
         Button("标记已读") {
             HCHaptics.light()
-            Task { await account.markAutomationFailuresRead(id: id) }
+            Task { await account.markAutomationFailuresRead(id: id, runIDs: runIDs) }
         }
         .disabled(account.automationsStore.isActing)
     }

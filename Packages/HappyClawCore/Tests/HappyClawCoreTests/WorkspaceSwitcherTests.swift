@@ -13,7 +13,10 @@ struct WorkspaceSwitcherTests {
             HCWorkspaceIconResolver.resolve(ws, customIcon: local, showsAgentAvatar: avatars.contains(ws.jid))
         }
         #expect(resolve(home.withIconEmoji(" 🚀 "), "💻") == .emoji("🚀"))
-        #expect(resolve(home.withIconEmoji(" "), " 💻 ") == .emoji("💻"))
+        // Legacy server without icon_emoji field falls back to local custom icon.
+        #expect(resolve(home, " 💻 ") == .emoji("💻"))
+        // Explicit server clear (iconEmojiKnown == true, iconEmoji == nil) does not resurrect legacy local icon.
+        #expect(resolve(home.withIconEmoji(" "), " 💻 ") == .emoji("🏠"))
         #expect(resolve(home, " ") == .emoji("🏠"))
         #expect(resolve(solo) == .emoji("🧠"))
         #expect(resolve(sibling) == .automatic(.code))

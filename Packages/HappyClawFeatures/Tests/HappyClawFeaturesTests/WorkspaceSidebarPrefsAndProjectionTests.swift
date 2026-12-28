@@ -256,8 +256,12 @@ extension WorkspaceSidebarPrefsAndProjectionTests {
         try await withAccount { _, account in
             let transport = StubHTTPTransport { request in
                 await MainActor.run {
-                    #expect(account.store.workspaces.first?.iconEmoji == nil)
-                    #expect(account.workspaceSidebarPrefs.customIcon(for: "w") == nil)
+                    let ws = account.store.workspaces.first!
+                    #expect(ws.iconEmoji == nil)
+                    #expect(ws.iconEmojiKnown == true)
+                    // Optimistic clear resolves without legacy fallback while keeping durable prefs intact until confirmed.
+                    #expect(HCWorkspaceIconResolver.resolve(ws, customIcon: account.workspaceSidebarPrefs.customIcon(for: "w"), showsAgentAvatar: false) == .automatic(.folder))
+                    #expect(account.workspaceSidebarPrefs.customIcon(for: "w") == "💻")
                 }
                 return StubHTTPTransport.response(for: request, status: status, body: #"{"icon_emoji":null}"#)
             }
@@ -291,7 +295,7 @@ extension WorkspaceSidebarPrefsAndProjectionTests {
             let first = Task { await account.updateWorkspaceIcon(jid: "w", iconEmoji: " 🐛 ") }
             for await _ in started.stream {}
             #expect(account.store.workspaces.first?.iconEmoji == "🐛")
-            #expect(account.workspaceSidebarPrefs.customIcons.isEmpty)
+            #expect(account.workspaceSidebarPrefs.customIcon(for: "w") == "💻")
             transport.handler = { request in
                 StubHTTPTransport.response(for: request, body: #"{"iconEmoji":" 👩🏽‍💻 "}"#)
             }
@@ -324,7 +328,7 @@ extension WorkspaceSidebarPrefsAndProjectionTests {
                 _ = await first.value
                 await MainActor.run {
                     #expect(account.store.workspaces.first?.iconEmoji == "🚀")
-                    #expect(account.workspaceSidebarPrefs.customIcon(for: "w") == nil)
+                    #expect(account.workspaceSidebarPrefs.customIcon(for: "w") == (firstStatus == 200 ? nil : "💻"))
                 }
                 return StubHTTPTransport.response(for: request, status: 403, body: "{}")
             }
@@ -332,6 +336,59 @@ extension WorkspaceSidebarPrefsAndProjectionTests {
             #expect(throws: HappyClawAPIError.self) { try result.get() }
             #expect(account.store.workspaces.first?.iconEmoji == (firstStatus == 200 ? "🐛" : "🌱"))
             #expect(account.workspaceSidebarPrefs.customIcon(for: "w") == (firstStatus == 200 ? nil : "💻"))
+        }
+    }
+
+    @Test func lateFirstIconSuccessReconcilesAfterNewerFailure() async throws {
+        try await withAccount { _, account in
+            let started = AsyncStream<Void>.makeStream()
+            let releaseFirst = AsyncStream<Void>.makeStream()
+            let transport = StubHTTPTransport { request in
+                started.continuation.finish()
+                for await _ in releaseFirst.stream {}
+                return StubHTTPTransport.response(for: request, status: 200, body: #"{"icon_emoji":"🐛"}"#)
+            }
+            try installIconClient(account, transport: transport)
+            let first = Task { await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🐛") }
+            for await _ in started.stream {}
+            transport.handler = { request in
+                StubHTTPTransport.response(for: request, status: 403, body: "{}")
+            }
+            // Newer edit B fails BEFORE older edit A completes.
+            let secondResult = await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🚀")
+            #expect(throws: HappyClawAPIError.self) { try secondResult.get() }
+            #expect(account.store.workspaces.first?.iconEmoji == "🌱")
+            #expect(account.workspaceSidebarPrefs.customIcon(for: "w") == "💻")
+            // Older edit A now succeeds on the server: client must reconcile to A's confirmed icon.
+            releaseFirst.continuation.finish()
+            _ = await first.value
+            #expect(account.store.workspaces.first?.iconEmoji == "🐛")
+            #expect(account.workspaceSidebarPrefs.customIcons.isEmpty)
+        }
+    }
+
+    @Test func sessionCloseDuringIconEditPreservesDurableLegacyPref() async throws {
+        try await withAccount { _, account in
+            let started = AsyncStream<Void>.makeStream()
+            let release = AsyncStream<Void>.makeStream()
+            let transport = StubHTTPTransport { request in
+                if request.httpMethod == "PATCH" {
+                    started.continuation.finish()
+                    for await _ in release.stream {}
+                    return StubHTTPTransport.response(for: request, status: 500, body: "{}")
+                }
+                return StubHTTPTransport.response(for: request, status: 200, body: "{}")
+            }
+            try installIconClient(account, transport: transport)
+            let defaults = account.store.userDefaults
+            let ns = account.store.identityNamespace
+            let task = Task { await account.updateWorkspaceIcon(jid: "w", iconEmoji: nil) }
+            for await _ in started.stream {}
+            await account.close(reason: .switchAccount).value
+            release.continuation.finish()
+            _ = await task.value
+            let reloaded = WorkspaceSidebarPrefsStore(userDefaults: defaults, namespace: ns, userId: "old")
+            #expect(reloaded.customIcon(for: "w") == "💻")
         }
     }
 

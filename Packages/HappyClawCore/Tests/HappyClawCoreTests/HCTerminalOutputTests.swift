@@ -16,13 +16,22 @@ struct HCTerminalOutputTests {
             ("\(esc)(B\(esc))0\(esc)*a\(esc)+1\(esc)M\(esc)=\(esc)>x", "x", 1),
             ("a\r\nb\r\n", "a\nb\n", 2), ("\r\r", "", 0),
             ("10%\r50%\r100%\r\r\nx\ry\r\r", "100%\ny", 2),
-            ("\r进度\r\n\r\n完成🙂\r", "进度\n\n完成🙂", 3)
+            ("\r进度\r\n\r\n完成🙂\r", "进度\n\n完成🙂", 3),
+            ("hello\(esc)[31", "hello", 1),
+            ("hello\(esc)]0;unterminated title", "hello", 1),
+            ("a\u{0}\u{7}\u{8}\u{7F}\u{85}b\tc\nd", "ab\tc\nd", 2),
+            ("\u{9B}31mred\u{9B}0m", "red", 1)
         ]
         for (raw, text, lines) in cases {
             let result = HCTerminalOutputSanitizer.sanitize(raw)
             #expect(result.text == text)
             #expect(result.lineCount == lines)
         }
+        // Client-side tail bound trims oversized input cleanly at a UTF-8 character boundary.
+        let oversized = String(repeating: "你", count: 20) + "ok"
+        let bounded = HCTerminalOutputSanitizer.sanitize(oversized, maxInputBytes: 8)
+        #expect(bounded.text.hasSuffix("ok"))
+        #expect(bounded.text.utf8.count <= 8)
     }
 
     @Test func quiet() {

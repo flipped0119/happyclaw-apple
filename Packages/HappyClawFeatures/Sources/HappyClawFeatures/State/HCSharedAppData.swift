@@ -87,6 +87,8 @@ final class HCSharedAppData {
     /// Sessions whose reducer was interrupted; with `streamingSessionKeys` this answers
     /// `AppStore.isSessionRunning` without reading the per-token reducers.
     var interruptedSessionKeys: Set<String> = []
+    /// Sessions whose active run was learned from `active_runs` without receiving a `stream_snapshot` yet.
+    @ObservationIgnored var pendingStreamSnapshotSessionKeys: Set<String> = []
     /// Per-session observable live-turn slots isolating observers from background-session deltas
     /// and unrelated reducer fields (e.g. `thinking_delta` never invalidates `todos` or `status`).
     @ObservationIgnored private var liveTurnCellsBySessionKey: [String: LiveTurnCell] = [:]
@@ -123,6 +125,7 @@ final class HCSharedAppData {
                 nextStreaming.remove(key)
                 nextWaiting.remove(key)
                 nextInterrupted.remove(key)
+                pendingStreamSnapshotSessionKeys.remove(key)
                 liveTurnCellsBySessionKey[key]?.update(with: StreamTurnReducer())
             }
             // Handle added or mutated keys only.
@@ -131,6 +134,7 @@ final class HCSharedAppData {
                 liveTurnCellsBySessionKey[key]?.update(with: reducer)
                 if reducer.isInterrupted { nextInterrupted.insert(key) } else { nextInterrupted.remove(key) }
                 let isNowStreaming = !reducer.isInterrupted && reducer.isStreaming
+                if !isNowStreaming { pendingStreamSnapshotSessionKeys.remove(key) }
                 let wasStreaming = prev.map { !$0.isInterrupted && $0.isStreaming } ?? false
                 if isNowStreaming != wasStreaming {
                     if isNowStreaming { nextStreaming.insert(key) } else { nextStreaming.remove(key) }

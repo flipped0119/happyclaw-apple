@@ -330,9 +330,13 @@ extension WorkflowTests {
         }
         #expect(store.pendingInboxCount == 1)
         #expect(store.inboxItems.first?.occurrenceCount == 2)
-        await account.markAutomationFailuresRead(id: "a")
-        #expect(store.pendingInboxCount == 0)
-        #expect(store.inboxItems.map(\.kind) == [.running])
+        let capturedIDs = store.inboxItems.first?.unreadFailureRunIDs ?? []
+        #expect(capturedIDs.sorted() == ["r1", "r2"])
+        // A new failure arriving after the user tapped "mark read" must stay unread.
+        store.handleSocketEvent(.automationRunUpdated(id: "a", run: AutomationRunRecord(id: "r3", status: "failed")))
+        await account.markAutomationFailuresRead(id: "a", runIDs: capturedIDs)
+        #expect(store.pendingInboxCount == 1)
+        #expect(store.inboxItems.first?.unreadFailureRunIDs == ["r3"])
         await account.close(reason: .cancelled).value
     }
 }

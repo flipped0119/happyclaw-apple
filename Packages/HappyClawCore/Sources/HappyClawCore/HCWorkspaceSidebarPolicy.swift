@@ -239,7 +239,10 @@ public enum HCWorkspaceIconResolver {
     public static func resolve(
         _ workspace: WorkspaceGroup, customIcon: String?, showsAgentAvatar: Bool
     ) -> HCWorkspaceResolvedIcon {
-        if let icon = workspace.iconEmoji ?? WorkspaceGroup.normalizedIcon(customIcon) {
+        if let icon = workspace.iconEmoji {
+            return .emoji(icon)
+        }
+        if workspace.iconEmojiKnown != true, let icon = WorkspaceGroup.normalizedIcon(customIcon) {
             return .emoji(icon)
         }
         if showsAgentAvatar, let avatar = WorkspaceGroup.normalizedIcon(workspace.agentProfileAvatarEmoji) {

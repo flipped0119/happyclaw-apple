@@ -101,11 +101,19 @@ struct MessageAttachmentsView: View {
             ZStack(alignment: .bottomTrailing) {
                 Group {
                     if fixedSquare {
-                        AttachmentBitmapView(attachment: item, account: store.accountSession, contentMode: .fill)
+                        AttachmentBitmapView(
+                            attachment: item, account: store.accountSession, store: store,
+                            chatJid: chatJid, messageId: messageId, attachmentIndex: attachmentIndex,
+                            contentMode: .fill
+                        )
                             .frame(width: maxWidth, height: maxHeight)
                             .clipped()
                     } else {
-                        AttachmentBitmapView(attachment: item, account: store.accountSession, contentMode: .fit, maxWidth: maxWidth, maxHeight: maxHeight)
+                        AttachmentBitmapView(
+                            attachment: item, account: store.accountSession, store: store,
+                            chatJid: chatJid, messageId: messageId, attachmentIndex: attachmentIndex,
+                            contentMode: .fit, maxWidth: maxWidth, maxHeight: maxHeight
+                        )
                     }
                 }
                 .clipShape(shape)
@@ -459,10 +467,34 @@ struct CameraImagePickerSheet: UIViewControllerRepresentable {
 struct AttachmentBitmapView: View {
     let attachment: MessageAttachment
     var account: AccountSession? = nil
+    var store: AppStore? = nil
+    var chatJid: String? = nil
+    var messageId: String? = nil
+    var attachmentIndex: Int? = nil
     var contentMode: ContentMode = .fill
     var maxWidth: CGFloat? = nil
     var maxHeight: CGFloat? = nil
     @State private var bitmap: ChatBitmap?
+
+    @MainActor
+    static func loadRefOnlyThumbnailBytes(
+        attachment: MessageAttachment,
+        account: AccountSession?,
+        store: AppStore?,
+        chatJid: String?,
+        messageId: String?,
+        attachmentIndex: Int?
+    ) async -> Data? {
+        if let store, let chatJid, let messageId, let attachmentIndex {
+            return await loadOriginalAttachmentBytes(
+                store: store, chatJid: chatJid, messageId: messageId,
+                index: attachmentIndex, attachment: attachment
+            )
+        }
+        guard let ref = attachment.ref else { return nil }
+        return try? await account?.fetchAttachmentRefCached(ref)
+    }
+
     var body: some View {
         // A cache hit renders in the first frame, so rows re-entering the window don't flash the placeholder.
         let shown = bitmap ?? ChatImageCodec.cachedAttachmentBitmap(attachment)
@@ -487,9 +519,12 @@ struct AttachmentBitmapView: View {
                     .overlay(Image(systemName: "photo").foregroundStyle(.secondary))
             }
         }.task(id: attachment.contentDigest) {
-            if attachment.data.isEmpty, let ref = attachment.ref {
+            if attachment.data.isEmpty, attachment.ref != nil {
                 bitmap = nil
-                guard let data = try? await account?.fetchAttachmentRefCached(ref) else { return }
+                guard let data = await Self.loadRefOnlyThumbnailBytes(
+                    attachment: attachment, account: account, store: store,
+                    chatJid: chatJid, messageId: messageId, attachmentIndex: attachmentIndex
+                ) else { return }
                 let image = await OffMainWork.run(priority: .userInitiated) {
                     ChatImageCodec.bitmap(from: data, cacheKey: nil, maxDimension: 1600)
                 }

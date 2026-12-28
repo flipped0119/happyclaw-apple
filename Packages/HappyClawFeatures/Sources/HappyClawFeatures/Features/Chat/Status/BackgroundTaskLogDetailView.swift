@@ -4,6 +4,7 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawFeatureSupport
 import HappyClawKit
+import HappyClawSession
 
 private extension SessionBackgroundTask {
     var canPollShellOutput: Bool { hasOutputFile || hasLiveOutput }
@@ -54,6 +55,7 @@ struct BackgroundTaskLogDetailView: View {
     @State private var isLoading = false
     @State private var follow = HCTerminalFollowState()
     @State private var output = HCTerminalOutputSanitizer.sanitize("")
+    @State private var lastRawOutputFingerprint: String?
     @State private var wrapLines = true
     @State private var headerHeight: CGFloat?
     @State private var refreshToken: UInt64 = 0
@@ -462,12 +464,40 @@ struct BackgroundTaskLogDetailView: View {
         guard !Task.isCancelled, requestCounter == myRequest else { return }
         switch result {
         case let .available(tail):
-            transientPollError = nil
-            if task?.isSubagentTask == false, loadedTail?.text != tail.text {
-                output = HCTerminalOutputSanitizer.sanitize(tail.text)
-                follow.observe(output, at: .now)
+            if task?.isSubagentTask == false {
+                let rawText = tail.text
+                let previousFingerprint = lastRawOutputFingerprint
+                let processed: (fingerprint: String, sanitized: HCTerminalSanitizedOutput?, wasTruncated: Bool) =
+                    await OffMainWork.run(priority: .userInitiated) {
+                        let wasTruncated = rawText.utf8.count > HCTerminalOutputPolicy.maxSanitizedInputBytes
+                        let fingerprint = HCTerminalOutputSanitizer.fingerprint(rawText)
+                        if fingerprint == previousFingerprint {
+                            return (fingerprint, nil as HCTerminalSanitizedOutput?, wasTruncated)
+                        }
+                        return (fingerprint, HCTerminalOutputSanitizer.sanitize(rawText), wasTruncated)
+                    }
+                guard !Task.isCancelled, requestCounter == myRequest else { return }
+                transientPollError = nil
+                lastRawOutputFingerprint = processed.fingerprint
+                if let sanitized = processed.sanitized {
+                    output = sanitized
+                    follow.observe(sanitized, at: .now)
+                }
+                let metadataTail = BackgroundTaskOutputTail(
+                    text: "",
+                    truncated: tail.truncated || processed.wasTruncated,
+                    totalBytes: tail.totalBytes,
+                    missing: tail.missing,
+                    binary: tail.binary,
+                    waiting: tail.waiting,
+                    liveSource: tail.liveSource,
+                    subagentTrace: nil
+                )
+                outputState = .loaded(metadataTail)
+            } else {
+                transientPollError = nil
+                outputState = .loaded(tail)
             }
-            outputState = .loaded(tail)
         case .unavailableInEnvironment:
             transientPollError = nil
             outputState = .unavailableInEnvironment

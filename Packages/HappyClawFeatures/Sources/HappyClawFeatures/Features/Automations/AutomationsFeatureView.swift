@@ -379,8 +379,11 @@ struct AutomationDetailView: View {
                         }.padding(.vertical, 4)
                     }
                 }
-                if runs.contains(where: { $0.isFailure && $0.readAt == nil }) {
-                    Button("将失败记录标为已读", systemImage: "checkmark") { Task { await account?.markAutomationFailuresRead(id: item.id) } }.frame(minHeight: 44)
+                let unreadFailureIDs = runs.filter { $0.isFailure && $0.readAt == nil }.map(\.id)
+                if !unreadFailureIDs.isEmpty {
+                    Button("将失败记录标为已读", systemImage: "checkmark") {
+                        Task { await account?.markAutomationFailuresRead(id: item.id, runIDs: unreadFailureIDs) }
+                    }.frame(minHeight: 44)
                 }
                 Button("刷新运行记录", systemImage: "arrow.clockwise") { Task { await account?.loadAutomationRuns(id: item.id) } }.frame(minHeight: 44)
             }

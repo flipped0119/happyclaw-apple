@@ -68,6 +68,7 @@ enum WorkspaceReviewCoordinator {
     }
 
     static func saveReviewText(store: AppStore, _ target: WorkspaceReviewTarget, original: String, draft: String) async -> Bool {
+        guard target.attachmentRef == nil else { return false }
         guard reviewIsCurrent(store: store, target), !store.workflowBusyKeys.contains(target.id) else { return false }
         guard draft.utf8.count <= 512 * 1024 else { store.domainErrors[target.id] = "编辑内容不能超过 512 KB"; return false }
         guard let client = store.apiClient else { store.domainErrors[target.id] = "尚未连接服务器"; return false }
@@ -94,6 +95,7 @@ enum WorkspaceReviewCoordinator {
     }
 
     private static func mutateReviewDirectory(store: AppStore, _ target: WorkspaceReviewTarget, name: String?) async -> Bool {
+        guard target.attachmentRef == nil else { return false }
         guard reviewIsCurrent(store: store, target), !store.workflowBusyKeys.contains(target.id) else { return false }
         guard let client = store.apiClient else { store.domainErrors[target.id] = "尚未连接服务器"; return false }
         store.workflowBusyKeys.insert(target.id)

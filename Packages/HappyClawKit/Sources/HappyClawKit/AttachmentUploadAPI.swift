@@ -71,14 +71,106 @@ private struct FinishUpload: Encodable {
     var agentId: String?
 }
 
+private enum ChunkUploadFallbackSignal: Error {
+    case unsupportedRoute(HappyClawAPIError)
+}
+
 extension HappyClawAPIClient {
     private static let uploadLimit = 16 * 1024 * 1024
 
     private static func isUnsupportedAttachmentUpload(_ error: any Error) -> Bool {
+        if error is ChunkUploadFallbackSignal { return true }
         guard let error = error as? HappyClawAPIError else { return false }
         // Legacy servers and SPA proxies can return a successful response with no upload payload.
         if case .decodingError = error { return true }
         return error.statusCode == 404 || error.statusCode == 405 || error.statusCode == 501
+    }
+
+    private static func isUnsupportedChunkRoute(_ error: any Error) -> Bool {
+        if error is ChunkUploadFallbackSignal { return true }
+        guard let error = error as? HappyClawAPIError else { return false }
+        return error.statusCode == 404 || error.statusCode == 405 || error.statusCode == 501
+    }
+
+    private static func unwrapFallbackError(_ error: any Error) -> any Error {
+        if case let ChunkUploadFallbackSignal.unsupportedRoute(underlying) = error { return underlying }
+        return error
+    }
+
+    private static func isHTMLFallbackResponse(data: Data, http: HTTPURLResponse) -> Bool {
+        if let contentType = http.value(forHTTPHeaderField: "Content-Type")?.lowercased(),
+           contentType.contains("text/html") || contentType.contains("application/xhtml") {
+            return true
+        }
+        if let prefix = String(data: data.prefix(64), encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           prefix.hasPrefix("<") {
+            return true
+        }
+        return false
+    }
+
+    private func postChunkRoute<Response: Decodable>(
+        path: String,
+        bodyData: Data,
+        headers: [String: String]
+    ) async throws -> Response {
+        var req = URLRequest(url: baseURL.appending(path: path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))),
+                             cachePolicy: .reloadIgnoringLocalCacheData)
+        req.httpMethod = "POST"
+        req.httpBody = bodyData
+        req.httpShouldHandleCookies = false
+        if let token = currentSessionToken() { Self.applyAuthHeader(token: token, to: &req) }
+        for (key, value) in headers { req.setValue(value, forHTTPHeaderField: key) }
+        let wire = try await Self.executeWireRequest(req, method: "POST", logTitle: "POST \(path)", transport: transport)
+        let http = wire.http
+        if http.statusCode == 401 {
+            clearResponseCache()
+            throw HappyClawAPIError.unauthorized
+        }
+        guard (200 ..< 300).contains(http.statusCode) else {
+            let parsed = Self.parseErrorEnvelope(data: wire.data, response: http, decoder: decoder)
+            let apiError = HappyClawAPIError.serverError(
+                status: http.statusCode,
+                message: parsed.message ?? "上传失败",
+                code: parsed.code,
+                retryAfter: parsed.retryAfter,
+                extra: parsed.extra
+            )
+            if http.statusCode == 404 || http.statusCode == 405 || http.statusCode == 501 {
+                throw ChunkUploadFallbackSignal.unsupportedRoute(apiError)
+            }
+            throw apiError
+        }
+        if Self.isHTMLFallbackResponse(data: wire.data, http: http) {
+            throw ChunkUploadFallbackSignal.unsupportedRoute(.decodingError("Unexpected HTML response"))
+        }
+        do {
+            return try decoder.decode(Response.self, from: wire.data)
+        } catch {
+            throw HappyClawAPIError.decodingError(error.localizedDescription)
+        }
+    }
+
+    private static func readBoundedFile(_ url: URL, maxBytes: Int?) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        if let maxBytes {
+            var data = Data()
+            let readChunkSize = 512 * 1024
+            while true {
+                let remaining = (maxBytes + 1) - data.count
+                guard remaining > 0 else { break }
+                let piece = try handle.read(upToCount: min(readChunkSize, remaining)) ?? Data()
+                if piece.isEmpty { break }
+                data.append(piece)
+                if data.count > maxBytes {
+                    throw HappyClawAPIError.serverError(status: 413, message: "文件超过 50 MB 上限，请压缩后再上传", code: "FILE_TOO_LARGE")
+                }
+            }
+            return data
+        }
+        return try handle.readToEnd() ?? Data()
     }
 
     func prepareAttachments(_ images: [OutgoingImageAttachment]) async throws -> [OutgoingMessageAttachment]? {
@@ -136,8 +228,11 @@ extension HappyClawAPIClient {
             let bytes = try read(offset, length)
             guard bytes.count == length else { throw CocoaError(.fileReadCorruptFile) }
             do {
-                let ack: ChunkUploadAck = try await requestRawBody("POST", path: "/api/attachments/chunk", bodyData: bytes,
-                    extraHeaders: ["Content-Type": "application/octet-stream", "X-Upload-Id": id, "X-Offset": String(offset)])
+                let ack: ChunkUploadAck = try await postChunkRoute(
+                    path: "/api/attachments/chunk",
+                    bodyData: bytes,
+                    headers: ["Content-Type": "application/octet-stream", "X-Upload-Id": id, "X-Offset": String(offset)]
+                )
                 guard let next = ack.size ?? ack.receivedBytes, next == offset + length else {
                     throw HappyClawAPIError.decodingError("Invalid acknowledged upload offset")
                 }
@@ -157,19 +252,30 @@ extension HappyClawAPIClient {
 
     public func uploadAttachmentChunked(data: Data, filename: String? = nil, mimeType: String, uploadId: String? = nil,
                                         config: AttachmentUploadConfig = .init(), onProgress: UploadProgress? = nil) async throws -> UploadedAttachmentRef {
-        let id = try await sendChunks(total: data.count, uploadId: uploadId, config: config, progress: onProgress) { offset, length in
-            let start = data.startIndex + offset
-            return data.subdata(in: start..<(start + length))
+        do {
+            let id = try await sendChunks(total: data.count, uploadId: uploadId, config: config, progress: onProgress) { offset, length in
+                let start = data.startIndex + offset
+                return data.subdata(in: start..<(start + length))
+            }
+            let body = try JSONEncoder().encode(
+                FinishUpload(uploadId: id, size: data.count, filename: filename ?? "attachment", mimeType: mimeType)
+            )
+            return try await postChunkRoute(path: "/api/attachments/chunk/finish", bodyData: body,
+                                            headers: ["Content-Type": "application/json"])
+        } catch {
+            throw Self.unwrapFallbackError(error)
         }
-        return try await request("POST", path: "/api/attachments/chunk/finish",
-            body: FinishUpload(uploadId: id, size: data.count, filename: filename ?? "attachment", mimeType: mimeType))
     }
 
     private func sendFile(_ url: URL, filename: String, mimeType: String, uploadId: String?,
-                          config: AttachmentUploadConfig, progress: UploadProgress?) async throws -> FinishUpload {
+                          maxBytes: Int?, config: AttachmentUploadConfig, progress: UploadProgress?) async throws -> FinishUpload? {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         guard let total = Int(exactly: try file.seekToEnd()) else { throw CocoaError(.fileReadTooLarge) }
+        if let maxBytes, total > maxBytes {
+            throw HappyClawAPIError.serverError(status: 413, message: "文件超过 50 MB 上限，请压缩后再上传", code: "FILE_TOO_LARGE")
+        }
+        if total == 0 { return nil }
         let id = try await sendChunks(total: total, uploadId: uploadId, config: config, progress: progress) { offset, length in
             try file.seek(toOffset: UInt64(offset))
             return try file.read(upToCount: length) ?? Data()
@@ -180,32 +286,54 @@ extension HappyClawAPIClient {
     public func uploadAttachmentFileChunked(fileURL: URL, filename: String? = nil, mimeType: String,
                                             uploadId: String? = nil, config: AttachmentUploadConfig = .init(),
                                             onProgress: UploadProgress? = nil) async throws -> UploadedAttachmentRef {
-        let finish = try await sendFile(fileURL, filename: filename ?? fileURL.lastPathComponent, mimeType: mimeType,
-                                        uploadId: uploadId, config: config, progress: onProgress)
-        return try await request("POST", path: "/api/attachments/chunk/finish", body: finish)
+        do {
+            guard let finish = try await sendFile(fileURL, filename: filename ?? fileURL.lastPathComponent, mimeType: mimeType,
+                                                  uploadId: uploadId, maxBytes: nil, config: config, progress: onProgress) else {
+                throw HappyClawAPIError.validationFailed("Invalid chunk upload parameters")
+            }
+            let body = try JSONEncoder().encode(finish)
+            return try await postChunkRoute(path: "/api/attachments/chunk/finish", bodyData: body,
+                                            headers: ["Content-Type": "application/json"])
+        } catch {
+            throw Self.unwrapFallbackError(error)
+        }
     }
 
     public func uploadWorkspaceFileChunked(workspaceJid: String, sessionId: String? = nil, targetPath: String,
                                             fileURL: URL, filename: String, mimeType: String? = nil, uploadId: String? = nil,
-                                            config: AttachmentUploadConfig = .init(), onProgress: UploadProgress? = nil) async throws -> UploadedWorkspaceFile {
+                                            maxBytes: Int? = nil, config: AttachmentUploadConfig = .init(),
+                                            onProgress: UploadProgress? = nil) async throws -> UploadedWorkspaceFile {
         let mime = mimeType ?? "application/octet-stream"
         if !(unsupportedUploadUntil.map { $0 > .now } ?? false) {
             do {
-                var finish = try await sendFile(fileURL, filename: filename, mimeType: mime,
-                                                uploadId: uploadId, config: config, progress: onProgress)
-                finish.workspaceJid = workspaceJid
-                finish.agentId = sessionId
-                finish.targetPath = targetPath
-                let response: ChunkedWorkspaceFileResult = try await request("POST", path: "/api/attachments/chunk/finish", body: finish)
-                invalidateResponseCache(forMutationPath: "/api/groups/\(encodePathSegment(workspaceJid))/files")
-                return response.file
-            } catch where Self.isUnsupportedAttachmentUpload(error) {
+                if var finish = try await sendFile(fileURL, filename: filename, mimeType: mime,
+                                                   uploadId: uploadId, maxBytes: maxBytes, config: config, progress: onProgress) {
+                    finish.workspaceJid = workspaceJid
+                    finish.agentId = sessionId
+                    finish.targetPath = targetPath
+                    let body = try JSONEncoder().encode(finish)
+                    let response: ChunkedWorkspaceFileResult = try await postChunkRoute(
+                        path: "/api/attachments/chunk/finish",
+                        bodyData: body,
+                        headers: ["Content-Type": "application/json"]
+                    )
+                    invalidateResponseCache(forMutationPath: "/api/groups/\(encodePathSegment(workspaceJid))/files")
+                    return response.file
+                }
+                let emptyFiles = try await uploadWorkspaceFile(workspaceJid: workspaceJid, fileName: filename,
+                    data: Data(), mimeType: mime, subpath: targetPath, sessionId: sessionId)
+                guard let file = emptyFiles.first else { throw HappyClawAPIError.decodingError("Missing uploaded file") }
+                return file
+            } catch where Self.isUnsupportedChunkRoute(error) {
                 unsupportedUploadUntil = .now.advanced(by: .seconds(300))
+            } catch {
+                throw Self.unwrapFallbackError(error)
             }
         }
         try Task.checkCancellation()
+        let data = try Self.readBoundedFile(fileURL, maxBytes: maxBytes)
         let files = try await uploadWorkspaceFile(workspaceJid: workspaceJid, fileName: filename,
-            data: Data(contentsOf: fileURL, options: .mappedIfSafe), mimeType: mime, subpath: targetPath, sessionId: sessionId)
+            data: data, mimeType: mime, subpath: targetPath, sessionId: sessionId)
         guard let file = files.first else { throw HappyClawAPIError.decodingError("Missing uploaded file") }
         return file
     }

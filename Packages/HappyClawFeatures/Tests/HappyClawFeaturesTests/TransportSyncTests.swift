@@ -188,4 +188,67 @@ struct TransportSyncTests {
             #expect(item["data"] as? String == (status == 200 ? nil : "QUFB"))
         }
     }
+
+    @Test func backgroundActiveRunSnapshotRequestsSnapshotOnSelectAndClearsOnDeselect() async throws {
+        try await withAccount { account, scene, wire in
+            let socket = HappyClawWebSocketClient(baseURL: try #require(URL(string: "https://test.example")),
+                sessionToken: "token", eventTransport: ClosureEventTransport { _ in wire })
+            account.store.wsClient = socket
+            await account.syncChatSelection()?.value
+            var stream = await socket.frames().makeAsyncIterator()
+            _ = await stream.next()
+            var controls = wire.controls.stream.makeAsyncIterator()
+
+            let bgKey = "w#agent:b"
+            // Simulate real active_runs frame for a background chat whose snapshot was omitted.
+            let run = ActiveRunEntry(chatJid: bgKey, runId: "run-bg", startedAt: "2026-12-06T09:00:00Z")
+            await account.activeEventRouter.consume(socketFrame: .init(
+                event: .activeRunSnapshot(runs: [run], queuedChatJids: [], usageLimitWaits: [])
+            ))
+            #expect(account.store.sharedData.streamingSessionKeys.contains(bgKey))
+            #expect(account.store.sharedData.pendingStreamSnapshotSessionKeys.contains(bgKey))
+
+            // Selecting the background chat MUST request its stream snapshot despite streamingSessionKeys containing it.
+            await scene.selectSession(workspaceJid: "w", sessionId: "b", loadContent: false)
+            for type in ["set_active_chat", "request_stream_snapshot"] {
+                let raw = try #require(await controls.next())
+                let frame = try JSONDecoder().decode([String: String].self, from: Data(raw.utf8))
+                #expect(frame == ["type": type, "chatJid": bgKey])
+            }
+
+            // Reselecting the same chat before snapshot arrives retries request_stream_snapshot.
+            await scene.selectSession(workspaceJid: "w", sessionId: "b", loadContent: false)
+            let retryRaw = try #require(await controls.next())
+            let retryFrame = try JSONDecoder().decode([String: String].self, from: Data(retryRaw.utf8))
+            #expect(retryFrame == ["type": "request_stream_snapshot", "chatJid": bgKey])
+
+            // Receiving the snapshot clears the pending flag.
+            await account.activeEventRouter.consume(socketFrame: .init(
+                event: .streamSnapshot(chatJid: bgKey, runId: "run-bg", snapshot: .init(partialText: "hi"))
+            ))
+            #expect(!account.store.sharedData.pendingStreamSnapshotSessionKeys.contains(bgKey))
+
+            // Clearing the selection clears transportChatJid and advertises null.
+            scene.selectedSessionId = nil
+            let clearRaw = try #require(await controls.next())
+            let clearObj = try JSONSerialization.jsonObject(with: Data(clearRaw.utf8)) as? [String: Any]
+            #expect(clearObj?["type"] as? String == "set_active_chat")
+            #expect(clearObj?["chatJid"] is NSNull)
+            #expect(account.transportChatJid == nil)
+            await socket.disconnect()
+        }
+    }
+
+    @Test func refOnlyThumbnailFallsBackToMessageOriginal() async throws {
+        try await withAccount { account, _, wire in
+            let item = MessageAttachment(data: "", hasOriginal: true, ref: "guest.jpg")
+            let bytes = await AttachmentBitmapView.loadRefOnlyThumbnailBytes(
+                attachment: item, account: account, store: account.store,
+                chatJid: "w", messageId: "m", attachmentIndex: 2
+            )
+            #expect(bytes == Data("original".utf8))
+            let paths = await wire.requests.compactMap { $0.url?.path }.filter { $0.contains("/attachments/") }
+            #expect(paths == ["/api/attachments/guest.jpg", "/api/groups/w/messages/m/attachments/2/original"])
+        }
+    }
 }

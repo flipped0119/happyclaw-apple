@@ -262,7 +262,7 @@ private struct MemoryDreamControls: View {
     let jid: String
     let config: MemoryDreamConfig
     let isDisabled: Bool
-    @State private var undoID: String?
+    @State private var undoRun: MemoryDreamRunRecord?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -294,7 +294,7 @@ private struct MemoryDreamControls: View {
             }
             .buttonStyle(.bordered)
             if let run = screen.latestUndoableRun {
-                Button("撤回上次整理") { undoID = run.id }
+                Button("撤回上次整理") { undoRun = run }
                     .buttonStyle(.borderless)
             }
         }
@@ -302,15 +302,20 @@ private struct MemoryDreamControls: View {
         .controlSize(.small)
         .hcFont(.meta)
         .confirmationDialog("撤回这次整理？", isPresented: Binding(
-            get: { undoID != nil }, set: { if !$0 { undoID = nil } }
-        ), titleVisibility: .visible, presenting: undoID) { id in
+            get: { undoRun != nil }, set: { if !$0 { undoRun = nil } }
+        ), titleVisibility: .visible, presenting: undoRun) { run in
             Button("撤回整理", role: .destructive) {
                 HCHaptics.medium()
-                Task { await screen.undoDreamRun(runId: id, for: account, workspaceJid: jid) }
+                Task { await screen.undoDreamRun(runId: run.id, for: account, workspaceJid: jid) }
             }
             Button("取消", role: .cancel) {}
-        } message: { _ in
-            Text("将恢复整理前的记忆。如有后续手动编辑，服务器会停止撤回。")
+        } message: { run in
+            let rawStamp = (run.finishedAt ?? run.startedAt)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail: String = {
+                guard let rawStamp, !rawStamp.isEmpty else { return "" }
+                return "批次 \(LocalDateTimeFormatter.string(from: rawStamp))："
+            }()
+            Text("\(detail)将恢复整理前的记忆。如有后续手动编辑，服务器会停止撤回。")
         }
         .sheet(isPresented: Binding(
             get: { screen.dryRunPreview != nil }, set: { if !$0 { screen.dryRunPreview = nil } }
