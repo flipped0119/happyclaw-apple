@@ -4,6 +4,7 @@ public enum ConditionalFileFetchResult: Sendable, Equatable {
     case notModified(etag: String?)
     case notModifiedNoStore
     case modified(data: Data, etag: String?, contentType: String?)
+    case modifiedNoStore(data: Data, contentType: String?)
 }
 
 public extension HappyClawAPIClient {
@@ -39,7 +40,11 @@ public extension HappyClawAPIClient {
         let noStore = Self.hasNoStoreCacheControl(http)
         switch http.statusCode {
         case 304: return noStore ? .notModifiedNoStore : .notModified(etag: tag)
-        case 200..<300: return .modified(data: wire.data, etag: noStore ? nil : tag, contentType: http.value(forHTTPHeaderField: "Content-Type"))
+        case 200..<300:
+            let contentType = http.value(forHTTPHeaderField: "Content-Type")
+            return noStore
+                ? .modifiedNoStore(data: wire.data, contentType: contentType)
+                : .modified(data: wire.data, etag: tag, contentType: contentType)
         case 401: throw HappyClawAPIError.unauthorized
         default:
             let parsed = Self.parseErrorEnvelope(data: wire.data, response: http, decoder: decoder)

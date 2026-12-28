@@ -20,7 +20,7 @@ enum WorkspaceReviewCoordinator {
 
     static func reviewIsCurrent(store: AppStore, _ target: WorkspaceReviewTarget) -> Bool {
         isGenerationActive(target.generation, in: store)
-            && (target.userEpoch == 0 || store.sharedData.messageCacheUserEpoch == target.userEpoch)
+            && store.sharedData.messageCacheUserEpoch == target.userEpoch
     }
 
     static func reviewRequest<T: Sendable>(store: AppStore, _ target: WorkspaceReviewTarget, operation: () async throws -> T) async -> T? {

@@ -569,6 +569,13 @@ struct FileAttachmentPreviewTests {
         await #expect(throws: HCShareableImageTransfer.ExportError.self) {
             _ = try await emptyExport.exportDataOrThrow()
         }
+
+        // Initial userEpoch 0 -> 1 transition invalidates review targets created before user-ID recreation.
+        let epoch0Target = try #require(store.reviewTarget(path: "secret.txt"))
+        #expect(epoch0Target.userEpoch == 0)
+        #expect(store.reviewIsCurrent(epoch0Target) == true)
+        store.sharedData.messageCacheUserEpoch = 1
+        #expect(store.reviewIsCurrent(epoch0Target) == false)
     }
 
     @Test("ChatFileAttachmentCoordinator handles download failure, mode upgrade in flight, and resetAll race safely")

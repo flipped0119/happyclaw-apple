@@ -44,8 +44,9 @@ extension MarkdownImageStore {
                     !session.isClosed && session.store.sharedData.messageCacheUserEpoch == expectedEpoch
                 }
                 guard valid else { throw CancellationError() }
-                return try await session.downloadWorkspaceFileCached(
+                let result = try await session.downloadWorkspaceFileCachedWithPolicy(
                     workspaceJid: workspaceJid, sessionId: sessionId, path: path)
+                return CachedDownloadResult(data: result.data, cacheable: result.cacheable)
             }
         } else {
             cachedDownload = nil

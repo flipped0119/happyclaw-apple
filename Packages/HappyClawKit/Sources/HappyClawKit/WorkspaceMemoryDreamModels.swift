@@ -479,7 +479,7 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         undoState = (try? c.decodeIfPresent(MemoryDreamUndoState.self, forKey: .undoState))
             ?? (try? c.decodeIfPresent(MemoryDreamUndoState.self, forKey: .undoStateSnake))
             ?? .none
-        let storedDropped = (try? c.decodeIfPresent(Int.self, forKey: .droppedOperationsCount)) ?? 0
+        let storedDropped = max(0, (try? c.decodeIfPresent(Int.self, forKey: .droppedOperationsCount)) ?? 0)
         let storedMalformed = (try? c.decodeIfPresent(Bool.self, forKey: .hasMalformedOperations)) ?? false
         if c.contains(.operations), (try? c.decodeNil(forKey: .operations)) != true {
             hasOperationsField = true

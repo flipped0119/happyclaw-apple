@@ -615,11 +615,23 @@ public actor HappyClawWebSocketClient {
                 hasOpenedBefore = true
                 cancelSilentDisconnectTimer()
                 isTransportConnected = true
-                // Initial activeChatJid rides on the connect URL query; treat it as delivered for this connection.
-                sentActiveChatJid = activeChatJid
+                // Only `openingChat` rode on the connect URL query; if `activeChatJid` changed while `open()`
+                // was suspended, record `openingChat` as delivered and send a failure-aware correction.
+                sentActiveChatJid = openingChat
                 hasSentActiveChatOnCurrentConnection = true
                 immediateReconnectRequested = false
-                if openingChat != activeChatJid { await sendChatControl("set_active_chat", jid: activeChatJid) }
+                if openingChat != activeChatJid {
+                    let desired = activeChatJid
+                    if await sendChatControl("set_active_chat", jid: desired) {
+                        if activeChatJid == desired {
+                            sentActiveChatJid = desired
+                            hasSentActiveChatOnCurrentConnection = true
+                        }
+                    } else if activeChatJid == desired {
+                        hasSentActiveChatOnCurrentConnection = false
+                        sentActiveChatJid = nil
+                    }
+                }
                 continuation.yield(HappyClawSocketFrame(event: .connected(resuming: resuming)))
 
                 let pingTask = Task {

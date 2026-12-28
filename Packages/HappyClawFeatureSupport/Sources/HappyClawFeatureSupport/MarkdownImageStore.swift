@@ -27,7 +27,7 @@ public final class MarkdownImageStore {
                 },
                 download: {
                     if let cachedDownload = workspace.cachedDownload {
-                        return try? await cachedDownload(workspace.workspaceJid, workspace.sessionId, path)
+                        return try? await cachedDownload(workspace.workspaceJid, workspace.sessionId, path).data
                     }
                     return try? await workspace.client.downloadWorkspaceFile(
                         workspaceJid: workspace.workspaceJid, sessionId: workspace.sessionId, path: path)
@@ -40,9 +40,19 @@ public final class MarkdownImageStore {
         self.now = now
     }
 
+    public struct CachedDownloadResult: Sendable, Equatable {
+        public let data: Data
+        public let cacheable: Bool
+
+        public init(data: Data, cacheable: Bool = true) {
+            self.data = data
+            self.cacheable = cacheable
+        }
+    }
+
     /// Where a workspace-relative image path is resolved: the session the message belongs to.
     public struct WorkspaceContext: Sendable {
-        public typealias CachedDownload = @Sendable (_ workspaceJid: String, _ sessionId: String?, _ path: String) async throws -> Data
+        public typealias CachedDownload = @Sendable (_ workspaceJid: String, _ sessionId: String?, _ path: String) async throws -> CachedDownloadResult
 
         public let client: HappyClawAPIClient
         public let workspaceJid: String
@@ -106,9 +116,18 @@ public final class MarkdownImageStore {
     #endif
     public func decoded(forKey key: String) -> Decoded? { decodedCache.object(forKey: key as NSString) }
     public func storeDecoded(_ decoded: Decoded, forKey key: String) {
+        if noStoreDataFingerprints.contains(Self.dataFingerprint(decoded.data)) {
+            decodedCache.removeObject(forKey: key as NSString)
+            return
+        }
         let cost = decoded.data.count + decoded.bitmap.cgImage.bytesPerRow * decoded.bitmap.cgImage.height
         decodedCache.setObject(decoded, forKey: key as NSString, cost: cost)
         recordPixelSize(CGSize(width: decoded.bitmap.cgImage.width, height: decoded.bitmap.cgImage.height), forKey: key)
+    }
+
+    private var noStoreDataFingerprints: Set<String> = []
+    private static func dataFingerprint(_ data: Data) -> String {
+        FileETagDiskCache.digest(data)
     }
 
     /// Pixel size of every image decoded for a slot. Outlives the decoded bitmap (a few bytes
@@ -162,6 +181,7 @@ public final class MarkdownImageStore {
         decodedCache.removeAllObjects()
         workspaceFetchedAt.removeAll()
         pixelSizes.removeAll()
+        noStoreDataFingerprints.removeAll()
     }
 
     /// Delegate for one anonymous remote fetch: appends body chunks as they arrive, cancels the
@@ -432,14 +452,30 @@ public final class MarkdownImageStore {
                let hit = cachedData(forKey: key) { return hit }
             // Bytes from the user's own authenticated workspace; oversized files are refused
             // by declared size before download (see `boundedWorkspaceFetch`) and checked again here.
-            guard let data = await workspaceFetcher(workspace, path),
-                  data.count <= Self.byteLimit,
-                  scope.isActive else { return nil }
-            cache.setObject(data as NSData, forKey: key as NSString, cost: data.count)
-            let stamp = now()
-            pruneWorkspaceStamps(now: stamp)
-            workspaceFetchedAt[key] = stamp
-            return data
+            let fetched: CachedDownloadResult?
+            if let cachedDownload = workspace.cachedDownload {
+                let declaredSize = try? await workspace.client.workspaceFileSize(
+                    workspaceJid: workspace.workspaceJid, sessionId: workspace.sessionId, path: path)
+                if let declaredSize, declaredSize > Self.byteLimit { return nil }
+                fetched = try? await cachedDownload(workspace.workspaceJid, workspace.sessionId, path)
+            } else if let raw = await workspaceFetcher(workspace, path) {
+                fetched = CachedDownloadResult(data: raw, cacheable: true)
+            } else {
+                fetched = nil
+            }
+            guard let fetched, fetched.data.count <= Self.byteLimit, scope.isActive else { return nil }
+            if fetched.cacheable {
+                cache.setObject(fetched.data as NSData, forKey: key as NSString, cost: fetched.data.count)
+                let stamp = now()
+                pruneWorkspaceStamps(now: stamp)
+                workspaceFetchedAt[key] = stamp
+            } else {
+                cache.removeObject(forKey: key as NSString)
+                workspaceFetchedAt.removeValue(forKey: key)
+                if noStoreDataFingerprints.count >= 64 { noStoreDataFingerprints.removeAll(keepingCapacity: true) }
+                noStoreDataFingerprints.insert(Self.dataFingerprint(fetched.data))
+            }
+            return fetched.data
         }
     }
 }

@@ -253,6 +253,9 @@ final class WorkspaceMemoryScreenModel {
                     || result.state?.lastStatus == .running
                     || result.run?.status == .running
                 if isRunningResult {
+                    // Supersede any pre-mutation status GET so an older idle response cannot clear the running lock.
+                    dreamRequestID = nil
+                    isLoadingDreamStatus = false
                     serverConfirmedRunning = true
                 }
                 if result.skipped {
@@ -345,6 +348,8 @@ final class WorkspaceMemoryScreenModel {
                 dreamActionError = "该批次已无法撤回"
                 await loadDreamStatus(for: account, workspaceJid: jid, force: true)
             case .alreadyRunning:
+                dreamRequestID = nil
+                isLoadingDreamStatus = false
                 serverConfirmedRunning = true
                 dreamActionError = "已有整理任务在运行，请稍后重试"
                 await loadDreamStatus(for: account, workspaceJid: jid, force: true)

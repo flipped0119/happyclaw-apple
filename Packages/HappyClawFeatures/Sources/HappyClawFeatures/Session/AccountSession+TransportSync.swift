@@ -245,7 +245,10 @@ extension AccountSession {
         return cache
     }
 
-    private func cachedFile(_ components: [String], fetch: (HappyClawAPIClient, String?) async throws -> ConditionalFileFetchResult) async throws -> Data {
+    private func cachedFileWithPolicy(
+        _ components: [String],
+        fetch: (HappyClawAPIClient, String?) async throws -> ConditionalFileFetchResult
+    ) async throws -> (data: Data, cacheable: Bool) {
         guard !isClosed, let client = apiClient else { throw HappyClawAPIError.unauthorized }
         let userEpoch = store.sharedData.messageCacheUserEpoch
         let cache = fileETagCache
@@ -265,14 +268,20 @@ extension AccountSession {
             try Task.checkCancellation()
             guard !isClosed, client === apiClient, store.sharedData.messageCacheUserEpoch == userEpoch,
                   fileETagCache === cache else { throw CancellationError() }
-            return hit.data
+            return (hit.data, true)
         case .notModifiedNoStore:
             guard let hit else { throw URLError(.badServerResponse) }
             await cache?.remove(forKey: key)
             try Task.checkCancellation()
             guard !isClosed, client === apiClient, store.sharedData.messageCacheUserEpoch == userEpoch,
                   fileETagCache === cache else { throw CancellationError() }
-            return hit.data
+            return (hit.data, false)
+        case let .modifiedNoStore(data, _):
+            await cache?.remove(forKey: key)
+            try Task.checkCancellation()
+            guard !isClosed, client === apiClient, store.sharedData.messageCacheUserEpoch == userEpoch,
+                  fileETagCache === cache else { throw CancellationError() }
+            return (data, false)
         case let .modified(data, tag, type):
             if let tag, !tag.isEmpty {
                 await cache?.store(key: key, etag: tag, contentType: type, data: data)
@@ -282,7 +291,19 @@ extension AccountSession {
             try Task.checkCancellation()
             guard !isClosed, client === apiClient, store.sharedData.messageCacheUserEpoch == userEpoch,
                   fileETagCache === cache else { throw CancellationError() }
-            return data
+            return (data, true)
+        }
+    }
+
+    private func cachedFile(_ components: [String], fetch: (HappyClawAPIClient, String?) async throws -> ConditionalFileFetchResult) async throws -> Data {
+        try await cachedFileWithPolicy(components, fetch: fetch).data
+    }
+
+    public func downloadWorkspaceFileCachedWithPolicy(
+        workspaceJid: String, sessionId: String? = nil, path: String
+    ) async throws -> (data: Data, cacheable: Bool) {
+        try await cachedFileWithPolicy(["download", workspaceJid, sessionId ?? "", path]) { client, tag in
+            try await client.downloadWorkspaceFile(workspaceJid: workspaceJid, sessionId: sessionId, path: path, ifNoneMatch: tag)
         }
     }
 

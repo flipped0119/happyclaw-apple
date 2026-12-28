@@ -81,7 +81,11 @@ public extension HappyClawAPIClient {
     /// Fetch authenticated bytes; never expose the bearer token in a share URL.
     func downloadWorkspaceFile(workspaceJid: String, sessionId: String? = nil, path: String) async throws -> Data {
         let response = try await downloadWorkspaceFile(workspaceJid: workspaceJid, sessionId: sessionId, path: path, ifNoneMatch: nil)
-        guard case let .modified(data, _, _) = response else { throw URLError(.badServerResponse) }
-        return data
+        switch response {
+        case let .modified(data, _, _), let .modifiedNoStore(data, _):
+            return data
+        case .notModified, .notModifiedNoStore:
+            throw URLError(.badServerResponse)
+        }
     }
 }

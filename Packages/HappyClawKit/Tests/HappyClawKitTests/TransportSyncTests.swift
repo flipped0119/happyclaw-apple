@@ -119,7 +119,7 @@ struct TransportSyncTests {
                     try #require(HTTPURLResponse(url: url, statusCode: is304 ? 304 : 200, httpVersion: nil, headerFields: headers)))
         }
         #expect(try await noStoreAPI.downloadWorkspaceFile(workspaceJid: "w", sessionId: "s", path: "a", ifNoneMatch: nil)
-            == .modified(data: Data("secret".utf8), etag: nil, contentType: "application/json"))
+            == .modifiedNoStore(data: Data("secret".utf8), contentType: "application/json"))
         #expect(try await noStoreAPI.downloadWorkspaceFile(workspaceJid: "w", sessionId: "s", path: "a", ifNoneMatch: old)
             == .notModifiedNoStore)
     }

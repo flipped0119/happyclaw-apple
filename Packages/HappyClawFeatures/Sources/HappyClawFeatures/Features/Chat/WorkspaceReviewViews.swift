@@ -453,7 +453,10 @@ private struct GitFileDisclosure: View {
     @State private var error: String?
     @State private var retry = UUID()
     private var diffTarget: WorkspaceReviewTarget {
-        WorkspaceReviewTarget(generation: target.generation, workspaceJid: target.workspaceJid, sessionId: target.sessionId, path: "git:\(scope):\(file.path)")
+        WorkspaceReviewTarget(
+            generation: target.generation, workspaceJid: target.workspaceJid,
+            sessionId: target.sessionId, path: "git:\(scope):\(file.path)", userEpoch: target.userEpoch
+        )
     }
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {

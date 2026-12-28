@@ -572,7 +572,9 @@ struct AttachmentBitmapView: View {
                     .frame(width: 140, height: 100)
                     .overlay(Image(systemName: "photo").foregroundStyle(.secondary))
             }
-        }.task(id: attachment.contentDigest) {
+        }.task(id: "\(attachment.contentDigest)#\(store?.sharedData.messageCacheUserEpoch ?? 0)") {
+            let ownerEpoch = store?.sharedData.messageCacheUserEpoch ?? 0
+            let scope = store?.taskScope
             if attachment.data.isEmpty, attachment.ref != nil {
                 bitmap = nil
                 guard let data = await Self.loadRefOnlyThumbnailBytes(
@@ -582,12 +584,15 @@ struct AttachmentBitmapView: View {
                 let image = await OffMainWork.run(priority: .userInitiated) {
                     ChatImageCodec.bitmap(from: data, cacheKey: nil, maxDimension: 1600)
                 }
-                if !Task.isCancelled { bitmap = image }
+                guard !Task.isCancelled, scope?.isActive ?? true,
+                      (store?.sharedData.messageCacheUserEpoch ?? 0) == ownerEpoch else { return }
+                bitmap = image
                 return
             }
             if bitmap == nil, let hit = ChatImageCodec.cachedAttachmentBitmap(attachment) { bitmap = hit; return }
             let value = await OffMainWork.run(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, scope?.isActive ?? true,
+                  (store?.sharedData.messageCacheUserEpoch ?? 0) == ownerEpoch else { return }
             bitmap = value
         }
     }
