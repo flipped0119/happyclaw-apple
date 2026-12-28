@@ -89,9 +89,9 @@ final class HCSharedAppData {
     var interruptedSessionKeys: Set<String> = []
     /// Sessions whose active run was learned from `active_runs` without receiving a `stream_snapshot` yet.
     @ObservationIgnored var pendingStreamSnapshotSessionKeys: Set<String> = []
-    /// Per-session request fence for on-demand `request_stream_snapshot` frames, scoped to connection + run.
+    /// FIFO queue of outstanding request fences for on-demand `request_stream_snapshot` frames, scoped to connection + run.
     @ObservationIgnored var activeWebSocketConnectionToken = UUID()
-    @ObservationIgnored var streamSnapshotFenceBySessionKey: [String: (requestedAt: Date, connectionToken: UUID, runId: String?)] = [:]
+    @ObservationIgnored var streamSnapshotFencesBySessionKey: [String: [(requestedAt: Date, connectionToken: UUID, runId: String?)]] = [:]
     /// Per-session observable live-turn slots isolating observers from background-session deltas
     /// and unrelated reducer fields (e.g. `thinking_delta` never invalidates `todos` or `status`).
     @ObservationIgnored private var liveTurnCellsBySessionKey: [String: LiveTurnCell] = [:]
@@ -129,7 +129,7 @@ final class HCSharedAppData {
                 nextWaiting.remove(key)
                 nextInterrupted.remove(key)
                 pendingStreamSnapshotSessionKeys.remove(key)
-                streamSnapshotFenceBySessionKey.removeValue(forKey: key)
+                streamSnapshotFencesBySessionKey.removeValue(forKey: key)
                 liveTurnCellsBySessionKey[key]?.update(with: StreamTurnReducer())
             }
             // Handle added or mutated keys only.
@@ -140,7 +140,7 @@ final class HCSharedAppData {
                 let isNowStreaming = !reducer.isInterrupted && reducer.isStreaming
                 if !isNowStreaming {
                     pendingStreamSnapshotSessionKeys.remove(key)
-                    streamSnapshotFenceBySessionKey.removeValue(forKey: key)
+                    streamSnapshotFencesBySessionKey.removeValue(forKey: key)
                 }
                 let wasStreaming = prev.map { !$0.isInterrupted && $0.isStreaming } ?? false
                 if isNowStreaming != wasStreaming {

@@ -205,6 +205,11 @@ extension ChatOutboxCoordinator {
                 clientMessageId: id,
                 // Automatic replays must return to the outbox for a fresh deadline check.
                 retryTransientErrors: !automatic,
+                beforeAttachmentStep: { @MainActor in
+                    guard isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
+                        throw CancellationError()
+                    }
+                },
                 beforeMessageDispatch: { @MainActor in
                     guard isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
                         throw CancellationError()

@@ -264,6 +264,10 @@ struct TransportSyncTests {
         let emptyRefB = MessageAttachment(type: "image", data: "QkJC", ref: "   ")
         #expect(emptyRefA.ref == nil && emptyRefB.ref == nil)
         #expect(emptyRefA.contentDigest != emptyRefB.contentDigest)
+        // Distinct inline previews sharing the same ref keep distinct contentDigests.
+        let sameRefA = MessageAttachment(type: "image", data: "QUFB", ref: "shared.png")
+        let sameRefB = MessageAttachment(type: "image", data: "QkJC", ref: "shared.png")
+        #expect(sameRefA.contentDigest != sameRefB.contentDigest)
     }
 
     @Test(arguments: [
@@ -393,6 +397,26 @@ struct TransportSyncTests {
                 attachments: [.init(data: largeData.base64EncodedString(), mimeType: "image/png")]
             )
             Issue.record("Expected non-retryable error on ambiguous /chunk/finish")
+        } catch {
+            #expect(!HappyClawAPIClient.isRetryableSendError(error))
+        }
+
+        // Receipt with mismatched size on /chunk/finish is rejected as non-retryable without fallback.
+        let badReceiptAPI = try client { req in
+            switch req.url?.lastPathComponent {
+            case "chunk":
+                let offset = Int(req.value(forHTTPHeaderField: "X-Offset") ?? "0") ?? 0
+                return try Self.reply(req, 200, #"{"size":\#(offset + (req.httpBody?.count ?? 0))}"#)
+            default:
+                return try Self.reply(req, 200, #"{"ref":"bad.png","mimeType":"image/png","size":1}"#)
+            }
+        }
+        do {
+            _ = try await badReceiptAPI.sendMessage(
+                workspaceJid: "w", sessionId: "s", content: "hi",
+                attachments: [.init(data: largeData.base64EncodedString(), mimeType: "image/png")]
+            )
+            Issue.record("Expected invalid receipt rejection")
         } catch {
             #expect(!HappyClawAPIClient.isRetryableSendError(error))
         }

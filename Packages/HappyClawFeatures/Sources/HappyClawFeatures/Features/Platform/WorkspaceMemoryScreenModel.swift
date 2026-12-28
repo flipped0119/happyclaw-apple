@@ -266,6 +266,12 @@ final class WorkspaceMemoryScreenModel {
                     await loadDreamStatus(for: account, workspaceJid: jid, force: true)
                     return
                 }
+                if result.run?.status == .running {
+                    serverConfirmedRunning = true
+                    dreamActionNotice = result.run?.summary ?? "整理任务正在后台运行，请稍后刷新查看结果"
+                    await loadDreamStatus(for: account, workspaceJid: jid, force: true)
+                    return
+                }
                 if kind == .previewing {
                     guard let run = result.run else {
                         dreamActionError = "服务器返回了无效的预览结果，请稍后重试"

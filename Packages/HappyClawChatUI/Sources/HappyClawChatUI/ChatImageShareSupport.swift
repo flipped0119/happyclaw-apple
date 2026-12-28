@@ -76,6 +76,7 @@ public struct HCShareableImageTransfer: Transferable, Sendable {
     }
 
     private let loadOriginal: (@MainActor @Sendable () async -> Data?)?
+    private let isIdentityValid: (@MainActor @Sendable () -> Bool)?
     public let source: Source
     public let format: Format
     public let suggestedName: String
@@ -83,6 +84,7 @@ public struct HCShareableImageTransfer: Transferable, Sendable {
 
     public init(data: Data, format: Format, suggestedName: String = "HappyClaw-Image") {
         self.loadOriginal = nil
+        self.isIdentityValid = nil
         self.source = .rawData(data)
         self.format = format
         self.suggestedName = suggestedName
@@ -96,9 +98,11 @@ public struct HCShareableImageTransfer: Transferable, Sendable {
         base64: String,
         mimeType: String?,
         suggestedName: String = "HappyClaw-Image",
+        isIdentityValid: (@MainActor @Sendable () -> Bool)? = nil,
         loadOriginal: (@MainActor @Sendable () async -> Data?)? = nil
     ) {
         self.loadOriginal = loadOriginal
+        self.isIdentityValid = isIdentityValid
         self.source = .base64(base64)
         self.format = Format.fromMimeType(mimeType)
         self.suggestedName = suggestedName
@@ -109,12 +113,24 @@ public struct HCShareableImageTransfer: Transferable, Sendable {
     }
 
     public func exportData() async -> Data {
-        await loadOriginal?() ?? resolveData()
+        if let isIdentityValid, await isIdentityValid() == false { return Data() }
+        let loaded = await loadOriginal?()
+        if let isIdentityValid, await isIdentityValid() == false { return Data() }
+        return loaded ?? resolveData()
     }
 
     public func exportDataOrThrow() async throws -> Data {
+        if let isIdentityValid, await isIdentityValid() == false {
+            throw ExportError.unavailable
+        }
         if let loaded = await loadOriginal?(), !loaded.isEmpty {
+            if let isIdentityValid, await isIdentityValid() == false {
+                throw ExportError.unavailable
+            }
             return loaded
+        }
+        if let isIdentityValid, await isIdentityValid() == false {
+            throw ExportError.unavailable
         }
         let fallback = resolveData()
         guard !fallback.isEmpty else {

@@ -19,7 +19,7 @@ extension AccountSession {
     func resetUserScopedTransportAndIconState(previousUserId: String? = nil) {
         iconEditEpoch &+= 1
         iconEdits.removeAll()
-        store.sharedData.streamSnapshotFenceBySessionKey.removeAll()
+        store.sharedData.streamSnapshotFencesBySessionKey.removeAll()
         let oldBoundCache = fileCacheBinding?.1
         fileCacheBinding = nil
         var cachesToClear: [FileETagDiskCache] = []
@@ -39,7 +39,7 @@ extension AccountSession {
 
     func handleWebSocketConnected(resuming: Bool) {
         store.sharedData.activeWebSocketConnectionToken = UUID()
-        store.sharedData.streamSnapshotFenceBySessionKey.removeAll()
+        store.sharedData.streamSnapshotFencesBySessionKey.removeAll()
         if !resuming {
             invalidateStreamSnapshotCompleteness()
         }
@@ -47,7 +47,7 @@ extension AccountSession {
 
     func handleWebSocketDisconnected() {
         store.sharedData.activeWebSocketConnectionToken = UUID()
-        store.sharedData.streamSnapshotFenceBySessionKey.removeAll()
+        store.sharedData.streamSnapshotFencesBySessionKey.removeAll()
     }
 
     func handleWebSocketResumed(gap: Bool) {
@@ -61,7 +61,8 @@ extension AccountSession {
     }
 
     func handleWebSocketSequenceGap() {
-        store.sharedData.streamSnapshotFenceBySessionKey.removeAll()
+        // Keep any pre-gap FIFO fences so a late pre-gap response pops its own earlier timestamp
+        // while the replacement request appends a fresh post-gap timestamp behind it.
         invalidateStreamSnapshotCompleteness()
         requestVisibleMissingSnapshotsIfNeeded()
     }
@@ -79,7 +80,7 @@ extension AccountSession {
         for run in runs {
             if previouslyActiveRunIds[run.chatJid] != run.runId || !previouslyStreamingKeys.contains(run.chatJid) {
                 store.sharedData.pendingStreamSnapshotSessionKeys.insert(run.chatJid)
-                store.sharedData.streamSnapshotFenceBySessionKey.removeValue(forKey: run.chatJid)
+                store.sharedData.streamSnapshotFencesBySessionKey.removeValue(forKey: run.chatJid)
             }
         }
         // Reevaluate every visible chat (not only the last selected window) in case selection preceded `active_runs`.
@@ -87,15 +88,25 @@ extension AccountSession {
     }
 
     func consumeStreamSnapshotFence(for chatJid: String, runId: String?) -> Date? {
-        guard let fence = store.sharedData.streamSnapshotFenceBySessionKey.removeValue(forKey: chatJid) else {
+        guard var queue = store.sharedData.streamSnapshotFencesBySessionKey[chatJid], !queue.isEmpty else {
             return store.sharedData.lastWebSocketConnectedAt
         }
         let currentConn = store.sharedData.activeWebSocketConnectionToken
-        let runMatches = fence.runId == nil || runId == nil || fence.runId == runId
-        guard fence.connectionToken == currentConn, runMatches else {
-            return store.sharedData.lastWebSocketConnectedAt
+        // Discard fences from stale connections or different runs; pop the oldest matching FIFO entry.
+        while !queue.isEmpty {
+            let entry = queue.removeFirst()
+            let runMatches = entry.runId == nil || runId == nil || entry.runId == runId
+            if entry.connectionToken == currentConn && runMatches {
+                if queue.isEmpty {
+                    store.sharedData.streamSnapshotFencesBySessionKey.removeValue(forKey: chatJid)
+                } else {
+                    store.sharedData.streamSnapshotFencesBySessionKey[chatJid] = queue
+                }
+                return entry.requestedAt
+            }
         }
-        return fence.requestedAt
+        store.sharedData.streamSnapshotFencesBySessionKey.removeValue(forKey: chatJid)
+        return store.sharedData.lastWebSocketConnectedAt
     }
 
     func reconcileTransportVisibility(activatedKey: String?, registry: SceneRegistry) {
@@ -189,19 +200,12 @@ extension AccountSession {
         if activeRunId != nil || self.store.runnerStates[jid] == "running"
             || self.store.isSessionRunning(workspaceJid: address.workspaceJid, sessionId: address.sessionId ?? "") {
             let currentConn = self.store.sharedData.activeWebSocketConnectionToken
-            let existing = self.store.sharedData.streamSnapshotFenceBySessionKey[jid]
-            let keepExisting = existing != nil
-                && existing?.connectionToken == currentConn
-                && existing?.runId == activeRunId
-            // Preserve the earliest outstanding request fence within the same connection + run so
-            // overlapping requests cannot evaluate an earlier response against a newer timestamp.
-            if !keepExisting {
-                self.store.sharedData.streamSnapshotFenceBySessionKey[jid] = (
-                    requestedAt: self.store.now(),
-                    connectionToken: currentConn,
-                    runId: activeRunId
-                )
+            var queue = (self.store.sharedData.streamSnapshotFencesBySessionKey[jid] ?? []).filter {
+                $0.connectionToken == currentConn && $0.runId == activeRunId
             }
+            if queue.count >= 8 { queue.removeFirst(queue.count - 7) }
+            queue.append((requestedAt: self.store.now(), connectionToken: currentConn, runId: activeRunId))
+            self.store.sharedData.streamSnapshotFencesBySessionKey[jid] = queue
             await socket.requestStreamSnapshot(chatJid: jid)
         }
     }

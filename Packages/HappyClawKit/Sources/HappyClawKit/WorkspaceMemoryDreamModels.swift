@@ -305,6 +305,7 @@ public struct MemoryDreamRunStats: Codable, Sendable, Equatable {
     public let superseded: Int
     public let forgotten: Int
     public let proposed: Int
+    public let hasProposedField: Bool
     public let droppedInvalid: Int
     public let droppedUnverified: Int
     public let circuitBroken: Bool
@@ -319,6 +320,7 @@ public struct MemoryDreamRunStats: Codable, Sendable, Equatable {
         superseded: Int = 0,
         forgotten: Int = 0,
         proposed: Int = 0,
+        hasProposedField: Bool = true,
         droppedInvalid: Int = 0,
         droppedUnverified: Int = 0,
         circuitBroken: Bool = false
@@ -332,6 +334,7 @@ public struct MemoryDreamRunStats: Codable, Sendable, Equatable {
         self.superseded = superseded
         self.forgotten = forgotten
         self.proposed = proposed
+        self.hasProposedField = hasProposedField
         self.droppedInvalid = droppedInvalid
         self.droppedUnverified = droppedUnverified
         self.circuitBroken = circuitBroken
@@ -364,7 +367,9 @@ public struct MemoryDreamRunStats: Codable, Sendable, Equatable {
         updated = (try? c.decodeIfPresent(Int.self, forKey: .updated)) ?? 0
         superseded = (try? c.decodeIfPresent(Int.self, forKey: .superseded)) ?? 0
         forgotten = (try? c.decodeIfPresent(Int.self, forKey: .forgotten)) ?? 0
-        proposed = (try? c.decodeIfPresent(Int.self, forKey: .proposed)) ?? 0
+        let decodedProposed = try? c.decodeIfPresent(Int.self, forKey: .proposed)
+        hasProposedField = decodedProposed != nil
+        proposed = decodedProposed ?? 0
         droppedInvalid = (try? c.decodeIfPresent(Int.self, forKey: .droppedInvalid))
             ?? (try? c.decodeIfPresent(Int.self, forKey: .droppedInvalidSnake)) ?? 0
         droppedUnverified = (try? c.decodeIfPresent(Int.self, forKey: .droppedUnverified))

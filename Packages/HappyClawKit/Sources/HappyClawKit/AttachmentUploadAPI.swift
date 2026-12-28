@@ -183,21 +183,44 @@ extension HappyClawAPIClient {
         return try handle.readToEnd() ?? Data()
     }
 
-    func prepareAttachments(_ images: [OutgoingImageAttachment]) async throws -> [OutgoingMessageAttachment]? {
+    private static func validateAttachmentReceipt(_ item: UploadedAttachmentRef, expectedSize: Int, chunked: Bool) throws -> UploadedAttachmentRef {
+        let trimmedRef = item.ref.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validRef = !trimmedRef.isEmpty && trimmedRef != "." && trimmedRef != ".." && !trimmedRef.contains("/")
+        guard validRef, item.size == expectedSize else {
+            if chunked {
+                throw HappyClawAPIError.serverError(
+                    status: 500,
+                    message: "附件上传回执异常，请确认历史记录后再重试",
+                    code: "INVALID_UPLOAD_RECEIPT"
+                )
+            }
+            throw HappyClawAPIError.decodingError("Invalid attachment upload receipt")
+        }
+        return item
+    }
+
+    func prepareAttachments(
+        _ images: [OutgoingImageAttachment],
+        beforeStep: (@Sendable () async throws -> Void)? = nil
+    ) async throws -> [OutgoingMessageAttachment]? {
         guard !images.isEmpty else { return nil }
         var result: [OutgoingMessageAttachment] = []
         for image in images {
             try Task.checkCancellation()
+            try await beforeStep?()
             guard !(unsupportedUploadUntil.map { $0 > .now } ?? false),
                   let data = Data(base64Encoded: image.data), !data.isEmpty else {
                 result.append(.inline(image))
                 continue
             }
             do {
-                let item = try await uploadAttachmentSmartInternal(data: data, filename: image.fileName, mimeType: image.mimeType)
+                let item = try await uploadAttachmentSmartInternal(
+                    data: data, filename: image.fileName, mimeType: image.mimeType, beforeStep: beforeStep
+                )
                 result.append(.ref(item, image.fileName))
             } catch where Self.isUnsupportedAttachmentUpload(error) {
                 unsupportedUploadUntil = .now.advanced(by: .seconds(300))
+                try await beforeStep?()
                 return images.map(OutgoingMessageAttachment.inline)
             } catch {
                 throw Self.unwrapFallbackError(error)
@@ -206,8 +229,12 @@ extension HappyClawAPIClient {
         return result
     }
 
-    private func uploadAttachmentSmartInternal(data: Data, filename: String? = nil, mimeType: String,
-                                               config: AttachmentUploadConfig = .init(), onProgress: UploadProgress? = nil) async throws -> UploadedAttachmentRef {
+    private func uploadAttachmentSmartInternal(
+        data: Data, filename: String? = nil, mimeType: String,
+        config: AttachmentUploadConfig = .init(), onProgress: UploadProgress? = nil,
+        beforeStep: (@Sendable () async throws -> Void)? = nil
+    ) async throws -> UploadedAttachmentRef {
+        try await beforeStep?()
         if data.count <= min(config.chunkThresholdBytes, Self.uploadLimit) {
             guard data.count <= Self.uploadLimit else { throw HappyClawAPIError.validationFailed("Attachment exceeds 16 MiB") }
             let name = (filename ?? "attachment").addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))
@@ -218,19 +245,24 @@ extension HappyClawAPIClient {
                 allowHTMLFallback: true,
                 treatDecodeErrorAsUnsupported: true
             )
+            let validated = try Self.validateAttachmentReceipt(result, expectedSize: data.count, chunked: false)
             onProgress?(data.count, data.count)
-            return result
+            return validated
         }
-        let id = try await sendChunks(total: data.count, uploadId: nil, config: config, progress: onProgress) { offset, length in
+        let id = try await sendChunks(total: data.count, uploadId: nil, config: config, progress: onProgress, beforeStep: beforeStep) { offset, length in
             let start = data.startIndex + offset
             return data.subdata(in: start..<(start + length))
         }
+        try await beforeStep?()
         let body = try JSONEncoder().encode(
             FinishUpload(uploadId: id, size: data.count, filename: filename ?? "attachment", mimeType: mimeType)
         )
         do {
-            return try await postChunkRoute(path: "/api/attachments/chunk/finish", bodyData: body,
-                                            headers: ["Content-Type": "application/json"], allowHTMLFallback: false)
+            let result: UploadedAttachmentRef = try await postChunkRoute(
+                path: "/api/attachments/chunk/finish", bodyData: body,
+                headers: ["Content-Type": "application/json"], allowHTMLFallback: false
+            )
+            return try Self.validateAttachmentReceipt(result, expectedSize: data.count, chunked: true)
         } catch where HappyClawAPIClient.isRetryableSendError(error) {
             // A transport timeout or 502/503/504 after `/chunk/finish` leaves commit state ambiguous;
             // surface a non-retryable error so outbox auto-replay never re-uploads under a new uploadId.
@@ -268,6 +300,7 @@ extension HappyClawAPIClient {
         followUpBehavior: FollowUpMode = .queue,
         clientMessageId: String? = nil,
         retryTransientErrors: Bool = true,
+        beforeAttachmentStep: (@Sendable () async throws -> Void)? = nil,
         beforeMessageDispatch: (@Sendable () async throws -> Void)?
     ) async throws -> MessageCreateResponse {
         struct SendBody: Encodable {
@@ -279,7 +312,7 @@ extension HappyClawAPIClient {
             let clientMessageId: String
         }
         let idempotencyKey = clientMessageId ?? UUID().uuidString.lowercased()
-        let prepared = try await prepareAttachments(attachments)
+        let prepared = try await prepareAttachments(attachments, beforeStep: beforeAttachmentStep)
         try await beforeMessageDispatch?()
         let body = SendBody(
             chatJid: workspaceJid,

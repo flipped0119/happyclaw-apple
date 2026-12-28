@@ -13,7 +13,7 @@ struct MemoryAutoDreamPreviewSheet: View {
         let hasMalformed = result.run?.hasMalformedOperations == true
         let missingDryRunDetails = result.run?.status == .dryRun
             && result.run?.hasOperationsField == false
-            && result.run?.stats == nil
+            && result.run?.stats?.hasProposedField != true
         let totalExpected = max(operations.count + droppedCount, proposedCount)
         let isIncompletePreview = hasMalformed || missingDryRunDetails || droppedCount > 0 || proposedCount > operations.count
         NavigationStack {

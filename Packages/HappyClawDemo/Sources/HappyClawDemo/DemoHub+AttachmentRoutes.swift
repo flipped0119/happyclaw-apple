@@ -62,7 +62,9 @@ extension DemoHub {
             lock.withLock {
                 state.workspaceBytes["\(jid)::\(agent)::\(path)"] = (data, mime)
                 let key = agent.isEmpty ? "\(jid)::\(folder)" : "\(jid)::\(agent)::\(folder)"
-                var files = state.filesByWorkspaceAndSubpath[key] ?? []
+                var files = state.filesByWorkspaceAndSubpath[key]
+                    ?? state.filesByWorkspaceAndSubpath["\(jid)::\(folder)"]
+                    ?? (folder.isEmpty ? HappyClawFixtures.files : [])
                 files.removeAll { $0.path == path }
                 files.append(WorkspaceFileEntry(name: filename, path: path, type: "file", size: size))
                 state.filesByWorkspaceAndSubpath[key] = files

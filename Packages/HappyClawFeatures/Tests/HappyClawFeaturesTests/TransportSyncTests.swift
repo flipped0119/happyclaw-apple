@@ -362,7 +362,7 @@ struct TransportSyncTests {
             let gapSnapRaw = try #require(await controls.next())
             let gapSnapFrame = try JSONDecoder().decode([String: String].self, from: Data(gapSnapRaw.utf8))
             #expect(gapSnapFrame == ["type": "request_stream_snapshot", "chatJid": keyA])
-            #expect(account.store.sharedData.streamSnapshotFenceBySessionKey[keyA] != nil)
+            #expect(account.store.sharedData.streamSnapshotFencesBySessionKey[keyA]?.isEmpty == false)
             // Settle A's gap snapshot before testing multi-window recovery.
             await account.activeEventRouter.consume(socketFrame: .init(
                 event: .streamSnapshot(chatJid: keyA, runId: "run-a", snapshot: .init(partialText: "ok2"))
@@ -384,7 +384,7 @@ struct TransportSyncTests {
             // Drain initial B snapshot request; then clear pending on both to test multi-window gap recovery.
             _ = try #require(await controls.next())
             account.store.sharedData.pendingStreamSnapshotSessionKeys.removeAll()
-            account.store.sharedData.streamSnapshotFenceBySessionKey.removeAll()
+            account.store.sharedData.streamSnapshotFencesBySessionKey.removeAll()
             account.store.eventRouterDidDetectGap(.sequenceJump)
             var recoveredTargets = Set<String>()
             for _ in 0..<2 {
@@ -396,15 +396,18 @@ struct TransportSyncTests {
             }
             #expect(recoveredTargets == [keyA, keyB])
 
-            // Overlapping snapshot request preserves the earliest request timestamp fence within the same connection+run.
-            let earliestFence = try #require(account.store.sharedData.streamSnapshotFenceBySessionKey[keyB]?.requestedAt)
+            // FIFO snapshot fences: overlapping requests preserve FIFO order so an earlier response
+            // pops its earlier timestamp without consuming the newer request's fence.
+            let earliestFence = try #require(account.store.sharedData.streamSnapshotFencesBySessionKey[keyB]?.first?.requestedAt)
             await account.requestActiveChatSnapshotIfNeeded()?.value
             _ = try #require(await controls.next()) // overlapping request_stream_snapshot for B
-            #expect(account.store.sharedData.streamSnapshotFenceBySessionKey[keyB]?.requestedAt == earliestFence)
+            #expect(account.store.sharedData.streamSnapshotFencesBySessionKey[keyB]?.count == 2)
+            #expect(account.consumeStreamSnapshotFence(for: keyB, runId: "run-b") == earliestFence)
+            #expect(account.store.sharedData.streamSnapshotFencesBySessionKey[keyB]?.count == 1)
 
             // Disconnecting rotates the connection token and clears stale snapshot fences.
             account.handleWebSocketDisconnected()
-            #expect(account.store.sharedData.streamSnapshotFenceBySessionKey.isEmpty)
+            #expect(account.store.sharedData.streamSnapshotFencesBySessionKey.isEmpty)
 
             sceneB.disconnect()
             let fallbackRaw = try #require(await controls.next())
@@ -569,10 +572,11 @@ struct TransportSyncTests {
             #expect(manualDelivered == false)
             #expect(manualPosted.value == false)
 
-            // 4. Deferred HCShareableImageTransfer rejects export if user ID changed after construction.
+            // 4. Deferred HCShareableImageTransfer rejects export if user ID changed after construction,
+            // even when non-empty inline base64 preview data is present.
             let transfer = HCShareableImageTransfer(
                 store: account.store, chatJid: "w", messageId: "m", index: 0,
-                attachment: MessageAttachment(data: "", hasOriginal: true, ref: "old.jpg"),
+                attachment: MessageAttachment(data: "QUFB", hasOriginal: true, ref: "old.jpg"),
                 suggestedName: "photo"
             )
             account.store.reconcileAuthenticatedAccountUser(UserPublic(id: "u4", username: "alice"))

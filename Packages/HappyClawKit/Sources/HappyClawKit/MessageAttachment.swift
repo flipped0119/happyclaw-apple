@@ -20,7 +20,10 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
 
     /// Lazily derived and shared across value copies; JSON decoding does no image decoding or hashing.
     private let digestStorage: AttachmentDigest
-    public var contentDigest: String { ref.map { "ref:" + $0 } ?? digestStorage.value }
+    public var contentDigest: String {
+        if !data.isEmpty { return digestStorage.value }
+        return ref.map { "ref:" + $0 } ?? digestStorage.value
+    }
 
     enum CodingKeys: String, CodingKey {
         case type, data, mimeType, name, hasOriginal, originalBytes, path, size, agentId, ref, sha256, width, height, url

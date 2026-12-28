@@ -135,8 +135,8 @@ public extension HappyClawAPIClient {
         guard response.success != false else {
             throw HappyClawAPIError.serverError(status: 200, message: "服务器拒绝了自动整理配置更新", code: nil)
         }
-        let acknowledgedEnabled = enabled == nil || response.patch.enabled != nil
-        let acknowledgedMode = mode == nil || response.patch.mode != nil
+        let acknowledgedEnabled = enabled == nil || response.patch.enabled == enabled
+        let acknowledgedMode = mode == nil || (response.patch.mode == mode && response.patch.mode != .unknown)
         let hasAnyField = response.patch.enabled != nil || response.patch.mode != nil
             || response.patch.minHours != nil || response.patch.minSessions != nil
             || response.patch.hasModelConfigId || response.patch.hasModel
