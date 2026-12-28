@@ -480,7 +480,7 @@ public final class LiveActivityController {
     }
 
     private func reconcileUploads() {
-        if let token = liveEnabled ? driver?.startToken : "" { startTokenChanged(token) }
+        if let driver, let token = liveEnabled ? driver.startToken : "" { startTokenChanged(token) }
         for (key, op) in pending where op.sequence == nil {
             if case let .token(id, generation, _) = op.change {
                 guard liveEnabled, generations[id] == generation else { continue }
