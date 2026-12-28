@@ -514,15 +514,37 @@ extension HappyClawAPIClient {
                           beforeStep: (@Sendable () async throws -> Void)? = nil) async throws -> FinishUpload? {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
+        var statBuf = stat()
+        let initialMeta: (size: off_t, sec: Int, nsec: Int)? = fstat(file.fileDescriptor, &statBuf) == 0
+            ? (statBuf.st_size, statBuf.st_mtimespec.tv_sec, statBuf.st_mtimespec.tv_nsec)
+            : nil
+        func verifyFileUnchanged() throws {
+            guard let initialMeta else { return }
+            var currentStat = stat()
+            guard fstat(file.fileDescriptor, &currentStat) == 0,
+                  currentStat.st_size == initialMeta.size,
+                  currentStat.st_mtimespec.tv_sec == initialMeta.sec,
+                  currentStat.st_mtimespec.tv_nsec == initialMeta.nsec else {
+                throw HappyClawAPIError.serverError(
+                    status: 409,
+                    message: "文件在上传过程中被修改，请重新选择后再上传",
+                    code: "FILE_MODIFIED_DURING_UPLOAD"
+                )
+            }
+        }
         guard let total = Int(exactly: try file.seekToEnd()) else { throw CocoaError(.fileReadTooLarge) }
         if let maxBytes, total > maxBytes {
             throw HappyClawAPIError.serverError(status: 413, message: "文件超过 50 MB 上限，请压缩后再上传", code: "FILE_TOO_LARGE")
         }
         if total == 0 { return nil }
         let id = try await sendChunks(total: total, uploadId: uploadId, config: config, progress: progress, beforeStep: beforeStep) { offset, length in
+            try verifyFileUnchanged()
             try file.seek(toOffset: UInt64(offset))
-            return try file.read(upToCount: length) ?? Data()
+            let chunk = try file.read(upToCount: length) ?? Data()
+            try verifyFileUnchanged()
+            return chunk
         }
+        try verifyFileUnchanged()
         return FinishUpload(uploadId: id, size: total, filename: filename, mimeType: mimeType)
     }
 

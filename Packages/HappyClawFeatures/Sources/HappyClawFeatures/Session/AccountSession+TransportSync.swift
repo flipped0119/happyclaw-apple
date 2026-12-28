@@ -32,12 +32,12 @@ extension AccountSession {
                 await socket.setActiveChatJid(nil)
             }
         }
-        let oldBoundCache = fileCacheBinding?.1
+        let oldBound = fileCacheBinding
         fileCacheBinding = nil
         var cachesToClear: [FileETagDiskCache] = []
-        if let oldBoundCache { cachesToClear.append(oldBoundCache) }
+        if let oldBound { cachesToClear.append(oldBound.1) }
         if let priorHash = fileCacheAccountHash(forUserId: previousUserId),
-           oldBoundCache?.directory.lastPathComponent != priorHash {
+           oldBound?.0 != priorHash {
             cachesToClear.append(FileETagDiskCache(accountHash: priorHash, baseDirectory: fileCacheBaseDirectory))
         }
         if !cachesToClear.isEmpty {

@@ -243,6 +243,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
         }
         #endif
         guard !Task.isCancelled, store.apiClient === client else { return }
+        if domains.contains(.messages) { store.accountSession?.handleWebSocketSequenceGap() }
         if domains.contains(.outbox) { store.schedulePendingOutboxDrain(resetRetryBudget: true) }
     }
 

@@ -167,13 +167,18 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
             if let incomingError, !incomingError.isEmpty { error = incomingError }
             changed = true
         }
-        if let incomingPrepared, !incomingPrepared.isEmpty {
-            var merged = preparedAttachments ?? [:]
-            for (index, item) in incomingPrepared where merged[index] == nil {
-                merged[index] = item
+        if let incomingPrepared {
+            if preparedAttachments == nil {
+                preparedAttachments = incomingPrepared
                 changed = true
+            } else if !incomingPrepared.isEmpty {
+                var merged = preparedAttachments ?? [:]
+                for (index, item) in incomingPrepared where merged[index] == nil {
+                    merged[index] = item
+                    changed = true
+                }
+                if changed { preparedAttachments = merged }
             }
-            if changed { preparedAttachments = merged }
         }
         return changed
     }

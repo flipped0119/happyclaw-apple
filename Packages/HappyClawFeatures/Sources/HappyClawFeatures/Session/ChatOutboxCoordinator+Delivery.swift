@@ -126,6 +126,9 @@ extension ChatOutboxCoordinator {
         pending.hiddenByTextEcho = false
         pending.isWaitingAutoRetry = false
         pending.error = nil
+        if !wasPreviouslyDispatched && !pending.attachments.isEmpty && pending.preparedAttachments == nil {
+            pending.preparedAttachments = [:]
+        }
         if !needsLazyAttachmentLoad { pending.hasDispatched = true }
         if resetRetryBudget {
             pending.autoRetryCount = 0
@@ -179,17 +182,27 @@ extension ChatOutboxCoordinator {
             : pendingAttachments.map { $0.asMessageAttachment() }
 
         // Backward-compatible upgrade migration: a previously dispatched pre-upgrade outbox entry
-        // has `wasPreviouslyDispatched == true` and no `preparedAttachments`; freeze it as `.inline`
+        // has `wasPreviouslyDispatched == true` and `preparedAttachments == nil`; freeze it as `.inline`
         // so retrying with the same `clientMessageId` preserves the original inline payload.
-        if wasPreviouslyDispatched, !pendingAttachments.isEmpty, store.pendingOutgoing[id]?.preparedAttachments == nil {
-            let legacyInline = Dictionary(
-                pendingAttachments.indices.map { ($0, PreparedMessageAttachment.inline) },
-                uniquingKeysWith: { _, latest in latest }
-            )
-            store.pendingOutgoing[id]?.preparedAttachments = legacyInline
-            guard store.persistPendingOutbox() else {
-                store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: false, error: store.chatError)
-                return false
+        // Fresh new-format deliveries mark `preparedAttachments = [:]` (non-nil) before persisting
+        // `hasDispatched = true` so an interrupted first upload retries via binary/chunked upload.
+        if !pendingAttachments.isEmpty {
+            if wasPreviouslyDispatched, store.pendingOutgoing[id]?.preparedAttachments == nil {
+                let legacyInline = Dictionary(
+                    pendingAttachments.indices.map { ($0, PreparedMessageAttachment.inline) },
+                    uniquingKeysWith: { _, latest in latest }
+                )
+                store.pendingOutgoing[id]?.preparedAttachments = legacyInline
+                guard store.persistPendingOutbox() else {
+                    store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: false, error: store.chatError)
+                    return false
+                }
+            } else if store.pendingOutgoing[id]?.preparedAttachments == nil {
+                store.pendingOutgoing[id]?.preparedAttachments = [:]
+                guard store.persistPendingOutbox() else {
+                    store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: false, error: store.chatError)
+                    return false
+                }
             }
         }
 
