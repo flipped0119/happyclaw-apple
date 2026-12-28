@@ -13,7 +13,7 @@
 2. 分支实现与单测    ──▶ 单 PR 聚焦单一主题，控制在可审查体积内，附回归单测
 3. 本地与真机验证    ──▶ 跑过静态守卫（工程、崩溃、架构）+ Debug/Release(-O) 单测 + iOS 27 模拟器/真机截图或日志审计
 4. 提交 PR 填实证据  ──▶ 按 PR 模板填齐背景、改动前后、兼容回滚、Head SHA 验证命令与真机/模拟器证据
-5. 合入             ──▶ 必需检查（SwiftPM Unit Tests、Xcode 27 Build）通过后 Squash 合入 main；一批相关 PR 先一起合入，再统一验证
+5. 合入             ──▶ 必需检查（SwiftPM Unit Tests、Xcode 27 Build）通过后 Squash 合入目标分支；多路并行特性可先合拢至批集成分支统一验证，再合入 main（正式合入 main 前仍须满足各 RFC 与 CLAUDE.md 的硬验收门槛）
 6. 发版              ──▶ 合入 main 不会自动发版；集成验证后手动触发 `release.yml`（`workflow_dispatch`，可选 `targets=ios|macos|both`）或推送 `v*` / `ios-v*` / `macos-v*` 标签
 ```
 
@@ -24,7 +24,7 @@
 | 编号 | 文档 | 主题 |
 | --- | --- | --- |
 | RFC-0001 | [`0001-architecture-reset.md`](0001-architecture-reset.md)（[`修订 1`](0001-amendment-1.md) / [`修订 2`](0001-amendment-2.md)） | 客户端架构重构、单写者 SQLite 与分层隔离 |
-| RFC-0002 | 预留（`#112`） | 服务端 APNs 推送、可操作通知、Live Activity 与 Watch 回归 |
+| RFC-0002 | [`0002-apns-live-activity-and-widgets.md`](0002-apns-live-activity-and-widgets.md)（`#112`） | APNs 生产级加固、推送驱动 Fleet 灵动岛与原生小组件家族接入 |
 | RFC-0003 | [`0003-ios-fluidity-and-hig-polish.md`](0003-ios-fluidity-and-hig-polish.md) | iOS 120Hz 流畅度、交互丝滑度、Apple HIG 对齐与性能自动化守卫 |
 | RFC-0004 | 在途（`docs/rfc-0004-workflow-transfer-delta`） | Workflow 实时流式展示、二进制分片传输与增量同步协议 |
 | RFC-0005 | [`0005-package-modularization-and-native-xcodeproj.md`](0005-package-modularization-and-native-xcodeproj.md)（`#319`） | 深化本地 Swift Packages 模块拆分与原生 Xcode Synchronized Folders 工程化 |
