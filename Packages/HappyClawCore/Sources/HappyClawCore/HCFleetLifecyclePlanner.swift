@@ -261,6 +261,26 @@ public enum HCFleetLifecyclePlanner {
         )
     }
 
+    /// Returns `true` when ending `endedFleetInstanceId` should also add it to `revokedFleetInstanceIds`.
+    /// Non-primary duplicate `activity_id`s belonging to a still-active, epoch-valid authoritative
+    /// `fleetInstanceId` MUST end locally without revoking the surviving authoritative instance
+    /// (RFC-0002 §2.4 case ② & §2.5).
+    public static func shouldRevokeInstanceOnEnd(
+        endedFleetInstanceId: String,
+        authoritativeInstanceId: String?,
+        authoritativeState: HCFleetActivityLifecycleState,
+        authoritativeCreatedPrivacyEpoch: Int?,
+        minAllowedPrivacyEpoch: Int,
+        isLiveActivityEnabled: Bool
+    ) -> Bool {
+        guard !endedFleetInstanceId.isEmpty else { return false }
+        let isSurvivingAuthoritative = isLiveActivityEnabled
+            && endedFleetInstanceId == authoritativeInstanceId
+            && (authoritativeState == .active || authoritativeState == .startPending)
+            && (authoritativeCreatedPrivacyEpoch ?? 0) >= minAllowedPrivacyEpoch
+        return !isSurvivingAuthoritative
+    }
+
     private static func monotonicEndState(
         for activity: HCFleetExistingActivity,
         desired: HCFleetState

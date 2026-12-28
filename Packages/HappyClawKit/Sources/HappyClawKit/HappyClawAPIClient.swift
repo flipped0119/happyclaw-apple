@@ -162,7 +162,13 @@ public actor HappyClawAPIClient {
     @discardableResult
     public func flushPendingOrdinaryAPNsTokenIfReady() async -> APNsRegistrationResult? {
         if let existing = inFlightAPNsFlushTask {
-            return await existing.value
+            let genBeforeWait = apnsModeGeneration
+            let previousOutcome = await existing.value
+            if apnsModeGeneration != genBeforeWait, inFlightAPNsFlushTask == nil, pendingOrdinaryAPNsToken != nil {
+                if case .legacyConfirmed = apnsRegistrationMode { return await runSingleFlightAPNsFlush() }
+                if case .bound = apnsRegistrationMode { return await runSingleFlightAPNsFlush() }
+            }
+            return previousOutcome
         }
         guard case .legacyConfirmed = apnsRegistrationMode, pendingOrdinaryAPNsToken != nil else {
             if case .bound = apnsRegistrationMode, pendingOrdinaryAPNsToken != nil {

@@ -671,4 +671,63 @@ struct LiveActivityPushAndSnapshotV2Tests {
         #expect(rebindReg?.serverAccepted == true)
         #expect(seenBindingIds.withLock { $0 } == ["bind-epoch-1", "bind-epoch-1", "bind-epoch-2"])
     }
+
+    @Test("allowsSnapshotPlaintextForRender allows live entry after gate rewrite, fails closed on rollback and future lease expiry")
+    func allowsSnapshotPlaintextForRenderHandlesGateRewriteAfterEntryDateAndRollbackAndFutureExpiry() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hc-render-gate-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let gateCache = HCFleetLocalPrivacyGateCache(directory: dir)
+        let entryDate = Date(timeIntervalSince1970: 1_766_881_000.5)
+        let gateUpdatedAtMs: Int64 = 1_766_881_005_000 // Gate rewritten 4.5s AFTER entryDate (e.g. LA start)
+        let gateLeaseUntilMs: Int64 = 1_766_881_900_000
+        let gate = HCFleetLocalPrivacyGate(
+            accountHash: "096ef27f70ecc78e",
+            bindingTag: "cf4c4732fd3b8f8a",
+            privacyGeneration: 2,
+            minAllowedPrivacyEpoch: 1,
+            redacted: false,
+            allowedFleetInstanceIds: [],
+            revokedFleetInstanceIds: [],
+            leaseExpiresAtMs: gateLeaseUntilMs,
+            updatedAtMs: gateUpdatedAtMs
+        )
+        try gateCache.write(gate)
+
+        let snapshot = HCSystemSnapshot(
+            content: HCSystemSnapshotContent(
+                accountHash: "096ef27f70ecc78e",
+                bindingTag: "cf4c4732fd3b8f8a",
+                privacyGeneration: 2,
+                connectionStatus: .connected,
+                running: 1,
+                pending: 0,
+                redactionState: .none
+            )
+        )
+
+        // (a) entryDate < gate.updatedAtMs <= now < gate.leaseExpiresAtMs -> MUST allow plaintext!
+        let nowLive = Date(timeIntervalSince1970: 1_766_881_006)
+        #expect(gateCache.allowsSnapshotPlaintextForRender(snapshot, entryDate: entryDate, entryIsRedacted: false, now: nowLive))
+
+        // (b) Wall-clock rollback (now < gate.updatedAtMs) -> MUST fail closed!
+        let nowRolledBack = Date(timeIntervalSince1970: 1_766_881_002)
+        #expect(!gateCache.allowsSnapshotPlaintextForRender(snapshot, entryDate: entryDate, entryIsRedacted: false, now: nowRolledBack))
+
+        // (c) Future timeline entry scheduled at/after gate.leaseExpiresAtMs -> MUST fail closed!
+        let futureExpiredEntry = Date(timeIntervalSince1970: 1_766_881_900)
+        #expect(!gateCache.allowsSnapshotPlaintextForRender(snapshot, entryDate: futureExpiredEntry, entryIsRedacted: false, now: nowLive))
+
+        // (d) entryIsRedacted == true -> always false.
+        #expect(!gateCache.allowsSnapshotPlaintextForRender(snapshot, entryDate: entryDate, entryIsRedacted: true, now: nowLive))
+
+        // (e) APNsPersistedBindingRecord backward-compatible Codable decoding with minimal legacy payload.
+        let minimalJSON = Data(#"{"normalizedServerURL":"https://legacy.example.com"}"#.utf8)
+        let decoded = try JSONDecoder().decode(APNsPersistedBindingRecord.self, from: minimalJSON)
+        #expect(decoded.normalizedServerURL == "https://legacy.example.com")
+        #expect(decoded.bindingEpoch == 1)
+        #expect(decoded.minAllowedPrivacyEpoch == 1)
+        #expect(decoded.ordinaryRegistrationIdsByScopeKey.isEmpty)
+    }
 }

@@ -410,4 +410,57 @@ struct HCFleetStateAndBudgetTests {
         #expect(endedById["act-primary"]?.rev == 10)
         #expect(endedById["act-primary"]?.eventTs == 1_766_880_401)
     }
+
+    @Test("shouldRevokeInstanceOnEnd does NOT revoke surviving active authoritative fleetInstanceId when ending a duplicate activity")
+    func shouldRevokeInstanceOnEndPreservesSurvivingAuthoritativeInstance() {
+        // Non-primary duplicate activity for the still-active, epoch-valid authoritative instance F1: MUST NOT revoke F1.
+        #expect(!HCFleetLifecyclePlanner.shouldRevokeInstanceOnEnd(
+            endedFleetInstanceId: "F1",
+            authoritativeInstanceId: "F1",
+            authoritativeState: .active,
+            authoritativeCreatedPrivacyEpoch: 3,
+            minAllowedPrivacyEpoch: 3,
+            isLiveActivityEnabled: true
+        ))
+
+        // Obsolete/different instance F0 while F1 is authoritative: MUST revoke F0.
+        #expect(HCFleetLifecyclePlanner.shouldRevokeInstanceOnEnd(
+            endedFleetInstanceId: "F0",
+            authoritativeInstanceId: "F1",
+            authoritativeState: .active,
+            authoritativeCreatedPrivacyEpoch: 3,
+            minAllowedPrivacyEpoch: 3,
+            isLiveActivityEnabled: true
+        ))
+
+        // Authoritative instance F1 is now ended/ending/idle: MUST revoke F1.
+        #expect(HCFleetLifecyclePlanner.shouldRevokeInstanceOnEnd(
+            endedFleetInstanceId: "F1",
+            authoritativeInstanceId: "F1",
+            authoritativeState: .ended,
+            authoritativeCreatedPrivacyEpoch: 3,
+            minAllowedPrivacyEpoch: 3,
+            isLiveActivityEnabled: true
+        ))
+
+        // Authoritative instance F1 has epoch below minAllowedPrivacyEpoch: MUST revoke F1.
+        #expect(HCFleetLifecyclePlanner.shouldRevokeInstanceOnEnd(
+            endedFleetInstanceId: "F1",
+            authoritativeInstanceId: "F1",
+            authoritativeState: .active,
+            authoritativeCreatedPrivacyEpoch: 2,
+            minAllowedPrivacyEpoch: 3,
+            isLiveActivityEnabled: true
+        ))
+
+        // Feature disabled: MUST revoke F1.
+        #expect(HCFleetLifecyclePlanner.shouldRevokeInstanceOnEnd(
+            endedFleetInstanceId: "F1",
+            authoritativeInstanceId: "F1",
+            authoritativeState: .active,
+            authoritativeCreatedPrivacyEpoch: 3,
+            minAllowedPrivacyEpoch: 3,
+            isLiveActivityEnabled: false
+        ))
+    }
 }

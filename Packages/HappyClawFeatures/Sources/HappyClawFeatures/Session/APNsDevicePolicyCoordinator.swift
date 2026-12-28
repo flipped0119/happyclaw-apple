@@ -55,6 +55,8 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
     @ObservationIgnored var pendingWebSocketRebindId: String?
     @ObservationIgnored var activeActivationTask: Task<Void, Never>?
     @ObservationIgnored var foregroundPresenceTask: Task<Void, Never>?
+    @ObservationIgnored var lastPersistedGatePlaintext: Bool?
+    @ObservationIgnored var lastPersistedGateLeaseExpiresAtMs: Int64 = 0
     var associatedSession: AccountSession? { session }
 
     public init(
@@ -325,10 +327,11 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
         let wroteGate = writeRedactedGateOrUnlink()
         if bumpMinEpoch { persistCurrentMinAllowedEpochToKeychain() }
         if wroteGate, let session, !session.isClosed {
-            SystemIntegrationCoordinator.publishSystemSnapshot(
+            let published = SystemIntegrationCoordinator.publishSystemSnapshot(
                 for: session.store, appLock: appLock,
                 snapshotStoreProvider: snapshotStoreProvider, reloadWidgetTimelines: { self.triggerWidgetReload() }
             )
+            if !published { triggerWidgetReload() }
         } else {
             triggerWidgetReload()
         }
@@ -336,17 +339,16 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
 
     // MARK: - Live Activity Admission, Record Persistence & Teardown
 
-    func applyPresenceResponse(fullPreviewLeaseUntilMs: Int64?) {
+    func applyConfirmedPolicyFromPresence(fullPreviewLeaseUntilMs: Int64?) {
         if let existing = confirmedPolicy {
             let updated = updatingPolicy(
                 existing,
-                fullPreviewLeaseUntilMs: fullPreviewLeaseUntilMs ?? existing.fullPreviewLeaseUntilMs,
+                fullPreviewLeaseUntilMs: .some(fullPreviewLeaseUntilMs),
                 globalHidePreview: latestGlobalHidePreview
             )
             confirmedPolicy = updated
             updatePersistedBindingRecord { $0.confirmedPolicySummary = updated }
         }
-        persistPrivacyGateAndSnapshot(tightening: !canPublishPlaintext())
     }
 
     func setLastDiagnosticMessage(_ message: String?) {
@@ -681,9 +683,13 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
         )
         do {
             try privacyGateCache.write(gate, to: dir)
+            lastPersistedGatePlaintext = false
+            lastPersistedGateLeaseExpiresAtMs = 0
             return true
         } catch {
             privacyGateCache.unlinkAllSensitiveFiles(in: dir)
+            lastPersistedGatePlaintext = false
+            lastPersistedGateLeaseExpiresAtMs = 0
             return false
         }
     }
@@ -702,9 +708,15 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
         )
         do {
             try privacyGateCache.write(gate, to: dir)
+            lastPersistedGatePlaintext = allowed
+            lastPersistedGateLeaseExpiresAtMs = leaseUntil
             return true
         } catch {
-            if !allowed { privacyGateCache.unlinkAllSensitiveFiles(in: dir) }
+            if !allowed {
+                privacyGateCache.unlinkAllSensitiveFiles(in: dir)
+                lastPersistedGatePlaintext = false
+                lastPersistedGateLeaseExpiresAtMs = 0
+            }
             return false
         }
     }
@@ -713,14 +725,15 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
         if let reloadWidgetTimelines { reloadWidgetTimelines() } else { SystemIntegrationCoordinator.reloadAllWidgetTimelines() }
     }
 
-    private func persistPrivacyGateAndSnapshot(tightening: Bool) {
+    func persistPrivacyGateAndSnapshot(tightening: Bool) {
         if tightening {
             let wroteGate = writeRedactedGateOrUnlink()
             if wroteGate, let session, !session.isClosed {
-                SystemIntegrationCoordinator.publishSystemSnapshot(
+                let published = SystemIntegrationCoordinator.publishSystemSnapshot(
                     for: session.store, appLock: appLock,
                     snapshotStoreProvider: snapshotStoreProvider, reloadWidgetTimelines: { self.triggerWidgetReload() }
                 )
+                if !published { triggerWidgetReload() }
             } else {
                 triggerWidgetReload()
             }
@@ -738,12 +751,13 @@ public final class APNsDevicePolicyCoordinator: AccountSessionDevicePolicyHook {
 
     private func updatingPolicy(
         _ base: ConfirmedDevicePolicy,
-        fullPreviewLeaseUntilMs: Int64? = nil,
+        fullPreviewLeaseUntilMs: Int64?? = nil,
         globalHidePreview: Bool? = nil
     ) -> ConfirmedDevicePolicy {
-        ConfirmedDevicePolicy(
+        let resolvedLease: Int64? = if let override = fullPreviewLeaseUntilMs { override } else { base.fullPreviewLeaseUntilMs }
+        return ConfirmedDevicePolicy(
             policyRevision: base.policyRevision, privacyEpoch: base.privacyEpoch, privacyMode: base.privacyMode,
-            fullPreviewLeaseUntilMs: fullPreviewLeaseUntilMs ?? base.fullPreviewLeaseUntilMs,
+            fullPreviewLeaseUntilMs: resolvedLease,
             globalHidePreview: globalHidePreview ?? base.globalHidePreview,
             badgeEnabled: base.badgeEnabled, timeSensitiveEnabled: base.timeSensitiveEnabled,
             liveActivityEnabled: base.liveActivityEnabled,

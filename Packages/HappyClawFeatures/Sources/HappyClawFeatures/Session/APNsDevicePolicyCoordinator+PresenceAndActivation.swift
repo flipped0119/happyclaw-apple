@@ -8,6 +8,7 @@ import HappyClawSession
 @MainActor
 extension APNsDevicePolicyCoordinator {
     static let foregroundPresenceHeartbeatInterval: Duration = .seconds(60)
+    static let widgetGateLeaseRenewalThresholdMs: Int64 = 300_000
 
     // MARK: - Device Presence Heartbeat (RFC-0002 §2.4 & §4.3)
 
@@ -31,12 +32,32 @@ extension APNsDevicePolicyCoordinator {
         do {
             let response = try await client.sendAPNsDevicePresence(body)
             guard !isPreparedForClose, !session.isClosed, session.apiClient === client else { return }
+            let wasPersistedPlaintext = lastPersistedGatePlaintext
             observeGlobalHidePreview(response.globalHidePreview, reportsPreviewPolicy: true, startedEpoch: startedEpoch)
-            applyPresenceResponse(fullPreviewLeaseUntilMs: response.fullPreviewLeaseUntilMs)
+            applyConfirmedPolicyFromPresence(fullPreviewLeaseUntilMs: response.fullPreviewLeaseUntilMs)
+            reconcileWidgetGateAfterPresence(previousPersistedPlaintext: wasPersistedPlaintext)
         } catch let error as HappyClawAPIError where Self.isBindingConflict(error) {
             setLastDiagnosticMessage("设备绑定已变更，暂停在场心跳")
         } catch {
             HCDiagnosticSink.record(category: .app, level: .warning, title: "APNs device presence heartbeat failed", detail: error.localizedDescription)
+        }
+    }
+
+    /// Avoids exhausting WidgetKit's daily reload budget on 60s foreground presence heartbeats:
+    /// only rewrites `system-snapshot.json` / `privacy-gate.json` and reloads timelines when
+    /// tightening, transitioning redacted -> plaintext, or within 5 minutes of persisted gate lease expiry.
+    private func reconcileWidgetGateAfterPresence(previousPersistedPlaintext: Bool?) {
+        let nowMs = currentTimeMs()
+        let nowCanPublish = canPublishPlaintext(atMs: nowMs)
+        if !nowCanPublish {
+            if previousPersistedPlaintext != false || lastPersistedGatePlaintext != false {
+                persistPrivacyGateAndSnapshot(tightening: true)
+            }
+            return
+        }
+        let remainingGateLeaseMs = lastPersistedGateLeaseExpiresAtMs - nowMs
+        if lastPersistedGatePlaintext != true || remainingGateLeaseMs < Self.widgetGateLeaseRenewalThresholdMs {
+            persistPrivacyGateAndSnapshot(tightening: false)
         }
     }
 
@@ -96,19 +117,16 @@ extension APNsDevicePolicyCoordinator {
             deviceId: identity.deviceId, deviceSecret: identity.deviceSecret, bindingId: identity.bindingId
         )
         guard transportProvider.install(snapshot), lastReconnectedBindingId != identity.bindingId else { return }
-        if session.store.wsConnected {
-            if transportProvider.lastHandshakeBindingId == identity.bindingId {
-                lastReconnectedBindingId = identity.bindingId
-                pendingWebSocketRebindId = nil
-                return
-            }
+        if transportProvider.lastHandshakeBindingId == identity.bindingId {
             lastReconnectedBindingId = identity.bindingId
             pendingWebSocketRebindId = nil
-            if let wsClient = session.wsClient {
-                session.taskScope.spawnKeyed("apns.ws.rebind") { await wsClient.resume() }
-            }
-        } else {
-            pendingWebSocketRebindId = identity.bindingId
+            return
+        }
+        // Keep `pendingWebSocketRebindId` armed until `.connected` observes `lastHandshakeBindingId == identity.bindingId`
+        // (eliminates the micro-race where WS dropped and began an unbound handshake before `.disconnected` reached MainActor).
+        pendingWebSocketRebindId = identity.bindingId
+        if session.store.wsConnected, let wsClient = session.wsClient {
+            session.taskScope.spawnKeyed("apns.ws.rebind") { await wsClient.resume() }
         }
     }
 
@@ -119,11 +137,17 @@ extension APNsDevicePolicyCoordinator {
         guard !isPreparedForClose,
               let pendingId = pendingWebSocketRebindId,
               pendingId == currentBindingIdentity?.bindingId,
-              lastReconnectedBindingId != pendingId,
               let session = associatedSession, !session.isClosed else { return }
-        pendingWebSocketRebindId = nil
+        if transportProvider?.lastHandshakeBindingId == pendingId {
+            pendingWebSocketRebindId = nil
+            lastReconnectedBindingId = pendingId
+            return
+        }
+        guard lastReconnectedBindingId != pendingId else {
+            pendingWebSocketRebindId = nil
+            return
+        }
         lastReconnectedBindingId = pendingId
-        guard transportProvider?.lastHandshakeBindingId != pendingId else { return }
         if let wsClient = session.wsClient {
             session.taskScope.spawnKeyed("apns.ws.rebind") { await wsClient.resume() }
         }

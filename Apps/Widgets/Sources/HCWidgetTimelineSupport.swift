@@ -60,8 +60,10 @@ enum HCWidgetPrivacyEvaluator {
     }
 
     /// Render-time secondary verification invoked inside Widget `View.body`.
-    /// Checks both the timeline entry's scheduled date and the live wall clock against the latest `stat`-validated
-    /// `privacy-gate.json` so App Lock activation, lease expiration, or wall-clock rollback immediately fails closed.
+    /// Evaluates the live wall clock `now` against the latest `stat`-validated `privacy-gate.json`
+    /// (preserving wall-clock rollback defense and lease expiry) and checks `entryDate` only for
+    /// future pre-rendered timeline entries (`entryDate > now`), preventing false redaction when
+    /// `privacy-gate.json` is refreshed after `entryDate`.
     static func isPlaintextAllowedForRender(
         snapshot: HCSystemSnapshot,
         entryDate: Date,
@@ -69,11 +71,12 @@ enum HCWidgetPrivacyEvaluator {
         now: Date = Date(),
         gateCache: HCFleetLocalPrivacyGateCache = .shared
     ) -> Bool {
-        guard !entryIsRedacted else { return false }
-        guard isPlaintextAllowed(for: snapshot, at: entryDate, gateCache: gateCache) else {
-            return false
-        }
-        return isPlaintextAllowed(for: snapshot, at: now, gateCache: gateCache)
+        gateCache.allowsSnapshotPlaintextForRender(
+            snapshot,
+            entryDate: entryDate,
+            entryIsRedacted: entryIsRedacted,
+            now: now
+        )
     }
 }
 

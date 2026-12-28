@@ -474,9 +474,20 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
             lastReconcileAt = now()
 
             let nowTs = Int64(now().timeIntervalSince1970)
+            let snapshotLifecycleState = HCFleetActivityLifecycleState(rawValue: snapshot.state) ?? .idle
             for obsoleteId in reconcileResp.shouldEndActivityIds {
                 let matched = localActivities.first(where: { $0.activityId == obsoleteId })
-                if let inst = matched?.fleetInstanceId { policyCoordinator.revokeLiveActivityInstance(inst) }
+                if let inst = matched?.fleetInstanceId,
+                   HCFleetLifecyclePlanner.shouldRevokeInstanceOnEnd(
+                       endedFleetInstanceId: inst,
+                       authoritativeInstanceId: snapshot.fleetInstanceId,
+                       authoritativeState: snapshotLifecycleState,
+                       authoritativeCreatedPrivacyEpoch: snapshot.createdPrivacyEpoch,
+                       minAllowedPrivacyEpoch: policyCoordinator.localMinAllowedPrivacyEpoch,
+                       isLiveActivityEnabled: isEnabled
+                   ) {
+                    policyCoordinator.revokeLiveActivityInstance(inst)
+                }
                 let endState = HCFleetState(rev: (matched?.lastRev ?? 0) + 1, eventTs: max(nowTs, (matched?.lastEventTs ?? 0) + 1), redacted: true)
                 await executor.enqueueEnd(activityID: obsoleteId, state: endState, immediate: true)
             }
@@ -641,7 +652,17 @@ final class LiveActivityCoordinator: AccountSessionFleetFrameConsuming {
             policyCoordinator.updateBindingTokenRevision(resp.bindingTokenRevision)
             let coreState = HCFleetState(wire: resp.contentState)
             if resp.shouldEnd {
-                policyCoordinator.revokeLiveActivityInstance(attributes.fleetInstanceId)
+                let respState = HCFleetActivityLifecycleState(rawValue: resp.state) ?? .idle
+                if HCFleetLifecyclePlanner.shouldRevokeInstanceOnEnd(
+                    endedFleetInstanceId: attributes.fleetInstanceId,
+                    authoritativeInstanceId: resp.fleetInstanceId,
+                    authoritativeState: respState,
+                    authoritativeCreatedPrivacyEpoch: resp.createdPrivacyEpoch,
+                    minAllowedPrivacyEpoch: policyCoordinator.localMinAllowedPrivacyEpoch,
+                    isLiveActivityEnabled: preferences?.liveActivitiesEnabled ?? true
+                ) {
+                    policyCoordinator.revokeLiveActivityInstance(attributes.fleetInstanceId)
+                }
                 await executor.enqueueEnd(activityID: activityID, state: coreState.redactedCopy(), immediate: true)
                 return
             }

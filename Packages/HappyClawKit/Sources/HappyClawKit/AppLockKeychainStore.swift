@@ -347,6 +347,29 @@ public struct APNsPersistedBindingRecord: Codable, Equatable, Sendable {
         self.ordinaryRegistrationIdsByScopeKey = ordinaryRegistrationIdsByScopeKey
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.normalizedServerURL = try c.decode(String.self, forKey: .normalizedServerURL)
+        self.deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId) ?? UUID().uuidString.lowercased()
+        self.deviceSecret = try c.decodeIfPresent(String.self, forKey: .deviceSecret) ?? APNsIdentityHashing.generateDeviceSecretHex()
+        self.bindingEpoch = max(1, try c.decodeIfPresent(Int.self, forKey: .bindingEpoch) ?? 1)
+        self.userId = try c.decodeIfPresent(String.self, forKey: .userId)
+        self.accountHash = try c.decodeIfPresent(String.self, forKey: .accountHash)
+        self.bindingId = try c.decodeIfPresent(String.self, forKey: .bindingId)
+        self.bindingTag = try c.decodeIfPresent(String.self, forKey: .bindingTag)
+        self.serverGeneration = try c.decodeIfPresent(Int.self, forKey: .serverGeneration)
+        self.confirmedPolicySummary = try c.decodeIfPresent(ConfirmedDevicePolicy.self, forKey: .confirmedPolicySummary)
+        let decodedMinEpoch = try c.decodeIfPresent(Int.self, forKey: .minAllowedPrivacyEpoch) ?? 1
+        self.minAllowedPrivacyEpoch = min(
+            max(decodedMinEpoch, HCFleetLocalPrivacyGate.minPrivacyEpoch),
+            HCFleetLocalPrivacyGate.maxPrivacyEpoch
+        )
+        self.startTokenOpSeq = max(0, try c.decodeIfPresent(Int.self, forKey: .startTokenOpSeq) ?? 0)
+        self.tokenOpSeqByActivityId = try c.decodeIfPresent([String: Int].self, forKey: .tokenOpSeqByActivityId) ?? [:]
+        self.reconciliationGen = max(0, try c.decodeIfPresent(Int.self, forKey: .reconciliationGen) ?? 0)
+        self.ordinaryRegistrationIdsByScopeKey = try c.decodeIfPresent([String: String].self, forKey: .ordinaryRegistrationIdsByScopeKey) ?? [:]
+    }
+
     public static func ordinaryRegistrationScopeKey(
         normalizedServerURL: String,
         bindingId: String,

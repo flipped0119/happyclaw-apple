@@ -438,4 +438,102 @@ struct RFC0002Round2RegressionTests {
         let closeTask = env.closeCurrentSession(reason: .cancelled)
         await closeTask?.value
     }
+
+    @Test("60s foreground presence heartbeats do not storm widget reloads, refresh near lease expiry, and fail closed when server clears lease")
+    func foregroundPresenceDoesNotStormWidgetReloadsUntilLeaseNearExpiryOrRevocation() async throws {
+        let suite = "io.happyclaw.r2.presencebudget.\(UUID().uuidString)"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hc-r2-pres-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let clock = LockedBox<Date>(Date(timeIntervalSince1970: 1_766_880_000))
+        let bindingId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        let bindingTag = APNsIdentityHashing.bindingTag(for: bindingId)
+        let presenceLeaseOverride = LockedBox<Int64?>(Int64((1_766_880_000 + 86_400 * 7) * 1_000))
+        let reloadCount = LockedBox<Int>(0)
+
+        let transport = StubHTTPTransport { req in
+            let leaseMs = Int64((1_766_880_000 + 86_400 * 7) * 1_000)
+            switch (req.httpMethod ?? "GET", req.url?.path ?? "") {
+            case ("GET", "/api/push/apns/status"):
+                return r2Response(req, body: #"{"configured":true,"mode":"direct","device_bind_supported":true,"hide_preview":false}"#)
+            case ("POST", "/api/push/apns/device-bind"):
+                return r2Response(req, body: """
+                {"success":true,"reused":false,"binding_id":"\(bindingId)","binding_tag":"\(bindingTag)","binding_epoch":1,"server_generation":1,"binding_token_revision":0,"policy":\(r2PolicyJSON(rev: 0, epoch: 1, mode: "redacted", leaseUntilMs: leaseMs))}
+                """)
+            case ("PUT", "/api/push/apns/device-policy"):
+                return r2Response(req, body: """
+                {"success":true,"applied":true,"binding_id":"\(bindingId)","policy":\(r2PolicyJSON(rev: 1, epoch: 2, mode: "full", leaseUntilMs: leaseMs))}
+                """)
+            case ("POST", "/api/push/apns/device-presence"):
+                let leaseField: String = if let val = presenceLeaseOverride.withLock({ $0 }) { "\(val)" } else { "null" }
+                return r2Response(req, body: """
+                {"success":true,"global_hide_preview":false,"full_preview_lease_until_ms":\(leaseField)}
+                """)
+            default:
+                return r2Response(req, body: "{}")
+            }
+        }
+
+        let gateCache = HCFleetLocalPrivacyGateCache(directory: dir)
+        let snapshotStore = HCSystemSnapshotStore(directory: dir)
+        let env = AppEnvironment(
+            keychain: R2CredStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: transport,
+            eventTransport: ClosureEventTransport { _ in R2ControllableConnection() },
+            stateCacheDirectory: dir,
+            isNetworkSatisfied: { true },
+            now: { clock.withLock { $0 } },
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        env.configureLiveActivityWiring(
+            bindingStore: APNsBindingKeychainStore(backing: R2KeychainBacking()),
+            appLock: AppLockCoordinator(userDefaults: defaults),
+            privacyGateCache: gateCache,
+            snapshotStoreProvider: { snapshotStore },
+            reloadWidgetTimelines: { reloadCount.withLock { $0 += 1 } },
+            coordinatorFactory: { _, _ in R2SpyLiveActivityHook() }
+        )
+
+        let url = try #require(URL(string: "https://presbudget.example.com"))
+        let user = UserPublic(id: "u-pres", username: "alice", role: "admin")
+        let client = HappyClawAPIClient(baseURL: url, sessionToken: "tok", transport: transport)
+        let committed = try await env.commitAuthenticatedSession(client: client, url: url, user: user, token: "tok")
+        #expect(committed)
+        let session = try #require(env.currentSession)
+        let policy = try #require(session.devicePolicyCoordinator as? APNsDevicePolicyCoordinator)
+        await r2Settle { policy.activationState == .registered }
+        #expect(policy.canPublishPlaintext())
+        let reloadsAfterActivation = reloadCount.withLock { $0 }
+
+        // 3 consecutive 60s foreground presence heartbeats well within the 15m gate lease: ZERO extra widget reloads.
+        for minute in 1...3 {
+            clock.withLock { $0 = Date(timeIntervalSince1970: 1_766_880_000 + Double(minute * 60)) }
+            await policy.sendForegroundPresenceIfEligible()
+        }
+        #expect(reloadCount.withLock { $0 } == reloadsAfterActivation)
+
+        // Advance to 650s (250s remaining < 300s renewal threshold): presence heartbeat refreshes gate and reloads once.
+        clock.withLock { $0 = Date(timeIntervalSince1970: 1_766_880_000 + 650) }
+        await policy.sendForegroundPresenceIfEligible()
+        #expect(reloadCount.withLock { $0 } == reloadsAfterActivation + 1)
+
+        // Server revokes plaintext lease (`full_preview_lease_until_ms: null`): must fail closed & tighten immediately.
+        presenceLeaseOverride.withLock { $0 = nil }
+        clock.withLock { $0 = Date(timeIntervalSince1970: 1_766_880_000 + 710) }
+        await policy.sendForegroundPresenceIfEligible()
+        #expect(!policy.canPublishPlaintext())
+        #expect(gateCache.currentGate()?.redacted == true)
+        #expect(reloadCount.withLock { $0 } == reloadsAfterActivation + 2)
+
+        let closeTask = env.closeCurrentSession(reason: .cancelled)
+        await closeTask?.value
+    }
 }

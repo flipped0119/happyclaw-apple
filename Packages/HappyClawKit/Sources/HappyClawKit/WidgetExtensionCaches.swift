@@ -321,6 +321,33 @@ public final class HCFleetLocalPrivacyGateCache: Sendable {
         return gate.allowsSnapshotPlaintext(snapshot, nowMs: nowMs)
     }
 
+    /// Render-time secondary privacy check for Widget `View.body` (RFC-0002 §4.1).
+    /// Always checks the live wall clock `now` (preserving wall-clock rollback defense `nowMs >= updatedAtMs`
+    /// and current lease expiry `nowMs < leaseExpiresAtMs`), and only evaluates `entryDate` when
+    /// `entryDate > now` (future pre-rendered timeline entries). Never falsely redacts a live entry
+    /// simply because `privacy-gate.json` was refreshed (`updatedAtMs`) after `entryDate`.
+    public func allowsSnapshotPlaintextForRender(
+        _ snapshot: HCSystemSnapshot,
+        entryDate: Date,
+        entryIsRedacted: Bool,
+        now: Date = Date()
+    ) -> Bool {
+        guard !entryIsRedacted else { return false }
+        let nowMs = Self.currentTimeMs(now: now)
+        guard allowsSnapshotPlaintext(snapshot, nowMs: nowMs),
+              !snapshot.shouldRedactSensitiveContent(at: now) else {
+            return false
+        }
+        if entryDate.timeIntervalSinceReferenceDate > now.timeIntervalSinceReferenceDate {
+            let entryMs = Self.currentTimeMs(now: entryDate)
+            guard allowsSnapshotPlaintext(snapshot, nowMs: entryMs),
+                  !snapshot.shouldRedactSensitiveContent(at: entryDate) else {
+                return false
+            }
+        }
+        return true
+    }
+
     /// Atomically persists `privacy-gate.json`, enforcing the 4 KiB budget.
     /// On write failure (e.g. ENOSPC), callers should invoke `unlinkAllSensitiveFiles(in:)` so
     /// extensions immediately fail closed instead of reading a stale plaintext file.
