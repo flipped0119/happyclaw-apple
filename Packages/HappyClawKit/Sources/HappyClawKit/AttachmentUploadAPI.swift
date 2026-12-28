@@ -37,9 +37,59 @@ public struct AttachmentUploadConfig: Sendable {
 
 public typealias UploadProgress = @Sendable (_ received: Int, _ total: Int) -> Void
 
+public struct PreparedAttachmentRef: Codable, Sendable, Equatable {
+    public let ref: String
+    public let mimeType: String
+    public let name: String?
+    public let size: Int
+    public let width: Int?
+    public let height: Int?
+
+    public init(ref: String, mimeType: String, name: String? = nil, size: Int, width: Int? = nil, height: Int? = nil) {
+        self.ref = ref
+        self.mimeType = mimeType
+        self.name = name
+        self.size = size
+        self.width = width
+        self.height = height
+    }
+}
+
+public enum PreparedMessageAttachment: Codable, Sendable, Equatable {
+    case inline(OutgoingImageAttachment)
+    case ref(PreparedAttachmentRef)
+
+    func asOutgoing() -> OutgoingMessageAttachment {
+        switch self {
+        case let .inline(image):
+            return .inline(image)
+        case let .ref(item):
+            return .ref(
+                UploadedAttachmentRef(
+                    ref: item.ref, sha256: nil, mimeType: item.mimeType,
+                    name: item.name, size: item.size, width: item.width, height: item.height, url: nil
+                ),
+                item.name
+            )
+        }
+    }
+}
+
 enum OutgoingMessageAttachment: Encodable {
     case inline(OutgoingImageAttachment)
     case ref(UploadedAttachmentRef, String?)
+
+    var asPrepared: PreparedMessageAttachment {
+        switch self {
+        case let .inline(image):
+            return .inline(image)
+        case let .ref(item, filename):
+            return .ref(PreparedAttachmentRef(
+                ref: item.ref, mimeType: item.mimeType, name: item.name ?? filename,
+                size: item.size, width: item.width, height: item.height
+            ))
+        }
+    }
 
     func encode(to encoder: Encoder) throws {
         switch self {
@@ -328,9 +378,11 @@ extension HappyClawAPIClient {
         followUpBehavior: FollowUpMode = .queue,
         clientMessageId: String? = nil,
         retryTransientErrors: Bool = true,
+        preparedAttachments: [PreparedMessageAttachment]? = nil,
         beforeAttachmentStep: (@Sendable () async throws -> Void)? = nil,
         beforeChunkFinish: (@Sendable () async throws -> Void)? = nil,
         afterChunkFinish: (@Sendable (_ definitiveOutcome: Bool) async throws -> Void)? = nil,
+        onAttachmentsPrepared: (@Sendable ([PreparedMessageAttachment]) async throws -> Void)? = nil,
         beforeMessageDispatch: (@Sendable () async throws -> Void)?
     ) async throws -> MessageCreateResponse {
         struct SendBody: Encodable {
@@ -342,18 +394,27 @@ extension HappyClawAPIClient {
             let clientMessageId: String
         }
         let idempotencyKey = clientMessageId ?? UUID().uuidString.lowercased()
-        let prepared = try await prepareAttachments(
-            attachments,
-            beforeStep: beforeAttachmentStep,
-            beforeChunkFinish: beforeChunkFinish,
-            afterChunkFinish: afterChunkFinish
-        )
+        let outgoingAttachments: [OutgoingMessageAttachment]?
+        if let preparedAttachments {
+            outgoingAttachments = preparedAttachments.isEmpty ? nil : preparedAttachments.map { $0.asOutgoing() }
+        } else {
+            let prepared = try await prepareAttachments(
+                attachments,
+                beforeStep: beforeAttachmentStep,
+                beforeChunkFinish: beforeChunkFinish,
+                afterChunkFinish: afterChunkFinish
+            )
+            if let prepared, !prepared.isEmpty {
+                try await onAttachmentsPrepared?(prepared.map(\.asPrepared))
+            }
+            outgoingAttachments = prepared
+        }
         try await beforeMessageDispatch?()
         let body = SendBody(
             chatJid: workspaceJid,
             agentId: sessionId,
             content: content,
-            attachments: prepared,
+            attachments: outgoingAttachments,
             followUpBehavior: followUpBehavior.rawValue,
             clientMessageId: idempotencyKey
         )
@@ -502,12 +563,17 @@ extension HappyClawAPIClient {
         struct Envelope: Decodable { let files: [Entry]? }
 
         let encoded = encodePathSegment(workspaceJid)
-        let boundary = "Boundary-\(UUID().uuidString)"
+        let boundary = "HappyClawBoundary-\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
         let safeName = fileName
             .replacingOccurrences(of: "\"", with: "_")
-            .replacingOccurrences(of: "\r", with: "_")
-            .replacingOccurrences(of: "\n", with: "_")
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
         var body = Data()
+        if !subpath.isEmpty {
+            body.append(Data("--\(boundary)\r\n".utf8))
+            body.append(Data("Content-Disposition: form-data; name=\"path\"\r\n\r\n".utf8))
+            body.append(Data("\(subpath)\r\n".utf8))
+        }
         body.append(Data("--\(boundary)\r\n".utf8))
         body.append(Data("Content-Disposition: form-data; name=\"files\"; filename=\"\(safeName)\"\r\n".utf8))
         body.append(Data("Content-Type: \(mimeType)\r\n\r\n".utf8))
@@ -515,7 +581,6 @@ extension HappyClawAPIClient {
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
 
         var queryItems: [URLQueryItem] = []
-        if !subpath.isEmpty { queryItems.append(URLQueryItem(name: "path", value: subpath)) }
         if let sessionId, !sessionId.isEmpty { queryItems.append(URLQueryItem(name: "agentId", value: sessionId)) }
         let envelope: Envelope = try await requestRawBody(
             "POST",

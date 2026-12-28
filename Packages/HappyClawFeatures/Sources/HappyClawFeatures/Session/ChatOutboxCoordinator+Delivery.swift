@@ -206,6 +206,7 @@ extension ChatOutboxCoordinator {
                 clientMessageId: id,
                 // Automatic replays must return to the outbox for a fresh deadline check.
                 retryTransientErrors: !automatic,
+                preparedAttachments: store.pendingOutgoing[id]?.preparedAttachments,
                 beforeAttachmentStep: { @MainActor in
                     guard isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
                         throw CancellationError()
@@ -225,6 +226,17 @@ extension ChatOutboxCoordinator {
                     guard definitiveOutcome, isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
                         return
                     }
+                    store.pendingOutgoing[id]?.chunkFinishInFlight = false
+                    store.pendingOutgoing[id]?.canAutoRetry = true
+                    guard store.persistPendingOutbox() else {
+                        throw CancellationError()
+                    }
+                },
+                onAttachmentsPrepared: { @MainActor prepared in
+                    guard isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
+                        throw CancellationError()
+                    }
+                    store.pendingOutgoing[id]?.preparedAttachments = prepared
                     store.pendingOutgoing[id]?.chunkFinishInFlight = false
                     store.pendingOutgoing[id]?.canAutoRetry = true
                     guard store.persistPendingOutbox() else {

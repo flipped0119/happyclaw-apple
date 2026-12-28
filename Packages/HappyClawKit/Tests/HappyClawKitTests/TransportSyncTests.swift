@@ -205,6 +205,10 @@ struct TransportSyncTests {
                 return try Self.reply(req, 200, #"{"file":{"name":"a.txt","path":"docs/a.txt","size":5}}"#)
             default:
                 #expect(req.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data") == true)
+                let bodyText = String(decoding: req.httpBody ?? Data(), as: UTF8.self)
+                #expect(bodyText.contains("name=\"path\"\r\n\r\ndocs\r\n"))
+                #expect(req.url?.query?.contains("agentId=s") == true)
+                #expect(req.url?.query?.contains("path=") != true)
                 #expect(status != 200)
                 return try Self.reply(req, 200, #"{"files":["a.txt"]}"#)
             }

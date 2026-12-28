@@ -160,6 +160,7 @@ public enum HCMessageOutboxStore {
         let draftClearedOnPersist: Bool?
         let hasDispatched: Bool?
         let chunkFinishInFlight: Bool?
+        let preparedAttachments: [PreparedMessageAttachment]?
     }
 
     private static func safeFileComponent(_ raw: String) -> String {
@@ -395,7 +396,8 @@ public enum HCMessageOutboxStore {
                         draftUpdatedAt: entry.draftUpdatedAt,
                         originWindow: nil,
                         draftClearedOnPersist: entry.draftClearedOnPersist ?? false,
-                        chunkFinishInFlight: entry.chunkFinishInFlight ?? false
+                        chunkFinishInFlight: entry.chunkFinishInFlight ?? false,
+                        preparedAttachments: entry.preparedAttachments
                     )
                 )
             }
@@ -578,7 +580,8 @@ public enum HCMessageOutboxStore {
                     quotedReply: item.quotedReply.map(PersistedQuote.init(from:)),
                     draftClearedOnPersist: item.draftClearedOnPersist ? true : nil,
                     hasDispatched: item.hasDispatched ? true : nil,
-                    chunkFinishInFlight: item.chunkFinishInFlight ? true : nil
+                    chunkFinishInFlight: item.chunkFinishInFlight ? true : nil,
+                    preparedAttachments: item.preparedAttachments
                 )
             )
         }

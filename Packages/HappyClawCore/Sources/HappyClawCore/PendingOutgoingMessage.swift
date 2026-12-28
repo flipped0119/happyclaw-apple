@@ -49,6 +49,9 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
     /// Persisted immediately before `/api/attachments/chunk/finish` leaves the device so an app crash
     /// or restart mid-finish never auto-replays a duplicate chunk upload under a fresh uploadId.
     public var chunkFinishInFlight: Bool = false
+    /// Dispatched attachment representation (ref vs inline) frozen before POST `/api/messages` so
+    /// retries with the same `clientMessageId` never change payload representation and trigger 409.
+    public var preparedAttachments: [PreparedMessageAttachment]? = nil
 
     public var hasAttachments: Bool {
         !attachments.isEmpty || !persistedAttachmentRefs.isEmpty
@@ -75,7 +78,8 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
         draftUpdatedAt: TimeInterval? = nil,
         originWindow: UUID? = nil,
         draftClearedOnPersist: Bool = false,
-        chunkFinishInFlight: Bool = false
+        chunkFinishInFlight: Bool = false,
+        preparedAttachments: [PreparedMessageAttachment]? = nil
     ) {
         self.id = id
         self.sessionKey = sessionKey
@@ -98,6 +102,7 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
         self.originWindow = originWindow
         self.draftClearedOnPersist = draftClearedOnPersist
         self.chunkFinishInFlight = chunkFinishInFlight
+        self.preparedAttachments = preparedAttachments
     }
 
     /// Finds an in-flight, already-dispatched pending message that matches an untagged (legacy,
@@ -138,9 +143,15 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
         self.error = error
     }
 
-    /// Promotes monotonic durable flags (`draftClearedOnPersist`, `hasDispatched`) when hydrating
-    /// from persisted storage; returns `true` iff any flag transitioned from `false` to `true`.
-    public mutating func promotePersistedFlags(draftCleared: Bool, dispatched: Bool) -> Bool {
+    /// Promotes monotonic durable flags (`draftClearedOnPersist`, `hasDispatched`, `chunkFinishInFlight`)
+    /// and frozen `preparedAttachments` when hydrating from persisted storage; returns `true` iff changed.
+    public mutating func promotePersistedFlags(
+        draftCleared: Bool,
+        dispatched: Bool,
+        chunkFinishInFlight incomingFinishInFlight: Bool = false,
+        incomingError: String? = nil,
+        preparedAttachments incomingPrepared: [PreparedMessageAttachment]? = nil
+    ) -> Bool {
         var changed = false
         if draftCleared && !draftClearedOnPersist {
             draftClearedOnPersist = true
@@ -148,6 +159,16 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
         }
         if dispatched && !hasDispatched {
             hasDispatched = true
+            changed = true
+        }
+        if incomingFinishInFlight && (!chunkFinishInFlight || canAutoRetry) {
+            chunkFinishInFlight = true
+            canAutoRetry = false
+            if let incomingError, !incomingError.isEmpty { error = incomingError }
+            changed = true
+        }
+        if preparedAttachments == nil, let incomingPrepared, !incomingPrepared.isEmpty {
+            preparedAttachments = incomingPrepared
             changed = true
         }
         return changed

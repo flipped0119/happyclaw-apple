@@ -622,7 +622,8 @@ struct TransportSyncTests {
             )
             #expect(savedBytes == nil && previewOnly == false)
 
-            // 6. Persisted chunkFinishInFlight survives app restart as non-auto-retryable (never auto-replays).
+            // 6. Persisted chunkFinishInFlight survives app restart as non-auto-retryable (never auto-replays),
+            // including when merging manifest over a stale retryable SQLite-hydrated entry.
             let outboxDir = URL.temporaryDirectory.appending(component: "chunk-finish-restart-\(UUID())")
             defer { try? FileManager.default.removeItem(at: outboxDir) }
             let inFlightChunk = PendingOutgoingMessage(
@@ -635,6 +636,61 @@ struct TransportSyncTests {
             #expect(restored.first?.id == "chunk-restart-1")
             #expect(restored.first?.canAutoRetry == false)
             #expect(restored.first?.chunkFinishInFlight == true)
+
+            var sqliteStale = PendingOutgoingMessage(
+                id: "chunk-restart-1", sessionKey: "w#agent:a", content: "big",
+                attachments: [], mode: .queue, timestamp: "2026-12-06T09:00:00Z",
+                createdAt: Date(), isSending: false, canAutoRetry: true, chunkFinishInFlight: false
+            )
+            let merged = sqliteStale.promotePersistedFlags(
+                draftCleared: false, dispatched: true,
+                chunkFinishInFlight: true, incomingError: "interrupted",
+                preparedAttachments: [.ref(.init(ref: "abc.png", mimeType: "image/png", name: "a.png", size: 3))]
+            )
+            #expect(merged)
+            #expect(sqliteStale.chunkFinishInFlight == true)
+            #expect(sqliteStale.canAutoRetry == false)
+            #expect(sqliteStale.preparedAttachments?.count == 1)
+
+            // 7. Outbox retry after lost /api/messages response reuses frozen preparedAttachments without re-uploading.
+            account.store.pendingOutgoing.removeAll()
+            let uploadCalls = LockedBox(0)
+            let messageCalls = LockedBox(0)
+            let retryBodies = LockedBox<[String]>([])
+            let retryHTTP = ClosureHTTPTransport { req in
+                let path = req.url?.path ?? ""
+                if path == "/api/attachments/upload" {
+                    let count = uploadCalls.withLock { n -> Int in n += 1; return n }
+                    if count == 1 {
+                        return (Data(#"{"ref":"0123456789abcdef.png","mimeType":"image/png","name":"a.png","size":3}"#.utf8),
+                                try #require(HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])))
+                    }
+                    return (Data("{}".utf8), try #require(HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: nil, headerFields: nil)))
+                }
+                if path == "/api/messages" {
+                    retryBodies.withLock { $0.append(String(decoding: req.httpBody ?? Data(), as: UTF8.self)) }
+                    let n = messageCalls.withLock { c -> Int in c += 1; return c }
+                    if n == 1 { throw URLError(.networkConnectionLost) }
+                    return (Data(#"{"messageId":"m","timestamp":"t","delivery":"started"}"#.utf8),
+                            try #require(HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])))
+                }
+                return (Data("{}".utf8), try #require(HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)))
+            }
+            account.store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "token", transport: retryHTTP)
+            let stableId = "stable-payload-retry"
+            account.store.pendingOutgoing[stableId] = PendingOutgoingMessage(
+                id: stableId, sessionKey: "w#agent:a", content: "hi",
+                attachments: [.init(data: "QUFB", mimeType: "image/png", fileName: "a.png")],
+                mode: .queue, timestamp: "2026-12-06T09:00:00Z", createdAt: Date(), isSending: false
+            )
+            let firstAttempt = await ChatOutboxCoordinator.forStore(account.store).deliverPendingMessage(stableId, automatic: true)
+            #expect(firstAttempt == false)
+            #expect(account.store.pendingOutgoing[stableId]?.preparedAttachments != nil)
+            let secondAttempt = await ChatOutboxCoordinator.forStore(account.store).deliverPendingMessage(stableId, automatic: true)
+            #expect(secondAttempt == true)
+            #expect(uploadCalls.value == 1)
+            #expect(retryBodies.value.count == 2)
+            #expect(retryBodies.value[0] == retryBodies.value[1])
         }
     }
 }
