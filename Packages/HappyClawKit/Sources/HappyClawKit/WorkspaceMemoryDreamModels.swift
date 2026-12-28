@@ -406,6 +406,7 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
     public let operations: [MemoryDreamPlannedOperation]
     public let droppedOperationsCount: Int
     public let hasMalformedOperations: Bool
+    public let hasOperationsField: Bool
 
     public init(
         id: String,
@@ -422,7 +423,8 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         undoneAt: String? = nil,
         operations: [MemoryDreamPlannedOperation] = [],
         droppedOperationsCount: Int = 0,
-        hasMalformedOperations: Bool = false
+        hasMalformedOperations: Bool = false,
+        hasOperationsField: Bool = true
     ) {
         self.id = id
         self.workspaceJid = workspaceJid
@@ -439,6 +441,7 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         self.operations = operations
         self.droppedOperationsCount = droppedOperationsCount
         self.hasMalformedOperations = hasMalformedOperations
+        self.hasOperationsField = hasOperationsField
     }
 
     enum CodingKeys: String, CodingKey {
@@ -469,6 +472,7 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
             ?? (try? c.decodeIfPresent(MemoryDreamUndoState.self, forKey: .undoStateSnake))
             ?? .none
         if c.contains(.operations), (try? c.decodeNil(forKey: .operations)) != true {
+            hasOperationsField = true
             if let decodedOperations = try? c.decode(ResilientArray<MemoryDreamPlannedOperation>.self, forKey: .operations) {
                 operations = decodedOperations.elements
                 droppedOperationsCount = decodedOperations.droppedCount
@@ -479,6 +483,7 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
                 hasMalformedOperations = true
             }
         } else {
+            hasOperationsField = false
             operations = []
             droppedOperationsCount = 0
             hasMalformedOperations = false

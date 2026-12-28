@@ -93,6 +93,11 @@ struct MemoryDreamMutationTests {
         let badRun = try #require(try await malformedContainer.runMemoryDream(workspaceJid: "web:w", dryRun: true).run)
         #expect(badRun.operations.isEmpty)
         #expect(badRun.hasMalformedOperations)
+        #expect(badRun.hasOperationsField)
+
+        let omittedDetails = client("POST", "run", #"{"skipped":false,"run":{"id":"p3","status":"dry_run"}}"#)
+        let sparseRun = try #require(try await omittedDetails.runMemoryDream(workspaceJid: "web:w", dryRun: true).run)
+        #expect(!sparseRun.hasOperationsField && sparseRun.stats == nil)
 
         for unacked in ["{}", #"{"success":false}"#, #"{"success":false,"config":{"enabled":true}}"#] {
             let api = client("PATCH", "config", unacked)

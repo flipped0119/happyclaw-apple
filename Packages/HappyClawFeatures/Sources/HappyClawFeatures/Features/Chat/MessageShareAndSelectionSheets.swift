@@ -292,10 +292,11 @@ extension HCShareableImageTransfer {
     @MainActor
     init(store: AppStore, chatJid: String, messageId: String, index: Int, attachment: MessageAttachment, suggestedName: String) {
         let scope = store.taskScope
+        let userEpoch = store.sharedData.messageCacheUserEpoch
         self.init(base64: attachment.data, mimeType: attachment.mimeType, suggestedName: suggestedName) { [weak store] in
-            guard let store, scope.isActive else { return nil }
+            guard let store, scope.isActive, store.sharedData.messageCacheUserEpoch == userEpoch else { return nil }
             return await loadOriginalAttachmentBytes(store: store, chatJid: chatJid, messageId: messageId,
-                                                     index: index, attachment: attachment)
+                                                     index: index, attachment: attachment, expectedUserEpoch: userEpoch)
         }
     }
 }

@@ -189,6 +189,12 @@ extension ChatOutboxCoordinator {
 
         struct OutboxDedupWindowExpiredError: Error {}
         let createdAt = pending.createdAt
+        let userEpoch = store.sharedData.messageCacheUserEpoch
+        func isSameDeliveryIdentity() -> Bool {
+            scope.isActive
+                && store.sharedData.messageCacheUserEpoch == userEpoch
+                && store.apiClient === client
+        }
         do {
             let response = try await client.sendMessage(
                 workspaceJid: wsJid,
@@ -199,13 +205,16 @@ extension ChatOutboxCoordinator {
                 clientMessageId: id,
                 // Automatic replays must return to the outbox for a fresh deadline check.
                 retryTransientErrors: !automatic,
-                beforeMessageDispatch: automatic ? { @MainActor in
-                    guard clock().timeIntervalSince(createdAt) < HCMessageOutboxStore.serverDedupWindow else {
+                beforeMessageDispatch: { @MainActor in
+                    guard isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
+                        throw CancellationError()
+                    }
+                    if automatic, clock().timeIntervalSince(createdAt) >= HCMessageOutboxStore.serverDedupWindow {
                         throw OutboxDedupWindowExpiredError()
                     }
-                } : nil
+                }
             )
-            guard scope.isActive else { return false }
+            guard isSameDeliveryIdentity() else { return false }
             acknowledgePendingMessage(id)
             if response.cleared == true {
                 store.markAuthoritativeMessageReconcile(for: key)
@@ -275,7 +284,7 @@ extension ChatOutboxCoordinator {
             }
             return true
         } catch {
-            guard scope.isActive else { return false }
+            guard isSameDeliveryIdentity() else { return false }
             if case HappyClawAPIError.unauthorized = error {
                 if store.pendingOutgoing[id] != nil {
                     store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: true, error: "登录会话已过期，重新登录后将自动补发。")

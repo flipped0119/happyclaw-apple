@@ -554,14 +554,20 @@ struct AttachmentBitmapView: View {
 
 @MainActor
 func loadOriginalAttachmentBytes(store: AppStore, chatJid: String, messageId: String, index: Int,
-                                 attachment: MessageAttachment) async -> Data? {
+                                 attachment: MessageAttachment, expectedUserEpoch: UInt64? = nil) async -> Data? {
     if let account = store.accountSession {
         return await account.loadOriginalAttachmentBytes(
-            chatJid: chatJid, messageId: messageId, index: index, attachment: attachment
+            chatJid: chatJid, messageId: messageId, index: index, attachment: attachment,
+            expectedUserEpoch: expectedUserEpoch
         )
     }
-    guard attachment.hasOriginal == true, store.taskScope.isActive, !Task.isCancelled else { return nil }
-    return await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: index)
+    let userEpoch = expectedUserEpoch ?? store.sharedData.messageCacheUserEpoch
+    guard attachment.hasOriginal == true, store.taskScope.isActive, !Task.isCancelled,
+          store.sharedData.messageCacheUserEpoch == userEpoch else { return nil }
+    let bytes = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: index)
+    guard store.taskScope.isActive, !Task.isCancelled,
+          store.sharedData.messageCacheUserEpoch == userEpoch else { return nil }
+    return bytes
 }
 
 /// Saves a message attachment once per (message, index): the original when it exists (already

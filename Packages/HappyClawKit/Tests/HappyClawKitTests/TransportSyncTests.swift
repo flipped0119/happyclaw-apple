@@ -376,5 +376,25 @@ struct TransportSyncTests {
         let paths = await trace.requests.compactMap { $0.url?.path }
         #expect(!paths.contains("/api/messages"))
         #expect(paths.last == "/api/attachments/chunk/finish")
+
+        // 503 on /chunk/finish must surface a non-retryable error so outbox never re-uploads under a new uploadId.
+        let ambiguousAPI = try client { req in
+            switch req.url?.lastPathComponent {
+            case "chunk":
+                let offset = Int(req.value(forHTTPHeaderField: "X-Offset") ?? "0") ?? 0
+                return try Self.reply(req, 200, #"{"size":\#(offset + (req.httpBody?.count ?? 0))}"#)
+            default:
+                return try Self.reply(req, 503, #"{"error":"unavailable"}"#)
+            }
+        }
+        do {
+            _ = try await ambiguousAPI.sendMessage(
+                workspaceJid: "w", sessionId: "s", content: "hi",
+                attachments: [.init(data: largeData.base64EncodedString(), mimeType: "image/png")]
+            )
+            Issue.record("Expected non-retryable error on ambiguous /chunk/finish")
+        } catch {
+            #expect(!HappyClawAPIClient.isRetryableSendError(error))
+        }
     }
 }

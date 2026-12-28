@@ -1,4 +1,5 @@
 import Foundation
+import HappyClawChatUI
 import HappyClawCore
 @testable import HappyClawFeatures
 import HappyClawKit
@@ -533,6 +534,51 @@ struct TransportSyncTests {
             #expect(delivered == false)
             #expect(messagePosted.value == false)
             #expect(account.store.pendingOutgoing[pendingId]?.canAutoRetry == false)
+
+            // 3. Manual send whose user ID changes during attachment upload must abort before POST /api/messages.
+            account.store.pendingOutgoing.removeAll()
+            let manualStarted = AsyncStream<Void>.makeStream()
+            let manualRelease = AsyncStream<Void>.makeStream()
+            let manualPosted = LockedBox(false)
+            let manualHTTP = ClosureHTTPTransport { req in
+                let path = req.url?.path ?? ""
+                if path == "/api/attachments/upload" {
+                    manualStarted.continuation.finish()
+                    for await _ in manualRelease.stream {}
+                    return (Data(#"{"ref":"0123456789abcdef.png","mimeType":"image/png","name":"a.png","size":3}"#.utf8),
+                            try #require(HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])))
+                }
+                if path == "/api/messages" { manualPosted.withLock { $0 = true } }
+                return (Data(#"{"messageId":"m","timestamp":"t","delivery":"started"}"#.utf8),
+                        try #require(HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])))
+            }
+            account.store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "token", transport: manualHTTP)
+            let manualId = "manual-identity-fence-msg"
+            account.store.pendingOutgoing[manualId] = PendingOutgoingMessage(
+                id: manualId, sessionKey: "w#agent:a", content: "hi",
+                attachments: [.init(data: "QUFB", mimeType: "image/png", fileName: "a.png")],
+                mode: .queue, timestamp: "2026-12-06T09:00:00Z", createdAt: Date(), isSending: false
+            )
+            let manualTask = Task {
+                await ChatOutboxCoordinator.forStore(account.store).deliverPendingMessage(manualId, automatic: false)
+            }
+            for await _ in manualStarted.stream {}
+            account.store.reconcileAuthenticatedAccountUser(UserPublic(id: "u3", username: "alice"))
+            manualRelease.continuation.finish()
+            let manualDelivered = await manualTask.value
+            #expect(manualDelivered == false)
+            #expect(manualPosted.value == false)
+
+            // 4. Deferred HCShareableImageTransfer rejects export if user ID changed after construction.
+            let transfer = HCShareableImageTransfer(
+                store: account.store, chatJid: "w", messageId: "m", index: 0,
+                attachment: MessageAttachment(data: "", hasOriginal: true, ref: "old.jpg"),
+                suggestedName: "photo"
+            )
+            account.store.reconcileAuthenticatedAccountUser(UserPublic(id: "u4", username: "alice"))
+            await #expect(throws: HCShareableImageTransfer.ExportError.self) {
+                _ = try await transfer.exportDataOrThrow()
+            }
         }
     }
 }

@@ -61,6 +61,7 @@ extension AccountSession {
     }
 
     func handleWebSocketSequenceGap() {
+        store.sharedData.streamSnapshotFenceBySessionKey.removeAll()
         invalidateStreamSnapshotCompleteness()
         requestVisibleMissingSnapshotsIfNeeded()
     }
@@ -109,16 +110,18 @@ extension AccountSession {
     }
 
     func loadOriginalAttachmentBytes(
-        chatJid: String, messageId: String, index: Int, attachment: MessageAttachment
+        chatJid: String, messageId: String, index: Int, attachment: MessageAttachment,
+        expectedUserEpoch: UInt64? = nil
     ) async -> Data? {
         let scope = taskScope
-        let userEpoch = store.sharedData.messageCacheUserEpoch
+        let userEpoch = expectedUserEpoch ?? store.sharedData.messageCacheUserEpoch
         let initialClient = apiClient
         func isSameIdentity() -> Bool {
             !isClosed && scope.isActive && !Task.isCancelled
                 && store.sharedData.messageCacheUserEpoch == userEpoch
                 && apiClient === initialClient
         }
+        guard isSameIdentity() else { return nil }
         if let ref = attachment.ref {
             do {
                 let bytes = try await fetchAttachmentRefCached(ref)
@@ -315,6 +318,7 @@ extension AccountSession {
         defer { if accessed { fileURL.stopAccessingSecurityScopedResource() } }
 
         var uploadError: (any Error)?
+        var uploadCompleted = false
         let scopedTask = taskScope.spawn { [weak self] in
             do {
                 let size = try await OffMainWork.run(priority: .userInitiated) {
@@ -340,6 +344,7 @@ extension AccountSession {
                     targetPath: targetPath, fileURL: fileURL, filename: filename,
                     mimeType: mimeType, maxBytes: limit, beforeStep: verifyIdentity
                 )
+                uploadCompleted = true
             } catch {
                 uploadError = error
             }
@@ -350,5 +355,9 @@ extension AccountSession {
             scopedTask.cancel()
         }
         if let uploadError { throw uploadError }
+        guard uploadCompleted, !Task.isCancelled, !isClosed, taskScope.isActive,
+              apiClient === client, store.sharedData.messageCacheUserEpoch == userEpoch else {
+            throw CancellationError()
+        }
     }
 }

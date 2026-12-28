@@ -41,6 +41,7 @@ final class WorkspaceMemoryScreenModel {
     private weak var dreamAccount: AccountSession?
     private var writesDenied = false
     private var dreamStatusStaleAfterMutation = false
+    private var serverConfirmedRunning = false
     @ObservationIgnored private var mutationID: UUID?
 
     var canWriteDream: Bool {
@@ -49,7 +50,7 @@ final class WorkspaceMemoryScreenModel {
     }
 
     var isDreamRunning: Bool {
-        dreamStatus?.effectiveStatus == .running
+        serverConfirmedRunning || dreamStatus?.effectiveStatus == .running
     }
 
     var latestUndoableRun: MemoryDreamRunRecord? {
@@ -69,6 +70,7 @@ final class WorkspaceMemoryScreenModel {
         dreamAccount = nil
         writesDenied = false
         dreamStatusStaleAfterMutation = false
+        serverConfirmedRunning = false
         dreamActionError = nil
         dreamActionNotice = nil
         dryRunPreview = nil
@@ -160,6 +162,7 @@ final class WorkspaceMemoryScreenModel {
             dreamAccount = account
             dreamStatus = fetched
             dreamStatusStaleAfterMutation = false
+            serverConfirmedRunning = false
             dreamUnavailable = (fetched == nil)
         } catch is CancellationError {
             return
@@ -291,6 +294,7 @@ final class WorkspaceMemoryScreenModel {
                         await loadDreamStatus(for: account, workspaceJid: jid, force: true)
                         return
                     case .running:
+                        serverConfirmedRunning = true
                         dreamActionNotice = run.summary ?? "整理任务正在后台运行，请稍后刷新查看结果"
                         await loadDreamStatus(for: account, workspaceJid: jid, force: true)
                         return
@@ -326,7 +330,9 @@ final class WorkspaceMemoryScreenModel {
                 dreamActionError = "该批次已无法撤回"
                 await loadDreamStatus(for: account, workspaceJid: jid, force: true)
             case .alreadyRunning:
+                serverConfirmedRunning = true
                 dreamActionError = "已有整理任务在运行，请稍后重试"
+                await loadDreamStatus(for: account, workspaceJid: jid, force: true)
             case .modelUnavailable:
                 dreamActionError = "整理模型不可用，请在 Web 中检查模型配置"
             case .serverError(let message):

@@ -11,8 +11,11 @@ struct MemoryAutoDreamPreviewSheet: View {
         let proposedCount = result.run?.stats?.proposed ?? 0
         let droppedCount = result.run?.droppedOperationsCount ?? 0
         let hasMalformed = result.run?.hasMalformedOperations == true
+        let missingDryRunDetails = result.run?.status == .dryRun
+            && result.run?.hasOperationsField == false
+            && result.run?.stats == nil
         let totalExpected = max(operations.count + droppedCount, proposedCount)
-        let isIncompletePreview = hasMalformed || droppedCount > 0 || proposedCount > operations.count
+        let isIncompletePreview = hasMalformed || missingDryRunDetails || droppedCount > 0 || proposedCount > operations.count
         NavigationStack {
             List {
                 Section("预览摘要") {

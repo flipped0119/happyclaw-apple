@@ -228,8 +228,18 @@ extension HappyClawAPIClient {
         let body = try JSONEncoder().encode(
             FinishUpload(uploadId: id, size: data.count, filename: filename ?? "attachment", mimeType: mimeType)
         )
-        return try await postChunkRoute(path: "/api/attachments/chunk/finish", bodyData: body,
-                                        headers: ["Content-Type": "application/json"], allowHTMLFallback: false)
+        do {
+            return try await postChunkRoute(path: "/api/attachments/chunk/finish", bodyData: body,
+                                            headers: ["Content-Type": "application/json"], allowHTMLFallback: false)
+        } catch where HappyClawAPIClient.isRetryableSendError(error) {
+            // A transport timeout or 502/503/504 after `/chunk/finish` leaves commit state ambiguous;
+            // surface a non-retryable error so outbox auto-replay never re-uploads under a new uploadId.
+            throw HappyClawAPIError.serverError(
+                status: 500,
+                message: "附件上传完成状态未确认，请稍后确认历史记录后再重试",
+                code: "AMBIGUOUS_CHUNK_FINISH"
+            )
+        }
     }
 
     public func uploadAttachmentBinary(data: Data, filename: String? = nil, mimeType: String) async throws -> UploadedAttachmentRef {

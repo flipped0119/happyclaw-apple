@@ -802,16 +802,22 @@ extension WorkItemDetailAndDreamTests {
         #expect(model.isDreamRunning)
         #expect(model.latestUndoableRun == nil)
 
-        // Running result from runDreamNow must NOT report "本次没有记忆变更".
+        // Running result followed by failed status GET must retain running lock until authoritative refresh succeeds.
+        let failAfterRun = LockedBox(false)
         transport.statusBodyHandler = { request in
             if request.url?.path.hasSuffix("/run") == true {
+                failAfterRun.withLock { $0 = true }
                 return (200, #"{"skipped":false,"run":{"id":"r-pending","status":"running"}}"#)
             }
-            return (200, #"{"workspaceJid":"w","runs":[]}"#)
+            if failAfterRun.value { return (500, #"{"error":"boom"}"#) }
+            return (200, #"{"workspaceJid":"w","runs":[{"id":"r1","status":"changed","undoState":"available"}]}"#)
         }
         await model.loadDreamStatus(for: account, workspaceJid: "w", force: true)
+        #expect(!model.isDreamRunning)
         await model.runDreamNow(for: account, workspaceJid: "w")
         #expect(model.dreamActionNotice?.contains("后台运行") == true)
+        #expect(model.isDreamRunning)
+        #expect(model.latestUndoableRun == nil)
         await account.close(reason: .cancelled).value
     }
 }
