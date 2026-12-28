@@ -527,13 +527,15 @@ extension WorkspaceSidebarPrefsAndProjectionTests {
                 return StubHTTPTransport.response(for: request, body: "{}")
             }
             try installIconClient(account, transport: transport)
-            // Capture revisions BEFORE a newer icon edit confirms; stale refresh must preserve 🚀.
-            let staleRevs = account.captureWorkspaceIconRevisions()
+            // Refresh started AFTER optimistic PATCH began (while PATCH is still in flight) must also preserve 🚀 once PATCH confirms.
+            let editTask = Task { await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🚀") }
+            for await _ in patchStarted.stream {}
+            let inFlightRefreshRevs = account.captureWorkspaceIconRevisions()
             patchRelease.continuation.finish()
-            let confirmed = await account.updateWorkspaceIcon(jid: "w", iconEmoji: "🚀")
+            let confirmed = await editTask.value
             #expect((try? confirmed.get()) == "🚀")
             let staleFetched = [WorkspaceGroup(jid: "w", name: "W", folder: "f", iconEmoji: "🌱")]
-            let reconciled = account.reconcileRefreshedWorkspaces(staleFetched, sinceIconRevisions: staleRevs)
+            let reconciled = account.reconcileRefreshedWorkspaces(staleFetched, sinceIconRevisions: inFlightRefreshRevs)
             #expect(reconciled.first?.iconEmoji == "🚀")
 
             // Stalled PATCH launched via taskScope.spawn cancels immediately when account closes.

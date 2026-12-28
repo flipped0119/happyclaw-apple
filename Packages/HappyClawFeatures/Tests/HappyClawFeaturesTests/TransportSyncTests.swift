@@ -37,6 +37,9 @@ private actor SessionWire: EventTransportConnection {
         } else if url.path == "/api/attachments/guest.jpg" {
             status = 404
             body = #"{"error":"Unknown ref"}"#
+        } else if url.path == "/api/attachments/empty.jpg" {
+            status = 200
+            body = ""
         } else if url.path == "/api/groups/w/messages/m/attachments/2/original" {
             status = 200
             headers["Content-Type"] = "image/jpeg"
@@ -247,8 +250,18 @@ struct TransportSyncTests {
                 chatJid: "w", messageId: "m", attachmentIndex: 2
             )
             #expect(bytes == Data("original".utf8))
+            // Empty 200 ref response also falls back to message-original when hasOriginal == true.
+            let emptyItem = MessageAttachment(data: "", hasOriginal: true, ref: "empty.jpg")
+            let emptyFallbackBytes = await AttachmentBitmapView.loadRefOnlyThumbnailBytes(
+                attachment: emptyItem, account: account, store: account.store,
+                chatJid: "w", messageId: "m", attachmentIndex: 2
+            )
+            #expect(emptyFallbackBytes == Data("original".utf8))
             let paths = await wire.requests.compactMap { $0.url?.path }.filter { $0.contains("/attachments/") }
-            #expect(paths == ["/api/attachments/guest.jpg", "/api/groups/w/messages/m/attachments/2/original"])
+            #expect(paths == [
+                "/api/attachments/guest.jpg", "/api/groups/w/messages/m/attachments/2/original",
+                "/api/attachments/empty.jpg", "/api/groups/w/messages/m/attachments/2/original"
+            ])
         }
     }
 
@@ -268,6 +281,7 @@ struct TransportSyncTests {
             let setRaw = try #require(await controls.next())
             let setFrame = try JSONDecoder().decode([String: String].self, from: Data(setRaw.utf8))
             #expect(setFrame == ["type": "set_active_chat", "chatJid": bgKey])
+            await account.syncChatSelection()?.value
 
             // active_runs arrives AFTER B was selected -> must immediately request B's snapshot.
             let run = ActiveRunEntry(chatJid: bgKey, runId: "run-1", startedAt: "2026-12-06T09:00:00Z")
@@ -348,19 +362,99 @@ struct TransportSyncTests {
             let gapSnapFrame = try JSONDecoder().decode([String: String].self, from: Data(gapSnapRaw.utf8))
             #expect(gapSnapFrame == ["type": "request_stream_snapshot", "chatJid": keyA])
             #expect(account.store.sharedData.streamSnapshotRequestedAtBySessionKey[keyA] != nil)
+            // Settle A's gap snapshot before testing multi-window recovery.
+            await account.activeEventRouter.consume(socketFrame: .init(
+                event: .streamSnapshot(chatJid: keyA, runId: "run-a", snapshot: .init(partialText: "ok2"))
+            ))
 
             // Open second window showing B, then disconnect window B -> transportChatJid must fall back to A.
             let env = try #require(account.store.appEnvironment)
             let sceneB = env.makeSceneSession()
             await sceneB.selectSession(workspaceJid: "w", sessionId: "b", loadContent: false)
             _ = try #require(await controls.next()) // set_active_chat w#agent:b
+            await account.syncChatSelection()?.value
             #expect(account.transportChatJid == keyB)
+
+            // Multi-window sequence gap with both A and B visible and running requests snapshots for BOTH windows.
+            let runB = ActiveRunEntry(chatJid: keyB, runId: "run-b", startedAt: "2026-12-06T09:00:00Z")
+            await account.activeEventRouter.consume(socketFrame: .init(
+                event: .activeRunSnapshot(runs: [runA, runB], queuedChatJids: [], usageLimitWaits: [])
+            ))
+            // Drain initial B snapshot request; then clear pending on both to test multi-window gap recovery.
+            _ = try #require(await controls.next())
+            account.store.sharedData.pendingStreamSnapshotSessionKeys.removeAll()
+            account.store.sharedData.streamSnapshotRequestedAtBySessionKey.removeAll()
+            account.store.eventRouterDidDetectGap(.sequenceJump)
+            var recoveredTargets = Set<String>()
+            for _ in 0..<2 {
+                let raw = try #require(await controls.next())
+                let frame = try JSONDecoder().decode([String: String].self, from: Data(raw.utf8))
+                if frame["type"] == "request_stream_snapshot", let jid = frame["chatJid"] {
+                    recoveredTargets.insert(jid)
+                }
+            }
+            #expect(recoveredTargets == [keyA, keyB])
+
+            // Overlapping snapshot request preserves the earliest request timestamp fence.
+            let earliestFence = try #require(account.store.sharedData.streamSnapshotRequestedAtBySessionKey[keyB])
+            await account.requestActiveChatSnapshotIfNeeded()?.value
+            _ = try #require(await controls.next()) // overlapping request_stream_snapshot for B
+            #expect(account.store.sharedData.streamSnapshotRequestedAtBySessionKey[keyB] == earliestFence)
+
             sceneB.disconnect()
             let fallbackRaw = try #require(await controls.next())
             let fallbackFrame = try JSONDecoder().decode([String: String].self, from: Data(fallbackRaw.utf8))
             #expect(fallbackFrame == ["type": "set_active_chat", "chatJid": keyA])
             #expect(account.transportChatJid == keyA)
+
+            // A disconnected scene applying a stale selection must not recreate registry state or reclaim transportChatJid.
+            _ = sceneB.applySessionSelection(workspaceJid: "w", sessionId: "b", switchToChat: false)
+            #expect(account.transportChatJid == keyA)
+            #expect(!env.sceneRegistry.visibleSessionKeys.contains(keyB))
             await socket.disconnect()
+        }
+    }
+
+    @Test func interruptedRetryAbortsWhenAccountUserIdChangesMidFetch() async throws {
+        try await withAccount { account, scene, _ in
+            let started = AsyncStream<Void>.makeStream()
+            let release = AsyncStream<Void>.makeStream()
+            let slowHTTP = ClosureHTTPTransport { req in
+                if req.url?.path.contains("/api/attachments/") == true {
+                    started.continuation.finish()
+                    for await _ in release.stream {}
+                    return (Data("ref-bytes".utf8), try #require(HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)))
+                }
+                return (Data("{}".utf8), try #require(HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)))
+            }
+            let url = try #require(URL(string: "https://test.example"))
+            account.store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "token", transport: slowHTTP)
+            account.store.reconcileAuthenticatedAccountUser(UserPublic(id: "user-old", username: "alice"))
+            account.store.workspaces = [WorkspaceGroup(jid: "w", name: "Home", folder: "main", isHome: true, isMyHome: true)]
+            account.store.sessionsByWorkspace["w"] = [SessionInfo(id: "a", name: "a", status: "idle", createdAt: "2026-12-06T01:00:00Z")]
+            await scene.selectSession(workspaceJid: "w", sessionId: "a", loadContent: false)
+            let key = "w#agent:a"
+            let userMsg = ChatMessage(
+                id: "u1", chatJid: key, sender: "me", senderName: "Me", content: "secret-from-old-user",
+                timestamp: "2026-12-06T09:00:00Z", isFromMe: false,
+                attachments: [MessageAttachment(data: "QUFB", mimeType: "image/png", ref: "secret.png")]
+            )
+            let sysMsg = ChatMessage(
+                id: "s1", chatJid: key, sender: "bot", senderName: "Bot", content: "query_interrupted",
+                timestamp: "2026-12-06T09:00:01Z", isFromMe: true
+            )
+            account.store.messagesBySessionKey[key] = [userMsg, sysMsg]
+            let retryTask = Task {
+                await account.store.retryInterruptedReply(sysMsg)
+            }
+            for await _ in started.stream {}
+            // Same username recreated with a new user ID while ref fetch is suspended.
+            account.store.reconcileAuthenticatedAccountUser(UserPublic(id: "user-new", username: "alice"))
+            release.continuation.finish()
+            await retryTask.value
+            // Must neither enqueue old user's message nor recover old user's text into new user's draft.
+            #expect(account.store.pendingOutgoing.isEmpty)
+            #expect(account.store.sharedData.draftsBySessionKey.isEmpty)
         }
     }
 }

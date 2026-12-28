@@ -357,20 +357,37 @@ public final class ChatOutboxCoordinator {
                 store.sendingSessionKeys.remove(key)
             }
         }
+        let userEpoch = store.sharedData.messageCacheUserEpoch
+        let initialClient = store.apiClient
+        func isSameIdentity() -> Bool {
+            scope.isActive && store.sharedData.messageCacheUserEpoch == userEpoch && store.apiClient === initialClient
+        }
         do {
             var attachments: [OutgoingImageAttachment] = []
             for (index, attachment) in (userMessage.attachments ?? []).enumerated() where attachment.isImage {
                 let data: String
                 if let ref = attachment.ref, !ref.isEmpty {
-                    if let account = store.accountSession,
-                       let fetched = try? await account.fetchAttachmentRefCached(ref),
-                       !fetched.isEmpty {
-                        guard scope.isActive else { return }
+                    let fetched: Data?
+                    if let account = store.accountSession {
+                        do {
+                            let bytes = try await account.fetchAttachmentRefCached(ref)
+                            fetched = bytes.isEmpty ? nil : bytes
+                        } catch is CancellationError {
+                            guard isSameIdentity() else { return }
+                            fetched = nil
+                        } catch {
+                            fetched = nil
+                        }
+                    } else {
+                        fetched = nil
+                    }
+                    guard isSameIdentity() else { return }
+                    if let fetched {
                         data = fetched.base64EncodedString()
                     } else if attachment.hasOriginal == true {
-                        guard let client = store.apiClient else { throw HappyClawAPIError.unauthorized }
+                        guard let client = initialClient else { throw HappyClawAPIError.unauthorized }
                         let original = try await client.fetchOriginalAttachment(chatJid: key, messageId: userMessage.id, index: index)
-                        guard scope.isActive else { return }
+                        guard isSameIdentity() else { return }
                         data = original.base64EncodedString()
                     } else if !attachment.data.isEmpty {
                         data = attachment.data
@@ -378,15 +395,16 @@ public final class ChatOutboxCoordinator {
                         throw HappyClawAPIError.serverError(status: 404, message: "附件原图不可用", code: nil)
                     }
                 } else if attachment.hasOriginal == true {
-                    guard let client = store.apiClient else { throw HappyClawAPIError.unauthorized }
+                    guard let client = initialClient else { throw HappyClawAPIError.unauthorized }
                     let original = try await client.fetchOriginalAttachment(chatJid: key, messageId: userMessage.id, index: index)
-                    guard scope.isActive else { return }
+                    guard isSameIdentity() else { return }
                     data = original.base64EncodedString()
                 } else {
                     data = attachment.data
                 }
                 attachments.append(OutgoingImageAttachment(data: data, mimeType: attachment.mimeType ?? "image/jpeg", fileName: attachment.name))
             }
+            guard isSameIdentity() else { return }
             let currentTime = store.now()
             let pending = PendingOutgoingMessage(id: UUID().uuidString.lowercased(), sessionKey: key,
                 content: userMessage.content, attachments: attachments, mode: .queue,
@@ -394,7 +412,7 @@ public final class ChatOutboxCoordinator {
             store.sendingSessionKeys.remove(key)
             _ = await enqueueOutgoing(pending)
         } catch {
-            guard scope.isActive else { return }
+            guard isSameIdentity() else { return }
             ComposerDraftRecoveryCoordinator.recoverMessageToTargetDraft(
                 store: store, sessionKey: key, draftText: userMessage.content, content: userMessage.content
             )

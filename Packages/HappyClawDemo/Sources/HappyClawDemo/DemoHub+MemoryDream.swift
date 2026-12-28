@@ -69,10 +69,26 @@ extension DemoHub {
                 workspaceJid: jid, config: status.config, state: status.state, metrics: status.metrics,
                 runs: status.runs.map { $0.id == run.id ? undone : $0 }
             )
-            if var memories = state.memoriesByWorkspace[jid] {
-                memories.removeAll { $0.id == "dream-\(run.id)" }
-                state.memoriesByWorkspace[jid] = memories
+            var memories = state.memoriesByWorkspace[jid] ?? HappyClawFixtures.memories
+            let createdID = "dream-\(run.id)"
+            if memories.contains(where: { $0.id == createdID }) {
+                memories.removeAll { $0.id == createdID }
+            } else if run.id == "demo-dream-run-1" {
+                let restoredID = "restored-\(run.id)"
+                if !memories.contains(where: { $0.id == restoredID }) {
+                    memories.insert(
+                        WorkspaceMemoryItem(
+                            id: restoredID,
+                            kind: .fact,
+                            title: "合并前架构事实（已恢复）",
+                            content: "自动整理合并前保留的原始架构事实记录。",
+                            updatedAt: isoNow()
+                        ),
+                        at: 0
+                    )
+                }
             }
+            state.memoriesByWorkspace[jid] = memories
             let count = run.stats.map { $0.created + $0.updated + $0.superseded + $0.forgotten } ?? 0
             return encodableOK(url, MemoryDreamUndoResult(run: undone, restoredCount: max(1, count)))
         }

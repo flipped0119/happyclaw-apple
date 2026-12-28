@@ -74,11 +74,13 @@ private struct DreamConfigPatch: Decodable {
 }
 
 private struct DreamConfigPatchResponse: Decodable {
+    let success: Bool?
     let patch: DreamConfigPatch
-    enum CodingKeys: CodingKey { case config }
+    enum CodingKeys: CodingKey { case success, config }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        success = try? c.decodeIfPresent(Bool.self, forKey: .success)
         patch = try c.decodeIfPresent(DreamConfigPatch.self, forKey: .config) ?? DreamConfigPatch(from: decoder)
     }
 }
@@ -130,6 +132,9 @@ public extension HappyClawAPIClient {
             "PATCH", path: "/api/memory/workspaces/\(encodePathSegment(workspaceJid))/dream/config",
             body: Patch(enabled: enabled, mode: mode)
         )
+        guard response.success != false else {
+            throw HappyClawAPIError.serverError(status: 200, message: "服务器拒绝了自动整理配置更新", code: nil)
+        }
         let acknowledgedEnabled = enabled == nil || response.patch.enabled != nil
         let acknowledgedMode = mode == nil || response.patch.mode != nil
         let hasAnyField = response.patch.enabled != nil || response.patch.mode != nil

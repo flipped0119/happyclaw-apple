@@ -34,7 +34,7 @@ extension AccountSession {
 
     func handleWebSocketSequenceGap() {
         invalidateStreamSnapshotCompleteness()
-        requestActiveChatSnapshotIfNeeded()
+        requestVisibleMissingSnapshotsIfNeeded()
     }
 
     func invalidateStreamSnapshotCompleteness() {
@@ -52,8 +52,8 @@ extension AccountSession {
                 store.sharedData.pendingStreamSnapshotSessionKeys.insert(run.chatJid)
             }
         }
-        // Reevaluate the already-selected chat in case selection happened before `active_runs` arrived.
-        requestActiveChatSnapshotIfNeeded()
+        // Reevaluate every visible chat (not only the last selected window) in case selection preceded `active_runs`.
+        requestVisibleMissingSnapshotsIfNeeded()
     }
 
     func selectTransportChat(_ jid: String?) {
@@ -74,20 +74,44 @@ extension AccountSession {
     }
 
     @discardableResult
+    func requestVisibleMissingSnapshotsIfNeeded() -> Task<Void, Never>? {
+        guard !isClosed, let socket = wsClient else { return nil }
+        var targets = store.appEnvironment?.sceneRegistry.visibleSessionKeys ?? []
+        if let active = transportChatJid { targets.insert(active) }
+        guard !targets.isEmpty else { return nil }
+        let ordered = targets.sorted()
+        return taskScope.spawnKeyed("visible-chat-snapshots") { [weak self] in
+            guard let self, !Task.isCancelled, self.wsClient === socket else { return }
+            for jid in ordered {
+                guard !Task.isCancelled, self.wsClient === socket else { return }
+                await self.requestStreamSnapshotIfNeeded(for: jid, on: socket)
+            }
+        }
+    }
+
+    @discardableResult
     func requestActiveChatSnapshotIfNeeded() -> Task<Void, Never>? {
         guard !isClosed, let socket = wsClient, let jid = transportChatJid else { return nil }
         return taskScope.spawnKeyed("active-chat-snapshot") { [weak self] in
-            guard let self, !Task.isCancelled, self.wsClient === socket, self.transportChatJid == jid,
-                  !self.store.sharedData.interruptedSessionKeys.contains(jid) else { return }
-            let needsSnapshot = self.store.sharedData.pendingStreamSnapshotSessionKeys.contains(jid)
-                || !self.store.sharedData.streamingSessionKeys.contains(jid)
-            guard needsSnapshot else { return }
-            let address = SessionAddress.split(jid)
-            if self.store.activeRunIdBySessionKey[jid] != nil || self.store.runnerStates[jid] == "running"
-                || self.store.isSessionRunning(workspaceJid: address.workspaceJid, sessionId: address.sessionId ?? "") {
+            guard let self, !Task.isCancelled, self.wsClient === socket, self.transportChatJid == jid else { return }
+            await self.requestStreamSnapshotIfNeeded(for: jid, on: socket)
+        }
+    }
+
+    private func requestStreamSnapshotIfNeeded(for jid: String, on socket: HappyClawWebSocketClient) async {
+        guard !self.store.sharedData.interruptedSessionKeys.contains(jid) else { return }
+        let needsSnapshot = self.store.sharedData.pendingStreamSnapshotSessionKeys.contains(jid)
+            || !self.store.sharedData.streamingSessionKeys.contains(jid)
+        guard needsSnapshot else { return }
+        let address = SessionAddress.split(jid)
+        if self.store.activeRunIdBySessionKey[jid] != nil || self.store.runnerStates[jid] == "running"
+            || self.store.isSessionRunning(workspaceJid: address.workspaceJid, sessionId: address.sessionId ?? "") {
+            // Preserve the earliest outstanding request fence so overlapping requests cannot
+            // evaluate an earlier response against a newer timestamp and clobber live updates.
+            if self.store.sharedData.streamSnapshotRequestedAtBySessionKey[jid] == nil {
                 self.store.sharedData.streamSnapshotRequestedAtBySessionKey[jid] = self.store.now()
-                await socket.requestStreamSnapshot(chatJid: jid)
             }
+            await socket.requestStreamSnapshot(chatJid: jid)
         }
     }
 

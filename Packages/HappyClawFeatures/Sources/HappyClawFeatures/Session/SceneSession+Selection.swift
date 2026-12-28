@@ -52,7 +52,9 @@ extension SceneSession {
         selectedWorkspaceJid = workspaceJid
         selectedSessionId = sessionId
         isApplyingSelectionBatch = false
-        environment.sceneRegistry.updateVisibleSession(scene: id, sessionKey: activeSessionKey, isMainWindow: isMainWindow)
+        if !isDisconnected {
+            environment.sceneRegistry.updateVisibleSession(scene: id, sessionKey: activeSessionKey, isMainWindow: isMainWindow)
+        }
         expandedWorkspaces.insert(workspaceJid)
         if persistDefaults, backing.persistsSessionState {
             // Persisted as account-scoped "most recently active window" (last-writer-wins) state:
@@ -66,7 +68,9 @@ extension SceneSession {
         }
 
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
-        accountSession?.selectTransportChat(sessionId.isEmpty ? workspaceJid : key)
+        if !isDisconnected {
+            accountSession?.selectTransportChat(sessionId.isEmpty ? workspaceJid : key)
+        }
         let viewedAt = environment.now()
         backing.sharedData.systemUnreadCompletedAt.removeValue(forKey: key)
         if backing.sharedData.systemRunFailures[key] == true {

@@ -160,20 +160,23 @@ extension HappyClawAPIClient {
     }
 
     private static func readBoundedFile(_ url: URL, maxBytes: Int?) throws -> Data {
+        if let maxBytes, maxBytes < 0 {
+            throw HappyClawAPIError.validationFailed("Invalid upload byte limit")
+        }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         if let maxBytes {
             var data = Data()
             let readChunkSize = 512 * 1024
             while true {
-                let remaining = (maxBytes + 1) - data.count
-                guard remaining > 0 else { break }
-                let piece = try handle.read(upToCount: min(readChunkSize, remaining)) ?? Data()
+                let remaining = maxBytes - data.count
+                let toRead = remaining == 0 ? 1 : min(readChunkSize, remaining)
+                let piece = try handle.read(upToCount: toRead) ?? Data()
                 if piece.isEmpty { break }
-                data.append(piece)
-                if data.count > maxBytes {
+                if data.count > maxBytes - piece.count {
                     throw HappyClawAPIError.serverError(status: 413, message: "文件超过 50 MB 上限，请压缩后再上传", code: "FILE_TOO_LARGE")
                 }
+                data.append(piece)
             }
             return data
         }
@@ -339,6 +342,9 @@ extension HappyClawAPIClient {
                                             fileURL: URL, filename: String, mimeType: String? = nil, uploadId: String? = nil,
                                             maxBytes: Int? = nil, config: AttachmentUploadConfig = .init(),
                                             onProgress: UploadProgress? = nil) async throws -> UploadedWorkspaceFile {
+        if let maxBytes, maxBytes < 0 {
+            throw HappyClawAPIError.validationFailed("Invalid upload byte limit")
+        }
         let mime = mimeType ?? "application/octet-stream"
         if !(unsupportedUploadUntil.map { $0 > .now } ?? false) {
             do {

@@ -314,7 +314,14 @@ struct TransportSyncTests {
         let uploaded = try await api.uploadWorkspaceFileChunked(workspaceJid: "w", sessionId: nil, targetPath: "",
                                                                 fileURL: url, filename: "a.txt", maxBytes: 5)
         #expect(uploaded.path == "a.txt")
-        // Multipart fallback path also enforces maxBytes against actual opened file bytes.
+        // Multipart fallback path also enforces maxBytes against actual opened file bytes (including Int.max and negative limits).
+        let maxOk = try await api.uploadWorkspaceFileChunked(workspaceJid: "w", sessionId: nil, targetPath: "",
+                                                             fileURL: url, filename: "a.txt", maxBytes: Int.max)
+        #expect(maxOk.path == "a.txt")
+        await #expect(throws: HappyClawAPIError.self) {
+            _ = try await api.uploadWorkspaceFileChunked(workspaceJid: "w", sessionId: nil, targetPath: "",
+                                                         fileURL: url, filename: "a.txt", maxBytes: -1)
+        }
         do {
             _ = try await api.uploadWorkspaceFileChunked(workspaceJid: "w", sessionId: nil, targetPath: "",
                                                          fileURL: url, filename: "a.txt", maxBytes: 4)

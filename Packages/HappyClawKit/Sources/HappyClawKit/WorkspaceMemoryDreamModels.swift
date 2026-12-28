@@ -405,6 +405,7 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
     public let undoneAt: String?
     public let operations: [MemoryDreamPlannedOperation]
     public let droppedOperationsCount: Int
+    public let hasMalformedOperations: Bool
 
     public init(
         id: String,
@@ -420,7 +421,8 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         undoState: MemoryDreamUndoState = .none,
         undoneAt: String? = nil,
         operations: [MemoryDreamPlannedOperation] = [],
-        droppedOperationsCount: Int = 0
+        droppedOperationsCount: Int = 0,
+        hasMalformedOperations: Bool = false
     ) {
         self.id = id
         self.workspaceJid = workspaceJid
@@ -436,6 +438,7 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         self.undoneAt = undoneAt
         self.operations = operations
         self.droppedOperationsCount = droppedOperationsCount
+        self.hasMalformedOperations = hasMalformedOperations
     }
 
     enum CodingKeys: String, CodingKey {
@@ -465,9 +468,21 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         undoState = (try? c.decodeIfPresent(MemoryDreamUndoState.self, forKey: .undoState))
             ?? (try? c.decodeIfPresent(MemoryDreamUndoState.self, forKey: .undoStateSnake))
             ?? .none
-        let decodedOperations = try? c.decode(ResilientArray<MemoryDreamPlannedOperation>.self, forKey: .operations)
-        operations = decodedOperations?.elements ?? []
-        droppedOperationsCount = decodedOperations?.droppedCount ?? 0
+        if c.contains(.operations), (try? c.decodeNil(forKey: .operations)) != true {
+            if let decodedOperations = try? c.decode(ResilientArray<MemoryDreamPlannedOperation>.self, forKey: .operations) {
+                operations = decodedOperations.elements
+                droppedOperationsCount = decodedOperations.droppedCount
+                hasMalformedOperations = false
+            } else {
+                operations = []
+                droppedOperationsCount = 0
+                hasMalformedOperations = true
+            }
+        } else {
+            operations = []
+            droppedOperationsCount = 0
+            hasMalformedOperations = false
+        }
         undoneAt = (try? c.decodeIfPresent(String.self, forKey: .undoneAt))
             ?? (try? c.decodeIfPresent(String.self, forKey: .undoneAtSnake))
     }

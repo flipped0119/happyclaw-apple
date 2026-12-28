@@ -158,6 +158,12 @@ struct BackgroundTaskLogDetailView: View {
         .task(id: plan) {
             guard plan.mode != .idle else {
                 follow.finishRefresh()
+                if !task.isSubagentTask && !task.canPollShellOutput {
+                    output = HCTerminalOutputSanitizer.sanitize("")
+                    lastRawOutputFingerprint = nil
+                    follow = HCTerminalFollowState()
+                    outputState = .idle
+                }
                 return
             }
             await fetchOutputOnce()

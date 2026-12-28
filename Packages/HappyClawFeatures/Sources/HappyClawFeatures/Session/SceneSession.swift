@@ -201,7 +201,7 @@ public final class SceneSession: Identifiable {
     @ObservationIgnored var hasProvisionalCacheSeed = false
     @ObservationIgnored var lastSubmittedClientMessageId: String?
     @ObservationIgnored private let activeMessagesMemo = ActiveMessagesMemo()
-    @ObservationIgnored private var isDisconnected = false
+    @ObservationIgnored private(set) var isDisconnected = false
 
     public init(
         id: SceneID = SceneID(),

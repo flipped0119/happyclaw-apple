@@ -85,8 +85,16 @@ struct MemoryDreamMutationTests {
         let run = try #require(try await preview.runMemoryDream(workspaceJid: "web:w", dryRun: true).run)
         #expect(run.operations.isEmpty)
         #expect(run.droppedOperationsCount == 2)
+        #expect(!run.hasMalformedOperations)
 
-        for unacked in ["{}", #"{"success":false}"#] {
+        let malformedContainer = client("POST", "run", """
+        {"skipped":false,"run":{"id":"p2","status":"dry_run","operations":{}}}
+        """)
+        let badRun = try #require(try await malformedContainer.runMemoryDream(workspaceJid: "web:w", dryRun: true).run)
+        #expect(badRun.operations.isEmpty)
+        #expect(badRun.hasMalformedOperations)
+
+        for unacked in ["{}", #"{"success":false}"#, #"{"success":false,"config":{"enabled":true}}"#] {
             let api = client("PATCH", "config", unacked)
             await #expect(throws: HappyClawAPIError.self) {
                 _ = try await api.updateMemoryDreamConfig(workspaceJid: "web:w", enabled: true)

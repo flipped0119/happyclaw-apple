@@ -495,8 +495,9 @@ final class AppStoreSyncExecutor: SyncExecuting {
                                 .map { SessionAddress.runtimeJid(workspaceJid: jid, sessionId: $0.id) }
                             let commitNow = store.now()
                             let replaced: Set<String> = (window.isAuthoritative && window.state == nil) ? [jid] : []
+                            let latestConfirmed = store.accountSession?.confirmedWorkspacesSnapshot() ?? confirmedList
                             store.activeEventRouter.enqueueWorkspacesAndSessionsCommit(
-                                workspaces: list.isEmpty ? nil : list,
+                                workspaces: latestConfirmed.isEmpty ? nil : latestConfirmed,
                                 sessions: reconciled.map {
                                     LocalSessionRow(workspaceJid: jid, session: $0, updatedAt: commitNow)
                                 },
@@ -513,9 +514,10 @@ final class AppStoreSyncExecutor: SyncExecuting {
                             )
                         }
                     }
-                    if !list.isEmpty {
+                    let finalConfirmed = store.accountSession?.confirmedWorkspacesSnapshot() ?? confirmedList
+                    if !finalConfirmed.isEmpty {
                         store.activeEventRouter.enqueueWorkspacesAndSessionsCommit(
-                            workspaces: list,
+                            workspaces: finalConfirmed,
                             sessions: []
                         )
                     }

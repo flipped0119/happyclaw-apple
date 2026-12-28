@@ -11,7 +11,7 @@ struct WorkspaceIconEditState {
 
 extension AccountSession {
     func captureWorkspaceIconRevisions() -> [String: UInt64] {
-        iconEdits.mapValues(\.revision)
+        iconEdits.mapValues(\.confirmedRevision)
     }
 
     /// Reconciles a `/api/groups` refresh against any icon edits that started or confirmed

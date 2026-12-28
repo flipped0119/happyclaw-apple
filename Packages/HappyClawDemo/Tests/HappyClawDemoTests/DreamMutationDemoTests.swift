@@ -33,6 +33,11 @@ struct DreamMutationDemoTests {
         #expect(undo.run.undoState == .undone && undo.run.undoneAt != nil)
         let afterUndoItems = try await client.fetchMemoryItemsFresh(workspaceJid: jid)
         #expect(!afterUndoItems.contains { $0.id == "dream-\(run.id)" })
+        // Undoing seeded demo-dream-run-1 also restores a concrete memory item.
+        let seededUndo = try await client.undoMemoryDreamRun(workspaceJid: jid, runId: "demo-dream-run-1")
+        #expect(seededUndo.run.undoState == .undone)
+        let afterSeededUndo = try await client.fetchMemoryItemsFresh(workspaceJid: jid)
+        #expect(afterSeededUndo.contains { $0.id == "restored-demo-dream-run-1" })
         do {
             _ = try await client.undoMemoryDreamRun(workspaceJid: jid, runId: run.id)
             Issue.record("Repeated undo succeeded")

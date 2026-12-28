@@ -10,8 +10,9 @@ struct MemoryAutoDreamPreviewSheet: View {
         let operations = result.run?.operations ?? []
         let proposedCount = result.run?.stats?.proposed ?? 0
         let droppedCount = result.run?.droppedOperationsCount ?? 0
+        let hasMalformed = result.run?.hasMalformedOperations == true
         let totalExpected = max(operations.count + droppedCount, proposedCount)
-        let isIncompletePreview = droppedCount > 0 || proposedCount > operations.count
+        let isIncompletePreview = hasMalformed || droppedCount > 0 || proposedCount > operations.count
         NavigationStack {
             List {
                 Section("预览摘要") {
@@ -22,7 +23,9 @@ struct MemoryAutoDreamPreviewSheet: View {
                     if isIncompletePreview {
                         Label(
                             operations.isEmpty
-                                ? "服务器报告了 \(totalExpected) 项拟议变更，但未返回可审阅明细，请先在 Web 中核对。"
+                                ? (totalExpected > 0
+                                    ? "服务器报告了 \(totalExpected) 项拟议变更，但未返回可审阅明细，请先在 Web 中核对。"
+                                    : "预览明细格式异常，无法确认是否有变更，请先在 Web 中核对。")
                                 : "仅解析出 \(operations.count)/\(totalExpected) 项拟议变更，请在 Web 中核对完整明细。",
                             systemImage: "exclamationmark.triangle"
                         )
@@ -34,13 +37,15 @@ struct MemoryAutoDreamPreviewSheet: View {
                     }
                     LabeledContent("建议变更", value: String(totalExpected))
                 }
-                if operations.isEmpty && totalExpected == 0 {
+                if operations.isEmpty && !isIncompletePreview {
                     ContentUnavailableView("本次预览未发现需要整理的新变更", systemImage: "checkmark.circle")
                 } else if operations.isEmpty {
                     ContentUnavailableView(
                         "预览明细不完整",
                         systemImage: "exclamationmark.triangle",
-                        description: Text("服务器报告了 \(totalExpected) 项拟议变更，但未能展示明细，请先在 Web 中确认后再应用。")
+                        description: Text(totalExpected > 0
+                            ? "服务器报告了 \(totalExpected) 项拟议变更，但未能展示明细，请先在 Web 中确认后再应用。"
+                            : "服务器返回的预览明细无法解析，请先在 Web 中核对后再应用。")
                     )
                 } else {
                     Section("拟议变更") {
