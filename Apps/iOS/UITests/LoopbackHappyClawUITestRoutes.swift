@@ -123,9 +123,47 @@ extension LoopbackHappyClawUITestServer {
             sendJSON(conn: conn, status: "200 OK", object: ["user": Self.testUserPayload])
 
         case ("POST", "/api/auth/logout"), ("GET", "/api/status"),
-             ("POST", "/api/push/apns/register"), ("POST", "/api/push/apns/unregister"):
+             ("POST", "/api/push/apns/register"), ("POST", "/api/push/apns/unregister"),
+             ("POST", "/api/push/apns/live-activity"):
             recordHandled(method, path, status: "200 OK")
-            sendJSON(conn: conn, status: "200 OK", object: ["ok": true])
+            sendJSON(conn: conn, status: "200 OK", object: [
+                "ok": true,
+                "success": true,
+                "session_tag": "0123456789abcdef",
+                "privacy_epoch": 1,
+                "hide_preview": true,
+            ])
+
+        case ("GET", "/api/push/apns/status"):
+            recordHandled(method, path, status: "200 OK")
+            sendJSON(conn: conn, status: "200 OK", object: [
+                "available": false,
+                "mode": "unconfigured",
+                "hide_preview": true,
+                "global_hide_preview": false,
+                "live_activity_supported": true,
+                "protocol_version": 2,
+                "device_count": 0,
+                "devices": [],
+            ])
+
+        case ("PUT", "/api/push/apns/prefs"):
+            recordHandled(method, path, status: "200 OK")
+            sendJSON(conn: conn, status: "200 OK", object: [
+                "ok": true,
+                "session_tag": "0123456789abcdef",
+                "privacy_epoch": 1,
+                "hide_preview": true,
+                "global_hide_preview": false,
+            ])
+
+        case ("GET", "/api/push/apns/fleet"):
+            recordHandled(method, path, status: "200 OK")
+            sendJSON(conn: conn, status: "200 OK", object: [
+                "session_tag": "0123456789abcdef",
+                "privacy_epoch": 1,
+                "hide_preview": true,
+            ])
 
         case ("GET", "/api/groups"):
             recordHandled(method, path, status: "200 OK")

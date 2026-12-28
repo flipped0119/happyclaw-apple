@@ -521,12 +521,21 @@ struct AppLockSecurityTests {
         let observerToken = AppLockSecurityBridge.attach(store: session.store, appLock: lock, extensionStoreProvider: { nil })
         defer { lock.removeStateChangeObserver(observerToken) }
 
+        func waitForPrefsPut() async {
+            let deadline = Date().addingTimeInterval(2.0)
+            while Date() < deadline {
+                if recordedPaths.value.contains("PUT /api/push/apns/prefs") { break }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            for _ in 0..<5 { await Task.yield() }
+        }
+
         // 1. Explicit enable toggle -> at most 1 PUT /prefs
         recordedPaths.value = []
         #expect(await lock.setEnabled(true))
         let gate = try #require(controller.privacyStore.currentGate())
         #expect(gate.hidePreview && gate.fullPreviewLeaseUntilMs == nil && gate.minPrivacyEpoch == previous + 1)
-        for _ in 0..<25 { await Task.yield() }
+        await waitForPrefsPut()
         let enablePuts = recordedPaths.value.filter { $0 == "PUT /api/push/apns/prefs" }
         #expect(enablePuts.count <= 1)
         #expect(enablePuts.count == 1)
@@ -538,13 +547,13 @@ struct AppLockSecurityTests {
         lock.lockIfEnabled()
         await lock.unlock()
         #expect(await lock.setLockDelay(.fiveMinutes))
-        for _ in 0..<25 { await Task.yield() }
+        try? await Task.sleep(for: .milliseconds(50))
         #expect(recordedPaths.value.isEmpty)
 
         // 3. Explicit disable toggle -> at most 1 PUT /prefs
         recordedPaths.value = []
         #expect(await lock.setEnabled(false))
-        for _ in 0..<25 { await Task.yield() }
+        await waitForPrefsPut()
         let disablePuts = recordedPaths.value.filter { $0 == "PUT /api/push/apns/prefs" }
         #expect(disablePuts.count <= 1)
         #expect(disablePuts.count == 1)
