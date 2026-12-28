@@ -68,211 +68,9 @@ public enum HCSilentPushRefreshOutcome: Equatable, Sendable {
     case noData
     case failed
 }
-
-/// Host-app factory creating the iOS `LiveActivityCoordinator` (`ActivityKit` stays isolated in `Apps/iOS`).
-public typealias HCLiveActivityCoordinatorFactory = @MainActor (AccountSession, APNsDevicePolicyCoordinator) -> any AccountSessionLiveActivityHook
-
-/// Per-`AppEnvironment` wiring state for RFC-0002 device binding, per-session transport generation
-/// isolation, and Live Activity coordinator injection.
-@MainActor
-final class AppEnvironmentLiveActivityWiring {
-    let transportProvider = MutableDeviceBindingSnapshotProvider(initialGeneration: 1)
-    var forceEnableDevicePolicyWiring: Bool = false
-    var bindingStoreOverride: (any APNsBindingRecordStoring)?
-    var appLockOverride: AppLockCoordinator?
-    var privacyGateCacheOverride: HCFleetLocalPrivacyGateCache?
-    var snapshotStoreProviderOverride: (@Sendable () -> HCSystemSnapshotStore?)?
-    var reloadWidgetTimelinesOverride: (@MainActor () -> Void)?
-    var activeInstanceIDsProviderOverride: (@MainActor () -> [String])?
-    var coordinatorFactoryOverride: HCLiveActivityCoordinatorFactory?
-
-    static var defaultCoordinatorFactory: HCLiveActivityCoordinatorFactory?
-    static var defaultActiveInstanceIDsProvider: (@MainActor () -> [String])?
-}
-
 @MainActor
 extension AppEnvironment {
     private static let silentPushSyncRevKeyPrefix = "hc.silentPush.lastSyncRev."
-
-    /// Registers the host iOS app's `LiveActivityCoordinator` factory and active-instance enumerator
-    /// prior to constructing `AppEnvironment` so cold-start session restoration receives the coordinator
-    /// immediately (RFC-0002 §3.3 / §7.3).
-    public static func registerDefaultLiveActivityHost(
-        activeInstanceIDsProvider: (@MainActor () -> [String])? = nil,
-        coordinatorFactory: HCLiveActivityCoordinatorFactory?
-    ) {
-        AppEnvironmentLiveActivityWiring.defaultActiveInstanceIDsProvider = activeInstanceIDsProvider
-        AppEnvironmentLiveActivityWiring.defaultCoordinatorFactory = coordinatorFactory
-    }
-
-    /// Configures per-environment isolated Live Activity / device-policy wiring (used in unit tests
-    /// and optional host overrides without mutating global static state).
-    func configureLiveActivityWiring(
-        bindingStore: (any APNsBindingRecordStoring)? = nil,
-        appLock: AppLockCoordinator? = nil,
-        privacyGateCache: HCFleetLocalPrivacyGateCache? = nil,
-        snapshotStoreProvider: (@Sendable () -> HCSystemSnapshotStore?)? = nil,
-        reloadWidgetTimelines: (@MainActor () -> Void)? = nil,
-        activeInstanceIDsProvider: (@MainActor () -> [String])? = nil,
-        coordinatorFactory: HCLiveActivityCoordinatorFactory? = nil
-    ) {
-        liveActivityWiring.forceEnableDevicePolicyWiring = true
-        liveActivityWiring.bindingStoreOverride = bindingStore
-        liveActivityWiring.appLockOverride = appLock
-        liveActivityWiring.privacyGateCacheOverride = privacyGateCache
-        liveActivityWiring.snapshotStoreProviderOverride = snapshotStoreProvider
-        liveActivityWiring.reloadWidgetTimelinesOverride = reloadWidgetTimelines
-        liveActivityWiring.activeInstanceIDsProviderOverride = activeInstanceIDsProvider
-        liveActivityWiring.coordinatorFactoryOverride = coordinatorFactory
-    }
-
-    /// Wraps persistent session transports with:
-    /// 1. A per-session monotonic `sessionGeneration`-bound `DeviceBoundEventTransport` (preventing
-    ///    stale sessions from attaching device credentials on same-origin WS reconnects).
-    /// 2. An HTTP `DeviceSecretRedirectDelegate` bound to the session's normalized `authorizedBaseURL`
-    ///    (blocking cross-origin / downgrade / out-of-basePath redirects on device-secret requests).
-    func makeSessionBoundTransports(
-        base: HappyClawTransports,
-        serverURL: String
-    ) -> (transports: HappyClawTransports, generation: UInt64?) {
-        guard base.persistsState else {
-            return (base, nil)
-        }
-        let generation = liveActivityWiring.transportProvider.advanceGeneration()
-        let normalized = ServerURLPolicy.normalize(serverURL)
-        let authorizedURL = normalized.isEmpty ? nil : URL(string: normalized)
-
-        let wrappedHTTP: any HTTPTransport
-        if let urlHTTP = base.http as? URLSessionHTTPTransport {
-            let resolvedBase = authorizedURL ?? urlHTTP.authorizedBaseURL
-            // Pass `redirectDelegate: nil` so `URLSessionHTTPTransport.send(_:)` allocates an isolated
-            // `DeviceSecretRedirectDelegate(authorizedBaseURL: resolvedBase)` per concurrent request.
-            wrappedHTTP = URLSessionHTTPTransport(
-                session: urlHTTP.session,
-                authorizedBaseURL: resolvedBase,
-                redirectDelegate: nil
-            )
-        } else {
-            wrappedHTTP = base.http
-        }
-
-        let baseEvents: any EventTransport = (base.events as? DeviceBoundEventTransport)?.base ?? base.events
-        let wrappedEvents: any EventTransport
-        if let authorizedURL {
-            wrappedEvents = DeviceBoundEventTransport(
-                base: baseEvents,
-                provider: liveActivityWiring.transportProvider,
-                expectedSessionGeneration: generation,
-                authorizedBaseURL: authorizedURL
-            )
-        } else {
-            wrappedEvents = baseEvents
-        }
-
-        let transports = HappyClawTransports(
-            http: wrappedHTTP,
-            events: wrappedEvents,
-            enableResponseCacheByDefault: base.enableResponseCacheByDefault,
-            persistsState: base.persistsState
-        )
-        return (transports, generation)
-    }
-
-    /// Rebinds live `URLSessionHTTPTransport` clients created during signed-out login onto the new
-    /// session's authorized-baseURL `DeviceSecretRedirectDelegate` transport while preserving custom
-    /// test transports (`StubHTTPTransport` / `ClosureHTTPTransport`) untouched.
-    func makeSessionBoundAPIClient(
-        from providedClient: HappyClawAPIClient,
-        for session: AccountSession,
-        url: URL,
-        token: String
-    ) -> HappyClawAPIClient {
-        guard session.transports.persistsState,
-              session.transports.http is URLSessionHTTPTransport else {
-            return providedClient
-        }
-        return session.store.makeAPIClient(baseURL: url, sessionToken: token)
-    }
-
-    /// Mounts `APNsDevicePolicyCoordinator`, the host `LiveActivityCoordinator` (when registered),
-    /// and the authenticated-readiness activation hook onto a persistent `AccountSession`.
-    func attachLiveActivityCoordinators(
-        to session: AccountSession,
-        sessionGeneration: UInt64?,
-        wireSystemServices: Bool
-    ) {
-        guard !session.isEphemeral,
-              let generation = sessionGeneration,
-              wireSystemServices || liveActivityWiring.forceEnableDevicePolicyWiring else {
-            return
-        }
-        let policyCoordinator = APNsDevicePolicyCoordinator(
-            session: session,
-            bindingStore: liveActivityWiring.bindingStoreOverride ?? APNsBindingKeychainStore(),
-            transportProvider: liveActivityWiring.transportProvider,
-            expectedSessionGeneration: generation,
-            appLock: liveActivityWiring.appLockOverride ?? .shared,
-            preferences: preferences,
-            privacyGateCache: liveActivityWiring.privacyGateCacheOverride ?? .shared,
-            snapshotStoreProvider: liveActivityWiring.snapshotStoreProviderOverride ?? HCSystemSnapshotStore.configured,
-            reloadWidgetTimelines: liveActivityWiring.reloadWidgetTimelinesOverride,
-            now: now,
-            activeInstanceIDsProvider: liveActivityWiring.activeInstanceIDsProviderOverride
-                ?? AppEnvironmentLiveActivityWiring.defaultActiveInstanceIDsProvider
-        )
-        session.devicePolicyCoordinator = policyCoordinator
-
-        let factory = liveActivityWiring.coordinatorFactoryOverride
-            ?? AppEnvironmentLiveActivityWiring.defaultCoordinatorFactory
-        if let factory {
-            session.liveActivityCoordinator = factory(session, policyCoordinator)
-        }
-
-        session.onAuthenticatedReady = { [weak session, weak policyCoordinator] event in
-            guard let session, !session.isClosed, !event.isEphemeral, let policyCoordinator else { return }
-            session.taskScope.spawnKeyed("apns.device-policy.activate") {
-                await policyCoordinator.activateIfAuthenticated(reason: event.reason)
-            }
-        }
-    }
-
-    /// Triggers the five-state activation flow when an interactive sign-in commits a live session.
-    func notifySessionAuthenticatedReady(
-        _ session: AccountSession,
-        reason: AccountSessionAuthReadinessReason,
-        userID: String?
-    ) {
-        guard currentSession === session, !session.isClosed else { return }
-        session.notifyAuthenticatedReady(reason: reason, userID: userID)
-    }
-
-    /// Retries five-state activation after network recovery if a previous attempt stayed incomplete.
-    func retryLiveActivityActivationIfNeeded() {
-        guard let session = currentSession,
-              !session.isClosed,
-              !session.isEphemeral,
-              session.state == .live,
-              case .connected = session.store.connectionState,
-              let policyHook = session.devicePolicyCoordinator else {
-            return
-        }
-        switch policyHook.activationState {
-        case .created, .authenticated, .bound, .policyApplied:
-            session.taskScope.spawnKeyed("apns.device-policy.activate") {
-                await policyHook.activateIfAuthenticated(reason: .restoredLive)
-            }
-        case .registered:
-            if let policyCoordinator = policyHook as? APNsDevicePolicyCoordinator,
-               policyCoordinator.pendingPolicySync {
-                session.taskScope.spawnKeyed("apns.device-policy.sync-pending") {
-                    await policyCoordinator.syncPrivacyPolicyIfNeeded(reason: "network_recovered")
-                }
-            }
-        case .legacyConfirmed, .revoked:
-            break
-        }
-    }
-
     // MARK: - iOS Background Silent Push Refresh (RFC-0002 §4.3)
 
     /// Executes a deadline-bounded (`<= 20s`) background silent-push widget/fleet refresh.
@@ -377,7 +175,7 @@ extension AppEnvironment {
            currentSession === session,
            session.id == capturedSessionID,
            !session.isClosed {
-            await liveActivityHook.handleFleetSignal(reason: "silent_push:\(signal.syncRev)")
+            await liveActivityHook.refresh()
         }
         guard !Task.isCancelled else { return .failed }
 
@@ -401,9 +199,8 @@ extension AppEnvironment {
         SystemIntegrationCoordinator.noteStatusFreshness(for: session.store, at: now())
         let wroteSnapshot = SystemIntegrationCoordinator.publishSystemSnapshot(
             for: session.store,
-            appLock: liveActivityWiring.appLockOverride ?? .shared,
+            appLock: .shared,
             snapshotStoreProvider: snapshotStoreProvider,
-            reloadWidgetTimelines: liveActivityWiring.reloadWidgetTimelinesOverride,
             reloadWidgetKinds: reloadWidgetKinds
         )
         guard wroteSnapshot,
@@ -419,11 +216,6 @@ extension AppEnvironment {
     }
 
     private func resolveAccountHash(for session: AccountSession) -> String? {
-        if let policy = session.devicePolicyCoordinator as? APNsDevicePolicyCoordinator,
-           let boundHash = policy.currentBindingIdentity?.accountHash,
-           !boundHash.isEmpty {
-            return boundHash
-        }
         let rawServer = session.serverURL.isEmpty ? session.store.serverURLString : session.serverURL
         let normalized = ServerURLPolicy.normalize(rawServer)
         guard !normalized.isEmpty,

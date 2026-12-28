@@ -454,7 +454,7 @@ struct AppLockSecurityTests {
         #expect(backing.interactiveProtectedReadCount == 0)
     }
 
-    @Test("RFC-0002 §4.3: Explicit App Lock toggle sends at most 1 PUT /device-policy while lock/unlock/delay changes send 0 REST")
+    @Test("RFC-0002 §4.3: Explicit App Lock toggle sends at most 1 PUT /prefs while lock/unlock/delay changes send 0 REST")
     func appLockExplicitToggleSendsAtMostOnePolicyPutAndLockUnlockSendZero() async throws {
         let (defaults, suite) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -463,45 +463,20 @@ struct AppLockSecurityTests {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let recordedPaths = LockedBox<[String]>([])
-        let serverState = LockedBox<(epoch: Int, revision: Int)>((1, 1))
         let futureLeaseMs = Int64(Date().timeIntervalSince1970 * 1_000) + 7 * 86_400_000
-        let bindingId = "33333333-3333-4333-8333-333333333333"
-        let bindingTag = APNsIdentityHashing.bindingTag(for: bindingId)
 
         let stubTransport = StubHTTPTransport { req in
             let path = req.url?.path ?? ""
             recordedPaths.withLock { $0.append("\(req.httpMethod ?? "GET") \(path)") }
-            if path == "/api/push/apns/status" {
-                return StubHTTPTransport.response(
-                    for: req,
-                    body: #"{"available":true,"mode":"direct","hide_preview":false,"device_count":1,"devices":[],"device_bind_supported":true,"live_activity_supported":true}"#
-                )
-            }
-            if path == "/api/push/apns/device-bind" {
-                return StubHTTPTransport.response(
-                    for: req,
-                    body: """
-                    {"success":true,"reused":false,"binding_id":"\(bindingId)","binding_tag":"\(bindingTag)","binding_epoch":1,"server_generation":1,"binding_token_revision":1,"policy":{"policy_revision":1,"privacy_epoch":1,"privacy_mode":"full","full_preview_lease_until_ms":\(futureLeaseMs),"global_hide_preview":false,"badge_enabled":true,"time_sensitive_enabled":false,"live_activity_enabled":true,"supports_versioned_work_item_actions":true}}
-                    """
-                )
-            }
-            if path == "/api/push/apns/device-policy" {
-                if let bodyData = req.httpBody,
-                   let json = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any] {
-                    let minEpoch = json["minimum_privacy_epoch"] as? Int
-                    let (nextEpoch, nextRev) = serverState.withLock { st -> (Int, Int) in
-                        st.revision += 1
-                        st.epoch = max(st.epoch + 1, minEpoch ?? st.epoch)
-                        return (st.epoch, st.revision)
-                    }
-                    let mode = (json["privacy_mode"] as? String) ?? "redacted"
-                    return StubHTTPTransport.response(
-                        for: req,
-                        body: """
-                        {"success":true,"applied":true,"binding_id":"\(bindingId)","policy":{"policy_revision":\(nextRev),"privacy_epoch":\(nextEpoch),"privacy_mode":"\(mode)","full_preview_lease_until_ms":\(futureLeaseMs),"global_hide_preview":false,"badge_enabled":true,"time_sensitive_enabled":false,"live_activity_enabled":true,"supports_versioned_work_item_actions":true}}
-                        """
-                    )
-                }
+            if path == "/api/push/apns/prefs" {
+                let data = try #require(req.httpBody)
+                let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                let hidden = body["hide_preview"] as? Bool == true
+                #expect(body["approval_actions_v3"] as? Bool == true)
+                if hidden { #expect(body["live_activity_enabled"] as? Bool == false) }
+                return StubHTTPTransport.response(for: req, body: """
+                {"ok":true,"session_tag":"tag","privacy_epoch":2,"hide_preview":\(hidden),"full_preview_lease_until_ms":\(futureLeaseMs)}
+                """)
             }
             return StubHTTPTransport.response(for: req, body: #"{"success":true}"#)
         }
@@ -538,29 +513,24 @@ struct AppLockSecurityTests {
         session.store.connectionState = .connected(demo: false)
 
         let lock = AppLockCoordinator(userDefaults: defaults, lockStateStore: lockStore, authenticator: { _ in .succeeded })
-        let policyCoordinator = APNsDevicePolicyCoordinator(
-            session: session,
-            bindingStore: APNsBindingKeychainStore(service: "io.happyclaw.lock.test.\(UUID().uuidString)", backing: backing),
-            appLock: lock,
-            preferences: env.preferences,
-            privacyGateCache: HCFleetLocalPrivacyGateCache(directory: tempDir),
-            snapshotStoreProvider: { HCSystemSnapshotStore(directory: tempDir) },
-            reloadWidgetTimelines: {}
-        )
-        session.devicePolicyCoordinator = policyCoordinator
-        await policyCoordinator.activateIfAuthenticated(reason: .interactiveSignIn)
-        #expect(policyCoordinator.activationState == .registered)
+        let controller = testPushController(session.store, directory: tempDir)
+        session.store.sharedData.pushController = controller
+        await controller.startAndReconcile()
+        let previous = controller.gate.minPrivacyEpoch
 
         let observerToken = AppLockSecurityBridge.attach(store: session.store, appLock: lock, extensionStoreProvider: { nil })
         defer { lock.removeStateChangeObserver(observerToken) }
 
-        // 1. Explicit enable toggle -> at most 1 PUT /device-policy
+        // 1. Explicit enable toggle -> at most 1 PUT /prefs
         recordedPaths.value = []
         #expect(await lock.setEnabled(true))
+        let gate = try #require(controller.privacyStore.currentGate())
+        #expect(gate.hidePreview && gate.fullPreviewLeaseUntilMs == nil && gate.minPrivacyEpoch == previous + 1)
         for _ in 0..<25 { await Task.yield() }
-        let enablePuts = recordedPaths.value.filter { $0 == "PUT /api/push/apns/device-policy" }
+        let enablePuts = recordedPaths.value.filter { $0 == "PUT /api/push/apns/prefs" }
         #expect(enablePuts.count <= 1)
         #expect(enablePuts.count == 1)
+        #expect(!recordedPaths.value.contains("POST /api/push/apns/unregister"))
 
         // 2. Delay change, lock, and unlock -> strictly 0 REST requests!
         recordedPaths.value = []
@@ -571,11 +541,11 @@ struct AppLockSecurityTests {
         for _ in 0..<25 { await Task.yield() }
         #expect(recordedPaths.value.isEmpty)
 
-        // 3. Explicit disable toggle -> at most 1 PUT /device-policy
+        // 3. Explicit disable toggle -> at most 1 PUT /prefs
         recordedPaths.value = []
         #expect(await lock.setEnabled(false))
         for _ in 0..<25 { await Task.yield() }
-        let disablePuts = recordedPaths.value.filter { $0 == "PUT /api/push/apns/device-policy" }
+        let disablePuts = recordedPaths.value.filter { $0 == "PUT /api/push/apns/prefs" }
         #expect(disablePuts.count <= 1)
         #expect(disablePuts.count == 1)
 

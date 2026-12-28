@@ -52,40 +52,12 @@ public actor HappyClawAPIClient {
         let generation: UInt64
     }
 
-    public enum APNsRegistrationMode: Sendable, Equatable {
-        case unresolved
-        case legacyConfirmed
-        case bound(APNsDeviceIdentity)
-        case revoked
-    }
-
-    public struct PendingOrdinaryAPNsRegistration: Sendable, Equatable {
-        public let deviceTokenHex: String
-        public let bundleId: String
-        public let environment: String
-        public let platform: String
-
-        public init(deviceTokenHex: String, bundleId: String, environment: String, platform: String) {
-            self.deviceTokenHex = deviceTokenHex
-            self.bundleId = bundleId
-            self.environment = environment
-            self.platform = platform
-        }
-    }
-
     public let baseURL: URL
     private var sessionToken: String?
     var unsupportedUploadUntil: ContinuousClock.Instant?
     let transport: any HTTPTransport
     let decoder: JSONDecoder
     private let enableResponseCache: Bool
-    var apnsRegistrationMode: APNsRegistrationMode = .unresolved
-    var pendingOrdinaryAPNsToken: PendingOrdinaryAPNsRegistration?
-    var inFlightAPNsFlushTask: Task<APNsRegistrationResult?, Never>?
-    private var apnsModeGeneration: UInt64 = 0
-    var boundOrdinaryAPNsRegistrationIds: [String: [String: String]] = [:]
-    var lastOrdinaryAPNsRegistrationAttempt: PendingOrdinaryAPNsRegistration?
-    var onBoundOrdinaryAPNsRegistered: (@Sendable (_ bindingId: String, _ deviceTokenHex: String, _ registrationId: String) -> Void)?
     let pendingCacheInvalidations = PendingCacheInvalidationQueue()
     private var cacheGeneration: UInt64 = 0
     private var inFlightGets: [String: InFlightGET] = [:]
@@ -122,66 +94,9 @@ public actor HappyClawAPIClient {
         self.init(
             baseURL: baseURL,
             sessionToken: sessionToken,
-            transport: URLSessionHTTPTransport(session: session, authorizedBaseURL: baseURL),
+            transport: URLSessionHTTPTransport(session: session),
             enableResponseCache: enableResponseCache ?? (session === Self.defaultSession)
         )
-    }
-
-    public func setAPNsRegistrationMode(_ mode: APNsRegistrationMode) {
-        apnsRegistrationMode = mode
-        apnsModeGeneration &+= 1
-        if mode == .revoked {
-            pendingOrdinaryAPNsToken = nil
-        }
-    }
-
-    public func currentAPNsRegistrationMode() -> APNsRegistrationMode {
-        apnsRegistrationMode
-    }
-
-    public func pendingOrdinaryAPNsRegistration() -> PendingOrdinaryAPNsRegistration? {
-        pendingOrdinaryAPNsToken
-    }
-
-    func recordPendingOrdinaryAPNsRegistration(_ pending: PendingOrdinaryAPNsRegistration) {
-        pendingOrdinaryAPNsToken = pending
-    }
-
-    func clearPendingOrdinaryAPNsRegistration() {
-        pendingOrdinaryAPNsToken = nil
-    }
-
-    /// Transitions `apnsRegistrationMode` and, for `.legacyConfirmed` or `.bound`, performs a
-    /// single-flight flush of any deferred `pendingOrdinaryAPNsToken` queued while `.unresolved`.
-    @discardableResult
-    public func setAPNsRegistrationModeAndFlushPending(_ mode: APNsRegistrationMode) async -> APNsRegistrationResult? {
-        setAPNsRegistrationMode(mode)
-        return await flushPendingOrdinaryAPNsTokenIfReady()
-    }
-
-    @discardableResult
-    public func flushPendingOrdinaryAPNsTokenIfReady() async -> APNsRegistrationResult? {
-        if let existing = inFlightAPNsFlushTask {
-            let genBeforeWait = apnsModeGeneration
-            let previousOutcome = await existing.value
-            if apnsModeGeneration != genBeforeWait, inFlightAPNsFlushTask == nil, pendingOrdinaryAPNsToken != nil {
-                if case .legacyConfirmed = apnsRegistrationMode { return await runSingleFlightAPNsFlush() }
-                if case .bound = apnsRegistrationMode { return await runSingleFlightAPNsFlush() }
-            }
-            return previousOutcome
-        }
-        guard case .legacyConfirmed = apnsRegistrationMode, pendingOrdinaryAPNsToken != nil else {
-            if case .bound = apnsRegistrationMode, pendingOrdinaryAPNsToken != nil {
-                return await runSingleFlightAPNsFlush()
-            }
-            return nil
-        }
-        return await runSingleFlightAPNsFlush()
-    }
-
-    public func awaitInFlightOrdinaryAPNsFlush() async -> APNsRegistrationResult? {
-        guard let existing = inFlightAPNsFlushTask else { return nil }
-        return await existing.value
     }
 
     public func setSessionToken(_ token: String?) {

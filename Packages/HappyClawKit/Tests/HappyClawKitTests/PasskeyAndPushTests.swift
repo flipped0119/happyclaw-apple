@@ -58,34 +58,13 @@ struct PasskeyAndPushTests {
         #expect(token == "pk_tok.sig")
     }
 
-    @Test("APNs registration degrades gracefully when server returns 404")
+    @Test("APNs test handles unavailable and configured servers")
     func apnsRegistrationHandlesLegacyServer() async {
         let baseURL = URL(string: "https://claw.example.com")!
         let transport = StubHTTPTransport { req in
             StubHTTPTransport.response(for: req, status: 404, body: #"{"error":"Not Found"}"#)
         }
         let client = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok.sig", transport: transport)
-        await client.setAPNsRegistrationMode(.legacyConfirmed)
-
-        let result404 = await client.registerAPNsDeviceToken("deadbeef12345678")
-        #expect(result404.serverAccepted == false)
-
-        transport.handler = { req in
-            StubHTTPTransport.response(for: req, status: 200, body: #"{"success":true}"#)
-        }
-        let resultOK = await client.registerAPNsDeviceToken("deadbeef12345678")
-        #expect(resultOK.serverAccepted == true)
-        #expect(resultOK.serverConfigured == nil)
-
-        transport.handler = { req in
-            StubHTTPTransport.response(for: req, status: 200, body: #"{"success":true,"configured":false,"mode":"unconfigured"}"#)
-        }
-        let resultUnconfigured = await client.registerAPNsDeviceToken("deadbeef12345678")
-        #expect(resultUnconfigured.serverAccepted == true)
-        #expect(resultUnconfigured.serverConfigured == false)
-        #expect(resultUnconfigured.mode == "unconfigured")
-        #expect(resultUnconfigured.message.contains("尚未配置"))
-
         transport.handler = { req in
             StubHTTPTransport.response(for: req, status: 503, body: #"{"error":"APNs is not configured on this server"}"#)
         }
@@ -153,26 +132,6 @@ struct PasskeyAndPushTests {
         #expect(sandbox.id != production.id)
     }
 
-    @Test("APNs registration honors explicit rejection and camelCase metadata", arguments: [true, false])
-    func registrationOutcome(accepted: Bool) async throws {
-        let url = try #require(URL(string: "https://claw.example.com"))
-        let transport = StubHTTPTransport { request in
-            StubHTTPTransport.response(for: request, body: """
-                {"success":\(accepted),"configured":true,"mode":"relay","hidePreview":false,"replacedPreviousAccount":true}
-                """)
-        }
-        let client = HappyClawAPIClient(baseURL: url, transport: transport)
-        await client.setAPNsRegistrationMode(.legacyConfirmed)
-        let result = await client.registerAPNsDeviceToken("abc")
-        #expect(result.serverAccepted == accepted)
-        #expect(result.serverConfigured == true)
-        #expect(result.mode == "relay")
-        #expect(result.hidePreview == false)
-        #expect(result.replacedPreviousAccount == true)
-        #expect(result.message.contains("已从旧账号改绑") == accepted)
-        if !accepted { #expect(result.message.contains("拒绝")) }
-    }
-
     @Test("Only missing status routes degrade silently", arguments: [404, 405, 401, 500])
     func apnsMissingStatus(code: Int) async throws {
         let url = try #require(URL(string: "https://claw.example.com"))
@@ -186,27 +145,25 @@ struct PasskeyAndPushTests {
         }
     }
 
-    @Test("APNs v2 registers the actual platform and reports account transfers", arguments: ["ipados", "macos"])
+    @Test("APNs v2 registers the actual platform", arguments: ["ipados", "macos"])
     func apnsRegistrationV2(platform: String) async throws {
         let url = try #require(URL(string: "https://claw.example.com"))
         let transport = StubHTTPTransport { req in
             #expect(req.httpMethod == "POST")
             #expect(req.url?.path == "/api/push/apns/register")
             let data = try #require(req.httpBody)
-            let body = try JSONDecoder().decode([String: String].self, from: data)
-            #expect(body["platform"] == platform)
-            #expect(body["device_token"] == "deadbeef")
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(Set(body.keys) == ["device_token","device_id","owner_epoch","account_hash","platform","bundle_id","environment"])
+            #expect(body["platform"] as? String == platform)
+            #expect(body["device_token"] as? String == "deadbeef")
             return StubHTTPTransport.response(
-                for: req, body: #"{"configured":true,"mode":"relay","hide_preview":true,"replaced_previous_account":true}"#
+                for: req, body: #"{"configured":true,"mode":"relay","hide_preview":true,"success":true}"#
             )
         }
         let client = HappyClawAPIClient(baseURL: url, sessionToken: "token", transport: transport)
-        await client.setAPNsRegistrationMode(.legacyConfirmed)
-        let result = await client.registerAPNsDeviceToken("deadbeef", platform: platform)
-        #expect(result.serverAccepted && result.serverConfigured == true)
-        #expect(result.hidePreview == true)
-        #expect(result.replacedPreviousAccount == true)
-        #expect(result.message.contains("已从旧账号改绑至当前账号"))
+        let result = try await client.registerAPNsDeviceToken("deadbeef", bundleId: "app", environment: "sandbox",
+            platform: platform, identity: APNsDeviceIdentity(), accountHash: "096ef27f70ecc78e")
+        #expect(result.success == true && result.configured == true && result.hide_preview == true)
     }
 
     @Test("ChatMessage decodes workflow_runs snapshots for subagent UI")
@@ -237,34 +194,5 @@ struct PasskeyAndPushTests {
         #expect(msg.workflowRuns?.count == 1)
         #expect(msg.workflowRuns?.first?.workflowName == "review-changes")
         #expect(msg.workflowRuns?.first?.agents.first?.toolCalls == 5)
-    }
-
-    @Test("APNs registration in .unresolved mode makes zero network requests and flushes on mode resolution")
-    func apnsUnresolvedModeZeroNetworkRequestsAndFlush() async throws {
-        let url = try #require(URL(string: "https://claw.example.com"))
-        let captured = LockedBox<[URLRequest]>([])
-        let transport = StubHTTPTransport { req in
-            captured.withLock { $0.append(req) }
-            return StubHTTPTransport.response(
-                for: req,
-                body: #"{"success":true,"configured":true,"mode":"direct","registration_id":"reg-uuid-1"}"#
-            )
-        }
-        let client = HappyClawAPIClient(baseURL: url, sessionToken: "token", transport: transport)
-
-        // Default mode is .unresolved: non-blocking immediate deferred return, zero network requests.
-        #expect(await client.currentAPNsRegistrationMode() == .unresolved)
-        let deferred = await client.registerAPNsDeviceToken("deadbeef00112233", platform: "ios")
-        #expect(deferred.serverAccepted == false)
-        #expect(deferred.deferredPendingModeResolution == true)
-        #expect(captured.value.isEmpty)
-        #expect(await client.pendingOrdinaryAPNsRegistration()?.deviceTokenHex == "deadbeef00112233")
-
-        // Transitioning to .legacyConfirmed flushes the queued token once.
-        let flushed = await client.setAPNsRegistrationModeAndFlushPending(.legacyConfirmed)
-        #expect(flushed?.serverAccepted == true)
-        #expect(flushed?.registrationId == "reg-uuid-1")
-        #expect(captured.value.count == 1)
-        #expect(await client.pendingOrdinaryAPNsRegistration() == nil)
     }
 }

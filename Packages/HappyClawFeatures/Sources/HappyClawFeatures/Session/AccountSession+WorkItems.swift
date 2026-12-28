@@ -244,7 +244,7 @@ extension AccountSession {
         return outcome.value
     }
 
-    /// Executes a V2 versioned work-item notification action via `POST /api/work-items/:id/notification-action`
+    /// Executes a V3 versioned work-item notification action via `POST /api/work-items/:id/notification-action`
     /// (RFC-0002 §2.2). Never falls back to unversioned `/approve` or `/stop` on 404/405/409.
     @discardableResult
     func actOnWorkItemFromNotification(
@@ -271,14 +271,8 @@ extension AccountSession {
                     box.value = .notSent
                     return
                 }
-                if let updated = response.item {
-                    self.workItemsStore.merge(updated)
-                }
-                if response.success {
-                    box.value = .succeeded
-                } else {
-                    box.value = .failed(response.code ?? "通知快捷操作未生效，请打开详情查看")
-                }
+                self.workItemsStore.merge(response.item)
+                box.value = .succeeded
             } catch let HappyClawAPIError.serverError(status, message, code, _, _) where status == 409 {
                 let detail = message.isEmpty ? (code ?? "工作项状态已变更，请打开详情确认") : message
                 box.value = .conflict(code: code, message: detail)

@@ -85,16 +85,7 @@ struct HappyClawApp: App {
             try await HappyClawIntentRouter.run(route, send: false, trigger: trigger)
         }
         #if canImport(ActivityKit) && canImport(UIKit)
-        AppEnvironment.registerDefaultLiveActivityHost(
-            activeInstanceIDsProvider: {
-                Activity<HCFleetActivityAttributes>.activities
-                    .filter { $0.activityState == .active || $0.activityState == .stale }
-                    .map(\.attributes.fleetInstanceId)
-            },
-            coordinatorFactory: { session, policyCoordinator in
-                LiveActivityCoordinator(session: session, policyCoordinator: policyCoordinator)
-            }
-        )
+        LiveActivityController.makeDriver = { HCActivityKitDriver() }
         #endif
         let appEnv = AppEnvironment(voiceRecordingHost: HCVoiceRecordingHost(
             supportsSystemDictation: true,

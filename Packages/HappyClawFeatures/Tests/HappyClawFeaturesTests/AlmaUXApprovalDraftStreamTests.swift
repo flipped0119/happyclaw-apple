@@ -149,159 +149,56 @@ struct AlmaUXApprovalDraftStreamTests {
         try await body(Harness(env: env, session: session, store: store, scene: scene, defaults: defaults, rootDir: rootDir))
     }
 
-    nonisolated private static func makeV2ApprovalToken(
-        workItemId: String,
-        version: Int,
-        accountHash: String,
-        bindingId: String,
-        deviceId: String,
-        userId: String = "u-alma",
-        keyGen: Int = 1,
-        exp: Int64 = 1_900_000_000
-    ) -> String {
-        let claims: [String: Any] = [
-            "accountHash": accountHash,
-            "bindingId": bindingId,
-            "deviceId": deviceId,
-            "exp": exp,
-            "keyGen": keyGen,
-            "userId": userId,
-            "v": 2,
-            "ver": version,
-            "workItemId": workItemId,
-        ]
-        let data = (try? JSONSerialization.data(withJSONObject: claims, options: [.sortedKeys])) ?? Data()
-        let b64 = data.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-        return "\(b64).testsig"
-    }
-
-    private func bindV2DevicePolicy(
-        on h: Harness,
-        deviceId: String = "11111111-1111-4111-8111-111111111111",
-        bindingId: String = "22222222-2222-4222-8222-222222222222"
-    ) async throws -> (accountHash: String, bindingTag: String, bindingId: String, deviceId: String) {
+    private func mountPush(on h: Harness) -> String {
         let normalized = ServerURLPolicy.normalize(h.session.serverURL)
         let userId = "u-alma"
         h.store.currentUser = UserPublic(id: userId, username: "alice", displayName: "Alice", role: "member")
         let accountHash = APNsIdentityHashing.accountHash(normalizedServerURL: normalized, userId: userId)
-        let bindingTag = APNsIdentityHashing.bindingTag(for: bindingId)
-        let futureLeaseMs = Int64(Date().timeIntervalSince1970 * 1_000) + 7 * 86_400_000
-
-        let bindingStore = APNsBindingKeychainStore(
-            service: "io.happyclaw.test.alma.\(UUID().uuidString)",
-            backing: InMemoryKeychainSecItemBackingForAlma()
-        )
-        let existing = APNsPersistedBindingRecord(
-            normalizedServerURL: normalized,
-            deviceId: deviceId,
-            deviceSecret: String(repeating: "a", count: 64),
-            bindingEpoch: 1
-        )
-        try bindingStore.save(existing)
-
-        let prevHandler = transport.responseHandler
-        transport.responseHandler = { req in
-            let path = req.url?.path ?? ""
-            if path == "/api/push/apns/status" {
-                return almaUXJSONResponse(
-                    url: req.url!,
-                    body: #"{"available":true,"mode":"direct","hide_preview":false,"device_count":1,"devices":[],"device_bind_supported":true,"live_activity_supported":true}"#
-                )
-            }
-            if path == "/api/push/apns/device-bind" {
-                return almaUXJSONResponse(
-                    url: req.url!,
-                    body: """
-                    {"success":true,"reused":false,"binding_id":"\(bindingId)","binding_tag":"\(bindingTag)","binding_epoch":1,"server_generation":1,"binding_token_revision":1,"policy":{"policy_revision":1,"privacy_epoch":1,"privacy_mode":"full","full_preview_lease_until_ms":\(futureLeaseMs),"global_hide_preview":false,"badge_enabled":true,"time_sensitive_enabled":false,"live_activity_enabled":true,"supports_versioned_work_item_actions":true}}
-                    """
-                )
-            }
-            if path == "/api/push/apns/device-policy" {
-                return almaUXJSONResponse(
-                    url: req.url!,
-                    body: """
-                    {"success":true,"applied":true,"binding_id":"\(bindingId)","policy":{"policy_revision":2,"privacy_epoch":1,"privacy_mode":"full","full_preview_lease_until_ms":\(futureLeaseMs),"global_hide_preview":false,"badge_enabled":true,"time_sensitive_enabled":false,"live_activity_enabled":true,"supports_versioned_work_item_actions":true}}
-                    """
-                )
-            }
-            return almaUXJSONResponse(url: req.url!, body: #"{"success":true}"#)
-        }
-        let lockDefaults = try #require(TestDefaults.suite(named: "io.happyclaw.alma.policy.\(UUID().uuidString)"))
-        let snapshotDir = h.rootDir
-        let coordinator = APNsDevicePolicyCoordinator(
-            session: h.session,
-            bindingStore: bindingStore,
-            appLock: AppLockCoordinator(userDefaults: lockDefaults),
-            preferences: h.env.preferences,
-            privacyGateCache: HCFleetLocalPrivacyGateCache(directory: snapshotDir),
-            snapshotStoreProvider: { HCSystemSnapshotStore(directory: snapshotDir) },
-            reloadWidgetTimelines: {}
-        )
-        h.session.devicePolicyCoordinator = coordinator
-        await coordinator.activateIfAuthenticated(reason: .interactiveSignIn)
-        transport.responseHandler = prevHandler
-        #expect(coordinator.activationState == .registered)
-        return (accountHash, bindingTag, bindingId, deviceId)
+        h.store.sharedData.pushController = testPushController(h.store, directory: h.rootDir)
+        return accountHash
     }
-
-    // MARK: - 1. Approval Notification Category, Parser & Routing (Alma 6d726b29 / RFC-0002 V2)
-
-    @Test("Notification category registers HC_WORK_ITEM_APPROVAL_V2 with versioned V2 approve/stop actions and parses approvalToken")
+    @Test("Notification category registers HC_WORK_ITEM_APPROVAL_V3 with versioned V3 approve/stop actions")
     func notificationCategoryAndPayloadParsing() {
         let categories = HCWorkItemNotificationCategory.categories()
         #expect(categories.count == 1)
         let category = categories.first
-        #expect(category?.identifier == HCWorkItemNotificationCategory.v2CategoryIdentifier)
+        #expect(category?.identifier == "HC_WORK_ITEM_APPROVAL_V3")
         #expect(category?.actions.map(\.identifier) == [
-            HCWorkItemNotificationCategory.v2ApproveActionIdentifier,
-            HCWorkItemNotificationCategory.v2StopActionIdentifier,
+            HCWorkItemNotificationCategory.v3ApproveActionIdentifier,
+            HCWorkItemNotificationCategory.v3StopActionIdentifier,
         ])
         #expect(category?.actions.first?.options.contains(.authenticationRequired) == true)
         #expect(category?.actions.first?.options.contains(.destructive) == false)
         #expect(category?.actions.last?.options.contains(.authenticationRequired) == true)
         #expect(category?.actions.last?.options.contains(.destructive) == true)
 
-        let token = Self.makeV2ApprovalToken(
-            workItemId: "wi-101",
-            version: 3,
-            accountHash: "096ef27f70ecc78e",
-            bindingId: "11111111-2222-4333-8444-555555555555",
-            deviceId: "dev-1"
-        )
         let approveReq = APNsPushCenter.parseWorkItemAction(
-            actionIdentifier: HCWorkItemNotificationCategory.v2ApproveActionIdentifier,
+            actionIdentifier: HCWorkItemNotificationCategory.v3ApproveActionIdentifier,
             userInfo: [
                 "workItemId": "wi-101",
                 "workspaceJid": "web:main",
                 "sessionId": "s1",
                 "expectedVersion": 3,
-                "approvalToken": token,
                 "accountHash": "096ef27f70ecc78e",
-                "bindingTag": "cf4c4732fd3b8f8a",
             ]
         )
-        #expect(approveReq?.isVersionedV2 == true)
-        #expect(approveReq?.hasCompleteV2Payload == true)
+        #expect(approveReq?.isVersionedV3 == true)
+        #expect(approveReq?.hasCompleteV3Payload == true)
         #expect(approveReq?.expectedVersion == 3)
-        #expect(approveReq?.approvalToken == token)
-        #expect(approveReq?.parsedApprovalTokenClaims?.workItemId == "wi-101")
 
-        // Legacy V1 action identifiers parse with `isVersionedV2 == false` so handler opens detail only.
+        // Legacy V1 action identifiers parse with `isVersionedV3 == false` so handler opens detail only.
         let legacyStopReq = APNsPushCenter.parseWorkItemAction(
             actionIdentifier: HCWorkItemNotificationCategory.stopActionIdentifier,
             userInfo: ["work_item_id": "wi-202", "workspace_jid": " web:snake ", "session_id": " s-snake "]
         )
         #expect(legacyStopReq?.workItemId == "wi-202")
         #expect(legacyStopReq?.kind == .stop)
-        #expect(legacyStopReq?.isVersionedV2 == false)
-        #expect(legacyStopReq?.hasCompleteV2Payload == false)
+        #expect(legacyStopReq?.isVersionedV3 == false)
+        #expect(legacyStopReq?.hasCompleteV3Payload == false)
 
         // Unknown actions, missing workItemId, or whitespace-only workspaceJid return nil
         #expect(APNsPushCenter.parseWorkItemAction(actionIdentifier: UNNotificationDefaultActionIdentifier, userInfo: ["workItemId": "wi-1"]) == nil)
-        #expect(APNsPushCenter.parseWorkItemAction(actionIdentifier: HCWorkItemNotificationCategory.v2ApproveActionIdentifier, userInfo: [:]) == nil)
+        #expect(APNsPushCenter.parseWorkItemAction(actionIdentifier: HCWorkItemNotificationCategory.v3ApproveActionIdentifier, userInfo: [:]) == nil)
         #expect(APNsPushCenter.parseDeepLinkTarget(from: ["workspaceJid": "   "]) == nil)
 
         // Default tap with workItemId parses as a deep link target even without workspaceJid
@@ -316,64 +213,63 @@ struct AlmaUXApprovalDraftStreamTests {
         }
     }
 
-    @Test("Interactive V2 work-item notification actions use /notification-action, legacy opens detail only, and 409/404/offline fall back to detail")
+    @Test("Interactive V3 work-item notification actions use /notification-action, legacy opens detail only, and 409/404/offline fall back to detail")
     func workItemNotificationActionRoutingAndFallbacks() async throws {
         let online = LockedBox<Bool>(true)
         let recordedPaths = LockedBox<[String]>([])
         try await withHarness(isNetworkSatisfied: { online.value }) { h in
-            let bound = try await bindV2DevicePolicy(on: h)
+            let hash = mountPush(on: h)
 
-            func makeV2Req(id: String, kind: PushWorkItemActionRequest.Kind, ver: Int = 2) -> PushWorkItemActionRequest {
+            func makeV3Req(id: String, kind: PushWorkItemActionRequest.Kind, ver: Int = 2) -> PushWorkItemActionRequest {
                 PushWorkItemActionRequest(
                     workItemId: id,
                     kind: kind,
-                    isVersionedV2: true,
+                    isVersionedV3: true,
                     expectedVersion: ver,
-                    approvalToken: Self.makeV2ApprovalToken(
-                        workItemId: id,
-                        version: ver,
-                        accountHash: bound.accountHash,
-                        bindingId: bound.bindingId,
-                        deviceId: bound.deviceId
-                    ),
-                    accountHash: bound.accountHash,
-                    bindingTag: bound.bindingTag
+                    accountHash: hash
                 )
             }
 
             // 0. Legacy V1 action opens detail ONLY with 0 REST mutations
             recordedPaths.value = []
             let legacyOutcome = await h.env.handlePushWorkItemAction(
-                PushWorkItemActionRequest(workItemId: "wi-legacy", kind: .approve, isVersionedV2: false)
+                PushWorkItemActionRequest(workItemId: "wi-legacy", kind: .approve, isVersionedV3: false)
             )
             #expect(legacyOutcome == .fallbackToDetail(workItemId: "wi-legacy", reason: .legacyActionRequiresDetail))
             #expect(recordedPaths.value.isEmpty)
             #expect(h.scene.presentedWorkItemDetailID == "wi-legacy")
             h.scene.presentedWorkItemDetailID = nil
 
-            // 1. Happy path: V2 Approve succeeds via `/api/work-items/:id/notification-action`
+            let foreign = PushWorkItemActionRequest(workItemId: "wi-1", kind: .approve, isVersionedV3: true,
+                expectedVersion: 2, accountHash: "ffffffffffffffff")
+            let outcome = await h.env.handlePushWorkItemAction(foreign)
+            #expect(outcome == .fallbackToDetail(workItemId: "wi-1", reason: .versionConflict("invalid_or_mismatched_v3_payload")))
+            h.scene.presentedWorkItemDetailID = nil
+            // 1. Happy path: V3 Approve succeeds via `/api/work-items/:id/notification-action`
             transport.responseHandler = { req in
                 recordedPaths.withLock { $0.append(req.url?.path ?? "") }
+                let body = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data())) as? [String: Any] ?? [:]
+                #expect(Set(body.keys) == ["device_id", "expected_version", "account_hash", "action"])
                 return almaUXJSONResponse(
                     url: req.url!,
-                    body: #"{"success":true,"item":{"id":"wi-1","title":"部署检查","status":"open","stage":"working","workspaceJid":"web:main","updatedAt":"2026-12-26T09:00:00Z"}}"#
+                    body: #"{"item":{"id":"wi-1","title":"部署检查","status":"open","stage":"working","workspaceJid":"web:main","updatedAt":"2026-12-26T09:00:00Z"}}"#
                 )
             }
-            let approveOutcome = await h.env.handlePushWorkItemAction(makeV2Req(id: "wi-1", kind: .approve))
+            let approveOutcome = await h.env.handlePushWorkItemAction(makeV3Req(id: "wi-1", kind: .approve))
             #expect(approveOutcome == .succeeded(workItemId: "wi-1", approve: true))
             #expect(recordedPaths.value.last == "/api/work-items/wi-1/notification-action")
             #expect(h.session.workItemsStore.item(id: "wi-1")?.stage == "working")
             #expect(h.scene.presentedWorkItemDetailID == nil)
 
-            // 2. Happy path: V2 Stop succeeds via `/api/work-items/:id/notification-action`
+            // 2. Happy path: V3 Stop succeeds via `/api/work-items/:id/notification-action`
             transport.responseHandler = { req in
                 recordedPaths.withLock { $0.append(req.url?.path ?? "") }
                 return almaUXJSONResponse(
                     url: req.url!,
-                    body: #"{"success":true,"item":{"id":"wi-2","title":"后台重构","status":"ended","stage":"stopped","workspaceJid":"web:main","updatedAt":"2026-12-26T09:01:00Z"}}"#
+                    body: #"{"item":{"id":"wi-2","title":"后台重构","status":"ended","stage":"stopped","workspaceJid":"web:main","updatedAt":"2026-12-26T09:01:00Z"}}"#
                 )
             }
-            let stopOutcome = await h.env.handlePushWorkItemAction(makeV2Req(id: "wi-2", kind: .stop))
+            let stopOutcome = await h.env.handlePushWorkItemAction(makeV3Req(id: "wi-2", kind: .stop))
             #expect(stopOutcome == .succeeded(workItemId: "wi-2", approve: false))
             #expect(recordedPaths.value.last == "/api/work-items/wi-2/notification-action")
             #expect(h.session.workItemsStore.item(id: "wi-2")?.stage == "stopped")
@@ -383,7 +279,7 @@ struct AlmaUXApprovalDraftStreamTests {
                 recordedPaths.withLock { $0.append(req.url?.path ?? "") }
                 return almaUXJSONResponse(url: req.url!, status: 409, body: #"{"code":"work_item_version_conflict","error":"stale version"}"#)
             }
-            let conflictOutcome = await h.env.handlePushWorkItemAction(makeV2Req(id: "wi-409", kind: .approve))
+            let conflictOutcome = await h.env.handlePushWorkItemAction(makeV3Req(id: "wi-409", kind: .approve))
             if case let .fallbackToDetail(id, reason) = conflictOutcome, case .versionConflict = reason {
                 #expect(id == "wi-409")
             } else {
@@ -398,7 +294,7 @@ struct AlmaUXApprovalDraftStreamTests {
                 recordedPaths.withLock { $0.append(req.url?.path ?? "") }
                 return almaUXJSONResponse(url: req.url!, status: 404, body: #"{"error":"not found"}"#)
             }
-            let downgradeOutcome = await h.env.handlePushWorkItemAction(makeV2Req(id: "wi-404", kind: .approve))
+            let downgradeOutcome = await h.env.handlePushWorkItemAction(makeV3Req(id: "wi-404", kind: .approve))
             #expect(downgradeOutcome == .fallbackToDetail(workItemId: "wi-404", reason: .unsupportedByServer))
             #expect(!recordedPaths.value.contains("/api/work-items/wi-404/approve"))
             #expect(h.scene.presentedWorkItemDetailID == "wi-404")
@@ -406,7 +302,7 @@ struct AlmaUXApprovalDraftStreamTests {
 
             // 3. Offline fallback: never drops action — opens work item detail sheet
             online.value = false
-            let offlineOutcome = await h.env.handlePushWorkItemAction(makeV2Req(id: "wi-offline", kind: .approve))
+            let offlineOutcome = await h.env.handlePushWorkItemAction(makeV3Req(id: "wi-offline", kind: .approve))
             #expect(offlineOutcome == .fallbackToDetail(workItemId: "wi-offline", reason: .offline))
             #expect(h.scene.presentedWorkItemDetailID == "wi-offline")
             h.scene.presentedWorkItemDetailID = nil
@@ -416,7 +312,7 @@ struct AlmaUXApprovalDraftStreamTests {
             transport.responseHandler = { req in
                 almaUXJSONResponse(url: req.url!, status: 500, body: #"{"error":"server busy"}"#)
             }
-            let failedOutcome = await h.env.handlePushWorkItemAction(makeV2Req(id: "wi-err", kind: .approve))
+            let failedOutcome = await h.env.handlePushWorkItemAction(makeV3Req(id: "wi-err", kind: .approve))
             if case let .fallbackToDetail(id, reason) = failedOutcome, case .requestFailed = reason {
                 #expect(id == "wi-err")
             } else {
@@ -434,13 +330,13 @@ struct AlmaUXApprovalDraftStreamTests {
                 }
                 return almaUXJSONResponse(url: req.url!, status: 401, body: #"{"error":"unauthorized"}"#)
             }
-            let expiredOutcome = await h.env.handlePushWorkItemAction(makeV2Req(id: "wi-401", kind: .approve))
+            let expiredOutcome = await h.env.handlePushWorkItemAction(makeV3Req(id: "wi-401", kind: .approve))
             #expect(expiredOutcome == .fallbackToDetail(workItemId: "wi-401", reason: .notSent))
             #expect(h.scene.presentedWorkItemDetailID == nil)
             #expect(h.env.sceneRegistry.pendingRoute(for: AccountSessionID(), allowSignedOutRoute: true) == .workItem(id: "wi-401"))
 
             // 6. Signed-out fallback: enqueues `.workItem(id:)` in SceneRegistry so it opens after sign-in
-            let signedOutOutcome = await h.env.handlePushWorkItemAction(makeV2Req(id: "wi-signed-out", kind: .stop))
+            let signedOutOutcome = await h.env.handlePushWorkItemAction(makeV3Req(id: "wi-signed-out", kind: .stop))
             #expect(signedOutOutcome == .fallbackToDetail(workItemId: "wi-signed-out", reason: .signedOut))
             let queued = h.env.sceneRegistry.pendingRoute(for: AccountSessionID(), allowSignedOutRoute: true)
             #expect(queued == .workItem(id: "wi-signed-out"))
@@ -450,22 +346,14 @@ struct AlmaUXApprovalDraftStreamTests {
     @Test("Work-item notification actions await cold-start restore and defer when App Lock is active")
     func workItemNotificationActionAppLockAndColdRestore() async throws {
         try await withHarness { h in
-            let bound = try await bindV2DevicePolicy(on: h)
-            func makeV2Req(id: String, kind: PushWorkItemActionRequest.Kind) -> PushWorkItemActionRequest {
+            let hash = mountPush(on: h)
+            func makeV3Req(id: String, kind: PushWorkItemActionRequest.Kind) -> PushWorkItemActionRequest {
                 PushWorkItemActionRequest(
                     workItemId: id,
                     kind: kind,
-                    isVersionedV2: true,
+                    isVersionedV3: true,
                     expectedVersion: 1,
-                    approvalToken: Self.makeV2ApprovalToken(
-                        workItemId: id,
-                        version: 1,
-                        accountHash: bound.accountHash,
-                        bindingId: bound.bindingId,
-                        deviceId: bound.deviceId
-                    ),
-                    accountHash: bound.accountHash,
-                    bindingTag: bound.bindingTag
+                    accountHash: hash
                 )
             }
 
@@ -476,7 +364,7 @@ struct AlmaUXApprovalDraftStreamTests {
             _ = await lock.setEnabled(true)
             lock.lockIfEnabled()
             let lockedOutcome = await h.env.handlePushWorkItemAction(
-                makeV2Req(id: "wi-locked", kind: .approve),
+                makeV3Req(id: "wi-locked", kind: .approve),
                 appLock: lock
             )
             #expect(lockedOutcome == .fallbackToDetail(workItemId: "wi-locked", reason: .appLocked))
@@ -487,7 +375,7 @@ struct AlmaUXApprovalDraftStreamTests {
             transport.responseHandler = { req in
                 almaUXJSONResponse(
                     url: req.url!,
-                    body: #"{"success":true,"item":{"id":"wi-cold","title":"冷启审批","status":"open","stage":"working","workspaceJid":"web:main","updatedAt":"2026-12-26T09:02:00Z"}}"#
+                    body: #"{"item":{"id":"wi-cold","title":"冷启审批","status":"open","stage":"working","workspaceJid":"web:main","updatedAt":"2026-12-26T09:02:00Z"}}"#
                 )
             }
             h.env.initialRestoreTask = Task { @MainActor in
@@ -497,7 +385,7 @@ struct AlmaUXApprovalDraftStreamTests {
             let unlockedSuite = "io.happyclaw.alma.ux.unlocked.\(UUID().uuidString)"
             let unlockedDefaults = try #require(TestDefaults.suite(named: unlockedSuite))
             let coldOutcome = await h.env.handlePushWorkItemAction(
-                makeV2Req(id: "wi-cold", kind: .approve),
+                makeV3Req(id: "wi-cold", kind: .approve),
                 appLock: AppLockCoordinator(userDefaults: unlockedDefaults)
             )
             #expect(coldOutcome == .succeeded(workItemId: "wi-cold", approve: true))
@@ -510,7 +398,7 @@ struct AlmaUXApprovalDraftStreamTests {
                 almaUXJSONResponse(url: req.url!, status: 500, body: #"{"error":"unavailable"}"#)
             }
             _ = await h.env.handlePushWorkItemAction(
-                makeV2Req(id: "wi-inactive-fail", kind: .approve),
+                makeV3Req(id: "wi-inactive-fail", kind: .approve),
                 appLock: AppLockCoordinator(userDefaults: unlockedDefaults),
                 postBackgroundFallbackNotification: { id, _, _ in postedFallbackIDs.append(id) }
             )
@@ -518,7 +406,7 @@ struct AlmaUXApprovalDraftStreamTests {
 
             h.env.sceneRegistry.updatePhase(scene: h.scene.id, phase: .background, isMainWindow: true)
             let bgOutcome = await h.env.handlePushWorkItemAction(
-                makeV2Req(id: "wi-bg-fail", kind: .stop),
+                makeV3Req(id: "wi-bg-fail", kind: .stop),
                 appLock: AppLockCoordinator(userDefaults: unlockedDefaults),
                 postBackgroundFallbackNotification: { id, _, _ in
                     postedFallbackIDs.append(id)
@@ -551,10 +439,10 @@ struct AlmaUXApprovalDraftStreamTests {
                         username: "bob"
                     )
                 }
-                return almaUXJSONResponse(url: req.url!, status: 200, body: #"{"success":true,"item":{"id":"wi-account-a","title":"A","status":"open"}}"#)
+                return almaUXJSONResponse(url: req.url!, status: 200, body: #"{"item":{"id":"wi-account-a","title":"A","status":"open"}}"#)
             }
             let switchedOutcome = await h.env.handlePushWorkItemAction(
-                makeV2Req(id: "wi-account-a", kind: .approve),
+                makeV3Req(id: "wi-account-a", kind: .approve),
                 appLock: AppLockCoordinator(userDefaults: unlockedDefaults)
             )
             #expect(switchedOutcome == .fallbackToDetail(workItemId: "wi-account-a", reason: .notSent))

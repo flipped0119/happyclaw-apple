@@ -516,13 +516,14 @@ public struct APNsServerStatus: Codable, Sendable, Equatable {
     public let reportsPreviewPolicy: Bool
     public let deviceCount: Int
     public let devices: [APNsRegisteredDevice]
-    public let deviceBindSupported: Bool
+    public let protocolVersion: Int?
+    public let globalHidePreview: Bool?
     public let liveActivitySupported: Bool?
 
     public init(
         available: Bool, mode: String? = nil, hidePreview: Bool? = nil,
         deviceCount: Int? = nil, devices: [APNsRegisteredDevice] = [],
-        deviceBindSupported: Bool = false, liveActivitySupported: Bool? = nil
+        protocolVersion: Int? = nil, globalHidePreview: Bool? = nil, liveActivitySupported: Bool? = nil
     ) {
         self.available = available
         self.mode = mode
@@ -530,15 +531,16 @@ public struct APNsServerStatus: Codable, Sendable, Equatable {
         self.reportsPreviewPolicy = hidePreview != nil
         self.deviceCount = deviceCount ?? devices.count
         self.devices = devices
-        self.deviceBindSupported = deviceBindSupported
+        self.protocolVersion = protocolVersion
+        self.globalHidePreview = globalHidePreview
         self.liveActivitySupported = liveActivitySupported
     }
 
     private enum CodingKeys: String, CodingKey {
-        case available, mode, hidePreview, deviceCount, devices, deviceBindSupported, liveActivitySupported
+        case available, mode, hidePreview, deviceCount, devices, protocolVersion, globalHidePreview, liveActivitySupported
     }
     private enum SnakeKeys: String, CodingKey {
-        case hide_preview, device_count, device_bind_supported, live_activity_supported
+        case hide_preview, device_count, protocol_version, global_hide_preview, live_activity_supported
     }
 
     public init(from decoder: Decoder) throws {
@@ -552,8 +554,8 @@ public struct APNsServerStatus: Codable, Sendable, Equatable {
             deviceCount: (try? snake.decode(Int.self, forKey: .device_count))
                 ?? (try? keys.decode(Int.self, forKey: .deviceCount)),
             devices: (try? keys.decode(ResilientArray<APNsRegisteredDevice>.self, forKey: .devices))?.elements ?? [],
-            deviceBindSupported: (try? snake.decode(Bool.self, forKey: .device_bind_supported))
-                ?? (try? keys.decode(Bool.self, forKey: .deviceBindSupported)) ?? false,
+            protocolVersion: (try? snake.decode(Int.self, forKey: .protocol_version)) ?? (try? keys.decode(Int.self, forKey: .protocolVersion)),
+            globalHidePreview: (try? snake.decode(Bool.self, forKey: .global_hide_preview)) ?? (try? keys.decode(Bool.self, forKey: .globalHidePreview)),
             liveActivitySupported: (try? snake.decode(Bool.self, forKey: .live_activity_supported))
                 ?? (try? keys.decode(Bool.self, forKey: .liveActivitySupported))
         )
@@ -566,7 +568,8 @@ public struct APNsServerStatus: Codable, Sendable, Equatable {
         if reportsPreviewPolicy { try keys.encode(hidePreview, forKey: .hidePreview) }
         try keys.encode(deviceCount, forKey: .deviceCount)
         try keys.encode(devices, forKey: .devices)
-        if deviceBindSupported { try keys.encode(true, forKey: .deviceBindSupported) }
+        try keys.encodeIfPresent(protocolVersion, forKey: .protocolVersion)
+        try keys.encodeIfPresent(globalHidePreview, forKey: .globalHidePreview)
         try keys.encodeIfPresent(liveActivitySupported, forKey: .liveActivitySupported)
     }
 }
@@ -578,8 +581,6 @@ public struct APNsRegistrationResult: Sendable, Equatable {
     public let mode: String?
     public let hidePreview: Bool?
     public let replacedPreviousAccount: Bool?
-    public let registrationId: String?
-    public let deferredPendingModeResolution: Bool
     public let message: String
 
     public init(
@@ -588,8 +589,6 @@ public struct APNsRegistrationResult: Sendable, Equatable {
         mode: String? = nil,
         hidePreview: Bool? = nil,
         replacedPreviousAccount: Bool? = nil,
-        registrationId: String? = nil,
-        deferredPendingModeResolution: Bool = false,
         message: String
     ) {
         self.serverAccepted = serverAccepted
@@ -597,8 +596,6 @@ public struct APNsRegistrationResult: Sendable, Equatable {
         self.mode = mode
         self.hidePreview = hidePreview
         self.replacedPreviousAccount = replacedPreviousAccount
-        self.registrationId = registrationId
-        self.deferredPendingModeResolution = deferredPendingModeResolution
         self.message = message
     }
 }
@@ -671,20 +668,6 @@ extension HappyClawAPIClient {
         }
     }
 
-    public func registerAPNsDeviceToken(
-        _ deviceTokenHex: String,
-        bundleId: String = "io.happyclaw.ios",
-        environment: String = "production",
-        platform: String = "ios"
-    ) async -> APNsRegistrationResult {
-        await registerAPNsDeviceTokenAccordingToMode(
-            deviceTokenHex,
-            bundleId: bundleId,
-            environment: environment,
-            platform: platform
-        )
-    }
-
     public func sendTestAPNsPush() async -> APNsTestPushResult {
         struct TestResponse: Decodable {
             let success: Bool?
@@ -692,7 +675,7 @@ extension HappyClawAPIClient {
             let delivered: Int?
         }
         do {
-            let res: TestResponse = try await request("POST", path: "/api/push/apns/test")
+            let res: TestResponse = try await request("POST", path: "/api/push/apns/test", body: [String: String]())
             let attempted = res.attempted ?? 0
             let delivered = res.delivered ?? 0
             if res.success == true || delivered > 0 {
@@ -734,17 +717,4 @@ extension HappyClawAPIClient {
         }
     }
 
-    public func unregisterAPNsDeviceToken(_ deviceTokenHex: String) async throws {
-        struct UnregisterBody: Encodable {
-            let device_token: String
-        }
-        struct UnregisterResponse: Decodable {
-            let success: Bool?
-        }
-        let _: UnregisterResponse = try await request(
-            "POST",
-            path: "/api/push/apns/unregister",
-            body: UnregisterBody(device_token: deviceTokenHex)
-        )
-    }
 }

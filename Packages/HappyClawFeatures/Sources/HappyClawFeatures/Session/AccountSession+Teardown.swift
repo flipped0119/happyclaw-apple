@@ -2,6 +2,7 @@ import Foundation
 import HappyClawChatUI
 import HappyClawCore
 import HappyClawKit
+import HappyClawDiagnostics
 import HappyClawSession
 import HappyClawFeatureSupport
 
@@ -16,8 +17,8 @@ struct SessionCloseTeardown {
     let oldClient: HappyClawAPIClient?
     let oldRegistration: Task<APNsRegistrationResult, Never>?
     let oldRegistrationToken: String?
-    let deviceTokens: Set<String>
-    let apnsTeardownContext: APNsSessionTeardownContext
+    let deviceId: String?
+    let activityEnd: Task<Void, Never>?
     let revokeSession: Bool
     let reason: AccountCloseReason
 
@@ -38,16 +39,23 @@ struct SessionCloseTeardown {
     }
 
     func finishNetworkRevocation() async {
-        guard let oldClient else { return }
-        await AccountSessionAPNsTeardown.performNetworkRevocation(
-            oldClient: oldClient,
-            oldRegistration: oldRegistration,
-            oldRegistrationToken: oldRegistrationToken,
-            deviceTokens: deviceTokens,
-            context: apnsTeardownContext,
-            revokeSession: revokeSession,
-            reason: reason
-        )
+        await activityEnd?.value
+        guard revokeSession, let oldClient else { return }
+        _ = await oldRegistration?.value
+        if deviceId != nil || oldRegistrationToken != nil {
+            do {
+                try await oldClient.unregisterAPNsDeviceToken(oldRegistrationToken, deviceId: deviceId)
+            } catch {
+                HCDiagnosticSink.record(category: .app, level: .warning,
+                    title: "APNs unregister failed during session close", detail: error.localizedDescription)
+            }
+        }
+        do {
+            try await oldClient.logout()
+        } catch {
+            HCDiagnosticSink.record(category: .app, level: .warning,
+                title: "Server session logout failed during session close", detail: error.localizedDescription)
+        }
     }
 }
 
@@ -81,11 +89,10 @@ extension AppStore {
         let oldClient = captureClientForSessionTeardown(clearCredentials: clearCredentials)
         let oldSocket = wsClient
         let oldRegistration = apnsRegistrationTask
-        let capturedTokens = AccountSessionAPNsTeardown.collectSessionOwnedAPNsTokens(
-            wasPersistent: wasPersistent,
-            store: self
-        )
-        let apnsTeardownContext = AccountSessionAPNsTeardown.captureContext(from: self)
+        let controller = sharedData.pushController
+        let deviceId = controller?.identity?.deviceId
+        let token = wasPersistent ? (sharedData.apnsRegistrationToken ?? registeredAPNsToken) : nil
+        let activityEnd = controller?.close()
         let previousCleanup = identityCleanupTask
 
         clearDurableSessionArtifacts(
@@ -131,9 +138,9 @@ extension AppStore {
             oldSocket: oldSocket,
             oldClient: oldClient,
             oldRegistration: oldRegistration,
-            oldRegistrationToken: capturedTokens.inFlightToken,
-            deviceTokens: capturedTokens.tokens,
-            apnsTeardownContext: apnsTeardownContext,
+            oldRegistrationToken: token,
+            deviceId: deviceId,
+            activityEnd: activityEnd,
             revokeSession: reason.revokesServerSession,
             reason: reason
         )

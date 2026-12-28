@@ -50,7 +50,7 @@ struct HCFleetStateAndBudgetTests {
         )
         #expect(bundle.vectors.accountHash.expected == "096ef27f70ecc78e")
         #expect(
-            APNsIdentityHashing.bindingTag(for: try #require(bundle.vectors.bindingTag.bindingId))
+            APNsIdentityHashing.sha256PrefixHex(try #require(bundle.vectors.bindingTag.bindingId), byteCount: 8)
                 == bundle.vectors.bindingTag.expected
         )
         #expect(bundle.vectors.bindingTag.expected == "cf4c4732fd3b8f8a")
@@ -409,98 +409,5 @@ struct HCFleetStateAndBudgetTests {
         #expect(endedById["act-dup"]?.eventTs == 1_766_880_301)
         #expect(endedById["act-primary"]?.rev == 10)
         #expect(endedById["act-primary"]?.eventTs == 1_766_880_401)
-    }
-
-    @Test("shouldRevokeInstanceOnEnd does NOT revoke surviving active authoritative fleetInstanceId when ending a duplicate activity")
-    func shouldRevokeInstanceOnEndPreservesSurvivingAuthoritativeInstance() {
-        // Non-primary duplicate activity for the still-active, epoch-valid authoritative instance F1: MUST NOT revoke F1.
-        #expect(!HCFleetLifecyclePlanner.shouldRevokeInstanceOnEnd(
-            endedFleetInstanceId: "F1",
-            authoritativeInstanceId: "F1",
-            authoritativeState: .active,
-            authoritativeCreatedPrivacyEpoch: 3,
-            minAllowedPrivacyEpoch: 3,
-            isLiveActivityEnabled: true
-        ))
-
-        // Obsolete/different instance F0 while F1 is authoritative: MUST revoke F0.
-        #expect(HCFleetLifecyclePlanner.shouldRevokeInstanceOnEnd(
-            endedFleetInstanceId: "F0",
-            authoritativeInstanceId: "F1",
-            authoritativeState: .active,
-            authoritativeCreatedPrivacyEpoch: 3,
-            minAllowedPrivacyEpoch: 3,
-            isLiveActivityEnabled: true
-        ))
-
-        // Authoritative instance F1 is now ended/ending/idle: MUST revoke F1.
-        #expect(HCFleetLifecyclePlanner.shouldRevokeInstanceOnEnd(
-            endedFleetInstanceId: "F1",
-            authoritativeInstanceId: "F1",
-            authoritativeState: .ended,
-            authoritativeCreatedPrivacyEpoch: 3,
-            minAllowedPrivacyEpoch: 3,
-            isLiveActivityEnabled: true
-        ))
-
-        // Authoritative instance F1 has epoch below minAllowedPrivacyEpoch: MUST revoke F1.
-        #expect(HCFleetLifecyclePlanner.shouldRevokeInstanceOnEnd(
-            endedFleetInstanceId: "F1",
-            authoritativeInstanceId: "F1",
-            authoritativeState: .active,
-            authoritativeCreatedPrivacyEpoch: 2,
-            minAllowedPrivacyEpoch: 3,
-            isLiveActivityEnabled: true
-        ))
-
-        // Feature disabled: MUST revoke F1.
-        #expect(HCFleetLifecyclePlanner.shouldRevokeInstanceOnEnd(
-            endedFleetInstanceId: "F1",
-            authoritativeInstanceId: "F1",
-            authoritativeState: .active,
-            authoritativeCreatedPrivacyEpoch: 3,
-            minAllowedPrivacyEpoch: 3,
-            isLiveActivityEnabled: false
-        ))
-    }
-
-    @Test("resolveActivityFinishedHandling keeps surviving primary un-revoked and suppresses userDismissed on duplicate collapse")
-    func resolveActivityFinishedHandlingProtectsSurvivingPrimaryOnDuplicateEndOrDismissal() {
-        let primary = HCFleetExistingActivity(
-            activityId: "A1", accountHash: "acc", bindingTag: "tag",
-            fleetInstanceId: "F1", privacyEpoch: 2, startAttemptId: "s1",
-            lastRev: 5, lastEventTs: 1_766_880_100, isStale: false
-        )
-
-        // Duplicate A2 ends or is swiped away while primary A1 owns F1 -> must NOT revoke F1 or report userDismissed.
-        let dupEnded = HCFleetLifecyclePlanner.resolveActivityFinishedHandling(
-            finishedActivityId: "A2", finishedFleetInstanceId: "F1",
-            primaryActivityId: "A1", currentFleetInstanceId: "F1",
-            survivingActivities: [primary], dismissedByUser: false
-        )
-        #expect(!dupEnded.shouldRevokeInstance && !dupEnded.reportUserDismissed)
-
-        let dupDismissed = HCFleetLifecyclePlanner.resolveActivityFinishedHandling(
-            finishedActivityId: "A2", finishedFleetInstanceId: "F1",
-            primaryActivityId: "A1", currentFleetInstanceId: "F1",
-            survivingActivities: [primary], dismissedByUser: true
-        )
-        #expect(!dupDismissed.shouldRevokeInstance && !dupDismissed.reportUserDismissed)
-
-        // Even if primaryActivityId is nil, another surviving activity owning F1 protects F1.
-        let survivingProtects = HCFleetLifecyclePlanner.resolveActivityFinishedHandling(
-            finishedActivityId: "A2", finishedFleetInstanceId: "F1",
-            primaryActivityId: nil, currentFleetInstanceId: nil,
-            survivingActivities: [primary], dismissedByUser: true
-        )
-        #expect(!survivingProtects.shouldRevokeInstance && !survivingProtects.reportUserDismissed)
-
-        // Sole activity A1 dismissed by user with no surviving sibling -> MUST revoke F1 and report userDismissed.
-        let soleDismissed = HCFleetLifecyclePlanner.resolveActivityFinishedHandling(
-            finishedActivityId: "A1", finishedFleetInstanceId: "F1",
-            primaryActivityId: "A1", currentFleetInstanceId: "F1",
-            survivingActivities: [], dismissedByUser: true
-        )
-        #expect(soleDismissed.shouldRevokeInstance && soleDismissed.reportUserDismissed)
     }
 }

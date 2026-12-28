@@ -46,13 +46,12 @@ enum HCWidgetTimelineDomain: Sendable {
 /// Shared fail-closed privacy gate evaluator used across Timeline Providers, Widget `View.body`
 /// render-time checks, and `HCWorkspaceEntityQuery` (RFC-0002 §4.1 / §4.2).
 enum HCWidgetPrivacyEvaluator {
-    /// Evaluates the full 5-point `HCFleetLocalPrivacyGateCache` gate plus App Lock authentication grace state at `date`.
     static func isPlaintextAllowed(
         for snapshot: HCSystemSnapshot,
         at date: Date = Date(),
-        gateCache: HCFleetLocalPrivacyGateCache = .shared
+        gateCache: HCWidgetPrivacyStore = .shared
     ) -> Bool {
-        let nowMs = HCFleetLocalPrivacyGateCache.currentTimeMs(now: date)
+        let nowMs = HCWidgetPrivacyStore.currentTimeMs(now: date)
         guard gateCache.allowsSnapshotPlaintext(snapshot, nowMs: nowMs) else {
             return false
         }
@@ -60,16 +59,12 @@ enum HCWidgetPrivacyEvaluator {
     }
 
     /// Render-time secondary verification invoked inside Widget `View.body`.
-    /// Evaluates the live wall clock `now` against the latest `stat`-validated `privacy-gate.json`
-    /// (preserving wall-clock rollback defense and lease expiry) and checks `entryDate` only for
-    /// future pre-rendered timeline entries (`entryDate > now`), preventing false redaction when
-    /// `privacy-gate.json` is refreshed after `entryDate`.
     static func isPlaintextAllowedForRender(
         snapshot: HCSystemSnapshot,
         entryDate: Date,
         entryIsRedacted: Bool,
         now: Date = Date(),
-        gateCache: HCFleetLocalPrivacyGateCache = .shared
+        gateCache: HCWidgetPrivacyStore = .shared
     ) -> Bool {
         gateCache.allowsSnapshotPlaintextForRender(
             snapshot,
@@ -94,7 +89,7 @@ enum HCWidgetTimelineSupport {
         for snapshot: HCSystemSnapshot?,
         domain: HCWidgetTimelineDomain,
         after now: Date,
-        gateCache: HCFleetLocalPrivacyGateCache = .shared
+        gateCache: HCWidgetPrivacyStore = .shared
     ) -> [Date] {
         guard let snapshot else { return [] }
         let nowRef = now.timeIntervalSinceReferenceDate
@@ -105,10 +100,10 @@ enum HCWidgetTimelineSupport {
             candidates.append(staleAt)
         }
 
-        if let gate = gateCache.currentGate(), !gate.redacted {
-            let nowMs = HCFleetLocalPrivacyGateCache.currentTimeMs(now: now)
-            if gate.isLeaseActive(atMs: nowMs) {
-                let leaseExpiry = Date(timeIntervalSince1970: Double(gate.leaseExpiresAtMs) / 1_000.0)
+        if let gate = gateCache.currentGate(), !gate.hidePreview {
+            let nowMs = HCWidgetPrivacyStore.currentTimeMs(now: now)
+            if let expiry = gate.fullPreviewLeaseUntilMs, expiry > nowMs {
+                let leaseExpiry = Date(timeIntervalSince1970: Double(expiry) / 1_000.0)
                 if leaseExpiry.timeIntervalSinceReferenceDate > nowRef {
                     candidates.append(leaseExpiry)
                 }
@@ -143,7 +138,7 @@ enum HCWidgetTimelineSupport {
         snapshot: HCSystemSnapshot?,
         domain: HCWidgetTimelineDomain,
         now: Date = Date(),
-        gateCache: HCFleetLocalPrivacyGateCache = .shared,
+        gateCache: HCWidgetPrivacyStore = .shared,
         makeEntry: (Date) -> Entry
     ) -> Timeline<Entry> {
         let laterDates = transitionDates(for: snapshot, domain: domain, after: now, gateCache: gateCache)
@@ -232,18 +227,18 @@ nonisolated struct HCWorkspaceEntity: AppEntity, Hashable, Sendable {
 nonisolated struct HCWorkspaceEntityQuery: EntityStringQuery, Sendable {
     static func scopedWorkspaces(
         at now: Date = Date(),
-        gateCache: HCFleetLocalPrivacyGateCache = .shared
+        gateCache: HCWidgetPrivacyStore = .shared
     ) -> [HCSystemSnapshotContent.WorkspaceSummary] {
         guard let snapshot = HCWidgetTimelineSupport.readSnapshot(),
               snapshot.connectionStatus != .signedOut,
               HCWidgetPrivacyEvaluator.isPlaintextAllowed(for: snapshot, at: now, gateCache: gateCache),
               let gate = gateCache.currentGate(),
-              !gate.accountHash.isEmpty,
-              !gate.bindingTag.isEmpty else {
+              !gate.activeAccountHash.isEmpty,
+              !gate.activeSessionTag.isEmpty else {
             return []
         }
-        let acc8 = String(gate.accountHash.lowercased().prefix(8))
-        let bind8 = String(gate.bindingTag.lowercased().prefix(8))
+        let acc8 = String(gate.activeAccountHash.lowercased().prefix(8))
+        let bind8 = String(gate.activeSessionTag.lowercased().prefix(8))
         let expectedPrefix = "w:\(acc8):\(bind8):"
         return snapshot.workspaces.filter { $0.entityKey.hasPrefix(expectedPrefix) }
     }

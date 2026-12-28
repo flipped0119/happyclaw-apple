@@ -55,7 +55,7 @@ struct HappyClawFleetLiveActivity: Widget {
     }
 }
 
-// MARK: - 7-Point Local Privacy Gate Resolution
+// MARK: - Local Privacy Gate Resolution
 
 private struct HCFleetLiveActivityRenderState: Sendable {
     let state: HCFleetState
@@ -74,31 +74,22 @@ private struct HCFleetLiveActivityRenderState: Sendable {
         return HCFleetItemPresentation.deepLinkURL(for: first)
     }
 
-    /// Evaluates the full 7-point `HCFleetLocalPrivacyGateCache` gate before rendering any text or link:
-    /// 1) `contentState.effectiveRedacted == false` (`redacted == false && v <= 2`)
-    /// 2) `gate.redacted == false`
-    /// 3) `nowMs >= gate.updatedAtMs && nowMs < gate.leaseExpiresAtMs`
-    /// 4) `gate.accountHash == attributes.accountHash`
-    /// 5) `gate.bindingTag == attributes.bindingTag`
-    /// 6) `attributes.privacyEpoch >= gate.minAllowedPrivacyEpoch`
-    /// 7) `!revoked && allowed`
     static func resolve(
         context: ActivityViewContext<HCFleetActivityAttributes>,
         now: Date = Date(),
-        gateCache: HCFleetLocalPrivacyGateCache = .shared,
+        gateCache: HCWidgetPrivacyStore = .shared,
         lookCache: HCFleetAvatarLookCache = .shared
     ) -> HCFleetLiveActivityRenderState {
         let rawState = context.state
         let attrs = context.attributes
-        let nowMs = HCFleetLocalPrivacyGateCache.currentTimeMs(now: now)
-        let allowsPlaintext = gateCache.allowsLiveActivityPlaintext(
+        let nowMs = HCWidgetPrivacyStore.currentTimeMs(now: now)
+        let allowsPlaintext = gateCache.currentGate()?.allowsPlaintext(
             contentRedacted: rawState.effectiveRedacted,
             accountHash: attrs.accountHash,
             bindingTag: attrs.bindingTag,
-            fleetInstanceId: attrs.fleetInstanceId,
             privacyEpoch: attrs.privacyEpoch,
             nowMs: nowMs
-        )
+        ) == true
         let effectiveState = allowsPlaintext ? rawState : rawState.redactedCopy()
         let look = HCFleetAvatarLookResolver.resolve(
             stateLook: effectiveState.avatarLook,
