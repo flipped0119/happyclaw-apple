@@ -178,6 +178,21 @@ extension ChatOutboxCoordinator {
             ? nil
             : pendingAttachments.map { $0.asMessageAttachment() }
 
+        // Backward-compatible upgrade migration: a previously dispatched pre-upgrade outbox entry
+        // has `wasPreviouslyDispatched == true` and no `preparedAttachments`; freeze it as `.inline`
+        // so retrying with the same `clientMessageId` preserves the original inline payload.
+        if wasPreviouslyDispatched, !pendingAttachments.isEmpty, store.pendingOutgoing[id]?.preparedAttachments == nil {
+            let legacyInline = Dictionary(
+                pendingAttachments.indices.map { ($0, PreparedMessageAttachment.inline) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            store.pendingOutgoing[id]?.preparedAttachments = legacyInline
+            guard store.persistPendingOutbox() else {
+                store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: false, error: store.chatError)
+                return false
+            }
+        }
+
         // After lazy attachment loading, persist `hasDispatched = true` before the HTTP request leaves.
         if store.pendingOutgoing[id]?.hasDispatched == false {
             store.pendingOutgoing[id]?.hasDispatched = true
@@ -206,7 +221,7 @@ extension ChatOutboxCoordinator {
                 clientMessageId: id,
                 // Automatic replays must return to the outbox for a fresh deadline check.
                 retryTransientErrors: !automatic,
-                preparedAttachments: store.pendingOutgoing[id]?.preparedAttachments,
+                preparedAttachmentsByIndex: store.pendingOutgoing[id]?.preparedAttachments ?? [:],
                 beforeAttachmentStep: { @MainActor in
                     guard isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
                         throw CancellationError()
@@ -232,13 +247,13 @@ extension ChatOutboxCoordinator {
                         throw CancellationError()
                     }
                 },
-                onAttachmentsPrepared: { @MainActor prepared in
+                onItemPrepared: { @MainActor index, prepared in
                     guard isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
                         throw CancellationError()
                     }
-                    store.pendingOutgoing[id]?.preparedAttachments = prepared
-                    store.pendingOutgoing[id]?.chunkFinishInFlight = false
-                    store.pendingOutgoing[id]?.canAutoRetry = true
+                    var map = store.pendingOutgoing[id]?.preparedAttachments ?? [:]
+                    map[index] = prepared
+                    store.pendingOutgoing[id]?.preparedAttachments = map
                     guard store.persistPendingOutbox() else {
                         throw CancellationError()
                     }

@@ -645,12 +645,43 @@ struct TransportSyncTests {
             let merged = sqliteStale.promotePersistedFlags(
                 draftCleared: false, dispatched: true,
                 chunkFinishInFlight: true, incomingError: "interrupted",
-                preparedAttachments: [.ref(.init(ref: "abc.png", mimeType: "image/png", name: "a.png", size: 3))]
+                preparedAttachments: [0: .ref(.init(ref: "abc.png", mimeType: "image/png", name: "a.png", size: 3))]
             )
             #expect(merged)
             #expect(sqliteStale.chunkFinishInFlight == true)
             #expect(sqliteStale.canAutoRetry == false)
             #expect(sqliteStale.preparedAttachments?.count == 1)
+
+            // Pre-upgrade dispatched entry (hasDispatched == true, preparedAttachments == nil) preserves inline payload.
+            account.store.pendingOutgoing.removeAll()
+            let preUpgradeUploads = LockedBox(0)
+            let preUpgradeBodies = LockedBox<[String]>([])
+            let preUpgradeHTTP = ClosureHTTPTransport { req in
+                let path = req.url?.path ?? ""
+                if path == "/api/attachments/upload" {
+                    preUpgradeUploads.withLock { $0 += 1 }
+                    return (Data(#"{"ref":"should-not-use.png","mimeType":"image/png","name":"a.png","size":3}"#.utf8),
+                            try #require(HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])))
+                }
+                if path == "/api/messages" {
+                    preUpgradeBodies.withLock { $0.append(String(decoding: req.httpBody ?? Data(), as: UTF8.self)) }
+                    return (Data(#"{"messageId":"m","timestamp":"t","delivery":"started"}"#.utf8),
+                            try #require(HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])))
+                }
+                return (Data("{}".utf8), try #require(HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)))
+            }
+            account.store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "token", transport: preUpgradeHTTP)
+            let legacyId = "pre-upgrade-inline-msg"
+            account.store.pendingOutgoing[legacyId] = PendingOutgoingMessage(
+                id: legacyId, sessionKey: "w#agent:a", content: "hi",
+                attachments: [.init(data: "QUFB", mimeType: "image/png", fileName: "a.png")],
+                mode: .queue, timestamp: "2026-12-06T09:00:00Z", createdAt: Date(),
+                isSending: false, hasDispatched: true
+            )
+            let legacyDelivered = await ChatOutboxCoordinator.forStore(account.store).deliverPendingMessage(legacyId, automatic: true)
+            #expect(legacyDelivered == true)
+            #expect(preUpgradeUploads.value == 0)
+            #expect(preUpgradeBodies.value.first?.contains("\"QUFB\"") == true)
 
             // 7. Outbox retry after lost /api/messages response reuses frozen preparedAttachments without re-uploading.
             account.store.pendingOutgoing.removeAll()
@@ -690,7 +721,9 @@ struct TransportSyncTests {
             #expect(secondAttempt == true)
             #expect(uploadCalls.value == 1)
             #expect(retryBodies.value.count == 2)
-            #expect(retryBodies.value[0] == retryBodies.value[1])
+            let json0 = try JSONSerialization.jsonObject(with: Data(retryBodies.value[0].utf8)) as? NSDictionary
+            let json1 = try JSONSerialization.jsonObject(with: Data(retryBodies.value[1].utf8)) as? NSDictionary
+            #expect(json0 == json1)
         }
     }
 }

@@ -237,17 +237,20 @@ extension AccountSession {
             || self.store.isSessionRunning(workspaceJid: address.workspaceJid, sessionId: address.sessionId ?? "") {
             let currentConn = self.store.sharedData.activeWebSocketConnectionToken
             let currentGen = self.store.sharedData.streamSnapshotInvalidationGen
+            let now = self.store.now()
             var queue = (self.store.sharedData.streamSnapshotFencesBySessionKey[jid] ?? []).filter {
-                $0.connectionToken == currentConn && $0.runId == activeRunId
+                $0.connectionToken == currentConn
+                    && $0.runId == activeRunId
+                    && now.timeIntervalSince($0.requestedAt) < 15
             }
-            // Enforce a hard bound across all invalidation generations; once capacity drains,
-            // `consumeStreamSnapshotFence` dispatches any deferred post-gap recovery automatically.
+            // Enforce a hard bound across all invalidation generations; expired/unanswered requests
+            // prune after 15s and drained capacity dispatches deferred post-gap recovery automatically.
             if queue.count >= 8 {
                 self.store.sharedData.streamSnapshotFencesBySessionKey[jid] = queue
                 return
             }
             let fenceId = UUID()
-            queue.append((id: fenceId, requestedAt: self.store.now(), connectionToken: currentConn, runId: activeRunId, invalidationGen: currentGen))
+            queue.append((id: fenceId, requestedAt: now, connectionToken: currentConn, runId: activeRunId, invalidationGen: currentGen))
             self.store.sharedData.streamSnapshotFencesBySessionKey[jid] = queue
             let sent = await socket.requestStreamSnapshot(chatJid: jid)
             if !sent {

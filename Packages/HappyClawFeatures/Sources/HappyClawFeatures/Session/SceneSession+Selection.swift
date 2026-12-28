@@ -69,7 +69,11 @@ extension SceneSession {
 
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
         if !isDisconnected {
-            accountSession?.selectTransportChat(sessionId.isEmpty ? workspaceJid : key)
+            let candidate = sessionId.isEmpty ? workspaceJid : key
+            let visible = environment.sceneRegistry.visibleSessionKeys
+            if visible.isEmpty || visible.contains(key) || (sessionId.isEmpty && visible.contains(workspaceJid)) {
+                accountSession?.selectTransportChat(candidate)
+            }
         }
         let viewedAt = environment.now()
         backing.sharedData.systemUnreadCompletedAt.removeValue(forKey: key)

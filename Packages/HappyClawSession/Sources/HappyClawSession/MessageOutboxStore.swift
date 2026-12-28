@@ -160,7 +160,7 @@ public enum HCMessageOutboxStore {
         let draftClearedOnPersist: Bool?
         let hasDispatched: Bool?
         let chunkFinishInFlight: Bool?
-        let preparedAttachments: [PreparedMessageAttachment]?
+        let preparedAttachments: [Int: PreparedMessageAttachment]?
     }
 
     private static func safeFileComponent(_ raw: String) -> String {

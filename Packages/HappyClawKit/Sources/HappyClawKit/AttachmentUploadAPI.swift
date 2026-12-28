@@ -56,13 +56,13 @@ public struct PreparedAttachmentRef: Codable, Sendable, Equatable {
 }
 
 public enum PreparedMessageAttachment: Codable, Sendable, Equatable {
-    case inline(OutgoingImageAttachment)
+    case inline
     case ref(PreparedAttachmentRef)
 
-    func asOutgoing() -> OutgoingMessageAttachment {
+    func asOutgoing(fallback image: OutgoingImageAttachment?) -> OutgoingMessageAttachment? {
         switch self {
-        case let .inline(image):
-            return .inline(image)
+        case .inline:
+            return image.map(OutgoingMessageAttachment.inline)
         case let .ref(item):
             return .ref(
                 UploadedAttachmentRef(
@@ -81,8 +81,8 @@ enum OutgoingMessageAttachment: Encodable {
 
     var asPrepared: PreparedMessageAttachment {
         switch self {
-        case let .inline(image):
-            return .inline(image)
+        case .inline:
+            return .inline
         case let .ref(item, filename):
             return .ref(PreparedAttachmentRef(
                 ref: item.ref, mimeType: item.mimeType, name: item.name ?? filename,
@@ -251,17 +251,25 @@ extension HappyClawAPIClient {
 
     func prepareAttachments(
         _ images: [OutgoingImageAttachment],
+        existingPreparedByIndex: [Int: PreparedMessageAttachment] = [:],
         beforeStep: (@Sendable () async throws -> Void)? = nil,
         beforeChunkFinish: (@Sendable () async throws -> Void)? = nil,
-        afterChunkFinish: (@Sendable (_ definitiveOutcome: Bool) async throws -> Void)? = nil
+        afterChunkFinish: (@Sendable (_ definitiveOutcome: Bool) async throws -> Void)? = nil,
+        onItemPrepared: (@Sendable (_ index: Int, _ prepared: PreparedMessageAttachment) async throws -> Void)? = nil
     ) async throws -> [OutgoingMessageAttachment]? {
         guard !images.isEmpty else { return nil }
         var result: [OutgoingMessageAttachment] = []
-        for image in images {
+        for (index, image) in images.enumerated() {
             try Task.checkCancellation()
+            if let existing = existingPreparedByIndex[index],
+               let outgoing = existing.asOutgoing(fallback: image) {
+                result.append(outgoing)
+                continue
+            }
             try await beforeStep?()
             guard !(unsupportedUploadUntil.map { $0 > .now } ?? false),
                   let data = Data(base64Encoded: image.data), !data.isEmpty else {
+                try await onItemPrepared?(index, .inline)
                 result.append(.inline(image))
                 continue
             }
@@ -269,13 +277,30 @@ extension HappyClawAPIClient {
                 let item = try await uploadAttachmentSmartInternal(
                     data: data, filename: image.fileName, mimeType: image.mimeType,
                     beforeStep: beforeStep, beforeChunkFinish: beforeChunkFinish,
-                    afterChunkFinish: afterChunkFinish
+                    afterChunkFinish: afterChunkFinish,
+                    onChunkFinished: { receipt in
+                        let prepared = OutgoingMessageAttachment.ref(receipt, image.fileName).asPrepared
+                        try await onItemPrepared?(index, prepared)
+                    }
                 )
-                result.append(.ref(item, image.fileName))
+                let outgoing = OutgoingMessageAttachment.ref(item, image.fileName)
+                if data.count <= min(AttachmentUploadConfig().chunkThresholdBytes, Self.uploadLimit) {
+                    try await onItemPrepared?(index, outgoing.asPrepared)
+                }
+                result.append(outgoing)
             } catch where Self.isUnsupportedAttachmentUpload(error) {
                 unsupportedUploadUntil = .now.advanced(by: .seconds(300))
                 try await beforeStep?()
-                return images.map(OutgoingMessageAttachment.inline)
+                if result.isEmpty {
+                    for i in images.indices { try await onItemPrepared?(i, .inline) }
+                    return images.map(OutgoingMessageAttachment.inline)
+                }
+                // Preserve already-persisted refs for earlier indices; fall back remaining items to inline.
+                for i in index..<images.count {
+                    try await onItemPrepared?(i, .inline)
+                    result.append(.inline(images[i]))
+                }
+                return result
             } catch {
                 throw Self.unwrapFallbackError(error)
             }
@@ -288,7 +313,8 @@ extension HappyClawAPIClient {
         config: AttachmentUploadConfig = .init(), onProgress: UploadProgress? = nil,
         beforeStep: (@Sendable () async throws -> Void)? = nil,
         beforeChunkFinish: (@Sendable () async throws -> Void)? = nil,
-        afterChunkFinish: (@Sendable (_ definitiveOutcome: Bool) async throws -> Void)? = nil
+        afterChunkFinish: (@Sendable (_ definitiveOutcome: Bool) async throws -> Void)? = nil,
+        onChunkFinished: (@Sendable (UploadedAttachmentRef) async throws -> Void)? = nil
     ) async throws -> UploadedAttachmentRef {
         try await beforeStep?()
         if data.count <= min(config.chunkThresholdBytes, Self.uploadLimit) {
@@ -320,6 +346,8 @@ extension HappyClawAPIClient {
                 headers: ["Content-Type": "application/json"], allowHTMLFallback: false
             )
             let validated = try Self.validateAttachmentReceipt(result, expectedSize: data.count, chunked: true)
+            // Persist the completed ref BEFORE clearing the in-flight chunk-finish fence.
+            try await onChunkFinished?(validated)
             try await afterChunkFinish?(true)
             return validated
         } catch where HappyClawAPIClient.isRetryableSendError(error) {
@@ -378,11 +406,11 @@ extension HappyClawAPIClient {
         followUpBehavior: FollowUpMode = .queue,
         clientMessageId: String? = nil,
         retryTransientErrors: Bool = true,
-        preparedAttachments: [PreparedMessageAttachment]? = nil,
+        preparedAttachmentsByIndex: [Int: PreparedMessageAttachment] = [:],
         beforeAttachmentStep: (@Sendable () async throws -> Void)? = nil,
         beforeChunkFinish: (@Sendable () async throws -> Void)? = nil,
         afterChunkFinish: (@Sendable (_ definitiveOutcome: Bool) async throws -> Void)? = nil,
-        onAttachmentsPrepared: (@Sendable ([PreparedMessageAttachment]) async throws -> Void)? = nil,
+        onItemPrepared: (@Sendable (_ index: Int, _ prepared: PreparedMessageAttachment) async throws -> Void)? = nil,
         beforeMessageDispatch: (@Sendable () async throws -> Void)?
     ) async throws -> MessageCreateResponse {
         struct SendBody: Encodable {
@@ -394,21 +422,14 @@ extension HappyClawAPIClient {
             let clientMessageId: String
         }
         let idempotencyKey = clientMessageId ?? UUID().uuidString.lowercased()
-        let outgoingAttachments: [OutgoingMessageAttachment]?
-        if let preparedAttachments {
-            outgoingAttachments = preparedAttachments.isEmpty ? nil : preparedAttachments.map { $0.asOutgoing() }
-        } else {
-            let prepared = try await prepareAttachments(
-                attachments,
-                beforeStep: beforeAttachmentStep,
-                beforeChunkFinish: beforeChunkFinish,
-                afterChunkFinish: afterChunkFinish
-            )
-            if let prepared, !prepared.isEmpty {
-                try await onAttachmentsPrepared?(prepared.map(\.asPrepared))
-            }
-            outgoingAttachments = prepared
-        }
+        let outgoingAttachments = try await prepareAttachments(
+            attachments,
+            existingPreparedByIndex: preparedAttachmentsByIndex,
+            beforeStep: beforeAttachmentStep,
+            beforeChunkFinish: beforeChunkFinish,
+            afterChunkFinish: afterChunkFinish,
+            onItemPrepared: onItemPrepared
+        )
         try await beforeMessageDispatch?()
         let body = SendBody(
             chatJid: workspaceJid,

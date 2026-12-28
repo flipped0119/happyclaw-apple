@@ -554,7 +554,15 @@ public final class SceneSession: Identifiable {
             isMainWindow: isMainWindow
         )
         guard !isApplyingSelectionBatch else { return }
-        accountSession?.selectTransportChat(activeSessionKey ?? environment.sceneRegistry.visibleSessionKeys.first)
+        let visible = environment.sceneRegistry.visibleSessionKeys
+        if let key = activeSessionKey {
+            // Background windows must not steal `activeChatJid` from foreground windows.
+            if visible.contains(key) {
+                accountSession?.selectTransportChat(key)
+            }
+        } else if let active = accountSession?.transportChatJid, !visible.contains(active) {
+            accountSession?.selectTransportChat(visible.first)
+        }
     }
 
     static func resolveInitialCacheSeedSelection(

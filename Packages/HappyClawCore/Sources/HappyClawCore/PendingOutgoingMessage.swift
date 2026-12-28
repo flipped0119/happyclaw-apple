@@ -49,9 +49,9 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
     /// Persisted immediately before `/api/attachments/chunk/finish` leaves the device so an app crash
     /// or restart mid-finish never auto-replays a duplicate chunk upload under a fresh uploadId.
     public var chunkFinishInFlight: Bool = false
-    /// Dispatched attachment representation (ref vs inline) frozen before POST `/api/messages` so
-    /// retries with the same `clientMessageId` never change payload representation and trigger 409.
-    public var preparedAttachments: [PreparedMessageAttachment]? = nil
+    /// Lightweight per-index attachment representation (`.inline` marker or uploaded `.ref`) persisted
+    /// incrementally so chunked uploads resume per-index and retries keep identical payload for `clientMessageId`.
+    public var preparedAttachments: [Int: PreparedMessageAttachment]? = nil
 
     public var hasAttachments: Bool {
         !attachments.isEmpty || !persistedAttachmentRefs.isEmpty
@@ -79,7 +79,7 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
         originWindow: UUID? = nil,
         draftClearedOnPersist: Bool = false,
         chunkFinishInFlight: Bool = false,
-        preparedAttachments: [PreparedMessageAttachment]? = nil
+        preparedAttachments: [Int: PreparedMessageAttachment]? = nil
     ) {
         self.id = id
         self.sessionKey = sessionKey
@@ -150,7 +150,7 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
         dispatched: Bool,
         chunkFinishInFlight incomingFinishInFlight: Bool = false,
         incomingError: String? = nil,
-        preparedAttachments incomingPrepared: [PreparedMessageAttachment]? = nil
+        preparedAttachments incomingPrepared: [Int: PreparedMessageAttachment]? = nil
     ) -> Bool {
         var changed = false
         if draftCleared && !draftClearedOnPersist {
@@ -167,9 +167,13 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
             if let incomingError, !incomingError.isEmpty { error = incomingError }
             changed = true
         }
-        if preparedAttachments == nil, let incomingPrepared, !incomingPrepared.isEmpty {
-            preparedAttachments = incomingPrepared
-            changed = true
+        if let incomingPrepared, !incomingPrepared.isEmpty {
+            var merged = preparedAttachments ?? [:]
+            for (index, item) in incomingPrepared where merged[index] == nil {
+                merged[index] = item
+                changed = true
+            }
+            if changed { preparedAttachments = merged }
         }
         return changed
     }
