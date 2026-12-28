@@ -361,7 +361,7 @@ struct TransportSyncTests {
             let gapSnapRaw = try #require(await controls.next())
             let gapSnapFrame = try JSONDecoder().decode([String: String].self, from: Data(gapSnapRaw.utf8))
             #expect(gapSnapFrame == ["type": "request_stream_snapshot", "chatJid": keyA])
-            #expect(account.store.sharedData.streamSnapshotRequestedAtBySessionKey[keyA] != nil)
+            #expect(account.store.sharedData.streamSnapshotFenceBySessionKey[keyA] != nil)
             // Settle A's gap snapshot before testing multi-window recovery.
             await account.activeEventRouter.consume(socketFrame: .init(
                 event: .streamSnapshot(chatJid: keyA, runId: "run-a", snapshot: .init(partialText: "ok2"))
@@ -383,7 +383,7 @@ struct TransportSyncTests {
             // Drain initial B snapshot request; then clear pending on both to test multi-window gap recovery.
             _ = try #require(await controls.next())
             account.store.sharedData.pendingStreamSnapshotSessionKeys.removeAll()
-            account.store.sharedData.streamSnapshotRequestedAtBySessionKey.removeAll()
+            account.store.sharedData.streamSnapshotFenceBySessionKey.removeAll()
             account.store.eventRouterDidDetectGap(.sequenceJump)
             var recoveredTargets = Set<String>()
             for _ in 0..<2 {
@@ -395,11 +395,15 @@ struct TransportSyncTests {
             }
             #expect(recoveredTargets == [keyA, keyB])
 
-            // Overlapping snapshot request preserves the earliest request timestamp fence.
-            let earliestFence = try #require(account.store.sharedData.streamSnapshotRequestedAtBySessionKey[keyB])
+            // Overlapping snapshot request preserves the earliest request timestamp fence within the same connection+run.
+            let earliestFence = try #require(account.store.sharedData.streamSnapshotFenceBySessionKey[keyB]?.requestedAt)
             await account.requestActiveChatSnapshotIfNeeded()?.value
             _ = try #require(await controls.next()) // overlapping request_stream_snapshot for B
-            #expect(account.store.sharedData.streamSnapshotRequestedAtBySessionKey[keyB] == earliestFence)
+            #expect(account.store.sharedData.streamSnapshotFenceBySessionKey[keyB]?.requestedAt == earliestFence)
+
+            // Disconnecting rotates the connection token and clears stale snapshot fences.
+            account.handleWebSocketDisconnected()
+            #expect(account.store.sharedData.streamSnapshotFenceBySessionKey.isEmpty)
 
             sceneB.disconnect()
             let fallbackRaw = try #require(await controls.next())
@@ -455,6 +459,80 @@ struct TransportSyncTests {
             // Must neither enqueue old user's message nor recover old user's text into new user's draft.
             #expect(account.store.pendingOutgoing.isEmpty)
             #expect(account.store.sharedData.draftsBySessionKey.isEmpty)
+        }
+    }
+
+    @Test func attachmentFallbackAbortsAcrossUserIdChangeAndDedupDeadlineRechecksAfterUpload() async throws {
+        try await withAccount { account, _, _ in
+            // 1. Suspended ref lookup during user-ID change must NOT fall back to message-original under new identity.
+            let refStarted = AsyncStream<Void>.makeStream()
+            let refRelease = AsyncStream<Void>.makeStream()
+            let originalRequested = LockedBox(false)
+            let guardedHTTP = ClosureHTTPTransport { req in
+                let path = req.url?.path ?? ""
+                if path.contains("/api/attachments/old-ref.jpg") {
+                    refStarted.continuation.finish()
+                    for await _ in refRelease.stream {}
+                    return (Data("{}".utf8), try #require(HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: nil, headerFields: nil)))
+                }
+                if path.contains("/original") {
+                    originalRequested.withLock { $0 = true }
+                }
+                return (Data("secret".utf8), try #require(HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)))
+            }
+            let url = try #require(URL(string: "https://test.example"))
+            account.store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "token", transport: guardedHTTP)
+            account.store.reconcileAuthenticatedAccountUser(UserPublic(id: "u1", username: "alice"))
+            let att = MessageAttachment(data: "", hasOriginal: true, ref: "old-ref.jpg")
+            let loadTask = Task {
+                await loadOriginalAttachmentBytes(store: account.store, chatJid: "w", messageId: "m", index: 0, attachment: att)
+            }
+            for await _ in refStarted.stream {}
+            account.store.reconcileAuthenticatedAccountUser(UserPublic(id: "u2", username: "alice"))
+            refRelease.continuation.finish()
+            let loaded = await loadTask.value
+            #expect(loaded == nil)
+            #expect(originalRequested.value == false)
+
+            // 2. Automatic outbox replay whose clock crosses 24h dedup deadline during attachment upload aborts before /api/messages.
+            let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+            let clockBox = LockedBox(baseDate.addingTimeInterval(HCMessageOutboxStore.serverDedupWindow - 10))
+            let messagePosted = LockedBox(false)
+            let uploadHTTP = ClosureHTTPTransport { req in
+                let path = req.url?.path ?? ""
+                if path == "/api/attachments/upload" {
+                    // Simulate slow upload pushing clock past the 24h server dedup window.
+                    clockBox.withLock { $0 = baseDate.addingTimeInterval(HCMessageOutboxStore.serverDedupWindow + 5) }
+                    return (Data(#"{"ref":"0123456789abcdef.png","mimeType":"image/png","name":"a.png","size":3}"#.utf8),
+                            try #require(HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])))
+                }
+                if path == "/api/messages" {
+                    messagePosted.withLock { $0 = true }
+                }
+                return (Data(#"{"messageId":"m","timestamp":"t","delivery":"started"}"#.utf8),
+                        try #require(HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])))
+            }
+            account.store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "token", transport: uploadHTTP)
+            let pendingId = "dedup-deadline-msg"
+            account.store.pendingOutgoing[pendingId] = PendingOutgoingMessage(
+                id: pendingId,
+                sessionKey: "w#agent:a",
+                content: "hi",
+                attachments: [.init(data: "QUFB", mimeType: "image/png", fileName: "a.png")],
+                mode: .queue,
+                timestamp: "2026-12-06T09:00:00Z",
+                createdAt: baseDate,
+                isSending: false
+            )
+            let delivered = await ChatOutboxCoordinator.forStore(account.store).deliverPendingMessage(
+                pendingId,
+                resetRetryBudget: false,
+                automatic: true,
+                now: { clockBox.value }
+            )
+            #expect(delivered == false)
+            #expect(messagePosted.value == false)
+            #expect(account.store.pendingOutgoing[pendingId]?.canAutoRetry == false)
         }
     }
 }

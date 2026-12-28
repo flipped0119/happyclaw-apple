@@ -6,29 +6,57 @@ import HappyClawSession
 
 @MainActor
 extension AccountSession {
-    func resetUserScopedTransportAndIconState() {
+    func fileCacheAccountHash(forUserId userId: String?) -> String? {
+        guard transports.persistsState else { return nil }
+        let baseHash = descriptor.identity?.directoryName ?? store.identityNamespace
+        guard !baseHash.isEmpty, baseHash != "signed-out" else { return nil }
+        let userPart = userId ?? ""
+        return userPart.isEmpty
+            ? baseHash
+            : "\(baseHash)-\(FileETagDiskCache.digest(Data(userPart.utf8)).prefix(16))"
+    }
+
+    func resetUserScopedTransportAndIconState(previousUserId: String? = nil) {
         iconEditEpoch &+= 1
         iconEdits.removeAll()
-        let oldCache = fileCacheBinding?.1
+        store.sharedData.streamSnapshotFenceBySessionKey.removeAll()
+        let oldBoundCache = fileCacheBinding?.1
         fileCacheBinding = nil
-        if let oldCache {
+        var cachesToClear: [FileETagDiskCache] = []
+        if let oldBoundCache { cachesToClear.append(oldBoundCache) }
+        if let priorHash = fileCacheAccountHash(forUserId: previousUserId),
+           oldBoundCache?.directory.lastPathComponent != priorHash {
+            cachesToClear.append(FileETagDiskCache(accountHash: priorHash, baseDirectory: fileCacheBaseDirectory))
+        }
+        if !cachesToClear.isEmpty {
             Task(priority: .utility) {
-                await oldCache.clearAll()
+                for cache in cachesToClear {
+                    await cache.clearAll()
+                }
             }
         }
     }
 
     func handleWebSocketConnected(resuming: Bool) {
+        store.sharedData.activeWebSocketConnectionToken = UUID()
+        store.sharedData.streamSnapshotFenceBySessionKey.removeAll()
         if !resuming {
             invalidateStreamSnapshotCompleteness()
         }
+    }
+
+    func handleWebSocketDisconnected() {
+        store.sharedData.activeWebSocketConnectionToken = UUID()
+        store.sharedData.streamSnapshotFenceBySessionKey.removeAll()
     }
 
     func handleWebSocketResumed(gap: Bool) {
         if gap {
             handleWebSocketSequenceGap()
         } else {
-            requestActiveChatSnapshotIfNeeded()
+            // Reevaluate all visible pending chats (not only the last selected window) in case
+            // snapshot control frames were dropped while disconnected.
+            requestVisibleMissingSnapshotsIfNeeded()
         }
     }
 
@@ -50,10 +78,60 @@ extension AccountSession {
         for run in runs {
             if previouslyActiveRunIds[run.chatJid] != run.runId || !previouslyStreamingKeys.contains(run.chatJid) {
                 store.sharedData.pendingStreamSnapshotSessionKeys.insert(run.chatJid)
+                store.sharedData.streamSnapshotFenceBySessionKey.removeValue(forKey: run.chatJid)
             }
         }
         // Reevaluate every visible chat (not only the last selected window) in case selection preceded `active_runs`.
         requestVisibleMissingSnapshotsIfNeeded()
+    }
+
+    func consumeStreamSnapshotFence(for chatJid: String, runId: String?) -> Date? {
+        guard let fence = store.sharedData.streamSnapshotFenceBySessionKey.removeValue(forKey: chatJid) else {
+            return store.sharedData.lastWebSocketConnectedAt
+        }
+        let currentConn = store.sharedData.activeWebSocketConnectionToken
+        let runMatches = fence.runId == nil || runId == nil || fence.runId == runId
+        guard fence.connectionToken == currentConn, runMatches else {
+            return store.sharedData.lastWebSocketConnectedAt
+        }
+        return fence.requestedAt
+    }
+
+    func reconcileTransportVisibility(activatedKey: String?, registry: SceneRegistry) {
+        guard !isClosed else { return }
+        let visible = registry.visibleSessionKeys
+        if let activatedKey {
+            selectTransportChat(activatedKey)
+            requestVisibleMissingSnapshotsIfNeeded()
+        } else if let active = transportChatJid, !visible.contains(active) {
+            selectTransportChat(visible.first)
+        }
+    }
+
+    func loadOriginalAttachmentBytes(
+        chatJid: String, messageId: String, index: Int, attachment: MessageAttachment
+    ) async -> Data? {
+        let scope = taskScope
+        let userEpoch = store.sharedData.messageCacheUserEpoch
+        let initialClient = apiClient
+        func isSameIdentity() -> Bool {
+            !isClosed && scope.isActive && !Task.isCancelled
+                && store.sharedData.messageCacheUserEpoch == userEpoch
+                && apiClient === initialClient
+        }
+        if let ref = attachment.ref {
+            do {
+                let bytes = try await fetchAttachmentRefCached(ref)
+                guard isSameIdentity() else { return nil }
+                if !bytes.isEmpty { return bytes }
+            } catch {
+                guard isSameIdentity() else { return nil }
+            }
+        }
+        guard attachment.hasOriginal == true, isSameIdentity() else { return nil }
+        let bytes = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: index)
+        guard isSameIdentity() else { return nil }
+        return bytes
     }
 
     func selectTransportChat(_ jid: String?) {
@@ -104,25 +182,30 @@ extension AccountSession {
             || !self.store.sharedData.streamingSessionKeys.contains(jid)
         guard needsSnapshot else { return }
         let address = SessionAddress.split(jid)
-        if self.store.activeRunIdBySessionKey[jid] != nil || self.store.runnerStates[jid] == "running"
+        let activeRunId = self.store.activeRunIdBySessionKey[jid]
+        if activeRunId != nil || self.store.runnerStates[jid] == "running"
             || self.store.isSessionRunning(workspaceJid: address.workspaceJid, sessionId: address.sessionId ?? "") {
-            // Preserve the earliest outstanding request fence so overlapping requests cannot
-            // evaluate an earlier response against a newer timestamp and clobber live updates.
-            if self.store.sharedData.streamSnapshotRequestedAtBySessionKey[jid] == nil {
-                self.store.sharedData.streamSnapshotRequestedAtBySessionKey[jid] = self.store.now()
+            let currentConn = self.store.sharedData.activeWebSocketConnectionToken
+            let existing = self.store.sharedData.streamSnapshotFenceBySessionKey[jid]
+            let keepExisting = existing != nil
+                && existing?.connectionToken == currentConn
+                && existing?.runId == activeRunId
+            // Preserve the earliest outstanding request fence within the same connection + run so
+            // overlapping requests cannot evaluate an earlier response against a newer timestamp.
+            if !keepExisting {
+                self.store.sharedData.streamSnapshotFenceBySessionKey[jid] = (
+                    requestedAt: self.store.now(),
+                    connectionToken: currentConn,
+                    runId: activeRunId
+                )
             }
             await socket.requestStreamSnapshot(chatJid: jid)
         }
     }
 
     var fileETagCache: FileETagDiskCache? {
-        guard transports.persistsState else { return nil }
-        let baseHash = descriptor.identity?.directoryName ?? store.identityNamespace
-        guard !baseHash.isEmpty, baseHash != "signed-out" else { return nil }
-        let userPart = store.currentUser?.id ?? store.sharedData.cachedAccountUserId ?? ""
-        let cacheKey = userPart.isEmpty
-            ? baseHash
-            : "\(baseHash)-\(FileETagDiskCache.digest(Data(userPart.utf8)).prefix(16))"
+        let userPart = store.currentUser?.id ?? store.sharedData.cachedAccountUserId
+        guard let cacheKey = fileCacheAccountHash(forUserId: userPart) else { return nil }
         if let (current, cache) = fileCacheBinding, current == cacheKey { return cache }
         let cache = FileETagDiskCache(accountHash: cacheKey, baseDirectory: fileCacheBaseDirectory)
         fileCacheBinding = (cacheKey, cache)
@@ -146,6 +229,13 @@ extension AccountSession {
         case let .notModified(tag):
             guard let hit else { throw URLError(.badServerResponse) }
             await cache?.touch(forKey: key, etag: tag, expectedETag: hit.etag)
+            try Task.checkCancellation()
+            guard !isClosed, client === apiClient, store.sharedData.messageCacheUserEpoch == userEpoch,
+                  fileETagCache === cache else { throw CancellationError() }
+            return hit.data
+        case .notModifiedNoStore:
+            guard let hit else { throw URLError(.badServerResponse) }
+            await cache?.remove(forKey: key)
             try Task.checkCancellation()
             guard !isClosed, client === apiClient, store.sharedData.messageCacheUserEpoch == userEpoch,
                   fileETagCache === cache else { throw CancellationError() }
@@ -219,22 +309,46 @@ extension AccountSession {
 
     func uploadWorkspaceFile(workspaceJid: String, sessionId: String?, targetPath: String, fileURL: URL,
                              filename: String, mimeType: String, limit: Int) async throws {
-        guard !isClosed, let client = apiClient else { throw HappyClawAPIError.unauthorized }
+        guard !isClosed, taskScope.isActive, let client = apiClient else { throw HappyClawAPIError.unauthorized }
+        let userEpoch = store.sharedData.messageCacheUserEpoch
         let accessed = fileURL.startAccessingSecurityScopedResource()
         defer { if accessed { fileURL.stopAccessingSecurityScopedResource() } }
-        let size = try await OffMainWork.run(priority: .userInitiated) {
-            if let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize { return size }
-            let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
-            guard let size = attributes[.size] as? NSNumber else { throw CocoaError(.fileReadUnknown) }
-            return size.intValue
+
+        var uploadError: (any Error)?
+        let scopedTask = taskScope.spawn { [weak self] in
+            do {
+                let size = try await OffMainWork.run(priority: .userInitiated) {
+                    if let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize { return size }
+                    let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+                    guard let size = attributes[.size] as? NSNumber else { throw CocoaError(.fileReadUnknown) }
+                    return size.intValue
+                }
+                if size > limit {
+                    throw HappyClawAPIError.serverError(status: 413, message: "文件超过 50 MB 上限，请压缩后再上传", code: "FILE_TOO_LARGE")
+                }
+                let verifyIdentity: @Sendable () async throws -> Void = { @MainActor [weak self] in
+                    guard let self, !self.isClosed, self.taskScope.isActive, !Task.isCancelled,
+                          self.apiClient === client, self.store.sharedData.messageCacheUserEpoch == userEpoch else {
+                        throw CancellationError()
+                    }
+                }
+                try await verifyIdentity()
+                // Always open the file through the actual-byte upload path (even when cached metadata reports 0)
+                // so file-provider size drift or post-stat growth is validated against real file bytes.
+                _ = try await client.uploadWorkspaceFileChunked(
+                    workspaceJid: workspaceJid, sessionId: sessionId,
+                    targetPath: targetPath, fileURL: fileURL, filename: filename,
+                    mimeType: mimeType, maxBytes: limit, beforeStep: verifyIdentity
+                )
+            } catch {
+                uploadError = error
+            }
         }
-        if size > limit {
-            throw HappyClawAPIError.serverError(status: 413, message: "文件超过 50 MB 上限，请压缩后再上传", code: "FILE_TOO_LARGE")
+        await withTaskCancellationHandler {
+            await scopedTask.value
+        } onCancel: {
+            scopedTask.cancel()
         }
-        guard !isClosed, client === apiClient else { throw CancellationError() }
-        // Always open the file through the actual-byte upload path (even when cached metadata reports 0)
-        // so file-provider size drift or post-stat growth is validated against real file bytes.
-        _ = try await client.uploadWorkspaceFileChunked(workspaceJid: workspaceJid, sessionId: sessionId,
-            targetPath: targetPath, fileURL: fileURL, filename: filename, mimeType: mimeType, maxBytes: limit)
+        if let uploadError { throw uploadError }
     }
 }

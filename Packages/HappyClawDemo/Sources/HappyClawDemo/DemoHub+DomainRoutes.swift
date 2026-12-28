@@ -16,8 +16,12 @@ extension DemoHub {
         if tail.isEmpty {
             if method == "GET" {
                 let subpath = query["path"] ?? ""
+                let agent = query["agentId"] ?? ""
                 let entries = lock.withLock {
-                    state.filesByWorkspaceAndSubpath["\(jid)::\(subpath)"] ?? (subpath.isEmpty ? HappyClawFixtures.files : [])
+                    if !agent.isEmpty, let scoped = state.filesByWorkspaceAndSubpath["\(jid)::\(agent)::\(subpath)"] {
+                        return scoped
+                    }
+                    return state.filesByWorkspaceAndSubpath["\(jid)::\(subpath)"] ?? (subpath.isEmpty ? HappyClawFixtures.files : [])
                 }
                 return encodableOK(url, FilesEnvelope(files: entries))
             }

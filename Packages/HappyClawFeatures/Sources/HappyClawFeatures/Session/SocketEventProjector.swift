@@ -53,6 +53,7 @@ struct SocketEventProjector {
         case let .disconnected(_, closeCode):
             store.wsConnected = false
             store.sharedData.hasSyncedActiveRunSnapshot = false
+            store.accountSession?.handleWebSocketDisconnected()
             store.recentWebSocketMessageIdsBySessionKey = [:]
             if HappyClawWebSocketClient.isAuthFailureCloseCode(closeCode), case .connected(demo: false) = store.connectionState {
                 HCDiagnosticsLog.shared.record(category: .websocket, level: .warning, title: "WebSocket 鉴权失效（\(closeCode ?? 0)）")
@@ -448,7 +449,7 @@ struct SocketEventProjector {
             var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             reducer.applySnapshot(
                 snapshot,
-                requestedAt: store.sharedData.streamSnapshotRequestedAtBySessionKey.removeValue(forKey: chatJid)
+                requestedAt: store.accountSession?.consumeStreamSnapshotFence(for: chatJid, runId: runId)
                     ?? store.sharedData.lastWebSocketConnectedAt,
                 nowMs: store.now().timeIntervalSince1970 * 1000
             )

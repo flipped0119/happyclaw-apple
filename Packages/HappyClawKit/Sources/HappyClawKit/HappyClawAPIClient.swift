@@ -1118,7 +1118,7 @@ public actor HappyClawAPIClient {
         for key in etagCache.keys.filter(matchesPath) { etagCache.removeValue(forKey: key); etagCacheOrder.removeAll { $0 == key } }
     }
 
-    private static func isTransientNetworkError(_ error: URLError) -> Bool {
+    static func isTransientNetworkError(_ error: URLError) -> Bool {
         switch error.code {
         case .timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed, .cannotFindHost:
             return true

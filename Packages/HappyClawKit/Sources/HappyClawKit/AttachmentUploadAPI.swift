@@ -250,7 +250,46 @@ extension HappyClawAPIClient {
                                                  config: config, onProgress: onProgress)
     }
 
+    public func sendMessage(
+        workspaceJid: String,
+        sessionId: String,
+        content: String,
+        attachments: [OutgoingImageAttachment] = [],
+        followUpBehavior: FollowUpMode = .queue,
+        clientMessageId: String? = nil,
+        retryTransientErrors: Bool = true,
+        beforeMessageDispatch: (@Sendable () async throws -> Void)?
+    ) async throws -> MessageCreateResponse {
+        struct SendBody: Encodable {
+            let chatJid: String
+            let agentId: String
+            let content: String
+            let attachments: [OutgoingMessageAttachment]?
+            let followUpBehavior: String
+            let clientMessageId: String
+        }
+        let idempotencyKey = clientMessageId ?? UUID().uuidString.lowercased()
+        let prepared = try await prepareAttachments(attachments)
+        try await beforeMessageDispatch?()
+        let body = SendBody(
+            chatJid: workspaceJid,
+            agentId: sessionId,
+            content: content,
+            attachments: prepared,
+            followUpBehavior: followUpBehavior.rawValue,
+            clientMessageId: idempotencyKey
+        )
+        do {
+            return try await request("POST", path: "/api/messages", body: body)
+        } catch let err as URLError where retryTransientErrors && Self.isTransientNetworkError(err) {
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            try await beforeMessageDispatch?()
+            return try await request("POST", path: "/api/messages", body: body)
+        }
+    }
+
     private func sendChunks(total: Int, uploadId: String?, config: AttachmentUploadConfig, progress: UploadProgress?,
+                            beforeStep: (@Sendable () async throws -> Void)? = nil,
                             read: (Int, Int) throws -> Data) async throws -> String {
         let id = uploadId ?? UUID().uuidString
         guard (8...64).contains(id.utf8.count), id.utf8.allSatisfy({ byte in
@@ -262,6 +301,7 @@ extension HappyClawAPIClient {
         var conflicts = 0
         while offset < total {
             try Task.checkCancellation()
+            try await beforeStep?()
             let length = min(config.chunkSizeBytes, total - offset)
             let bytes = try read(offset, length)
             guard bytes.count == length else { throw CocoaError(.fileReadCorruptFile) }
@@ -307,7 +347,8 @@ extension HappyClawAPIClient {
     }
 
     private func sendFile(_ url: URL, filename: String, mimeType: String, uploadId: String?,
-                          maxBytes: Int?, config: AttachmentUploadConfig, progress: UploadProgress?) async throws -> FinishUpload? {
+                          maxBytes: Int?, config: AttachmentUploadConfig, progress: UploadProgress?,
+                          beforeStep: (@Sendable () async throws -> Void)? = nil) async throws -> FinishUpload? {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         guard let total = Int(exactly: try file.seekToEnd()) else { throw CocoaError(.fileReadTooLarge) }
@@ -315,7 +356,7 @@ extension HappyClawAPIClient {
             throw HappyClawAPIError.serverError(status: 413, message: "文件超过 50 MB 上限，请压缩后再上传", code: "FILE_TOO_LARGE")
         }
         if total == 0 { return nil }
-        let id = try await sendChunks(total: total, uploadId: uploadId, config: config, progress: progress) { offset, length in
+        let id = try await sendChunks(total: total, uploadId: uploadId, config: config, progress: progress, beforeStep: beforeStep) { offset, length in
             try file.seek(toOffset: UInt64(offset))
             return try file.read(upToCount: length) ?? Data()
         }
@@ -341,15 +382,19 @@ extension HappyClawAPIClient {
     public func uploadWorkspaceFileChunked(workspaceJid: String, sessionId: String? = nil, targetPath: String,
                                             fileURL: URL, filename: String, mimeType: String? = nil, uploadId: String? = nil,
                                             maxBytes: Int? = nil, config: AttachmentUploadConfig = .init(),
-                                            onProgress: UploadProgress? = nil) async throws -> UploadedWorkspaceFile {
+                                            onProgress: UploadProgress? = nil,
+                                            beforeStep: (@Sendable () async throws -> Void)? = nil) async throws -> UploadedWorkspaceFile {
         if let maxBytes, maxBytes < 0 {
             throw HappyClawAPIError.validationFailed("Invalid upload byte limit")
         }
         let mime = mimeType ?? "application/octet-stream"
         if !(unsupportedUploadUntil.map { $0 > .now } ?? false) {
             do {
+                try await beforeStep?()
                 if var finish = try await sendFile(fileURL, filename: filename, mimeType: mime,
-                                                   uploadId: uploadId, maxBytes: maxBytes, config: config, progress: onProgress) {
+                                                   uploadId: uploadId, maxBytes: maxBytes, config: config,
+                                                   progress: onProgress, beforeStep: beforeStep) {
+                    try await beforeStep?()
                     finish.workspaceJid = workspaceJid
                     finish.agentId = sessionId
                     finish.targetPath = targetPath
@@ -363,6 +408,7 @@ extension HappyClawAPIClient {
                     invalidateResponseCache(forMutationPath: "/api/groups/\(encodePathSegment(workspaceJid))/files")
                     return response.file
                 }
+                try await beforeStep?()
                 let emptyFiles = try await uploadWorkspaceFile(workspaceJid: workspaceJid, fileName: filename,
                     data: Data(), mimeType: mime, subpath: targetPath, sessionId: sessionId)
                 guard let file = emptyFiles.first else { throw HappyClawAPIError.decodingError("Missing uploaded file") }
@@ -374,7 +420,9 @@ extension HappyClawAPIClient {
             }
         }
         try Task.checkCancellation()
+        try await beforeStep?()
         let data = try Self.readBoundedFile(fileURL, maxBytes: maxBytes)
+        try await beforeStep?()
         let files = try await uploadWorkspaceFile(workspaceJid: workspaceJid, fileName: filename,
             data: data, mimeType: mime, subpath: targetPath, sessionId: sessionId)
         guard let file = files.first else { throw HappyClawAPIError.decodingError("Missing uploaded file") }

@@ -105,6 +105,19 @@ struct TransportSyncTests {
         }
         #expect(try await fetch(old) == .notModified(etag: old))
         #expect(try await fetch(nil) == .modified(data: Data("new".utf8), etag: "\"new\"", contentType: "application/json"))
+
+        // Responses with Cache-Control: no-store must not be persisted or retained.
+        let noStoreAPI = try client { req in
+            let url = try #require(req.url)
+            let is304 = req.value(forHTTPHeaderField: "If-None-Match") == old
+            let headers = ["Content-Type": "application/json", "ETag": "\"secret\"", "Cache-Control": "private, no-store"]
+            return (Data(is304 ? "" .utf8 : "secret".utf8),
+                    try #require(HTTPURLResponse(url: url, statusCode: is304 ? 304 : 200, httpVersion: nil, headerFields: headers)))
+        }
+        #expect(try await noStoreAPI.downloadWorkspaceFile(workspaceJid: "w", sessionId: "s", path: "a", ifNoneMatch: nil)
+            == .modified(data: Data("secret".utf8), etag: nil, contentType: "application/json"))
+        #expect(try await noStoreAPI.downloadWorkspaceFile(workspaceJid: "w", sessionId: "s", path: "a", ifNoneMatch: old)
+            == .notModifiedNoStore)
     }
 
     @Test(arguments: [0, 1, 2]) func upload(mode: Int) async throws {

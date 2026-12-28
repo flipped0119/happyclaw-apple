@@ -25,5 +25,9 @@ struct StreamingProgressLayoutTests {
         let shortBar = try height(of: RunStatusBar(status: ChatLiveRunStatusState(reducer: short)))
         let longBar = try height(of: RunStatusBar(status: ChatLiveRunStatusState(reducer: long)))
         #expect(longBar > shortBar)
+        // Floating overlay remains bounded for oversized multi-line server statuses.
+        let huge = reducer((1...20).map { "步骤 \($0)" }.joined(separator: "\n"))
+        let hugeBar = try height(of: RunStatusBar(status: ChatLiveRunStatusState(reducer: huge)))
+        #expect(hugeBar == longBar)
     }
 }

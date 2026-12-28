@@ -49,6 +49,7 @@ struct RunStatusBar: View {
             Text(labelText)
                 .hcFont(.caption, weight: .semibold)
                 .foregroundStyle(palette.textPrimary)
+                .lineLimit(4)
                 .fixedSize(horizontal: false, vertical: true)
             RunStatusElapsedText(startedAt: status.runStartedAt, frozenAt: status.interruptedAt)
         }

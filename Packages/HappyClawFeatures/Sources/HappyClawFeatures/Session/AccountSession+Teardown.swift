@@ -320,7 +320,7 @@ extension AppStore {
 
         session.workspaceSidebarPrefs.resetForAccountUserChange(previousUserId: previousUserId, newUserId: newUserId)
         session.backgroundTasksStore.reset()
-        session.resetUserScopedTransportAndIconState()
+        session.resetUserScopedTransportAndIconState(previousUserId: previousUserId)
         if appEnvironment?.currentSession === session { APNsPushCenter.shared.clearServerRegistration() }
 
         if session.isMountingLocalStore {

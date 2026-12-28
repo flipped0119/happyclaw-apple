@@ -61,7 +61,7 @@ extension DemoHub {
             let path = folder.isEmpty ? filename : "\(folder)/\(filename)"
             lock.withLock {
                 state.workspaceBytes["\(jid)::\(agent)::\(path)"] = (data, mime)
-                let key = "\(jid)::\(folder)"
+                let key = agent.isEmpty ? "\(jid)::\(folder)" : "\(jid)::\(agent)::\(folder)"
                 var files = state.filesByWorkspaceAndSubpath[key] ?? []
                 files.removeAll { $0.path == path }
                 files.append(WorkspaceFileEntry(name: filename, path: path, type: "file", size: size))

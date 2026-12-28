@@ -457,6 +457,14 @@ extension WorkspaceSidebarPrefsAndProjectionTests {
                 return nil
             }
             #expect(ids == active)
+
+            // Combined search + active mode must NOT match a workspace solely through an idle session's name.
+            store.sessionsByWorkspace[ws.jid] = [
+                SessionInfo(id: "run", name: "ActiveWork", status: "idle", createdAt: ""),
+                SessionInfo(id: "idle-secret", name: "IdleOnlyKeyword", status: "idle", createdAt: "")
+            ]
+            let combined = WorkspaceSidebarProjection(store: store, account: account, mode: .active, query: "IdleOnlyKeyword", manualOpen: false)
+            #expect(combined.groups.isEmpty)
         }
     }
 

@@ -225,7 +225,7 @@ struct MemoryAutoDreamBannerView: View {
             if screen.canWriteDream {
                 MemoryDreamControls(
                     screen: screen, account: account, jid: workspaceJid, config: status.config,
-                    isDisabled: screen.isMutatingDream || status.state.running
+                    isDisabled: screen.isMutatingDream || screen.isDreamRunning
                 )
             }
             if screen.isMutatingDream { ProgressView().controlSize(.small) }

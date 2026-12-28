@@ -187,6 +187,8 @@ extension ChatOutboxCoordinator {
             }
         }
 
+        struct OutboxDedupWindowExpiredError: Error {}
+        let createdAt = pending.createdAt
         do {
             let response = try await client.sendMessage(
                 workspaceJid: wsJid,
@@ -196,7 +198,12 @@ extension ChatOutboxCoordinator {
                 followUpBehavior: effectiveFollowUpMode,
                 clientMessageId: id,
                 // Automatic replays must return to the outbox for a fresh deadline check.
-                retryTransientErrors: !automatic
+                retryTransientErrors: !automatic,
+                beforeMessageDispatch: automatic ? { @MainActor in
+                    guard clock().timeIntervalSince(createdAt) < HCMessageOutboxStore.serverDedupWindow else {
+                        throw OutboxDedupWindowExpiredError()
+                    }
+                } : nil
             )
             guard scope.isActive else { return false }
             acknowledgePendingMessage(id)

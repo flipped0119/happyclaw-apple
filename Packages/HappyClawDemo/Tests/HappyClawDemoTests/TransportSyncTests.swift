@@ -111,5 +111,10 @@ struct TransportSyncTests {
         #expect(uploaded.path == "docs/note.txt")
         let content = try await client.fetchFileContent(workspaceJid: "web:demo", sessionId: "s1", path: "docs/note.txt")
         #expect(content.content == "hello-demo-chunk")
+        // Directory listing is scoped by agentId so s2 does not see s1's uploaded file.
+        let s1Files = try await client.fetchFiles(workspaceJid: "web:demo", sessionId: "s1", subpath: "docs")
+        let s2Files = try await client.fetchFiles(workspaceJid: "web:demo", sessionId: "s2", subpath: "docs")
+        #expect(s1Files.contains { $0.path == "docs/note.txt" })
+        #expect(!s2Files.contains { $0.path == "docs/note.txt" })
     }
 }

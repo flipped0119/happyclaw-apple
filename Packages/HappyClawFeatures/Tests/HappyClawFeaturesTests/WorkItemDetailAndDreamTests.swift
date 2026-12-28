@@ -790,6 +790,28 @@ extension WorkItemDetailAndDreamTests {
         // Repeating undo must be blocked client-side until fresh status loads.
         await model.undoDreamRun(runId: "r1", for: account, workspaceJid: "w")
         #expect(undoCalls.value == 1)
+
+        // Effective running status (even when state.running is omitted/false) must gate undo and mutations.
+        transport.statusBodyHandler = { request in
+            if request.url?.path.hasSuffix("/run") == true {
+                return (200, #"{"skipped":false,"run":{"id":"r-pending","status":"running"}}"#)
+            }
+            return (200, #"{"workspaceJid":"w","state":{"running":false},"runs":[{"id":"r-run","status":"running"},{"id":"r1","status":"changed","undoState":"available"}]}"#)
+        }
+        await model.loadDreamStatus(for: account, workspaceJid: "w", force: true)
+        #expect(model.isDreamRunning)
+        #expect(model.latestUndoableRun == nil)
+
+        // Running result from runDreamNow must NOT report "本次没有记忆变更".
+        transport.statusBodyHandler = { request in
+            if request.url?.path.hasSuffix("/run") == true {
+                return (200, #"{"skipped":false,"run":{"id":"r-pending","status":"running"}}"#)
+            }
+            return (200, #"{"workspaceJid":"w","runs":[]}"#)
+        }
+        await model.loadDreamStatus(for: account, workspaceJid: "w", force: true)
+        await model.runDreamNow(for: account, workspaceJid: "w")
+        #expect(model.dreamActionNotice?.contains("后台运行") == true)
         await account.close(reason: .cancelled).value
     }
 }

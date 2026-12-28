@@ -41,7 +41,6 @@ struct WorkspaceSidebarProjection {
         running.subtract(shared.interruptedSessionKeys)
         running.formUnion(shared.stoppingSessionKeys)
         let sessions = store.sessionsByWorkspace
-        var matchedSessions = Set<String>()
         for (jid, rows) in sessions {
             for row in rows {
                 if row.status == "error" {
@@ -52,9 +51,19 @@ struct WorkspaceSidebarProjection {
                         running.insert(key)
                     }
                 }
-                if !query.isEmpty && (row.name.localizedCaseInsensitiveContains(query)
-                    || row.lastMessagePreview?.localizedCaseInsensitiveContains(query) == true) {
-                    matchedSessions.insert(jid)
+            }
+        }
+        let allActiveKeys = running.union(waiting).union(shared.systemUnreadCompletedAt.keys)
+        var matchedSessions = Set<String>()
+        if !query.isEmpty {
+            for (jid, rows) in sessions {
+                for row in rows {
+                    let key = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: row.id)
+                    if mode == .active && !allActiveKeys.contains(key) { continue }
+                    if row.name.localizedCaseInsensitiveContains(query)
+                        || row.lastMessagePreview?.localizedCaseInsensitiveContains(query) == true {
+                        matchedSessions.insert(jid)
+                    }
                 }
             }
         }
@@ -64,7 +73,7 @@ struct WorkspaceSidebarProjection {
         }
         let waits = byWorkspace(waiting)
         let unread = byWorkspace(Set(shared.systemUnreadCompletedAt.keys))
-        activeKeys = running.union(waiting).union(shared.systemUnreadCompletedAt.keys)
+        activeKeys = allActiveKeys
         runningKeys = running
         var unloadedActive: [String: Set<String>] = [:]
         let loadedIdsByWorkspace = Dictionary(

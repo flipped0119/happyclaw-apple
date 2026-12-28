@@ -555,14 +555,12 @@ struct AttachmentBitmapView: View {
 @MainActor
 func loadOriginalAttachmentBytes(store: AppStore, chatJid: String, messageId: String, index: Int,
                                  attachment: MessageAttachment) async -> Data? {
-    let scope = store.taskScope
-    if let ref = attachment.ref,
-       let bytes = try? await store.accountSession?.fetchAttachmentRefCached(ref),
-       !bytes.isEmpty {
-        return bytes
+    if let account = store.accountSession {
+        return await account.loadOriginalAttachmentBytes(
+            chatJid: chatJid, messageId: messageId, index: index, attachment: attachment
+        )
     }
-    // Guests can read the message even when the uploader-scoped ref returns 404.
-    guard attachment.hasOriginal == true, scope.isActive, !Task.isCancelled else { return nil }
+    guard attachment.hasOriginal == true, store.taskScope.isActive, !Task.isCancelled else { return nil }
     return await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: index)
 }
 

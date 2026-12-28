@@ -215,12 +215,7 @@ public final class AppEnvironment {
     func unregisterSceneSession(_ scene: SceneSession) {
         sceneSessionsByID.removeValue(forKey: scene.id)
         sceneRegistry.remove(scene: scene.id)
-        if let current = currentSession, !current.isClosed {
-            let remaining = sceneRegistry.visibleSessionKeys
-            if let active = current.transportChatJid, !remaining.contains(active) {
-                current.selectTransportChat(remaining.first)
-            }
-        }
+        currentSession?.reconcileTransportVisibility(activatedKey: nil, registry: sceneRegistry)
     }
 
     /// Single entry point invoked by `HappyClawSceneView` whenever a window's `scenePhase` changes.
@@ -275,6 +270,7 @@ public final class AppEnvironment {
             phase: phase,
             isMainWindow: scene.isMainWindow
         )
+        currentSession?.reconcileTransportVisibility(activatedKey: phase == .active ? scene.activeSessionKey : nil, registry: sceneRegistry)
 
         if consumedSessionRouteBeforeResume, transition != .resumed, let session = currentSession {
             // App was inactive (not suspended), so no foreground resync fired; load normally once.

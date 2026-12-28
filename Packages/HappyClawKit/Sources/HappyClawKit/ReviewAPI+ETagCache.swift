@@ -2,6 +2,7 @@ import Foundation
 
 public enum ConditionalFileFetchResult: Sendable, Equatable {
     case notModified(etag: String?)
+    case notModifiedNoStore
     case modified(data: Data, etag: String?, contentType: String?)
 }
 
@@ -35,14 +36,23 @@ public extension HappyClawAPIClient {
         let wire = try await Self.executeWireRequest(req, method: "GET", logTitle: "下载文件", transport: transport)
         let http = wire.http
         let tag = http.value(forHTTPHeaderField: "ETag")
+        let noStore = Self.hasNoStoreCacheControl(http)
         switch http.statusCode {
-        case 304: return .notModified(etag: tag)
-        case 200..<300: return .modified(data: wire.data, etag: tag, contentType: http.value(forHTTPHeaderField: "Content-Type"))
+        case 304: return noStore ? .notModifiedNoStore : .notModified(etag: tag)
+        case 200..<300: return .modified(data: wire.data, etag: noStore ? nil : tag, contentType: http.value(forHTTPHeaderField: "Content-Type"))
         case 401: throw HappyClawAPIError.unauthorized
         default:
             let parsed = Self.parseErrorEnvelope(data: wire.data, response: http, decoder: decoder)
             throw HappyClawAPIError.serverError(status: http.statusCode, message: parsed.message ?? "文件下载失败",
                 code: parsed.code, retryAfter: parsed.retryAfter, extra: parsed.extra)
         }
+    }
+
+    private static func hasNoStoreCacheControl(_ http: HTTPURLResponse) -> Bool {
+        guard let header = http.value(forHTTPHeaderField: "Cache-Control") else { return false }
+        return header
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .contains("no-store")
     }
 }

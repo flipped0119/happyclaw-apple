@@ -48,9 +48,13 @@ final class WorkspaceMemoryScreenModel {
         return dreamAccount?.canManageWorkspaceMemoryDream(workspaceJid: target.workspaceJid) == true
     }
 
+    var isDreamRunning: Bool {
+        dreamStatus?.effectiveStatus == .running
+    }
+
     var latestUndoableRun: MemoryDreamRunRecord? {
         guard !dreamStatusStaleAfterMutation,
-              dreamStatus?.state.running != true,
+              !isDreamRunning,
               let latestChanged = dreamStatus?.runs.first(where: { $0.status == .changed }),
               latestChanged.undoState == .available else {
             return nil
@@ -210,7 +214,7 @@ final class WorkspaceMemoryScreenModel {
 
     private func mutate(_ kind: DreamActionKind, _ account: AccountSession?, _ workspaceJid: String?,
                         perform: (AccountSession, String) async throws -> Response) async {
-        guard !Task.isCancelled, !isMutatingDream, canWriteDream, let account, account === dreamAccount,
+        guard !Task.isCancelled, !isMutatingDream, !isDreamRunning, canWriteDream, let account, account === dreamAccount,
               let jid = workspaceJid, let target, target == Target(account: account, workspaceJid: jid) else { return }
         let token = UUID()
         mutationID = token
@@ -279,12 +283,20 @@ final class WorkspaceMemoryScreenModel {
                         await loadDreamStatus(for: account, workspaceJid: jid, force: true)
                         return
                     }
-                    guard run.status == .changed else {
+                    switch run.status {
+                    case .changed:
+                        dreamActionNotice = run.summary ?? "已完成整理"
+                    case .noChange:
                         dreamActionNotice = run.summary ?? "本次没有记忆变更"
                         await loadDreamStatus(for: account, workspaceJid: jid, force: true)
                         return
+                    case .running:
+                        dreamActionNotice = run.summary ?? "整理任务正在后台运行，请稍后刷新查看结果"
+                        await loadDreamStatus(for: account, workspaceJid: jid, force: true)
+                        return
+                    default:
+                        dreamActionError = run.summary ?? "服务器返回了未确认的整理结果，正在刷新状态。"
                     }
-                    dreamActionNotice = run.summary ?? "已完成整理"
                 }
             }
             dreamStatusStaleAfterMutation = true
