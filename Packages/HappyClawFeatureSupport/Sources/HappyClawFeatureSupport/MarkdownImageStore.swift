@@ -114,18 +114,23 @@ public final class MarkdownImageStore {
     /// Rows currently waiting on a shared download (test hook).
     public func waiterCount(forRemote url: URL) -> Int { inFlight[Self.remoteCacheKey(url)]?.waiters.count ?? 0 }
     #endif
+    public private(set) var resetGeneration: UInt64 = 0
     public func decoded(forKey key: String) -> Decoded? { decodedCache.object(forKey: key as NSString) }
-    public func storeDecoded(_ decoded: Decoded, forKey key: String) {
-        if noStoreDataFingerprints.contains(Self.dataFingerprint(decoded.data)) {
+    public func storeDecoded(_ decoded: Decoded, forKey key: String, expectedResetGeneration: UInt64? = nil) {
+        if let expectedResetGeneration, expectedResetGeneration != resetGeneration { return }
+        let fp = Self.dataFingerprint(decoded.data)
+        if noStoreDataFingerprints.contains(fp) {
             decodedCache.removeObject(forKey: key as NSString)
             return
         }
         let cost = decoded.data.count + decoded.bitmap.cgImage.bytesPerRow * decoded.bitmap.cgImage.height
         decodedCache.setObject(decoded, forKey: key as NSString, cost: cost)
+        decodedKeysByFingerprint[fp, default: []].insert(key)
         recordPixelSize(CGSize(width: decoded.bitmap.cgImage.width, height: decoded.bitmap.cgImage.height), forKey: key)
     }
 
     private var noStoreDataFingerprints: Set<String> = []
+    private var decodedKeysByFingerprint: [String: Set<String>] = [:]
     private static func dataFingerprint(_ data: Data) -> String {
         FileETagDiskCache.digest(data)
     }
@@ -169,6 +174,7 @@ public final class MarkdownImageStore {
     /// Clears all in-memory bytes, decoded bitmaps, size hints, and in-flight downloads
     /// (called on server-side user-ID recreation so a replacement user never sees prior bytes).
     public func resetAll() {
+        resetGeneration &+= 1
         let active = inFlight
         inFlight.removeAll()
         for flight in active.values {
@@ -182,6 +188,7 @@ public final class MarkdownImageStore {
         workspaceFetchedAt.removeAll()
         pixelSizes.removeAll()
         noStoreDataFingerprints.removeAll()
+        decodedKeysByFingerprint.removeAll()
     }
 
     /// Delegate for one anonymous remote fetch: appends body chunks as they arrive, cancels the
@@ -472,8 +479,13 @@ public final class MarkdownImageStore {
             } else {
                 cache.removeObject(forKey: key as NSString)
                 workspaceFetchedAt.removeValue(forKey: key)
+                let fp = Self.dataFingerprint(fetched.data)
                 if noStoreDataFingerprints.count >= 64 { noStoreDataFingerprints.removeAll(keepingCapacity: true) }
-                noStoreDataFingerprints.insert(Self.dataFingerprint(fetched.data))
+                noStoreDataFingerprints.insert(fp)
+                // Evict any previously cached decoded bitmaps for these bytes immediately (e.g. 304 no-store).
+                for slot in decodedKeysByFingerprint.removeValue(forKey: fp) ?? [] {
+                    decodedCache.removeObject(forKey: slot as NSString)
+                }
             }
             return fetched.data
         }

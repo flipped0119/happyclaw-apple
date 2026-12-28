@@ -165,9 +165,13 @@ struct MessageAttachmentsView: View {
             if HCPhotoLibrarySaver.isSupported {
                 Button {
                     HCHaptics.selection()
+                    let userEpoch = store.sharedData.messageCacheUserEpoch
                     Task {
-                        await saveAttachmentToPhotos(store: store, chatJid: chatJid, messageId: messageId,
-                                                     index: attachmentIndex, attachment: item, loadedOriginal: nil)
+                        await saveAttachmentToPhotos(
+                            store: store, chatJid: chatJid, messageId: messageId,
+                            index: attachmentIndex, attachment: item,
+                            loadedOriginal: nil, expectedUserEpoch: userEpoch
+                        )
                     }
                 } label: {
                     Label("保存到相册", systemImage: "square.and.arrow.down")
@@ -380,20 +384,27 @@ struct ImageAttachmentLightboxView: View {
                 isLoadingOriginal = false
                 hasAttemptedLoad = true
             }
-            if let data = await loadOriginalAttachmentBytes(
+            if let loaded = await loadOriginalAttachmentBytesWithPolicy(
                 store: store, chatJid: chatJid, messageId: messageId,
                 index: attachmentIndex, attachment: attachment, expectedUserEpoch: capturedEpoch
             ) {
+                let data = loaded.data
+                let cacheable = loaded.cacheable
                 let bitmap = await OffMainWork.run(priority: .userInitiated) {
-                    // Hash/decode away from the main actor; the stable lookup key restores cache hits.
-                    let digest = HCHex.lowercase(SHA256.hash(data: data))
+                    // Bypass shared digest cache when the response prohibited storage (`no-store`).
+                    let digest: String? = cacheable ? HCHex.lowercase(SHA256.hash(data: data)) : nil
                     guard let bitmap = ChatImageCodec.bitmap(from: data, cacheKey: digest) else { return nil as ChatBitmap? }
                     return bitmap
                 }
                 guard !Task.isCancelled, scope.isActive,
                       store.sharedData.messageCacheUserEpoch == capturedEpoch else { return }
+                if !cacheable {
+                    ChatImageMemoryCache.shared.remove(forKey: originalKey)
+                }
                 if let bitmap {
-                    ChatImageMemoryCache.shared.store(bitmap.cgImage, forKey: originalKey, byteCost: bitmap.cgImage.bytesPerRow * bitmap.cgImage.height)
+                    if cacheable {
+                        ChatImageMemoryCache.shared.store(bitmap.cgImage, forKey: originalKey, byteCost: bitmap.cgImage.bytesPerRow * bitmap.cgImage.height)
+                    }
                     originalImage = bitmap
                 }
                 originalRawData = data
@@ -614,8 +625,17 @@ struct AttachmentBitmapView: View {
 @MainActor
 func loadOriginalAttachmentBytes(store: AppStore, chatJid: String, messageId: String, index: Int,
                                  attachment: MessageAttachment, expectedUserEpoch: UInt64? = nil) async -> Data? {
+    await loadOriginalAttachmentBytesWithPolicy(
+        store: store, chatJid: chatJid, messageId: messageId,
+        index: index, attachment: attachment, expectedUserEpoch: expectedUserEpoch
+    )?.data
+}
+
+@MainActor
+func loadOriginalAttachmentBytesWithPolicy(store: AppStore, chatJid: String, messageId: String, index: Int,
+                                           attachment: MessageAttachment, expectedUserEpoch: UInt64? = nil) async -> (data: Data, cacheable: Bool)? {
     if let account = store.accountSession {
-        return await account.loadOriginalAttachmentBytes(
+        return await account.loadOriginalAttachmentBytesWithPolicy(
             chatJid: chatJid, messageId: messageId, index: index, attachment: attachment,
             expectedUserEpoch: expectedUserEpoch
         )
@@ -623,10 +643,12 @@ func loadOriginalAttachmentBytes(store: AppStore, chatJid: String, messageId: St
     let userEpoch = expectedUserEpoch ?? store.sharedData.messageCacheUserEpoch
     guard attachment.hasOriginal == true, store.taskScope.isActive, !Task.isCancelled,
           store.sharedData.messageCacheUserEpoch == userEpoch else { return nil }
-    let bytes = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: index)
+    guard let bytes = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: index) else {
+        return nil
+    }
     guard store.taskScope.isActive, !Task.isCancelled,
           store.sharedData.messageCacheUserEpoch == userEpoch else { return nil }
-    return bytes
+    return (bytes, true)
 }
 
 /// Saves a message attachment once per (message, index): the original when it exists (already

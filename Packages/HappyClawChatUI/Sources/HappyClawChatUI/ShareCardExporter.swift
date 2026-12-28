@@ -194,15 +194,17 @@ public enum HCShareCardImageLoader {
                                                                   hasDecoded: false, hasCachedBytes: cachedBytes)) {
             return .unavailable(reason)
         }
+        let resetGen = images.resetGeneration
         guard let data = await fetch(source, sessionKey) else {
             return .unavailable(Task.isCancelled ? timedOutReason : failedReason)
         }
+        guard images.resetGeneration == resetGen else { return .unavailable(failedReason) }
         let bitmap = await OffMainWork.run(priority: .userInitiated) {
             ChatImageCodec.bitmap(from: data, cacheKey: nil, maxDimension: 2048)
         }
-        guard !Task.isCancelled else { return .unavailable(timedOutReason) }
+        guard !Task.isCancelled, images.resetGeneration == resetGen else { return .unavailable(timedOutReason) }
         guard let bitmap else { return .unavailable("图片格式不受支持") }
-        images.storeDecoded(.init(data: data, bitmap: bitmap), forKey: slot)
+        images.storeDecoded(.init(data: data, bitmap: bitmap), forKey: slot, expectedResetGeneration: resetGen)
         return .bitmap(bitmap.cgImage)
     }
 

@@ -290,6 +290,7 @@ public actor HappyClawWebSocketClient {
     var activeChatJid: String?
     var sentActiveChatJid: String?
     var hasSentActiveChatOnCurrentConnection = false
+    var activeChatRetryTask: Task<Void, Never>?
     var activeTransport: (any WebSocketTransport)?
     private var receiveTask: Task<Void, Never>?
     private var isStopped = false
@@ -298,6 +299,7 @@ public actor HappyClawWebSocketClient {
     private var hasOpenedBefore = false
     private var consecutiveRolloutFastReconnects = 0
     private var connectionGeneration: UInt64 = 0
+    var activeConnectionGeneration: UInt64 { connectionGeneration }
     /// Monotonically incremented on each new `activeTransport` instance so a stale probe
     /// failing on a replaced transport can never clear the new transport's connected flag.
     private var transportGeneration: UInt64 = 0
@@ -507,6 +509,10 @@ public actor HappyClawWebSocketClient {
         transportGeneration &+= 1
         probingTransportGeneration = nil
         isTransportConnected = false
+        hasSentActiveChatOnCurrentConnection = false
+        sentActiveChatJid = nil
+        activeChatRetryTask?.cancel()
+        activeChatRetryTask = nil
         immediateReconnectRequested = false
         wakeFromBackoffRequested = false
         cancelSilentDisconnectTimer()
@@ -621,16 +627,7 @@ public actor HappyClawWebSocketClient {
                 hasSentActiveChatOnCurrentConnection = true
                 immediateReconnectRequested = false
                 if openingChat != activeChatJid {
-                    let desired = activeChatJid
-                    if await sendChatControl("set_active_chat", jid: desired) {
-                        if activeChatJid == desired {
-                            sentActiveChatJid = desired
-                            hasSentActiveChatOnCurrentConnection = true
-                        }
-                    } else if activeChatJid == desired {
-                        hasSentActiveChatOnCurrentConnection = false
-                        sentActiveChatJid = nil
-                    }
+                    await deliverActiveChatWithRetry(desired: activeChatJid, connectionGen: generation)
                 }
                 continuation.yield(HappyClawSocketFrame(event: .connected(resuming: resuming)))
 
@@ -689,6 +686,8 @@ public actor HappyClawWebSocketClient {
                 isTransportConnected = false
                 hasSentActiveChatOnCurrentConnection = false
                 sentActiveChatJid = nil
+                activeChatRetryTask?.cancel()
+                activeChatRetryTask = nil
             }
 
             guard !isStopped && !Task.isCancelled && generation == connectionGeneration else {

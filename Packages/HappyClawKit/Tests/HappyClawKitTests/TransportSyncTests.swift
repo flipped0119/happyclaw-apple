@@ -4,16 +4,27 @@ import Testing
 
 private actor ControlConnection: EventTransportConnection {
     private let pipe = AsyncStream<EventTransportFrame>.makeStream()
+    private let sentStream = AsyncStream<String>.makeStream()
     var sent: [String] = []
     func open() {}
-    nonisolated func close() { pipe.continuation.finish() }
+    nonisolated func close() {
+        pipe.continuation.finish()
+        sentStream.continuation.finish()
+    }
     func receive() async throws -> EventTransportFrame {
         for await frame in pipe.stream { return frame }
         throw CancellationError()
     }
     func sendText(_ text: String) throws {
         sent.append(text)
+        sentStream.continuation.yield(text)
         if sent.count == 1 { throw URLError(.networkConnectionLost) }
+    }
+    func waitForSentCount(_ target: Int) async {
+        if sent.count >= target { return }
+        for await _ in sentStream.stream {
+            if sent.count >= target { return }
+        }
     }
 }
 
@@ -62,10 +73,10 @@ struct TransportSyncTests {
         var events = await socket.frames().makeAsyncIterator()
         _ = await events.next()
         await socket.setActiveChatJid("w#agent:b")
-        // First sendText failed -> second call for the same chat retries and succeeds.
+        // First sendText failed -> automatic bounded retry delivers without requiring manual reselection.
+        await connection.waitForSentCount(2)
+        // Subsequent call for the same chat after automatic recovery is deduplicated.
         await socket.setActiveChatJid(" w#agent:b ")
-        // Third call after a successful send is deduplicated.
-        await socket.setActiveChatJid("w#agent:b")
         await socket.requestStreamSnapshot(chatJid: " ")
         await socket.requestStreamSnapshot(chatJid: " w#agent:b ")
         await socket.setActiveChatJid(nil)
@@ -463,5 +474,20 @@ struct TransportSyncTests {
             _ = try await emptyMultipartAPI.uploadWorkspaceFileChunked(workspaceJid: "w", sessionId: nil, targetPath: "docs",
                                                                      fileURL: badWsFileURL, filename: "a.txt")
         }
+
+        // Zero-byte file failing with 404 on multipart does NOT replay twice or poison chunk capability cache.
+        let zeroFileURL = URL.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: zeroFileURL) }
+        try Data().write(to: zeroFileURL)
+        let zeroTrace = UploadTrace()
+        let zeroAPI = try client { req in
+            _ = await zeroTrace.record(req)
+            return try Self.reply(req, 404, "{}")
+        }
+        await #expect(throws: HappyClawAPIError.self) {
+            _ = try await zeroAPI.uploadWorkspaceFileChunked(workspaceJid: "w", sessionId: nil, targetPath: "docs",
+                                                             fileURL: zeroFileURL, filename: "empty.txt")
+        }
+        #expect(await zeroTrace.requests.count == 1)
     }
 }

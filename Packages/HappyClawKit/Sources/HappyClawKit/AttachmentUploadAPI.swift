@@ -534,11 +534,7 @@ extension HappyClawAPIClient {
                     invalidateResponseCache(forMutationPath: "/api/groups/\(encodePathSegment(workspaceJid))/files")
                     return validated
                 }
-                try await beforeStep?()
-                return try await uploadWorkspaceFileMultipartStrict(
-                    workspaceJid: workspaceJid, fileName: filename, data: Data(),
-                    mimeType: mime, subpath: targetPath, sessionId: sessionId
-                )
+                // Zero-byte file: exit chunk path cleanly and use multipart once below without touching capability cache.
             } catch where Self.isUnsupportedChunkRoute(error) {
                 unsupportedUploadUntil = .now.advanced(by: .seconds(300))
             } catch {

@@ -133,6 +133,16 @@ extension AccountSession {
         chatJid: String, messageId: String, index: Int, attachment: MessageAttachment,
         expectedUserEpoch: UInt64? = nil
     ) async -> Data? {
+        await loadOriginalAttachmentBytesWithPolicy(
+            chatJid: chatJid, messageId: messageId, index: index,
+            attachment: attachment, expectedUserEpoch: expectedUserEpoch
+        )?.data
+    }
+
+    func loadOriginalAttachmentBytesWithPolicy(
+        chatJid: String, messageId: String, index: Int, attachment: MessageAttachment,
+        expectedUserEpoch: UInt64? = nil
+    ) async -> (data: Data, cacheable: Bool)? {
         let scope = taskScope
         let userEpoch = expectedUserEpoch ?? store.sharedData.messageCacheUserEpoch
         let initialClient = apiClient
@@ -144,17 +154,19 @@ extension AccountSession {
         guard isSameIdentity() else { return nil }
         if let ref = attachment.ref {
             do {
-                let bytes = try await fetchAttachmentRefCached(ref)
+                let fetched = try await fetchAttachmentRefCachedWithPolicy(ref)
                 guard isSameIdentity() else { return nil }
-                if !bytes.isEmpty { return bytes }
+                if !fetched.data.isEmpty { return fetched }
             } catch {
                 guard isSameIdentity() else { return nil }
             }
         }
         guard attachment.hasOriginal == true, isSameIdentity() else { return nil }
-        let bytes = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: index)
+        guard let bytes = await store.loadOriginalAttachment(chatJid: chatJid, messageId: messageId, index: index) else {
+            return nil
+        }
         guard isSameIdentity() else { return nil }
-        return bytes
+        return (bytes, true)
     }
 
     func selectTransportChat(_ jid: String?) {
@@ -319,10 +331,14 @@ extension AccountSession {
         }
     }
 
-    public func fetchAttachmentRefCached(_ ref: String) async throws -> Data {
-        try await cachedFile(["attachment", ref]) { client, tag in
+    public func fetchAttachmentRefCachedWithPolicy(_ ref: String) async throws -> (data: Data, cacheable: Bool) {
+        try await cachedFileWithPolicy(["attachment", ref]) { client, tag in
             try await client.fetchAttachmentRef(ref, ifNoneMatch: tag)
         }
+    }
+
+    public func fetchAttachmentRefCached(_ ref: String) async throws -> Data {
+        try await fetchAttachmentRefCachedWithPolicy(ref).data
     }
 
     func readReviewText(_ target: WorkspaceReviewTarget) async -> String? {

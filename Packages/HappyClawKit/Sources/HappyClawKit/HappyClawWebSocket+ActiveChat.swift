@@ -13,14 +13,41 @@ extension HappyClawWebSocketClient {
             && (!isTransportConnected || (hasSentActiveChatOnCurrentConnection && sentActiveChatJid == jid))
         guard !alreadySynced else { return }
         activeChatJid = jid
-        if await sendChatControl("set_active_chat", jid: jid) {
-            if activeChatJid == jid {
-                sentActiveChatJid = jid
+        await deliverActiveChatWithRetry(desired: jid, connectionGen: activeConnectionGeneration)
+    }
+
+    func deliverActiveChatWithRetry(desired: String?, connectionGen: UInt64) async {
+        activeChatRetryTask?.cancel()
+        activeChatRetryTask = nil
+        guard isTransportConnected, activeConnectionGeneration == connectionGen, activeChatJid == desired else { return }
+        if await sendChatControl("set_active_chat", jid: desired) {
+            if activeConnectionGeneration == connectionGen, activeChatJid == desired {
+                sentActiveChatJid = desired
                 hasSentActiveChatOnCurrentConnection = true
             }
-        } else if activeChatJid == jid {
-            hasSentActiveChatOnCurrentConnection = false
-            sentActiveChatJid = nil
+            return
+        }
+        guard activeConnectionGeneration == connectionGen, activeChatJid == desired else { return }
+        hasSentActiveChatOnCurrentConnection = false
+        sentActiveChatJid = nil
+        // Schedule bounded automatic retries on the surviving connection so a transient control
+        // send failure recovers without requiring a manual reselection.
+        activeChatRetryTask = Task {
+            for attempt in 1...2 {
+                try? await Task.sleep(for: .milliseconds(150 * attempt))
+                guard !Task.isCancelled else { return }
+                guard self.isTransportConnected,
+                      self.activeConnectionGeneration == connectionGen,
+                      self.activeChatJid == desired,
+                      !(self.hasSentActiveChatOnCurrentConnection && self.sentActiveChatJid == desired) else { return }
+                if await self.sendChatControl("set_active_chat", jid: desired) {
+                    if self.activeConnectionGeneration == connectionGen, self.activeChatJid == desired {
+                        self.sentActiveChatJid = desired
+                        self.hasSentActiveChatOnCurrentConnection = true
+                    }
+                    return
+                }
+            }
         }
     }
 
