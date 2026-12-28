@@ -76,7 +76,7 @@ enum InboxWorkflowCoordinator {
     }
 
     static func pendingInboxCount(store: AppStore) -> Int {
-        inboxItems(store: store).filter { $0.kind != .running }.count
+        PendingInbox.actionableCount(in: inboxItems(store: store))
     }
 
     static func activeTodos(store: AppStore) -> [TodoItem] {

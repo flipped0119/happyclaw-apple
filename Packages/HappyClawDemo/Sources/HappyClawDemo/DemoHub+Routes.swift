@@ -123,7 +123,7 @@ extension DemoHub {
             return encodableOK(url, WorkItemsEnvelope(items: items))
         }
         if rawSegments.count >= 4, rawSegments[0] == "api", rawSegments[1] == "memory", rawSegments[2] == "workspaces" {
-            return handleMemoryRoute(workspaceJid: rawSegments[3], tail: Array(rawSegments.dropFirst(4)), url: url, query: query)
+            return handleMemoryRoute(method: method, workspaceJid: rawSegments[3], tail: Array(rawSegments.dropFirst(4)), url: url, query: query, rawBody: request.httpBody)
         }
         if rawSegments == ["api", "skills"], method == "GET" {
             return encodableOK(url, SkillsEnvelope(skills: lock.withLock { state.skills }))

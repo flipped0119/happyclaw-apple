@@ -403,6 +403,7 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
     public let stats: MemoryDreamRunStats?
     public let undoState: MemoryDreamUndoState
     public let undoneAt: String?
+    public let operations: [MemoryDreamPlannedOperation]
 
     public init(
         id: String,
@@ -416,7 +417,8 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         summary: String? = nil,
         stats: MemoryDreamRunStats? = nil,
         undoState: MemoryDreamUndoState = .none,
-        undoneAt: String? = nil
+        undoneAt: String? = nil,
+        operations: [MemoryDreamPlannedOperation] = []
     ) {
         self.id = id
         self.workspaceJid = workspaceJid
@@ -430,10 +432,11 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         self.stats = stats
         self.undoState = undoState
         self.undoneAt = undoneAt
+        self.operations = operations
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, workspaceJid, trigger, status, reason, model, startedAt, finishedAt, summary, stats, undoState, undoneAt
+        case id, workspaceJid, trigger, status, reason, model, startedAt, finishedAt, summary, stats, undoState, undoneAt, operations
         case workspaceJidSnake = "workspace_jid"
         case startedAtSnake = "started_at"
         case finishedAtSnake = "finished_at"
@@ -459,6 +462,7 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         undoState = (try? c.decodeIfPresent(MemoryDreamUndoState.self, forKey: .undoState))
             ?? (try? c.decodeIfPresent(MemoryDreamUndoState.self, forKey: .undoStateSnake))
             ?? .none
+        operations = (try? c.decode(ResilientArray<MemoryDreamPlannedOperation>.self, forKey: .operations))?.elements ?? []
         undoneAt = (try? c.decodeIfPresent(String.self, forKey: .undoneAt))
             ?? (try? c.decodeIfPresent(String.self, forKey: .undoneAtSnake))
     }
@@ -476,6 +480,7 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         try c.encodeIfPresent(summary, forKey: .summary)
         try c.encodeIfPresent(stats, forKey: .stats)
         try c.encode(undoState, forKey: .undoState)
+        try c.encode(operations, forKey: .operations)
         try c.encodeIfPresent(undoneAt, forKey: .undoneAt)
     }
 }
