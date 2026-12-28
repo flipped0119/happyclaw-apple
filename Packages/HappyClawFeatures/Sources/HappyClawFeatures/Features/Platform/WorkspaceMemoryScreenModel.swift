@@ -249,7 +249,9 @@ final class WorkspaceMemoryScreenModel {
             case .undo(let result):
                 dreamActionNotice = "已撤回整理，恢复 \(result.restoredCount) 条记忆"
             case .run(let result):
-                let isRunningResult = result.state?.running == true || result.run?.status == .running
+                let isRunningResult = result.state?.running == true
+                    || result.state?.lastStatus == .running
+                    || result.run?.status == .running
                 if isRunningResult {
                     serverConfirmedRunning = true
                 }

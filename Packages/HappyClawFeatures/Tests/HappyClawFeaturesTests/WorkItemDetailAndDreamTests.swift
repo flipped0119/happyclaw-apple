@@ -819,12 +819,12 @@ extension WorkItemDetailAndDreamTests {
         #expect(model.isDreamRunning)
         #expect(model.latestUndoableRun == nil)
 
-        // Skipped response with state.running == true followed by failed status GET must also retain running lock.
+        // Skipped response with state.lastStatus == "running" (omitted running flag) must also retain running lock.
         failAfterRun.withLock { $0 = false }
         transport.statusBodyHandler = { request in
             if request.url?.path.hasSuffix("/run") == true {
                 failAfterRun.withLock { $0 = true }
-                return (200, #"{"skipped":true,"skipReason":"conversation_busy","state":{"running":true}}"#)
+                return (200, #"{"skipped":true,"skipReason":"conversation_busy","state":{"lastStatus":"running"}}"#)
             }
             if failAfterRun.value { return (500, #"{"error":"boom"}"#) }
             return (200, #"{"workspaceJid":"w","runs":[{"id":"r1","status":"changed","undoState":"available"}]}"#)

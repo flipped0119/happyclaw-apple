@@ -37,8 +37,13 @@ extension MarkdownImageStore {
         }
         let cachedDownload: WorkspaceContext.CachedDownload?
         if let session = store.accountSession {
+            let expectedEpoch = store.sharedData.messageCacheUserEpoch
             cachedDownload = { @Sendable [weak session] workspaceJid, sessionId, path in
                 guard let session else { throw CancellationError() }
+                let valid = await MainActor.run {
+                    !session.isClosed && session.store.sharedData.messageCacheUserEpoch == expectedEpoch
+                }
+                guard valid else { throw CancellationError() }
                 return try await session.downloadWorkspaceFileCached(
                     workspaceJid: workspaceJid, sessionId: sessionId, path: path)
             }

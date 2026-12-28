@@ -453,6 +453,7 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case id, workspaceJid, trigger, status, reason, model, startedAt, finishedAt, summary, stats, undoState, undoneAt, operations
+        case droppedOperationsCount, hasMalformedOperations
         case workspaceJidSnake = "workspace_jid"
         case startedAtSnake = "started_at"
         case finishedAtSnake = "finished_at"
@@ -478,22 +479,24 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         undoState = (try? c.decodeIfPresent(MemoryDreamUndoState.self, forKey: .undoState))
             ?? (try? c.decodeIfPresent(MemoryDreamUndoState.self, forKey: .undoStateSnake))
             ?? .none
+        let storedDropped = (try? c.decodeIfPresent(Int.self, forKey: .droppedOperationsCount)) ?? 0
+        let storedMalformed = (try? c.decodeIfPresent(Bool.self, forKey: .hasMalformedOperations)) ?? false
         if c.contains(.operations), (try? c.decodeNil(forKey: .operations)) != true {
             hasOperationsField = true
             if let decodedOperations = try? c.decode(ResilientArray<MemoryDreamPlannedOperation>.self, forKey: .operations) {
                 operations = decodedOperations.elements
-                droppedOperationsCount = decodedOperations.droppedCount
-                hasMalformedOperations = false
+                droppedOperationsCount = max(decodedOperations.droppedCount, storedDropped)
+                hasMalformedOperations = storedMalformed
             } else {
                 operations = []
-                droppedOperationsCount = 0
+                droppedOperationsCount = storedDropped
                 hasMalformedOperations = true
             }
         } else {
             hasOperationsField = false
             operations = []
-            droppedOperationsCount = 0
-            hasMalformedOperations = false
+            droppedOperationsCount = storedDropped
+            hasMalformedOperations = storedMalformed
         }
         undoneAt = (try? c.decodeIfPresent(String.self, forKey: .undoneAt))
             ?? (try? c.decodeIfPresent(String.self, forKey: .undoneAtSnake))
@@ -512,8 +515,14 @@ public struct MemoryDreamRunRecord: Codable, Sendable, Identifiable, Equatable {
         try c.encodeIfPresent(summary, forKey: .summary)
         try c.encodeIfPresent(stats, forKey: .stats)
         try c.encode(undoState, forKey: .undoState)
-        if hasOperationsField && !hasMalformedOperations && droppedOperationsCount == 0 {
+        if hasOperationsField && !hasMalformedOperations {
             try c.encode(operations, forKey: .operations)
+        }
+        if droppedOperationsCount > 0 {
+            try c.encode(droppedOperationsCount, forKey: .droppedOperationsCount)
+        }
+        if hasMalformedOperations {
+            try c.encode(true, forKey: .hasMalformedOperations)
         }
         try c.encodeIfPresent(undoneAt, forKey: .undoneAt)
     }

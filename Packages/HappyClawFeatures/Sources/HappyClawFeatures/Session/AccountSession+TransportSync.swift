@@ -19,6 +19,7 @@ extension AccountSession {
     func resetUserScopedTransportAndIconState(previousUserId: String? = nil) {
         iconEditEpoch &+= 1
         iconEdits.removeAll()
+        markdownImageStore.resetAll()
         store.sharedData.streamSnapshotFencesBySessionKey.removeAll()
         let oldBoundCache = fileCacheBinding?.1
         fileCacheBinding = nil

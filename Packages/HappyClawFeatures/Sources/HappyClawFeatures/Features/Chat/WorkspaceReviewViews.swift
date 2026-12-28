@@ -125,7 +125,21 @@ struct WorkspaceFilePreview: View {
             }
             .task(id: target.id) { await load() }
             .onChange(of: store.loginGeneration) { _, _ in
+                text = nil
+                draft = ""
+                localURL = nil
                 quickLookURL = nil
+                exportFile = nil
+                isExporting = false
+                dismiss()
+            }
+            .onChange(of: store.currentUser?.id) { _, _ in
+                guard !store.reviewIsCurrent(target) else { return }
+                text = nil
+                draft = ""
+                localURL = nil
+                quickLookURL = nil
+                exportFile = nil
                 isExporting = false
                 dismiss()
             }

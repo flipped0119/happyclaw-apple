@@ -446,6 +446,64 @@ extension HappyClawAPIClient {
         return file
     }
 
+    private func uploadWorkspaceFileMultipartStrict(
+        workspaceJid: String,
+        fileName: String,
+        data: Data,
+        mimeType: String,
+        subpath: String,
+        sessionId: String?
+    ) async throws -> UploadedWorkspaceFile {
+        enum Entry: Decodable {
+            case result(UploadedWorkspaceFile)
+            case name(String)
+            init(from decoder: Decoder) throws {
+                if let name = try? decoder.singleValueContainer().decode(String.self) {
+                    self = .name(name)
+                    return
+                }
+                self = .result(try UploadedWorkspaceFile(from: decoder))
+            }
+        }
+        struct Envelope: Decodable { let files: [Entry]? }
+
+        let encoded = encodePathSegment(workspaceJid)
+        let boundary = "Boundary-\(UUID().uuidString)"
+        let safeName = fileName
+            .replacingOccurrences(of: "\"", with: "_")
+            .replacingOccurrences(of: "\r", with: "_")
+            .replacingOccurrences(of: "\n", with: "_")
+        var body = Data()
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"files\"; filename=\"\(safeName)\"\r\n".utf8))
+        body.append(Data("Content-Type: \(mimeType)\r\n\r\n".utf8))
+        body.append(data)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+
+        var queryItems: [URLQueryItem] = []
+        if !subpath.isEmpty { queryItems.append(URLQueryItem(name: "path", value: subpath)) }
+        if let sessionId, !sessionId.isEmpty { queryItems.append(URLQueryItem(name: "agentId", value: sessionId)) }
+        let envelope: Envelope = try await requestRawBody(
+            "POST",
+            path: "/api/groups/\(encoded)/files",
+            queryItems: queryItems,
+            bodyData: body,
+            extraHeaders: ["Content-Type": "multipart/form-data; boundary=\(boundary)"]
+        )
+        guard let first = envelope.files?.first else {
+            throw HappyClawAPIError.decodingError("Missing uploaded file receipt")
+        }
+        let fallbackPath: (String) -> String = { name in subpath.isEmpty ? name : "\(subpath)/\(name)" }
+        let file: UploadedWorkspaceFile
+        switch first {
+        case let .result(result):
+            file = result
+        case let .name(name):
+            file = UploadedWorkspaceFile(name: name, path: fallbackPath(name), size: data.count)
+        }
+        return try Self.validateWorkspaceFileReceipt(file, expectedSize: data.count, chunked: false)
+    }
+
     public func uploadWorkspaceFileChunked(workspaceJid: String, sessionId: String? = nil, targetPath: String,
                                             fileURL: URL, filename: String, mimeType: String? = nil, uploadId: String? = nil,
                                             maxBytes: Int? = nil, config: AttachmentUploadConfig = .init(),
@@ -477,10 +535,10 @@ extension HappyClawAPIClient {
                     return validated
                 }
                 try await beforeStep?()
-                let emptyFiles = try await uploadWorkspaceFile(workspaceJid: workspaceJid, fileName: filename,
-                    data: Data(), mimeType: mime, subpath: targetPath, sessionId: sessionId)
-                guard let file = emptyFiles.first else { throw HappyClawAPIError.decodingError("Missing uploaded file") }
-                return try Self.validateWorkspaceFileReceipt(file, expectedSize: 0, chunked: false)
+                return try await uploadWorkspaceFileMultipartStrict(
+                    workspaceJid: workspaceJid, fileName: filename, data: Data(),
+                    mimeType: mime, subpath: targetPath, sessionId: sessionId
+                )
             } catch where Self.isUnsupportedChunkRoute(error) {
                 unsupportedUploadUntil = .now.advanced(by: .seconds(300))
             } catch {
@@ -491,9 +549,9 @@ extension HappyClawAPIClient {
         try await beforeStep?()
         let data = try Self.readBoundedFile(fileURL, maxBytes: maxBytes)
         try await beforeStep?()
-        let files = try await uploadWorkspaceFile(workspaceJid: workspaceJid, fileName: filename,
-            data: data, mimeType: mime, subpath: targetPath, sessionId: sessionId)
-        guard let file = files.first else { throw HappyClawAPIError.decodingError("Missing uploaded file") }
-        return try Self.validateWorkspaceFileReceipt(file, expectedSize: data.count, chunked: false)
+        return try await uploadWorkspaceFileMultipartStrict(
+            workspaceJid: workspaceJid, fileName: filename, data: data,
+            mimeType: mime, subpath: targetPath, sessionId: sessionId
+        )
     }
 }

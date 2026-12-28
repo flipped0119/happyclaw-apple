@@ -632,11 +632,15 @@ private func saveAttachmentToPhotos(store: AppStore, chatJid: String, messageId:
                                     expectedUserEpoch: UInt64? = nil) async {
     let scope = store.taskScope
     let userEpoch = expectedUserEpoch ?? store.sharedData.messageCacheUserEpoch
-    let isIdentityValid: @MainActor () -> Bool = { [weak store] in
+    let isIdentityValid: @MainActor @Sendable () -> Bool = { [weak store] in
         guard let store else { return false }
         return scope.isActive && store.sharedData.messageCacheUserEpoch == userEpoch
     }
-    await HCPhotoLibrarySaver.saveOnce(key: HCPhotoLibrarySaver.attachmentKey(messageId, index), toast: store.showToast) {
+    await HCPhotoLibrarySaver.saveOnce(
+        key: HCPhotoLibrarySaver.attachmentKey(messageId, index),
+        toast: store.showToast,
+        isIdentityValid: isIdentityValid
+    ) {
         await HCPhotoLibrarySaver.attachmentSaveBytes(
             loadedOriginal: loadedOriginal, hasOriginal: attachment.hasOriginal == true || attachment.ref != nil,
             previewBase64: attachment.data, isIdentityValid: isIdentityValid

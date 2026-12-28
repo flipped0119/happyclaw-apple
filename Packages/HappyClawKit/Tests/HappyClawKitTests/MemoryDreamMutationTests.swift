@@ -102,7 +102,17 @@ struct MemoryDreamMutationTests {
         let roundTrippedSparse = try JSONDecoder().decode(MemoryDreamRunRecord.self, from: JSONEncoder().encode(sparseRun))
         #expect(!roundTrippedSparse.hasOperationsField && roundTrippedSparse.stats?.hasProposedField == false)
         let roundTrippedBad = try JSONDecoder().decode(MemoryDreamRunRecord.self, from: JSONEncoder().encode(badRun))
-        #expect(!roundTrippedBad.hasOperationsField)
+        #expect(!roundTrippedBad.hasOperationsField && roundTrippedBad.hasMalformedOperations)
+
+        // Mixed valid + dropped operations preserve BOTH valid operations and dropped count across Codable round trips.
+        let mixedPreview = client("POST", "run", """
+        {"skipped":false,"run":{"id":"p4","status":"dry_run","stats":{"proposed":0},"operations":[{"op":"create","title":"ok"},{"bad":true}]}}
+        """)
+        let mixedRun = try #require(try await mixedPreview.runMemoryDream(workspaceJid: "web:w", dryRun: true).run)
+        let roundTrippedMixed = try JSONDecoder().decode(MemoryDreamRunRecord.self, from: JSONEncoder().encode(mixedRun))
+        #expect(roundTrippedMixed.operations.count == 1)
+        #expect(roundTrippedMixed.droppedOperationsCount == 1)
+        #expect(roundTrippedMixed.hasOperationsField)
 
         for unacked in ["{}", #"{"success":false}"#, #"{"success":false,"config":{"enabled":true}}"#, #"{"enabled":false}"#] {
             let api = client("PATCH", "config", unacked)

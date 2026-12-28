@@ -147,6 +147,23 @@ public final class MarkdownImageStore {
 
     public func cachedData(forKey key: String) -> Data? { cache.object(forKey: key as NSString) as Data? }
 
+    /// Clears all in-memory bytes, decoded bitmaps, size hints, and in-flight downloads
+    /// (called on server-side user-ID recreation so a replacement user never sees prior bytes).
+    public func resetAll() {
+        let active = inFlight
+        inFlight.removeAll()
+        for flight in active.values {
+            flight.task.cancel()
+            for continuation in flight.waiters.values {
+                continuation.resume(returning: nil)
+            }
+        }
+        cache.removeAllObjects()
+        decodedCache.removeAllObjects()
+        workspaceFetchedAt.removeAll()
+        pixelSizes.removeAll()
+    }
+
     /// Delegate for one anonymous remote fetch: appends body chunks as they arrive, cancels the
     /// task once the declared or received size passes `byteLimit`, and refuses any redirect that
     /// leaves https so an https link cannot be bounced to cleartext.

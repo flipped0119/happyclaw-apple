@@ -9,9 +9,19 @@ extension HappyClawWebSocketClient {
 
     public func setActiveChatJid(_ chatJid: String?) async {
         let jid = Self.normalizedActiveChatJid(chatJid)
-        guard activeChatJid != jid else { return }
+        let alreadySynced = activeChatJid == jid
+            && (!isTransportConnected || (hasSentActiveChatOnCurrentConnection && sentActiveChatJid == jid))
+        guard !alreadySynced else { return }
         activeChatJid = jid
-        _ = await sendChatControl("set_active_chat", jid: jid)
+        if await sendChatControl("set_active_chat", jid: jid) {
+            if activeChatJid == jid {
+                sentActiveChatJid = jid
+                hasSentActiveChatOnCurrentConnection = true
+            }
+        } else if activeChatJid == jid {
+            hasSentActiveChatOnCurrentConnection = false
+            sentActiveChatJid = nil
+        }
     }
 
     @discardableResult

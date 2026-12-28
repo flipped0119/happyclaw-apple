@@ -12,11 +12,12 @@ import UIKit
 public struct WorkspaceReviewTarget: Identifiable, Sendable, Equatable {
     public var id: String {
         if let attachmentRef {
-            return "\(generation)/\(workspaceJid)/\(sessionId ?? "")/ref:\(attachmentRef)"
+            return "\(generation)/\(userEpoch)/\(workspaceJid)/\(sessionId ?? "")/ref:\(attachmentRef)"
         }
-        return "\(generation)/\(workspaceJid)/\(sessionId ?? "")/path:\(path)"
+        return "\(generation)/\(userEpoch)/\(workspaceJid)/\(sessionId ?? "")/path:\(path)"
     }
     public let generation: UUID
+    public let userEpoch: UInt64
     public let workspaceJid: String
     public let sessionId: String?
     public let path: String
@@ -30,9 +31,11 @@ public struct WorkspaceReviewTarget: Identifiable, Sendable, Equatable {
         sessionId: String?,
         path: String,
         displayName: String? = nil,
-        attachmentRef: String? = nil
+        attachmentRef: String? = nil,
+        userEpoch: UInt64 = 0
     ) {
         self.generation = generation
+        self.userEpoch = userEpoch
         self.workspaceJid = workspaceJid
         self.sessionId = sessionId
         self.path = path
@@ -89,7 +92,8 @@ public struct WorkspaceReviewTarget: Identifiable, Sendable, Equatable {
         chatJid: String,
         generation: UUID,
         fallbackWorkspaceJid: String?,
-        fallbackSessionId: String?
+        fallbackSessionId: String?,
+        userEpoch: UInt64 = 0
     ) -> WorkspaceReviewTarget? {
         guard attachment.isFile,
               let rawPath = attachment.ref ?? attachment.path,
@@ -120,7 +124,8 @@ public struct WorkspaceReviewTarget: Identifiable, Sendable, Equatable {
             sessionId: resolvedSessionId,
             path: normalizedPath,
             displayName: attachment.name,
-            attachmentRef: attachment.ref
+            attachmentRef: attachment.ref,
+            userEpoch: userEpoch
         )
     }
 }

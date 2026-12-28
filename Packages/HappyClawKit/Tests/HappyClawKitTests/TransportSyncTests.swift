@@ -62,7 +62,10 @@ struct TransportSyncTests {
         var events = await socket.frames().makeAsyncIterator()
         _ = await events.next()
         await socket.setActiveChatJid("w#agent:b")
+        // First sendText failed -> second call for the same chat retries and succeeds.
         await socket.setActiveChatJid(" w#agent:b ")
+        // Third call after a successful send is deduplicated.
+        await socket.setActiveChatJid("w#agent:b")
         await socket.requestStreamSnapshot(chatJid: " ")
         await socket.requestStreamSnapshot(chatJid: " w#agent:b ")
         await socket.setActiveChatJid(nil)
@@ -70,6 +73,7 @@ struct TransportSyncTests {
         await socket.disconnect()
         let frames = try await connection.sent.map { try JSONDecoder().decode([String: HCJSON].self, from: Data($0.utf8)) }
         #expect(frames == [
+            ["type": .string("set_active_chat"), "chatJid": .string("w#agent:b")],
             ["type": .string("set_active_chat"), "chatJid": .string("w#agent:b")],
             ["type": .string("request_stream_snapshot"), "chatJid": .string("w#agent:b")],
             ["type": .string("set_active_chat"), "chatJid": .null]
@@ -449,5 +453,15 @@ struct TransportSyncTests {
                                                               fileURL: badWsFileURL, filename: "a.txt")
         }
         #expect(await badWsTrace.requests.compactMap { $0.url?.path } == ["/api/attachments/chunk", "/api/attachments/chunk/finish"])
+
+        // Multipart fallback rejects missing/empty `files` receipts instead of synthesizing success.
+        let emptyMultipartAPI = try client { req in
+            if req.url?.lastPathComponent == "chunk" { return try Self.reply(req, 404, "{}") }
+            return try Self.reply(req, 200, #"{"files":[]}"#)
+        }
+        await #expect(throws: HappyClawAPIError.self) {
+            _ = try await emptyMultipartAPI.uploadWorkspaceFileChunked(workspaceJid: "w", sessionId: nil, targetPath: "docs",
+                                                                     fileURL: badWsFileURL, filename: "a.txt")
+        }
     }
 }

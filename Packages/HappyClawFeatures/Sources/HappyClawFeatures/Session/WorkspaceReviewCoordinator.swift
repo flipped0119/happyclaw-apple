@@ -12,11 +12,15 @@ enum WorkspaceReviewCoordinator {
 
     static func reviewTarget(store: AppStore, path: String = "") -> WorkspaceReviewTarget? {
         guard let workspaceJid = store.selectedWorkspaceJid, let sessionId = store.selectedSessionId else { return nil }
-        return WorkspaceReviewTarget(generation: store.loginGeneration, workspaceJid: workspaceJid, sessionId: sessionId, path: path)
+        return WorkspaceReviewTarget(
+            generation: store.loginGeneration, workspaceJid: workspaceJid,
+            sessionId: sessionId, path: path, userEpoch: store.sharedData.messageCacheUserEpoch
+        )
     }
 
     static func reviewIsCurrent(store: AppStore, _ target: WorkspaceReviewTarget) -> Bool {
         isGenerationActive(target.generation, in: store)
+            && (target.userEpoch == 0 || store.sharedData.messageCacheUserEpoch == target.userEpoch)
     }
 
     static func reviewRequest<T: Sendable>(store: AppStore, _ target: WorkspaceReviewTarget, operation: () async throws -> T) async -> T? {

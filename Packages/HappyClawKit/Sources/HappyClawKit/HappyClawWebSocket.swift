@@ -288,6 +288,8 @@ public actor HappyClawWebSocketClient {
     private let silentGraceSleepHandler: DurationSleepHandler
     private static let maxBackoffSeconds: UInt64 = 16
     var activeChatJid: String?
+    var sentActiveChatJid: String?
+    var hasSentActiveChatOnCurrentConnection = false
     var activeTransport: (any WebSocketTransport)?
     private var receiveTask: Task<Void, Never>?
     private var isStopped = false
@@ -613,6 +615,9 @@ public actor HappyClawWebSocketClient {
                 hasOpenedBefore = true
                 cancelSilentDisconnectTimer()
                 isTransportConnected = true
+                // Initial activeChatJid rides on the connect URL query; treat it as delivered for this connection.
+                sentActiveChatJid = activeChatJid
+                hasSentActiveChatOnCurrentConnection = true
                 immediateReconnectRequested = false
                 if openingChat != activeChatJid { await sendChatControl("set_active_chat", jid: activeChatJid) }
                 continuation.yield(HappyClawSocketFrame(event: .connected(resuming: resuming)))
@@ -670,6 +675,8 @@ public actor HappyClawWebSocketClient {
             if generation == connectionGeneration {
                 activeTransport = nil
                 isTransportConnected = false
+                hasSentActiveChatOnCurrentConnection = false
+                sentActiveChatJid = nil
             }
 
             guard !isStopped && !Task.isCancelled && generation == connectionGeneration else {

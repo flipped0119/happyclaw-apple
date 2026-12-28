@@ -64,7 +64,8 @@ struct WorkspaceFilesBrowserSheet: View {
             generation: store.loginGeneration,
             workspaceJid: workspace.jid,
             sessionId: normalizedSessionId,
-            path: path
+            path: path,
+            userEpoch: store.sharedData.messageCacheUserEpoch
         )
     }
 
