@@ -525,9 +525,13 @@ private struct ChatWorkbenchView: View {
         // Observe outside the conditional so the previous context survives a fold.
         .onChange(of: splitContext, initial: true) { old, new in
             if !isCompactPhone, let update = HCDuoAdaptiveLayoutPolicy.splitVisibilityUpdate(
-                from: old, to: new, current: scene.chatSplitVisibility
-            ), scene.chatSplitVisibility != update {
-                scene.chatSplitVisibility = update
+                from: old, to: new, hasConfiguredVisibility: scene.hasConfiguredChatSplitVisibility
+            ) {
+                let firstSeed = !scene.hasConfiguredChatSplitVisibility
+                scene.hasConfiguredChatSplitVisibility = true
+                if firstSeed || scene.chatSplitVisibility != update {
+                    scene.chatSplitVisibility = update
+                }
             }
         }
         .onChange(of: isCompactPhone) { wasCompact, compact in

@@ -122,19 +122,21 @@ struct DuoAdaptiveLayoutTests {
         let tall = Context(posture: .tallRegular, selection: a)
         let wide = Context(posture: .wideRegular, selection: a)
         let compact = Context(posture: .compact, selection: a)
-        #expect(Layout.splitVisibilityUpdate(from: tall, to: tall, current: .automatic) == .detailOnly)
-        #expect(Layout.splitVisibilityUpdate(from: tall, to: tall, current: .all) == nil)
-        #expect(Layout.splitVisibilityUpdate(from: wide, to: wide, current: .detailOnly) == nil)
-        #expect(Layout.splitVisibilityUpdate(from: tall, to: empty, current: .detailOnly) == .all)
-        #expect(Layout.splitVisibilityUpdate(from: empty, to: tall, current: .all) == .detailOnly)
-        #expect(Layout.splitVisibilityUpdate(from: tall, to: wide, current: .detailOnly) == .all)
-        #expect(Layout.splitVisibilityUpdate(from: wide, to: tall, current: .all) == .detailOnly)
-        #expect(Layout.splitVisibilityUpdate(from: wide, to: compact, current: .all) == nil)
+        #expect(Layout.splitVisibilityUpdate(from: tall, to: tall, hasConfiguredVisibility: false) == .detailOnly)
+        #expect(Layout.splitVisibilityUpdate(from: wide, to: wide, hasConfiguredVisibility: false) == .all)
+        #expect(Layout.splitVisibilityUpdate(from: tall, to: tall, hasConfiguredVisibility: true) == nil)
+        #expect(Layout.splitVisibilityUpdate(from: wide, to: wide, hasConfiguredVisibility: true) == nil)
+        #expect(Layout.splitVisibilityUpdate(from: tall, to: empty, hasConfiguredVisibility: true) == .all)
+        #expect(Layout.splitVisibilityUpdate(from: empty, to: tall, hasConfiguredVisibility: true) == .detailOnly)
+        #expect(Layout.splitVisibilityUpdate(from: tall, to: wide, hasConfiguredVisibility: true) == .all)
+        #expect(Layout.splitVisibilityUpdate(from: wide, to: tall, hasConfiguredVisibility: true) == .detailOnly)
+        #expect(Layout.splitVisibilityUpdate(from: wide, to: compact, hasConfiguredVisibility: true) == nil)
+        #expect(Layout.splitVisibilityUpdate(from: compact, to: compact, hasConfiguredVisibility: false) == nil)
         #expect(Layout.splitVisibilityUpdate(
-            from: tall, to: Context(posture: .tallRegular, selection: b), current: .all
+            from: tall, to: Context(posture: .tallRegular, selection: b), hasConfiguredVisibility: true
         ) == .detailOnly)
         #expect(Layout.splitVisibilityUpdate(
-            from: wide, to: Context(posture: .wideRegular, selection: b), current: .detailOnly
+            from: wide, to: Context(posture: .wideRegular, selection: b), hasConfiguredVisibility: true
         ) == nil)
     }
 

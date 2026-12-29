@@ -72,11 +72,14 @@ public enum HCDuoAdaptiveLayoutPolicy: Equatable, Sendable {
     }
 
     /// A nil recommendation leaves the user's sidebar toggle alone.
+    ///
+    /// Uses an explicit `hasConfiguredVisibility` flag rather than `current == .automatic` because
+    /// `NavigationSplitViewVisibility.automatic` compares equal to `.detailOnly` on iOS.
     static func splitVisibilityUpdate(
-        from previous: SplitContext, to next: SplitContext, current: NavigationSplitViewVisibility
+        from previous: SplitContext, to next: SplitContext, hasConfiguredVisibility: Bool
     ) -> NavigationSplitViewVisibility? {
         guard next.posture != .compact,
-              current == .automatic || previous.posture != next.posture ||
+              !hasConfiguredVisibility || previous.posture != next.posture ||
               (next.posture == .tallRegular && previous.selection != next.selection) else { return nil }
         return preferredSplitColumnVisibility(posture: next.posture, hasActiveSession: next.selection != nil)
     }

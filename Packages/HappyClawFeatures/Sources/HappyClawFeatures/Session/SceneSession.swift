@@ -117,6 +117,9 @@ public final class SceneSession: Identifiable {
     /// Whether the chat split view shows its sidebar; a collapsed sidebar stays collapsed after a
     /// trip through another section.
     public var chatSplitVisibility: NavigationSplitViewVisibility = .automatic
+    /// Explicit seed flag because SwiftUI's `NavigationSplitViewVisibility.automatic` compares
+    /// equal to `.detailOnly` on iOS and cannot distinguish an unseeded scene from a hidden sidebar.
+    @ObservationIgnored var hasConfiguredChatSplitVisibility = false
 
     // MARK: - Window-Local Composer & Loading State
 
@@ -450,6 +453,7 @@ public final class SceneSession: Identifiable {
         conversationFeedModel?.invalidate()
         conversationFeedModel = nil
         chatSplitVisibility = .automatic
+        hasConfiguredChatSplitVisibility = false
         commandPalettePresented = false
         commandPaletteSearchOnly = false
         showQuickSwitcher = false
