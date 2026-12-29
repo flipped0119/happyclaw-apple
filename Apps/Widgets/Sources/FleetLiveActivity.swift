@@ -13,7 +13,7 @@ struct HappyClawFleetLiveActivity: Widget {
             let rendered = HCFleetLiveActivityRenderState.resolve(context: context)
             HCFleetLockScreenCard(rendered: rendered)
                 .dynamicTypeSize(...DynamicTypeSize.large)
-                .activityBackgroundTint(.black)
+                .activityBackgroundTint(.clear)
                 .activitySystemActionForegroundColor(HCFleetPalette.needsYou.dot(onDark: true))
         } dynamicIsland: { context in
             let rendered = HCFleetLiveActivityRenderState.resolve(context: context)
@@ -24,32 +24,31 @@ struct HappyClawFleetLiveActivity: Widget {
                         mood: rendered.mood,
                         size: HCIslandMetrics.expandedFace
                     )
-                    .padding(.leading, 6)
+                    .padding(.leading, 4)
                 }
-                DynamicIslandExpandedRegion(.trailing, priority: 1) {
-                    HCFleetCountsRow(state: rendered.state, onDark: true, verbose: false)
-                        .padding(.trailing, 6)
+                DynamicIslandExpandedRegion(.center) {
+                    Text(rendered.headline)
+                        .font(.headline)
+                        .lineLimit(1)
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    HCFleetCounts(state: rendered.state, onDark: true, vertical: true)
+                        .padding(.trailing, 4)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     HCIslandExpandedBottom(rendered: rendered)
                 }
             } compactLeading: {
-                HCIslandLeading(
-                    state: rendered.state,
-                    look: rendered.avatarLook,
-                    isStale: rendered.isStale
-                )
+                HCIslandMark(look: rendered.avatarLook, mood: rendered.mood, minimal: false)
             } compactTrailing: {
                 HCIslandTrailing(state: rendered.state)
             } minimal: {
-                HCIslandMinimal(
-                    state: rendered.state,
-                    look: rendered.avatarLook,
-                    isStale: rendered.isStale
-                )
+                HCIslandMark(look: rendered.avatarLook, mood: rendered.mood, minimal: true)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(HCFleetText.summaryLine(for: rendered.state))
             }
             .widgetURL(rendered.wholeDeepLinkURL)
-            .keylineTint(HCFleetPalette.tint(for: rendered.state.phase, onDark: true))
+            .keylineTint(rendered.keylineTint)
         }
         .supplementalActivityFamilies([.small])
     }
@@ -65,6 +64,23 @@ private struct HCFleetLiveActivityRenderState: Sendable {
 
     var mood: HCFleetAvatarMood {
         HCFleetAvatarMood.resolve(phase: state.phase, isStale: isStale)
+    }
+
+    var headline: String {
+        guard !isRedacted, let title = state.items.first?.title,
+              !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return HCFleetText.summaryLine(for: state)
+        }
+        return title
+    }
+
+    var keylineTint: Color? {
+        switch mood {
+        case .needsYou, .failed:
+            return HCFleetPalette.tint(for: state.phase, onDark: true).opacity(0.55)
+        default:
+            return nil
+        }
     }
 
     var wholeDeepLinkURL: URL {
@@ -150,17 +166,6 @@ private enum HCFleetItemPresentation {
         }
     }
 
-    static func countLabel(for glyph: HCIslandGlyphLook, count: Int) -> String {
-        let clamped = count > 99 ? "99+" : "\(count)"
-        switch glyph {
-        case .attention: return "\(clamped) 待处理"
-        case .failed: return "\(clamped) 异常"
-        case .working: return "\(clamped) 运行中"
-        case .done: return "\(clamped) 已完成"
-        case .idle: return "待命"
-        }
-    }
-
     static func isTwoLineRow(_ item: HCFleetItem) -> Bool {
         if item.kind.isNeedsYou || item.kind == .failed {
             return true
@@ -186,12 +191,12 @@ private enum HCFleetItemPresentation {
 
 // MARK: - Counts Row & Task Row
 
-private struct HCFleetCountsRow: View {
+private struct HCFleetCounts: View {
     let state: HCFleetState
     let onDark: Bool
-    var verbose: Bool = false
+    var vertical = false
 
-    private var chips: [HCIslandCell] {
+    private var cells: [HCIslandCell] {
         var result: [HCIslandCell] = []
         if state.needsYou > 0 {
             result.append(HCIslandCell(count: state.needsYou, glyph: .attention, accessibilityLabel: "\(state.needsYou) 项待处理"))
@@ -209,56 +214,45 @@ private struct HCFleetCountsRow: View {
     }
 
     var body: some View {
-        if chips.isEmpty {
-            Text(HCFleetText.summaryLine(for: state))
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(onDark ? Color.white.opacity(0.68) : .secondary)
-                .lineLimit(1)
-        } else {
-            HStack(spacing: 10) {
-                ForEach(Array(chips.enumerated()), id: \.offset) { _, cell in
-                    chipView(for: cell)
-                }
+        let compact = HCFleetText.compactCells(for: state).filter { $0.glyph != .idle }
+        if vertical {
+            VStack(alignment: .trailing, spacing: 2) {
+                counts(compact)
             }
-            .fixedSize()
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { counts(cells) }
+                HStack(spacing: 8) { counts(compact) }
+            }
         }
     }
 
-    private func chipView(for cell: HCIslandCell) -> some View {
-        let color = HCFleetPalette.tint(for: cell.glyph, onDark: onDark)
-        let text = verbose
-            ? HCFleetItemPresentation.countLabel(for: cell.glyph, count: cell.count)
-            : (cell.count > 99 ? "99+" : "\(cell.count)")
-        return HStack(spacing: 4) {
-            if cell.glyph == .done {
-                Circle()
-                    .fill(color)
-                    .frame(width: HCIslandMetrics.dot, height: HCIslandMetrics.dot)
-            } else {
+    private func counts(_ items: [HCIslandCell]) -> some View {
+        ForEach(items, id: \.glyph) { cell in
+            HStack(spacing: 3) {
                 Image(systemName: HCFleetSymbol.symbol(for: cell.glyph))
-                    .font(HCIslandMetrics.symbolFont(small: false))
-                    .foregroundStyle(color)
+                    .foregroundStyle(HCFleetPalette.tint(for: cell.glyph, onDark: onDark))
+                Text(cell.count > 99 ? "99+" : "\(cell.count)")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
             }
-            Text(text)
-                .font(verbose ? .caption.weight(.semibold) : HCIslandMetrics.numberFont(small: false))
-                .monospacedDigit()
-                .foregroundStyle(color)
-                .lineLimit(1)
+            .font(.caption.weight(.medium))
+            .lineLimit(1)
+            .fixedSize()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(cell.accessibilityLabel)
         }
-        .fixedSize()
-        .accessibilityLabel(cell.accessibilityLabel)
     }
 }
 
 private struct HCFleetRowTimer: View {
     let unixSeconds: Int64
-    let onDark: Bool
 
     var body: some View {
         let startDate = HCFleetElapsedClock.clampedStartDate(unixSeconds: unixSeconds)
         Text(timerInterval: startDate...Date.distantFuture, countsDown: false)
             .font(.caption.weight(.medium).monospacedDigit())
-            .foregroundStyle(HCFleetPalette.working.text(onDark: onDark))
+            .foregroundStyle(.secondary)
             .lineLimit(1)
             .multilineTextAlignment(.trailing)
             .frame(maxWidth: HCIslandMetrics.expandedTimerWidth, alignment: .trailing)
@@ -268,122 +262,60 @@ private struct HCFleetRowTimer: View {
 private struct HCFleetTaskRow: View {
     let item: HCFleetItem
     let onDark: Bool
+    var singleLine = false
 
-    private var dotColor: Color { HCFleetPalette.dot(for: item.kind, onDark: onDark) }
-    private var titleColor: Color { onDark ? .white : .primary }
-    private var mutedColor: Color { onDark ? Color.white.opacity(0.65) : .secondary }
-
-    private var showsProgressLayout: Bool {
-        item.kind == .working && (item.isBackground == true || item.progress != nil || item.workflowPhase != nil)
+    private var tag: String? {
+        item.isBackground == true ? HCFleetItemPresentation.backgroundTag : item.place
     }
 
     var body: some View {
         Link(destination: HCFleetItemPresentation.deepLinkURL(for: item)) {
-            Group {
-                if showsProgressLayout {
-                    workflowOrBackgroundRow
-                } else {
-                    standardRow
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(alignment: .firstTextBaseline, spacing: HCIslandMetrics.gap) {
+                    Image(systemName: HCFleetSymbol.symbol(for: item.kind))
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(HCFleetPalette.dot(for: item.kind, onDark: onDark))
+                        .frame(width: HCIslandMetrics.column)
+                    Text(item.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    if let tag, !tag.isEmpty {
+                        Text(tag)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .layoutPriority(-1)
+                    }
+                    Spacer(minLength: 0)
+                    if item.kind == .working, let since = item.since, since > 0 {
+                        HCFleetRowTimer(unixSeconds: since)
+                    } else if let badge = HCFleetItemPresentation.badgeTitle(for: item.kind) {
+                        Text(badge)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                    }
+                }
+                if !singleLine && HCFleetItemPresentation.isTwoLineRow(item) {
+                    HStack {
+                        Text(HCFleetItemPresentation.detailLine(for: item))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if item.kind == .working, let fraction = item.progress?.fraction {
+                            Spacer(minLength: 4)
+                            HCFleetProgressBar(
+                                fraction: fraction,
+                                tint: HCFleetPalette.working.dot(onDark: onDark),
+                                onDark: onDark
+                            )
+                        }
+                    }
+                    .padding(.leading, HCIslandMetrics.rowInset)
                 }
             }
+            .lineLimit(1)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-
-    private var statusDot: some View {
-        Circle()
-            .fill(dotColor)
-            .frame(width: HCIslandMetrics.rowDot, height: HCIslandMetrics.rowDot)
-            .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
-    }
-
-    private var standardRow: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            statusDot
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(item.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(titleColor)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if let place = item.place, !place.isEmpty {
-                        Text(place)
-                            .font(.caption2)
-                            .foregroundStyle(mutedColor)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .layoutPriority(-1)
-                    }
-                }
-                if item.kind.isNeedsYou || item.kind == .failed {
-                    Text(HCFleetItemPresentation.detailLine(for: item))
-                        .font(.caption)
-                        .foregroundStyle(item.kind == .failed ? HCFleetPalette.failed.text(onDark: onDark) : mutedColor)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-            }
-            Spacer(minLength: 4)
-            trailingView
-        }
-    }
-
-    private var workflowOrBackgroundRow: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                statusDot
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(item.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(titleColor)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    let tag = item.isBackground == true ? HCFleetItemPresentation.backgroundTag : (item.place ?? "")
-                    if !tag.isEmpty {
-                        Text(tag)
-                            .font(.caption2)
-                            .foregroundStyle(mutedColor)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .layoutPriority(-1)
-                    }
-                }
-                Spacer(minLength: 4)
-                trailingView
-            }
-
-            HStack(spacing: 8) {
-                Text(HCFleetItemPresentation.detailLine(for: item))
-                    .font(.caption)
-                    .foregroundStyle(mutedColor)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 4)
-                if let fraction = item.progress?.fraction {
-                    HCFleetProgressBar(
-                        fraction: fraction,
-                        tint: HCFleetPalette.working.dot(onDark: onDark),
-                        onDark: onDark
-                    )
-                }
-            }
-            .padding(.leading, HCIslandMetrics.rowInset)
-        }
-    }
-
-    @ViewBuilder
-    private var trailingView: some View {
-        if item.kind == .working, let since = item.since, since > 0 {
-            HCFleetRowTimer(unixSeconds: since, onDark: onDark)
-        } else if let badge = HCFleetItemPresentation.badgeTitle(for: item.kind) {
-            Text(badge)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(HCFleetPalette.text(for: item.kind, onDark: onDark))
-                .lineLimit(1)
-                .fixedSize()
-        }
     }
 }
 
@@ -391,56 +323,53 @@ private struct HCFleetTaskRow: View {
 
 private struct HCIslandExpandedBottom: View {
     let rendered: HCFleetLiveActivityRenderState
-    private let maxVisibleRows = 2
 
     var body: some View {
-        let visibleItems = rendered.isRedacted ? [] : Array(rendered.state.items.prefix(maxVisibleRows))
-        let hidden = HCFleetItemPresentation.hiddenCount(state: rendered.state, showing: visibleItems.count)
-        let isPacked = visibleItems.contains { HCFleetItemPresentation.isTwoLineRow($0) } && (visibleItems.count >= 2 || hidden > 0)
-
-        VStack(alignment: .leading, spacing: isPacked ? HCIslandMetrics.packedRowGap : HCIslandMetrics.rowGap) {
+        VStack(alignment: .leading, spacing: HCIslandMetrics.packedRowGap) {
             if rendered.isRedacted {
-                HStack(spacing: 6) {
-                    Image(systemName: HCFleetSymbol.locked)
-                        .font(.caption2)
-                    Text(HCFleetText.summaryLine(for: rendered.state))
-                        .font(.subheadline.weight(.medium))
+                Label(HCFleetItemPresentation.redactedCaption, systemImage: HCFleetSymbol.locked)
+                    .foregroundStyle(.secondary)
+            } else if let first = rendered.state.items.first {
+                let detail = HCFleetItemPresentation.detailLine(for: first)
+                let hasTimer = first.kind == .working && (first.since ?? 0) > 0
+                let showDetail = hasTimer || (detail != rendered.headline && (
+                    rendered.state.items.count == 1 || first.detail != nil || HCFleetItemPresentation.isTwoLineRow(first)
+                ))
+                if showDetail {
+                    Link(destination: rendered.wholeDeepLinkURL) {
+                        HStack {
+                            if detail != rendered.headline {
+                                Text(detail)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                            if hasTimer, let since = first.since {
+                                HCFleetRowTimer(unixSeconds: since)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .foregroundStyle(Color.white.opacity(0.78))
-                .padding(.leading, HCIslandMetrics.rowInset)
-            } else if visibleItems.isEmpty {
-                Text(HCFleetText.summaryLine(for: rendered.state))
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Color.white.opacity(0.72))
-                    .padding(.leading, HCIslandMetrics.rowInset)
-            } else {
-                ForEach(visibleItems) { item in
-                    HCFleetTaskRow(item: item, onDark: true)
-                }
-                if hidden > 0 {
-                    Text("还有 \(hidden) 项")
-                        .font(.caption)
-                        .foregroundStyle(Color.white.opacity(0.55))
-                        .padding(.leading, HCIslandMetrics.rowInset)
+                ForEach(rendered.state.items.dropFirst().prefix(showDetail ? 1 : 2)) { item in
+                    HCFleetTaskRow(item: item, onDark: true, singleLine: true)
                 }
             }
-
             if rendered.isStale {
-                HStack(spacing: 4) {
-                    Image(systemName: HCFleetSymbol.stale)
-                    Text(HCFleetItemPresentation.staleBanner)
-                }
-                .font(.caption2)
-                .foregroundStyle(Color.white.opacity(0.55))
-                .padding(.leading, HCIslandMetrics.rowInset)
+                Label(HCFleetItemPresentation.staleBanner, systemImage: HCFleetSymbol.stale)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
+        .font(.caption)
+        .lineLimit(1)
         .padding(.top, HCIslandMetrics.rowsTop)
         .padding(.horizontal, 6)
     }
 }
 
 private struct HCFleetLockScreenCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.activityFamily) private var activityFamily
     let rendered: HCFleetLiveActivityRenderState
 
@@ -459,66 +388,61 @@ private struct HCFleetLockScreenCard: View {
         let isPacked = rendered.isStale || visibleItems.count >= 3 || visibleItems.contains { HCFleetItemPresentation.isTwoLineRow($0) }
 
         return VStack(alignment: .leading, spacing: isPacked ? 6 : 8) {
-            HStack(spacing: 10) {
+            HStack(spacing: HCIslandMetrics.gap) {
                 HCFleetAvatarFace(
                     look: rendered.avatarLook,
                     mood: rendered.mood,
-                    size: HCIslandMetrics.lockFace
+                    size: HCIslandMetrics.column,
+                    showsBadge: false
                 )
-
                 Text("HappyClaw")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-
-                Spacer(minLength: 6)
-
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                Spacer(minLength: 8)
                 if rendered.isStale {
                     Label(HCFleetItemPresentation.staleBanner, systemImage: HCFleetSymbol.stale)
                         .font(.caption)
-                        .foregroundStyle(Color.white.opacity(0.65))
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                 } else {
-                    ViewThatFits(in: .horizontal) {
-                        HCFleetCountsRow(state: rendered.state, onDark: true, verbose: true)
-                        HCFleetCountsRow(state: rendered.state, onDark: true, verbose: false)
-                    }
+                    HCFleetCounts(state: rendered.state, onDark: colorScheme == .dark)
                 }
             }
 
             if rendered.isStale {
                 EmptyView()
             } else if rendered.isRedacted {
-                HStack(spacing: 6) {
+                HStack(spacing: HCIslandMetrics.gap) {
                     Image(systemName: HCFleetSymbol.locked)
                         .font(.caption)
+                        .frame(width: HCIslandMetrics.column)
                     Text("\(HCFleetText.summaryLine(for: rendered.state)) · \(HCFleetItemPresentation.redactedCaption)")
                         .font(.subheadline)
                         .lineLimit(1)
                 }
-                .foregroundStyle(Color.white.opacity(0.75))
+                .foregroundStyle(.secondary)
             } else if !visibleItems.isEmpty {
                 VStack(alignment: .leading, spacing: isPacked ? HCIslandMetrics.packedRowGap : 6) {
                     ForEach(visibleItems) { item in
-                        HCFleetTaskRow(item: item, onDark: true)
+                        HCFleetTaskRow(item: item, onDark: colorScheme == .dark)
                     }
                     if hidden > 0 {
                         Text("还有 \(hidden) 项")
                             .font(.caption)
-                            .foregroundStyle(Color.white.opacity(0.55))
+                            .foregroundStyle(.secondary)
                             .padding(.leading, HCIslandMetrics.rowInset)
                     }
                 }
             } else {
                 Text(HCFleetText.summaryLine(for: rendered.state))
                     .font(.subheadline)
-                    .foregroundStyle(Color.white.opacity(0.72))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, HCIslandMetrics.rowInset)
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .foregroundStyle(.white)
-        .environment(\.colorScheme, .dark)
         .widgetURL(rendered.wholeDeepLinkURL)
     }
 
@@ -532,12 +456,12 @@ private struct HCFleetLockScreenCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(HCFleetText.summaryLine(for: rendered.state))
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(HCFleetPalette.tint(for: rendered.state.phase, onDark: true))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                 if !rendered.isRedacted, !rendered.isStale, let first = rendered.state.items.first {
                     Text(first.title)
                         .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
@@ -545,7 +469,6 @@ private struct HCFleetLockScreenCard: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .environment(\.colorScheme, .dark)
         .widgetURL(rendered.wholeDeepLinkURL)
     }
 }
