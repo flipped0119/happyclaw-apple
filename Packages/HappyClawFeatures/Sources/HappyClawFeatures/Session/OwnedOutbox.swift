@@ -31,10 +31,17 @@ enum OwnedOutbox {
     @discardableResult
     static func clearVerified(in directory: URL, owner: String?, discardUnreadable: Bool = false) -> Bool {
         do {
-            if let manifest = try header(in: directory), owner == nil || manifest.ownerUserId != owner {
+            guard let owner, !owner.isEmpty else {
                 try quarantine(in: directory)
-            } else {
+                return true
+            }
+            switch try HCMessageOutboxStore.inspectManifest(in: directory) {
+            case .absent:
                 HCMessageOutboxStore.clear(in: directory)
+            case let .header(version, stored) where version == HCMessageOutboxStore.currentVersion && stored == owner:
+                HCMessageOutboxStore.clear(in: directory)
+            default:
+                try quarantine(in: directory)
             }
             return true
         } catch {

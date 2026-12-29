@@ -71,6 +71,10 @@ extension AppStore {
     func prepareForSessionClose(reason: AccountCloseReason) -> SessionCloseTeardown {
         let verifiedOwner = ownership.verifiedUserId
         if verifiedOwner != nil { saveLocalDrafts() }
+        if persistsSessionState, identityNamespace != "signed-out" {
+            let isSignOut: Bool = { if case .signOut = reason { return true }; return false }()
+            preserveLocalDraftOwnershipOnClose(verifiedOwner: verifiedOwner, markUnattributed: isSignOut)
+        }
         ownership.invalidate()
         let wasPersistent = persistsSessionState
         let previousCacheDir = stateCacheDirectory
@@ -213,6 +217,7 @@ extension AppStore {
 
     func markPendingLocalStoreDiskWipe(_ pending: Bool) {
         accountSession?.pendingPreMountDiskWipe = pending
+        if !pending { accountSession?.pendingPreMountQuarantineOutbox = false }
         guard persistsSessionState, identityNamespace != "signed-out" else { return }
         let key = scopedDefaultsKey(Self.pendingLocalStoreDiskWipeDefaultsKey)
         if pending {
@@ -229,10 +234,12 @@ extension AppStore {
         previousUserId: String,
         newUserId: String,
         priorCheck: Task<Bool, Never>?,
-        cacheOnly: Bool = false
+        cacheOnly: Bool = false,
+        quarantineSQLiteOutbox: Bool = false
     ) {
         sharedData.messageCacheUserEpoch &+= 1
         let resetEpoch = sharedData.messageCacheUserEpoch
+        if quarantineSQLiteOutbox { accountSession?.pendingPreMountQuarantineOutbox = true }
         markPendingLocalStoreDiskWipe(true)
 
         for task in sharedData.outboxDrainTasks.values {
@@ -409,7 +416,8 @@ extension AppStore {
             // writes targeting `oldStore` before closing its pool and removing `<sha256>/state.sqlite`.
             await previousResetTask?.value
             await previousStoreWriteTail?.value
-            _ = await priorCheck?.value
+            let sqliteConflict = await priorCheck?.value ?? false
+            let preserveConflictingOutbox = quarantineSQLiteOutbox || sqliteConflict
 
             guard let session else {
                 AccountSession.closeLocalStoreLoggingFailure(oldStore, context: "deallocated session oldStore")
@@ -424,7 +432,10 @@ extension AppStore {
             var diskWipeSucceeded = false
             if oldStore.databaseURL != nil {
                 do {
-                    discardedSQLiteOutboxCount = try await session.retireStaleDiskLocalStore(oldStore)
+                    discardedSQLiteOutboxCount = try await session.retireStaleDiskLocalStore(
+                        oldStore,
+                        quarantinePendingOutbox: preserveConflictingOutbox
+                    )
                     diskWipeSucceeded = true
                 } catch {
                     AccountSession.closeLocalStoreLoggingFailure(oldStore, context: "failed disk wipe oldStore")
@@ -466,7 +477,10 @@ extension AppStore {
                             now: currentNow
                         )
                         staleToClose = staleDisk
-                        discardedSQLiteOutboxCount = try await session.retireStaleDiskLocalStore(staleDisk)
+                        discardedSQLiteOutboxCount = try await session.retireStaleDiskLocalStore(
+                            staleDisk,
+                            quarantinePendingOutbox: preserveConflictingOutbox
+                        )
                         staleToClose = nil
                         diskWipeSucceeded = true
                     } catch {

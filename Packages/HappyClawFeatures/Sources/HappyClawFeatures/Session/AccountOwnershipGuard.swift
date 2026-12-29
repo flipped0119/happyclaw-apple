@@ -45,6 +45,8 @@ final class AccountOwnershipGuard {
         transition(to: .unverifiedRestoring)
     }
 
+    static let unattributedDraftOwner = "__happyclaw_unattributed__"
+
     static func isDiskLocalStoreAbsent(
         allowsDiskLocalStore: Bool,
         serverURL: String,
@@ -153,7 +155,9 @@ extension AppStore {
                     }
                 }
             }
-            guard isolatePreviousIdentity(previous, replacingWith: user.id, priorCheck: priorCheck) else { return }
+            guard isolatePreviousIdentity(
+                previous, replacingWith: user.id, priorCheck: priorCheck, quarantineSQLiteOutbox: conflict
+            ) else { return }
         }
         guard reader != nil || accountSession?.isMountingLocalStore == true else {
             let decision = conflict ? Decision.quarantine : reconcileSources(user.id, sqliteOwner: nil)
@@ -186,8 +190,11 @@ extension AppStore {
         let conflict = owners.first { $0 != id }
         let unknown = manifest != nil && manifest?.ownerUserId == nil
         guard unknown || conflict != nil || unownedPendingOutbox else { return .accept }
-        guard isolatePreviousIdentity(conflict ?? "", replacingWith: id) else { return .failed }
-        return unknown || unownedPendingOutbox || owners.count > 1 ? .quarantine : .replaced
+        let shouldQuarantine = unknown || unownedPendingOutbox || owners.count > 1
+        guard isolatePreviousIdentity(
+            conflict ?? "", replacingWith: id, quarantineSQLiteOutbox: shouldQuarantine
+        ) else { return .failed }
+        return shouldQuarantine ? .quarantine : .replaced
     }
 
     private func verifyOwnership(_ id: String, token: UUID, isolated: Bool, quarantine: Bool) async {
@@ -293,13 +300,40 @@ extension AppStore {
         saveLocalDrafts()
     }
 
+    func preserveLocalDraftOwnershipOnClose(verifiedOwner: String?, markUnattributed: Bool) {
+        let keys = Set(draftsBySessionKey.keys).union(draftDeletions.keys)
+        let prefix = identityNamespace + "::"
+        let persistedOwner = userDefaults.string(forKey: scopedDefaultsKey(Self.lastUserIdDefaultsKey))
+        let resolvedOwner = [verifiedOwner, persistedOwner].compactMap { $0 }.first { !$0.isEmpty }
+        guard let fallback = resolvedOwner ?? (markUnattributed ? AccountOwnershipGuard.unattributedDraftOwner : nil) else {
+            return
+        }
+        var owners = localDraftOwners.filter { keys.contains($0.key) }
+        var changed = false
+        for key in keys where key.hasPrefix(prefix) && (owners[key]?.isEmpty ?? true) {
+            owners[key] = fallback
+            changed = true
+        }
+        if changed {
+            localDraftOwners = owners
+        }
+    }
+
     private func isolatePreviousIdentity(
-        _ previous: String, replacingWith id: String, priorCheck: Task<Bool, Never>? = nil
+        _ previous: String,
+        replacingWith id: String,
+        priorCheck: Task<Bool, Never>? = nil,
+        quarantineSQLiteOutbox: Bool = false
     ) -> Bool {
         cancelAllOutboxTasks()
         pendingOutgoing.removeAll()
         clearIdentityDrafts()
-        resetAccountCachesAndLocalStoreForUserIdChange(previousUserId: previous, newUserId: id, priorCheck: priorCheck)
+        resetAccountCachesAndLocalStoreForUserIdChange(
+            previousUserId: previous,
+            newUserId: id,
+            priorCheck: priorCheck,
+            quarantineSQLiteOutbox: quarantineSQLiteOutbox
+        )
         do {
             try OwnedOutbox.quarantine(in: outboxDirectory)
         } catch {
@@ -313,7 +347,7 @@ extension AppStore {
     }
 
     func quarantineUnexpectedOutbox(owner: String) {
-        guard isolatePreviousIdentity("", replacingWith: owner) else { return }
+        guard isolatePreviousIdentity("", replacingWith: owner, quarantineSQLiteOutbox: true) else { return }
         finishVerification(owner, decision: .quarantine, entries: [])
     }
 

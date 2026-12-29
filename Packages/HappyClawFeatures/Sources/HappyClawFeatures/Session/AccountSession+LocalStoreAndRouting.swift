@@ -71,7 +71,7 @@ public extension AccountSession {
                                         now: store.now()
                                     )
                                     staleToClose = stale
-                                    let discardedOutbox = try await retireStaleDiskLocalStore(stale)
+                                    let discardedOutbox = try await retireStaleDiskLocalStore(stale, quarantinePendingOutbox: pendingPreMountQuarantineOutbox)
                                     staleToClose = nil
                                     HCDiagnosticSink.record(
                                         category: .app,
@@ -138,7 +138,7 @@ public extension AccountSession {
                                 didPerformUserRecreationResetDuringMount = true
                                 let wipeEpoch = store.sharedData.messageCacheUserEpoch
                                 do {
-                                    let discardedOutbox = try await retireStaleDiskLocalStore(candidate)
+                                    let discardedOutbox = try await retireStaleDiskLocalStore(candidate, quarantinePendingOutbox: pendingPreMountQuarantineOutbox)
                                     candidateTransferred = true
                                     HCDiagnosticSink.record(
                                         category: .app,

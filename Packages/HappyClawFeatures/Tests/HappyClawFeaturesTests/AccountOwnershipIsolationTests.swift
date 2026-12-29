@@ -536,4 +536,92 @@ struct AccountOwnershipIsolationTests {
             #expect(store.sessionsByWorkspace["web:empty"] == nil)
         }
     }
+
+    @Test func conflictingSQLiteOutboxIsQuarantinedNotDeleted() async throws {
+        try await run { f in
+            let next = try await f.expireWithSQLiteOnly()
+            let old = try #require(next.localStore)
+            let directory = try #require(old.directoryURL)
+            try await next.activeEventRouter.commitAccountUserId("other")
+            try #require(HCMessageOutboxStore.saveSync([f.pending("json")], in: next.store.outboxDirectory, ownerUserId: "u1"))
+            await f.authenticate(next)
+            await next.userChangeLocalStoreResetTask?.value
+            #expect(next.ownershipState == .mismatchQuarantined)
+            #expect(f.sent.value.isEmpty)
+            let files = FileManager.default
+            let siblings = try files.contentsOfDirectory(
+                at: directory.deletingLastPathComponent(), includingPropertiesForKeys: nil
+            )
+            let quarantine = try #require(siblings.first {
+                $0.lastPathComponent.hasPrefix(directory.lastPathComponent + ".quarantine-")
+            })
+            let recovery = f.root.appendingPathComponent("conflict-recovery")
+            try files.createDirectory(at: recovery, withIntermediateDirectories: true)
+            try files.copyItem(at: quarantine, to: recovery.appendingPathComponent(old.account.directoryName))
+            let copy = try LocalStore.open(account: old.account, rootDirectory: recovery)
+            defer { try? copy.close() }
+            #expect(try await copy.reader.fetchAccountUserId() == "other")
+            #expect(try await copy.reader.fetchOutbox().map(\.clientMessageId) == ["original"])
+        }
+    }
+
+    @Test func unverifiedSignOutProtectsPreUpgradeLocalDraftFromRecreatedAccount() async throws {
+        for storedLastUserId: String? in ["u1", nil] {
+            try await run { f in
+                let restoring = try f.open()
+                let store = restoring.store
+                let key = store.draftKey(f.key)
+                if let storedLastUserId {
+                    f.defaults.set(storedLastUserId, forKey: store.scopedDefaultsKey(AppStore.lastUserIdDefaultsKey))
+                }
+                let encoded = try JSONEncoder().encode([key: SyncedDraft(text: "pre-upgrade secret")])
+                f.defaults.set(encoded, forKey: AppStore.localDraftsDefaultsKey)
+                store.draftsBySessionKey = AppStore.loadLocalDrafts(from: f.defaults)
+                #expect(restoring.ownershipState == .unverifiedRestoring)
+                #expect((f.defaults.dictionary(forKey: "happyclaw.draft_owners.v1") ?? [:]).isEmpty)
+
+                await store.signOut()
+
+                let recreated = try f.open()
+                await f.authenticate(recreated, id: "u2")
+                #expect(recreated.ownershipState == .verified(userId: "u2"))
+                #expect(recreated.store.draftsBySessionKey[key] == nil)
+                let remote = CloudSyncEngine(store: f.cloud).loadRemoteSnapshot()
+                #expect(remote?.drafts[key] == nil)
+                #expect(remote?.draftOwnerUserIds?[key] == nil)
+            }
+        }
+    }
+
+    @Test func unverifiedSignOutPreservesSQLiteOnlyOutboxAttachments() async throws {
+        try await run { f in
+            let session = try f.open()
+            let old = try #require(session.localStore)
+            let sqliteDir = try #require(old.directoryURL)
+            let outboxDir = try #require(session.store.outboxDirectory)
+            let photo = OutgoingImageAttachment(id: "image", data: "QUFB")
+            let refs = try await HCMessageOutboxStore.stageAttachments(for: "original", attachments: [photo], in: outboxDir)
+            var message = f.pending(photo: true)
+            message.persistedAttachmentRefs = refs
+            try await session.activeEventRouter.commitOutboxUpsert(message.asLocalOutboxEntry())
+            #expect(try OwnedOutbox.header(in: outboxDir) == nil)
+            #expect(session.ownershipState == .unverifiedRestoring)
+
+            await session.store.signOut()
+
+            let files = FileManager.default
+            let sqliteSiblings = try files.contentsOfDirectory(
+                at: sqliteDir.deletingLastPathComponent(), includingPropertiesForKeys: nil
+            )
+            #expect(sqliteSiblings.contains { $0.lastPathComponent.hasPrefix(sqliteDir.lastPathComponent + ".quarantine-") })
+            let outboxSiblings = try files.contentsOfDirectory(
+                at: outboxDir.deletingLastPathComponent(), includingPropertiesForKeys: nil
+            )
+            let quarantinedOutbox = try #require(outboxSiblings.first {
+                $0.lastPathComponent.hasPrefix(outboxDir.lastPathComponent + ".quarantine-")
+            })
+            let loaded = try HCMessageOutboxStore.loadAttachmentsSync(refs, in: quarantinedOutbox)
+            #expect(loaded.first?.data == "QUFB")
+        }
+    }
 }

@@ -165,10 +165,17 @@ public final class LocalStore: Sendable {
         }
     }
 
-    /// Retire a detached store without ever discarding an unattributed queue.
+    /// Retire a detached store without ever discarding an unattributed or conflicting queue.
     /// The non-forced end checks the durable row count after closing all connections.
-    public func retireAccountDirectory() async throws -> SessionEndOutcome {
-        guard let directoryURL, try await reader.fetchAccountUserId() == nil else {
+    public func retireAccountDirectory(quarantinePendingOutbox: Bool = false) async throws -> SessionEndOutcome {
+        guard let directoryURL else {
+            return try await end(.signOut(forceDiscardOutbox: true))
+        }
+        var needsQuarantine = quarantinePendingOutbox
+        if !needsQuarantine {
+            needsQuarantine = try await reader.fetchAccountUserId() == nil
+        }
+        guard needsQuarantine else {
             return try await end(.signOut(forceDiscardOutbox: true))
         }
         if try await reader.pendingOutboxCount() > 0 {

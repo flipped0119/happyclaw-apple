@@ -73,6 +73,7 @@ public final class AccountSession: Identifiable {
 
     @ObservationIgnored var pendingDiskResetTarget: PendingDiskLocalStoreResetTarget?
     @ObservationIgnored var pendingPreMountDiskWipe = false
+    @ObservationIgnored var pendingPreMountQuarantineOutbox = false
     @ObservationIgnored var isMountingLocalStore = false
     @ObservationIgnored var localStoreMountFailed = false
     @ObservationIgnored var quarantinedLegacyOutbox = false
@@ -298,6 +299,7 @@ public final class AccountSession: Identifiable {
         authController = nil
         pendingDiskResetTarget = nil
         pendingPreMountDiskWipe = false
+        pendingPreMountQuarantineOutbox = false
         isMountingLocalStore = false
         userChangeLocalStoreResetTask = nil
         #if DEBUG
@@ -311,6 +313,7 @@ public final class AccountSession: Identifiable {
             ? store.scopedDefaultsKey(AppStore.pendingLocalStoreDiskWipeDefaultsKey)
             : nil
         let ownerKey = store.scopedDefaultsKey(AppStore.lastUserIdDefaultsKey)
+        let verifiedOwner = store.ownership.verifiedUserId
         let outbox = store.outboxDirectory
         let allowsDiskLocalStore = store.appEnvironment?.allowsDiskLocalStore ?? true
         let localStoreRootDirectory = store.appEnvironment?.localStoreRootDirectory
@@ -336,7 +339,9 @@ public final class AccountSession: Identifiable {
                 do {
                     let outcome: SessionEndOutcome
                     if endReason == .signOut(forceDiscardOutbox: true) {
-                        outcome = try await mountedLocalStore.retireAccountDirectory()
+                        outcome = try await mountedLocalStore.retireAccountDirectory(
+                            quarantinePendingOutbox: verifiedOwner == nil
+                        )
                     } else {
                         outcome = try await mountedLocalStore.end(endReason)
                     }
@@ -420,7 +425,7 @@ public final class AccountSession: Identifiable {
 
     /// Drainers must already be detached. An ownerless queue retires with its
     /// whole database directory, including any WAL files.
-    func retireStaleDiskLocalStore(_ staleStore: LocalStore) async throws -> Int {
+    func retireStaleDiskLocalStore(_ staleStore: LocalStore, quarantinePendingOutbox: Bool = false) async throws -> Int {
         do {
             let discardedOutbox = try await staleStore.reader.pendingOutboxCount()
             #if DEBUG
@@ -429,7 +434,9 @@ public final class AccountSession: Identifiable {
                 return discardedOutbox
             }
             #endif
-            if case .preservedDirectory = try await staleStore.retireAccountDirectory() {
+            if case .preservedDirectory = try await staleStore.retireAccountDirectory(
+                quarantinePendingOutbox: quarantinePendingOutbox
+            ) {
                 quarantinedLegacyOutbox = true
                 return 0
             }
