@@ -159,7 +159,7 @@ extension AppStore {
         let scope = taskScope
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        guard let client = apiClient else { return }
+        guard AppLockActionGate.allows(self), let client = apiClient else { return }
         do {
             try await client.renameWorkspace(jid: jid, name: trimmed)
             guard scope.isActive else { return }
@@ -309,7 +309,7 @@ extension AppStore {
         let scope = taskScope
         let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
         guard !trimmed.isEmpty else { return }
-        guard let client = apiClient else { return }
+        guard AppLockActionGate.allows(self), let client = apiClient else { return }
         do {
             try await client.renameSession(workspaceJid: workspaceJid, sessionId: sessionId, name: trimmed)
             guard scope.isActive else { return }
@@ -573,7 +573,7 @@ extension AppStore {
     @discardableResult
     public func createSession(in workspaceJid: String, name: String? = nil, model: ModelOptionItem? = nil, worktree: Bool = false) async -> SessionInfo? {
         let scope = taskScope
-        guard !isCreatingSession else { return nil }
+        guard AppLockActionGate.allows(self), !isCreatingSession else { return nil }
         let busyRequest = beginBusy(\.isCreatingSession)
         chatError = nil
         defer { endBusy(\.isCreatingSession, request: busyRequest, scope: scope) }
@@ -638,7 +638,7 @@ extension AppStore {
 
     public func deleteSession(workspaceJid: String, sessionId: String) async {
         let scope = taskScope
-        guard let client = apiClient else { return }
+        guard AppLockActionGate.allows(self), let client = apiClient else { return }
         do {
             try await client.deleteSession(workspaceJid: workspaceJid, sessionId: sessionId)
             guard scope.isActive else { return }
@@ -912,7 +912,7 @@ extension AppStore {
     public func interruptSession(workspaceJid: String, sessionId: String) async -> Bool {
         let scope = taskScope
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
-        guard !stoppingSessionKeys.contains(key) else { return false }
+        guard AppLockActionGate.allows(self), !stoppingSessionKeys.contains(key) else { return false }
 
         guard let client = apiClient else { return false }
         stoppingSessionKeys.insert(key)

@@ -17,9 +17,9 @@ public struct HappyClawWindowCommands: Commands {
             #if os(macOS)
             Button("新建窗口") { openWindow(id: "main") }.keyboardShortcut("n", modifiers: [.command, .option])
             #endif
-            Button("新建会话") { newSession() }.keyboardShortcut("n", modifiers: .command)
+            guardedButton("新建会话") { newSession() }.keyboardShortcut("n", modifiers: .command)
                 .disabled(AppLockCoordinator.shared.isLocked || store?.workspaces.isEmpty != false)
-            Button("新建工作区") {
+            guardedButton("新建工作区") {
                 scene?.selectedTab = .chat
                 scene?.showCreateWorkspace = true
             }
@@ -28,55 +28,78 @@ public struct HappyClawWindowCommands: Commands {
         }
         CommandMenu("会话") {
             Group {
-                Button("快速切换工作区与会话…") { scene?.requestOpenQuickSwitcher() }
+                guardedButton("快速切换工作区与会话…") { scene?.requestOpenQuickSwitcher() }
                     .keyboardShortcut("k", modifiers: [.command, .shift])
-                Button("刷新工作区与会话") { if let store { Task { await store.refreshWorkspaces() } } }
+                asyncButton("刷新工作区与会话") { await store?.refreshWorkspaces() }
                     .keyboardShortcut("r", modifiers: .command)
-                Button("显示或隐藏会话详情") { scene?.inspectorPresented.toggle() }
+                guardedButton("显示或隐藏会话详情") { scene?.inspectorPresented.toggle() }
                     .keyboardShortcut("i", modifiers: [.command, .option])
-                Button(currentSessionPinned ? "取消置顶当前会话" : "置顶当前会话") { togglePinCurrentSession() }
+                asyncButton(currentSessionPinned ? "取消置顶当前会话" : "置顶当前会话") { await togglePinCurrentSession() }
                     .keyboardShortcut("p", modifiers: [.command, .option])
                     .disabled(scene?.selectedSession == nil)
                 #if canImport(AppKit) && !targetEnvironment(macCatalyst)
-                Button("工作区文件与 Git 变更") { scene?.openWorkspaceFiles() }
+                guardedButton("工作区文件与 Git 变更") { scene?.openWorkspaceFiles() }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
                     .disabled(scene?.canOpenWorkspaceFilesFromCommand != true)
                 #endif
                 Divider()
-                Button("命令面板") {
+                guardedButton("命令面板") {
                     scene?.commandPaletteSearchOnly = false
                     scene?.commandPalettePresented = true
                 }
                 .keyboardShortcut("k", modifiers: .command)
-                Button("搜索会话") {
+                guardedButton("搜索会话") {
                     scene?.commandPaletteSearchOnly = true
                     scene?.commandPalettePresented = true
                 }
                 .keyboardShortcut("f", modifiers: .command)
-                Button("停止生成") { if let scene { Task { await scene.stopActiveSession() } } }
+                asyncButton("停止生成") { await scene?.stopActiveSession() }
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(scene?.isActiveSessionRunning != true || scene?.isActiveSessionStopping == true)
                 // Esc stops too, but only while no sheet/palette/dialog owns the Esc key (#189).
-                Button("停止生成（Esc）") { if let scene { Task { await scene.stopActiveSession() } } }
+                asyncButton("停止生成（Esc）") { await scene?.stopActiveSession() }
                     .keyboardShortcut(.escape, modifiers: [])
                     .disabled(!escapeStopsRun)
-                Button("上一个会话") { cycleSession(-1) }
+                asyncButton("上一个会话") { await cycleSession(-1) }
                     .keyboardShortcut("[", modifiers: .command)
-                Button("下一个会话") { cycleSession(1) }
+                asyncButton("下一个会话") { await cycleSession(1) }
                     .keyboardShortcut("]", modifiers: .command)
-                Button("发送消息") { if let scene { Task { await scene.sendCurrentDraft() } } }
+                asyncButton("发送消息") { _ = await scene?.sendCurrentDraft() }
                     .keyboardShortcut(.return, modifiers: .command)
-                Button("引导当前运行") { if let scene { Task { await scene.sendCurrentDraft(mode: .steer) } } }
+                asyncButton("引导当前运行") { _ = await scene?.sendCurrentDraft(mode: .steer) }
                     .keyboardShortcut(.return, modifiers: [.command, .shift])
                 Divider()
-                Button("对话与工作区") { scene?.selectedTab = .chat }.keyboardShortcut("1", modifiers: .command)
-                Button("智能体") { scene?.selectedTab = .agents }.keyboardShortcut("2", modifiers: .command)
-                Button("自动化") { scene?.selectedTab = .automations }.keyboardShortcut("3", modifiers: .command)
-                Button(AppTab.platform.title) { scene?.selectedTab = .platform }.keyboardShortcut("4", modifiers: .command)
+                guardedButton("对话与工作区") { scene?.selectedTab = .chat }.keyboardShortcut("1", modifiers: .command)
+                guardedButton("智能体") { scene?.selectedTab = .agents }.keyboardShortcut("2", modifiers: .command)
+                guardedButton("自动化") { scene?.selectedTab = .automations }.keyboardShortcut("3", modifiers: .command)
+                guardedButton(AppTab.platform.title) { scene?.selectedTab = .platform }.keyboardShortcut("4", modifiers: .command)
             }
             .disabled(AppLockCoordinator.shared.isLocked || scene == nil)
         }
     }
+
+    // Shortcut delivery can race the snapshot used by .disabled.
+    private func allowsCommand() -> Bool {
+        if let store = store ?? scene?.store { return AppLockActionGate.allows(store) }
+        return !AppLockCoordinator.shared.refreshForExternalEntry()
+    }
+
+    private func guardedButton(_ title: String, action: @escaping @MainActor () -> Void) -> some View {
+        Button(title) {
+            guard allowsCommand() else { return }
+            action()
+        }
+    }
+
+    private func asyncButton(_ title: String, action: @escaping @MainActor () async -> Void) -> some View {
+        Button(title) {
+            Task { @MainActor in
+                guard allowsCommand() else { return }
+                await action()
+            }
+        }
+    }
+
     private var escapeStopsRun: Bool {
         guard let scene else { return false }
         return HCEscapeStopPolicy.shouldStop(
@@ -87,18 +110,18 @@ public struct HappyClawWindowCommands: Commands {
     }
 
     /// ⌘[ / ⌘]: previous / next session of the current workspace, in sidebar order (#189).
-    private func cycleSession(_ offset: Int) {
+    private func cycleSession(_ offset: Int) async {
         guard let scene, let store, let jid = scene.selectedWorkspaceJid,
               let ids = store.sessionsByWorkspace[jid]?.map(\.id),
               let next = HCSessionCycle.adjacent(in: ids, current: scene.selectedSessionId, offset: offset) else { return }
-        Task { await scene.selectSession(workspaceJid: jid, sessionId: next, switchToChat: true) }
+        await scene.selectSession(workspaceJid: jid, sessionId: next, switchToChat: true)
     }
 
     private var currentSessionPinned: Bool { scene?.selectedSession?.isPinned == true }
 
-    private func togglePinCurrentSession() {
+    private func togglePinCurrentSession() async {
         guard let scene, let store, let jid = scene.selectedWorkspaceJid, let session = scene.selectedSession else { return }
-        Task { await store.togglePinSession(workspaceJid: jid, session: session) }
+        await store.togglePinSession(workspaceJid: jid, session: session)
     }
 
     private func newSession() {

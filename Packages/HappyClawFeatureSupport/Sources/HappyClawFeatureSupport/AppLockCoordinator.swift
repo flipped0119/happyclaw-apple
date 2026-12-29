@@ -50,7 +50,7 @@ public final class AppLockCoordinator {
 
     public private(set) var isEnabled: Bool
     public private(set) var lockDelay: LockDelay
-    public var isLocked: Bool = false {
+    public private(set) var isLocked: Bool = false {
         didSet {
             if oldValue && !isLocked {
                 notifyDidUnlock()
@@ -81,7 +81,7 @@ public final class AppLockCoordinator {
     @ObservationIgnored private let lockStateStore: any AppLockStateStoring
     @ObservationIgnored private let hasProtectedCredentialsProvider: @Sendable () -> Bool
     @ObservationIgnored private let contextAuthenticator: ContextAuthenticator
-    @ObservationIgnored private let now: @Sendable () -> ContinuousClock.Instant
+    @ObservationIgnored let now: @Sendable () -> ContinuousClock.Instant
     @ObservationIgnored private let wallNow: @Sendable () -> Date
     /// Most recently evaluated `LAContext` from interactive auth; cleared on lock/disable.
     @ObservationIgnored public private(set) var lastAuthenticatedContext: HCAuthContextBox?
@@ -91,7 +91,10 @@ public final class AppLockCoordinator {
     @ObservationIgnored private var lastPersistedState: HCAppLockState?
     @ObservationIgnored private var scenePhases: [UUID: ScenePhase] = [:]
     @ObservationIgnored private var autoUnlockTask: Task<Void, Never>?
-    @ObservationIgnored private var backgroundedAt: ContinuousClock.Instant?
+    @ObservationIgnored var backgroundedAt: ContinuousClock.Instant?
+    @ObservationIgnored let graceWait: GraceWait
+    @ObservationIgnored var graceTask: Task<Void, Never>?
+    @ObservationIgnored var graceGeneration: UUID?
     @ObservationIgnored private var unlockObservers: [UUID: @MainActor () -> Void] = [:]
     @ObservationIgnored private var stateChangeObservers: [UUID: @MainActor (AppLockCoordinator) -> Void] = [:]
 
@@ -109,6 +112,7 @@ public final class AppLockCoordinator {
         lockStateStore: (any AppLockStateStoring)? = nil,
         authenticator: Authenticator? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+        graceWait: @escaping GraceWait = { try await Task.sleep(for: $0) },
         wallNow: @escaping @Sendable () -> Date = Date.init,
         hasProtectedCredentialsProvider: (@Sendable () -> Bool)? = nil,
         contextAuthenticator: ContextAuthenticator? = nil
@@ -145,6 +149,7 @@ public final class AppLockCoordinator {
             self.contextAuthenticator = Self.defaultDeviceContextAuthenticator
         }
         self.now = now
+        self.graceWait = graceWait
         self.wallNow = wallNow
 
         let defaultsEnabled = userDefaults.bool(forKey: Self.enabledDefaultsKey)
@@ -185,8 +190,11 @@ public final class AppLockCoordinator {
         }
     }
 
+    deinit { graceTask?.cancel() }
+
     public func lockIfEnabled() {
         guard isEnabled else { return }
+        endGracePeriod()
         lastAuthenticatedContext = nil
         lastActiveWallTime = nil
         let wasLocked = isLocked
@@ -247,6 +255,11 @@ public final class AppLockCoordinator {
     /// cannot silently disable App Lock or lengthen the grace period during a live session.
     /// Only writes back to Keychain when a deleted/tampered lock-state item must be restored.
     public func reconcilePersistedState() {
+        let previousDelay = lockDelay
+        defer {
+            if isLocked { endGracePeriod() }
+            else if previousDelay != lockDelay { scheduleGraceExpiration() }
+        }
         let loaded = lockStateStore.loadWithStatus()
         if let stored = loaded.state {
             let restore = !stored.enabled && !loaded.isConverged && !isEnabled
@@ -414,7 +427,8 @@ public final class AppLockCoordinator {
             }
             let (outcome, context) = await contextAuthenticator("验证身份以延长 HappyClaw 应用锁的等待时间")
             switch outcome {
-            case .succeeded: lastAuthenticatedContext = context ?? lastAuthenticatedContext
+            case .succeeded:
+                if !isLocked { lastAuthenticatedContext = context ?? lastAuthenticatedContext }
             case .unavailable(let reason): return record(.failed(reason: .authenticationUnavailable(reason)))
             case .failed: return record(.failed(reason: .authenticationFailed))
             }
@@ -436,7 +450,7 @@ public final class AppLockCoordinator {
             issues = Self.mergingIssues(issues, resolved)
         }
         let result = finish(state, .delay(delay), issues)
-        notifyStateDidChange()
+        if !scheduleGraceExpiration() { notifyStateDidChange() }
         return result
     }
 
@@ -461,7 +475,7 @@ public final class AppLockCoordinator {
         let wasForeground = hasForegroundScene
         scenePhases[scene] = phase
         guard isEnabled else {
-            backgroundedAt = nil
+            endGracePeriod()
             obscuredScenes.removeAll()
             return
         }
@@ -469,7 +483,7 @@ public final class AppLockCoordinator {
             appDidEnterBackground()
         }
         if phase == .active, let since = backgroundedAt {
-            backgroundedAt = nil
+            endGracePeriod()
             if now() - since >= .seconds(lockDelay.rawValue) {
                 lockIfEnabled()
             } else if !isLocked {
@@ -528,7 +542,6 @@ public final class AppLockCoordinator {
     /// Locks right away when no grace period is set, so the app-switcher snapshot and the first
     /// frame after returning never show content.
     private func appDidEnterBackground() {
-        if backgroundedAt == nil { backgroundedAt = now() }
         if lockDelay == .immediate {
             lockIfEnabled()
         } else if isLocked {
@@ -537,6 +550,10 @@ public final class AppLockCoordinator {
             lastActiveWallTime = nil
             persistLockState()
         } else {
+            // A brief inactive phase must not renew the extension's wall-clock grace.
+            guard backgroundedAt == nil else { return }
+            backgroundedAt = now()
+            guard !scheduleGraceExpiration() else { return }
             lastActiveWallTime = wallNow()
             persistLockState()
             notifyStateDidChange()
@@ -624,6 +641,7 @@ public final class AppLockCoordinator {
             let result = settle(state, .disable, issues, failed: failed)
             lastError = result.userMessage
             isEnabled = false
+            endGracePeriod()
             lastActiveWallTime = nil
             lastAuthenticatedContext = nil
             isLocked = false
@@ -657,6 +675,7 @@ public final class AppLockCoordinator {
         let result = settle(state, .disable, [], failed: false)
         lastError = nil
         isEnabled = false
+        endGracePeriod()
         lastActiveWallTime = nil
         lastAuthenticatedContext = context
         isLocked = false
@@ -699,6 +718,7 @@ public final class AppLockCoordinator {
         let (outcome, context) = await contextAuthenticator("验证身份以解锁 HappyClaw")
         switch outcome {
         case .succeeded:
+            endGracePeriod()
             lastAuthenticatedContext = context
             lastActiveWallTime = wallNow()
             persistLockState(target: HCAppLockState(enabled: isEnabled, delaySeconds: lockDelay.rawValue,
