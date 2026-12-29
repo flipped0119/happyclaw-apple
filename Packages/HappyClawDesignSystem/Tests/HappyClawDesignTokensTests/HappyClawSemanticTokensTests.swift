@@ -51,7 +51,7 @@ struct HappyClawSemanticTokensTests {
             for status in HappyClawRunStatus.allCases {
                 let soft = tokens.statusSoft(status)
                 #expect(soft.hex == tokens.status(status).hex)
-                #expect(soft.alpha > 0 && soft.alpha < 0.3)
+                #expect(soft.alpha == (isDark ? 0.15 : 0.13))
             }
             #expect(tokens.status(.running) == tokens.accent)
             #expect(tokens.status(.waiting) == tokens.warning)
@@ -71,29 +71,17 @@ struct HappyClawSemanticTokensTests {
         }
     }
 
-    /// Muted text that misses AA on a layer today (4.41:1); kept for the same reason as above.
-    private static let knownLowContrastMuted: Set<String> = [
-        "paper-dark-raised",
-        "paper-dark-overlay",
-    ]
-
     @Test("Text colors meet WCAG AA on every layer")
     func textOnLayers() {
-        var lowMuted: Set<String> = []
         for (palette, isDark) in Self.modes {
             let tokens = HappyClawColorTokens.resolve(palette: palette, isDark: isDark)
             for layer in HappyClawLayer.allCases {
                 let background = tokens.layer(layer)
                 #expect(tokens.textPrimary.contrastRatio(with: background) >= 7.0)
                 #expect(tokens.textSecondary.contrastRatio(with: background) >= 4.5)
-                let muted = tokens.textMuted.contrastRatio(with: background)
-                if muted < 4.5 {
-                    lowMuted.insert("\(palette.rawValue)-\(isDark ? "dark" : "light")-\(layer.rawValue)")
-                }
-                #expect(muted >= 4.0)
+                #expect(tokens.textMuted.contrastRatio(with: background) >= 4.5, "\(palette) \(isDark) \(layer)")
             }
         }
-        #expect(lowMuted == Self.knownLowContrastMuted)
     }
 
     @Test("Layers keep their existing colors")

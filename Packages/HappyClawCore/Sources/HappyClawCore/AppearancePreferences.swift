@@ -5,9 +5,9 @@ import Foundation
 public enum HappyClawColorScheme: String, Codable, Sendable, CaseIterable, Identifiable {
     /// Default HappyClaw / Claude warm terracotta palette (`#FAF9F5` + `#C96442`)
     case orange
-    /// Ultra-clean Linear / Things 3 porcelain white & obsidian cobalt (`#F7F8FA` / `#0B0D12`)
+    /// Ultra-clean Linear / Things 3 porcelain white & obsidian cobalt
     case porcelain
-    /// Calm Scandinavian sage mist & pine forest (`#F4F7F5` / `#0D1512`)
+    /// Calm Scandinavian sage mist & pine forest
     case sage
     /// HappyClaw Classic Teal palette (`#F8FAFC` + `#0D9488`)
     case teal
@@ -15,11 +15,11 @@ public enum HappyClawColorScheme: String, Codable, Sendable, CaseIterable, Ident
     case neutral
     /// Hermex-inspired warm archival paper (`#F8F4EC` + `#8F5213`)
     case paper
-    /// Hermex-inspired deep indigo midnight (`#F5F7FC` / `#05071C`)
+    /// Hermex-inspired deep indigo midnight
     case midnight
-    /// Hermex-inspired serene ocean blue (`#F3F8FA` / `#08141B`)
+    /// Hermex-inspired serene ocean blue
     case ocean
-    /// Hermex-inspired dusk iris violet (`#F8F5FC` / `#100C1C`)
+    /// Hermex-inspired dusk iris violet
     case iris
 
     public var id: String { rawValue }
@@ -44,7 +44,7 @@ public enum HappyClawColorScheme: String, Codable, Sendable, CaseIterable, Ident
         case .porcelain: return "Linear 质感 · 瓷白纯卡与曜石钴蓝"
         case .sage: return "护眼静谧 · 晨雾白底与深林松绿"
         case .teal: return "经典清透 · 冰川白卡与翡翠青"
-        case .neutral: return "纯黑 OLED 深色 · 极简黑白与中性灰"
+        case .neutral: return "护眼石墨暗夜 · 极简中性灰"
         case .paper: return "暖调书页 · 细腻象牙纸与琥珀棕"
         case .midnight: return "极夜沉浸 · 深邃星蓝与亮靛"
         case .ocean: return "冷静专注 · 清透海盐白与晴空蓝"

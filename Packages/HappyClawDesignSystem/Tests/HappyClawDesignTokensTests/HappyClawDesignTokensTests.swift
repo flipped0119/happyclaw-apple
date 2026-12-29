@@ -28,12 +28,31 @@ struct HappyClawDesignTokensTests {
         #expect(tokens.accent.hex == "#C96442")
     }
 
-    @Test("Neutral dark palette uses true OLED black canvas with elevated charcoal surface")
-    func neutralDarkUsesTrueOLEDBlackCanvas() {
-        let tokens = HappyClawColorTokens.resolve(palette: .neutral, isDark: true)
-        #expect(tokens.canvas.hex == "#000000")
-        #expect(tokens.surface.hex == "#111114")
-        #expect(tokens.isDark == true)
+    @Test("Dark themes use layered graphite surfaces and limit text glare", arguments: HappyClawTokenPalette.allCases)
+    func darkPaletteContrast(_ palette: HappyClawTokenPalette) {
+        let tokens = HappyClawColorTokens.resolve(palette: palette, isDark: true)
+        #expect(tokens.canvas.hex != "#000000")
+        #expect(tokens.canvas.relativeLuminance >= 0.006)
+        #expect(tokens.canvas.relativeLuminance < tokens.surface.relativeLuminance)
+        #expect(tokens.surface.relativeLuminance < tokens.elevated.relativeLuminance)
+        #expect(tokens.codeBackground.relativeLuminance >= 0.006)
+        #expect(tokens.codeBackground.contrastRatio(with: tokens.canvas) <= 1.1)
+
+        let primaryRatio = tokens.textPrimary.contrastRatio(with: tokens.canvas)
+        #expect((9.0...15.0).contains(primaryRatio))
+        #expect(tokens.textPrimary.contrastRatio(with: tokens.surface) >= 7.0)
+        #expect(tokens.textMuted.contrastRatio(with: tokens.elevated) >= 4.5)
+    }
+
+    @Test("Dark status colors stay subdued and readable on cards", arguments: HappyClawTokenPalette.allCases)
+    func darkStatusColors(_ palette: HappyClawTokenPalette) {
+        let tokens = HappyClawColorTokens.resolve(palette: palette, isDark: true)
+        for color in [tokens.success, tokens.warning, tokens.danger] {
+            #expect(color.contrastRatio(with: tokens.surface) >= 4.5, "\(color.hex)")
+            #expect(color.contrastRatio(with: tokens.elevated) >= 4.5, "\(color.hex)")
+            let spread = max(color.red, color.green, color.blue) - min(color.red, color.green, color.blue)
+            #expect(spread <= 0.4, "\(color.hex)")
+        }
     }
 
     @Test("resolve(schemeID:isDark:) resolves known identifiers and falls back to orange for unknown values")

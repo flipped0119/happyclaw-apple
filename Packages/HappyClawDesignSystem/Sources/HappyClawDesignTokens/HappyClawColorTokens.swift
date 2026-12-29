@@ -59,7 +59,7 @@ public struct RGBColorToken: Sendable, Equatable {
     }
 }
 
-/// Complete semantic color palette synchronized 1:1 with HappyClaw Web `globals.css`.
+/// Semantic colors for each HappyClaw theme, with graphite surfaces in dark mode.
 public struct HappyClawColorTokens: Sendable, Equatable {
     public let canvas: RGBColorToken
     public let surface: RGBColorToken
@@ -135,20 +135,20 @@ public struct HappyClawColorTokens: Sendable, Equatable {
             )
         case (.orange, true):
             return HappyClawColorTokens(
-                canvas: RGBColorToken(hex: "#1A1917"),
-                surface: RGBColorToken(hex: "#252320"),
-                elevated: RGBColorToken(hex: "#2E2B27"),
-                codeBackground: RGBColorToken(hex: "#141311"),
-                userBubble: RGBColorToken(hex: "#322E2A"),
-                accent: RGBColorToken(hex: "#DF7B54"),
-                accentSoft: RGBColorToken(hex: "#DF7B54", alpha: 0.18),
-                textPrimary: RGBColorToken(hex: "#F6F4EE"),
-                textSecondary: RGBColorToken(hex: "#CFCAC0"),
-                textMuted: RGBColorToken(hex: "#9B958C"),
-                border: RGBColorToken(hex: "#3A3631"),
-                success: RGBColorToken(hex: "#4ADE80"),
-                warning: RGBColorToken(hex: "#FBBF24"),
-                danger: RGBColorToken(hex: "#F87171"),
+                canvas: RGBColorToken(hex: "#1A1918"),
+                surface: RGBColorToken(hex: "#222120"),
+                elevated: RGBColorToken(hex: "#2A2927"),
+                codeBackground: RGBColorToken(hex: "#161514"),
+                userBubble: RGBColorToken(hex: "#352C28"),
+                accent: RGBColorToken(hex: "#D97E58"),
+                accentSoft: RGBColorToken(hex: "#D97E58", alpha: 0.15),
+                textPrimary: RGBColorToken(hex: "#ECE9E6"),
+                textSecondary: RGBColorToken(hex: "#BEB9B4"),
+                textMuted: RGBColorToken(hex: "#9F9891"),
+                border: RGBColorToken(hex: "#353330"),
+                success: RGBColorToken(hex: "#7BA791"),
+                warning: RGBColorToken(hex: "#CBA887"),
+                danger: RGBColorToken(hex: "#CD8C86"),
                 isDark: true
             )
 
@@ -173,20 +173,20 @@ public struct HappyClawColorTokens: Sendable, Equatable {
             )
         case (.porcelain, true):
             return HappyClawColorTokens(
-                canvas: RGBColorToken(hex: "#0B0D12"),
-                surface: RGBColorToken(hex: "#13161F"),
-                elevated: RGBColorToken(hex: "#1B1F2B"),
-                codeBackground: RGBColorToken(hex: "#080A0E"),
-                userBubble: RGBColorToken(hex: "#1B2A4A"),
-                accent: RGBColorToken(hex: "#60A5FA"),
-                accentSoft: RGBColorToken(hex: "#60A5FA", alpha: 0.16),
-                textPrimary: RGBColorToken(hex: "#F1F5F9"),
-                textSecondary: RGBColorToken(hex: "#B8C4D6"),
-                textMuted: RGBColorToken(hex: "#7E8CA3"),
-                border: RGBColorToken(hex: "#232838"),
-                success: RGBColorToken(hex: "#4ADE80"),
-                warning: RGBColorToken(hex: "#FBBF24"),
-                danger: RGBColorToken(hex: "#F87171"),
+                canvas: RGBColorToken(hex: "#16181D"),
+                surface: RGBColorToken(hex: "#1E2128"),
+                elevated: RGBColorToken(hex: "#262A33"),
+                codeBackground: RGBColorToken(hex: "#121419"),
+                userBubble: RGBColorToken(hex: "#293447"),
+                accent: RGBColorToken(hex: "#78A5E8"),
+                accentSoft: RGBColorToken(hex: "#78A5E8", alpha: 0.15),
+                textPrimary: RGBColorToken(hex: "#E7E9EE"),
+                textSecondary: RGBColorToken(hex: "#B5BBC6"),
+                textMuted: RGBColorToken(hex: "#959DAB"),
+                border: RGBColorToken(hex: "#323640"),
+                success: RGBColorToken(hex: "#7BA791"),
+                warning: RGBColorToken(hex: "#CBA887"),
+                danger: RGBColorToken(hex: "#CD8C86"),
                 isDark: true
             )
 
@@ -211,20 +211,20 @@ public struct HappyClawColorTokens: Sendable, Equatable {
             )
         case (.sage, true):
             return HappyClawColorTokens(
-                canvas: RGBColorToken(hex: "#0C1411"),
-                surface: RGBColorToken(hex: "#13201B"),
-                elevated: RGBColorToken(hex: "#1B2B25"),
-                codeBackground: RGBColorToken(hex: "#080E0C"),
-                userBubble: RGBColorToken(hex: "#183328"),
-                accent: RGBColorToken(hex: "#52D196"),
-                accentSoft: RGBColorToken(hex: "#52D196", alpha: 0.16),
-                textPrimary: RGBColorToken(hex: "#ECF5F0"),
-                textSecondary: RGBColorToken(hex: "#B6CCC0"),
-                textMuted: RGBColorToken(hex: "#849E90"),
-                border: RGBColorToken(hex: "#23372F"),
-                success: RGBColorToken(hex: "#52D196"),
-                warning: RGBColorToken(hex: "#FBBF24"),
-                danger: RGBColorToken(hex: "#F87171"),
+                canvas: RGBColorToken(hex: "#171A18"),
+                surface: RGBColorToken(hex: "#1F2220"),
+                elevated: RGBColorToken(hex: "#272B28"),
+                codeBackground: RGBColorToken(hex: "#131614"),
+                userBubble: RGBColorToken(hex: "#26372F"),
+                accent: RGBColorToken(hex: "#6EBE94"),
+                accentSoft: RGBColorToken(hex: "#6EBE94", alpha: 0.15),
+                textPrimary: RGBColorToken(hex: "#E7EBE8"),
+                textSecondary: RGBColorToken(hex: "#B5BEB9"),
+                textMuted: RGBColorToken(hex: "#949F99"),
+                border: RGBColorToken(hex: "#323834"),
+                success: RGBColorToken(hex: "#7BA791"),
+                warning: RGBColorToken(hex: "#CBA887"),
+                danger: RGBColorToken(hex: "#CD8C86"),
                 isDark: true
             )
 
@@ -249,20 +249,20 @@ public struct HappyClawColorTokens: Sendable, Equatable {
             )
         case (.teal, true):
             return HappyClawColorTokens(
-                canvas: RGBColorToken(hex: "#0F172A"),
-                surface: RGBColorToken(hex: "#172236"),
-                elevated: RGBColorToken(hex: "#1E293B"),
-                codeBackground: RGBColorToken(hex: "#0A1120"),
-                userBubble: RGBColorToken(hex: "#16333B"),
-                accent: RGBColorToken(hex: "#2DD4BF"),
-                accentSoft: RGBColorToken(hex: "#2DD4BF", alpha: 0.16),
-                textPrimary: RGBColorToken(hex: "#F8FAFC"),
-                textSecondary: RGBColorToken(hex: "#CBD5E1"),
-                textMuted: RGBColorToken(hex: "#94A3B8"),
-                border: RGBColorToken(hex: "#2B3A52"),
-                success: RGBColorToken(hex: "#34D399"),
-                warning: RGBColorToken(hex: "#FBBF24"),
-                danger: RGBColorToken(hex: "#F87171"),
+                canvas: RGBColorToken(hex: "#161919"),
+                surface: RGBColorToken(hex: "#1E2122"),
+                elevated: RGBColorToken(hex: "#26292A"),
+                codeBackground: RGBColorToken(hex: "#121515"),
+                userBubble: RGBColorToken(hex: "#233736"),
+                accent: RGBColorToken(hex: "#5CBFB3"),
+                accentSoft: RGBColorToken(hex: "#5CBFB3", alpha: 0.15),
+                textPrimary: RGBColorToken(hex: "#E6EAEA"),
+                textSecondary: RGBColorToken(hex: "#B3BEBE"),
+                textMuted: RGBColorToken(hex: "#929E9E"),
+                border: RGBColorToken(hex: "#303637"),
+                success: RGBColorToken(hex: "#7BA791"),
+                warning: RGBColorToken(hex: "#CBA887"),
+                danger: RGBColorToken(hex: "#CD8C86"),
                 isDark: true
             )
 
@@ -287,20 +287,20 @@ public struct HappyClawColorTokens: Sendable, Equatable {
             )
         case (.neutral, true):
             return HappyClawColorTokens(
-                canvas: RGBColorToken(hex: "#000000"),
-                surface: RGBColorToken(hex: "#111114"),
-                elevated: RGBColorToken(hex: "#1A1A1F"),
-                codeBackground: RGBColorToken(hex: "#0A0A0D"),
-                userBubble: RGBColorToken(hex: "#202026"),
-                accent: RGBColorToken(hex: "#F4F4F5"),
-                accentSoft: RGBColorToken(hex: "#F4F4F5", alpha: 0.14),
-                textPrimary: RGBColorToken(hex: "#FAFAFA"),
-                textSecondary: RGBColorToken(hex: "#D4D4D8"),
-                textMuted: RGBColorToken(hex: "#A1A1AA"),
-                border: RGBColorToken(hex: "#2C2C33"),
-                success: RGBColorToken(hex: "#4ADE80"),
-                warning: RGBColorToken(hex: "#FACC15"),
-                danger: RGBColorToken(hex: "#F87171"),
+                canvas: RGBColorToken(hex: "#16161A"),
+                surface: RGBColorToken(hex: "#1E1E23"),
+                elevated: RGBColorToken(hex: "#26262C"),
+                codeBackground: RGBColorToken(hex: "#121216"),
+                userBubble: RGBColorToken(hex: "#303036"),
+                accent: RGBColorToken(hex: "#C8CAD0"),
+                accentSoft: RGBColorToken(hex: "#C8CAD0", alpha: 0.12),
+                textPrimary: RGBColorToken(hex: "#E6E6EA"),
+                textSecondary: RGBColorToken(hex: "#B6B6BE"),
+                textMuted: RGBColorToken(hex: "#9898A1"),
+                border: RGBColorToken(hex: "#333339"),
+                success: RGBColorToken(hex: "#7BA791"),
+                warning: RGBColorToken(hex: "#CBA887"),
+                danger: RGBColorToken(hex: "#CD8C86"),
                 isDark: true
             )
 
@@ -325,20 +325,20 @@ public struct HappyClawColorTokens: Sendable, Equatable {
             )
         case (.paper, true):
             return HappyClawColorTokens(
-                canvas: RGBColorToken(hex: "#1F1E1C"),
-                surface: RGBColorToken(hex: "#2A2926"),
-                elevated: RGBColorToken(hex: "#33312D"),
+                canvas: RGBColorToken(hex: "#1B1A18"),
+                surface: RGBColorToken(hex: "#23221F"),
+                elevated: RGBColorToken(hex: "#2B2A26"),
                 codeBackground: RGBColorToken(hex: "#171614"),
-                userBubble: RGBColorToken(hex: "#35322C"),
-                accent: RGBColorToken(hex: "#E0A25E"),
-                accentSoft: RGBColorToken(hex: "#E0A25E", alpha: 0.18),
-                textPrimary: RGBColorToken(hex: "#F1EEE8"),
-                textSecondary: RGBColorToken(hex: "#C7C2B8"),
-                textMuted: RGBColorToken(hex: "#9B968C"),
-                border: RGBColorToken(hex: "#3C3933"),
-                success: RGBColorToken(hex: "#58C98A"),
-                warning: RGBColorToken(hex: "#F4BE71"),
-                danger: RGBColorToken(hex: "#F87171"),
+                userBubble: RGBColorToken(hex: "#373026"),
+                accent: RGBColorToken(hex: "#D5A168"),
+                accentSoft: RGBColorToken(hex: "#D5A168", alpha: 0.15),
+                textPrimary: RGBColorToken(hex: "#EDEAE6"),
+                textSecondary: RGBColorToken(hex: "#BFBAB2"),
+                textMuted: RGBColorToken(hex: "#A19B90"),
+                border: RGBColorToken(hex: "#36342F"),
+                success: RGBColorToken(hex: "#7BA791"),
+                warning: RGBColorToken(hex: "#CBA887"),
+                danger: RGBColorToken(hex: "#CD8C86"),
                 isDark: true
             )
 
@@ -363,20 +363,20 @@ public struct HappyClawColorTokens: Sendable, Equatable {
             )
         case (.midnight, true):
             return HappyClawColorTokens(
-                canvas: RGBColorToken(hex: "#080B1F"),
-                surface: RGBColorToken(hex: "#121734"),
-                elevated: RGBColorToken(hex: "#1A2044"),
-                codeBackground: RGBColorToken(hex: "#050716"),
-                userBubble: RGBColorToken(hex: "#1B2452"),
-                accent: RGBColorToken(hex: "#6E8BFF"),
-                accentSoft: RGBColorToken(hex: "#6E8BFF", alpha: 0.18),
-                textPrimary: RGBColorToken(hex: "#EEF0FA"),
-                textSecondary: RGBColorToken(hex: "#BAC0DC"),
-                textMuted: RGBColorToken(hex: "#8F95B5"),
-                border: RGBColorToken(hex: "#23294E"),
-                success: RGBColorToken(hex: "#4ADE80"),
-                warning: RGBColorToken(hex: "#FBBF24"),
-                danger: RGBColorToken(hex: "#F87171"),
+                canvas: RGBColorToken(hex: "#16171C"),
+                surface: RGBColorToken(hex: "#1E1F25"),
+                elevated: RGBColorToken(hex: "#26272E"),
+                codeBackground: RGBColorToken(hex: "#121318"),
+                userBubble: RGBColorToken(hex: "#2B3044"),
+                accent: RGBColorToken(hex: "#8399E8"),
+                accentSoft: RGBColorToken(hex: "#8399E8", alpha: 0.15),
+                textPrimary: RGBColorToken(hex: "#E6E7ED"),
+                textSecondary: RGBColorToken(hex: "#B6B8C5"),
+                textMuted: RGBColorToken(hex: "#979BAD"),
+                border: RGBColorToken(hex: "#32333C"),
+                success: RGBColorToken(hex: "#7BA791"),
+                warning: RGBColorToken(hex: "#CBA887"),
+                danger: RGBColorToken(hex: "#CD8C86"),
                 isDark: true
             )
 
@@ -401,20 +401,20 @@ public struct HappyClawColorTokens: Sendable, Equatable {
             )
         case (.ocean, true):
             return HappyClawColorTokens(
-                canvas: RGBColorToken(hex: "#08141B"),
-                surface: RGBColorToken(hex: "#102029"),
-                elevated: RGBColorToken(hex: "#162B36"),
-                codeBackground: RGBColorToken(hex: "#050E13"),
-                userBubble: RGBColorToken(hex: "#14303F"),
-                accent: RGBColorToken(hex: "#56B4E6"),
-                accentSoft: RGBColorToken(hex: "#56B4E6", alpha: 0.18),
-                textPrimary: RGBColorToken(hex: "#E6F2F7"),
-                textSecondary: RGBColorToken(hex: "#B1C8D3"),
-                textMuted: RGBColorToken(hex: "#86A0AD"),
-                border: RGBColorToken(hex: "#1E3440"),
-                success: RGBColorToken(hex: "#4ADE80"),
-                warning: RGBColorToken(hex: "#FBBF24"),
-                danger: RGBColorToken(hex: "#F87171"),
+                canvas: RGBColorToken(hex: "#16191C"),
+                surface: RGBColorToken(hex: "#1E2125"),
+                elevated: RGBColorToken(hex: "#262A2E"),
+                codeBackground: RGBColorToken(hex: "#121518"),
+                userBubble: RGBColorToken(hex: "#243443"),
+                accent: RGBColorToken(hex: "#6BB0D6"),
+                accentSoft: RGBColorToken(hex: "#6BB0D6", alpha: 0.15),
+                textPrimary: RGBColorToken(hex: "#E6E9EC"),
+                textSecondary: RGBColorToken(hex: "#B4BCC3"),
+                textMuted: RGBColorToken(hex: "#939EAA"),
+                border: RGBColorToken(hex: "#30363B"),
+                success: RGBColorToken(hex: "#7BA791"),
+                warning: RGBColorToken(hex: "#CBA887"),
+                danger: RGBColorToken(hex: "#CD8C86"),
                 isDark: true
             )
 
@@ -439,20 +439,20 @@ public struct HappyClawColorTokens: Sendable, Equatable {
             )
         case (.iris, true):
             return HappyClawColorTokens(
-                canvas: RGBColorToken(hex: "#100C1C"),
-                surface: RGBColorToken(hex: "#1C162C"),
-                elevated: RGBColorToken(hex: "#261F3B"),
-                codeBackground: RGBColorToken(hex: "#0A0714"),
-                userBubble: RGBColorToken(hex: "#292044"),
-                accent: RGBColorToken(hex: "#A98BF5"),
-                accentSoft: RGBColorToken(hex: "#A98BF5", alpha: 0.18),
-                textPrimary: RGBColorToken(hex: "#EFEAF8"),
-                textSecondary: RGBColorToken(hex: "#C2B9D8"),
-                textMuted: RGBColorToken(hex: "#9C92B5"),
-                border: RGBColorToken(hex: "#302849"),
-                success: RGBColorToken(hex: "#4ADE80"),
-                warning: RGBColorToken(hex: "#FBBF24"),
-                danger: RGBColorToken(hex: "#F87171"),
+                canvas: RGBColorToken(hex: "#19181C"),
+                surface: RGBColorToken(hex: "#211F25"),
+                elevated: RGBColorToken(hex: "#29272E"),
+                codeBackground: RGBColorToken(hex: "#151418"),
+                userBubble: RGBColorToken(hex: "#342E41"),
+                accent: RGBColorToken(hex: "#A994DE"),
+                accentSoft: RGBColorToken(hex: "#A994DE", alpha: 0.15),
+                textPrimary: RGBColorToken(hex: "#EAE8ED"),
+                textSecondary: RGBColorToken(hex: "#BCB7C4"),
+                textMuted: RGBColorToken(hex: "#9F99AA"),
+                border: RGBColorToken(hex: "#36333B"),
+                success: RGBColorToken(hex: "#7BA791"),
+                warning: RGBColorToken(hex: "#CBA887"),
+                danger: RGBColorToken(hex: "#CD8C86"),
                 isDark: true
             )
         }
