@@ -69,6 +69,8 @@ extension AppStore {
     /// cache leakage, while account-isolated `LocalStore` directories, durable outbox, drafts, and
     /// read anchors follow `AccountCloseReason`.
     func prepareForSessionClose(reason: AccountCloseReason) -> SessionCloseTeardown {
+        let verifiedOwner = ownership.verifiedUserId
+        ownership.invalidate()
         let wasPersistent = persistsSessionState
         let previousCacheDir = stateCacheDirectory
         let previousOutboxDir = outboxDirectory
@@ -99,9 +101,11 @@ extension AppStore {
             wasPersistent: wasPersistent,
             previousCacheDir: previousCacheDir,
             previousOutboxDir: previousOutboxDir,
+            verifiedOwner: verifiedOwner,
             clearCredentials: clearCredentials,
             clearOutbox: clearOutbox,
-            clearReadAnchors: clearReadAnchors
+            clearReadAnchors: clearReadAnchors,
+            isSignOut: { if case .signOut = reason { return true }; return false }()
         )
 
         ChatImageMemoryCache.shared.removeAll()
@@ -164,58 +168,41 @@ extension AppStore {
         wasPersistent: Bool,
         previousCacheDir: URL?,
         previousOutboxDir: URL?,
+        verifiedOwner: String?,
         clearCredentials: Bool,
         clearOutbox: Bool,
-        clearReadAnchors: Bool
+        clearReadAnchors: Bool,
+        isSignOut: Bool
     ) {
         if wasPersistent, let previousCacheDir {
             HCStateCache.clearAll(in: previousCacheDir)
         }
         if clearOutbox, let previousOutboxDir {
-            HCMessageOutboxStore.clear(in: previousOutboxDir)
+            OwnedOutbox.clearVerified(in: previousOutboxDir, owner: verifiedOwner)
         }
         if clearCredentials {
             keychain.clear()
         }
         if wasPersistent {
+            // SQLite can decline deletion even on sign-out. Keep its scoped owner until finalization
+            // when an AccountSession owns a LocalStore; standalone stores clear it once outbox is absent.
             let persistenceKeys = [
                 Self.lastWorkspaceDefaultsKey,
                 Self.lastSessionDefaultsKey,
-                Self.lastUserIdDefaultsKey,
                 Self.expandedWorkspacesDefaultsKey,
             ]
             for key in persistenceKeys {
                 userDefaults.removeObject(forKey: scopedDefaultsKey(key))
                 userDefaults.removeObject(forKey: key)
             }
+            if accountSession == nil, isSignOut, previousOutboxDir.map(OwnedOutbox.confirmedAbsent) ?? true {
+                userDefaults.removeObject(forKey: scopedDefaultsKey(Self.lastUserIdDefaultsKey))
+                userDefaults.removeObject(forKey: Self.lastUserIdDefaultsKey)
+            }
         }
         if clearReadAnchors {
             clearLastReadAnchors()
         }
-    }
-
-    /// Updates `currentUser` from an authoritative authenticated user payload (`login`, `MFA`,
-    /// `passkey`, `pairing`, or `/api/auth/me`) and reconciles the persisted account `user.id`.
-    ///
-    /// Unlike the pure `currentUser` property setter, this method intentionally resets account
-    /// caches, outbox state, and `LocalStore` when the server resolves the same `(serverURL, username)`
-    /// identity to a different `user.id` (e.g. account deleted and recreated on the server).
-    public func reconcileAuthenticatedAccountUser(_ user: UserPublic) {
-        sharedData.currentUser = user
-        guard !user.id.isEmpty,
-              persistsSessionState,
-              identityNamespace != "signed-out" else { return }
-        if let previousUserId = sharedData.cachedAccountUserId,
-           !previousUserId.isEmpty,
-           previousUserId != user.id {
-            resetAccountCachesAndLocalStoreForUserIdChange(
-                previousUserId: previousUserId,
-                newUserId: user.id
-            )
-        }
-        sharedData.cachedAccountUserId = user.id
-        accountSession?.rebindWorkspacePreferences(userId: user.id)
-        userDefaults.set(user.id, forKey: scopedDefaultsKey(Self.lastUserIdDefaultsKey))
     }
 
     func hasPersistedPendingLocalStoreDiskWipe() -> Bool {
@@ -245,9 +232,10 @@ extension AppStore {
     ///   temporary in-memory `LocalStore` and atomically migrated into the reopened on-disk `LocalStore`.
     ///   If wiping the on-disk store fails, the session fails closed onto the isolated in-memory store
     ///   and leaves `pendingLocalStoreDiskWipeDefaultsKey` set in `UserDefaults` for retry on next mount.
-    private func resetAccountCachesAndLocalStoreForUserIdChange(
+    func resetAccountCachesAndLocalStoreForUserIdChange(
         previousUserId: String,
-        newUserId: String
+        newUserId: String,
+        priorCheck: Task<Bool, Never>?
     ) {
         sharedData.messageCacheUserEpoch &+= 1
         let resetEpoch = sharedData.messageCacheUserEpoch
@@ -259,9 +247,7 @@ extension AppStore {
         sharedData.outboxDrainTasks.removeAll()
         let discardedMemoryOutboxCount = pendingOutgoing.count
         pendingOutgoing.removeAll()
-        if let outboxDir = outboxDirectory {
-            HCMessageOutboxStore.clear(in: outboxDir)
-        }
+        sendingSessionKeys.removeAll()
         clearLastReadAnchors()
 
         let affectedKeys = Set(messagesBySessionKey.keys)
@@ -352,6 +338,7 @@ extension AppStore {
             if let supersededTemp {
                 session.taskScope.spawn {
                     await previousTail?.value
+                    _ = await priorCheck?.value
                     AccountSession.closeLocalStoreLoggingFailure(
                         supersededTemp,
                         context: "superseded mid-mount temporary store"
@@ -422,6 +409,7 @@ extension AppStore {
             // writes targeting `oldStore` before closing its pool and removing `<sha256>/state.sqlite`.
             await previousResetTask?.value
             await previousStoreWriteTail?.value
+            _ = await priorCheck?.value
 
             guard let session else {
                 AccountSession.closeLocalStoreLoggingFailure(oldStore, context: "deallocated session oldStore")

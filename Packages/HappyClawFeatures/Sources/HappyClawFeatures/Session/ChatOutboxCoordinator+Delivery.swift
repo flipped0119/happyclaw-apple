@@ -14,7 +14,9 @@ extension ChatOutboxCoordinator {
         now overrideNow: (() -> Date)? = nil
     ) async {
         guard let store = deliveryStore else { return }
+        guard store.maySubmitOutbox else { return }
         let scope = store.taskScope
+        let generation = store.ownership.identityGeneration
         let clock = overrideNow ?? store.now
         guard !store.sharedData.outboxReadFailed, case .connected = store.connectionState, store.apiClient != nil else { return }
 
@@ -45,8 +47,8 @@ extension ChatOutboxCoordinator {
         }
 
         for sessionKey in sessionKeys {
-            guard scope.isActive else { return }
-            while scope.isActive {
+            guard store.admitsIdentity(generation) else { return }
+            while scope.isActive && store.admitsIdentity(generation) {
                 guard !store.sendingSessionKeys.contains(sessionKey) else { break }
                 guard let head = outboxHead(forSessionKey: sessionKey), !head.isSending else { break }
                 if clock().timeIntervalSince(head.createdAt) >= HCMessageOutboxStore.serverDedupWindow {
@@ -91,7 +93,9 @@ extension ChatOutboxCoordinator {
         now overrideNow: (() -> Date)? = nil
     ) async -> Bool {
         guard let store = deliveryStore else { return false }
+        guard store.maySubmitOutbox else { return false }
         let scope = store.taskScope
+        let generation = store.ownership.identityGeneration
         let clock = overrideNow ?? store.now
         guard var pending = store.pendingOutgoing[id], !store.sendingSessionKeys.contains(pending.sessionKey),
               outboxHead(forSessionKey: pending.sessionKey)?.id == id else { return false }
@@ -160,11 +164,11 @@ extension ChatOutboxCoordinator {
         } else if !pending.persistedAttachmentRefs.isEmpty {
             do {
                 let loaded = try await HCMessageOutboxStore.loadAttachments(pending.persistedAttachmentRefs, in: store.outboxDirectory)
-                guard scope.isActive, store.pendingOutgoing[id] != nil else { return false }
+                guard store.admitsIdentity(generation), store.maySubmitOutbox, store.pendingOutgoing[id] != nil else { return false }
                 pendingAttachments = loaded
                 store.pendingOutgoing[id]?.attachments = loaded
             } catch {
-                guard scope.isActive else { return false }
+                guard store.admitsIdentity(generation), store.maySubmitOutbox else { return false }
                 let msg = "本地附件已缺失，无法重发，请删除后重新发送。"
                 store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: false, error: msg)
                 store.persistPendingOutbox()
@@ -221,6 +225,7 @@ extension ChatOutboxCoordinator {
         let userEpoch = store.sharedData.messageCacheUserEpoch
         func isSameDeliveryIdentity() -> Bool {
             scope.isActive
+                && store.admitsIdentity(generation) && store.maySubmitOutbox
                 && store.sharedData.messageCacheUserEpoch == userEpoch
                 && store.apiClient === client
         }

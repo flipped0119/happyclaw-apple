@@ -491,6 +491,7 @@ struct MessageOutboxTests {
         )
         store.serverURLString = "https://a.example.com"
         store.activateIdentity(serverURL: "https://a.example.com", username: "alice")
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "u1", username: "alice"))
         let dirA = try #require(store.outboxDirectory)
         let pendingA = PendingOutgoingMessage(
             id: "cccccccc-cccc-cccc-cccc-cccccccccccc",
@@ -513,13 +514,13 @@ struct MessageOutboxTests {
         // Switching to Server B sees no messages from Server A.
         store.serverURLString = "https://b.example.com"
         store.activateIdentity(serverURL: "https://b.example.com", username: "bob")
-        store.loadPersistedOutbox()
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "u2", username: "bob"))
         #expect(store.pendingOutgoing.isEmpty)
 
         // Switching back to Server A restores its outbox; explicit sign-out wipes it from disk.
         store.serverURLString = "https://a.example.com"
         store.activateIdentity(serverURL: "https://a.example.com", username: "alice")
-        store.loadPersistedOutbox()
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "u1", username: "alice"))
         #expect(store.pendingOutgoing[pendingA.id]?.content == "server A message")
 
         await store.signOut()
@@ -590,7 +591,7 @@ struct MessageOutboxTests {
             createdAt: Date().addingTimeInterval(-(25 * 3600)),
             isSending: false
         )
-        HCMessageOutboxStore.saveSync([expired], in: store.outboxDirectory)
+        HCMessageOutboxStore.saveSync([expired], in: store.outboxDirectory, ownerUserId: "u1")
         store.loadPersistedOutbox()
         await store.drainPendingOutbox(resetRetryBudget: true)
 
@@ -611,7 +612,7 @@ struct MessageOutboxTests {
             isSending: true,
             draftText: "手动重发草稿"
         )
-        HCMessageOutboxStore.saveSync([fresh], in: store.outboxDirectory)
+        HCMessageOutboxStore.saveSync([fresh], in: store.outboxDirectory, ownerUserId: "u1")
         store.loadPersistedOutbox()
         store.selectedWorkspaceJid = "web:ios"
         store.selectedSessionId = "s1"
@@ -644,6 +645,7 @@ struct MessageOutboxTests {
         }
         store.serverURLString = url.absoluteString
         store.activateIdentity(serverURL: url.absoluteString, username: creds.username)
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "u1", username: "alice"))
         store.apiClient = store.makeAPIClient(baseURL: url, sessionToken: creds.sessionToken)
         store.connectionState = .connected(demo: false)
         store.selectedWorkspaceJid = "web:ios"
@@ -716,7 +718,7 @@ struct MessageOutboxTests {
             let old = files.appendingPathComponent("old.b64")
             try Data("aA==".utf8).write(to: old)
             try FileManager.default.createDirectory(at: dir.appendingPathComponent("outbox.json"), withIntermediateDirectories: true)
-            HCMessageOutboxStore.saveSync([item("new")], in: dir)
+            HCMessageOutboxStore.saveSync([item("new")], in: dir, ownerUserId: "u1")
             #expect(FileManager.default.fileExists(atPath: old.path))
         }
     }
@@ -727,7 +729,7 @@ struct MessageOutboxTests {
             let start = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 2)
             let first = item("z", created: start.addingTimeInterval(0.1))
             let second = item("a", created: start.addingTimeInterval(0.9))
-            HCMessageOutboxStore.saveSync([second, first], in: dir)
+            HCMessageOutboxStore.saveSync([second, first], in: dir, ownerUserId: "u1")
             store.loadPersistedOutbox()
             let restored = try #require(store.pendingOutgoing[first.id])
             #expect(restored.createdAt == first.createdAt)
@@ -895,6 +897,7 @@ struct MessageOutboxTests {
         let (_, session) = env.replaceSession(reason: .switchAccount, state: .live, serverURL: "https://claw.example", username: "alice")
         let store = session.store
         store.activateIdentity(serverURL: "https://claw.example", username: "alice")
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "u1", username: "alice"))
         store.connectionState = .connected(demo: false)
 
         let sceneA = env.makeSceneSession()
@@ -958,7 +961,7 @@ struct MessageOutboxTests {
             let pending = PendingOutgoingMessage(id: "p", sessionKey: key, content: "quoted", attachments: [photo],
                                                  mode: .queue, timestamp: quote.timestamp, isSending: false,
                                                  quotedReply: quote, draftText: text)
-            HCMessageOutboxStore.saveSync([pending], in: dir)
+            HCMessageOutboxStore.saveSync([pending], in: dir, ownerUserId: "u1")
             store.loadPersistedOutbox()
             store.composerText = text
             store.editPendingMessage(pending.id)
@@ -1001,9 +1004,9 @@ struct MessageOutboxTests {
             let (_, nextSession) = nextEnv.replaceSession(reason: .switchAccount, state: .live, serverURL: store.serverURLString, username: "alice")
             let next = nextSession.store
             next.activateIdentity(serverURL: store.serverURLString, username: "alice")
+            next.reconcileAuthenticatedAccountUser(UserPublic(id: "u1", username: "alice"))
             next.apiClient = store.apiClient
             next.connectionState = .connected(demo: false)
-            next.loadPersistedOutbox()
             let scene = nextEnv.makeSceneSession()
             await scene.selectSession(workspaceJid: "web:ios", sessionId: "s1")
             #expect(scene.composerText.isEmpty)
@@ -1094,7 +1097,7 @@ struct MessageOutboxTests {
                 attachments: [photo], mode: .queue, timestamp: "2026-12-06T00:00:00Z", isSending: false)
             let healthy = PendingOutgoingMessage(id: "healthy-1", sessionKey: "web:ios#agent:s2", content: "still ok",
                 attachments: [], mode: .queue, timestamp: "2026-12-06T00:01:00Z", isSending: false)
-            HCMessageOutboxStore.saveSync([broken, healthy], in: dir)
+            HCMessageOutboxStore.saveSync([broken, healthy], in: dir, ownerUserId: "u1")
 
             // Permanently delete the attachment directory so `broken-1` cannot be recovered.
             try FileManager.default.removeItem(at: dir.appendingPathComponent("attachments"))

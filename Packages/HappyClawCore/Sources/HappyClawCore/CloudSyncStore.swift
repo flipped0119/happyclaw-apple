@@ -64,6 +64,7 @@ public struct CloudSyncSnapshot: Codable, Sendable, Equatable {
     public var bookmarks: [SavedServerBookmark]
     public var drafts: [String: SyncedDraft]
     public var draftDeletions: [String: TimeInterval]?
+    public var draftOwnerUserIds: [String: String]?
     public var bookmarkDeletions: [String: TimeInterval]?
     public var lastWorkspaceJid: String?
     public var lastSessionId: String?
@@ -75,6 +76,7 @@ public struct CloudSyncSnapshot: Codable, Sendable, Equatable {
         case bookmarks
         case drafts
         case draftDeletions
+        case draftOwnerUserIds
         case bookmarkDeletions
         case lastWorkspaceJid
         case lastSessionId
@@ -87,6 +89,7 @@ public struct CloudSyncSnapshot: Codable, Sendable, Equatable {
         bookmarks: [SavedServerBookmark] = [],
         drafts: [String: SyncedDraft] = [:],
         draftDeletions: [String: TimeInterval]? = nil,
+        draftOwnerUserIds: [String: String]? = nil,
         bookmarkDeletions: [String: TimeInterval]? = nil,
         lastWorkspaceJid: String? = nil,
         lastSessionId: String? = nil,
@@ -97,6 +100,7 @@ public struct CloudSyncSnapshot: Codable, Sendable, Equatable {
         self.bookmarks = bookmarks
         self.drafts = drafts
         self.draftDeletions = draftDeletions
+        self.draftOwnerUserIds = draftOwnerUserIds
         self.bookmarkDeletions = bookmarkDeletions
         self.lastWorkspaceJid = lastWorkspaceJid
         self.lastSessionId = lastSessionId
@@ -110,6 +114,7 @@ public struct CloudSyncSnapshot: Codable, Sendable, Equatable {
         self.bookmarks = try c.decodeIfPresent([SavedServerBookmark].self, forKey: .bookmarks) ?? []
         self.drafts = try c.decodeIfPresent([String: SyncedDraft].self, forKey: .drafts) ?? [:]
         self.draftDeletions = try c.decodeIfPresent([String: TimeInterval].self, forKey: .draftDeletions)
+        self.draftOwnerUserIds = try c.decodeIfPresent([String: String].self, forKey: .draftOwnerUserIds)
         self.bookmarkDeletions = try c.decodeIfPresent([String: TimeInterval].self, forKey: .bookmarkDeletions)
         self.lastWorkspaceJid = try c.decodeIfPresent(String.self, forKey: .lastWorkspaceJid)
         self.lastSessionId = try c.decodeIfPresent(String.self, forKey: .lastSessionId)
@@ -275,12 +280,55 @@ public struct CloudSyncEngine: Sendable {
 
     @discardableResult
     public func saveSnapshot(_ snapshot: CloudSyncSnapshot, now: TimeInterval = Date().timeIntervalSince1970) -> CloudSyncSnapshot {
-        let normalized = Self.normalize(snapshot, now: now)
+        saveSnapshot(snapshot, preservingDraftsFrom: nil, now: now)
+    }
+
+    /// Protected entries have already been stored by another identity. Apply
+    /// size limits and tombstone expiry only to the outgoing owner's changes.
+    @discardableResult
+    public func saveSnapshot(
+        _ snapshot: CloudSyncSnapshot, preservingDraftsFrom protected: CloudSyncSnapshot?, now: TimeInterval
+    ) -> CloudSyncSnapshot {
+        var normalized = Self.normalize(snapshot, now: now)
+        if let protected {
+            let slots = max(0, Self.maxDrafts - protected.drafts.count)
+            let keep = normalized.drafts.sorted { $0.value.updatedAt > $1.value.updatedAt }.prefix(slots)
+            normalized.drafts = protected.drafts
+            for (key, value) in keep { normalized.drafts[key] = value }
+            if let deletions = protected.draftDeletions {
+                normalized.draftDeletions = (normalized.draftDeletions ?? [:]).merging(deletions) { _, old in old }
+            }
+            var owners = normalized.draftOwnerUserIds?.filter {
+                normalized.drafts[$0.key] != nil || normalized.draftDeletions?[$0.key] != nil
+            }
+            if let protectedOwners = protected.draftOwnerUserIds {
+                owners = (owners ?? [:]).merging(protectedOwners) { _, old in old }
+            }
+            normalized.draftOwnerUserIds = owners
+        }
         if let data = try? JSONEncoder().encode(normalized) {
             store.set(data, forKey: Self.snapshotKey)
             _ = store.synchronize()
         }
         return normalized
+    }
+
+    private static func mergedOwners(
+        local: CloudSyncSnapshot, remote: CloudSyncSnapshot,
+        drafts: [String: SyncedDraft], deletions: [String: TimeInterval]
+    ) -> [String: String]? {
+        guard local.draftOwnerUserIds != nil || remote.draftOwnerUserIds != nil else { return nil }
+        var owners: [String: String] = [:]
+        for key in Set(drafts.keys).union(deletions.keys) {
+            let remoteWins: Bool
+            if (deletions[key] ?? -.infinity) >= (drafts[key]?.updatedAt ?? -.infinity) {
+                remoteWins = (remote.draftDeletions?[key] ?? -.infinity) > (local.draftDeletions?[key] ?? -.infinity)
+            } else {
+                remoteWins = (remote.drafts[key]?.updatedAt ?? -.infinity) > (local.drafts[key]?.updatedAt ?? -.infinity)
+            }
+            owners[key] = (remoteWins ? remote : local).draftOwnerUserIds?[key]
+        }
+        return owners
     }
 
     /// Merges local and remote snapshots using per-field last-write-wins timestamps
@@ -335,6 +383,7 @@ public struct CloudSyncEngine: Sendable {
                 bookmarks: Array(bookmarkByURL.values),
                 drafts: mergedDrafts,
                 draftDeletions: draftDeletions,
+                draftOwnerUserIds: mergedOwners(local: local, remote: remote, drafts: mergedDrafts, deletions: draftDeletions),
                 bookmarkDeletions: bookmarkDeletions,
                 lastWorkspaceJid: useRemoteSelection ? remote.lastWorkspaceJid : local.lastWorkspaceJid,
                 lastSessionId: useRemoteSelection ? remote.lastSessionId : local.lastSessionId,
@@ -419,6 +468,8 @@ public struct CloudSyncEngine: Sendable {
             bookmarks: base.bookmarks,
             drafts: localNormalized.drafts,
             draftDeletions: localNormalized.draftDeletions,
+            draftOwnerUserIds: mergedOwners(local: local, remote: remote,
+                drafts: localNormalized.drafts, deletions: localNormalized.draftDeletions),
             bookmarkDeletions: base.bookmarkDeletions,
             lastWorkspaceJid: base.lastWorkspaceJid,
             lastSessionId: base.lastSessionId,
@@ -446,6 +497,7 @@ public struct CloudSyncEngine: Sendable {
             boundedDrafts[key] = SyncedDraft(text: text, updatedAt: draft.updatedAt)
         }
 
+        let deletions = snapshot.draftDeletions?.filter { $0.value >= now - deletionRetention }
         return CloudSyncSnapshot(
             appearance: snapshot.appearance,
             appearanceUpdatedAt: snapshot.appearanceUpdatedAt,
@@ -453,7 +505,8 @@ public struct CloudSyncEngine: Sendable {
             drafts: boundedDrafts,
             // Apply deletions above before expiring their tombstones, so stale values
             // in this same snapshot do not reappear during normalization.
-            draftDeletions: snapshot.draftDeletions?.filter { $0.value >= now - deletionRetention },
+            draftDeletions: deletions,
+            draftOwnerUserIds: snapshot.draftOwnerUserIds?.filter { boundedDrafts[$0.key] != nil || deletions?[$0.key] != nil },
             bookmarkDeletions: snapshot.bookmarkDeletions?.filter { $0.value >= now - deletionRetention },
             lastWorkspaceJid: snapshot.lastWorkspaceJid,
             lastSessionId: snapshot.lastSessionId,

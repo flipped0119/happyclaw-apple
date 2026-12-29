@@ -23,7 +23,9 @@ public final class ChatOutboxCoordinator {
     @discardableResult
     public func sendCurrentDraft(overrideText: String? = nil, mode: FollowUpMode? = nil) async -> Bool {
         guard let store else { return false }
+        guard store.maySubmitOutbox else { return false }
         let scope = store.taskScope
+        let generation = store.ownership.identityGeneration
         let submittedDraftText = overrideText == nil ? store.composerText : nil
         let rawText = (overrideText ?? store.composerText).trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingAttachments = overrideText == nil ? store.composerAttachments : []
@@ -69,7 +71,7 @@ public final class ChatOutboxCoordinator {
                 if scope.isActive { store.showToast("发送失败：\(store.chatError ?? "无法自动创建新会话，请稍后重试")") }
                 return false
             }
-            guard scope.isActive else { return false }
+            guard scope.isActive, store.admitsIdentity(generation), store.maySubmitOutbox else { return false }
             if store.selectedWorkspaceJid == resolvedWorkspaceJid && store.selectedSessionId == created.id {
                 if let preservedText, store.composerText.isEmpty { store.composerText = preservedText } else if store.composerText != submittedDraftText { ownsTargetSessionDraft = false }
                 let existingAttIds = Set(store.composerAttachments.map(\.id))
@@ -155,6 +157,7 @@ public final class ChatOutboxCoordinator {
 
     func enqueueOutgoing(_ message: PendingOutgoingMessage, onPersisted: (() -> Void)? = nil) async -> Bool {
         guard let store else { return false }
+        guard store.maySubmitOutbox else { return false }
         let scope = store.taskScope
         let key = message.sessionKey
         guard !store.stagingSessionKeys.contains(key) else {
@@ -172,6 +175,7 @@ public final class ChatOutboxCoordinator {
             store.showToast(error)
             return false
         }
+        let generation = store.ownership.identityGeneration
         store.stagingSessionKeys.insert(key)
         var holdsStagingGuard = true
         defer {
@@ -191,10 +195,10 @@ public final class ChatOutboxCoordinator {
             do {
                 let refs = try await store.sharedData.stageOutboxAttachments(pending.id, pending.attachments, dir)
                 stagedRefs = refs
-                guard scope.isActive else { return false }
+                guard scope.isActive, store.admitsIdentity(generation), store.maySubmitOutbox else { return false }
                 pending.persistedAttachmentRefs = refs
             } catch {
-                guard scope.isActive else { return false }
+                guard scope.isActive, store.admitsIdentity(generation), store.maySubmitOutbox else { return false }
                 let msg = "待发消息保存失败，请检查设备存储空间后重试。"
                 store.chatError = msg
                 store.showToast(msg)
@@ -252,6 +256,7 @@ public final class ChatOutboxCoordinator {
 
     func schedulePendingOutboxDrain(forSessionKey key: String? = nil, resetRetryBudget: Bool = false) {
         guard let store else { return }
+        guard store.maySubmitOutbox else { return }
         let scope = store.taskScope
         guard case .connected = store.connectionState, store.apiClient != nil else { return }
         if store.sharedData.outboxReadFailed { store.loadPersistedOutbox() }
@@ -309,6 +314,7 @@ public final class ChatOutboxCoordinator {
 
     func retryOutboxHead(_ pending: PendingOutgoingMessage) async -> Bool {
         guard let store else { return false }
+        guard store.maySubmitOutbox else { return false }
         let key = pending.sessionKey
         guard outboxHead(forSessionKey: key)?.id == pending.id else {
             store.showToast("请先处理此会话中更早的待发消息。")
@@ -321,6 +327,7 @@ public final class ChatOutboxCoordinator {
 
     public func retryPendingMessage(_ id: String) async {
         guard let store else { return }
+        guard store.maySubmitOutbox else { return }
         guard let pending = store.pendingOutgoing[id], !pending.isSending else { return }
         _ = await retryOutboxHead(pending)
     }
@@ -345,6 +352,7 @@ public final class ChatOutboxCoordinator {
 
     public func retryInterruptedReply(_ message: ChatMessage) async {
         guard let store else { return }
+        guard store.maySubmitOutbox else { return }
         let scope = store.taskScope
         let key = message.chatJid
         guard !store.sendingSessionKeys.contains(key), store.activeSessionKey == key || store.appEnvironment?.isSessionVisibleInAnyScene(key) == true,

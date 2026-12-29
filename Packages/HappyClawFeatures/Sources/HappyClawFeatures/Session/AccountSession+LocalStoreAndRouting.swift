@@ -45,7 +45,10 @@ public extension AccountSession {
             let resolvedUser = username ?? store.currentUser?.username
             if let resolvedUser, !resolvedServer.isEmpty {
                 isMountingLocalStore = true
-                defer { isMountingLocalStore = false }
+                defer {
+                    isMountingLocalStore = false
+                    store.ownership.mountFinished()
+                }
                 do {
                     let identity = try AccountIdentityKey(serverURL: resolvedServer, userId: resolvedUser)
                     if !isEphemeral && allowDiskOpen {
@@ -303,12 +306,13 @@ public extension AccountSession {
         let scope = taskScope
 
         do {
+            let token = identityGeneration
             let storedWorkspaces = try await reader.fetchWorkspaces()
             let storedSessions = try await reader.fetchSessions()
             let syncState = try await reader.fetchSyncState()
-            let storedOutbox = try await reader.fetchOutbox()
+            let storedOutboxCount = try await reader.pendingOutboxCount()
             let storedAnchors = try await reader.fetchAllReadAnchors()
-            guard scope.isActive, !isClosed else { return false }
+            guard scope.isActive, !isClosed, identityGeneration == token else { return false }
 
             var groupedSessions: [String: [SessionInfo]] = [:]
             for row in storedSessions {
@@ -340,25 +344,6 @@ public extension AccountSession {
                     messageId: anchor.messageId,
                     updatedAt: anchor.updatedAt
                 )
-            }
-
-            // Merge SQLite outbox entries (preserving 401-surviving items across re-login).
-            let currentNow = store.now()
-            for entry in storedOutbox {
-                if currentNow.timeIntervalSince(entry.createdAt) >= HCMessageOutboxStore.retentionTTL {
-                    activeEventRouter.enqueueOutboxRemoval(clientMessageId: entry.clientMessageId)
-                    continue
-                }
-                if var existing = store.pendingOutgoing[entry.clientMessageId] {
-                    if existing.promotePersistedFlags(
-                        draftCleared: entry.draftClearedOnPersist ?? false,
-                        dispatched: entry.hasDispatched ?? false
-                    ) {
-                        store.pendingOutgoing[entry.clientMessageId] = existing
-                    }
-                } else {
-                    store.pendingOutgoing[entry.clientMessageId] = entry.asPendingOutgoingMessage(now: currentNow)
-                }
             }
 
             // Restore last selected session from `meta.last_selected_session_key`, account-scoped
@@ -414,8 +399,8 @@ public extension AccountSession {
             }
 
             observedSessions = storedSessions
-            observedOutboxCount = storedOutbox.count
-            return !store.workspaces.isEmpty || !storedSessions.isEmpty || !storedOutbox.isEmpty
+            observedOutboxCount = storedOutboxCount
+            return !store.workspaces.isEmpty || !storedSessions.isEmpty || storedOutboxCount > 0
         } catch {
             HCDiagnosticSink.record(
                 category: .app,
@@ -699,7 +684,6 @@ extension AppStore: EventRouterProjectionSink {
         if let cachedWorkItems = HCStateCache.load("work_items", as: [WorkItem].self, in: cacheDir) {
             sharedData.workItemsStore.seedCachedOverview(cachedWorkItems)
         }
-        loadPersistedOutbox(mergeIntoExisting: accountSession?.localStoreReader != nil)
         if selectedWorkspaceJid == nil,
            let seed = SceneSession.resolveInitialCacheSeedSelection(
                workspaces: workspaces,
@@ -723,8 +707,16 @@ extension AppStore: EventRouterProjectionSink {
     @discardableResult
     func persistPendingOutbox() -> Bool {
         guard persistsSessionState else { return true }
-        guard !sharedData.outboxReadFailed,
-              HCMessageOutboxStore.saveSync(Array(pendingOutgoing.values), in: outboxDirectory) else {
+        guard maySubmitOutbox, let owner = ownership.verifiedUserId else { return false }
+        guard !sharedData.outboxReadFailed else { return false }
+        do {
+            guard try OwnedOutbox.save(Array(pendingOutgoing.values), in: outboxDirectory, owner: owner) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        } catch is OwnedOutbox.OwnerConflict {
+            quarantineUnexpectedOutbox(owner: owner)
+            return false
+        } catch {
             let message = "待发消息保存失败，请检查设备存储空间后重试。"
             chatError = message
             showToast(message)
@@ -737,9 +729,12 @@ extension AppStore: EventRouterProjectionSink {
     }
 
     func loadPersistedOutbox(now overrideNow: Date? = nil, mergeIntoExisting: Bool = false) {
-        guard let dir = outboxDirectory else { return }
+        guard maySubmitOutbox, let owner = ownership.verifiedUserId, let dir = outboxDirectory else { return }
         do {
-            let report = try HCMessageOutboxStore.loadReport(in: dir, now: overrideNow ?? now())
+            guard let report = try OwnedOutbox.load(in: dir, owner: owner, now: overrideNow ?? now()) else {
+                sharedData.outboxReadFailed = false
+                return
+            }
             if mergeIntoExisting {
                 for item in report.items {
                     if var promoted = pendingOutgoing[item.id] {
@@ -767,6 +762,8 @@ extension AppStore: EventRouterProjectionSink {
             } else if report.skippedCorruptedCount > 0 {
                 showToast("有 \(report.skippedCorruptedCount) 条待发消息的本地附件损坏，已隔离备份，其余消息可正常发送。")
             }
+        } catch is OwnedOutbox.OwnerConflict {
+            quarantineUnexpectedOutbox(owner: owner)
         } catch {
             sharedData.outboxReadFailed = true
             let message = "待发消息读取失败，已暂停发送。可点击下方按钮丢弃无法恢复的待发消息。"
@@ -779,7 +776,8 @@ extension AppStore: EventRouterProjectionSink {
     public func discardUnrecoverableOutbox() {
         cancelAllOutboxTasks()
         let idsToRemove = Array(pendingOutgoing.keys)
-        HCMessageOutboxStore.clear(in: outboxDirectory)
+        guard let owner = ownership.verifiedUserId, let outboxDirectory,
+              OwnedOutbox.clearVerified(in: outboxDirectory, owner: owner, discardUnreadable: true) else { return }
         pendingOutgoing = [:]
         for id in idsToRemove {
             mirrorOutboxRemovalToEventRouter(clientMessageId: id)

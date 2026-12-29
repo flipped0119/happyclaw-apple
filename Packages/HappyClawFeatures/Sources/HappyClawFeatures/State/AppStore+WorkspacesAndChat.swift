@@ -839,32 +839,29 @@ extension AppStore {
 
     @discardableResult
     public func sendCurrentDraft(overrideText: String? = nil, mode: FollowUpMode? = nil) async -> Bool {
-        await ChatOutboxCoordinator.forStore(self).sendCurrentDraft(overrideText: overrideText, mode: mode)
+        guard maySubmitOutbox else { return false }
+        return await ChatOutboxCoordinator.forStore(self).sendCurrentDraft(overrideText: overrideText, mode: mode)
     }
-
     public func outboxHead(forSessionKey key: String) -> PendingOutgoingMessage? {
         ChatOutboxCoordinator.forStore(self).outboxHead(forSessionKey: key)
     }
-
     /// True when this pending message is queued behind an earlier message in the same session
     /// that stopped auto-retrying (permanent failure or >24h expired).
     public func isPendingBlockedByFailedHead(_ pending: PendingOutgoingMessage) -> Bool {
         ChatOutboxCoordinator.forStore(self).isPendingBlockedByFailedHead(pending)
     }
-
     func enqueueOutgoing(_ message: PendingOutgoingMessage, onPersisted: (() -> Void)? = nil) async -> Bool {
-        await ChatOutboxCoordinator.forStore(self).enqueueOutgoing(message, onPersisted: onPersisted)
+        guard maySubmitOutbox else { return false }
+        return await ChatOutboxCoordinator.forStore(self).enqueueOutgoing(message, onPersisted: onPersisted)
     }
-
     func cancelOutboxRetryTask(for sessionKey: String) {
         ChatOutboxCoordinator.forStore(self).cancelOutboxRetryTask(for: sessionKey)
     }
-
     func cancelAllOutboxTasks() {
         ChatOutboxCoordinator.forStore(self).cancelAllOutboxTasks()
     }
-
     func schedulePendingOutboxDrain(forSessionKey key: String? = nil, resetRetryBudget: Bool = false) {
+        guard maySubmitOutbox else { return }
         ChatOutboxCoordinator.forStore(self).schedulePendingOutboxDrain(forSessionKey: key, resetRetryBudget: resetRetryBudget)
     }
 
@@ -875,6 +872,7 @@ extension AppStore {
         resetRetryBudget: Bool = false,
         now overrideNow: (() -> Date)? = nil
     ) async {
+        guard maySubmitOutbox else { return }
         await ChatOutboxCoordinator.forStore(self).drainPendingOutbox(forSessionKey: targetSessionKey, resetRetryBudget: resetRetryBudget, now: overrideNow)
     }
 
@@ -887,10 +885,12 @@ extension AppStore {
     }
 
     func retryOutboxHead(_ pending: PendingOutgoingMessage) async -> Bool {
-        await ChatOutboxCoordinator.forStore(self).retryOutboxHead(pending)
+        guard maySubmitOutbox else { return false }
+        return await ChatOutboxCoordinator.forStore(self).retryOutboxHead(pending)
     }
 
     public func retryPendingMessage(_ id: String) async {
+        guard maySubmitOutbox else { return }
         await ChatOutboxCoordinator.forStore(self).retryPendingMessage(id)
     }
 

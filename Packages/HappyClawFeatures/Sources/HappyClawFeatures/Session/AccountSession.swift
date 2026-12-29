@@ -134,7 +134,7 @@ public final class AccountSession: Identifiable {
         if let localStore {
             router.bind(localStore: localStore)
             self.taskScope.spawnKeyed("localstore-initial-attach") { [weak self, weak router] in
-                guard let self, let router, !self.isClosed else { return }
+                guard let self, let router, !self.isClosed, self.localStore === localStore else { return }
                 await router.attach(localStore: localStore)
             }
         }
@@ -308,6 +308,12 @@ public final class AccountSession: Identifiable {
         let pendingWipeDefaultsKey = (store.persistsSessionState && store.identityNamespace != "signed-out")
             ? store.scopedDefaultsKey(AppStore.pendingLocalStoreDiskWipeDefaultsKey)
             : nil
+        let ownerKey = store.scopedDefaultsKey(AppStore.lastUserIdDefaultsKey)
+        let outbox = store.outboxDirectory
+        let allowsDiskLocalStore = store.appEnvironment?.allowsDiskLocalStore ?? true
+        let localStoreRootDirectory = store.appEnvironment?.localStoreRootDirectory
+        let resolvedServer = serverURL.isEmpty ? store.serverURLString : serverURL
+        let resolvedUser = username ?? store.currentUser?.username
         let userDefaults = store.userDefaults
         let fileCache = fileETagCache
         let teardown = store.prepareForSessionClose(reason: reason)
@@ -323,12 +329,23 @@ public final class AccountSession: Identifiable {
             await routerHook?.stop()
             await mountedAuth?.stop()
             await teardown.finishNetworkRevocation()
+            var sqliteConfirmedAbsent = false
             if let mountedLocalStore, !mountedLocalStore.isClosed, let endReason = reason.localStoreEndReason {
                 do {
                     let outcome = try await mountedLocalStore.end(endReason)
-                    if mountedLocalStore.databaseURL != nil,
-                       case .deletedDirectory = outcome,
-                       let pendingWipeDefaultsKey {
+                    if mountedLocalStore.databaseURL != nil {
+                        if case .deletedDirectory = outcome {
+                            sqliteConfirmedAbsent = true
+                        }
+                    } else {
+                        sqliteConfirmedAbsent = AccountOwnershipGuard.isDiskLocalStoreAbsent(
+                            allowsDiskLocalStore: allowsDiskLocalStore,
+                            serverURL: resolvedServer,
+                            username: resolvedUser,
+                            rootDirectory: localStoreRootDirectory
+                        )
+                    }
+                    if sqliteConfirmedAbsent, let pendingWipeDefaultsKey {
                         userDefaults.removeObject(forKey: pendingWipeDefaultsKey)
                     }
                     if case let .signOutBlockedByPendingOutbox(pendingCount) = outcome {
@@ -358,6 +375,22 @@ public final class AccountSession: Identifiable {
                         detail: "session=\(self?.id.description ?? "nil") reason=\(reason) error=\(error.localizedDescription)"
                     )
                 }
+            } else if case .signOut = reason {
+                sqliteConfirmedAbsent = AccountOwnershipGuard.isDiskLocalStoreAbsent(
+                    allowsDiskLocalStore: allowsDiskLocalStore,
+                    serverURL: resolvedServer,
+                    username: resolvedUser,
+                    rootDirectory: localStoreRootDirectory
+                )
+                if sqliteConfirmedAbsent, let pendingWipeDefaultsKey {
+                    userDefaults.removeObject(forKey: pendingWipeDefaultsKey)
+                }
+            }
+            if case .signOut = reason,
+               sqliteConfirmedAbsent,
+               pendingWipeDefaultsKey != nil,
+               outbox.map(OwnedOutbox.confirmedAbsent) ?? true {
+                userDefaults.removeObject(forKey: ownerKey)
             }
             self?.state = .closed
         }

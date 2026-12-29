@@ -43,7 +43,7 @@ struct AuditRegressionTests {
     private func connect(_ store: AppStore, server: String = "https://a.example.com", username: String = "alice") {
         store.serverURLString = server
         store.activateIdentity(serverURL: server, username: username)
-        store.currentUser = UserPublic(id: username, username: username)
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: username, username: username))
         store.apiClient = store.makeAPIClient(baseURL: URL(string: server)!, sessionToken: "old-token")
         store.connectionState = .connected(demo: false)
         store.selectedWorkspaceJid = "web:same"

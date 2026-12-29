@@ -136,6 +136,7 @@ struct ComposerSendStagingTests {
         let store = session.store
         store.serverURLString = url.absoluteString
         store.activateIdentity(serverURL: url.absoluteString, username: creds.username)
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "u1", username: "alice"))
         store.apiClient = store.makeAPIClient(baseURL: url, sessionToken: creds.sessionToken)
         store.connectionState = .connected(demo: false)
         store.workspaces = [WorkspaceGroup(jid: "web:ios", name: "Home", folder: "main", isHome: true, isMyHome: true)]
@@ -408,6 +409,7 @@ struct ComposerSendStagingTests {
                 username: "alice"
             )
             relaunchedSession.store.activateIdentity(serverURL: h.store.serverURLString, username: "alice")
+            relaunchedSession.store.reconcileAuthenticatedAccountUser(UserPublic(id: "u1", username: "alice"))
             let relaunchedScene = relaunchedEnv.makeSceneSession()
             await relaunchedScene.selectSession(workspaceJid: "web:ios", sessionId: "s1", loadContent: false)
             relaunchedSession.store.syncWithCloudNow(showFeedback: false)
@@ -693,6 +695,7 @@ struct ComposerSendStagingTests {
             // 5. editPendingMessage when discard's outbox persist fails leaves pending entry intact and does not pollute composer.
             //    Include a second pending entry so `persistPendingOutbox()` must write `outbox.json` (which fails on a directory).
             nextSession.store.activateIdentity(serverURL: "https://other.example.com", username: "bob")
+            nextSession.store.reconcileAuthenticatedAccountUser(UserPublic(id: "u2", username: "bob"))
             let bobKey = try #require(rebindScene.activeSessionKey)
             let bobDir = try #require(nextSession.store.outboxDirectory)
             let failedItem = PendingOutgoingMessage(
@@ -854,7 +857,7 @@ struct ComposerSendStagingTests {
                 timestamp: "2026-12-06T00:00:00Z", createdAt: clock.value, isSending: false,
                 draftText: "hello", draftUpdatedAt: nil, originWindow: nil, draftClearedOnPersist: true
             )
-            HCMessageOutboxStore.saveSync([persistedFlagItem], in: h.store.outboxDirectory)
+            HCMessageOutboxStore.saveSync([persistedFlagItem], in: h.store.outboxDirectory, ownerUserId: "u1")
             h.store.loadPersistedOutbox()
             #expect(h.store.pendingOutgoing[persistedFlagItem.id]?.draftClearedOnPersist == true)
             h.store.acknowledgePendingMessage(persistedFlagItem.id)

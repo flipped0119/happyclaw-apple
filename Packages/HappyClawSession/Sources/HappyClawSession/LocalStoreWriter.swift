@@ -155,6 +155,9 @@ final class LocalStoreWriter: Sendable {
     }
 
     static func applyEventBatch(_ batch: LocalEventWriteBatch, in db: Database) throws {
+        if let owner = batch.cutoverAccountUserId {
+            try Self.setMetaValue(owner, for: .accountUserId, in: db)
+        }
         let encoder = makeEncoder()
         let ordering = SessionOrdering.Order()
 
