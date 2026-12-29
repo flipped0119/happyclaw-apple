@@ -6,31 +6,36 @@ cd "$ROOT_DIR"
 
 echo "Running HappyClaw Apple engineering & crash-safety guards..."
 
-# Production Swift directories shared by rules 1, 2, and 11 (skip optional directories that do not exist yet).
-PROD_SWIFT_DIRS=(Apps/iOS/Sources Apps/macOS/Sources)
-AMBIENT_EXTRA_DIRS=()
-for extra_dir in Apps/Widgets/Sources Apps/iOS/Shared; do
-  if [[ -d "$extra_dir" ]]; then
-    PROD_SWIFT_DIRS+=("$extra_dir")
-    AMBIENT_EXTRA_DIRS+=("$extra_dir")
-  fi
+# Keep app tests outside production checks, including the TaskGroup rule.
+PROD_SWIFT_DIRS=(Apps/Shared Apps/iOS/Sources Apps/macOS/Sources
+  Apps/ShareExtension/Sources Apps/Widgets/Sources Packages/*/Sources)
+if [[ -d Apps/iOS/Shared ]]; then
+  PROD_SWIFT_DIRS+=(Apps/iOS/Shared)
+fi
+for dir in "${PROD_SWIFT_DIRS[@]}"; do
+  [[ -d "$dir" ]] || { echo "ERROR: missing production directory $dir" >&2; exit 1; }
 done
 
 # 1. Forbid Dictionary(uniqueKeysWithValues:) in production Sources/Apps (crashes via fatalError on duplicate server/cache keys)
-if grep -rn --include='*.swift' "Dictionary(uniqueKeysWithValues:" "${PROD_SWIFT_DIRS[@]}" Packages/*/Sources 2>/dev/null; then
+if grep -rn --include='*.swift' "Dictionary(uniqueKeysWithValues:" "${PROD_SWIFT_DIRS[@]}" 2>/dev/null; then
   echo "ERROR: Found Dictionary(uniqueKeysWithValues:) in production code. Use Dictionary(..., uniquingKeysWith: { _, latest in latest }) instead." >&2
   exit 1
 fi
 
 # 2. Forbid dangerous force-unwraps / fatal traps in production Sources/Apps (POSIX ERE compatible on BSD & GNU grep)
-if grep -rnE --include='*.swift' '(^|[^[:alnum:]_])(try!|as!|fatalError\(|preconditionFailure\()' "${PROD_SWIFT_DIRS[@]}" Packages/*/Sources 2>/dev/null; then
+if grep -rnE --include='*.swift' '(^|[^[:alnum:]_])(try!|as!|fatalError\(|preconditionFailure\()' "${PROD_SWIFT_DIRS[@]}" 2>/dev/null; then
   echo "ERROR: Found force-unwrap or unconditional trap (try!, as!, fatalError, preconditionFailure) in production code." >&2
+  exit 1
+fi
+
+if grep -rnE --include='*.swift' 'kCFBoolean(True|False)!' "${PROD_SWIFT_DIRS[@]}"; then
+  echo "ERROR: Pass a Swift Bool instead of force-unwrapping a CFBoolean." >&2
   exit 1
 fi
 
 # 3. Guard NSUbiquitousKeyValueStore.default so it is ONLY accessed inside CloudSyncStore.swift
 #    (where it is gated behind the HappyClawICloudKVSEnabled Info.plist flag to avoid entitlement SIGABRT).
-KVS_MATCHES="$(grep -rn --include='*.swift' 'NSUbiquitousKeyValueStore\.default' Apps/iOS/Sources Apps/macOS/Sources Packages/*/Sources 2>/dev/null | grep -v 'Packages/HappyClawCore/Sources/HappyClawCore/CloudSyncStore.swift' || true)"
+KVS_MATCHES="$(grep -rn --include='*.swift' 'NSUbiquitousKeyValueStore\.default' "${PROD_SWIFT_DIRS[@]}" 2>/dev/null | grep -v 'Packages/HappyClawCore/Sources/HappyClawCore/CloudSyncStore.swift' || true)"
 if [[ -n "$KVS_MATCHES" ]]; then
   echo "ERROR: Direct NSUbiquitousKeyValueStore.default access outside CloudSyncStore.swift is forbidden:" >&2
   echo "$KVS_MATCHES" >&2
@@ -45,27 +50,27 @@ check_plist_key() {
   local key="$2"
   local reason="$3"
   if ! grep -q "<key>${key}</key>" "$plist_file"; then
-    echo "ERROR: ${plist_file} is missing required privacy key <key>${key}</key> (${reason})." >&2
+    echo "ERROR: ${plist_file} is missing required key <key>${key}</key> (${reason})." >&2
     exit 1
   fi
 }
 
-if grep -rq --include='*.swift' 'LAContext' Apps/iOS/Sources Packages/*/Sources; then
-  check_plist_key "$IOS_PLIST" "NSFaceIDUsageDescription" "LAContext biometric authentication"
-fi
-if grep -rq --include='*.swift' 'AVAudioEngine' Apps/iOS/Sources Apps/macOS/Sources Packages/*/Sources; then
-  check_plist_key "$IOS_PLIST" "NSMicrophoneUsageDescription" "AVAudioEngine audio capture"
-  check_plist_key "$MACOS_PLIST" "NSMicrophoneUsageDescription" "AVAudioEngine audio capture on macOS"
-fi
-if grep -rq --include='*.swift' 'SFSpeechRecognizer' Apps/iOS/Sources Packages/*/Sources; then
-  check_plist_key "$IOS_PLIST" "NSSpeechRecognitionUsageDescription" "SFSpeechRecognizer speech dictation"
-fi
-if grep -rq --include='*.swift' 'PhotosPicker' Apps/iOS/Sources Packages/*/Sources; then
-  check_plist_key "$IOS_PLIST" "NSPhotoLibraryUsageDescription" "PhotosPicker photo library access"
-fi
-if grep -rq --include='*.swift' 'AVCaptureDevice' Apps/iOS/Sources Packages/*/Sources; then
-  check_plist_key "$IOS_PLIST" "NSCameraUsageDescription" "AVCaptureDevice camera / QR scanning"
-fi
+for key in NSFaceIDUsageDescription NSCameraUsageDescription NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription NSPhotoLibraryUsageDescription; do
+  check_plist_key "$IOS_PLIST" "$key" "iOS TCC"
+done
+for key in NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription; do
+  check_plist_key "$MACOS_PLIST" "$key" "macOS TCC"
+done
+check_plist_key "$IOS_PLIST" CADisableMinimumFrameDurationOnPhone "120Hz ProMotion"
+
+# AVAudioEngine rejects invalid formats and removal of an uninstalled tap.
+VOICE_FILE="Packages/HappyClawVoice/Sources/HappyClawVoice/VoiceCaptureSession.swift"
+for required in 'sampleRate > 0' 'channelCount > 0' 'guard VoiceInputFormat.isUsable(' 'if tapInstalled { engine.inputNode.removeTap'; do
+  if ! grep -qF "$required" "$VOICE_FILE"; then
+    echo "ERROR: $VOICE_FILE missing AVAudioEngine.installTap safety check: $required" >&2
+    exit 1
+  fi
+done
 
 # 5. Validate plist XML well-formedness (plutil on macOS, xmllint/python fallback elsewhere)
 for plist in Apps/iOS/Info.plist Apps/macOS/Info.plist ci/ExportOptions.plist; do
@@ -79,7 +84,7 @@ done
 # 6. Forbid returning a tuple from withTaskGroup/withThrowingTaskGroup: Swift 6.3-6.4 -O miscompiles it
 #    (LLVM dead-store elimination, swiftlang/swift#93208) and the Release build mixes up per-workspace
 #    refresh results. Regression case #5 in docs/dev/regression-cases.md.
-if grep -rnE --include='*.swift' "with(Throwing)?TaskGroup[[:space:]]*\([[:space:]]*of:[[:space:]]*\(" Apps Packages/*/Sources 2>/dev/null; then
+if grep -rnE --include='*.swift' "with(Throwing)?TaskGroup[[:space:]]*\([[:space:]]*of:[[:space:]]*\(" "${PROD_SWIFT_DIRS[@]}" 2>/dev/null; then
   echo "ERROR: Returning a tuple from withTaskGroup/withThrowingTaskGroup triggers Swift 6.3-6.4 -O LLVM DSE miscompile (swiftlang/swift#93208). Use a named Sendable struct + @inline(never) helper instead." >&2
   exit 1
 fi
@@ -95,21 +100,11 @@ fi
 
 # 8. Stage 2 motion guard (#141 M3): forbid hardcoded SwiftUI animation curves outside MotionSystem.swift.
 #    All motion must flow through semantic HCMotion tokens (resolved via HCMotion.resolve when Reduce Motion applies).
-STAGE2_SCAN_DIRS=(
-  Apps/Shared
-  Apps/iOS/Sources
-  Apps/macOS/Sources
-  Apps/ShareExtension
-  Apps/Widgets
-)
-if [[ -d "Apps/iOS/Shared" ]]; then
-  STAGE2_SCAN_DIRS+=(Apps/iOS/Shared)
-fi
 MOTION_SYSTEM_FILE="Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/MotionSystem.swift"
 MOTION_VIOLATIONS="$(
   grep -rnE --include='*.swift' \
     '(withAnimation[[:space:]]*\([[:space:]]*\.|\.animation[[:space:]]*\([[:space:]]*\.|(^|[^[:alnum:]_])Animation\.(spring|smooth|snappy|bouncy|easeIn|easeOut|easeInOut|linear|interpolatingSpring|timingCurve|interactiveSpring)([^[:alnum:]_]|$)|\.(spring|smooth|snappy|bouncy|easeIn|easeOut|easeInOut|linear|interpolatingSpring|timingCurve|interactiveSpring)[[:space:]]*\()' \
-    "${STAGE2_SCAN_DIRS[@]}" Packages/*/Sources 2>/dev/null \
+    "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
     | grep -v "^${MOTION_SYSTEM_FILE}:" \
     | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
 )"
@@ -121,7 +116,7 @@ fi
 UNRESOLVED_MOTION_VIOLATIONS="$(
   grep -rnE --include='*.swift' \
     '(withAnimation|\.animation)[[:space:]]*\([[:space:]]*HCMotion\.[a-zA-Z0-9_]+' \
-    "${STAGE2_SCAN_DIRS[@]}" Packages/*/Sources 2>/dev/null \
+    "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
     | grep -v "^${MOTION_SYSTEM_FILE}:" \
     | grep -vE 'HCMotion\.(resolve|reduced)([^[:alnum:]_]|$)' \
     | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
@@ -136,7 +131,7 @@ fi
 #     HCMotion.resolve (or be nil / HCMotion.reduced); a local variable or ternary of tokens otherwise skips Reduce Motion.
 INDIRECT_MOTION_VIOLATIONS="$(
   grep -rnE --include='*.swift' '(withAnimation|\.animation)[[:space:]]*\([[:space:]]*[^)[:space:]]' \
-    "${STAGE2_SCAN_DIRS[@]}" Packages/*/Sources 2>/dev/null \
+    "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
     | grep -v "^${MOTION_SYSTEM_FILE}:" \
     | grep -vE '(withAnimation|\.animation)[[:space:]]*\([[:space:]]*(HCMotion\.(resolve|reduced)|nil)([^[:alnum:]_]|$)' \
     | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
@@ -152,7 +147,7 @@ fi
 HAPTICS_FILE="Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/Haptics.swift"
 SENSORY_VIOLATIONS="$(
   grep -rnF --include='*.swift' '.sensoryFeedback(' \
-    "${STAGE2_SCAN_DIRS[@]}" Packages/*/Sources 2>/dev/null \
+    "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
     | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
 )"
 if [[ -n "$SENSORY_VIOLATIONS" ]]; then
@@ -162,7 +157,7 @@ if [[ -n "$SENSORY_VIOLATIONS" ]]; then
 fi
 GENERATOR_VIOLATIONS="$(
   grep -rnE --include='*.swift' '(UIImpactFeedbackGenerator|UINotificationFeedbackGenerator|UISelectionFeedbackGenerator|UIFeedbackGenerator|NSHapticFeedbackManager|CHHapticEngine)' \
-    "${STAGE2_SCAN_DIRS[@]}" Packages/*/Sources 2>/dev/null \
+    "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
     | grep -v "^${HAPTICS_FILE}:" \
     | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
 )"
@@ -176,8 +171,8 @@ fi
 #     at full refresh. Ambient motion goes through HCAmbientAnimationGate (scenePhase + Reduce Motion);
 #     haptic generators are not pre-warmed per event (prepare() before each trigger costs a Taptic spin-up).
 AMBIENT_VIOLATIONS="$(
-  grep -rnE --include='*.swift' '\.repeatForever\(|TimelineView\(\.animation|TimelineView\(\.periodic\(from:[^)]*by: *0?\.[0-9]' \
-    ${AMBIENT_EXTRA_DIRS[@]+"${AMBIENT_EXTRA_DIRS[@]}"} Packages/*/Sources 2>/dev/null \
+  grep -rnE --include='*.swift' 'withAnimation\(.*repeatForever|\.repeatForever\(|TimelineView\(\.animation|TimelineView\(\.periodic\(from:[^)]*by: *0?\.[0-9]' \
+    "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
     | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
 )"
 if [[ -n "$AMBIENT_VIOLATIONS" ]]; then
@@ -194,7 +189,7 @@ fi
 #     Fixed point sizes need an explicit `hc-allow-fixed-font: <reason>` marker on the same line.
 FIXED_FONT_VIOLATIONS="$(
   grep -rnE --include='*.swift' '\.system\([[:space:]]*size:' \
-    "${PROD_SWIFT_DIRS[@]}" Packages/*/Sources 2>/dev/null \
+    "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
     | grep -v 'hc-allow-fixed-font' \
     | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
 )"

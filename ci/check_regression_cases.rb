@@ -5,7 +5,7 @@
 # 测试被改名或删除而目录没跟上时，这里直接失败，避免回归目录悄悄变成空头支票。
 #
 # 标识符的三种写法：
-#   `ci/check_crash_guards.sh`              含 / 的按仓库根目录下的文件路径检查
+#   `ci/check_engineering_guards.sh`              含 / 的按仓库根目录下的文件路径检查
 #   `ChatScrollRecoveryTests.anchorRestoreCheck`  Suite.函数：测试目录里的 Suite.swift 要有 func 函数(
 #   `duplicateKeysNeverTrap`                裸名：测试目录里任一 .swift 的 func，或 Packages/、Apps/、ci/ 下任一 .rb 的 def
 #

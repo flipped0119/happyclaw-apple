@@ -271,6 +271,40 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
+      # Threat model (same as opus-review-gate.yml): pull_request_target is disabled on public repos
+      # and personal repos cannot pin org required workflows, so this job runs the PR's workflow file
+      # while loading the baseline and monotonicity checker from the trusted base commit. That stops
+      # PRs from tampering with ci/check_baseline_monotonicity.py; edits to .github/workflows/ios-ci.yml
+      # themselves are flagged both here and in the separate Opus Review Gate workflow for manual review.
+      - name: Enforce architecture baseline against trusted PR base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            echo "Skipping PR baseline comparison for $GITHUB_EVENT_NAME. Architecture guards still run."
+            exit 0
+          fi
+          : "${BASE_SHA:?Missing pull request base SHA}"
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          touched="$(git diff --name-only "$BASE_SHA" HEAD -- .github/workflows/ios-ci.yml ci/check_baseline_monotonicity.py ci/check_architecture_guards.sh || true)"
+          if [[ -n "$touched" ]]; then
+            echo "::warning::This PR edits the baseline gate ($(echo "$touched")); review workflow/gate changes by hand before merging."
+          fi
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          git show "$BASE_SHA:ci/architecture-baseline.txt" > "$tmp/base"
+          checker=ci/check_baseline_monotonicity.py
+          # A failed tree lookup must not select the bootstrap path.
+          entry="$(git ls-tree "$BASE_SHA" -- "$checker")"
+          if [[ -n "$entry" ]]; then
+            git show "$BASE_SHA:$checker" > "$tmp/check.py"
+            checker="$tmp/check.py"
+          else
+            echo "Bootstrap: checker absent from base SHA, using the checked-out checker."
+          fi
+          python3 -I "$checker" --base "$tmp/base" --head ci/architecture-baseline.txt
+
       - name: Check repository hygiene (no secrets or private IPs)
         run: |
           set -euo pipefail
@@ -295,6 +329,7 @@ jobs:
             bash -n ci/check_binary_symbols.sh
             bash ci/check_binary_symbols.sh --self-test
           fi
+          python3 -I ci/check_baseline_monotonicity.py --self-test
           bash -n ci/check_architecture_guards.sh
           bash ci/check_architecture_guards.sh --self-test
           bash -n ci/run_all_tests.sh
@@ -360,7 +395,6 @@ jobs:
         run: |
           set -euo pipefail
           bash ci/check_engineering_guards.sh
-          bash ci/check_crash_guards.sh
           bash ci/check_architecture_guards.sh
 
   kit-tests:

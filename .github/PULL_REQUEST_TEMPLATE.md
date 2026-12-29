@@ -37,7 +37,7 @@
 
 - 旧代码上失败的回归测试：
 - 验证提交 SHA：`<full-sha>`（改了代码的 PR 必须是最终提交；下面两项编译和测试都要在这个 SHA 上通过，附 CI 运行链接或本地命令输出。只改文档的 PR 写「只改文档，CI 跳过」）
-- [ ] `bash ci/check_engineering_guards.sh && bash ci/check_crash_guards.sh`
+- [ ] `bash ci/check_engineering_guards.sh && bash ci/check_architecture_guards.sh && python3 -I ci/check_baseline_monotonicity.py --self-test`
 - [ ] 4 个 SwiftPM Package 单测（`SwiftPM Unit Tests`：HappyClawKit、HappyClawCore、HappyClawDesignSystem、HappyClawFeatures）
 - [ ] `Xcode 27 Build`（iOS 模拟器目标 + `HappyClawMac` 编译）
 - [ ] UI / 交互改动：本地跑过 `ci/run_ios_smoke_and_audit.sh`（0 崩溃 / 0 反馈环 / 0 KVS 故障审计；CI 只在发版时跑）
