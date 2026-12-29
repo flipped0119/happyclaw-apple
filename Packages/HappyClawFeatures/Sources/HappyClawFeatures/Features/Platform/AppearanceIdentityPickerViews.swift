@@ -18,8 +18,13 @@ struct AssistantIconPicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
+                #if canImport(UIKit)
                 Text("应用与助手图标")
                     .font(.subheadline.weight(.medium))
+                #else
+                Text("助手图标")
+                    .font(.subheadline.weight(.medium))
+                #endif
                 Spacer()
                 Text(selection.displayName)
                     .font(.caption.weight(.semibold))
@@ -45,6 +50,7 @@ struct AssistantIconPicker: View {
                                 .foregroundStyle(palette.textPrimary)
                                 .multilineTextAlignment(.center)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                         }
                         .padding(.vertical, 10)
                         .padding(.horizontal, 4)
@@ -74,7 +80,7 @@ struct AssistantIconPicker: View {
             }
             #if canImport(UIKit)
             Text("选择「官方经典 / 曜石暗夜 / 暖陶土 / 星环双轨」将同步更新主屏幕应用图标")
-                .font(.caption2)
+                .hcFont(.caption)
                 .foregroundStyle(palette.textMuted)
             if let homeScreenIconError {
                 Text(homeScreenIconError)

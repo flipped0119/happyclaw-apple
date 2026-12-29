@@ -319,7 +319,7 @@ public struct HCBrandMark: View {
         }
     }
 
-    private static func resourceName(for style: HCAssistantIconStyle) -> String {
+    static func resourceName(for style: HCAssistantIconStyle) -> String {
         switch style {
         case .classic: return "HappyClawLogo"
         case .baby: return "HCBrandPorcelain"
@@ -328,6 +328,10 @@ public struct HCBrandMark: View {
         case .hermes: return "HCBrandAstral"
         case .persona: return "HCBrandOrb"
         }
+    }
+
+    static func hasBundledAsset(for style: HCAssistantIconStyle) -> Bool {
+        cachedImages[style] != nil
     }
 
     private static let cachedImages: [HCAssistantIconStyle: Image] = {

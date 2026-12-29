@@ -116,9 +116,11 @@ struct MacTelegramShellView: View {
                 max: HCMacSidebarWidthPolicy.max
             )
         } detail: {
-            HCSectionStack(policy: policy) { tab in
-                detailCanvas(for: tab)
-            }
+            // Keep-alive is scoped to the sidebar column above: in macOS NavigationSplitView,
+            // hidden views in a shared detail ZStack still propagate .toolbar, .navigationTitle,
+            // .navigationSubtitle, and .toolbarTitleMenu into the single window toolbar.
+            // Detail state (session, scroll anchor, draft, selections, platformPath) lives on SceneSession / shell state.
+            detailCanvas(for: activeTab)
         }
         .navigationSplitViewStyle(.balanced)
         .trackSectionHistory(policy, history: $history)
