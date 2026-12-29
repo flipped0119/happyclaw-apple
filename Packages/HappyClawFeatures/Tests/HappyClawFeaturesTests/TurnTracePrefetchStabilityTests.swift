@@ -9,8 +9,13 @@ import Testing
 /// Each ephemeral session uses its own host. Hold only the first response so an
 /// unexpected second request fails the count assertion without hanging the test.
 private final class TracePrefetchProtocol: URLProtocol, @unchecked Sendable {
+    struct RequestHandle: @unchecked Sendable {
+        let proto: TracePrefetchProtocol
+        func respond(status: Int) { proto.respond(status: status) }
+    }
+
     final class Scenario: Sendable {
-        let first = AsyncStream<TracePrefetchProtocol>.makeStream()
+        let first = AsyncStream<RequestHandle>.makeStream()
         let count = LockedBox(0)
         let nextStatus = LockedBox(200)
     }
@@ -30,7 +35,7 @@ private final class TracePrefetchProtocol: URLProtocol, @unchecked Sendable {
             return count
         }
         if number == 1 {
-            scenario.first.continuation.yield(self)
+            scenario.first.continuation.yield(RequestHandle(proto: self))
             scenario.first.continuation.finish()
         } else {
             respond(status: scenario.nextStatus.value)
@@ -101,7 +106,7 @@ struct TurnTracePrefetchStabilityTests {
         defaults.removePersistentDomain(forName: name)
     }
 
-    private func startPrefetch() async throws -> (Task<Void, Never>, TracePrefetchProtocol) {
+    private func startPrefetch() async throws -> (Task<Void, Never>, TracePrefetchProtocol.RequestHandle) {
         let prefetch = Task { @MainActor in
             defer { scenario.first.continuation.finish() }
             await Traces.loadTurnTrace(for: message, isPrefetch: true, store: store)

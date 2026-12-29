@@ -4457,19 +4457,21 @@ extension AppStoreTests {
         var started = requestStarted.stream.makeAsyncIterator()
         while requestState.value.count == 0, await started.next() != nil {}
         try #require(requestState.value.count == 1)
-        #expect(store.isLoadingTurnTrace(for: msg) == true)
+        #expect(store.isLoadingTurnTrace(for: msg) == false)
 
         var explicitStarted = false
         let explicitTask = Task { @MainActor in
             explicitStarted = true
             await store.loadTurnTrace(for: msg)
         }
-        await waitUntil { explicitStarted }
+        await waitUntil { explicitStarted && store.isLoadingTurnTrace(for: msg) }
         try #require(explicitStarted)
+        #expect(store.isLoadingTurnTrace(for: msg) == true)
         successRelease.continuation.finish()
 
         await explicitTask.value
         await prefetchTask.value
+        #expect(store.isLoadingTurnTrace(for: msg) == false)
         #expect(store.turnTrace(for: msg)?.thinking == "合并等待成功")
         #expect(store.turnTrace(for: msg)?.resolvedSteps.isEmpty == false)
         #expect(store.didFailTurnTrace(for: msg) == false)
