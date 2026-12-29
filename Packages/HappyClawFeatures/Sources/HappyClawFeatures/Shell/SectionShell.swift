@@ -68,6 +68,11 @@ extension View {
     }
 }
 
+extension EnvironmentValues {
+    /// Whether the enclosing keep-alive section in `HCSectionStack` is currently visible.
+    @Entry var hcIsSectionActive = true
+}
+
 struct HCSectionStack<Content: View>: View {
     let policy: HCSectionKeepAlivePolicy
     @ViewBuilder let content: (AppTab) -> Content
@@ -77,6 +82,7 @@ struct HCSectionStack<Content: View>: View {
             ForEach(HCShellChromePolicy.sectionTabs.filter { policy.mountedTabs.contains($0) }) { tab in
                 let presentation = policy.presentation(for: tab)
                 content(tab)
+                    .environment(\.hcIsSectionActive, presentation.isSelected)
                     .opacity(presentation.opacity)
                     .allowsHitTesting(presentation.allowsHitTesting)
                     // Hit testing alone leaves keyboard shortcuts enabled.

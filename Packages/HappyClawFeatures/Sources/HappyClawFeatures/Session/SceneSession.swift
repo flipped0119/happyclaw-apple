@@ -69,7 +69,15 @@ public final class SceneSession: Identifiable {
         }
     }
 
-    public var selectedTab: AppTab = .chat
+    public var selectedTab: AppTab = .chat {
+        didSet {
+            let previousSection = HCShellChromePolicy.section(for: oldValue)
+            let nextSection = HCShellChromePolicy.section(for: selectedTab)
+            if previousSection != nextSection, nextSection != .chat {
+                voiceDictation.cancel()
+            }
+        }
+    }
     public var inspectorPresented = false
     public var chatInboxPresented = false
     /// Work-item ID presented as a detail sheet (e.g. APNs approval fallback or deep link).

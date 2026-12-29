@@ -9,6 +9,7 @@ import HappyClawFeatureSupport
 struct VoiceInputSettingsView: View {
     @Environment(AppEnvironment.self) private var environment
     @Environment(\.hcScenePhase) private var scenePhase
+    @Environment(\.hcIsSectionActive) private var isSectionActive
     @Environment(\.hcPalette) private var palette
     private let appLock = AppLockCoordinator.shared
 
@@ -186,6 +187,9 @@ struct VoiceInputSettingsView: View {
                 testDictation.cancel()
                 testTranscript = ""
             }
+        }
+        .onChange(of: isSectionActive) { _, active in
+            if !active { testDictation.cancel() }
         }
         .onDisappear { testDictation.cancel() }
     }

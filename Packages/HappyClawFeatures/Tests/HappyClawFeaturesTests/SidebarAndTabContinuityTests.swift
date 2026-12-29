@@ -97,4 +97,8 @@ struct SidebarAndTabContinuityTests {
         #expect(reopened.mountedTabs == [.agents])
         #expect(!reopened.shouldResignFocus(from: compact))
     }
+
+    @Test func sectionActiveEnvironmentDefaultsToTrue() {
+        #expect(EnvironmentValues().hcIsSectionActive)
+    }
 }
