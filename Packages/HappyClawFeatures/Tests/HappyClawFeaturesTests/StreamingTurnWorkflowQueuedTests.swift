@@ -26,12 +26,12 @@ struct StreamingTurnWorkflowQueuedTests {
         return (env.activeStore, scene, defaults, suite)
     }
 
-    @Test("Queued run B untagged reply settles B without stealing A, multi-workflow provenance stays independent, and tagged system markers do not drop synthetics")
+    @Test("Queued run B workflow match settles B without stealing A, multi-workflow provenance stays independent, and tagged system markers do not drop synthetics")
     func queuedRunBSettlementMultiWorkflowProvenanceAndTaggedSystemMarker() throws {
         let (store, scene, defaults, suite) = try makeScene()
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        // 1. Queued run A pending synthetic + active run B receiving unrelated untagged reply settles B, keeps A intact
+        // 1. Queued run A pending synthetic + active run B requires workflow evidence to settle B, keeps A intact
         store.handleSocketEvent(.runStarted(chatJid: key, runId: "run-A"))
         store.handleSocketEvent(.streamEvent(
             chatJid: key,
@@ -59,6 +59,12 @@ struct StreamingTurnWorkflowQueuedTests {
             content: "Completely different answer B", timestamp: "2026-12-28T00:30:00Z", isFromMe: true
         )
         store.handleSocketEvent(.newMessage(chatJid: key, message: untaggedB))
+        #expect(scene.activeReducer.isStreaming)
+        #expect(scene.activeMessages.first(where: { $0.id == "msg-B" })?.workflowRuns == nil)
+        let confirmedB = untaggedB.with {
+            $0.workflowRuns = [WorkflowRunSnapshot(taskId: "wf-B", workflowName: "wf-B", summary: "B", status: "completed")]
+        }
+        store.handleSocketEvent(.newMessage(chatJid: key, message: confirmedB))
         #expect(scene.activeMessages.first(where: { $0.id == "reply-run-A" })?.workflowRuns?.first?.taskId == "wf-A")
         #expect(scene.activeMessages.first(where: { $0.id == "msg-B" })?.workflowRuns?.first?.taskId == "wf-B")
         #expect(scene.activeReducer.isStreaming == false)

@@ -29,6 +29,22 @@ struct ChatMessageReconcilerTests {
         }
     }
 
+    @Test func terminalSettlementRequiresKnownRunOwnershipWhenPriorRunUnsettled() {
+        for missing: String? in [nil, "", "  \n"] {
+            let terminal = row("late", run: missing)
+            let blocked = R.activeRunSettlement(for: terminal, activeRunId: "run-2", allowUntaggedMatch: false)
+            #expect(blocked.finishesReply && !blocked.matchesCurrentRun && !blocked.settlesActiveRun)
+            let singleRun = R.activeRunSettlement(for: terminal, activeRunId: "run-2", allowUntaggedMatch: true)
+            #expect(singleRun.finishesReply && singleRun.matchesCurrentRun && singleRun.settlesActiveRun)
+            let untaggedLiveBlocked = R.activeRunSettlement(for: terminal, activeRunId: nil, hasActiveTurn: true, allowUntaggedMatch: false)
+            #expect(untaggedLiveBlocked.finishesReply && !untaggedLiveBlocked.matchesCurrentRun && !untaggedLiveBlocked.settlesActiveRun)
+            #expect(R.activeRunSettlement(for: terminal, activeRunId: nil, hasActiveTurn: true, allowUntaggedMatch: true).settlesActiveRun)
+            #expect(R.activeRunSettlement(for: terminal, activeRunId: nil, hasActiveTurn: false, allowUntaggedMatch: false).settlesActiveRun)
+            #expect(R.activeRunSettlement(for: terminal, activeRunId: "", hasActiveTurn: false, allowUntaggedMatch: false).settlesActiveRun)
+        }
+        #expect(R.activeRunSettlement(for: row("current", run: "run-2"), activeRunId: "run-2", allowUntaggedMatch: false).settlesActiveRun)
+    }
+
     @Test func terminalSourcesAndRunSettlement() {
         for kind: String? in [nil, "", "sdk_final", "proactive_sdk_fallback", "interrupt_partial",
                               "overflow_partial", "compact_partial", "scheduled_task_result", "legacy"] {
@@ -43,6 +59,7 @@ struct ChatMessageReconcilerTests {
         #expect(!result.settlesActiveRun)
         #expect(!R.activeRunSettlement(for: row("x", run: "other"), activeRunId: "r").settlesActiveRun)
         #expect(R.activeRunSettlement(for: row("x", run: ""), activeRunId: "r").settlesActiveRun)
+        #expect(!R.activeRunSettlement(for: row("x", run: ""), activeRunId: "r", allowUntaggedMatch: false).settlesActiveRun)
         let rows = [row("a"), row("reply-x"), row("u", assistant: false), row("c", kind: "commentary")]
         #expect(R.latestPersistedTerminalAssistantMessageId(in: rows) == "a")
     }
@@ -292,5 +309,34 @@ struct ChatMessageReconcilerTests {
         #expect(recent == (2..<18).map { String($0) })
         recent = R.recordRecentWebSocketMessage(id: "2", in: recent)
         #expect(recent.count == 16 && recent.last == "2")
+    }
+}
+
+extension ChatMessageReconcilerTests {
+    @Test func syntheticRunNeverClaimsPersistedTurnId() {
+        for delivery: String? in [nil, "", "  ", "run-1"] {
+            let late = row("late", "older answer", run: delivery).with { $0.turnId = "run-2" }
+            for hint: String? in [nil, late.id] {
+                let result = R.reconcileAgentReply(
+                    chatJid: key, text: "new draft", runId: "run-2", steps: nil,
+                    into: [late], unmatchedAssistantMessageId: hint, now: now
+                )
+                #expect(result.outcome == .appendedSynthetic(id: "reply-run-2"))
+                #expect(result.messages.first == late)
+                #expect(result.messages.last?.content == "new draft")
+                #expect(result.syntheticMessage.turnId == nil)
+                #expect(result.syntheticMessage.deliveryRunId == "run-2")
+            }
+        }
+    }
+
+    @Test func untaggedAgentReplyStillMergesTrackedLegacyContent() {
+        let row = row("legacy", "final")
+        let result = R.reconcileAgentReply(
+            chatJid: key, text: "final", runId: nil, steps: nil, into: [row],
+            unmatchedAssistantMessageId: row.id, now: now
+        )
+        #expect(result.outcome == .mergedIntoUnmatched(existingId: row.id))
+        #expect(result.messages.map(\.id) == [row.id])
     }
 }

@@ -203,3 +203,93 @@ struct ChatMessageSendKeyTests {
         #expect(a1.contentDigest != b.contentDigest)
     }
 }
+
+extension ChatMessageSendKeyTests {
+    private var todoSnapshot: StreamSnapshotPayload {
+        StreamSnapshotPayload(todos: [
+            TodoItem(id: "a", content: "First", status: "completed"),
+            TodoItem(id: "b", content: "Second", status: "pending")
+        ])
+    }
+
+    @Test func staleSnapshotCannotUndoLiveTodoClear() {
+        var reducer = StreamTurnReducer()
+        reducer.apply(StreamEventPayload(eventType: "todo_update", todos: todoSnapshot.todos), nowMs: 1000)
+        #expect(reducer.todos == todoSnapshot.todos)
+        reducer.apply(StreamEventPayload(eventType: "todo_update", todos: []), nowMs: 3000)
+        for time in [2.0, 3.0] {
+            reducer.applySnapshot(todoSnapshot, requestedAt: Date(timeIntervalSince1970: time))
+            #expect(reducer.todos.isEmpty)
+        }
+    }
+
+    @Test func snapshotBackfillsTodosBeforeFirstLiveTodoWrite() {
+        var reducer = StreamTurnReducer()
+        reducer.apply(StreamEventPayload(eventType: "text_delta", text: "live"), nowMs: 3000)
+        reducer.applySnapshot(todoSnapshot, requestedAt: Date(timeIntervalSince1970: 2))
+        #expect(reducer.todos == todoSnapshot.todos)
+        #expect(reducer.partialText == "live")
+    }
+
+    @Test func newerTodoSnapshotSurvivesUnrelatedLiveDelta() {
+        var reducer = StreamTurnReducer()
+        reducer.apply(StreamEventPayload(eventType: "todo_update", todos: []), nowMs: 1000)
+        reducer.apply(StreamEventPayload(eventType: "text_delta", text: "live"), nowMs: 3000)
+        reducer.applySnapshot(todoSnapshot, requestedAt: Date(timeIntervalSince1970: 2))
+        #expect(reducer.todos == todoSnapshot.todos)
+    }
+
+    @Test func resetAndFinishReleaseTodoFence() {
+        for reset in [true, false] {
+            var reducer = StreamTurnReducer()
+            reducer.apply(StreamEventPayload(eventType: "todo_update", todos: []), nowMs: 3000)
+            if reset { reducer.reset() } else { reducer.finish(at: 4000) }
+            reducer.start()
+            reducer.applySnapshot(todoSnapshot, requestedAt: Date(timeIntervalSince1970: 2))
+            #expect(reducer.todos == todoSnapshot.todos)
+        }
+    }
+}
+
+extension ChatMessageSendKeyTests {
+    @Test func reverseArrivalKeepsLatestTodoSnapshotIncludingClear() {
+        let older = StreamSnapshotPayload(todos: [TodoItem(id: "old", content: "Older", status: "pending")])
+        for accepted in [todoSnapshot, StreamSnapshotPayload(todos: [])] {
+            var reducer = StreamTurnReducer()
+            reducer.apply(StreamEventPayload(eventType: "todo_update", todos: older.todos), nowMs: 1000)
+            reducer.apply(StreamEventPayload(eventType: "text_delta", text: "live"), nowMs: 4000)
+            reducer.applySnapshot(accepted, requestedAt: Date(timeIntervalSince1970: 3))
+            #expect(reducer.todos == accepted.todos)
+            for time in [2.0, 3.0] {
+                reducer.applySnapshot(older, requestedAt: Date(timeIntervalSince1970: time))
+                #expect(reducer.todos == accepted.todos)
+            }
+            #expect(reducer.partialText == "live")
+            reducer.applySnapshot(older, requestedAt: Date(timeIntervalSince1970: 5))
+            #expect(reducer.todos == older.todos)
+        }
+    }
+
+    @Test func undatedSnapshotRemainsAuthoritativeWithoutLoweringTodoFence() {
+        var reducer = StreamTurnReducer()
+        reducer.apply(StreamEventPayload(eventType: "todo_update", todos: []), nowMs: 3000)
+        reducer.applySnapshot(todoSnapshot)
+        #expect(reducer.todos == todoSnapshot.todos)
+        reducer.applySnapshot(StreamSnapshotPayload(todos: []), requestedAt: Date(timeIntervalSince1970: 2))
+        #expect(reducer.todos == todoSnapshot.todos)
+    }
+
+    @Test func initialTodoSnapshotFencesOlderBackfillUntilReset() {
+        var reducer = StreamTurnReducer()
+        let earlier = Date(timeIntervalSince1970: 2)
+        reducer.applySnapshot(StreamSnapshotPayload(todos: []), requestedAt: Date(timeIntervalSince1970: 3))
+        reducer.applySnapshot(todoSnapshot, requestedAt: earlier)
+        #expect(reducer.todos.isEmpty)
+        reducer.reset()
+        reducer.applySnapshot(todoSnapshot, requestedAt: earlier)
+        #expect(reducer.todos == todoSnapshot.todos)
+        reducer.reset()
+        reducer.applySnapshot(todoSnapshot)
+        #expect(reducer.todos == todoSnapshot.todos)
+    }
+}

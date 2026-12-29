@@ -548,17 +548,15 @@ extension AppStore: EventRouterProjectionSink {
         defer { HCPerf.end(perf) }
         var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
         var mutated = false
+        let projector = SocketEventProjector(store: self)
         for payload in batch.events {
-            if let runId = payload.runId, !runId.isEmpty {
-                if SocketEventProjector(store: self).effectiveActiveRunId(for: chatJid) != runId,
-                   startedRunIdsBySessionKey[chatJid]?.contains(runId) == true {
-                    continue
-                }
-                startRun(chatJid: chatJid, runId: runId)
+            if let runId = SocketEventProjector.normalizedRunId(payload.runId) {
+                if projector.effectiveActiveRunId(for: chatJid) != runId, projector.hasStarted(runId, in: chatJid) { continue }
+                projector.startRun(chatJid: chatJid, runId: runId)
                 reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             }
             accountSession?.handleSubagentStreamEvent(sessionKey: chatJid, payload: payload)
-            if SocketEventProjector(store: self).isInterruptedOrHoldingFrozenBackup(for: chatJid) { continue }
+            if projector.isInterruptedOrHoldingFrozenBackup(for: chatJid) { continue }
             reducer.apply(payload, nowMs: now().timeIntervalSince1970 * 1000)
             mutated = true
         }

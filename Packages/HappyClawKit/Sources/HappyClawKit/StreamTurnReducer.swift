@@ -31,6 +31,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
     /// Timestamp of the most recent live `apply(_:)` write (for snapshot recency fencing).
     public private(set) var lastLiveWriteAt: Date?
 
+    private var lastTodosWriteAt: Date?
     private var counter: Int = 0
     /// Per-workflow live-write timestamps so an unrelated delta (e.g. text or another workflow)
     /// does not fence out reconnect snapshot recovery for a different workflow.
@@ -125,6 +126,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
         runStartedAt = nil
         awaitingModel = false
         lastLiveWriteAt = nil
+        lastTodosWriteAt = nil
         counter = 0
         workflowLastLiveWriteAt = [:]
         workflowActivityAt = [:]
@@ -332,9 +334,10 @@ public struct StreamTurnReducer: Sendable, Equatable {
         }
 
         // Nested TodoWrite/todo_update belong to the child, including unknown nested event types.
-        if !isNestedEvent {
-            if let items = event.todos { todos = items }
-            else if event.toolName == "TodoWrite", let items = TodoItem.fromToolInput(event.toolInput) { todos = items }
+        if !isNestedEvent,
+           let items = event.todos ?? (event.toolName == "TodoWrite" ? TodoItem.fromToolInput(event.toolInput) : nil) {
+            todos = items
+            lastTodosWriteAt = max(lastTodosWriteAt ?? .distantPast, Date(timeIntervalSince1970: nowMs / 1000))
         }
 
         if event.eventType == "status", event.statusText == "interrupted" {
@@ -599,8 +602,8 @@ public struct StreamTurnReducer: Sendable, Equatable {
     }
 
     /// Rehydrate in-progress turn state from server `stream_snapshot` (pushed on WS connect/reconnect).
-    /// When `requestedAt` is supplied and predates `lastLiveWriteAt`, stale snapshot fields
-    /// (`todos`, `statusText`, `awaitingModel`, active-tool closures) will not overwrite newer live writes.
+    /// Live writes fence status and active-tool closures. Todos use their own latest
+    /// accepted write so a newer unrelated delta cannot block recovery.
     public mutating func applySnapshot(
         _ snapshot: StreamSnapshotPayload,
         startedAt: Date? = nil,
@@ -615,7 +618,6 @@ public struct StreamTurnReducer: Sendable, Equatable {
             if !snapshotInterrupted {
                 interruptedAt = nil
             }
-            todos = snapshot.todos
             awaitingModel = snapshotInterrupted ? false : snapshot.awaitingModel
             statusText = snapshot.systemStatus
         } else {
@@ -624,9 +626,19 @@ public struct StreamTurnReducer: Sendable, Equatable {
             if !isInterrupted {
                 isStreaming = true
             }
-            if todos.isEmpty && !snapshot.todos.isEmpty {
+        }
+
+        // A clear is a write too. When `requestedAt` is present, only a strictly newer
+        // snapshot can supersede a dated live/snapshot todo write. Undated snapshots
+        // (`requestedAt == nil`) have no recency fence (matching `hasNewerLiveWrite`) and
+        // remain authoritative for legacy callers and reconnect hydration.
+        if let requestedAt {
+            if lastTodosWriteAt.map({ requestedAt > $0 }) ?? true {
                 todos = snapshot.todos
+                lastTodosWriteAt = requestedAt
             }
+        } else {
+            todos = snapshot.todos
         }
 
         if let startedAt {
@@ -690,75 +702,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
             }
         }
 
-        let activeToolIds = Set(snapshot.activeTools.filter { !$0.isNested }.map { Self.normalizeToolProgressId($0.toolUseId) })
-        if !hasNewerLiveWrite {
-            for idx in steps.indices where steps[idx].kind == .tool && steps[idx].status == .running {
-                if !activeToolIds.contains(steps[idx].toolUseId ?? steps[idx].id) {
-                    steps[idx].status = .done
-                    steps[idx].endedAt = nowMs
-                }
-            }
-        }
-        for tool in snapshot.activeTools where !tool.isNested {
-            let normalizedToolId = Self.normalizeToolProgressId(tool.toolUseId)
-            if let idx = steps.lastIndex(where: { $0.kind == .tool && $0.toolUseId == normalizedToolId }) {
-                // Never reopen a tool that a newer live `tool_result` already settled.
-                if !hasNewerLiveWrite || steps[idx].status == .unknown {
-                    steps[idx].status = .running
-                }
-                steps[idx].toolInput = tool.toolInput ?? steps[idx].toolInput
-                if let input = tool.toolInput?.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: input) {
-                    steps[idx].questions = HappyClawWebSocketClient.parseQuestions(from: object)
-                }
-                if let summary = tool.toolInputSummary, !summary.isEmpty {
-                    steps[idx].summary = summary
-                }
-            } else {
-                steps.append(
-                    StreamingStep(
-                        id: normalizedToolId,
-                        kind: .tool,
-                        at: nowMs,
-                        status: .running,
-                        toolUseId: normalizedToolId,
-                        toolInput: tool.toolInput,
-                        toolName: tool.toolName,
-                        skillName: tool.skillName,
-                        summary: tool.toolInputSummary,
-                        questions: tool.toolInput.flatMap { $0.data(using: .utf8) }.flatMap { try? JSONSerialization.jsonObject(with: $0) }.flatMap { HappyClawWebSocketClient.parseQuestions(from: $0) }
-                    )
-                )
-            }
-        }
-
-        // Multiset occurrence matching preserves repeated identical progress lines within one turn
-        // while staying idempotent across repeated `applySnapshot` calls on reconnect.
-        var remainingExistingCounts: [String: Int] = [:]
-        for step in steps where step.kind == .text {
-            if let text = step.text {
-                remainingExistingCounts[text, default: 0] += 1
-            }
-        }
-        for (index, entry) in snapshot.progress.enumerated() {
-            let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            if let count = remainingExistingCounts[trimmed], count > 0 {
-                remainingExistingCounts[trimmed] = count - 1
-                continue
-            }
-            steps.append(
-                StreamingStep(
-                    id: "snapshot-progress-\(index)",
-                    kind: .text,
-                    at: nowMs,
-                    endedAt: nowMs,
-                    status: .done,
-                    text: trimmed,
-                    commentary: true,
-                    progress: true
-                )
-            )
-        }
+        mergeSnapshotToolsAndProgress(snapshot, hasNewerLiveWrite: hasNewerLiveWrite, nowMs: nowMs)
         mergeWorkflowRunsFromSnapshot(snapshot.taskStates, requestedAt: requestedAt, nowMs: nowMs)
         if snapshotInterrupted && !hasNewerLiveWrite {
             freezeForInterrupt(at: nowMs)
@@ -773,6 +717,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
                 steps[idx].durationMs = Self.safeElapsedMs(from: steps[idx].at, to: nowMs)
             }
         }
+        lastTodosWriteAt = nil
         settleWorkflowRunsForFinish(at: nowMs)
         statusText = nil
         awaitingModel = false

@@ -112,25 +112,31 @@ extension SocketEventProjector {
         }
     }
 
+    @discardableResult
     func reconcileIncomingMessage(
         _ message: ChatMessage,
         in key: String,
         allowSingletonSyntheticFallback: Bool = true,
         activeLiveRunId: String? = nil,
         activeLiveWorkflowRuns: [WorkflowRunSnapshot] = []
-    ) {
+    ) -> ChatMessage? {
         // A tagged echo can advance the outbox only when its routing key matches its embedded session.
         if message.chatJid == key {
             store.reconcilePendingEcho(message)
         }
+        let existingBefore = store.messagesBySessionKey[key] ?? []
         let result = ChatMessageReconciler.reconcileIncomingMessage(
-            message, into: store.messagesBySessionKey[key] ?? [],
+            message, into: existingBefore,
             currentSyntheticReplyId: store.syntheticReplyIdBySessionKey[key],
             pendingOutgoing: store.pendingOutgoing, sessionKey: key, currentUserId: store.currentUser?.id,
             allowSingletonSyntheticFallback: allowSingletonSyntheticFallback,
             activeLiveRunId: activeLiveRunId,
             activeLiveWorkflowRuns: activeLiveWorkflowRuns
         )
+        let replacedSynthetic: ChatMessage? = result.replacedErrorId.flatMap { replacement in
+            guard replacement.from.hasPrefix("reply-") else { return nil }
+            return existingBefore.first(where: { $0.id == replacement.from })
+        }
         if let replacement = result.replacedErrorId { applyErrorIDReplacements([replacement]) }
         applyTracking(result.syntheticReplyIdUpdate, result.unmatchedAssistantMessageIdUpdate, for: key)
         switch result.outboxAction {
@@ -140,6 +146,7 @@ extension SocketEventProjector {
         }
         store.messagesBySessionKey[key] = result.messages
         store.schedulePersistCachedMessages(for: key)
+        return replacedSynthetic
     }
 
     /// True when an active turn is in flight alongside a pending synthetic reply belonging to a
@@ -154,15 +161,134 @@ extension SocketEventProjector {
         return messages.enumerated().contains { idx, msg in
             guard idx > lastUserIndex, msg.isFromMe, msg.id.hasPrefix("reply-") else { return false }
             if let activeRunId, !activeRunId.isEmpty {
-                return msg.deliveryRunId != activeRunId
+                return normalizedRunId(msg.deliveryRunId) != normalizedRunId(activeRunId)
             }
             return true
         }
     }
 
-    static func normalizedRunId(_ raw: String?) -> String? {
-        guard let raw, !raw.isEmpty else { return nil }
-        return raw
+    nonisolated static func normalizedRunId(_ raw: String?) -> String? {
+        ChatMessageReconciler.normalizedRunId(raw)
+    }
+
+    static func compatibleRunIds(_ lhs: String?, _ rhs: String?) -> Bool {
+        guard let lhs = normalizedRunId(lhs), let rhs = normalizedRunId(rhs) else { return true }
+        return lhs == rhs
+    }
+
+    static func normalizedEntry(_ entry: ActiveRunEntry) -> ActiveRunEntry {
+        let id = normalizedRunId(entry.runId) ?? ""
+        guard id != entry.runId else { return entry }
+        return ActiveRunEntry(chatJid: entry.chatJid, runId: id, startedAt: entry.startedAt, phase: entry.phase)
+    }
+
+    func hasStarted(_ id: String, in key: String) -> Bool {
+        store.startedRunIdsBySessionKey[key]?.contains { Self.normalizedRunId($0) == id } == true
+    }
+
+    /// REST acknowledgements and WebSocket starts can arrive in either order.
+    func startRun(chatJid: String, runId: String?) {
+        let runId = Self.normalizedRunId(runId)
+        let previous = effectiveActiveRunId(for: chatJid)
+        if let runId, hasStarted(runId, in: chatJid) {
+            // Re-attach activeRunId idempotently after a queued-only snapshot when the same
+            // actively streaming owner resumes emitting frames, without mutating run history or
+            // restarting a frozen interrupted reducer.
+            if previous == runId,
+               store.activeRunIdBySessionKey[chatJid] == nil,
+               store.reducerBySessionKey[chatJid]?.isStreaming == true {
+                store.activeRunIdBySessionKey[chatJid] = runId
+            }
+            return
+        }
+        store.flushPendingStreamDeltas(for: chatJid)
+        var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+        if let runId {
+            store.activeRunIdBySessionKey[chatJid] = runId
+            store.sharedData.reducerOwnerRunIdBySessionKey[chatJid] = runId
+            store.unmatchedAssistantMessageIdBySessionKey[chatJid] = nil
+            var recent = store.startedRunIdsBySessionKey[chatJid, default: []]
+            recent.append(runId)
+            store.startedRunIdsBySessionKey[chatJid] = Array(recent.suffix(8))
+            if let previous, !previous.isEmpty, previous != runId {
+                // Back-to-back queued run started before `run_finished`/`new_message` of the
+                // previous run arrived: preserve the previous run's streamed text instead of
+                // discarding it on reset (unless it was already frozen for interrupt).
+                var mergedPreviousIntoPersisted = false
+                if !reducer.isInterrupted {
+                    let previousText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !previousText.isEmpty || !reducer.workflowRuns.isEmpty {
+                        var settledPrevious = reducer
+                        settledPrevious.finish(at: store.now().timeIntervalSince1970 * 1000)
+                        let replyId = reconcileAgentReply(
+                            chatJid: chatJid,
+                            text: reducer.partialText,
+                            runId: previous,
+                            steps: reducer.steps.isEmpty ? nil : reducer.steps,
+                            workflowRuns: settledPrevious.workflowRuns.isEmpty ? nil : settledPrevious.workflowRuns
+                        )
+                        mergedPreviousIntoPersisted = !replyId.hasPrefix("reply-")
+                    }
+                } else {
+                    let savedFrozen = store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid)
+                    let frozenRuns = !reducer.workflowRuns.isEmpty ? reducer.workflowRuns : (savedFrozen?.runs ?? [])
+                    let previousText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !previousText.isEmpty || !frozenRuns.isEmpty {
+                        let replyId = reconcileAgentReply(
+                            chatJid: chatJid,
+                            text: reducer.partialText,
+                            runId: previous,
+                            steps: reducer.steps.isEmpty ? nil : reducer.steps,
+                            workflowRuns: frozenRuns.isEmpty ? nil : frozenRuns
+                        )
+                        mergedPreviousIntoPersisted = !replyId.hasPrefix("reply-")
+                    }
+                }
+                if !mergedPreviousIntoPersisted {
+                    recordUnsettledPriorRun(previous, for: chatJid)
+                }
+                reducer.reset()
+                store.unmatchedAssistantMessageIdBySessionKey[chatJid] = nil
+            } else if previous == nil, reducer.isInterrupted {
+                recordUnsettledPriorRun(nil, for: chatJid)
+            }
+            removeUnsettledPriorRun(runId, for: chatJid)
+        }
+        if !reducer.isStreaming {
+            store.unmatchedAssistantMessageIdBySessionKey[chatJid] = nil
+            store.stoppingSessionKeys.remove(chatJid)
+            if runId == nil {
+                // Starting a distinct untagged turn must clear any previous tagged run ownership.
+                if let previous, !previous.isEmpty {
+                    recordUnsettledPriorRun(previous, for: chatJid)
+                }
+                store.activeRunIdBySessionKey[chatJid] = nil
+                store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: chatJid)
+            }
+            if let saved = store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid),
+               !saved.runs.isEmpty,
+               (runId == nil || Self.normalizedRunId(saved.runId) != runId) {
+                let preservedText = reducer.isInterrupted ? reducer.partialText : ""
+                let preservedSteps = (reducer.isInterrupted && !reducer.steps.isEmpty) ? reducer.steps : nil
+                let preservedRuns = (reducer.isInterrupted && !reducer.workflowRuns.isEmpty) ? reducer.workflowRuns : saved.runs
+                reconcileAgentReply(
+                    chatJid: chatJid,
+                    text: preservedText,
+                    runId: saved.runId,
+                    steps: preservedSteps,
+                    workflowRuns: preservedRuns
+                )
+            }
+            invalidateInterruptFallback(for: chatJid)
+            store.sharedData.systemLastRunIDs[chatJid] = runId ?? UUID().uuidString
+            store.sharedData.systemRunFailures[chatJid] = false
+            store.sharedData.systemRunFailureAt.removeValue(forKey: chatJid)
+            store.sharedData.systemAcknowledgedFailureAt.removeValue(forKey: chatJid)
+            store.sharedData.systemUnreadCompletedAt.removeValue(forKey: chatJid)
+            reducer.reset()
+            reducer.start()
+        } else if let runId { store.sharedData.systemLastRunIDs[chatJid] = runId }
+        store.reducerBySessionKey[chatJid] = reducer
     }
 
     /// Active or frozen-backup workflow runs owned by the session's in-flight/interrupted turn
@@ -176,24 +302,33 @@ extension SocketEventProjector {
         return store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid]?.runs ?? []
     }
 
+    static func normalizingDeliveryRunId(_ message: ChatMessage) -> ChatMessage {
+        let id = normalizedRunId(message.deliveryRunId)
+        guard id != message.deliveryRunId else { return message }
+        return message.with { $0.deliveryRunId = id }
+    }
+
+    // A REST-first exact ID or matching owned workflow can identify a sparse terminal.
+    // Neither text similarity nor a turn ID establishes delivery ownership.
+    static func resolveTerminalOwner(_ message: ChatMessage, activeRunId: String?, ownsRun: Bool) -> ChatMessage {
+        guard message.deliveryRunId == nil, ownsRun, let activeRunId, !activeRunId.isEmpty else { return message }
+        return message.with { $0.deliveryRunId = activeRunId }
+    }
+
     /// Active server-issued run ID owning the session's live or frozen-interrupted turn,
     /// falling back to the retained reducer owner across queued-only `active_run_snapshot` frames.
     func effectiveActiveRunId(for chatJid: String) -> String? {
-        if let active = store.activeRunIdBySessionKey[chatJid] { return active }
+        if let active = Self.normalizedRunId(store.activeRunIdBySessionKey[chatJid]) { return active }
         if let reducer = store.reducerBySessionKey[chatJid], reducer.isStreaming || reducer.isInterrupted {
-            return store.sharedData.reducerOwnerRunIdBySessionKey[chatJid]
+            return Self.normalizedRunId(store.sharedData.reducerOwnerRunIdBySessionKey[chatJid])
         }
-        if let frozenRunId = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid]?.runId,
-           !frozenRunId.isEmpty {
-            return frozenRunId
-        }
-        return nil
+        return Self.normalizedRunId(store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid]?.runId)
     }
 
     /// True when `runId` belongs to a different/earlier execution than the session's current live turn
     /// (including when the live turn is untagged or only its frozen workflow backup remains).
     func isStaleRunIdForCurrentTurn(_ runId: String?, chatJid: String) -> Bool {
-        guard let runId, !runId.isEmpty else { return false }
+        guard let runId = Self.normalizedRunId(runId) else { return false }
         if let activeOwner = effectiveActiveRunId(for: chatJid), !activeOwner.isEmpty {
             return runId != activeOwner
         }
@@ -203,11 +338,11 @@ extension SocketEventProjector {
             || (reducer?.isInterrupted == true)
             || (frozenBackup != nil)
         guard ownsActiveOrFrozenTurn else { return false }
-        if let frozenRunId = frozenBackup?.runId, !frozenRunId.isEmpty {
+        if let frozenRunId = Self.normalizedRunId(frozenBackup?.runId) {
             return runId != frozenRunId
         }
         let liveWorkflows = (reducer?.workflowRuns.isEmpty == false) ? (reducer?.workflowRuns ?? []) : (frozenBackup?.runs ?? [])
-        let matchingRunMessages = (store.messagesBySessionKey[chatJid] ?? []).filter { $0.deliveryRunId == runId }
+        let matchingRunMessages = (store.messagesBySessionKey[chatJid] ?? []).filter { Self.normalizedRunId($0.deliveryRunId) == runId }
         // Positive workflow identity match on a REST-first persisted row proves `runId` belongs to
         // the current untagged live turn rather than an older execution.
         if !liveWorkflows.isEmpty,
@@ -219,7 +354,7 @@ extension SocketEventProjector {
         }
         // Reject previously started foreign run IDs BEFORE weaker text-only matching so an older
         // completed run with generic text (e.g. "Done") cannot consume a newly started untagged run.
-        if store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true {
+        if hasStarted(runId, in: chatJid) {
             return true
         }
         let activeText = (reducer?.partialText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -299,7 +434,7 @@ extension SocketEventProjector {
                 reconcileAgentReply(
                     chatJid: key,
                     text: reducer.partialText,
-                    runId: store.activeRunIdBySessionKey[key] ?? savedFrozenWorkflows?.runId,
+                    runId: effectiveActiveRunId(for: key) ?? savedFrozenWorkflows?.runId,
                     steps: reducer.steps.isEmpty ? nil : reducer.steps,
                     workflowRuns: workflowRuns.isEmpty ? nil : workflowRuns
                 )
@@ -344,6 +479,7 @@ extension SocketEventProjector {
         workflowRuns: [WorkflowRunSnapshot]? = nil,
         allowFrozenFallback: Bool = true
     ) -> String {
+        let runId = Self.normalizedRunId(runId)
         let resolvedWorkflowRuns: [WorkflowRunSnapshot]?
         let resolvedRunId: String?
         if let workflowRuns, !workflowRuns.isEmpty {
@@ -353,10 +489,10 @@ extension SocketEventProjector {
         } else if allowFrozenFallback,
                   let saved = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[key],
                   !saved.runs.isEmpty,
-                  saved.runId == nil || (runId?.isEmpty ?? true) || saved.runId == runId {
+                  Self.compatibleRunIds(saved.runId, runId) {
             store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: key)
             resolvedWorkflowRuns = saved.runs
-            resolvedRunId = (runId?.isEmpty == false) ? runId : saved.runId
+            resolvedRunId = runId ?? Self.normalizedRunId(saved.runId)
         } else {
             resolvedWorkflowRuns = workflowRuns
             resolvedRunId = runId
@@ -374,7 +510,12 @@ extension SocketEventProjector {
             let message = result.syntheticMessage
             store.recordLiveMessageArrival(id: message.id, sendKey: message.sendKey, for: key)
         }
-        return result.syntheticMessage.id
+        switch result.outcome {
+        case let .mergedIntoUnmatched(existingId):
+            return existingId
+        case let .updatedExistingSynthetic(id), let .appendedSynthetic(id):
+            return id
+        }
     }
 
     private func applyTracking(
@@ -404,6 +545,14 @@ extension SocketEventProjector {
         startedAtLiveGen: UInt64? = nil,
         ticket: ThreadStateLedger.FetchTicket? = nil
     ) -> [ChatMessage] {
+        applyMessagesPage(fresh: fresh, hasMore: hasMore, for: key, startedAtLiveGen: startedAtLiveGen, ticket: ticket).messages
+    }
+
+    func applyMessagesPage(
+        fresh: [ChatMessage], hasMore: Bool, for key: String,
+        startedAtLiveGen: UInt64?, ticket: ThreadStateLedger.FetchTicket?
+    ) -> (messages: [ChatMessage], applied: Bool) {
+        let fresh = fresh.map { Self.normalizingDeliveryRunId($0) }
         let rawExisting = store.messagesBySessionKey[key] ?? []
         let inFlightLiveIds: Set<String>
         if let startedAtLiveGen {
@@ -433,7 +582,7 @@ extension SocketEventProjector {
             activeLiveRunId: activeRunIdForOwnership,
             activeLiveWorkflowRuns: activeWorkflowRunsForOwnership
         )
-        guard !result.isStale else { return rawExisting }
+        guard !result.isStale else { return (rawExisting, false) }
         let reconciledMessages = result.messages
         applyErrorIDReplacements(result.replacedErrorIds)
         for message in fresh where message.chatJid == key { store.reconcilePendingEcho(message) }
@@ -443,6 +592,7 @@ extension SocketEventProjector {
                                     detail: "session=\(key) lost=\(lost.map(\.id).joined(separator: ","))")
         }
 
+        let wasServerConfirmed = store.serverConfirmedSessions.contains(key)
         store.markAuthoritativeMessageReconcile(for: key)
         store.cachePlaceholderIdsBySessionKey.removeValue(forKey: key)
         store.serverConfirmedSessions.insert(key)
@@ -450,8 +600,17 @@ extension SocketEventProjector {
         if result.shouldClearSyntheticReplyId { store.syntheticReplyIdBySessionKey[key] = nil }
         if result.shouldClearUnmatchedAssistantMessageId { store.unmatchedAssistantMessageIdBySessionKey[key] = nil }
         store.messagesBySessionKey[key] = reconciledMessages
+        let isSessionIdle = activeRunIdForOwnership == nil
+            && activeReducer?.isStreaming != true
+            && activeReducer?.isInterrupted != true
+        settlePriorRunsOnMessagesPage(
+            acceptedMessages: reconciledMessages, fresh: fresh, rawExisting: rawExisting,
+            replacedErrorIds: result.replacedErrorIds,
+            isSessionIdle: isSessionIdle, wasServerConfirmed: wasServerConfirmed, for: key
+        )
         if result.shouldEnqueuePageCommit && !fresh.isEmpty {
-            store.activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: fresh)
+            let persisted = fresh.filter { !store.sharedData.threadLedger.isTombstoned($0.id, for: key) }
+            store.activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: persisted)
         }
         store.hasMoreMessagesBySessionKey[key] = result.nextHasMore
         switch result.cacheDirective {
@@ -461,7 +620,7 @@ extension SocketEventProjector {
             store.evictCachedMessages(for: key)
             store.activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: [], replaceAll: true)
         }
-        return reconciledMessages
+        return (reconciledMessages, true)
     }
 
     func mergeMessageLists(
@@ -472,6 +631,7 @@ extension SocketEventProjector {
         inFlightLiveIds: Set<String> = [],
         hasAuthoritativeLiveGen: Bool = false
     ) -> [ChatMessage] {
+        let fresh = fresh.map { Self.normalizingDeliveryRunId($0) }
         for message in fresh where sessionKey == nil || message.chatJid == sessionKey {
             store.reconcilePendingEcho(message)
         }

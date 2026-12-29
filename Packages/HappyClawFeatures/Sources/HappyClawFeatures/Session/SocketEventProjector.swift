@@ -72,7 +72,8 @@ struct SocketEventProjector {
             )
             store.resume.handle(.socketResumed(gap: gap))
             store.accountSession?.handleWebSocketResumed(gap: gap)
-        case let .newMessage(chatJid, message):
+        case let .newMessage(chatJid, rawMessage):
+            let message = Self.normalizingDeliveryRunId(rawMessage)
             recordRecentWebSocketMessage(id: message.id, for: chatJid)
             store.recordLiveMessageArrival(id: message.id, sendKey: message.sendKey, for: chatJid)
             if message.hasTrace == true, let turn = message.turnId {
@@ -100,12 +101,12 @@ struct SocketEventProjector {
                     // Use ONLY deliveryRunId (not turnId) as conclusive run ownership; turnId and
                     // deliveryRunId are distinct namespaces on HappyClaw server messages.
                     if let activeRunId, !activeRunId.isEmpty,
-                       let existingDeliveryRunId = existing.deliveryRunId, !existingDeliveryRunId.isEmpty,
+                       let existingDeliveryRunId = Self.normalizedRunId(existing.deliveryRunId),
                        existingDeliveryRunId != activeRunId {
                         return true
                     }
                     if let activeRunId, !activeRunId.isEmpty,
-                       existing.deliveryRunId == activeRunId || message.deliveryRunId == activeRunId {
+                       Self.normalizedRunId(existing.deliveryRunId) == activeRunId || message.deliveryRunId == activeRunId {
                         return false
                     }
                     // Workflow-only REST-first reply matching an active/frozen workflow belongs to the active run,
@@ -173,12 +174,30 @@ struct SocketEventProjector {
                     }
                     let synthetic = existingList[syntheticIdx]
                     if let activeRunId, !activeRunId.isEmpty {
-                        return synthetic.deliveryRunId != activeRunId
+                        return Self.normalizedRunId(synthetic.deliveryRunId) != activeRunId
                     }
                     return true
                 }()
+                let ownsRun = matchesActiveLiveWorkflow
+                    || (activeRunId != nil && Self.normalizedRunId(existingExactMessage?.deliveryRunId) == activeRunId)
+                let resolved = Self.resolveTerminalOwner(message, activeRunId: activeRunId, ownsRun: ownsRun)
+                let isActiveOrFrozenTurn = activeReducerSnapshot?.isStreaming == true
+                    || activeReducerSnapshot?.isInterrupted == true
+                    || !ownedLiveWorkflows.isEmpty
+                    || activeRunId != nil
+                let hasUnsettledPriorRun = hasUnsettledPriorRun(
+                    for: chatJid,
+                    existingList: existingList,
+                    activeRunId: activeRunId,
+                    isActiveStreaming: activeReducerSnapshot?.isStreaming == true
+                        || activeReducerSnapshot?.isInterrupted == true
+                        || !ownedLiveWorkflows.isEmpty
+                )
                 let rawSettlement = ChatMessageReconciler.activeRunSettlement(
-                    for: message, activeRunId: activeRunId
+                    for: resolved,
+                    activeRunId: activeRunId,
+                    hasActiveTurn: isActiveOrFrozenTurn,
+                    allowUntaggedMatch: !hasUnsettledPriorRun || matchesActiveLiveWorkflow
                 )
                 let settlesActiveRun = rawSettlement.settlesActiveRun
                     && !isHistoricalExactReplay
@@ -190,24 +209,20 @@ struct SocketEventProjector {
                     store.flushPendingStreamDeltas(for: chatJid)
                 }
                 var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
-                var enriched = message
+                var enriched = settlesActiveRun ? resolved : message
                 if settlesActiveRun {
-                    let effectiveRunId = (message.deliveryRunId?.isEmpty == false ? message.deliveryRunId : nil) ?? activeRunId
+                    let effectiveRunId = enriched.deliveryRunId ?? activeRunId
                     let savedFrozen: (runId: String?, runs: [WorkflowRunSnapshot])? = {
                         guard let candidate = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid] else {
                             return nil
                         }
-                        if candidate.runId == nil || effectiveRunId == nil || candidate.runId == effectiveRunId {
+                        if Self.compatibleRunIds(candidate.runId, effectiveRunId) {
                             return store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid)
                         }
                         return nil
                     }()
                     if enriched.steps == nil, !reducer.steps.isEmpty {
                         enriched = enriched.with { $0.steps = reducer.steps }
-                    }
-                    if matchesActiveLiveWorkflow, (enriched.deliveryRunId?.isEmpty ?? true),
-                       let activeRunId, !activeRunId.isEmpty {
-                        enriched = enriched.with { $0.deliveryRunId = activeRunId }
                     }
                     let sourceLiveRuns = !reducer.workflowRuns.isEmpty ? reducer.workflowRuns : (savedFrozen?.runs ?? [])
                     if !sourceLiveRuns.isEmpty {
@@ -228,13 +243,22 @@ struct SocketEventProjector {
                         }
                     }
                 }
-                reconcileIncomingMessage(
+                let replacedSynthetic = reconcileIncomingMessage(
                     enriched,
                     in: chatJid,
                     allowSingletonSyntheticFallback: allowSingletonSyntheticFallback,
                     activeLiveRunId: settlesActiveRun ? activeRunId : nil,
                     activeLiveWorkflowRuns: settlesActiveRun ? ownedLiveWorkflows : []
                 )
+                if rawSettlement.finishesReply && !rawSettlement.isScheduledResult {
+                    let wasRestFirstUnresolved = consumeRestFirstUnresolvedTerminalId(message.id, for: chatJid)
+                    if let explicitRunId = message.deliveryRunId {
+                        removeUnsettledPriorRun(explicitRunId, for: chatJid)
+                    } else if (wasRestFirstUnresolved || (existingExactMessage == nil && !isHistoricalExactReplay))
+                        && (!settlesActiveRun || !isActiveOrFrozenTurn) {
+                        settlePriorRunOnPersistedMessage(message, replacedSynthetic: replacedSynthetic, for: chatJid)
+                    }
+                }
                 if rawSettlement.finishesReply {
                     store.completedReplyGenerationBySessionKey[chatJid, default: 0] &+= 1
                 }
@@ -261,6 +285,7 @@ struct SocketEventProjector {
             }
         case let .messageDeleted(chatJid, messageId):
             store.sharedData.threadLedger.addTombstone(messageId, for: chatJid, at: store.now())
+            removeRestFirstUnresolvedTerminalId(messageId, for: chatJid)
             if var recent = store.recentWebSocketMessageIdsBySessionKey[chatJid] {
                 recent.removeAll { $0 == messageId }
                 store.recentWebSocketMessageIdsBySessionKey[chatJid] = recent
@@ -292,19 +317,20 @@ struct SocketEventProjector {
                 store.messagesBySessionKey[chatJid] = list
             }
         case let .streamEvent(chatJid, payload):
+            let runId = Self.normalizedRunId(payload.runId)
             let effectiveActiveRun = effectiveActiveRunId(for: chatJid)
             // Fence stale run frames before handling interruption so a delayed `status:interrupted`
             // from an older run never freezes a newly started queued run on the same session,
             // while still accepting frames from the retained reducer owner across queued-only snapshots.
-            if let runId = payload.runId, !runId.isEmpty,
+            if let runId,
                effectiveActiveRun != runId,
-               store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true {
+               hasStarted(runId, in: chatJid) {
                 return
             }
             if payload.eventType == "status", payload.statusText == "interrupted" {
                 // Reject any explicit runId that conflicts with the currently active run regardless of
                 // whether the old runId is still within the bounded `startedRunIdsBySessionKey` window.
-                if let runId = payload.runId, !runId.isEmpty,
+                if let runId,
                    let activeRunId = effectiveActiveRun, !activeRunId.isEmpty,
                    runId != activeRunId {
                     return
@@ -316,12 +342,12 @@ struct SocketEventProjector {
                 if let sid { store.markSessionIdleLocally(workspaceJid: wsJid, sessionId: sid) }
                 var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
                 if reducer.isStreaming || !reducer.partialText.isEmpty || !reducer.steps.isEmpty || !reducer.workflowRuns.isEmpty {
-                    let adoptedInterruptRunId = Self.normalizedRunId(effectiveActiveRun) ?? Self.normalizedRunId(payload.runId)
+                    let adoptedInterruptRunId = effectiveActiveRun ?? runId
                     if let adoptedInterruptRunId {
                         store.activeRunIdBySessionKey[chatJid] = adoptedInterruptRunId
                         store.sharedData.reducerOwnerRunIdBySessionKey[chatJid] = adoptedInterruptRunId
                         var recent = store.startedRunIdsBySessionKey[chatJid, default: []]
-                        if !recent.contains(adoptedInterruptRunId) {
+                        if !hasStarted(adoptedInterruptRunId, in: chatJid) {
                             recent.append(adoptedInterruptRunId)
                             store.startedRunIdsBySessionKey[chatJid] = Array(recent.suffix(8))
                         }
@@ -339,9 +365,7 @@ struct SocketEventProjector {
                     scheduleInterruptFallback(for: chatJid, scope: scope)
                 } else if let saved = store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid],
                           !saved.runs.isEmpty,
-                          Self.normalizedRunId(saved.runId) == nil
-                            || Self.normalizedRunId(payload.runId) == nil
-                            || Self.normalizedRunId(saved.runId) == Self.normalizedRunId(payload.runId) {
+                          Self.compatibleRunIds(saved.runId, runId) {
                     // Repeated `status:interrupted` after legacy reducer reset: keep the frozen
                     // workflow backup and independent fallback intact idempotently.
                 } else {
@@ -350,11 +374,9 @@ struct SocketEventProjector {
                 }
                 return
             }
-            if let runId = payload.runId, !runId.isEmpty {
+            if let runId {
                 // The standard server labels deltas with the exact run ID. Adopt a
                 // new run before applying its first delta, even if run_started is late.
-                if effectiveActiveRun != runId,
-                   store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true { return }
                 startRun(chatJid: chatJid, runId: runId)
             }
             // Keep a stopped card (or frozen backup after legacy reducer reset) frozen until its
@@ -366,11 +388,12 @@ struct SocketEventProjector {
             var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             reducer.apply(payload, nowMs: store.now().timeIntervalSince1970 * 1000)
             store.reducerBySessionKey[chatJid] = reducer
-        case let .activeRunSnapshot(runs, queuedChatJids, waits):
+        case let .activeRunSnapshot(rawRuns, queuedChatJids, waits):
+            let runs = rawRuns.map { Self.normalizedEntry($0) }
             // Flush before replacing run ids, or late deltas of a finished run are dropped.
             store.flushAllPendingStreamDeltas()
             store.usageLimitWaits = Dictionary(waits.filter { $0.resumeAt != nil }.map { ($0.sessionKey, $0) }, uniquingKeysWith: { _, latest in latest })
-            let previouslyActiveRunIds = store.activeRunIdBySessionKey
+            let previouslyActiveRunIds = store.activeRunIdBySessionKey.compactMapValues { Self.normalizedRunId($0) }
             let previouslyStreamingKeys = store.sharedData.streamingSessionKeys
             let previouslyActiveKeys = Set(previouslyActiveRunIds.keys)
             var nextRunnerStates = Dictionary(runs.map { ($0.chatJid, "running") }, uniquingKeysWith: { _, latest in latest })
@@ -392,14 +415,14 @@ struct SocketEventProjector {
                 if let saved = store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: run.chatJid),
                    reducer.workflowRuns.isEmpty,
                    !saved.runs.isEmpty,
-                   (saved.runId == nil || saved.runId == run.runId) {
+                   Self.compatibleRunIds(saved.runId, run.runId) {
                     reducer.workflowRuns = saved.runs
                 }
                 reducer.start(startedAt: parsedStart)
                 store.reducerBySessionKey[run.chatJid] = reducer
                 invalidateInterruptFallback(for: run.chatJid)
             }
-            store.activeRunIdBySessionKey = Dictionary(runs.map { ($0.chatJid, $0.runId) }, uniquingKeysWith: { _, latest in latest })
+            store.activeRunIdBySessionKey = Dictionary(runs.filter { !$0.runId.isEmpty }.map { ($0.chatJid, $0.runId) }, uniquingKeysWith: { _, latest in latest })
             store.accountSession?.handleActiveRunSnapshotApplied(runs: runs, previouslyActiveRunIds: previouslyActiveRunIds, previouslyStreamingKeys: previouslyStreamingKeys)
             let candidateKeys = previouslyActiveKeys.union(store.reducerBySessionKey.keys)
             var idleTransitionKeys: [String] = []
@@ -412,22 +435,27 @@ struct SocketEventProjector {
                 let wasStreaming = store.reducerBySessionKey[key]?.isStreaming == true || previouslyActiveKeys.contains(key)
                 if wasStreaming && !activeOrQueued.contains(key) && activeMap[key] == nil {
                     store.flushPendingStreamDeltas(for: key)
+                    let ownerRunId = previouslyActiveRunIds[key] ?? store.sharedData.reducerOwnerRunIdBySessionKey[key]
+                    var mergedIntoPersisted = false
                     if var reducer = store.reducerBySessionKey[key] {
-                        let ownerRunId = previouslyActiveRunIds[key] ?? store.sharedData.reducerOwnerRunIdBySessionKey[key]
                         reducer.finish(at: store.now().timeIntervalSince1970 * 1000)
                         let pendingText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !pendingText.isEmpty || !reducer.workflowRuns.isEmpty {
-                            reconcileAgentReply(
+                            let replyId = reconcileAgentReply(
                                 chatJid: key,
                                 text: reducer.partialText,
                                 runId: ownerRunId,
                                 steps: reducer.steps.isEmpty ? nil : reducer.steps,
                                 workflowRuns: reducer.workflowRuns.isEmpty ? nil : reducer.workflowRuns
                             )
+                            mergedIntoPersisted = !replyId.hasPrefix("reply-")
                             reducer.reset()
                             store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: key)
                         }
                         store.reducerBySessionKey[key] = reducer
+                    }
+                    if !mergedIntoPersisted {
+                        recordUnsettledPriorRun(ownerRunId, for: key)
                     }
                     idleTransitionKeys.append(key)
                 }
@@ -440,10 +468,11 @@ struct SocketEventProjector {
             for key in keysToSync {
                 schedulePostCompletionSync(for: key, scope: scope)
             }
-        case let .streamSnapshot(chatJid, runId, snapshot):
+        case let .streamSnapshot(chatJid, rawRunId, snapshot):
+            let runId = Self.normalizedRunId(rawRunId)
             guard ChatMessageReconciler.shouldRestoreStreamSnapshot(
                 runId: runId,
-                activeRunId: store.activeRunIdBySessionKey[chatJid],
+                activeRunId: Self.normalizedRunId(store.activeRunIdBySessionKey[chatJid]),
                 runnerState: store.runnerStates[chatJid]
             ) else { return }
             store.flushPendingStreamDeltas(for: chatJid)
@@ -461,7 +490,7 @@ struct SocketEventProjector {
                !reducer.partialText.isEmpty || !reducer.steps.isEmpty || !reducer.workflowRuns.isEmpty {
                 if !reducer.workflowRuns.isEmpty {
                     store.sharedData.frozenInterruptWorkflowRunsBySessionKey[chatJid] = (
-                        runId: Self.normalizedRunId(runId) ?? Self.normalizedRunId(effectiveActiveRunId(for: chatJid)),
+                        runId: runId ?? effectiveActiveRunId(for: chatJid),
                         runs: reducer.workflowRuns
                     )
                 }
@@ -499,7 +528,8 @@ struct SocketEventProjector {
             store.usageLimitWaits[chatJid] = nil
             if store.runnerStates[chatJid] != "running" { store.runnerStates[chatJid] = "running" }
             startRun(chatJid: chatJid, runId: runId)
-        case let .agentReply(chatJid, text, runId):
+        case let .agentReply(chatJid, text, rawRunId):
+            let runId = Self.normalizedRunId(rawRunId)
             let activeOwner = effectiveActiveRunId(for: chatJid)
             if isStaleRunIdForCurrentTurn(runId, chatJid: chatJid) {
                 // Persist the older reply without finishing or consuming the active/frozen turn's workflows.
@@ -515,7 +545,7 @@ struct SocketEventProjector {
                 return
             }
             store.flushPendingStreamDeltas(for: chatJid)
-            let effectiveRunId = (runId?.isEmpty == false) ? runId : activeOwner
+            let effectiveRunId = runId ?? activeOwner
             var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             reducer.finish(at: store.now().timeIntervalSince1970 * 1000)
             let finalText = text.isEmpty ? reducer.partialText : text
@@ -541,7 +571,13 @@ struct SocketEventProjector {
             store.flushPendingStreamDeltas(for: chatJid)
             store.stoppingSessionKeys.remove(chatJid)
             invalidateInterruptFallback(for: chatJid)
-            let effectiveRunId = (runId?.isEmpty == false) ? runId : (store.activeRunIdBySessionKey[chatJid] ?? store.sharedData.reducerOwnerRunIdBySessionKey[chatJid])
+            let activeOwnerBeforeFinish = effectiveActiveRunId(for: chatJid)
+            let effectiveRunId = Self.normalizedRunId(runId) ?? activeOwnerBeforeFinish
+            let savedFrozen = store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid)
+            let wasUnsettledBeforeFinish = activeOwnerBeforeFinish != nil
+                || store.reducerBySessionKey[chatJid]?.isStreaming == true
+                || store.reducerBySessionKey[chatJid]?.isInterrupted == true
+                || savedFrozen != nil
             store.activeRunIdBySessionKey[chatJid] = nil
             store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: chatJid)
             if store.runnerStates[chatJid] != "idle" { store.runnerStates[chatJid] = "idle" }
@@ -550,33 +586,38 @@ struct SocketEventProjector {
             // Server often emits `run_finished` slightly before `new_message` / `agent_reply`.
             // Promote any un-committed streamed text/steps/workflows into a synthetic reply instead
             // of blanking the screen, then reconcile with the persisted DB record on fetch.
-            let savedFrozen = store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid)
+            var mergedIntoPersisted = false
             if var reducer = store.reducerBySessionKey[chatJid] {
                 let wasInterrupted = reducer.isInterrupted
                 reducer.finish(at: store.now().timeIntervalSince1970 * 1000)
                 let resolvedRuns = !reducer.workflowRuns.isEmpty ? reducer.workflowRuns : (savedFrozen?.runs ?? [])
                 let pendingText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !pendingText.isEmpty || !resolvedRuns.isEmpty {
-                    reconcileAgentReply(
+                    let replyId = reconcileAgentReply(
                         chatJid: chatJid,
                         text: reducer.partialText,
                         runId: effectiveRunId ?? savedFrozen?.runId,
                         steps: reducer.steps.isEmpty ? nil : reducer.steps,
                         workflowRuns: resolvedRuns.isEmpty ? nil : resolvedRuns
                     )
+                    mergedIntoPersisted = !replyId.hasPrefix("reply-")
                     reducer.reset()
                 } else if wasInterrupted {
                     reducer.reset()
                 }
                 store.reducerBySessionKey[chatJid] = reducer
             } else if let savedFrozen, !savedFrozen.runs.isEmpty {
-                reconcileAgentReply(
+                let replyId = reconcileAgentReply(
                     chatJid: chatJid,
                     text: "",
                     runId: effectiveRunId ?? savedFrozen.runId,
                     steps: nil,
                     workflowRuns: savedFrozen.runs
                 )
+                mergedIntoPersisted = !replyId.hasPrefix("reply-")
+            }
+            if wasUnsettledBeforeFinish && !mergedIntoPersisted {
+                recordUnsettledPriorRun(effectiveRunId ?? savedFrozen?.runId, for: chatJid)
             }
             if store.sharedData.systemRunFailures[chatJid] != true {
                 store.sharedData.systemRunFailureAt.removeValue(forKey: chatJid)
@@ -597,8 +638,8 @@ struct SocketEventProjector {
             invalidateInterruptFallback(for: chatJid)
             store.runnerStates[chatJid] = "idle"
             store.flushPendingStreamDeltas(for: chatJid)
-            let runId = store.activeRunIdBySessionKey.removeValue(forKey: chatJid)
-                ?? store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: chatJid)
+            let runId = Self.normalizedRunId(store.activeRunIdBySessionKey.removeValue(forKey: chatJid))
+                ?? Self.normalizedRunId(store.sharedData.reducerOwnerRunIdBySessionKey[chatJid])
             store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: chatJid)
             var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             reducer.fail(at: store.now().timeIntervalSince1970 * 1000)
@@ -606,7 +647,7 @@ struct SocketEventProjector {
             if !reducer.workflowRuns.isEmpty {
                 errorWorkflowRuns = reducer.workflowRuns
             } else if let savedFrozen, !savedFrozen.runs.isEmpty,
-                      savedFrozen.runId == nil || runId == nil || savedFrozen.runId == runId {
+                      Self.compatibleRunIds(savedFrozen.runId, runId) {
                 errorWorkflowRuns = savedFrozen.runs
             } else {
                 errorWorkflowRuns = nil
@@ -614,7 +655,7 @@ struct SocketEventProjector {
             let id = runId.flatMap { $0.isEmpty ? nil : "reply-\($0)" } ?? "reply-\(UUID().uuidString)"
             let failed = ChatMessage(id: id, chatJid: chatJid, sender: "assistant", senderName: "HappyClaw",
                 content: reducer.partialText, timestamp: ChatMessageReconciler.monotonicTimestamp(after: store.messagesBySessionKey[chatJid]?.map(\.displayTimestamp).filter { !$0.isEmpty }.max()),
-                isFromMe: true, turnId: runId, deliveryRunId: runId, steps: reducer.steps,
+                isFromMe: true, deliveryRunId: runId, steps: reducer.steps,
                 workflowRuns: errorWorkflowRuns)
             appendMessageIfNeeded(failed, to: chatJid)
             store.interruptedReplyErrors[id] = message
@@ -634,98 +675,6 @@ struct SocketEventProjector {
             guard store != nil, scope.isActive else { return }
             await operation()
         }
-    }
-
-    /// REST acknowledgements and WebSocket starts can arrive in either order.
-    func startRun(chatJid: String, runId: String?) {
-        let previous = effectiveActiveRunId(for: chatJid)
-        if let runId, !runId.isEmpty, store.startedRunIdsBySessionKey[chatJid]?.contains(runId) == true {
-            // Re-attach activeRunId idempotently after a queued-only snapshot when the same
-            // actively streaming owner resumes emitting frames, without mutating run history or
-            // restarting a frozen interrupted reducer.
-            if previous == runId,
-               store.activeRunIdBySessionKey[chatJid] == nil,
-               store.reducerBySessionKey[chatJid]?.isStreaming == true {
-                store.activeRunIdBySessionKey[chatJid] = runId
-            }
-            return
-        }
-        store.flushPendingStreamDeltas(for: chatJid)
-        var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
-        if let runId, !runId.isEmpty {
-            store.activeRunIdBySessionKey[chatJid] = runId
-            store.sharedData.reducerOwnerRunIdBySessionKey[chatJid] = runId
-            store.unmatchedAssistantMessageIdBySessionKey[chatJid] = nil
-            var recent = store.startedRunIdsBySessionKey[chatJid, default: []]
-            recent.append(runId)
-            store.startedRunIdsBySessionKey[chatJid] = Array(recent.suffix(8))
-            if let previous, !previous.isEmpty, previous != runId {
-                // Back-to-back queued run started before `run_finished`/`new_message` of the
-                // previous run arrived: preserve the previous run's streamed text instead of
-                // discarding it on reset (unless it was already frozen for interrupt).
-                if !reducer.isInterrupted {
-                    let previousText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !previousText.isEmpty || !reducer.workflowRuns.isEmpty {
-                        var settledPrevious = reducer
-                        settledPrevious.finish(at: store.now().timeIntervalSince1970 * 1000)
-                        reconcileAgentReply(
-                            chatJid: chatJid,
-                            text: reducer.partialText,
-                            runId: previous,
-                            steps: reducer.steps.isEmpty ? nil : reducer.steps,
-                            workflowRuns: settledPrevious.workflowRuns.isEmpty ? nil : settledPrevious.workflowRuns
-                        )
-                    }
-                } else {
-                    let savedFrozen = store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid)
-                    let frozenRuns = !reducer.workflowRuns.isEmpty ? reducer.workflowRuns : (savedFrozen?.runs ?? [])
-                    let previousText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !previousText.isEmpty || !frozenRuns.isEmpty {
-                        reconcileAgentReply(
-                            chatJid: chatJid,
-                            text: reducer.partialText,
-                            runId: previous,
-                            steps: reducer.steps.isEmpty ? nil : reducer.steps,
-                            workflowRuns: frozenRuns.isEmpty ? nil : frozenRuns
-                        )
-                    }
-                }
-                reducer.reset()
-                store.unmatchedAssistantMessageIdBySessionKey[chatJid] = nil
-            }
-        }
-        if !reducer.isStreaming {
-            store.unmatchedAssistantMessageIdBySessionKey[chatJid] = nil
-            store.stoppingSessionKeys.remove(chatJid)
-            if runId?.isEmpty ?? true {
-                // Starting a distinct untagged turn must clear any previous tagged run ownership.
-                store.activeRunIdBySessionKey[chatJid] = nil
-                store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: chatJid)
-            }
-            if let saved = store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid),
-               !saved.runs.isEmpty,
-               (saved.runId == nil || runId == nil || saved.runId != runId) {
-                let preservedText = reducer.isInterrupted ? reducer.partialText : ""
-                let preservedSteps = (reducer.isInterrupted && !reducer.steps.isEmpty) ? reducer.steps : nil
-                let preservedRuns = (reducer.isInterrupted && !reducer.workflowRuns.isEmpty) ? reducer.workflowRuns : saved.runs
-                reconcileAgentReply(
-                    chatJid: chatJid,
-                    text: preservedText,
-                    runId: saved.runId,
-                    steps: preservedSteps,
-                    workflowRuns: preservedRuns
-                )
-            }
-            invalidateInterruptFallback(for: chatJid)
-            store.sharedData.systemLastRunIDs[chatJid] = runId ?? UUID().uuidString
-            store.sharedData.systemRunFailures[chatJid] = false
-            store.sharedData.systemRunFailureAt.removeValue(forKey: chatJid)
-            store.sharedData.systemAcknowledgedFailureAt.removeValue(forKey: chatJid)
-            store.sharedData.systemUnreadCompletedAt.removeValue(forKey: chatJid)
-            reducer.reset()
-            reducer.start()
-        } else if let runId { store.sharedData.systemLastRunIDs[chatJid] = runId }
-        store.reducerBySessionKey[chatJid] = reducer
     }
 
     func appendMessageIfNeeded(_ message: ChatMessage, to key: String) {

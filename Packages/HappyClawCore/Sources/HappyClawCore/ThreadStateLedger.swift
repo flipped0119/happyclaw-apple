@@ -65,6 +65,13 @@ public struct ThreadStateLedger: Sendable {
     }
 
     private var sessions: [String: SessionState] = [:]
+    /// Prior run IDs (or untagged sentinel) superseded or finished before a persisted terminal
+    /// reply arrived. While non-empty, an untagged `new_message` cannot terminate a newer active run.
+    public var unsettledPriorRunIdsBySessionKey: [String: [String]] = [:]
+    /// IDs of untagged terminal assistant rows inserted by REST while an unsettled prior run was
+    /// pending and not yet settled by REST. Their first WS confirmation can settle the prior token
+    /// without treating arbitrary historical replays as new confirmations.
+    public var restFirstUnresolvedTerminalIdsBySessionKey: [String: [String]] = [:]
     private static let maxEntriesPerMap = 1000
     public static let vanishGuardWindow: TimeInterval = 10 * 60
 
@@ -239,10 +246,14 @@ public struct ThreadStateLedger: Sendable {
         state.hasAuthoritativeFetch = true
         state.entryFence = now
         sessions[sessionKey] = state
+        unsettledPriorRunIdsBySessionKey.removeValue(forKey: sessionKey)
+        restFirstUnresolvedTerminalIdsBySessionKey.removeValue(forKey: sessionKey)
     }
 
     public mutating func reset() {
         sessions.removeAll()
+        unsettledPriorRunIdsBySessionKey.removeAll()
+        restFirstUnresolvedTerminalIdsBySessionKey.removeAll()
     }
 
     // MARK: - SWR Cache Guard
@@ -541,6 +552,7 @@ public struct ThreadStateLedger: Sendable {
         }
 
         var dropped: [String] = []
+        var held = Set<Int>()
         for (index, old) in existing.enumerated() {
             guard !seenIds.contains(old.id) else { continue }
             guard state.tombstones[old.id] == nil else { continue }
@@ -582,7 +594,7 @@ public struct ThreadStateLedger: Sendable {
                 let isAfterTail = newestSnapTs.map { old.displayTimestamp >= $0 } ?? true
                 if activeSyntheticId == old.id || liveAfterFetch || isAfterTail {
                     seenIds.insert(old.id)
-                    Self.insertHeld(old, at: index, of: existing, into: &base)
+                    held.insert(index)
                 }
                 continue
             }
@@ -600,7 +612,7 @@ public struct ThreadStateLedger: Sendable {
                     || old.deliveryStatus == "failed"
                 if liveAfterFetch || isAfterTail || isPendingOutbox {
                     seenIds.insert(old.id)
-                    Self.insertHeld(old, at: index, of: existing, into: &base)
+                    held.insert(index)
                 }
                 continue
             }
@@ -611,7 +623,7 @@ public struct ThreadStateLedger: Sendable {
             let isNewerThanSnap = preserveNewerByTimestamp && (newestSnapTs.map { old.displayTimestamp > $0 } ?? true)
             if liveAfterFetch || isNewerThanSnap || (canPreserveOlderHistory && isOlderThanSnap) {
                 seenIds.insert(old.id)
-                Self.insertHeld(old, at: index, of: existing, into: &base)
+                held.insert(index)
             } else {
                 dropped.append(old.id)
                 state.pathDropped[old.id] = requestedAt
@@ -622,7 +634,7 @@ public struct ThreadStateLedger: Sendable {
         sessions[sessionKey] = state
 
         // Sort chronologically while preserving relative order for equal timestamps.
-        let sorted = Self.chronologicallyOrdered(base)
+        let sorted = Self.chronologicallyOrdered(Self.mergeHeld(held, from: existing, into: base))
         return ReconcileResult(messages: sorted, dropped: dropped, isStale: false)
     }
 
@@ -730,29 +742,6 @@ public struct ThreadStateLedger: Sendable {
         if let t = state.liveWrites[message.id], t > requestedAt { return true }
         if let t = state.liveWrites[message.sendKey], t > requestedAt { return true }
         return false
-    }
-
-    /// Inserts a held message `m` from `prev[index]` right before the first successor from `prev`
-    /// that is already present in `list`, or appends when it was at the tail (Alma `mergeHeld`).
-    private static func insertHeld(
-        _ message: ChatMessage,
-        at index: Int,
-        of prev: [ChatMessage],
-        into list: inout [ChatMessage]
-    ) {
-        if index + 1 < prev.count {
-            for after in prev[(index + 1)...] {
-                if let pos = list.firstIndex(where: {
-                    $0.id == after.id
-                        || (after.isEligibleForOutgoingEchoMatch && after.isOptimistic && $0.isEligibleForOutgoingEchoMatch && $0.clientMessageId == (after.clientMessageId ?? after.id))
-                        || ($0.sendKey == after.sendKey)
-                }) {
-                    list.insert(message, at: pos)
-                    return
-                }
-            }
-        }
-        list.append(message)
     }
 
     private static func deduped(_ messages: [ChatMessage]) -> [ChatMessage] {

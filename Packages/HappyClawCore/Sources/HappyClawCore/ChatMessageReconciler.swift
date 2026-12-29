@@ -19,14 +19,19 @@ public enum ChatMessageReconciler: Sendable {
         case clear
     }
 
+    public static func normalizedRunId(_ raw: String?) -> String? {
+        guard let id = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return nil }
+        return id
+    }
+
     /// The server pushes `stream_snapshot` right after `active_run_snapshot` on every (re)connect, but its
     /// snapshot map can outlive the run (e.g. `run_finished` whose runId no longer matched the server's
     /// projection). Restoring such a snapshot revived a finished conversation as "正在思考与生成回复…"
     /// until the next reconnect or the 30-minute server-side expiry. Only restore a run the server has just
     /// reported live: its runId must be the active run; without a runId the runner must be running.
     public static func shouldRestoreStreamSnapshot(runId: String?, activeRunId: String?, runnerState: String?) -> Bool {
-        if let runId, !runId.isEmpty {
-            return activeRunId == runId
+        if let runId = normalizedRunId(runId) {
+            return normalizedRunId(activeRunId) == runId
         }
         return runnerState == "running"
     }
@@ -55,8 +60,8 @@ public enum ChatMessageReconciler: Sendable {
         if incoming.sourceKind == "scheduled_task_result" {
             return false
         }
-        if let sRun = synthetic.deliveryRunId, !sRun.isEmpty,
-           let iRun = incoming.deliveryRunId, !iRun.isEmpty,
+        if let sRun = normalizedRunId(synthetic.deliveryRunId),
+           let iRun = normalizedRunId(incoming.deliveryRunId),
            sRun != iRun {
             return false
         }
@@ -77,11 +82,11 @@ public enum ChatMessageReconciler: Sendable {
         activeLiveWorkflowRuns: [WorkflowRunSnapshot]
     ) -> Bool {
         guard Self.canReplaceSyntheticReply(synthetic: synthetic, incoming: incoming) else { return false }
-        if let activeLiveRunId, !activeLiveRunId.isEmpty,
-           let incomingRunId = incoming.deliveryRunId, !incomingRunId.isEmpty,
-           incomingRunId == activeLiveRunId {
-            if synthetic.deliveryRunId == activeLiveRunId { return true }
-            if (synthetic.deliveryRunId?.isEmpty ?? true),
+        let activeLiveRunId = normalizedRunId(activeLiveRunId)
+        let syntheticRunId = normalizedRunId(synthetic.deliveryRunId)
+        if let activeLiveRunId, normalizedRunId(incoming.deliveryRunId) == activeLiveRunId {
+            if syntheticRunId == activeLiveRunId { return true }
+            if syntheticRunId == nil,
                let incomingRuns = incoming.workflowRuns, !incomingRuns.isEmpty,
                let syntheticRuns = synthetic.workflowRuns, !syntheticRuns.isEmpty,
                HCWorkflowProjection.hasCompatibleWorkflowMatch(syntheticRuns, incomingRuns) {
@@ -92,7 +97,7 @@ public enum ChatMessageReconciler: Sendable {
         if !activeLiveWorkflowRuns.isEmpty,
            let incomingRuns = incoming.workflowRuns, !incomingRuns.isEmpty,
            HCWorkflowProjection.hasCompatibleWorkflowMatch(activeLiveWorkflowRuns, incomingRuns) {
-            let matchesActiveRun = (activeLiveRunId?.isEmpty == false) && synthetic.deliveryRunId == activeLiveRunId
+            let matchesActiveRun = activeLiveRunId != nil && syntheticRunId == activeLiveRunId
             let matchesWorkflow = synthetic.workflowRuns.map { HCWorkflowProjection.hasCompatibleWorkflowMatch($0, incomingRuns) } ?? false
             return matchesActiveRun || matchesWorkflow
         }
@@ -123,8 +128,8 @@ public enum ChatMessageReconciler: Sendable {
         // 1. Exact identity match by deliveryRunId or turnId.
         if let exactIdentityIdx = candidateIndices.last(where: { idx in
             guard canReplace(list[idx], incoming) else { return false }
-            if let lhsRun = list[idx].deliveryRunId, !lhsRun.isEmpty,
-               let rhsRun = incoming.deliveryRunId, !rhsRun.isEmpty,
+            if let lhsRun = normalizedRunId(list[idx].deliveryRunId),
+               let rhsRun = normalizedRunId(incoming.deliveryRunId),
                lhsRun == rhsRun {
                 return true
             }
@@ -193,8 +198,8 @@ public enum ChatMessageReconciler: Sendable {
     }
 
     public static func messagesRepresentSameAssistantReply(_ lhs: ChatMessage, _ rhs: ChatMessage) -> Bool {
-        if let lhsRun = lhs.deliveryRunId, !lhsRun.isEmpty,
-           let rhsRun = rhs.deliveryRunId, !rhsRun.isEmpty {
+        if let lhsRun = normalizedRunId(lhs.deliveryRunId),
+           let rhsRun = normalizedRunId(rhs.deliveryRunId) {
             return lhsRun == rhsRun
         }
         if let lhsTurn = lhs.turnId, !lhsTurn.isEmpty, lhsTurn == rhs.turnId {
@@ -282,11 +287,29 @@ public enum ChatMessageReconciler: Sendable {
         public let settlesActiveRun: Bool
     }
 
-    public static func activeRunSettlement(for message: ChatMessage, activeRunId: String?) -> ActiveRunSettlement {
+    public static func activeRunSettlement(
+        for message: ChatMessage,
+        activeRunId: String?,
+        hasActiveTurn: Bool? = nil,
+        allowUntaggedMatch: Bool = true
+    ) -> ActiveRunSettlement {
         let terminal = isTerminalAssistantSourceKind(message.sourceKind)
         let scheduled = message.sourceKind == "scheduled_task_result"
-        let matches = activeRunId == nil || message.deliveryRunId == nil
-            || message.deliveryRunId?.isEmpty == true || activeRunId == message.deliveryRunId
+        let active = normalizedRunId(activeRunId)
+        let incoming = normalizedRunId(message.deliveryRunId)
+        let isLiveTurn = hasActiveTurn ?? (active != nil)
+        let matches: Bool
+        if let active {
+            if let incoming {
+                matches = incoming == active
+            } else {
+                matches = allowUntaggedMatch
+            }
+        } else if isLiveTurn {
+            matches = incoming != nil || allowUntaggedMatch
+        } else {
+            matches = true
+        }
         return ActiveRunSettlement(
             finishesReply: terminal, isScheduledResult: scheduled, matchesCurrentRun: matches,
             settlesActiveRun: terminal && !scheduled && matches
@@ -454,7 +477,8 @@ public enum ChatMessageReconciler: Sendable {
         fallbackSyntheticId: String? = nil, now: Date = Date()
     ) -> AgentReplyReconciliationResult {
         var list = existing
-        let syntheticId = runId.flatMap { $0.isEmpty ? nil : "reply-\($0)" } ?? fallbackSyntheticId ?? "reply-\(UUID().uuidString)"
+        let runId = normalizedRunId(runId)
+        let syntheticId = runId.map { "reply-\($0)" } ?? fallbackSyntheticId ?? "reply-\(UUID().uuidString)"
         let syntheticTimestamp = Self.monotonicTimestamp(after: list.map(\.displayTimestamp).filter { !$0.isEmpty }.max(), now: now)
         let synthetic = ChatMessage(
             id: syntheticId,
@@ -464,15 +488,13 @@ public enum ChatMessageReconciler: Sendable {
             content: text,
             timestamp: syntheticTimestamp,
             isFromMe: true,
-            turnId: runId,
             deliveryRunId: runId,
             steps: steps,
             workflowRuns: workflowRuns
         )
 
-        // Ranked persisted-row search (covering both unmatchedAssistantMessageId and REST-first
-        // persisted tail rows): exact deliveryRunId/turnId matches ALWAYS outrank weaker unique
-        // workflow or content matches so an unmatched hint cannot override an exact execution match.
+        // A synthetic reply knows the execution ID only. A persisted turnId identifies
+        // the input turn and cannot establish ownership, even if its value equals runId.
         let lastUserIndex = list.lastIndex(where: { !$0.isFromMe }) ?? -1
         var candidateIndices: [Int] = []
         var seenIndices: Set<Int> = []
@@ -490,12 +512,7 @@ public enum ChatMessageReconciler: Sendable {
             candidateIndices.append(idx)
         }
         let matchedPersistedIndex: Int? = {
-            if let sRun = synthetic.deliveryRunId, !sRun.isEmpty,
-               let idx = candidateIndices.last(where: { list[$0].deliveryRunId == sRun }) {
-                return idx
-            }
-            if let sTurn = synthetic.turnId, !sTurn.isEmpty,
-               let idx = candidateIndices.last(where: { list[$0].turnId == sTurn }) {
+            if let runId, let idx = candidateIndices.last(where: { normalizedRunId(list[$0].deliveryRunId) == runId }) {
                 return idx
             }
             if let sRuns = synthetic.workflowRuns, !sRuns.isEmpty {
