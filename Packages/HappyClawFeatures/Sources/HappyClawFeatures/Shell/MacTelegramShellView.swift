@@ -44,7 +44,9 @@ struct MacTelegramShellView: View {
         let value = UserDefaults.standard.double(forKey: HCMacSidebarWidthPolicy.storageKey)
         return value > 0 ? value : Double(HCMacSidebarWidthPolicy.defaultWidth)
     }()
-    @State private var sidebarSearchText: String = ""
+    @State private var history: HCSectionKeepAlivePolicy?
+    // Filtering one section must not change another mounted list's scroll range.
+    @State private var queries: [AppTab: String] = [:]
     @State private var showWorkspaceDirectoryMode = false
     @State private var activeFeedScope: SessionFeed.Scope = .all
     @State private var selectedAgentId: String?
@@ -64,15 +66,16 @@ struct MacTelegramShellView: View {
     }
 
     private var activeTab: AppTab {
-        scene.selectedTab == .workspaces ? .chat : scene.selectedTab
+        HCShellChromePolicy.section(for: scene.selectedTab)
     }
 
     var body: some View {
+        let policy = HCSectionKeepAlivePolicy(selected: activeTab, previous: history)
         NavigationSplitView(columnVisibility: $splitVisibility) {
             VStack(spacing: 0) {
                 MacSidebarHeaderView(
                     activeTab: activeTab,
-                    searchText: $sidebarSearchText,
+                    searchText: searchText(for: activeTab),
                     feedScope: $activeFeedScope,
                     directoryMode: $showWorkspaceDirectoryMode,
                     onNewSession: {
@@ -80,8 +83,8 @@ struct MacTelegramShellView: View {
                     }
                 )
 
-                Group {
-                    switch activeTab {
+                HCSectionStack(policy: policy) { tab in
+                    switch tab {
                     case .chat, .workspaces:
                         macWorkspacesSidebarList
                     case .agents:
@@ -89,7 +92,7 @@ struct MacTelegramShellView: View {
                     case .automations:
                         macAutomationsSidebarList
                     case .platform:
-                        MacSettingsSidebarView(searchText: sidebarSearchText)
+                        MacSettingsSidebarView(searchText: queries[.platform] ?? "")
                     }
                 }
                 .transition(.opacity)
@@ -113,9 +116,14 @@ struct MacTelegramShellView: View {
                 max: HCMacSidebarWidthPolicy.max
             )
         } detail: {
-            detailCanvas
+            // Keep-alive is scoped to the sidebar column above: in macOS NavigationSplitView,
+            // hidden views in a shared detail ZStack still propagate .toolbar, .navigationTitle,
+            // .navigationSubtitle, and .toolbarTitleMenu into the single window toolbar.
+            // Detail state (session, scroll anchor, draft, selections, platformPath) lives on SceneSession / shell state.
+            detailCanvas(for: activeTab)
         }
         .navigationSplitViewStyle(.balanced)
+        .trackSectionHistory(policy, history: $history)
         .sheet(item: $workspaceForIconPicker) { workspace in
             if let account = scene.accountSession, workspace.readOnly != true {
                 WorkspaceIconPickerSheet(workspace: workspace, account: account)
@@ -207,8 +215,12 @@ struct MacTelegramShellView: View {
         }
     }
 
-    private var trimmedQuery: String {
-        sidebarSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    private func searchText(for tab: AppTab) -> Binding<String> {
+        Binding(get: { queries[tab] ?? "" }, set: { queries[tab] = $0 })
+    }
+
+    private func trimmedQuery(for tab: AppTab) -> String {
+        (queries[tab] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     private var macActiveTargetWorkspace: WorkspaceGroup? {
@@ -223,7 +235,7 @@ struct MacTelegramShellView: View {
         VStack(spacing: 0) {
             if showWorkspaceDirectoryMode {
                 MacWorkspaceDirectory(
-                    query: trimmedQuery,
+                    query: trimmedQuery(for: .chat),
                     onSetIcon: { workspaceForIconPicker = $0 },
                     onRename: { workspace in
                         workspaceRenameDraft = workspace.name
@@ -235,7 +247,7 @@ struct MacTelegramShellView: View {
             } else {
                 MacMinimalSessionFeedView(
                     scene: scene,
-                    searchText: $sidebarSearchText,
+                    searchText: searchText(for: .chat),
                     activeScope: $activeFeedScope,
                     onRenameSession: { workspaceJid, session in
                         sessionRenameDraft = session.name
@@ -340,7 +352,7 @@ struct MacTelegramShellView: View {
     private var agentAccount: AccountSession? { scene.accountSession.flatMap { $0.isClosed ? nil : $0 } }
 
     private var filteredAgents: [AgentProfile] {
-        agentAccount?.agentDirectory.filteredProfiles(matching: trimmedQuery, includeModelSummary: false) ?? []
+        agentAccount?.agentDirectory.filteredProfiles(matching: trimmedQuery(for: .agents), includeModelSummary: false) ?? []
     }
 
     private var resolvedSelectedAgent: AgentProfile? {
@@ -396,6 +408,7 @@ struct MacTelegramShellView: View {
 
     private var filteredAutomations: [AutomationItem] {
         let items = scene.accountSession?.automationsStore.items ?? []
+        let trimmedQuery = self.trimmedQuery(for: .automations)
         guard !trimmedQuery.isEmpty else { return items }
         return items.filter {
             $0.name.lowercased().contains(trimmedQuery)
@@ -490,8 +503,8 @@ struct MacTelegramShellView: View {
     // MARK: - Detail Canvas
 
     @ViewBuilder
-    private var detailCanvas: some View {
-        switch activeTab {
+    private func detailCanvas(for tab: AppTab) -> some View {
+        switch tab {
         case .chat, .workspaces:
             ChatFeatureView()
         case .agents:
@@ -505,6 +518,7 @@ struct MacTelegramShellView: View {
             }
         case .automations:
             NavigationStack {
+                let trimmedQuery = self.trimmedQuery(for: .automations)
                 if let item = resolvedSelectedAutomation, let account = scene.accountSession {
                     AutomationDetailView(original: item, account: account)
                 } else if !trimmedQuery.isEmpty {

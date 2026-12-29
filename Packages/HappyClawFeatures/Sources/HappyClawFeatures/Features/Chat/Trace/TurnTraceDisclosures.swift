@@ -45,9 +45,9 @@ struct MessageTurnTraceDisclosure: View {
         store.didFailTurnTrace(for: message, sessionKey: traceSessionKey)
     }
 
-    private var resolvedSteps: [StreamingStep] {
+    private func steps(for trace: TurnTraceData?) -> [StreamingStep] {
         let rawSteps: [StreamingStep]
-        if let trace = remoteTrace {
+        if let trace {
             let traceSteps = trace.resolvedSteps
             rawSteps = traceSteps.isEmpty ? (message.steps ?? []) : traceSteps
         } else {
@@ -62,16 +62,16 @@ struct MessageTurnTraceDisclosure: View {
         )
     }
 
-    private var traceSummary: HCToolTraceSummaryPolicy.Summary {
-        HCToolTraceSummaryPolicy.summarize(
+    var body: some View {
+        // Keep the collapsed label and pill geometry independent of prefetch completion.
+        let trace = isExpanded ? remoteTrace : nil
+        let resolvedSteps = steps(for: trace)
+        let showProgress = isExpanded && isLoading
+        let summary = HCToolTraceSummaryPolicy.summarize(
             steps: resolvedSteps,
-            thinkingDurationMs: remoteTrace?.thinkingDurationMs,
+            thinkingDurationMs: trace?.thinkingDurationMs,
             isStreaming: false
         )
-    }
-
-    var body: some View {
-        let summary = traceSummary
         let isCompactCollapsed = summary.isCompactPill && !isExpanded
 
         VStack(alignment: .leading, spacing: 0) {
@@ -85,7 +85,7 @@ struct MessageTurnTraceDisclosure: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    if isLoading {
+                    if showProgress {
                         ProgressView()
                             .controlSize(.mini)
                     } else {
@@ -94,7 +94,7 @@ struct MessageTurnTraceDisclosure: View {
                             .foregroundStyle(palette.accent)
                             .frame(width: 14, height: 14)
                     }
-                    Text(isLoading ? "正在加载思考过程…" : summary.label)
+                    Text(showProgress ? "正在加载思考过程…" : summary.label)
                         .font(ChatTraceStyle.caption.weight(.medium).monospacedDigit())
                         .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
@@ -114,7 +114,7 @@ struct MessageTurnTraceDisclosure: View {
             .buttonStyle(.plain)
 
             if isExpanded {
-                if isLoading && resolvedSteps.isEmpty {
+                if showProgress && resolvedSteps.isEmpty {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text("正在读取历史推理与工具轨迹…")
@@ -122,7 +122,7 @@ struct MessageTurnTraceDisclosure: View {
                             .foregroundStyle(palette.textMuted)
                     }
                     .padding(.top, 2)
-                } else if didFail && resolvedSteps.isEmpty {
+                } else if didFail {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle")
                             .font(ChatTraceStyle.caption2)
@@ -146,7 +146,8 @@ struct MessageTurnTraceDisclosure: View {
                         .font(ChatTraceStyle.caption2)
                         .foregroundStyle(palette.textMuted)
                         .padding(.top, 2)
-                } else {
+                }
+                if !resolvedSteps.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(resolvedSteps) { step in
                             Button { detailStep = step } label: { stepRow(step) }

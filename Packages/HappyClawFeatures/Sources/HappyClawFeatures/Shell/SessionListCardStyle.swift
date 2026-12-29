@@ -58,10 +58,7 @@ struct SessionStatusFilterBar: View {
                     chip(filter)
                 }
             }
-            .padding(.horizontal, 6)
         }
-        .background(palette.groupedCard)
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         // The list's horizontal content margin (SessionCardMetrics.sideMargin) lines this up with the cards.
         .accessibilityIdentifier("chat-list-filter-bar")
     }
@@ -93,7 +90,9 @@ struct SessionStatusFilterBar: View {
             onSelect(filter)
         } label: {
             HStack(spacing: 6) {
-                Circle().fill(dotColor(filter)).frame(width: dotSize, height: dotSize)
+                if filter != .all {
+                    Circle().fill(dotColor(filter)).frame(width: dotSize, height: dotSize)
+                }
                 Text(filter.title)
                     .font(.footnote.weight(isSelected ? .semibold : .medium))
                     .foregroundStyle(palette.textPrimary)

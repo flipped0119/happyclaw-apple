@@ -31,6 +31,9 @@ struct PlatformHubView: View {
                     hubCompactList
                         .navigationDestination(for: PlatformDestination.self) { destination in
                             destinationView(for: destination)
+                                #if canImport(UIKit)
+                                .toolbar(.hidden, for: .tabBar)
+                                #endif
                         }
                 }
             } else {
@@ -70,7 +73,7 @@ struct PlatformHubView: View {
         List {
             Section {
                 NavigationLink(value: PlatformDestination.inbox) { inboxRow }
-                    .listRowBackground(palette.surface)
+                    .listRowBackground(palette.groupedCard)
             }
             overviewErrors
             if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -78,7 +81,7 @@ struct PlatformHubView: View {
                     NavigationLink(value: PlatformDestination.settings) {
                         accountHeaderRow
                     }
-                    .listRowBackground(palette.surface)
+                    .listRowBackground(palette.groupedCard)
                 }
             }
 
@@ -90,7 +93,7 @@ struct PlatformHubView: View {
                             NavigationLink(value: entry.destination) {
                                 featureRow(entry: entry)
                             }
-                            .listRowBackground(palette.surface)
+                            .listRowBackground(palette.groupedCard)
                         }
                     }
                 }

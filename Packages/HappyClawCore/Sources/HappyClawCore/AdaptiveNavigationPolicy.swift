@@ -3,7 +3,9 @@ import Foundation
 /// Pure bidirectional navigation state transitions across compact (iPhone / folded iPhone Duo 5.4")
 /// and regular (iPad / unfolded iPhone Duo 7.6" / macOS) size classes.
 /// Extracted as pure functions so fold/unfold continuity is 100% unit-tested without UI flakiness.
-public enum HCAdaptiveNavigationPolicy {
+public enum HCAdaptiveNavigationPolicy: Equatable, Sendable {
+    public static func == (lhs: Self, rhs: Self) -> Bool { switch lhs {} }
+
     public struct ChatRouteKey: Hashable, Sendable {
         public let workspaceJid: String
         public let sessionId: String
@@ -67,6 +69,30 @@ public enum HCAdaptiveNavigationPolicy {
         /// The pending inbox opened from the conversation list; it stays on the chat stack so
         /// back returns to the conversation list and the tab never changes.
         case inbox
+    }
+
+    /// Scene selection and inbox presentation survive both layouts. A rotation
+    /// within regular width must not replay a push or dismiss the inspector.
+    public static func transitionChatPresentation(
+        fromRegular: Bool,
+        toRegular: Bool,
+        compactPath: [CompactChatStackRoute],
+        activeRoute: ChatRouteKey?,
+        inboxPresented: Bool,
+        inspectorPresented: Bool
+    ) -> (compactPath: [CompactChatStackRoute], inspectorPresented: Bool) {
+        guard fromRegular != toRegular else { return (compactPath, inspectorPresented) }
+        let sessions = transitionCompactChatPath(
+            fromRegular: fromRegular,
+            toRegular: toRegular,
+            currentPath: sessionRoutes(in: compactPath),
+            activeRoute: activeRoute
+        )
+        let path = compactChatPath(
+            sessions.map(CompactChatStackRoute.session),
+            inboxPresented: !toRegular && inboxPresented
+        )
+        return (path, toRegular && inspectorPresented)
     }
 
     /// Applies the chat-inbox presentation flag to the compact chat stack.

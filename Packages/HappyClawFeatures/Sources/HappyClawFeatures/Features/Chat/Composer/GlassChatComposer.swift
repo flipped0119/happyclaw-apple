@@ -23,6 +23,7 @@ struct GlassChatComposer: View {
     @Environment(\.hcPalette) var palette
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
+    @Environment(\.hcIsSectionActive) private var isSectionActive
     #if canImport(UIKit)
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     #endif
@@ -662,6 +663,12 @@ struct GlassChatComposer: View {
             maxSelectionCount: remainingImageSlots,
             matching: .images
         )
+        .onChange(of: isSectionActive) { _, active in
+            if !active {
+                releasePostSendCardHold()
+                voiceDictation.cancel()
+            }
+        }
         .onDisappear {
             releasePostSendCardHold()
             voiceDictation.cancel()

@@ -19,58 +19,60 @@ enum TurnTraceAndFollowUpsCoordinator {
         store: AppStore
     ) async {
         let scope = store.taskScope
-        guard let turnId = message.turnId, !turnId.isEmpty else { return }
+        guard scope.isActive, let turnId = message.turnId, !turnId.isEmpty else { return }
         let chatJid = resolvedTraceChatJid(for: message, sessionKey: sessionKey, store: store)
         guard !chatJid.isEmpty else { return }
         let cacheKey = store.turnTraceCacheKey(chatJid: chatJid, turnId: turnId)
         let sessionEpoch = store.sessionPaging.sessionIdentityEpochByKey[chatJid] ?? 0
 
         if !force, store.turnTracesByKey[cacheKey] != nil { return }
-        if let existing = store.turnTraceInFlightTasks[cacheKey] {
+
+        // One shared task owns the loading flag until completion. An explicit caller
+        // promotes even a background request, and no waiter writes state after awaiting.
+        @MainActor func waitForTrace(_ task: Task<TurnTraceData?, Never>) async {
             if !isPrefetch {
+                store.turnTraceLoadingKeys.insert(cacheKey)
                 store.turnTraceFailedKeys.remove(cacheKey)
             }
-            let trace = await existing.task.value
-            guard scope.isActive,
-                  (store.sessionPaging.sessionIdentityEpochByKey[chatJid] ?? 0) == sessionEpoch else { return }
-            if trace == nil, !isPrefetch, store.turnTracesByKey[cacheKey] == nil {
-                store.turnTraceFailedKeys.insert(cacheKey)
-            }
+            _ = await task.value
+        }
+
+        if let existing = store.turnTraceInFlightTasks[cacheKey] {
+            await waitForTrace(existing.task)
             return
         }
 
         guard let client = store.apiClient else { return }
-        store.turnTraceLoadingKeys.insert(cacheKey)
-        if !isPrefetch {
-            store.turnTraceFailedKeys.remove(cacheKey)
-        }
-
         let taskId = UUID()
         let task = Task<TurnTraceData?, Never> { [weak store] in
             defer {
                 if let store, !scope.isClosed, store.turnTraceInFlightTasks[cacheKey]?.id == taskId {
-                    store.turnTraceLoadingKeys.remove(cacheKey)
+                    if store.turnTraceLoadingKeys.contains(cacheKey) {
+                        store.turnTraceLoadingKeys.remove(cacheKey)
+                    }
                     store.turnTraceInFlightTasks.removeValue(forKey: cacheKey)
                 }
             }
             do {
                 let trace = try await client.fetchTurnTrace(chatJid: chatJid, turnId: turnId)
-                guard let store, scope.isActive, !Task.isCancelled,
+                guard let store, scope.isActive,
+                      store.turnTraceInFlightTasks[cacheKey]?.id == taskId,
                       (store.sessionPaging.sessionIdentityEpochByKey[chatJid] ?? 0) == sessionEpoch else { return nil }
                 store.turnTracesByKey[cacheKey] = trace
                 store.turnTraceFailedKeys.remove(cacheKey)
                 return trace
             } catch {
-                guard let store, scope.isActive, !Task.isCancelled,
+                guard let store, scope.isActive,
+                      store.turnTraceInFlightTasks[cacheKey]?.id == taskId,
                       (store.sessionPaging.sessionIdentityEpochByKey[chatJid] ?? 0) == sessionEpoch else { return nil }
-                if !isPrefetch {
+                if store.turnTraceLoadingKeys.contains(cacheKey) {
                     store.turnTraceFailedKeys.insert(cacheKey)
                 }
                 return nil
             }
         }
         store.turnTraceInFlightTasks[cacheKey] = (id: taskId, task: task)
-        _ = await task.value
+        await waitForTrace(task)
     }
 
     /// Quietly pre-warms turn traces for the latest few assistant messages after session hydration so
@@ -87,7 +89,9 @@ enum TurnTraceAndFollowUpsCoordinator {
                     return false
                 }
                 let cacheKey = store.turnTraceCacheKey(chatJid: sessionKey, turnId: turnId)
-                return store.turnTracesByKey[cacheKey] == nil && !store.turnTraceLoadingKeys.contains(cacheKey)
+                return store.turnTracesByKey[cacheKey] == nil
+                    && store.turnTraceInFlightTasks[cacheKey] == nil
+                    && !store.turnTraceLoadingKeys.contains(cacheKey)
             }
             .suffix(limit)
             .reversed()

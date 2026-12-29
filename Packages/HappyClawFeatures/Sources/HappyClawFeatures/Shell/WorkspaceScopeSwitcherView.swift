@@ -49,7 +49,7 @@ struct WorkspaceScopeTrigger<Label: View>: View {
     var body: some View {
         let attention = hasAttention
         let title = scope == nil ? "工作区" : feed.scopeTitle
-        let trigger = Button {
+        Button {
             HCHaptics.selection()
             showWorkspaceScopeSwitcher = true
         } label: {
@@ -57,21 +57,14 @@ struct WorkspaceScopeTrigger<Label: View>: View {
         }
         .accessibilityLabel("切换工作区，当前\(title)\(attention ? "，其他工作区有待处理、未读或运行中的会话" : "")")
         .accessibilityIdentifier("chat-list-scope-menu")
-
-        if usePopover {
-            trigger.popover(isPresented: $showWorkspaceScopeSwitcher, arrowEdge: .top) {
-                switcher
-                    .frame(width: 360, height: 520)
-                    .presentationCompactAdaptation(.popover)
-                    .presentationBackground(palette.surface)
-            }
-        } else {
-            trigger.sheet(isPresented: $showWorkspaceScopeSwitcher) {
-                switcher
-                    .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.visible)
-                    .presentationBackground(palette.groupedBackground)
-            }
+        .hcLockedPopoverOrSheet(
+            isPresented: $showWorkspaceScopeSwitcher,
+            prefersPopover: usePopover,
+            popoverWidth: 360,
+            popoverHeight: 520,
+            popoverBackground: palette.groupedBackground
+        ) {
+            switcher
         }
     }
 
@@ -97,6 +90,7 @@ struct WorkspaceScopeTrigger<Label: View>: View {
 
 struct WorkspaceScopeSwitcherView: View {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var archivedExpanded = false
     let store: AppStore
@@ -109,6 +103,29 @@ struct WorkspaceScopeSwitcherView: View {
     let choose: (WorkspaceScopeAction) -> Void
 
     var body: some View {
+        NavigationStack {
+            scopeContent
+                .navigationTitle("切换工作区")
+                #if canImport(UIKit)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .toolbar {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        Button("新建工作区", systemImage: "folder.badge.plus") {
+                            choose(.toolbar(.newWorkspace))
+                        }
+                        .labelStyle(.iconOnly)
+                        .accessibilityIdentifier("chat-list-scope-new-workspace")
+                        Button("完成") { dismiss() }
+                            .accessibilityIdentifier("chat-list-scope-done")
+                    }
+                }
+        }
+        .accessibilityIdentifier("chat-list-scope-switcher")
+    }
+
+    @ViewBuilder
+    private var scopeContent: some View {
         let projection = HCWorkspaceScopeSwitcherProjection(
             candidates: store.workspaces.compactMap { sidebar.candidates[$0.jid] }, query: query
         )
@@ -126,13 +143,12 @@ struct WorkspaceScopeSwitcherView: View {
                         }
                     }
                     .accessibilityIdentifier("chat-list-scope-all")
-                    .listRowBackground(Color.clear)
+                    .listRowBackground(palette.groupedCard)
                 }
                 if !projection.attention.isEmpty {
                     Section("进行中 / 待处理") {
                         ForEach(projection.attention.items) { item in
-                            row(item.workspace)
-                                .accessibilityIdentifier("chat-list-attention-\(item.id)")
+                            row(item.workspace, identifier: "chat-list-attention-\(item.id)")
                         }
                     }
                 }
@@ -151,7 +167,7 @@ struct WorkspaceScopeSwitcherView: View {
                             }
                             .hcFont(.meta)
                             .foregroundStyle(palette.accent)
-                            .listRowBackground(Color.clear)
+                            .listRowBackground(palette.groupedCard)
                         }
                     }
                 }
@@ -164,7 +180,7 @@ struct WorkspaceScopeSwitcherView: View {
                                 archivedExpanded.toggle()
                             }
                             .hcFont(.meta)
-                            .listRowBackground(Color.clear)
+                            .listRowBackground(palette.groupedCard)
                         }
                         if archivedExpanded || projection.isSearching {
                             ForEach(projection.archived) { workspace in
@@ -177,16 +193,21 @@ struct WorkspaceScopeSwitcherView: View {
                 }
                 if projection.isSearching && projection.groups.isEmpty && projection.archived.isEmpty {
                     Text("没有匹配的工作区").hcFont(.meta).foregroundStyle(palette.textSecondary)
-                        .listRowBackground(Color.clear)
+                        .listRowBackground(palette.groupedCard)
                 }
             }
-            .listStyle(.plain)
+            #if canImport(UIKit)
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(14)
+            #else
+            .listStyle(.inset)
+            #endif
             .buttonStyle(.plain)
             .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.interactively)
-            Divider()
             ScopeFooter(directory: scope == nil, extras: extraActions, choose: choose)
         }
+        .background(palette.groupedBackground)
         // Session totals include workers and automation runs. Count actual conversations as pages arrive.
         .task { await store.loadAllSessionPages() }
     }
@@ -196,7 +217,7 @@ struct WorkspaceScopeSwitcherView: View {
         return nil
     }
 
-    private func row(_ ws: WorkspaceGroup) -> some View {
+    private func row(_ ws: WorkspaceGroup, identifier: String? = nil) -> some View {
         let prefs = account?.workspaceSidebarPrefs
         return Button { choose(.select(.workspace(ws.jid))) } label: {
             ScopeRowLabel(
@@ -207,10 +228,11 @@ struct WorkspaceScopeSwitcherView: View {
                     workspace: ws, showsAgentAvatar: sidebar.avatarJids.contains(ws.jid),
                     customIcon: prefs?.customIcon(for: ws.jid)
                 )
+                .scopeGlyph(palette: palette)
             }
         }
-        .accessibilityIdentifier("chat-list-scope-\(ws.jid)")
-        .listRowBackground(Color.clear)
+        .accessibilityIdentifier(identifier ?? "chat-list-scope-\(ws.jid)")
+        .listRowBackground(palette.groupedCard)
         .contextMenu {
             if let account {
                 if ws.readOnly != true {
@@ -254,10 +276,10 @@ private struct ScopeSearchField: View {
         }
         .padding(.horizontal, 12)
         .frame(minHeight: 44)
-        .background(palette.elevated, in: RoundedRectangle(cornerRadius: 12))
+        .background(palette.groupedCard, in: RoundedRectangle(cornerRadius: 12))
         .padding(.horizontal, 16)
-        .padding(.top, 20)
-        .padding(.bottom, 8)
+        .padding(.top, 8)
+        .padding(.bottom, 2)
     }
 }
 
@@ -290,11 +312,12 @@ private struct ScopeRowLabel<Glyph: View>: View {
                     .foregroundStyle(palette.textSecondary)
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(palette.elevated, in: Capsule())
-                Image(systemName: "checkmark")
-                    .hcFont(.meta, weight: .bold)
-                    .foregroundStyle(palette.accent)
-                    .opacity(selected ? 1 : 0)
-                    .accessibilityHidden(true)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .hcFont(.meta, weight: .bold)
+                        .foregroundStyle(palette.accent)
+                        .accessibilityHidden(true)
+                }
             }
             .fixedSize()
             .layoutPriority(1)
@@ -315,6 +338,7 @@ private struct ScopeFooter: View {
             Button(directory ? "平铺显示对话" : "按工作区分组", systemImage: directory ? "list.bullet" : "list.bullet.indent") {
                 choose(.toolbar(.layoutToggle))
             }
+            .accessibilityIdentifier("chat-list-scope-layout-toggle")
             Spacer(minLength: 0)
             if !extras.isEmpty {
                 Menu("更多操作", systemImage: "ellipsis.circle") {
@@ -324,10 +348,10 @@ private struct ScopeFooter: View {
                 }
                 .labelStyle(.iconOnly)
             }
-            Button("新建工作区", systemImage: "folder.badge.plus") { choose(.toolbar(.newWorkspace)) }
         }
         .hcFont(.meta, weight: .medium)
-        .frame(minHeight: 52)
-        .padding(.horizontal, 16)
+        .frame(minHeight: 44)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 4)
     }
 }

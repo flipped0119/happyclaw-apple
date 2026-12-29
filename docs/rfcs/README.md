@@ -28,3 +28,6 @@
 | RFC-0003 | [`0003-ios-fluidity-and-hig-polish.md`](0003-ios-fluidity-and-hig-polish.md) | iOS 120Hz 流畅度、交互丝滑度、Apple HIG 对齐与性能自动化守卫 |
 | RFC-0004 | 在途（`docs/rfc-0004-workflow-transfer-delta`） | Workflow 实时流式展示、二进制分片传输与增量同步协议 |
 | RFC-0005 | [`0005-package-modularization-and-native-xcodeproj.md`](0005-package-modularization-and-native-xcodeproj.md)（`#319`） | 深化本地 Swift Packages 模块拆分与原生 Xcode Synchronized Folders 工程化 |
+| RFC-0006 | 在途（`docs/rfc-0006-prod-parity-and-ux`，`#323`） | 对齐上游与 `prod` 最新能力（v96 图标同步、Worker 引导/MCP、RFC-0004 提速）与 Persona/Alma 体验优化 |
+| RFC-0007 | [`0007-alma-visual-dark-theme-and-trace-stability.md`](0007-alma-visual-dark-theme-and-trace-stability.md)（`#345`） | 对标 Alma 视觉美学与体验重构：护眼深色色板、外观去反相、无闪烁思考预取、会话列表与工作区切换器精炼 |
+| RFC-0008 | [`0008-multiform-ipad-duo-mac-adaptation.md`](0008-multiform-ipad-duo-mac-adaptation.md)（`#349`） | 多形态适配升级：iPad 侧栏释放与 Tab 保活、iPhone Duo 折合连续性、宽屏锁定 Sheet（对标 Alma） |

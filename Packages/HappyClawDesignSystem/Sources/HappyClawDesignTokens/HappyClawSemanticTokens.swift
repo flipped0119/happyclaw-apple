@@ -73,7 +73,7 @@ public extension HappyClawColorTokens {
 
     /// Tinted background behind a status label or badge.
     func statusSoft(_ status: HappyClawRunStatus) -> RGBColorToken {
-        self.status(status).withAlpha(isDark ? 0.20 : 0.13)
+        self.status(status).withAlpha(isDark ? 0.15 : 0.13)
     }
 
     // MARK: Tags
@@ -98,8 +98,8 @@ public enum HappyClawWorkspaceColor {
     ].map { RGBColorToken(hex: $0) }
 
     public static let dark: [RGBColorToken] = [
-        "#C8643A", "#3D7FC4", "#2F8A63", "#8A5DCC",
-        "#C2477A", "#13848F", "#97761A", "#667080",
+        "#D27D5C", "#6297D0", "#50A27E", "#A582DC",
+        "#D37699", "#46A0A7", "#AD8F4D", "#8A94A2",
     ].map { RGBColorToken(hex: $0) }
 
     public static let glyph = RGBColorToken(hex: "#FFFFFF")

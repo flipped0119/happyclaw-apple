@@ -4,6 +4,27 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
+/// The split column already provides the outer boundary. Keep the touch row's own
+/// 12/16pt insets, including room for the workspace badge and trailing status.
+struct SessionsSidebarStylePolicy: Equatable, Sendable {
+    enum ListStyle: Equatable, Sendable { case plain, insetGrouped }
+    enum RowBackground: Equatable, Sendable { case groupedBackground, groupedCard }
+
+    let isSidebarColumn: Bool
+    var listStyle: ListStyle { isSidebarColumn ? .plain : .insetGrouped }
+    var rowBackground: RowBackground { isSidebarColumn ? .groupedBackground : .groupedCard }
+    var sectionSpacing: CGFloat { isSidebarColumn ? 0 : SessionCardMetrics.sectionSpacing }
+    var leadingInset: CGFloat { isSidebarColumn ? 12 : 16 }
+    var filterBarHorizontalInset: CGFloat { isSidebarColumn ? leadingInset : 0 }
+    var directoryInsets: EdgeInsets? {
+        isSidebarColumn ? EdgeInsets(top: 6, leading: leadingInset, bottom: 6, trailing: 16) : nil
+    }
+
+    func sideMargin(isiPadOnMac: Bool, listWidth: CGFloat) -> CGFloat {
+        isSidebarColumn ? 0 : HCiPadOnMacChromePolicy.cardListSideMargin(isActive: isiPadOnMac, listWidth: listWidth)
+    }
+}
+
 /// Native sidebar listing Workspaces and Sessions inside `ChatWorkbenchView`'s `NavigationStack` /
 /// `NavigationSplitView`. Uses the shared incremental `SessionFeedModel` (Plan A v2 minimal rows,
 /// single-line title menu + inbox/new buttons, time sections, folded automation runs, and 5-from-end
@@ -34,7 +55,7 @@ struct SessionsListContentView: View {
 
     @State var feedModel: SessionFeedModel
     /// Alternate view (B): sessions grouped under their workspace. The flat inbox (A) is the default.
-    /// Kept in `SceneSession`: the section shell remounts this list on every section switch (#300).
+    /// Kept in `SceneSession`: a size-class transition can remount this list.
     var showWorkspaceDirectoryMode: Bool {
         get { scene.conversationListGroupedByWorkspace }
         nonmutating set { scene.conversationListGroupedByWorkspace = newValue }
@@ -73,7 +94,7 @@ struct SessionsListContentView: View {
         self._feedModel = State(initialValue: Self.feedModel(store: store, scene: scene))
     }
 
-    /// The window's feed model, reused across remounts (section switches, size-class changes) so
+    /// The window's feed model, reused across size-class changes so
     /// the list comes back as it was left; a new one for another account's store.
     static func feedModel(store: AppStore, scene: SceneSession) -> SessionFeedModel {
         if let kept = scene.conversationFeedModel, kept.store === store { return kept }
@@ -152,75 +173,69 @@ struct SessionsListContentView: View {
         )
     }
 
-    #if os(macOS)
+    var sidebarStyle: SessionsSidebarStylePolicy {
+        SessionsSidebarStylePolicy(isSidebarColumn: isSidebarColumn)
+    }
+
+    #if canImport(UIKit)
+    var directoryRowBackground: Color? { feedRowBackground }
+    var directoryChildIndent: CGFloat { 0 }
+    var feedRowBackground: Color {
+        sidebarStyle.rowBackground == .groupedCard ? palette.groupedCard : palette.groupedBackground
+    }
+    // The touch row, directory folding and toolbar actions are independent of the outer list style.
+    var usesCardFeed: Bool { true }
+    static var promotesPinned: Bool { true }
+    #else
     var directoryRowBackground: Color? { nil }
     var directoryChildIndent: CGFloat { 12 }
     var feedRowBackground: Color { palette.canvas }
-    /// iPhone / iPad draw the feed as grouped cards with status chips; the Mac sidebar stays dense.
     var usesCardFeed: Bool { false }
-    /// The Mac sidebar keeps pinned rows in their time section.
     static var promotesPinned: Bool { false }
+    #endif
 
     @ViewBuilder
     private var sidebarList: some View {
-        if showWorkspaceDirectoryMode {
-            List {
-                workspaceDirectorySections
-            }
-            .accessibilityIdentifier("sidebar-list")
-            .hcSidebarListStyle()
-        } else {
-            List {
-                minimalConversationSections
-            }
-            .accessibilityIdentifier("sidebar-list")
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .background(palette.canvas)
-            .tint(palette.accent)
-        }
-    }
-    #else
-    var directoryRowBackground: Color? { palette.groupedCard }
-    /// Rows sit inside their workspace card, so they need no indent under the header.
-    var directoryChildIndent: CGFloat { 0 }
-    var feedRowBackground: Color { palette.groupedCard }
-    var usesCardFeed: Bool { true }
-    /// The card feed lifts pinned conversations into their own section.
-    static var promotesPinned: Bool { true }
-
-    @ViewBuilder
-    private var sidebarList: some View {
-        // Keep a single persistent `List` on iOS/iPadOS across both feed and directory modes so
-        // UIKit's `UINavigationController` / `UISearchController` / `UIRefreshControl` stay bound
-        // to one `contentScrollView` and never overlap the navigation title or search bar.
-        List {
+        // Only the column layout can change the List style. Mode switches keep search and
+        // refresh attached to the same scroll view.
+        let style = sidebarStyle
+        let list = List {
+            #if canImport(UIKit)
+            if !feedModel.isSearching { cardControls }
+            #endif
             if showWorkspaceDirectoryMode {
                 workspaceDirectorySections
+                    .listRowInsets(style.directoryInsets)
             } else {
                 minimalConversationSections
             }
         }
         .accessibilityIdentifier("sidebar-list")
-        // Grouped canvas with inset cards: each section (置顶 / 今天 / a workspace) is one
-        // rounded card whose rows are split by inset separators.
-        .listStyle(.insetGrouped)
-        .listSectionSpacing(SessionCardMetrics.sectionSpacing)
         .scrollContentBackground(.hidden)
-        .contentMargins(
-            .horizontal,
-            HCiPadOnMacChromePolicy.cardListSideMargin(isActive: HCiPadOnMacChromePolicy.isActive, listWidth: listWidth),
-            for: .scrollContent
-        )
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            guard let width = HCMarkdownTablePolicy.sanitizedWidth(width) else { return }
-            listWidth = width
-        }
-        .hcSoftScrollEdge()
-        .background(palette.groupedBackground)
         .tint(palette.accent)
+
+        #if canImport(UIKit)
+        let styled = list
+            .listSectionSpacing(style.sectionSpacing)
+            .contentMargins(
+                .horizontal,
+                style.sideMargin(isiPadOnMac: HCiPadOnMacChromePolicy.isActive, listWidth: listWidth),
+                for: .scrollContent
+            )
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                guard let width = HCMarkdownTablePolicy.sanitizedWidth(width) else { return }
+                listWidth = width
+            }
+            .hcSoftScrollEdge()
+            .background(palette.groupedBackground)
+        switch style.listStyle {
+        case .plain: styled.listStyle(.plain)
+        case .insetGrouped: styled.listStyle(.insetGrouped)
+        }
+        #else
+        list.listStyle(.plain).background(palette.canvas)
+        #endif
     }
-    #endif
 
     private var activeWorkItemWorkspace: String? {
         guard showWorkspaceDirectoryMode, let session = scene.selectedSession,
@@ -240,7 +255,7 @@ struct SessionsListContentView: View {
             )
         }
         .searchable(text: $bindableFeed.query, prompt: SessionsListContentView.searchPrompt)
-        #if os(iOS)
+        #if canImport(UIKit)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .navigationTitle(showWorkspaceDirectoryMode ? "工作区" : feedModel.scopeTitle)
@@ -361,29 +376,32 @@ struct SessionsListContentView: View {
 
     // MARK: - Minimal Time-Sectioned Conversation Feed (#121 Plan A v2)
 
-    @ViewBuilder
-    private var minimalConversationSections: some View {
-        let sections = feedModel.statusFilter == .all && !feedModel.isSearching
-            ? SessionFeedRenderedSection.liftingWaiting(feedModel.renderedSections)
-            : feedModel.renderedSections
-        let callbacks = rowCallbacks
-        let foldCallbacks = workItemFoldCallbacks
-        let triggerId = feedModel.prefetchTriggerId
+    private var cardControls: some View {
+        Section {
+            SessionListModeToggleBar(grouped: showWorkspaceDirectoryMode, palette: palette) {
+                showWorkspaceDirectoryMode = $0
+            }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
 
-        if usesCardFeed, !feedModel.isSearching {
-            let chips = SessionStatusFilter.visibleChips(counts: feedModel.statusCounts, selected: feedModel.statusFilter)
-            if !chips.isEmpty {
-                Section {
+            if !showWorkspaceDirectoryMode {
+                let chips = SessionStatusFilter.visibleChips(counts: feedModel.statusCounts, selected: feedModel.statusFilter)
+                if !chips.isEmpty {
                     SessionStatusFilterBar(
                         chips: chips,
                         selected: feedModel.statusFilter,
                         counts: feedModel.statusCounts,
                         palette: palette
                     ) { filter in
-                        HCHaptics.light()
                         feedModel.statusFilter = filter
                     }
-                    .listRowInsets(EdgeInsets())
+                    .listRowInsets(EdgeInsets(
+                        top: 0,
+                        leading: sidebarStyle.filterBarHorizontalInset,
+                        bottom: 0,
+                        trailing: sidebarStyle.filterBarHorizontalInset
+                    ))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     if let note = SessionStatusFilter.partialCountsNote(
@@ -395,12 +413,23 @@ struct SessionsListContentView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("session-filter-partial")
+                            .listRowInsets(isSidebarColumn ? EdgeInsets(top: 2, leading: sidebarStyle.leadingInset, bottom: 2, trailing: 16) : nil)
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                     }
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var minimalConversationSections: some View {
+        let sections = feedModel.statusFilter == .all && !feedModel.isSearching
+            ? SessionFeedRenderedSection.liftingWaiting(feedModel.renderedSections)
+            : feedModel.renderedSections
+        let callbacks = rowCallbacks
+        let foldCallbacks = workItemFoldCallbacks
+        let triggerId = feedModel.prefetchTriggerId
 
         if feedModel.isSearching {
             Section {
@@ -413,7 +442,7 @@ struct SessionsListContentView: View {
                         .foregroundStyle(palette.textSecondary)
                     Spacer()
                 }
-                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                .listRowInsets(EdgeInsets(top: 4, leading: sidebarStyle.leadingInset, bottom: 4, trailing: 16))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
                 .accessibilityIdentifier("chat-list-search-scope-banner")
@@ -480,9 +509,9 @@ struct SessionsListContentView: View {
                 }
             }
         } else {
-            // Keep the `if usesCardFeed` branch outside `ForEach(sections)` so each `ForEach` emits
+            // Keep the header layout branch outside `ForEach(sections)` so each `ForEach` emits
             // a single fixed `Section` type and `List` stays lazy (PM-541).
-            if usesCardFeed {
+            if usesCardFeed && !isSidebarColumn {
                 ForEach(sections) { section in
                     Section {
                         sectionEntries(section, callbacks: callbacks, foldCallbacks: foldCallbacks, triggerId: triggerId)
@@ -495,12 +524,12 @@ struct SessionsListContentView: View {
             } else {
                 ForEach(sections) { section in
                     Section {
-                        // Mac plain list: header as an ordinary row so it does not stick.
+                        // Plain list: header as an ordinary row so it does not stick.
                         sectionHeader(section)
                             .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
                             .accessibilityAddTraits(.isHeader)
-                            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                            .listRowBackground(palette.canvas)
+                            .listRowInsets(EdgeInsets(top: 0, leading: sidebarStyle.leadingInset, bottom: 0, trailing: 16))
+                            .listRowBackground(feedRowBackground)
                             .listRowSeparator(.hidden)
                         sectionEntries(section, callbacks: callbacks, foldCallbacks: foldCallbacks, triggerId: triggerId)
                     }

@@ -69,7 +69,15 @@ public final class SceneSession: Identifiable {
         }
     }
 
-    public var selectedTab: AppTab = .chat
+    public var selectedTab: AppTab = .chat {
+        didSet {
+            let previousSection = HCShellChromePolicy.section(for: oldValue)
+            let nextSection = HCShellChromePolicy.section(for: selectedTab)
+            if previousSection != nextSection, nextSection != .chat {
+                voiceDictation.cancel()
+            }
+        }
+    }
     public var inspectorPresented = false
     public var chatInboxPresented = false
     /// Work-item ID presented as a detail sheet (e.g. APNs approval fallback or deep link).
@@ -109,6 +117,9 @@ public final class SceneSession: Identifiable {
     /// Whether the chat split view shows its sidebar; a collapsed sidebar stays collapsed after a
     /// trip through another section.
     public var chatSplitVisibility: NavigationSplitViewVisibility = .automatic
+    /// Explicit seed flag because SwiftUI's `NavigationSplitViewVisibility.automatic` compares
+    /// equal to `.detailOnly` on iOS and cannot distinguish an unseeded scene from a hidden sidebar.
+    @ObservationIgnored var hasConfiguredChatSplitVisibility = false
 
     // MARK: - Window-Local Composer & Loading State
 
@@ -442,6 +453,7 @@ public final class SceneSession: Identifiable {
         conversationFeedModel?.invalidate()
         conversationFeedModel = nil
         chatSplitVisibility = .automatic
+        hasConfiguredChatSplitVisibility = false
         commandPalettePresented = false
         commandPaletteSearchOnly = false
         showQuickSwitcher = false

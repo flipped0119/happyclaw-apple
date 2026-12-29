@@ -97,7 +97,8 @@ struct AccountAndSceneSessionTests {
         keychain: SessionTestCredentials = SessionTestCredentials(),
         transport: (any HTTPTransport)? = nil,
         clock: SessionTestClock = SessionTestClock(),
-        tempRoot: URL? = nil
+        tempRoot: URL? = nil,
+        voiceRecordingHost: HCVoiceRecordingHost = HCVoiceRecordingHost()
     ) throws -> (env: AppEnvironment, defaults: UserDefaults, suite: String) {
         let suite = "io.happyclaw.tests.account-session.\(UUID().uuidString)"
         let defaults = try #require(TestDefaults.suite(named: suite))
@@ -114,6 +115,7 @@ struct AccountAndSceneSessionTests {
             now: { clock.now },
             autoRestore: false,
             enableWebSocket: false,
+            voiceRecordingHost: voiceRecordingHost,
             registerAsActive: false,
             wireSystemServices: false
         )
@@ -988,6 +990,77 @@ struct AccountAndSceneSessionTests {
         await session.closeAndWait(reason: .signOut(forceDiscardOutbox: true))
         #expect(sceneA.voiceDictation.state == .idle)
         #expect(sceneC.voiceDictation.state == .idle)
+    }
+
+    @Test("Switching selectedTab away from chat cancels voiceDictation for that window only and aborts off-tab starts")
+    func leavingChatSectionCancelsVoiceDictationAndBlocksOffTabStart() async throws {
+        let permissionGate = AsyncGate()
+        var permissionRequests = 0
+        let host = HCVoiceRecordingHost(
+            supportsSystemDictation: false,
+            requestMicrophonePermission: {
+                permissionRequests += 1
+                await permissionGate.signalStartedAndWait()
+                return true
+            }
+        )
+        let (env, defaults, suite) = try makeEnvironment(voiceRecordingHost: host)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let (_, session) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://voice.example",
+            username: "alice"
+        )
+        session.store.connectionState = .connected(demo: false)
+
+        let sceneA = env.makeSceneSession(isMainWindow: true)
+        let sceneB = env.makeSceneSession(isMainWindow: false)
+
+        // Switching Window A out of chat cancels only A's recording; Window B keeps recording.
+        sceneA.selectedTab = .chat
+        sceneB.selectedTab = .chat
+        sceneA.voiceDictation.state = .recording
+        sceneB.voiceDictation.state = .recording
+
+        sceneA.selectedTab = .agents
+        #expect(sceneA.voiceDictation.state == .idle)
+        #expect(sceneB.voiceDictation.state == .recording)
+
+        // Switching to automations or platform cancels transcribing as well.
+        sceneA.selectedTab = .chat
+        sceneA.voiceDictation.state = .transcribing
+        sceneA.selectedTab = .platform
+        #expect(sceneA.voiceDictation.state == .idle)
+
+        // Legacy `.workspaces` -> `.chat` redirect stays within the chat section and does not cancel.
+        sceneA.selectedTab = .workspaces
+        sceneA.voiceDictation.state = .recording
+        sceneA.selectedTab = .chat
+        #expect(sceneA.voiceDictation.state == .recording)
+        sceneA.voiceDictation.cancel()
+
+        // Starting dictation while not on the chat section is ignored before requesting permission.
+        sceneA.selectedTab = .automations
+        sceneA.voiceDictation.toggle(environment: env, scene: sceneA, currentText: "") { _ in }
+        #expect(sceneA.voiceDictation.state == .idle)
+        #expect(permissionRequests == 0)
+
+        // Leaving chat while microphone permission is in flight cancels immediately and never resumes.
+        sceneA.selectedTab = .chat
+        sceneA.voiceDictation.toggle(environment: env, scene: sceneA, currentText: "") { _ in }
+        await permissionGate.waitUntilStarted()
+        #expect(sceneA.voiceDictation.state == .requestingPermission)
+        #expect(permissionRequests == 1)
+
+        sceneA.selectedTab = .platform
+        #expect(sceneA.voiceDictation.state == .idle)
+
+        await permissionGate.release()
+        await Task.yield()
+        #expect(sceneA.voiceDictation.state == .idle)
+        #expect(sceneA.voiceDictation.errorMessage == nil)
     }
 
     @Test("SessionCloseTeardown.finishNetworkRevocation records APNs unregister and logout failures via HCDiagnosticSink without leaking tokens")

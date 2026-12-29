@@ -24,7 +24,7 @@
 ## 30 MB 扩展内存红线与构建约束
 
 - **最小依赖白名单**：仅链接 `HappyClawKit` 与 `HappyClawCore`，源码仅允许 import `Foundation`、`SwiftUI`、`WidgetKit`、`ActivityKit`、`AppIntents`、`HappyClawKit`、`HappyClawCore`（严禁引入 `HappyClawFeatures`、`HappyClawDesignSystem`、`GRDB` 或 `os`）。
-- **零位图 / 零重复动画**：`HCFleetAvatarFace` 全部使用纯矢量 `Canvas` / SF Symbols 绘制；`HCFleetProgressBar` 为静态胶囊进度条，无 `repeatForever` 或高频刷新动画，确保 6 组件与灵动岛并发渲染峰值内存严守 `≤ 30 MB` 红线。
+- **轻量品牌图标**：`HCFleetAvatarFace` 使用 `Assets.xcassets/HappyClawMark.imageset`（浅色与深色 PNG 合计约 21 KiB）与静态状态角标，进度条无重复动画。
 - **工程生成与构建**：扩展随系统扩展开关统一生成并嵌入主 App（Stage 2 起将 `Apps/iOS/Shared/` 同时纳入 `HappyClaw` 与 `HappyClawWidgets`）：
 
 ```bash

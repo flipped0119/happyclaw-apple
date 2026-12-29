@@ -5,9 +5,9 @@ import Foundation
 public enum HappyClawColorScheme: String, Codable, Sendable, CaseIterable, Identifiable {
     /// Default HappyClaw / Claude warm terracotta palette (`#FAF9F5` + `#C96442`)
     case orange
-    /// Ultra-clean Linear / Things 3 porcelain white & obsidian cobalt (`#F7F8FA` / `#0B0D12`)
+    /// Ultra-clean Linear / Things 3 porcelain white & obsidian cobalt
     case porcelain
-    /// Calm Scandinavian sage mist & pine forest (`#F4F7F5` / `#0D1512`)
+    /// Calm Scandinavian sage mist & pine forest
     case sage
     /// HappyClaw Classic Teal palette (`#F8FAFC` + `#0D9488`)
     case teal
@@ -15,11 +15,11 @@ public enum HappyClawColorScheme: String, Codable, Sendable, CaseIterable, Ident
     case neutral
     /// Hermex-inspired warm archival paper (`#F8F4EC` + `#8F5213`)
     case paper
-    /// Hermex-inspired deep indigo midnight (`#F5F7FC` / `#05071C`)
+    /// Hermex-inspired deep indigo midnight
     case midnight
-    /// Hermex-inspired serene ocean blue (`#F3F8FA` / `#08141B`)
+    /// Hermex-inspired serene ocean blue
     case ocean
-    /// Hermex-inspired dusk iris violet (`#F8F5FC` / `#100C1C`)
+    /// Hermex-inspired dusk iris violet
     case iris
 
     public var id: String { rawValue }
@@ -44,7 +44,7 @@ public enum HappyClawColorScheme: String, Codable, Sendable, CaseIterable, Ident
         case .porcelain: return "Linear 质感 · 瓷白纯卡与曜石钴蓝"
         case .sage: return "护眼静谧 · 晨雾白底与深林松绿"
         case .teal: return "经典清透 · 冰川白卡与翡翠青"
-        case .neutral: return "纯黑 OLED 深色 · 极简黑白与中性灰"
+        case .neutral: return "护眼石墨暗夜 · 极简中性灰"
         case .paper: return "暖调书页 · 细腻象牙纸与琥珀棕"
         case .midnight: return "极夜沉浸 · 深邃星蓝与亮靛"
         case .ocean: return "冷静专注 · 清透海盐白与晴空蓝"
@@ -128,36 +128,56 @@ public enum HCBrandAccentPreset: String, Codable, Sendable, CaseIterable, Identi
     }
 }
 
-/// Curated vector assistant icon presets (Hermes & Persona inspired, plus the user-requested "奶娃" mascot).
+/// Curated high-resolution assistant & brand icon presets (raw values preserved for upgrade compatibility).
 public enum HCAssistantIconStyle: String, Codable, Sendable, CaseIterable, Identifiable {
     case classic
     case baby
-    case hermes
-    case persona
     case terminal
     case paw
+    case hermes
+    case persona
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
-        case .classic: return "经典星芒"
-        case .baby: return "奶娃"
-        case .hermes: return "Hermes 双环"
-        case .persona: return "Persona 光球"
-        case .terminal: return "终端极客"
-        case .paw: return "招财猫爪"
+        case .classic: return "官方经典"
+        case .baby: return "瓷白极简"
+        case .terminal: return "曜石暗夜"
+        case .paw: return "暖陶土"
+        case .hermes: return "星环双轨"
+        case .persona: return "液态光球"
         }
     }
 
     public var subtitle: String {
         switch self {
-        case .classic: return "HappyClaw 默认"
-        case .baby: return "萌系小奶娃"
-        case .hermes: return "极简双环星标"
-        case .persona: return "液态柔光球"
-        case .terminal: return "极客命令提示符"
-        case .paw: return "治愈软萌猫爪"
+        case .classic: return "HappyClaw 暖奶白"
+        case .baby: return "石墨雕纹 · 纯净瓷白"
+        case .terminal: return "深炭磨砂 · 暖铜徽标"
+        case .paw: return "丝绒陶土 · 象牙浮雕"
+        case .hermes: return "钛灰星轨 · 几何星芒"
+        case .persona: return "柔光缎面 · 立体球体"
+        }
+    }
+
+    /// Alternate iOS Home Screen icon set name (or `nil` for the primary liquid-glass icon).
+    public var alternateAppIconName: String? {
+        switch self {
+        case .terminal: return "AppIconObsidian"
+        case .paw: return "AppIconTerracotta"
+        case .hermes: return "AppIconAstral"
+        case .classic, .baby, .persona: return nil
+        }
+    }
+
+    /// Whether selecting this style updates the iOS Home Screen app icon.
+    /// `.classic` restores the primary icon (`nil`), while `.terminal`, `.paw`, and `.hermes`
+    /// apply their matching alternate icon sets; assistant-only presets leave the Home Screen icon untouched.
+    public var syncsHomeScreenAppIcon: Bool {
+        switch self {
+        case .classic, .terminal, .paw, .hermes: return true
+        case .baby, .persona: return false
         }
     }
 }

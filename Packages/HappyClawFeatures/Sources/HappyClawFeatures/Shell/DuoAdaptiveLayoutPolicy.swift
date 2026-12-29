@@ -1,0 +1,86 @@
+import SwiftUI
+import HappyClawCore
+
+/// Both regular postures use the same scene selection and split navigation container.
+public enum HCDuoWindowPosture: String, Equatable, Hashable, Sendable, CaseIterable {
+    case compact
+    case tallRegular
+    case wideRegular
+}
+
+public enum HCDuoAdaptiveLayoutPolicy: Equatable, Sendable {
+    public static func == (lhs: Self, rhs: Self) -> Bool { switch lhs {} }
+
+    public static func posture(
+        width: CGFloat, height: CGFloat, isRegularWidth: Bool, isPadIdiom: Bool
+    ) -> HCDuoWindowPosture {
+        guard isRegularWidth, width.isFinite, height.isFinite, width > 0, height > 0 else {
+            return .compact
+        }
+        return isPadIdiom || width >= height ? .wideRegular : .tallRegular
+    }
+
+    /// Quantize the signed difference into tall, near-square and wide. Retain the
+    /// last regular direction within 16pt of square, even across rounding boundaries.
+    public static func quantizedPosture(
+        size: CGSize, isRegularWidth: Bool, isPadIdiom: Bool, previous: HCDuoWindowPosture? = nil
+    ) -> HCDuoWindowPosture {
+        let raw = posture(
+            width: size.width, height: size.height, isRegularWidth: isRegularWidth, isPadIdiom: isPadIdiom
+        )
+        guard raw != .compact, !isPadIdiom, abs(size.width - size.height) < 16,
+              let previous, previous != .compact else { return raw }
+        return previous
+    }
+
+    public static func hidesBottomTabBarInChat(
+        posture: HCDuoWindowPosture, hasActiveSession: Bool
+    ) -> Bool {
+        hidesBottomTabBarInChat(posture: posture, hasActiveSession: hasActiveSession, wideWindowConflict: false)
+    }
+
+    public static func hidesBottomTabBarInChat(
+        posture: HCDuoWindowPosture, hasActiveSession: Bool, wideWindowConflict: Bool
+    ) -> Bool {
+        hasActiveSession && (posture == .tallRegular || (posture == .wideRegular && wideWindowConflict))
+    }
+
+    /// Allow a 400pt detail beside the phone sidebar and ten touch rows vertically.
+    /// The iPad section shell has no system bottom tab bar to hide.
+    public static func wideWindowConflict(size: CGSize, isPadIdiom: Bool, previous: Bool = false) -> Bool {
+        guard !isPadIdiom, size.width.isFinite, size.height.isFinite,
+              size.width > 0, size.height > 0 else { return false }
+        let sidebar = HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: false, isPadIdiom: false)
+        // Require clearance before restoring the bar to avoid flicker during resizing.
+        let clearance: CGFloat = previous ? 16 : 0
+        return size.width < sidebar.min + 400 + clearance || size.height < 440 + clearance
+    }
+
+    public static func preferredSplitColumnVisibility(
+        posture: HCDuoWindowPosture, hasActiveSession: Bool
+    ) -> NavigationSplitViewVisibility {
+        switch posture {
+        case .compact: .automatic
+        case .tallRegular: hasActiveSession ? .detailOnly : .all
+        case .wideRegular: .all
+        }
+    }
+
+    struct SplitContext: Equatable, Sendable {
+        let posture: HCDuoWindowPosture
+        let selection: HCAdaptiveNavigationPolicy.ChatRouteKey?
+    }
+
+    /// A nil recommendation leaves the user's sidebar toggle alone.
+    ///
+    /// Uses an explicit `hasConfiguredVisibility` flag rather than `current == .automatic` because
+    /// `NavigationSplitViewVisibility.automatic` compares equal to `.detailOnly` on iOS.
+    static func splitVisibilityUpdate(
+        from previous: SplitContext, to next: SplitContext, hasConfiguredVisibility: Bool
+    ) -> NavigationSplitViewVisibility? {
+        guard next.posture != .compact,
+              !hasConfiguredVisibility || previous.posture != next.posture ||
+              (next.posture == .tallRegular && previous.selection != next.selection) else { return nil }
+        return preferredSplitColumnVisibility(posture: next.posture, hasActiveSession: next.selection != nil)
+    }
+}

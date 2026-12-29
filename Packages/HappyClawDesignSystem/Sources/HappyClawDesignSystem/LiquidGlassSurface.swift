@@ -75,7 +75,7 @@ public struct HCLiquidGlassModifier<S: Shape>: ViewModifier {
                         shape.stroke(
                             LinearGradient(
                                 colors: [
-                                    Color.white.opacity(palette.isDark ? 0.22 : 0.72),
+                                    Color.white.opacity(palette.isDark ? 0.12 : 0.72),
                                     palette.border.opacity(0.65),
                                 ],
                                 startPoint: .topLeading,
@@ -300,10 +300,10 @@ private struct HCConcentricPaperCardModifier<S: Shape>: ViewModifier {
                 shape
                     .fill(palette.elevated)
                     .overlay(
-                        shape.stroke(palette.border.opacity(palette.isDark ? 0.7 : 0.85), lineWidth: 0.75)
+                        shape.stroke(palette.border.opacity(palette.isDark ? 0.55 : 0.85), lineWidth: 0.75)
                     )
                     .shadow(
-                        color: Color.black.opacity(palette.isDark ? 0.20 : 0.035),
+                        color: Color.black.opacity(palette.isDark ? 0.14 : 0.035),
                         radius: 8,
                         y: 2
                     )
@@ -352,10 +352,10 @@ private struct HCPaperCardModifier: ViewModifier {
                     .fill(palette.elevated)
                     .overlay(
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(palette.border.opacity(palette.isDark ? 0.7 : 0.85), lineWidth: 0.75)
+                            .strokeBorder(palette.border.opacity(palette.isDark ? 0.55 : 0.85), lineWidth: 0.75)
                     )
                     .shadow(
-                        color: Color.black.opacity(palette.isDark ? 0.20 : 0.035),
+                        color: Color.black.opacity(palette.isDark ? 0.14 : 0.035),
                         radius: 8,
                         y: 2
                     )

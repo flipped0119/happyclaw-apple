@@ -223,7 +223,7 @@ struct WorkspaceFilesBrowserSheet: View {
                 Task { await handleImportedFile(url) }
             }
         }
-        .presentationDetents([.large])
+        .hcLargeContentSheetSizing()
         .hcAdaptiveSheetFrame(minWidth: 520, idealWidth: 640, minHeight: 520, idealHeight: 680)
     }
 

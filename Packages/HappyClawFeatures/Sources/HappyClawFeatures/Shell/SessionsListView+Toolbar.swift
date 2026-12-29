@@ -62,7 +62,7 @@ extension SessionsListContentView {
     /// filter chips right below already show one (with background workers counted).
     var scopeHeader: some View {
         scopeTitleMenu(toolbarLayout, style: .header)
-            .padding(.horizontal, 20)
+            .padding(.horizontal, sidebarStyle.leadingInset)
             .padding(.top, 2)
             .padding(.bottom, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -166,7 +166,8 @@ extension SessionsListContentView {
                         .hcFont(.title, weight: .semibold)
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
-                        .truncationMode(.tail)
+                        .minimumScaleFactor(0.85)
+                        .truncationMode(.middle)
                     if hasAttention {
                         Circle().fill(palette.accent).frame(width: 6, height: 6).fixedSize()
                     }
@@ -176,7 +177,10 @@ extension SessionsListContentView {
                 }
                 // The bar drops a principal item that does not fit; cap it so a long workspace
                 // name never pushes the menu (the only way back to 全部) out of the bar.
-                .frame(maxWidth: HCShellChromePolicy.compactScopeTitleMaxWidth, minHeight: 44)
+                .frame(
+                    maxWidth: max(HCShellChromePolicy.compactScopeTitleMaxWidth, min(220, listWidth - 260)),
+                    minHeight: 44
+                )
                 .contentShape(Rectangle())
             case .header:
                 HStack(alignment: .firstTextBaseline, spacing: 6) {

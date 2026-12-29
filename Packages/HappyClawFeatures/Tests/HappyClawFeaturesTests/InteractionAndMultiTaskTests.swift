@@ -375,10 +375,20 @@ struct InteractionAndMultiTaskTests {
 
     // MARK: - #11 Assistant Icon Style Presets & Persistence
 
-    @Test("HCAssistantIconStyle presets include classic, baby (奶娃), hermes, persona and decode safely from legacy JSON")
+    @Test("HCAssistantIconStyle presets include 6 high-res styles and decode safely from legacy JSON")
     func assistantIconStylePresetsAndPersistence() throws {
         #expect(HCAssistantIconStyle.allCases.count == 6)
-        #expect(HCAssistantIconStyle.baby.displayName == "奶娃")
+        #expect(HCAssistantIconStyle.baby.displayName == "瓷白极简")
+        #expect(HCAssistantIconStyle.terminal.alternateAppIconName == "AppIconObsidian")
+        #expect(HCAssistantIconStyle.paw.alternateAppIconName == "AppIconTerracotta")
+        #expect(HCAssistantIconStyle.hermes.alternateAppIconName == "AppIconAstral")
+        #expect(HCAssistantIconStyle.classic.alternateAppIconName == nil)
+        #expect(HCAssistantIconStyle.classic.syncsHomeScreenAppIcon == true)
+        #expect(HCAssistantIconStyle.terminal.syncsHomeScreenAppIcon == true)
+        #expect(HCAssistantIconStyle.paw.syncsHomeScreenAppIcon == true)
+        #expect(HCAssistantIconStyle.hermes.syncsHomeScreenAppIcon == true)
+        #expect(HCAssistantIconStyle.baby.syncsHomeScreenAppIcon == false)
+        #expect(HCAssistantIconStyle.persona.syncsHomeScreenAppIcon == false)
         #expect(AppearancePreferences().assistantIconStyle == .classic)
 
         // Round-trip encoding/decoding preserves chosen icon style

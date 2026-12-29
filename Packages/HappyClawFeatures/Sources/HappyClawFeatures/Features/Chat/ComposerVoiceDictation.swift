@@ -142,6 +142,9 @@ final class ComposerVoiceDictation {
         case .transcribing:
             cancel()
         case .idle:
+            if let scene, HCShellChromePolicy.section(for: scene.selectedTab) != .chat {
+                return
+            }
             let candidate = scene == nil ? environment.currentSession : scene?.accountSession
             guard let account = candidate, account === environment.currentSession,
                   account.taskScope.isActive, !account.isClosed else {
@@ -198,8 +201,9 @@ final class ComposerVoiceDictation {
 
     private func isCurrentSession(_ generation: UInt64) -> Bool {
         guard let account = activeAccount, activeEnvironment?.currentSession === account else { return false }
+        let isChatSectionActive = activeScene.map { HCShellChromePolicy.section(for: $0.selectedTab) == .chat } ?? true
         return sessionGeneration == generation && account.taskScope.isActive && !account.isClosed
-            && activeScene?.activeSessionKey == sessionKey
+            && activeScene?.activeSessionKey == sessionKey && isChatSectionActive
     }
 
     private func start(expectedGeneration: UInt64, currentText: String) async {

@@ -726,3 +726,38 @@ struct HCWorkspaceDirectoryGroup: Identifiable, Equatable, Sendable {
     var rows: [HCWorkspaceDirectoryRow]
     var id: String { header.id }
 }
+
+enum WorkspaceScopeIconStyle: Equatable {
+    case emoji(String)
+    case badge(symbol: String, tint: Color, opacity: Double)
+
+    static func resolve(_ icon: HCWorkspaceResolvedIcon, jid: String, palette: HappyClawPalette) -> Self {
+        switch icon {
+        case .emoji(let value):
+            return .emoji(value)
+        case .automatic(let kind):
+            return .badge(
+                symbol: kind.symbolName, tint: palette.workspaceColor(for: jid),
+                opacity: palette.isDark ? 0.20 : 0.12
+            )
+        }
+    }
+}
+
+extension WorkspaceSidebarIcon {
+    @ViewBuilder
+    func scopeGlyph(palette: HappyClawPalette) -> some View {
+        let icon = HCWorkspaceIconResolver.resolve(workspace, customIcon: customIcon, showsAgentAvatar: showsAgentAvatar)
+        switch WorkspaceScopeIconStyle.resolve(icon, jid: workspace.jid, palette: palette) {
+        case .emoji(let value):
+            Text(value).hcFont(.body).lineLimit(1).accessibilityHidden(true)
+        case let .badge(symbol, tint, opacity):
+            Image(systemName: symbol)
+                .hcFont(.meta, weight: .medium)
+                .foregroundStyle(tint)
+                .frame(width: Self.glyphColumnWidth, height: Self.glyphColumnWidth)
+                .background(tint.opacity(opacity), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .accessibilityHidden(true)
+        }
+    }
+}
