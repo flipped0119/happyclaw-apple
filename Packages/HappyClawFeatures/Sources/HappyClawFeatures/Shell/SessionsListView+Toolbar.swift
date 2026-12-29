@@ -62,7 +62,7 @@ extension SessionsListContentView {
     /// filter chips right below already show one (with background workers counted).
     var scopeHeader: some View {
         scopeTitleMenu(toolbarLayout, style: .header)
-            .padding(.horizontal, 20)
+            .padding(.horizontal, sidebarStyle.leadingInset)
             .padding(.top, 2)
             .padding(.bottom, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
