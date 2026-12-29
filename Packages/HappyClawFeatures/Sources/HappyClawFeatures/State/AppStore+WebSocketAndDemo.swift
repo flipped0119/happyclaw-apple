@@ -227,10 +227,12 @@ extension AppStore {
         hasMore: Bool,
         for key: String,
         startedAtLiveGen: UInt64? = nil,
-        ticket: ThreadStateLedger.FetchTicket? = nil
+        ticket: ThreadStateLedger.FetchTicket? = nil,
+        delta: MessageDeltaPage? = nil
     ) -> [ChatMessage] {
         SocketEventProjector(store: self).reconcileLatestMessagesPage(
-            fresh: fresh, hasMore: hasMore, for: key, startedAtLiveGen: startedAtLiveGen, ticket: ticket
+            fresh: fresh, hasMore: hasMore, for: key, startedAtLiveGen: startedAtLiveGen, ticket: ticket,
+            delta: delta
         )
     }
 

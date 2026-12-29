@@ -68,7 +68,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
     /// past it, so the next frame re-detects the gap instead of silently skipping history.
     var resyncBufferDroppedFrame = false
     /// Identifies one buffering episode for the watchdog; bumped on every begin/abort.
-    var resyncGeneration = 0
+    public internal(set) var resyncGeneration = 0
     var isBackfillRunning = false
     var resyncWatchdogTask: Task<Void, Never>?
     /// How long buffering may wait for a backfill to take over before the router gives up and

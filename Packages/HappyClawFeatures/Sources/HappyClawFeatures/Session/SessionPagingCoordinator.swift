@@ -174,6 +174,7 @@ struct SessionPageLoad {
 @MainActor
 enum SessionPagingCoordinator {
     static func resetSessionPaging(store: AppStore) {
+        store.sharedData.threadLedger.lastFullPageAtBySessionKey.removeAll()
         store.sessionPageStateByWorkspace = [:]
         store.sessionPaging = SessionPagingBookkeeping()
         store.sharedData.sessionPageLoads = [:]
