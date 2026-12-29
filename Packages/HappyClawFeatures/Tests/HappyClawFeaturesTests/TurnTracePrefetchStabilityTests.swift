@@ -6,55 +6,22 @@ import HappyClawSession
 import Testing
 @testable import HappyClawFeatures
 
-/// Each ephemeral session uses its own host. Hold only the first response so an
-/// unexpected second request fails the count assertion without hanging the test.
-private final class TracePrefetchProtocol: URLProtocol, @unchecked Sendable {
-    struct RequestHandle: @unchecked Sendable {
-        let proto: TracePrefetchProtocol
-        func respond(status: Int) { proto.respond(status: status) }
+/// Holds only the first response so an unexpected second request fails the count
+/// assertion without hanging the test.
+private final class TracePrefetchScenario: Sendable {
+    let firstArrived = AsyncStream<Void>.makeStream()
+    let firstResponse = AsyncStream<Int>.makeStream()
+    let count = LockedBox(0)
+    let nextStatus = LockedBox(200)
+
+    func respondFirst(status: Int) {
+        firstResponse.continuation.yield(status)
+        firstResponse.continuation.finish()
     }
 
-    final class Scenario: Sendable {
-        let first = AsyncStream<RequestHandle>.makeStream()
-        let count = LockedBox(0)
-        let nextStatus = LockedBox(200)
-    }
-
-    static let scenarios = LockedBox<[String: Scenario]>([:])
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        guard let host = request.url?.host, let scenario = Self.scenarios.value[host] else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
-            return
-        }
-        let number = scenario.count.withLock { count in
-            count += 1
-            return count
-        }
-        if number == 1 {
-            scenario.first.continuation.yield(RequestHandle(proto: self))
-            scenario.first.continuation.finish()
-        } else {
-            respond(status: scenario.nextStatus.value)
-        }
-    }
-
-    override func stopLoading() {}
-
-    func respond(status: Int) {
-        guard let url = request.url,
-              let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
-                                             headerFields: ["Content-Type": "application/json"]) else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        let body = status == 200 ? #"{"turn_id":"t","thinking":"done"}"# : #"{"error":"denied"}"#
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+    func finish() {
+        firstArrived.continuation.finish()
+        firstResponse.continuation.finish()
     }
 }
 
@@ -62,11 +29,9 @@ private final class TracePrefetchProtocol: URLProtocol, @unchecked Sendable {
 @Suite("Turn trace prefetch stability")
 struct TurnTracePrefetchStabilityTests {
     private typealias Traces = TurnTraceAndFollowUpsCoordinator
-    private let scenario = TracePrefetchProtocol.Scenario()
+    private let scenario = TracePrefetchScenario()
     private let name: String
-    private let host: String
     private let defaults: UserDefaults
-    private let session: URLSession
     private let store: AppStore
     private let key: String
     private let message = ChatMessage(
@@ -76,53 +41,65 @@ struct TurnTracePrefetchStabilityTests {
 
     init() throws {
         let name = "trace-\(UUID().uuidString.lowercased())"
-        let host = "\(name).example"
-        let url = try #require(URL(string: "https://\(host)"))
+        let url = try #require(URL(string: "https://\(name).example"))
         let defaults = try #require(TestDefaults.suite(named: name))
         defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [TracePrefetchProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let scenario = self.scenario
+        let transport = StubHTTPTransport { request in
+            let number = scenario.count.withLock { count in
+                count += 1
+                return count
+            }
+            let status: Int
+            if number == 1 {
+                scenario.firstArrived.continuation.yield(())
+                scenario.firstArrived.continuation.finish()
+                var iterator = scenario.firstResponse.stream.makeAsyncIterator()
+                guard let resolved = await iterator.next() else {
+                    throw CancellationError()
+                }
+                status = resolved
+            } else {
+                status = scenario.nextStatus.value
+            }
+            let body = status == 200 ? #"{"turn_id":"t","thinking":"done"}"# : #"{"error":"denied"}"#
+            return StubHTTPTransport.response(for: request, status: status, body: body)
+        }
         let store = AppStore(
             keychain: InMemoryCredentialStore(), userDefaults: defaults,
-            cloudStore: InMemoryKeyValueCloudStore(), urlSession: session,
+            cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport,
             autoRestore: false, enableWebSocket: false, persistsSessionState: false
         )
-        store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "test", session: session)
+        store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "test", transport: transport)
         self.name = name
-        self.host = host
         self.defaults = defaults
-        self.session = session
         self.store = store
         self.key = store.turnTraceCacheKey(chatJid: message.chatJid, turnId: "t")
-        TracePrefetchProtocol.scenarios.withLock { $0[host] = scenario }
     }
 
     private func cleanUp() {
-        scenario.first.continuation.finish()
+        scenario.finish()
         store.taskScope.cancelAll()
-        session.invalidateAndCancel()
-        TracePrefetchProtocol.scenarios.withLock { $0.removeValue(forKey: host) }
         defaults.removePersistentDomain(forName: name)
     }
 
-    private func startPrefetch() async throws -> (Task<Void, Never>, TracePrefetchProtocol.RequestHandle) {
+    private func startPrefetch() async throws -> Task<Void, Never> {
         let prefetch = Task { @MainActor in
-            defer { scenario.first.continuation.finish() }
+            defer { scenario.firstArrived.continuation.finish() }
             await Traces.loadTurnTrace(for: message, isPrefetch: true, store: store)
         }
-        var iterator = scenario.first.stream.makeAsyncIterator()
-        let first = await iterator.next()
-        let request = try #require(first)
+        var iterator = scenario.firstArrived.stream.makeAsyncIterator()
+        let arrived = await iterator.next()
+        try #require(arrived != nil)
         #expect(store.turnTraceInFlightTasks[key] != nil)
         #expect(!store.turnTraceLoadingKeys.contains(key))
-        return (prefetch, request)
+        return prefetch
     }
 
     @Test func silentPrefetchCachesTrace() async throws {
         defer { cleanUp() }
-        let (prefetch, request) = try await startPrefetch()
-        request.respond(status: 200)
+        let prefetch = try await startPrefetch()
+        scenario.respondFirst(status: 200)
         await prefetch.value
         #expect(store.turnTracesByKey[key]?.thinking == "done")
         #expect(!store.turnTraceLoadingKeys.contains(key))
@@ -133,13 +110,13 @@ struct TurnTracePrefetchStabilityTests {
     @Test(arguments: [200, 403])
     func explicitWaiterSharesPrefetch(status: Int) async throws {
         defer { cleanUp() }
-        let (prefetch, request) = try await startPrefetch()
+        let prefetch = try await startPrefetch()
         let originalID = store.turnTraceInFlightTasks[key]?.id
         // The main actor can run this only once the explicit load suspends.
         let release = Task { @MainActor in
             #expect(store.turnTraceLoadingKeys.contains(key))
             #expect(store.turnTraceInFlightTasks[key]?.id == originalID)
-            request.respond(status: status)
+            scenario.respondFirst(status: status)
         }
         await Traces.loadTurnTrace(for: message, isPrefetch: false, store: store)
         await release.value
@@ -157,11 +134,11 @@ struct TurnTracePrefetchStabilityTests {
 
     @Test func cancellingPrefetchCallerDoesNotCancelSharedRequest() async throws {
         defer { cleanUp() }
-        let (prefetch, request) = try await startPrefetch()
+        let prefetch = try await startPrefetch()
         prefetch.cancel()
         let release = Task { @MainActor in
             #expect(store.turnTraceLoadingKeys.contains(key))
-            request.respond(status: 200)
+            scenario.respondFirst(status: 200)
         }
         await Traces.loadTurnTrace(for: message, force: true, store: store)
         await release.value
@@ -174,8 +151,8 @@ struct TurnTracePrefetchStabilityTests {
 
     @Test func silentFailureThenExplicitFailureAndForcedRetry() async throws {
         defer { cleanUp() }
-        let (prefetch, request) = try await startPrefetch()
-        request.respond(status: 403)
+        let prefetch = try await startPrefetch()
+        scenario.respondFirst(status: 403)
         await prefetch.value
         #expect(!store.turnTraceFailedKeys.contains(key))
         #expect(!store.turnTraceLoadingKeys.contains(key))
