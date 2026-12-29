@@ -43,12 +43,11 @@ final class HappyClawSmokeUITests: XCTestCase {
         app.dismissConversationListMenu(showing: workspaceFiles)
 
         // 3. Tap directly into a session row from the list and assert chat opens cleanly with zero crash.
-        let sessionCells = app.cells
-        XCTAssertTrue(sessionCells.firstMatch.waitForExistence(timeout: 6), "Conversation list must render workspace/session cells")
-        XCTAssertGreaterThanOrEqual(sessionCells.count, 2, "Demo mode must provide workspace and session cells")
-        let targetCell = sessionCells.element(boundBy: min(2, sessionCells.count - 1))
-        XCTAssertTrue(targetCell.waitForExistence(timeout: 4), "Target session cell must exist")
-        targetCell.tap()
+        let sessionRows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'feed-session-'"))
+        let targetSession = sessionRows.firstMatch
+        XCTAssertTrue(targetSession.waitForExistence(timeout: 6), "Conversation list must render session rows")
+        XCTAssertGreaterThanOrEqual(sessionRows.count, 2, "Demo mode must provide multiple session rows")
+        targetSession.tap()
 
         XCTAssertTrue(app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 8), "ChatFeatureView must render after tapping a session row")
         XCTAssertEqual(app.state, .runningForeground, "App must stay in foreground after tapping into a session")
