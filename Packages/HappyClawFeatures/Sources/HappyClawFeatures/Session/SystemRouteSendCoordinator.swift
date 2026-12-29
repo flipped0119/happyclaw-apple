@@ -95,6 +95,14 @@ struct SystemRouteSendCoordinator {
         return true
     }
 
+    private func permitsShortcutText(_ trimmed: String) -> Bool {
+        guard trimmed.lowercased() != "/clear" else {
+            store.showToast("快捷发送不支持直接执行 /clear，请在对话窗口中确认清空")
+            return false
+        }
+        return true
+    }
+
     func resolveAndSend(
         _ route: HCSystemRoute,
         expectedAccountID: AccountSessionID? = nil,
@@ -115,6 +123,7 @@ struct SystemRouteSendCoordinator {
             return false
         }
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard permitsShortcutText(text) else { return false }
         guard prompt.count <= 32_000, !text.isEmpty else {
             store.showToast("提示词不能为空且不能超过 32000 字符")
             return false
@@ -167,6 +176,8 @@ struct SystemRouteSendCoordinator {
     func execute(_ command: ImmutableSendCommand) async -> Bool {
         guard isBindingStillValid, command.accountSessionID == accountID,
               command.identityGeneration == generation else { return false }
+        let trimmed = command.explicitText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard permitsShortcutText(trimmed) else { return false }
         if store.messagesBySessionKey[command.sessionKey] == nil {
             await SessionMessageCacheCoordinator.hydrateCachedMessagesAsync(for: command.sessionKey, store: store)
             guard isBindingStillValid else { return false }

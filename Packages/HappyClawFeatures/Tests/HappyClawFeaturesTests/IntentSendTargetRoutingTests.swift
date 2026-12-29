@@ -135,6 +135,79 @@ struct IntentSendTargetRoutingTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func shortcutClearRequiresInteractiveConfirmation(windowed: Bool) async throws {
+        let f = try Fixture()
+        let session = try f.connect()
+        let store = session.store
+        let scene = windowed ? f.window() : nil
+        let key = SessionAddress.runtimeJid(workspaceJid: "web:a", sessionId: "a2")
+        let history = [ChatMessage(id: "prior", chatJid: key, sender: "u", senderName: "U",
+                                   content: "保留历史", timestamp: "", isFromMe: false)]
+        store.messagesBySessionKey[key] = history
+        let requests = LockedBox<[URLRequest]>([])
+        let handler = try #require(f.transport.handler)
+        f.transport.handler = { request in
+            requests.withLock { $0.append(request) }
+            return try await handler(request)
+        }
+        let routes: [HCSystemRoute] = [
+            .newTask(workspace: "web:a", prompt: " /clear ", newSession: false),
+            .ask(prompt: "/clear", workspace: "web:a", newSession: false),
+            .ask(prompt: "/CLEAR", workspace: "web:a", newSession: true)
+        ]
+        for route in routes {
+            let sent = await f.env.routeSystemAction(route, send: true, appLock: f.lock)
+            #expect(!sent)
+            #expect(store.platformToast == "快捷发送不支持直接执行 /clear，请在对话窗口中确认清空")
+        }
+        let command = ImmutableSendCommand(accountSessionID: session.id, identityGeneration: session.identityGeneration,
+                                           workspaceJid: "web:a", sessionId: "a2", explicitText: " /ClEaR\n")
+        let coordinator = SystemRouteSendCoordinator(store: store, scene: scene, lock: f.lock)
+        #expect(await coordinator.execute(command) == false)
+        #expect(requests.value.isEmpty)
+        #expect(store.pendingOutgoing.isEmpty)
+        #expect(store.messagesBySessionKey[key] == history)
+    }
+
+    @Test(arguments: [false, true])
+    func workspaceFilesStayUnscopedUntilDismissal(provisional: Bool) async throws {
+        let f = try Fixture()
+        let store = try f.connect().store
+        let scene = f.window()
+        store.sessionsByWorkspace["web:b"] = [SessionInfo(id: "b1", name: "B", createdAt: "")]
+        let opened = await scene.applySystemRoute(.files(workspace: "web:b", path: "docs"), appLock: f.lock)
+        try #require(opened)
+        store.selectedWorkspaceJid = "web:b"
+        store.selectedSessionId = "b1"
+        scene.hasProvisionalCacheSeed = provisional
+        var inputs = SceneSession.SeedSelectionInputs.cacheHydration(
+            workspaces: store.workspaces, sessionsByWorkspace: store.sessionsByWorkspace,
+            savedWorkspaceJid: "web:b", savedSessionId: "b1", persistsSessionState: false
+        )
+        inputs.needsLiveBootstrapAfterCacheHydration = false
+        inputs.sceneSelectedWorkspaceJid = "web:b"
+        inputs.hasProvisionalCacheSeed = provisional
+        inputs.hasActiveWorkspaceFilesSheet = true
+        #expect(SceneSession.resolveSeedSelection(inputs) == .noOp)
+        inputs.hasActiveWorkspaceFilesSheet = false
+        #expect(SceneSession.resolveSeedSelection(inputs) != .noOp)
+        scene.seedSelectionSynchronouslyIfPossible()
+        #expect(scene.selectedSessionId == nil)
+        var hydrated = Set<String>()
+        let refreshed = await SceneSession.reconcileAfterWorkspacesRefresh(
+            store: store, appEnvironment: f.env, loadedWorkspaceJids: ["web:b"], hydratedSessionKeys: &hydrated
+        )
+        #expect(refreshed)
+        #expect(hydrated.isEmpty)
+        #expect(scene.showWorkspaceFilesSheet)
+        #expect(scene.selectedWorkspaceJid == "web:b")
+        #expect(scene.selectedSessionId == nil)
+        scene.showWorkspaceFilesSheet = false
+        scene.seedSelectionSynchronouslyIfPossible()
+        #expect(scene.selectedSessionId == "b1")
+    }
+
     @Test(arguments: [false, true], [false, true])
     func explicitSendLeavesEditorsIntact(windowed: Bool, useAsk: Bool) async throws {
         let f = try Fixture(pauseAt: "/messages")
