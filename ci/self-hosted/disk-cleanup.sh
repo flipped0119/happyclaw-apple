@@ -415,7 +415,7 @@ purge_idle_simulators() {
   load_settings
   mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null
   exec 2>>"$LOG_FILE"
-  if pgrep -f 'actions-runner-happyclaw-apple[^/]*/bin/Runner.Worker' >/dev/null 2>&1; then
+  if pgrep -f "${HOME%/}/actions-runner-happyclaw-apple[^/]*/bin/Runner.Worker" >/dev/null 2>&1; then
     log "a job is running; skipping the simulator purge"
     return 0
   fi

@@ -2,9 +2,10 @@ name: CI iOS Simulator
 description: >
   On the self-hosted Mac creates `count` fresh simulators for this job, named
   hc-ci-<HC_RUNNER_INSTANCE>-<run id>-<attempt>-<family>[-<n>], slims each one before its first
-  boot (ci/sim_slim.sh) and boots them while the app builds. Any CI
-  simulator an earlier job of the same runner instance left behind is deleted first; the job deletes
-  its own simulators at the end (`ci/self-hosted/ci-sims.sh delete $HC_CI_SIMS`) and the
+  boot (ci/sim_slim.sh), and pre-boots up to `max-booted` simulators across the whole job while the
+  app builds (remaining simulators stay Shutdown and are booted wave-by-wave by the test script).
+  Any CI simulator an earlier job of the same runner instance left behind is deleted first; the job
+  deletes its own simulators at the end (`ci/self-hosted/ci-sims.sh delete $HC_CI_SIMS`) and the
   job-completed hook deletes whatever is still left, so simulator data never piles up. Simulators
   of other tools are never touched. The UDIDs are appended to HC_CI_SIMS.
   On GitHub-hosted runners picks one existing iOS 27 simulator (booted later, after the build).
@@ -23,6 +24,10 @@ inputs:
     description: Simulators to create on the self-hosted Mac (the plan is split across them); hosted runners use one
     required: false
     default: "1"
+  max-booted:
+    description: Maximum total CI simulators pre-booted concurrently across all ci-simulator steps in this job (0 = create and slim only)
+    required: false
+    default: "2"
 runs:
   using: composite
   steps:
@@ -32,6 +37,7 @@ runs:
         FAMILY: ${{ inputs.family }}
         UDID_ENV: ${{ inputs.udid-env }}
         COUNT: ${{ inputs.count }}
+        MAX_BOOTED: ${{ inputs.max-booted }}
         HC_RUNNER_ENVIRONMENT: ${{ runner.environment }}
       run: |
         set -euo pipefail
@@ -47,6 +53,10 @@ runs:
         case "$COUNT" in
           [1-9]) ;;
           *) echo "::error::count must be 1-9, got '$COUNT'" >&2; exit 1 ;;
+        esac
+        case "$MAX_BOOTED" in
+          [0-9]) ;;
+          *) echo "::error::max-booted must be 0-9, got '$MAX_BOOTED'" >&2; exit 1 ;;
         esac
 
         if [ "$HC_RUNNER_ENVIRONMENT" = "self-hosted" ]; then
@@ -74,6 +84,8 @@ runs:
         print("\n".join(r["identifier"] for r in rts))
         ')"
           udids=()
+          booted_count="${HC_CI_BOOTED_COUNT:-0}"
+          case "$booted_count" in ''|*[!0-9]*) booted_count=0 ;; esac
           for n in $(seq 1 "$COUNT"); do
             name="$SIM_NAME"
             [ "$n" -eq 1 ] || name="$SIM_NAME-$n"
@@ -96,13 +108,19 @@ runs:
             HC_CI_SIMS="${HC_CI_SIMS:+$HC_CI_SIMS }$udid"
             # Slim before the first boot (seconds; ~80 instead of ~250 processes per simulator).
             bash ci/sim_slim.sh apply "$udid" || echo "::warning::Could not slim $name; it boots stock."
-            xcrun simctl boot "$udid" --arch=arm64 2>/dev/null || xcrun simctl boot "$udid" 2>/dev/null || true
+            if [ "$booted_count" -lt "$MAX_BOOTED" ]; then
+              xcrun simctl boot "$udid" --arch=arm64 2>/dev/null || xcrun simctl boot "$udid" 2>/dev/null || true
+              booted_count=$((booted_count + 1))
+            else
+              echo "Deferred boot for $name (concurrency cap ${MAX_BOOTED} reached; test script boots it in a later wave)"
+            fi
             udids+=("$udid")
           done
+          echo "HC_CI_BOOTED_COUNT=$booted_count" >> "$GITHUB_ENV"
           udid="${udids[0]}"
           echo "${UDID_ENV}_SHARDS=${udids[*]}" >> "$GITHUB_ENV"
-          # Booting happens in the background while the app builds; the test step waits for it.
-          # Fresh devices: test them together from one build (the Mac has the CPU and memory).
+          # First wave boots in the background while the app builds; later waves stay Shutdown until
+          # the prior wave finishes and shuts down (bounded by MAX_CONCURRENT_SIMS).
           echo "CONCURRENT_DESTINATIONS=1" >> "$GITHUB_ENV"
           # Only crash reports from the CI simulators count; other tools share this Mac.
           echo "CRASH_REPORT_FILTER_UDID=1" >> "$GITHUB_ENV"

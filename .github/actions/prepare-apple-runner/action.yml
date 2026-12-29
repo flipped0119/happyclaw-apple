@@ -110,23 +110,45 @@ runs:
           # Each runner instance resolves into its own directory (concurrent xcodebuild runs must not
           # share checkouts); an empty one is seeded from the cache shared by the instances.
           packages_dir="$cache_root/SourcePackages"
+          cas_path="$cache_root/CompilationCache.noindex"
+          cas_limit="${HC_COMPILATION_CACHE_LIMIT_SIZE:-2G}"
+          if [[ ! "$cas_limit" =~ ^[1-9][0-9]*([KMGkmg])?$ ]]; then
+            cas_limit="2G"
+          fi
           if [ "$RELEASE_BUILD" = "true" ]; then
             packages_dir="$RUNNER_TEMP/SourcePackages-release"
+            # Release archives use fresh per-job DerivedData under RUNNER_TEMP where cross-DD CAS
+            # misses and adds cold overhead; keep CAS for stable per-instance CI DerivedData only.
+            cas_path=""
+            cas_limit=""
           elif [ -f "$GITHUB_WORKSPACE/ci/self-hosted/spm-cache.sh" ]; then
             bash "$GITHUB_WORKSPACE/ci/self-hosted/spm-cache.sh" seed "$packages_dir" || true
           fi
+          xb_jobs="${HC_XCODEBUILD_JOBS:-${DEV_JOBS:-}}"
+          case "$xb_jobs" in
+            ''|*[!0-9]*|0)
+              ncpu="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
+              xb_jobs=$(( ncpu / 3 ))
+              [ "$xb_jobs" -lt 2 ] && xb_jobs=2
+              [ "$xb_jobs" -gt 8 ] && xb_jobs=8
+              ;;
+          esac
           {
             echo "HC_SELF_HOSTED=1"
             echo "HC_RUNNER_ROOT=$runner_root"
             echo "HC_DERIVED_DATA_ROOT=$cache_root"
             echo "CLONED_SOURCE_PACKAGES_DIR=$packages_dir"
             echo "SPM_SCRATCH_ROOT=$cache_root/swiftpm"
+            echo "HC_COMPILATION_CACHE_CAS_PATH=$cas_path"
+            echo "HC_COMPILATION_CACHE_LIMIT_SIZE=$cas_limit"
+            echo "HC_XCODEBUILD_JOBS=$xb_jobs"
           } >> "$GITHUB_ENV"
           {
             echo "### Self-hosted runner"
             echo ""
             echo "- Instance: ${RUNNER_NAME:-unknown}"
             echo "- Free disk: $((free_kb / 1024 / 1024)) GB"
+            echo "- xcodebuild jobs: ${xb_jobs}"
           } >> "$GITHUB_STEP_SUMMARY"
         else
           {
@@ -134,6 +156,9 @@ runs:
             echo "HC_DERIVED_DATA_ROOT=$RUNNER_TEMP/DerivedData"
             echo "CLONED_SOURCE_PACKAGES_DIR=$GITHUB_WORKSPACE/.ci-spm-cache/SourcePackages"
             echo "SPM_SCRATCH_ROOT="
+            echo "HC_COMPILATION_CACHE_CAS_PATH="
+            echo "HC_COMPILATION_CACHE_LIMIT_SIZE="
+            echo "HC_XCODEBUILD_JOBS="
           } >> "$GITHUB_ENV"
         fi
 

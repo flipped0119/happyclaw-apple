@@ -9,17 +9,21 @@
 #     ~250 processes, about a quarter of the memory, and no first-boot CPU storm
 #   - Reuses CLONED_SOURCE_PACKAGES_DIR when set (avoids re-resolving SwiftPM packages)
 #   - Builds once (build-for-testing) and runs test-without-building on every destination from the
-#     same products: concurrently on the self-hosted Mac, one simulator at a time on GitHub-hosted
-#     runners (CONCURRENT_DESTINATIONS)
+#     same products in bounded waves (MAX_CONCURRENT_SIMS, default 2 on self-hosted, 1 on hosted):
+#     each wave boots, tests, audits, and shuts down before the next wave boots, capping peak
+#     booted simulators at <=2 so 4-sim swap thrashing never occurs
+#   - Optional Xcode 27.2 native compilation cache (HC_COMPILATION_CACHE_CAS_PATH +
+#     HC_COMPILATION_CACHE_LIMIT_SIZE) for stable DerivedData paths
 #   - A destination with several simulators (SIM_GROUPS) splits its plan across them
 #     (ci/ui_test_shards.py) instead of Xcode's parallel-testing clones, which boot stock under new
 #     UDIDs at test time and escape the log and crash audits
-#   - Boots simulators after the build. CI creates a fresh simulator per job and deletes it at the
-#     end (.github/actions/ci-simulator); persistent simulators (SIM_PERSISTENT=1, local use) are
-#     never erased or deleted, only the app is uninstalled before testing
+#   - Boots first-wave simulators while building; deferred-wave simulators stay Shutdown until prior
+#     wave completes. CI creates fresh simulators per job and deletes them at the end
+#     (.github/actions/ci-simulator); persistent simulators (SIM_PERSISTENT=1, local use) are never
+#     erased or deleted, only the app is uninstalled before testing
 #   - Optionally shuts the simulators down on exit (SHUTDOWN_AFTER_TEST=1), persistent ones too:
 #     a warm boot of an existing device takes seconds, while idle booted simulators hold memory
-#     that a shared 16 GB Mac pays for in swap on the data volume
+#     that a shared Mac pays for in swap on the data volume
 #
 # Fails CI immediately if ANY of the following occur during UI navigation:
 #   1. Any XCTest / XCUITest failure (including tapping into a chat session)
@@ -29,6 +33,195 @@
 #   5. Any new `HappyClaw*.ips` crash report generated during the test run
 
 set -euo pipefail
+
+resolve_wave_size() {
+  local concurrent="${1:-0}" max_sims="${2:-}"
+  if [ "$concurrent" != "1" ]; then
+    echo 1
+    return 0
+  fi
+  if [ -z "$max_sims" ]; then
+    max_sims=2
+  fi
+  case "$max_sims" in
+    [1-9]) echo "$max_sims" ;;
+    *) echo "::error::MAX_CONCURRENT_SIMS must be 1-9, got '$max_sims'" >&2; return 2 ;;
+  esac
+}
+
+resolve_xcodebuild_jobs() {
+  local runner_env="${1:-}" explicit="${2:-}" ncpu_override="${3:-}"
+  if [ -n "$explicit" ]; then
+    case "$explicit" in
+      ''|*[!0-9]*|0) echo "::error::HC_XCODEBUILD_JOBS must be a positive integer, got '$explicit'" >&2; return 2 ;;
+      *) echo "$explicit"; return 0 ;;
+    esac
+  fi
+  if [ "$runner_env" != "self-hosted" ]; then
+    echo ""
+    return 0
+  fi
+  local ncpu="${ncpu_override:-$(sysctl -n hw.ncpu 2>/dev/null || echo 8)}"
+  case "$ncpu" in ''|*[!0-9]*|0) ncpu=8 ;; esac
+  local jobs=$(( ncpu / 3 ))
+  [ "$jobs" -lt 2 ] && jobs=2
+  [ "$jobs" -gt 8 ] && jobs=8
+  echo "$jobs"
+}
+
+resolve_cas_args() {
+  local cas_path="${1:-}" cas_limit="${2:-2G}" enabled="${3:-auto}"
+  if [ "$enabled" = "0" ] || [ -z "$cas_path" ]; then
+    return 0
+  fi
+  if [[ ! "$cas_limit" =~ ^[1-9][0-9]*([KMGkmg])?$ ]]; then
+    cas_limit="2G"
+  fi
+  printf '%s\n' \
+    "COMPILATION_CACHE_ENABLE_CACHING=YES" \
+    "COMPILATION_CACHE_CAS_PATH=${cas_path}" \
+    "COMPILATION_CACHE_LIMIT_SIZE=${cas_limit}"
+}
+
+# run_waves <total_shards> <wave_size> <shutdown_after_test> <boot_fn> <prepare_fn> <exec_fn> <audit_fn> <shutdown_fn>
+# Executes shards in waves of at most <wave_size>. Between waves, every simulator in the finished
+# wave must shut down cleanly before the next wave boots; if shutdown fails while more waves remain,
+# aborts remaining waves with FAIL=1 (and returns 0 so callers do not need `|| true`, which would
+# disable errexit inside callbacks). Unexpected boot/prepare/exec/audit callback failures propagate
+# their non-zero exit code immediately.
+run_waves() {
+  local total="$1" wave_size="$2" shutdown_after="$3"
+  local boot_fn="$4" prepare_fn="$5" exec_fn="$6" audit_fn="$7" shutdown_fn="$8"
+  local wave_start=0 wave_end wave_count idx shutdown_ok
+  TOTAL_WAVES=0
+  PEAK_CONCURRENT_SIMS=0
+  WAVE_ABORTED_ON_SHUTDOWN=0
+  while [ "$wave_start" -lt "$total" ]; do
+    wave_end=$(( wave_start + wave_size ))
+    [ "$wave_end" -gt "$total" ] && wave_end="$total"
+    wave_count=$(( wave_end - wave_start ))
+    TOTAL_WAVES=$(( TOTAL_WAVES + 1 ))
+    [ "$wave_count" -gt "$PEAK_CONCURRENT_SIMS" ] && PEAK_CONCURRENT_SIMS="$wave_count"
+
+    echo "=== Wave ${TOTAL_WAVES}: shards $((wave_start + 1))..${wave_end}/${total} (concurrent=${wave_count}, cap=${wave_size}) ==="
+    for (( idx = wave_start; idx < wave_end; idx++ )); do
+      "$boot_fn" "$idx" || return $?
+    done
+    for (( idx = wave_start; idx < wave_end; idx++ )); do
+      "$prepare_fn" "$idx" || return $?
+    done
+
+    "$exec_fn" "$wave_start" "$wave_end" || return $?
+
+    for (( idx = wave_start; idx < wave_end; idx++ )); do
+      "$audit_fn" "$idx" || return $?
+    done
+
+    if [ "$wave_end" -lt "$total" ] || [ "$shutdown_after" = "1" ]; then
+      shutdown_ok=1
+      for (( idx = wave_start; idx < wave_end; idx++ )); do
+        if ! "$shutdown_fn" "$idx"; then
+          shutdown_ok=0
+        fi
+      done
+      if [ "$shutdown_ok" -ne 1 ]; then
+        FAIL=1
+        if [ "$wave_end" -lt "$total" ]; then
+          WAVE_ABORTED_ON_SHUTDOWN=1
+          echo "::error::Aborting remaining waves: Wave ${TOTAL_WAVES} simulator(s) did not shut down cleanly; refusing to exceed cap ${wave_size}." >&2
+          return 0
+        fi
+      fi
+    fi
+    wave_start="$wave_end"
+  done
+  return 0
+}
+
+self_test() {
+  local failures=0 got
+  check() {
+    if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected [$3], got [$2]" >&2; failures=$((failures + 1)); fi
+  }
+  got="$(resolve_wave_size 1 "")"; check "concurrent default caps wave size at 2" "$got" "2"
+  got="$(resolve_wave_size 1 2)"; check "explicit cap 2 yields wave size 2" "$got" "2"
+  got="$(resolve_wave_size 1 3)"; check "explicit cap 3 yields wave size 3" "$got" "3"
+  got="$(resolve_wave_size 0 4)"; check "non-concurrent always yields wave size 1" "$got" "1"
+  if resolve_wave_size 1 0 >/dev/null 2>&1; then check "rejects wave size 0" "0" "2"; else echo "ok   rejects wave size 0"; fi
+  if resolve_wave_size 1 12 >/dev/null 2>&1; then check "rejects wave size >9" "0" "2"; else echo "ok   rejects wave size >9"; fi
+
+  got="$(resolve_xcodebuild_jobs self-hosted "" 12)"; check "12-core self-hosted defaults to 4 jobs" "$got" "4"
+  got="$(resolve_xcodebuild_jobs self-hosted "" 6)"; check "6-core self-hosted defaults to 2 jobs" "$got" "2"
+  got="$(resolve_xcodebuild_jobs self-hosted "" 4)"; check "4-core self-hosted floors at 2 jobs" "$got" "2"
+  got="$(resolve_xcodebuild_jobs self-hosted "" 32)"; check "32-core self-hosted caps at 8 jobs" "$got" "8"
+  got="$(resolve_xcodebuild_jobs self-hosted 5 12)"; check "explicit jobs overrides ncpu derivation" "$got" "5"
+  got="$(resolve_xcodebuild_jobs github-hosted "" 3)"; check "github-hosted leaves xcodebuild jobs unset" "$got" ""
+
+  got="$(resolve_cas_args "" "2G" auto)"; check "empty CAS path emits no CAS args" "$got" ""
+  got="$(resolve_cas_args "/tmp/cas" "2G" 0)"; check "disabled CAS emits no CAS args" "$got" ""
+  got="$(resolve_cas_args "/tmp/cas" "2G" auto | tr '\n' ' ')"
+  check "valid CAS path emits expected build settings" "$got" \
+    "COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH=/tmp/cas COMPILATION_CACHE_LIMIT_SIZE=2G "
+  got="$(resolve_cas_args "/tmp/cas" "2048M" auto | tail -n 1)"
+  check "valid MB CAS limit is preserved" "$got" "COMPILATION_CACHE_LIMIT_SIZE=2048M"
+  got="$(resolve_cas_args "/tmp/cas" "5" auto | tail -n 1)"
+  check "single-digit numeric CAS limit is accepted" "$got" "COMPILATION_CACHE_LIMIT_SIZE=5"
+  got="$(resolve_cas_args "/tmp/cas" "bad" auto | tail -n 1)"
+  check "non-numeric CAS limit falls back to 2G" "$got" "COMPILATION_CACHE_LIMIT_SIZE=2G"
+  got="$(resolve_cas_args "/tmp/cas" "2invalidG" auto | tail -n 1)"
+  check "malformed CAS limit with valid endpoints falls back to 2G" "$got" "COMPILATION_CACHE_LIMIT_SIZE=2G"
+  got="$(resolve_cas_args "/tmp/cas" "1x2" auto | tail -n 1)"
+  check "malformed CAS limit 1x2 falls back to 2G" "$got" "COMPILATION_CACHE_LIMIT_SIZE=2G"
+
+  # Exercise the production run_waves scheduler with stub callbacks.
+  local trace="" fail_shut_idx="" fail_prep_idx="" FAIL=0 TOTAL_WAVES=0 PEAK_CONCURRENT_SIMS=0 WAVE_ABORTED_ON_SHUTDOWN=0 rc=0
+  _st_boot() { trace="${trace}B$1 "; }
+  _st_prep() {
+    trace="${trace}P$1 "
+    if [ "$fail_prep_idx" = "$1" ]; then return 42; fi
+    return 0
+  }
+  _st_exec() { trace="${trace}E$1..$2 "; }
+  _st_audit() { trace="${trace}A$1 "; }
+  _st_shut() {
+    trace="${trace}S$1 "
+    if [ "$fail_shut_idx" = "$1" ]; then return 1; fi
+    return 0
+  }
+
+  trace=""; fail_shut_idx=""; fail_prep_idx=""; FAIL=0
+  run_waves 4 2 1 _st_boot _st_prep _st_exec _st_audit _st_shut >/dev/null
+  check "production run_waves: 4 shards cap 2 runs 2 waves with inter-wave shutdown" "$trace" \
+    "B0 B1 P0 P1 E0..2 A0 A1 S0 S1 B2 B3 P2 P3 E2..4 A2 A3 S2 S3 "
+  check "production run_waves: 4 shards cap 2 reports waves=2 peak=2" "${TOTAL_WAVES}:${PEAK_CONCURRENT_SIMS}:${FAIL}" "2:2:0"
+
+  trace=""; fail_shut_idx=""; fail_prep_idx=""; FAIL=0
+  run_waves 3 2 0 _st_boot _st_prep _st_exec _st_audit _st_shut >/dev/null
+  check "production run_waves: 3 shards cap 2 shuts down wave 1 and keeps final wave when shutdown_after=0" "$trace" \
+    "B0 B1 P0 P1 E0..2 A0 A1 S0 S1 B2 P2 E2..3 A2 "
+  check "production run_waves: 3 shards cap 2 reports waves=2 peak=2" "${TOTAL_WAVES}:${PEAK_CONCURRENT_SIMS}:${FAIL}" "2:2:0"
+
+  trace=""; fail_shut_idx="1"; fail_prep_idx=""; FAIL=0; rc=0
+  run_waves 4 2 1 _st_boot _st_prep _st_exec _st_audit _st_shut >/dev/null 2>&1 || rc=$?
+  check "production run_waves: failed shutdown aborts wave 2 so cap is never exceeded" "$trace" \
+    "B0 B1 P0 P1 E0..2 A0 A1 S0 S1 "
+  check "production run_waves: failed shutdown sets FAIL=1 and aborted flag" "${rc}:${FAIL}:${WAVE_ABORTED_ON_SHUTDOWN}" "0:1:1"
+
+  trace=""; fail_shut_idx=""; fail_prep_idx="1"; FAIL=0; rc=0
+  run_waves 4 2 1 _st_boot _st_prep _st_exec _st_audit _st_shut >/dev/null 2>&1 || rc=$?
+  check "production run_waves: prepare failure propagates exit code and stops before exec" "${rc}:${trace}" "42:B0 B1 P0 P1 "
+
+  if [ "$failures" -ne 0 ]; then
+    echo "run_ios_smoke_and_audit.sh self-test failed ($failures failure(s))" >&2
+    return 1
+  fi
+  echo "run_ios_smoke_and_audit.sh self-test passed"
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+  self_test
+  exit $?
+fi
 
 PROJECT_PATH="${PROJECT_PATH:-HappyClaw.xcodeproj}"
 SCHEME="${SCHEME:-HappyClaw}"
@@ -73,10 +266,19 @@ TEST_ALLOWANCE_SECONDS="${TEST_ALLOWANCE_SECONDS:-300}"
 SIM_PERSISTENT="${SIM_PERSISTENT:-0}"
 # 1 = reuse an existing build-for-testing product in DERIVED_DATA.
 SKIP_BUILD="${SKIP_BUILD:-0}"
-# 1 = boot all simulators and test them in one concurrent xcodebuild run; 0 = boot, test, audit and
-# shut down one simulator at a time. Concurrent testing needs the self-hosted Mac's CPU and memory;
-# on the 3-core GitHub-hosted VMs it made UI test timeouts fail, so it defaults to SIM_PERSISTENT.
+# 1 = run shards in concurrent waves (bounded by MAX_CONCURRENT_SIMS, default 2 on self-hosted);
+# 0 = boot, test, audit and shut down one simulator at a time. On the 3-core GitHub-hosted VMs
+# concurrent testing made UI test timeouts fail, so it defaults to SIM_PERSISTENT.
 CONCURRENT_DESTINATIONS="${CONCURRENT_DESTINATIONS:-$SIM_PERSISTENT}"
+MAX_CONCURRENT_SIMS="${MAX_CONCURRENT_SIMS:-}"
+WAVE_SIZE="$(resolve_wave_size "$CONCURRENT_DESTINATIONS" "$MAX_CONCURRENT_SIMS")"
+XCODEBUILD_JOBS="$(resolve_xcodebuild_jobs "${RUNNER_ENVIRONMENT:-}" "${HC_XCODEBUILD_JOBS:-${DEV_JOBS:-}}")"
+ENABLE_COMPILATION_CACHE="${ENABLE_COMPILATION_CACHE:-auto}"
+CAS_BUILD_ARGS=()
+while IFS= read -r _cas_line; do
+  [ -n "$_cas_line" ] && CAS_BUILD_ARGS+=("$_cas_line")
+done < <(resolve_cas_args "${HC_COMPILATION_CACHE_CAS_PATH:-}" "${HC_COMPILATION_CACHE_LIMIT_SIZE:-2G}" "$ENABLE_COMPILATION_CACHE")
+unset _cas_line
 APP_BUNDLE_ID="${APP_BUNDLE_ID:-io.happyclaw.ios}"
 # Optional space-separated `-only-testing:` specifiers (e.g. "HappyClawUITests/HappyClawLoopbackE2EUITests").
 ONLY_TESTING="${ONLY_TESTING:-}"
@@ -259,7 +461,13 @@ if [ "$SKIP_BUILD" != "1" ]; then
   if [ -f "$PROJECT_PATH/project.xcworkspace/xcshareddata/swiftpm/Package.resolved" ]; then
     BUILD_ARGS+=(-disableAutomaticPackageResolution)
   fi
-  echo "=== Building for testing (once for all destinations) ==="
+  if [ -n "$XCODEBUILD_JOBS" ]; then
+    BUILD_ARGS+=(-jobs "$XCODEBUILD_JOBS")
+  fi
+  _cas_note=""
+  [ "${#CAS_BUILD_ARGS[@]}" -gt 0 ] && _cas_note=", CAS=on"
+  echo "=== Building for testing (once for all destinations${XCODEBUILD_JOBS:+, jobs=$XCODEBUILD_JOBS}${_cas_note}) ==="
+  unset _cas_note
   _build_start_epoch="$(date +%s)"
   # Ad-hoc signing stays on: the app and UI test runner need their entitlements applied in the simulator.
   ${HOST_NICE[@]+"${HOST_NICE[@]}"} xcodebuild build-for-testing \
@@ -274,7 +482,8 @@ if [ "$SKIP_BUILD" != "1" ]; then
     PROVISIONING_PROFILE_SPECIFIER="" \
     ONLY_ACTIVE_ARCH=YES \
     COMPILER_INDEX_STORE_ENABLE=NO \
-    DEBUG_INFORMATION_FORMAT=dwarf
+    DEBUG_INFORMATION_FORMAT=dwarf \
+    ${CAS_BUILD_ARGS[@]+"${CAS_BUILD_ARGS[@]}"}
   BUILD_DURATION_SECONDS="$(( $(date +%s) - _build_start_epoch ))"
   unset _build_start_epoch
 fi
@@ -479,72 +688,120 @@ audit_simulator_logs() {
   fi
 }
 
+shutdown_and_wait() {
+  local udid="$1" tries=20 state=""
+  xcrun simctl shutdown "$udid" 2>/dev/null || true
+  while [ "$tries" -gt 0 ]; do
+    state="$(sim_field "$udid" state)"
+    [ "$state" = "Shutdown" ] && return 0
+    sleep 0.5
+    tries=$((tries - 1))
+  done
+  # Retry shutdown once before giving up so a slow CoreSimulator transition gets a second chance.
+  xcrun simctl shutdown "$udid" 2>/dev/null || true
+  tries=10
+  while [ "$tries" -gt 0 ]; do
+    state="$(sim_field "$udid" state)"
+    [ "$state" = "Shutdown" ] && return 0
+    sleep 0.5
+    tries=$((tries - 1))
+  done
+  echo "::error::Simulator $udid did not reach Shutdown state after 15s (state=${state:-unknown})." >&2
+  return 1
+}
+
 START_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 touch "$MARKER_FILE"
 
-# Simulators are booted after the build so compilation does not compete with a cold boot;
-# CI simulators are already booted (they boot while the app builds).
-if [ "$CONCURRENT_DESTINATIONS" = "1" ]; then
-  # Only simulators that run a shard (the others were shut down above).
-  for udid in "${SHARD_UDIDS[@]}"; do
-    echo "=== Preparing Simulator $udid ==="
-    boot_simulator "$udid"
-  done
-  for udid in "${SHARD_UDIDS[@]}"; do
-    prepare_simulator "$udid"
-  done
+# Enforce concurrency cap up front across ALL_UDIDS (both unused simulators and deferred-wave
+# simulators): every device outside Wave 1 that is not already Shutdown (including Booted or
+# Booting) must reach confirmed Shutdown before Wave 1 starts.
+TOTAL_SHARDS="${#SHARD_UDIDS[@]}"
+_wave1_limit="$WAVE_SIZE"
+[ "$_wave1_limit" -gt "$TOTAL_SHARDS" ] && _wave1_limit="$TOTAL_SHARDS"
+_wave1_udids=" "
+for (( _idx = 0; _idx < _wave1_limit; _idx++ )); do
+  _wave1_udids="${_wave1_udids}${SHARD_UDIDS[$_idx]} "
+done
+for _udid in "${ALL_UDIDS[@]}"; do
+  case "$_wave1_udids" in
+    *" $_udid "*) continue ;;
+  esac
+  _st="$(sim_field "$_udid" state)"
+  if [ -n "$_st" ] && [ "$_st" != "Shutdown" ]; then
+    echo "Deferring non-shutdown simulator $_udid (state=${_st}, concurrency cap ${WAVE_SIZE}); waiting for Shutdown before Wave 1."
+    if ! shutdown_and_wait "$_udid"; then
+      FAIL=1
+      exit "$FAIL"
+    fi
+  fi
+done
+unset _idx _wave1_limit _wave1_udids _udid _st
+
+wave_boot_shard() {
+  local udid="${SHARD_UDIDS[$1]}"
+  echo "=== Preparing Simulator $udid ==="
+  boot_simulator "$udid"
+}
+
+wave_prepare_shard() {
+  prepare_simulator "${SHARD_UDIDS[$1]}"
+}
+
+wave_exec_shards() {
+  local wave_start="$1" wave_end="$2" wave_count=$(( $2 - $1 ))
+  local _test_start_epoch status idx pos
   _test_start_epoch="$(date +%s)"
-  if [ "${#SHARD_UDIDS[@]}" -eq 1 ]; then
+  if [ "$wave_count" -eq 1 ]; then
     status=0
-    run_shard 0 || status=$?
-    finish_shard 0 "$status"
+    run_shard "$wave_start" || status=$?
+    finish_shard "$wave_start" "$status"
   else
-    # All shards at once, each output line prefixed with its shard and streamed as it comes, so a
-    # hung or cancelled run still shows how far every shard got.
-    pids=()
-    for idx in "${!SHARD_UDIDS[@]}"; do
+    # Shards in this wave run concurrently, each output line prefixed with its shard and streamed as
+    # it comes, so a hung or cancelled run still shows how far every shard got.
+    local pids=() wave_indices=() statuses=()
+    for (( idx = wave_start; idx < wave_end; idx++ )); do
       (
         set -o pipefail
         run_shard "$idx" 2>&1 | awk -v p="[shard $((idx + 1))] " '{ print p $0; fflush() }'
       ) &
       pids+=($!)
+      wave_indices+=("$idx")
       SHARD_PIDS="$SHARD_PIDS $!"
     done
-    statuses=()
-    for idx in "${!SHARD_UDIDS[@]}"; do
+    for pos in "${!pids[@]}"; do
       status=0
-      wait "${pids[$idx]}" || status=$?
+      wait "${pids[$pos]}" || status=$?
       statuses+=("$status")
     done
     SHARD_PIDS=""
-    for idx in "${!SHARD_UDIDS[@]}"; do
-      echo "Shard $((idx + 1))/${#SHARD_UDIDS[@]} on ${SHARD_UDIDS[$idx]}: exit ${statuses[$idx]}"
-      finish_shard "$idx" "${statuses[$idx]}"
+    for pos in "${!wave_indices[@]}"; do
+      idx="${wave_indices[$pos]}"
+      echo "Shard $((idx + 1))/${TOTAL_SHARDS} on ${SHARD_UDIDS[$idx]}: exit ${statuses[$pos]}"
+      finish_shard "$idx" "${statuses[$pos]}"
     done
-    unset pids statuses
   fi
-  TEST_DURATION_SECONDS="$(( $(date +%s) - _test_start_epoch ))"
-  for udid in "${SHARD_UDIDS[@]}"; do
-    audit_simulator_logs "$udid"
-  done
-else
-  for idx in "${!SHARD_UDIDS[@]}"; do
-    udid="${SHARD_UDIDS[$idx]}"
-    echo "=== Preparing Simulator $udid ==="
-    boot_simulator "$udid"
-    prepare_simulator "$udid"
-    _test_start_epoch="$(date +%s)"
-    status=0
-    run_shard "$idx" || status=$?
-    TEST_DURATION_SECONDS="$(( TEST_DURATION_SECONDS + $(date +%s) - _test_start_epoch ))"
-    finish_shard "$idx" "$status"
-    audit_simulator_logs "$udid"
-    if [ "$SHUTDOWN_AFTER_TEST" = "1" ]; then
-      # Free the VM's memory before the next simulator boots.
-      xcrun simctl shutdown "$udid" 2>/dev/null || true
-    fi
-  done
-fi
+  TEST_DURATION_SECONDS="$(( TEST_DURATION_SECONDS + $(date +%s) - _test_start_epoch ))"
+}
+
+wave_audit_shard() {
+  audit_simulator_logs "${SHARD_UDIDS[$1]}"
+}
+
+wave_shutdown_shard() {
+  local udid="${SHARD_UDIDS[$1]}"
+  echo "Shutting down Simulator $udid after Wave ${TOTAL_WAVES}..."
+  shutdown_and_wait "$udid"
+}
+
+# Execute shards in bounded waves of at most WAVE_SIZE simulators (default <=2 on self-hosted Mac,
+# 1 on GitHub-hosted runners). Each wave boots, tests, audits logs, and shuts down completely before
+# the next wave boots, preventing 4-simulator CoreSimulator boot storms and swap thrashing.
+TOTAL_WAVES=0
+PEAK_CONCURRENT_SIMS=0
+WAVE_ABORTED_ON_SHUTDOWN=0
+run_waves "$TOTAL_SHARDS" "$WAVE_SIZE" "$SHUTDOWN_AFTER_TEST" \
+  wave_boot_shard wave_prepare_shard wave_exec_shards wave_audit_shard wave_shutdown_shard
 
 CRASH_REPORTS="$(find "$HOME/Library/Logs/DiagnosticReports" -name "*HappyClaw*.ips" -newer "$MARKER_FILE" 2>/dev/null || true)"
 if [ -n "$CRASH_REPORTS" ] && [ "$CRASH_REPORT_FILTER_UDID" = "1" ]; then
@@ -605,7 +862,7 @@ else
   BUDGET_NOTE="exceeded ${BUDGET_MINUTES}m budget by $(format_mmss "$(( -HEADROOM_SECONDS ))")"
 fi
 
-echo "::notice title=iOS UI Test Duration::plan=${EFFECTIVE_PLAN} runner=${RUNNER_KIND} destinations=${#DEST_GROUPS[@]} simulators=${#ALL_UDIDS[@]} shards=${#SHARD_UDIDS[@]} workers=${PARALLEL_WORKERS} build=$(format_mmss "$BUILD_DURATION_SECONDS") test=$(format_mmss "$TEST_DURATION_SECONDS") total=$(format_mmss "$TOTAL_DURATION_SECONDS") (${BUDGET_NOTE})"
+echo "::notice title=iOS UI Test Duration::plan=${EFFECTIVE_PLAN} runner=${RUNNER_KIND} destinations=${#DEST_GROUPS[@]} simulators=${#ALL_UDIDS[@]} shards=${#SHARD_UDIDS[@]} waves=${TOTAL_WAVES} max_concurrent=${PEAK_CONCURRENT_SIMS} workers=${PARALLEL_WORKERS} build=$(format_mmss "$BUILD_DURATION_SECONDS") test=$(format_mmss "$TEST_DURATION_SECONDS") total=$(format_mmss "$TOTAL_DURATION_SECONDS") (${BUDGET_NOTE})"
 
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {
@@ -614,7 +871,7 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "| Metric | Value |"
     echo "|---|---|"
     echo "| Runner | \`${RUNNER_KIND}\` |"
-    echo "| Destinations | ${#DEST_GROUPS[@]} on ${#ALL_UDIDS[@]} simulator(s), ${#SHARD_UDIDS[@]} shard(s) (concurrent=${CONCURRENT_DESTINATIONS}, workers=${PARALLEL_WORKERS}) |"
+    echo "| Destinations | ${#DEST_GROUPS[@]} on ${#ALL_UDIDS[@]} simulator(s), ${#SHARD_UDIDS[@]} shard(s), ${TOTAL_WAVES} wave(s) (max_concurrent=${PEAK_CONCURRENT_SIMS}, cap=${WAVE_SIZE}, workers=${PARALLEL_WORKERS}) |"
     echo "| Build (\`build-for-testing\`) | $(format_mmss "$BUILD_DURATION_SECONDS") |"
     echo "| Tests (\`test-without-building\`) | $(format_mmss "$TEST_DURATION_SECONDS") |"
     echo "| Total script wall-clock | **$(format_mmss "$TOTAL_DURATION_SECONDS")** |"

@@ -271,8 +271,17 @@ plan minus those (`-skip-testing`), which also covers the unit tests and anythin
 
 - Simulators per destination: repository variables `HC_UI_SIMS_SINGLE` (iPhone-only smoke,
   default 2) and `HC_UI_SIMS_DUAL` (iPhone and iPad each, default 2), 1-9; one for a dispatch
-  `only_testing` filter. (They replace `HC_UI_WORKERS_*`, which counted Xcode clones.) Simulators
-  left without a shard are shut down before the tests start.
+  `only_testing` filter. (They replace `HC_UI_WORKERS_*`, which counted Xcode clones.)
+- **Wave concurrency cap (`HC_UI_MAX_CONCURRENT_SIMS`, default 2):** booting all 4 simulators of a
+  full iPhone + iPad regression at once next to interactive use or SwiftPM tests caused CoreSimulator
+  boot storms and swap thrashing. `.github/actions/ci-simulator` now accepts `max-booted` (default 2,
+  tracked across steps via `HC_CI_BOOTED_COUNT`) so only the first wave (e.g., 2 iPhones) pre-boots
+  during the build while the remaining simulators stay `Shutdown` (already slimmed).
+  `ci/run_ios_smoke_and_audit.sh` runs shards in waves of at most `MAX_CONCURRENT_SIMS` (default 2 on
+  self-hosted, 1 on hosted), auditing and shutting down each wave cleanly before booting the next
+  wave (e.g., 2 iPhones → audit & shutdown → 2 iPads → audit & shutdown), keeping peak booted CI
+  simulators strictly ≤2 with zero loss of test coverage. Simulators left without a shard are shut
+  down before tests start.
 - Shards run from the `.xctestrun` that build-for-testing wrote, so concurrent `xcodebuild`
   processes never load the project or resolve packages in the shared DerivedData. Their output is
   streamed with a `[shard N]` prefix.
@@ -282,10 +291,12 @@ plan minus those (`-skip-testing`), which also covers the unit tests and anythin
 - SwiftPM tests run under `nice -n 10`, sized by `spm-budget.sh` and re-read before each package
   wave: 2 packages × `-j 4` (`HC_SPM_WAVE`, `HC_SPM_JOBS`), or 1 package × `-j 2`
   (`HC_SPM_JOBS_SHARED`) while a UI test job holds the lock (`ui-test-lock.sh held`, read-only).
+  `xcodebuild` invocations on self-hosted runners also run under `nice -n 10` with bounded
+  `-jobs` (`HC_XCODEBUILD_JOBS`, preferring `DEV_JOBS`, else `clamp(hw.ncpu / 3, 2, 8)`).
   Simulators are started by CoreSimulator, not by the job, so the job's `nice` does not reach
   them; `run_ios_smoke_and_audit.sh` renices each simulator's `launchd_sim` and its processes
   instead (`SIM_NICE`, default 10 on self-hosted), and the app under test and the XCUITest runner,
-  which it starts later, inherit that. `xcodebuild` (build and test) runs under `nice -n 10` too.
+  which it starts later, inherit that.
 - `ci-sims.sh delete` also removes a deleted simulator's directory under `/private/var/tmp`
   (launchd.log and overrides); install the updated copy into the hook directory (see above).
 - A failing UI test is retried up to twice on CI (`TEST_ITERATIONS`, default 3 when
@@ -296,11 +307,24 @@ plan minus those (`-skip-testing`), which also covers the unit tests and anythin
 - Pull requests run only the SwiftPM packages a change can affect (`ci/affected_packages.py`: a
   changed package plus every package that depends on it; app-only, docs and project files run
   none; anything else, or a new package, runs all). Pushes to main and releases run all.
-- Not adopted: Xcode compilation caching (`COMPILATION_CACHE_ENABLE_CACHING`). On this Mac a
-  clean app build took 36 s without it, 30 s cold and 29 s warm with it (202 hits, 121 misses),
-  for a 749 MB cache; not worth the disk or another moving part.
-- Self-tests of `sim_slim.sh`, `ui_test_shards.py`, `spm-budget.sh` and `affected_packages.py` run
-  in CI.
+- **Xcode 27.2 compilation caching (`COMPILATION_CACHE_ENABLE_CACHING=YES`):** enabled on
+  self-hosted CI jobs with a stable per-instance `-derivedDataPath` (`ios-ci.yml` `build` and
+  `ui-tests`) and in local `.dev.json` builds, storing the CAS at
+  `<runner>/DerivedData/CompilationCache.noindex` with `COMPILATION_CACHE_LIMIT_SIZE=2G` (so low-disk
+  DerivedData clearing automatically reclaims it and instances never contend on the same CAS).
+  Measured on Xcode 27.2 (Build 27B52, 4 compile jobs):
+  - iOS Simulator `build-for-testing` (same DerivedData, clean rebuild): **79.3 s → 15.6 s**
+    (**5.1×**, 364 hits / 0 misses; 619 MB CAS)
+  - iOS Simulator `build-for-testing` (fresh checkout mtimes, `incremental: false`):
+    **66.4 s → 15.0 s** (**4.4×**)
+  - macOS `HappyClawMac` Debug build (same DerivedData, clean rebuild): **70.8 s → 11.9 s**
+    (**5.9×**, 377 hits / 0 misses; 1.3 GB combined CAS)
+  - Cross-DerivedData caveat: when `-derivedDataPath` changes between builds (as in release archives
+    under `RUNNER_TEMP`, or earlier experiments that saw only 36 s → 29 s), Swift embeds the
+    DerivedData path in compilation cache keys, dropping the speedup to ~1.0–1.1× with +6–12% cold
+    overhead. Release archive jobs therefore intentionally leave CAS disabled.
+- Self-tests of `sim_slim.sh`, `ui_test_shards.py`, `spm-budget.sh`, `affected_packages.py`, and
+  `run_ios_smoke_and_audit.sh` run in CI.
 
 ## What the jobs do on the self-hosted Mac
 
@@ -318,7 +342,8 @@ plan minus those (`-skip-testing`), which also covers the unit tests and anythin
   nothing accumulates: the persistent CI simulators and their XCTest clones once grew to 44 GB.
   Other simulators on the Mac are never touched.
 - The project builds once per configuration (`build-for-testing`); iPhone and iPad tests then
-  run concurrently with `test-without-building` from the same products.
+  run from the same products with `test-without-building` in bounded waves of at most 2 booted
+  simulators at a time (`HC_UI_MAX_CONCURRENT_SIMS`).
 - The job-completed hook deletes App Store Connect key files and temporary signing keychains
   left by an interrupted job.
 - Job logs of this public repository are public. The job-started hook masks the Mac user's home
