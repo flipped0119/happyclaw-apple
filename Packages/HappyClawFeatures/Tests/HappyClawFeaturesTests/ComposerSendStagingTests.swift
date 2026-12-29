@@ -418,7 +418,8 @@ struct ComposerSendStagingTests {
 
             // Remote update from another device refreshes SceneSession.composerText on syncWithCloudNow.
             let remoteUpdated = CloudSyncSnapshot(
-                drafts: [scopedKey: SyncedDraft(text: "来自另一台设备的云草稿", updatedAt: clock.value.timeIntervalSince1970 + 100)]
+                drafts: [scopedKey: SyncedDraft(text: "来自另一台设备的云草稿", updatedAt: clock.value.timeIntervalSince1970 + 100)],
+                draftOwnerUserIds: [scopedKey: "u1"]
             )
             _ = CloudSyncEngine(store: cloud).saveSnapshot(remoteUpdated, now: clock.value.timeIntervalSince1970 + 100)
             relaunchedSession.store.syncWithCloudNow(showFeedback: false)

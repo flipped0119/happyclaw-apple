@@ -573,20 +573,19 @@ extension AppStore {
     @discardableResult
     public func createSession(in workspaceJid: String, name: String? = nil, model: ModelOptionItem? = nil, worktree: Bool = false) async -> SessionInfo? {
         let scope = taskScope
+        let generation = ownership.identityGeneration
         guard !isCreatingSession else { return nil }
         let busyRequest = beginBusy(\.isCreatingSession)
         chatError = nil
         defer { endBusy(\.isCreatingSession, request: busyRequest, scope: scope) }
-
         guard let client = apiClient else { chatError = "尚未连接服务器"; return nil }
         do {
             let session = try await client.createSession(workspaceJid: workspaceJid, name: name, model: model, worktree: worktree)
-            guard scope.isActive else { return nil }
+            guard scope.isActive, admitsIdentity(generation) else { return nil }
             var list = sessionsByWorkspace[workspaceJid] ?? []
             list.removeAll { $0.id == session.id }
             list.insert(session, at: 0)
             sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(list)
-
             let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
             markAuthoritativeMessageReconcile(for: key); sharedData.threadLedger.clearSession(key, at: now())
             apiClient?.invalidateResponseCacheSoon(forMutationPath: "/follow-ups")
@@ -612,14 +611,14 @@ extension AppStore {
             sharedData.fileRequestsByWorkspace[workspaceJid] = filesRequest
             async let filesTask = try? client.fetchFiles(workspaceJid: workspaceJid, sessionId: session.id)
             _ = await sessionsTask
-            guard scope.isActive else { return nil }
+            guard scope.isActive, admitsIdentity(generation) else { return nil }
             if let selection = await selectionTask, (modelSelectionRequestGenBySessionKey[key] ?? 0) == modelRequestGen,
                sharedData.modelSelectionRollbackBySessionKey[key] == nil {
-                guard scope.isActive else { return nil }
+                guard scope.isActive, admitsIdentity(generation) else { return nil }
                 applyModelSelectionState(selection, workspaceJid: workspaceJid, sessionKey: key)
             }
             if let files = await filesTask {
-                guard scope.isActive else { return nil }
+                guard scope.isActive, admitsIdentity(generation) else { return nil }
                 if sharedData.fileRequestsByWorkspace[workspaceJid] == filesRequest {
                     // This is the new session's root listing, so the inspector
                     // path moves to the root with it.
@@ -627,10 +626,11 @@ extension AppStore {
                     filesByWorkspace[workspaceJid] = files
                 }
             }
+            guard scope.isActive, admitsIdentity(generation) else { return nil }
             showToast("已新建会话")
             return session
         } catch {
-            guard scope.isActive else { return nil }
+            guard scope.isActive, admitsIdentity(generation) else { return nil }
             chatError = error.localizedDescription
             return nil
         }

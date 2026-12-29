@@ -71,7 +71,7 @@ public extension AccountSession {
                                         now: store.now()
                                     )
                                     staleToClose = stale
-                                    let discardedOutbox = try await wipeStaleDiskLocalStore(stale)
+                                    let discardedOutbox = try await retireStaleDiskLocalStore(stale)
                                     staleToClose = nil
                                     HCDiagnosticSink.record(
                                         category: .app,
@@ -138,7 +138,7 @@ public extension AccountSession {
                                 didPerformUserRecreationResetDuringMount = true
                                 let wipeEpoch = store.sharedData.messageCacheUserEpoch
                                 do {
-                                    let discardedOutbox = try await wipeStaleDiskLocalStore(candidate)
+                                    let discardedOutbox = try await retireStaleDiskLocalStore(candidate)
                                     candidateTransferred = true
                                     HCDiagnosticSink.record(
                                         category: .app,
@@ -229,7 +229,9 @@ public extension AccountSession {
                         return nil
                     }
                     localStore = mountedCandidate
+                    localStoreMountFailed = failedClosedToInMemory
                 } catch {
+                    localStoreMountFailed = true
                     HCDiagnosticSink.record(
                         category: .app,
                         level: .error,

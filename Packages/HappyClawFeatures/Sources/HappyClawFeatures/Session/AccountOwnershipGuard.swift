@@ -57,7 +57,14 @@ final class AccountOwnershipGuard {
               let manager = try? AccountDirectoryManager(rootDirectory: rootDirectory) else {
             return false
         }
-        return !FileManager.default.fileExists(atPath: manager.accountDirectoryURL(for: account).path)
+        do {
+            _ = try FileManager.default.attributesOfItem(atPath: manager.accountDirectoryURL(for: account).path)
+            return false
+        } catch CocoaError.fileNoSuchFile, CocoaError.fileReadNoSuchFile {
+            return true
+        } catch {
+            return false
+        }
     }
 }
 
@@ -92,6 +99,7 @@ extension AppStore {
         if ownership.authenticatingUserId == nil { pendingOutgoing.removeAll() }
         cancelAllOutboxTasks()
         ownership.invalidate()
+        if persistsSessionState, !user.id.isEmpty { removeForeignLocalDrafts(for: user.id) }
         sharedData.currentUser = user
         guard !user.id.isEmpty, persistsSessionState, identityNamespace != "signed-out",
               taskScope.isActive else { return }
@@ -100,6 +108,29 @@ extension AppStore {
 
         // Fence the router synchronously, even if the original disk open is suspended.
         let reader = accountSession?.localStoreReader
+        if let session = accountSession, reader == nil, !session.isMountingLocalStore {
+            let resolvedServer = session.serverURL.isEmpty ? serverURLString : session.serverURL
+            let diskUnavailable = session.localStoreMountFailed || (
+                !resolvedServer.isEmpty && !AccountOwnershipGuard.isDiskLocalStoreAbsent(
+                    allowsDiskLocalStore: appEnvironment?.allowsDiskLocalStore ?? true,
+                    serverURL: resolvedServer,
+                    username: session.username ?? user.username,
+                    rootDirectory: appEnvironment?.localStoreRootDirectory
+                )
+            )
+            if diskUnavailable {
+                if let previous {
+                    clearIdentityDrafts()
+                    resetAccountCachesAndLocalStoreForUserIdChange(
+                        previousUserId: previous, newUserId: user.id, priorCheck: nil
+                    )
+                }
+                pendingOutgoing.removeAll()
+                ownership.transition(to: .mismatchQuarantined)
+                chatError = "无法核验磁盘上的账号数据，已暂停发送。请重新登录。"
+                return
+            }
+        }
         var conflict = false
         var priorCheck: Task<Bool, Never>?
         if let previous {
@@ -146,7 +177,7 @@ extension AppStore {
 
     private enum Decision { case accept, replaced, quarantine, failed }
 
-    private func reconcileSources(_ id: String, sqliteOwner: String?, unknownRows: Bool = false) -> Decision {
+    private func reconcileSources(_ id: String, sqliteOwner: String?, unownedPendingOutbox: Bool = false) -> Decision {
         let defaultsOwner = userDefaults.string(forKey: scopedDefaultsKey(Self.lastUserIdDefaultsKey))
         // Read errors are retried by loadPersistedOutbox with sending suspended
         // until recovery. Never treat an unreadable file as an ownerless one.
@@ -154,22 +185,46 @@ extension AppStore {
         let owners = Set([sqliteOwner, defaultsOwner, manifest?.ownerUserId].compactMap { $0 })
         let conflict = owners.first { $0 != id }
         let unknown = manifest != nil && manifest?.ownerUserId == nil
-        guard unknown || conflict != nil || unknownRows else { return .accept }
+        guard unknown || conflict != nil || unownedPendingOutbox else { return .accept }
         guard isolatePreviousIdentity(conflict ?? "", replacingWith: id) else { return .failed }
-        return unknown || unknownRows || owners.count > 1 ? .quarantine : .replaced
+        return unknown || unownedPendingOutbox || owners.count > 1 ? .quarantine : .replaced
     }
 
     private func verifyOwnership(_ id: String, token: UUID, isolated: Bool, quarantine: Bool) async {
         do {
+            // A synchronous identity fence may already have detached the old pool.
+            // Read only after its replacement is stable, including on repeated auth.
+            await accountSession?.userChangeLocalStoreResetTask?.value
+            guard admitsIdentity(token) else { return }
             guard let session = accountSession, let reader = session.localStoreReader else {
                 throw CocoaError(.fileReadUnknown)
             }
             let sqliteOwner = try await reader.fetchAccountUserId()
-            var unknownRows = false
-            if sqliteOwner == nil, !isolated { unknownRows = try await reader.hasAccountContents() }
+            var pendingOutboxCount = 0
+            var hasContents = false
+            if sqliteOwner == nil, !isolated {
+                pendingOutboxCount = try await reader.pendingOutboxCount()
+                hasContents = try await reader.hasAccountContents()
+            }
             guard admitsIdentity(token) else { return }
-            let decision = reconcileSources(id, sqliteOwner: sqliteOwner, unknownRows: unknownRows)
+            let decision = reconcileSources(id, sqliteOwner: sqliteOwner, unownedPendingOutbox: pendingOutboxCount > 0)
             guard decision != .failed else { return }
+            let cacheOnly = hasContents && pendingOutboxCount == 0 && decision == .accept
+            if cacheOnly {
+                resetAccountCachesAndLocalStoreForUserIdChange(
+                    previousUserId: "", newUserId: id, priorCheck: nil, cacheOnly: true
+                )
+            }
+            if cacheOnly || decision != .accept {
+                await session.userChangeLocalStoreResetTask?.value
+                guard admitsIdentity(token) else { return }
+            }
+            guard !session.localStoreMountFailed, !session.quarantinedLegacyOutbox,
+                  decision != .quarantine, !quarantine else {
+                finishVerification(id, decision: .quarantine, entries: [])
+                return
+            }
+            if cacheOnly && session.pendingDiskResetTarget != nil { throw CocoaError(.fileWriteUnknown) }
             if sqliteOwner == nil || decision != .accept {
                 try await session.activeEventRouter.commitAccountUserId(id)
             }
@@ -179,7 +234,7 @@ extension AppStore {
             guard confirmed == id else { throw CocoaError(.fileWriteUnknown) }
             let entries = try await session.localStoreReader?.fetchOutbox() ?? []
             guard admitsIdentity(token) else { return }
-            let finalDecision = quarantine || decision == .quarantine ? Decision.quarantine : reconcileSources(id, sqliteOwner: id)
+            let finalDecision = reconcileSources(id, sqliteOwner: id)
             finishVerification(id, decision: finalDecision, entries: entries)
         } catch {
             guard admitsIdentity(token) else { return }
@@ -192,22 +247,50 @@ extension AppStore {
     private func finishVerification(_ id: String, decision: Decision, entries: [LocalOutboxEntry]) {
         guard decision != .failed else { return }
         if decision == .quarantine {
+            pendingOutgoing.removeAll()
             ownership.transition(to: .mismatchQuarantined)
             chatError = "旧账号数据归属不一致，待发消息已隔离。请重新登录后发送。"
             return
         }
+        removeForeignLocalDrafts(for: id)
         sharedData.cachedAccountUserId = id
         userDefaults.set(id, forKey: scopedDefaultsKey(Self.lastUserIdDefaultsKey))
         accountSession?.rebindWorkspacePreferences(userId: id)
         sharedData.outboxReadFailed = false
         ownership.transition(to: .verified(userId: id))
+        persistLocalDraftOwners()
         restoreOwnedOutbox(entries)
         loadPersistedOutbox(mergeIntoExisting: true)
         pushCloudSnapshotIfEnabled()
     }
 
-    var rejectsOwnerlessCloudDrafts: Bool {
-        userDefaults.bool(forKey: scopedDefaultsKey("happyclaw.drafts.require_owner.v1"))
+    private var localDraftOwners: [String: String] {
+        get { userDefaults.dictionary(forKey: "happyclaw.draft_owners.v1") as? [String: String] ?? [:] }
+        set { userDefaults.set(newValue, forKey: "happyclaw.draft_owners.v1") }
+    }
+
+    func persistLocalDraftOwners() {
+        let keys = Set(draftsBySessionKey.keys).union(draftDeletions.keys)
+        var owners = localDraftOwners.filter { keys.contains($0.key) }
+        if let id = ownership.verifiedUserId {
+            let prefix = identityNamespace + "::"
+            for key in keys where key.hasPrefix(prefix) && (owners[key]?.isEmpty ?? true) {
+                owners[key] = id
+            }
+        }
+        localDraftOwners = owners
+    }
+
+    private func removeForeignLocalDrafts(for id: String) {
+        let prefix = identityNamespace + "::"
+        let foreign = localDraftOwners.filter { $0.key.hasPrefix(prefix) && !$0.value.isEmpty && $0.value != id }
+        guard !foreign.isEmpty else { return }
+        for key in foreign.keys {
+            draftsBySessionKey[key] = nil
+            draftDeletions[key] = nil
+        }
+        resetIdentityComposer()
+        saveLocalDrafts()
     }
 
     private func isolatePreviousIdentity(
@@ -215,7 +298,6 @@ extension AppStore {
     ) -> Bool {
         cancelAllOutboxTasks()
         pendingOutgoing.removeAll()
-        userDefaults.set(true, forKey: scopedDefaultsKey("happyclaw.drafts.require_owner.v1"))
         clearIdentityDrafts()
         resetAccountCachesAndLocalStoreForUserIdChange(previousUserId: previous, newUserId: id, priorCheck: priorCheck)
         do {

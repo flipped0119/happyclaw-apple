@@ -74,6 +74,8 @@ public final class AccountSession: Identifiable {
     @ObservationIgnored var pendingDiskResetTarget: PendingDiskLocalStoreResetTarget?
     @ObservationIgnored var pendingPreMountDiskWipe = false
     @ObservationIgnored var isMountingLocalStore = false
+    @ObservationIgnored var localStoreMountFailed = false
+    @ObservationIgnored var quarantinedLegacyOutbox = false
     @ObservationIgnored var userChangeLocalStoreResetTask: Task<Void, Never>?
     #if DEBUG
     /// Debug-only deterministic synchronization hooks for unit-testing in-flight `user.id` reset
@@ -332,7 +334,12 @@ public final class AccountSession: Identifiable {
             var sqliteConfirmedAbsent = false
             if let mountedLocalStore, !mountedLocalStore.isClosed, let endReason = reason.localStoreEndReason {
                 do {
-                    let outcome = try await mountedLocalStore.end(endReason)
+                    let outcome: SessionEndOutcome
+                    if endReason == .signOut(forceDiscardOutbox: true) {
+                        outcome = try await mountedLocalStore.retireAccountDirectory()
+                    } else {
+                        outcome = try await mountedLocalStore.end(endReason)
+                    }
                     if mountedLocalStore.databaseURL != nil {
                         if case .deletedDirectory = outcome {
                             sqliteConfirmedAbsent = true
@@ -357,6 +364,7 @@ public final class AccountSession: Identifiable {
                         )
                     }
                 } catch {
+                    AccountSession.closeLocalStoreLoggingFailure(mountedLocalStore, context: "session finalization")
                     HCDiagnosticSink.record(
                         category: .app,
                         level: .error,
@@ -410,40 +418,25 @@ public final class AccountSession: Identifiable {
         isClosed || activeEventRouter.isStopped || Task.isCancelled || !taskScope.isActive
     }
 
-    /// Closes and deletes the on-disk directory of a stale `LocalStore` after a server-side `user.id`
-    /// recreation. If `end(.signOut(forceDiscardOutbox: true))` throws, immediately closes the SQLite
-    /// pool and rethrows so the caller enters the Fail-Closed path (`pendingLocalStoreDiskWipeDefaultsKey`
-    /// remains set in `UserDefaults`, and the session stays on an isolated in-memory `LocalStore` rather
-    /// than ever reopening or draining the previous user's disk outbox).
-    func wipeStaleDiskLocalStore(_ staleStore: LocalStore) async throws -> Int {
-        let discardedOutbox: Int
+    /// Drainers must already be detached. An ownerless queue retires with its
+    /// whole database directory, including any WAL files.
+    func retireStaleDiskLocalStore(_ staleStore: LocalStore) async throws -> Int {
         do {
-            discardedOutbox = try await staleStore.reader.pendingOutboxCount()
-        } catch {
-            discardedOutbox = 0
-            HCDiagnosticSink.record(
-                category: .app,
-                level: .warning,
-                title: "Failed to read stale LocalStore pendingOutboxCount before wipe",
-                detail: error.localizedDescription
-            )
-        }
-        #if DEBUG
-        if let override = localStoreWipeOverride {
-            do {
+            let discardedOutbox = try await staleStore.reader.pendingOutboxCount()
+            #if DEBUG
+            if let override = localStoreWipeOverride {
                 try await override(staleStore)
                 return discardedOutbox
-            } catch {
-                Self.closeLocalStoreLoggingFailure(staleStore, context: "wipeStaleDiskLocalStore override failure")
-                throw error
             }
-        }
-        #endif
-        do {
-            _ = try await staleStore.end(.signOut(forceDiscardOutbox: true))
+            #endif
+            if case .preservedDirectory = try await staleStore.retireAccountDirectory() {
+                quarantinedLegacyOutbox = true
+                return 0
+            }
             return discardedOutbox
         } catch {
-            Self.closeLocalStoreLoggingFailure(staleStore, context: "wipeStaleDiskLocalStore end failure")
+            localStoreMountFailed = true
+            Self.closeLocalStoreLoggingFailure(staleStore, context: "retireStaleDiskLocalStore end failure")
             throw error
         }
     }

@@ -26,17 +26,16 @@ struct OwnedCloudDrafts {
         admitted.draftOwnerUserIds = nil
         var retained = original
         if let owner {
-            let requireOwner = store.rejectsOwnerlessCloudDrafts
             let keys = Set(original.drafts.keys).union((original.draftDeletions ?? [:]).keys)
-            for key in keys {
+            // Process scoped keys first so only protected destination collisions
+            // can prevent a matching unscoped draft from migrating.
+            for key in keys.sorted(by: { Self.isScoped($0) && !Self.isScoped($1) }) {
                 let scoped = Self.isScoped(key)
                 guard !scoped || key.hasPrefix(prefix) else { continue }
-                if let recorded = original.draftOwnerUserIds?[key], !recorded.isEmpty {
-                    guard recorded == owner else { continue }
-                } else if requireOwner {
-                    continue
-                }
+                guard let recorded = original.draftOwnerUserIds?[key],
+                      !recorded.isEmpty, recorded == owner else { continue }
                 let target = scoped ? key : store.draftKey(key)
+                guard scoped || (retained.drafts[target] == nil && retained.draftDeletions?[target] == nil) else { continue }
                 if let draft = original.drafts[key], draft.updatedAt > (admitted.drafts[target]?.updatedAt ?? -.infinity) {
                     admitted.drafts[target] = draft
                 }

@@ -26,7 +26,7 @@ struct AccountOwnershipIsolationTests {
             defaults.set(true, forKey: AppStore.iCloudSyncEnabledKey)
         }
 
-        func open() throws -> AccountSession {
+        func open(mountDisk: Bool = true) throws -> AccountSession {
             let http = StubHTTPTransport()
             http.statusBodyHandler = { [sent] request in
                 guard request.httpMethod == "POST", request.url?.path == "/api/messages" else {
@@ -48,7 +48,12 @@ struct AccountOwnershipIsolationTests {
             store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "test", transport: http)
             store.activateIdentity(serverURL: server, username: "alice")
             let account = try AccountIdentityKey(serverURL: server, userId: "alice")
-            let disk = try LocalStore.open(account: account, rootDirectory: root.appendingPathComponent("accounts"))
+            let disk: LocalStore?
+            if mountDisk {
+                disk = try LocalStore.open(account: account, rootDirectory: root.appendingPathComponent("accounts"))
+            } else {
+                disk = nil
+            }
             let session = AccountSession(
                 state: .restoring, serverURL: server, username: "alice",
                 transports: store.transports, store: store, localStore: disk
@@ -58,6 +63,26 @@ struct AccountOwnershipIsolationTests {
             store.selectedWorkspaceJid = "web:ws"
             store.selectedSessionId = "s1"
             return session
+        }
+
+        func openUnmountedEnvironment(_ http: StubHTTPTransport) throws -> (AppEnvironment, AccountSession) {
+            let env = AppEnvironment(
+                keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: cloud,
+                httpTransport: http, stateCacheDirectory: root.appendingPathComponent("cache"),
+                localStoreRootDirectory: root.appendingPathComponent("accounts"),
+                outboxDirectory: root.appendingPathComponent("outbox"), isNetworkSatisfied: { true },
+                autoRestore: false, enableWebSocket: false, registerAsActive: false, wireSystemServices: false
+            )
+            let (_, session) = env.replaceSession(
+                reason: .switchAccount, state: .live, serverURL: server, username: "alice"
+            )
+            sessions.append(session)
+            let store = session.store
+            store.serverURLString = server
+            store.activateIdentity(serverURL: server, username: "alice")
+            store.apiClient = store.makeAPIClient(baseURL: try #require(URL(string: server)), sessionToken: "test")
+            store.connectionState = .connected(demo: false)
+            return (env, session)
         }
 
         func pending(_ id: String = "original", photo: Bool = false) -> PendingOutgoingMessage {
@@ -281,6 +306,234 @@ struct AccountOwnershipIsolationTests {
             #expect(session.store.pendingOutgoing.isEmpty)
             #expect(f.sent.value.isEmpty)
             #expect(try await session.localStoreReader?.pendingOutboxCount() == 0)
+        }
+    }
+
+    @Test func legacyCacheIsRebuiltWithoutLosingDrafts() async throws {
+        try await run { f in
+            let session = try f.open()
+            let store = session.store
+            let old = try #require(session.localStore)
+            f.defaults.set("u1", forKey: store.scopedDefaultsKey(AppStore.lastUserIdDefaultsKey))
+            let key = store.draftKey(f.key)
+            store.draftsBySessionKey[key] = SyncedDraft(text: "keep")
+            store.saveLocalDrafts()
+            try await session.activeEventRouter.commitWorkspacesAndSessions(sessions: [
+                LocalSessionRow(workspaceJid: "web:ws", session: SessionInfo(
+                    id: "s1", name: "Old", status: "idle", createdAt: "2026-12-09T00:00:00Z"
+                ))
+            ])
+            try await session.activeEventRouter.commitMessagesPage(sessionKey: f.key, messages: [
+                ChatMessage(
+                    id: "old", chatJid: f.key, sender: "bot", senderName: "Bot", content: "old",
+                    timestamp: "2026-12-09T00:00:01Z", isFromMe: false, ingestSequence: 1
+                )
+            ])
+            #expect(try await old.reader.fetchAccountUserId() == nil)
+            #expect(try await old.reader.pendingOutboxCount() == 0)
+            #expect(try await old.reader.hasAccountContents())
+            await f.authenticate(session)
+            let fresh = try #require(session.localStore)
+            #expect(old.isClosed)
+            #expect(fresh.databaseURL == old.databaseURL)
+            #expect(try await fresh.reader.fetchSessions().isEmpty)
+            #expect(try await fresh.reader.fetchMessages(sessionKey: f.key).isEmpty)
+            #expect(try await fresh.reader.fetchAccountUserId() == "u1")
+            #expect(session.ownershipState == .verified(userId: "u1"))
+            #expect(store.draftsBySessionKey[key]?.text == "keep")
+        }
+    }
+
+    @Test func unownedSQLiteQueueSurvivesQuarantine() async throws {
+        for signOutDirectly in [false, true] {
+            try await run { f in
+                let session = try f.open()
+                let old = try #require(session.localStore)
+                let directory = try #require(old.directoryURL)
+                try await session.activeEventRouter.commitOutboxUpsert(f.pending().asLocalOutboxEntry())
+                #expect(try await old.reader.fetchAccountUserId() == nil)
+                #expect(try await old.reader.pendingOutboxCount() == 1)
+                if signOutDirectly {
+                    await session.store.signOut()
+                } else {
+                    await f.authenticate(session)
+                    await session.store.drainPendingOutbox()
+                    #expect(session.ownershipState == .mismatchQuarantined)
+                    #expect(session.store.pendingOutgoing.isEmpty)
+                    #expect(try await session.localStoreReader?.pendingOutboxCount() == 0)
+                }
+                #expect(f.sent.value.isEmpty)
+                #expect(old.isClosed)
+                let files = FileManager.default
+                let siblings = try files.contentsOfDirectory(
+                    at: directory.deletingLastPathComponent(), includingPropertiesForKeys: nil
+                )
+                let quarantine = try #require(siblings.first {
+                    $0.lastPathComponent.hasPrefix(directory.lastPathComponent + ".quarantine-")
+                })
+                let recovery = f.root.appendingPathComponent("recovery")
+                try files.createDirectory(at: recovery, withIntermediateDirectories: true)
+                try files.copyItem(at: quarantine, to: recovery.appendingPathComponent(old.account.directoryName))
+                let copy = try LocalStore.open(account: old.account, rootDirectory: recovery)
+                defer { try? copy.close() }
+                #expect(try await copy.reader.fetchAccountUserId() == nil)
+                #expect(try await copy.reader.fetchOutbox().map(\.clientMessageId) == ["original"])
+            }
+        }
+    }
+
+    @Test func localDraftOwnershipSurvivesExplicitSignOut() async throws {
+        for id in ["u1", "u2"] {
+            try await run { f in
+                let first = try f.open()
+                await f.authenticate(first)
+                let store = first.store
+                let last = store.scopedDefaultsKey(AppStore.lastUserIdDefaultsKey)
+                let key = store.draftKey(f.key)
+                let deleted = store.draftKey("web:ws#agent:s2")
+                store.draftsBySessionKey[key] = SyncedDraft(text: "private")
+                store.draftDeletions[deleted] = Date().timeIntervalSince1970
+                store.saveLocalDrafts()
+                await store.signOut()
+                #expect(f.defaults.string(forKey: last) == nil)
+                let owners = f.defaults.dictionary(forKey: "happyclaw.draft_owners.v1")
+                #expect(owners?[key] as? String == "u1")
+                #expect(owners?[deleted] as? String == "u1")
+                let next = try f.open()
+                await f.authenticate(next, id: id)
+                #expect(next.ownershipState == .verified(userId: id))
+                next.store.syncWithCloudNow(showFeedback: false)
+                let remote = try #require(CloudSyncEngine(store: f.cloud).loadRemoteSnapshot())
+                if id == "u1" {
+                    #expect(next.store.draftsBySessionKey[key]?.text == "private")
+                    #expect(next.store.draftDeletions[deleted] != nil)
+                    #expect(remote.draftOwnerUserIds?[key] == "u1")
+                } else {
+                    #expect(next.store.draftsBySessionKey[key] == nil)
+                    #expect(next.store.draftDeletions[deleted] == nil)
+                    #expect(remote.draftOwnerUserIds?[key] != "u2")
+                    #expect(remote.draftOwnerUserIds?[deleted] != "u2")
+                }
+            }
+        }
+    }
+
+    @Test func freshDeviceCannotClaimUnknownCloudDrafts() async throws {
+        try await run { f in
+            let session = try f.open()
+            let store = session.store
+            let scoped = store.draftKey(f.key)
+            let legacy = "web:ws#agent:legacy"
+            let collision = "web:ws#agent:collision"
+            let target = store.draftKey(collision)
+            let deleted = store.draftKey("web:ws#agent:deleted")
+            let cloud = CloudSyncEngine(store: f.cloud)
+            cloud.saveSnapshot(CloudSyncSnapshot(
+                drafts: [
+                    scoped: SyncedDraft(text: "unknown"), legacy: SyncedDraft(text: "legacy"),
+                    collision: SyncedDraft(text: "owned source"), target: SyncedDraft(text: "foreign target")
+                ],
+                draftDeletions: [deleted: Date().timeIntervalSince1970],
+                draftOwnerUserIds: [collision: "u2", target: "u1", deleted: ""]
+            ))
+            let original = try #require(cloud.loadRemoteSnapshot())
+            await f.authenticate(session, id: "u2")
+            #expect(session.ownershipState == .verified(userId: "u2"))
+            store.syncWithCloudNow(showFeedback: false)
+            #expect(store.draftsBySessionKey.isEmpty)
+            #expect(store.draftDeletions.isEmpty)
+            let saved = try #require(cloud.loadRemoteSnapshot())
+            #expect(saved.drafts == original.drafts)
+            #expect(saved.draftDeletions == original.draftDeletions)
+            #expect(saved.draftOwnerUserIds == original.draftOwnerUserIds)
+        }
+    }
+
+    @Test func failedDiskOpenBlocksMatchingManifest() async throws {
+        try await run { f in
+            let session = try f.open(mountDisk: false)
+            let store = session.store
+            f.defaults.set("u1", forKey: store.scopedDefaultsKey(AppStore.lastUserIdDefaultsKey))
+            try #require(HCMessageOutboxStore.saveSync([f.pending()], in: store.outboxDirectory, ownerUserId: "u1"))
+            let blocked = f.root.appendingPathComponent("blocked")
+            try Data([1]).write(to: blocked)
+            await session.mountLocalStoreIfNeeded(rootDirectory: blocked, cacheDirectory: nil, allowDiskOpen: true)
+            try #require(session.localStoreMountFailed)
+            #expect(session.localStoreReader == nil)
+            await f.authenticate(session)
+            await store.drainPendingOutbox()
+            #expect(session.ownershipState == .mismatchQuarantined)
+            #expect(store.chatError != nil)
+            #expect(store.pendingOutgoing.isEmpty)
+            #expect(f.sent.value.isEmpty)
+        }
+    }
+
+    @Test func existingUnmountedDiskBlocksFastVerification() async throws {
+        try await run { f in
+            let previous = try await f.expireWithSQLiteOnly()
+            await previous.closeAndWait(reason: .switchAccount)
+            let http = StubHTTPTransport()
+            http.statusBodyHandler = { [sent = f.sent] request in
+                if request.url?.path == "/api/messages", request.httpMethod == "POST" {
+                    sent.withLock { $0.append("unexpected") }
+                }
+                return (200, "{}")
+            }
+            let (env, session) = try f.openUnmountedEnvironment(http)
+            let store = session.store
+            try #require(!session.localStoreMountFailed)
+            try #require(HCMessageOutboxStore.saveSync([f.pending()], in: store.outboxDirectory, ownerUserId: "u1"))
+            await f.authenticate(session)
+            await store.drainPendingOutbox()
+            #expect(env.currentSession === session)
+            #expect(session.ownershipState == .mismatchQuarantined)
+            #expect(store.pendingOutgoing.isEmpty)
+            #expect(f.sent.value.isEmpty)
+        }
+    }
+
+    @Test func sceneSubmissionCannotCrossSuspendedSessionCreation() async throws {
+        try await run { f in
+            let started = AsyncStream<Void>.makeStream()
+            let release = AsyncStream<Void>.makeStream()
+            let http = StubHTTPTransport()
+            http.statusBodyHandler = { [sent = f.sent] request in
+                if request.httpMethod == "POST", request.url?.path.hasSuffix("/sessions") == true {
+                    started.continuation.yield(())
+                    for await _ in release.stream { break }
+                    return (200, #"{"session":{"id":"new","name":"New","status":"idle","created_at":"2026-12-09T00:00:00Z"}}"#)
+                }
+                if request.httpMethod == "POST", request.url?.path.hasSuffix("/messages") == true {
+                    sent.withLock { $0.append("unexpected") }
+                }
+                return (200, "{}")
+            }
+            let (env, session) = try f.openUnmountedEnvironment(http)
+            let store = session.store
+            await f.authenticate(session)
+            store.workspaces = [WorkspaceGroup(jid: "web:empty", name: "Empty", folder: "empty")]
+            let scene = env.makeSceneSession()
+            scene.selectedWorkspaceJid = "web:empty"
+            scene.selectedSessionId = nil
+            scene.composerText = "private"
+            let send = Task {
+                defer { started.continuation.finish() }
+                return await scene.sendCurrentDraft()
+            }
+            var arrivals = started.stream.makeAsyncIterator()
+            let arrived: Void? = await arrivals.next()
+            try #require(arrived != nil)
+            await f.authenticate(session, id: "u2")
+            #expect(session.ownershipState == .verified(userId: "u2"))
+            #expect(store.taskScope.isActive)
+            release.continuation.finish()
+            #expect(await send.value == false)
+            #expect(f.sent.value.isEmpty)
+            #expect(store.pendingOutgoing.isEmpty)
+            #expect(store.draftsBySessionKey.isEmpty)
+            #expect(scene.composerText.isEmpty)
+            #expect(store.sessionsByWorkspace["web:empty"] == nil)
         }
     }
 }

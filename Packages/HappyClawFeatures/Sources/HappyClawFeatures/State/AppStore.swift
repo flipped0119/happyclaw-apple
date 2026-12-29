@@ -982,7 +982,6 @@ public final class AppStore {
         return decoded
     }
 
-    /// Claim legacy drafts once an identity is known; preserve newer scoped edits.
     func migratingLegacyDrafts(_ drafts: [String: SyncedDraft]) -> [String: SyncedDraft] {
         guard persistsSessionState, identityNamespace != "signed-out" else { return drafts }
         var migrated = drafts
@@ -1011,6 +1010,7 @@ public final class AppStore {
         userDefaults.set(draftDeletions, forKey: PersistenceDefaultsKeys.draftDeletions)
         if draftsBySessionKey != normalized.drafts { draftsBySessionKey = normalized.drafts }
         if let data = try? JSONEncoder().encode(normalized.drafts) { userDefaults.set(data, forKey: Self.localDraftsDefaultsKey) }
+        persistLocalDraftOwners()
     }
 
     static func loadLocalPinnedSessions(from defaults: UserDefaults, key: String) -> [String: SyncedSessionPin] {

@@ -342,7 +342,7 @@ struct AuditRegressionTests {
         #expect(store.draftsBySessionKey == saved)
     }
 
-    @Test("Legacy cloud drafts migrate on import after activation")
+    @Test("Only explicitly owned legacy cloud drafts migrate on import")
     func migrateCloudDrafts() {
         let cloud = InMemoryKeyValueCloudStore()
         let store = makeStore(cloudStore: cloud)
@@ -350,7 +350,16 @@ struct AuditRegressionTests {
         CloudSyncEngine(store: cloud).saveSnapshot(CloudSyncSnapshot(drafts: [key: SyncedDraft(text: "cloud legacy")]))
         store.syncWithCloudNow(showFeedback: false)
         #expect(store.draftsBySessionKey[key] == nil)
+        let engine = CloudSyncEngine(store: cloud)
+        #expect(store.draftsBySessionKey[store.draftKey(key)] == nil)
+        #expect(engine.loadRemoteSnapshot()?.drafts[key]?.text == "cloud legacy")
+        #expect(engine.loadRemoteSnapshot()?.draftOwnerUserIds?[key] == nil)
+        engine.saveSnapshot(CloudSyncSnapshot(
+            drafts: [key: SyncedDraft(text: "cloud legacy")], draftOwnerUserIds: [key: "alice"]
+        ))
+        store.syncWithCloudNow(showFeedback: false)
         #expect(store.draftsBySessionKey[store.draftKey(key)]?.text == "cloud legacy")
+        #expect(engine.loadRemoteSnapshot()?.draftOwnerUserIds?[store.draftKey(key)] == "alice")
         #expect(CloudSyncEngine(store: cloud).loadRemoteSnapshot()?.drafts[key] == nil)
     }
 

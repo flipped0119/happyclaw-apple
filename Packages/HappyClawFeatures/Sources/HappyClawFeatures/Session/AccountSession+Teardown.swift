@@ -70,6 +70,7 @@ extension AppStore {
     /// read anchors follow `AccountCloseReason`.
     func prepareForSessionClose(reason: AccountCloseReason) -> SessionCloseTeardown {
         let verifiedOwner = ownership.verifiedUserId
+        if verifiedOwner != nil { saveLocalDrafts() }
         ownership.invalidate()
         let wasPersistent = persistsSessionState
         let previousCacheDir = stateCacheDirectory
@@ -221,21 +222,14 @@ extension AppStore {
         }
     }
 
-    /// Invalidates all in-memory, legacy `HCStateCache`, outbox, and account-scoped SQLite `LocalStore`
-    /// data when the server resolves the same `(serverURL, username)` identity to a different `user.id`
-    /// (for example, after an account was deleted and recreated on the server).
-    ///
-    /// - Important: Any unsent outbox messages persisted under `previousUserId` are intentionally and
-    ///   irreversibly discarded (`forceDiscardOutbox: true`, recorded via `HCDiagnosticSink`) so messages
-    ///   authored by the old user identity can never be transmitted under `newUserId`. Any new writes
-    ///   produced by `newUserId` while the disk SQLite reset is in flight are captured in an epoch-fenced
-    ///   temporary in-memory `LocalStore` and atomically migrated into the reopened on-disk `LocalStore`.
-    ///   If wiping the on-disk store fails, the session fails closed onto the isolated in-memory store
-    ///   and leaves `pendingLocalStoreDiskWipeDefaultsKey` set in `UserDefaults` for retry on next mount.
+    /// Detach before draining writes. Cache-only upgrades preserve user preferences,
+    /// drafts and the independently owned JSON outbox. Unowned SQLite queues are
+    /// moved intact when the old pool closes.
     func resetAccountCachesAndLocalStoreForUserIdChange(
         previousUserId: String,
         newUserId: String,
-        priorCheck: Task<Bool, Never>?
+        priorCheck: Task<Bool, Never>?,
+        cacheOnly: Bool = false
     ) {
         sharedData.messageCacheUserEpoch &+= 1
         let resetEpoch = sharedData.messageCacheUserEpoch
@@ -248,7 +242,11 @@ extension AppStore {
         let discardedMemoryOutboxCount = pendingOutgoing.count
         pendingOutgoing.removeAll()
         sendingSessionKeys.removeAll()
-        clearLastReadAnchors()
+        if cacheOnly {
+            lastReadAnchorBySessionKey = Self.loadLastReadAnchors(from: userDefaults, key: readAnchorsDefaultsKey)
+        } else {
+            clearLastReadAnchors()
+        }
 
         let affectedKeys = Set(messagesBySessionKey.keys)
             .union(cachePlaceholderIdsBySessionKey.keys)
@@ -293,10 +291,12 @@ extension AppStore {
             return
         }
 
-        session.workspaceSidebarPrefs.resetForAccountUserChange(previousUserId: previousUserId, newUserId: newUserId)
-        session.backgroundTasksStore.reset()
-        session.resetUserScopedTransportAndIconState(previousUserId: previousUserId)
-        if appEnvironment?.currentSession === session { APNsPushCenter.shared.clearServerRegistration() }
+        if !cacheOnly {
+            session.workspaceSidebarPrefs.resetForAccountUserChange(previousUserId: previousUserId, newUserId: newUserId)
+            session.backgroundTasksStore.reset()
+            session.resetUserScopedTransportAndIconState(previousUserId: previousUserId)
+            if appEnvironment?.currentSession === session { APNsPushCenter.shared.clearServerRegistration() }
+        }
 
         if session.isMountingLocalStore {
             session.observedSessions = []
@@ -424,7 +424,7 @@ extension AppStore {
             var diskWipeSucceeded = false
             if oldStore.databaseURL != nil {
                 do {
-                    discardedSQLiteOutboxCount = try await session.wipeStaleDiskLocalStore(oldStore)
+                    discardedSQLiteOutboxCount = try await session.retireStaleDiskLocalStore(oldStore)
                     diskWipeSucceeded = true
                 } catch {
                     AccountSession.closeLocalStoreLoggingFailure(oldStore, context: "failed disk wipe oldStore")
@@ -443,7 +443,7 @@ extension AppStore {
                 // SQLite wipe so Fail-Closed isolation (`pendingLocalStoreDiskWipeDefaultsKey`) holds.
                 if !oldStore.isClosed {
                     do {
-                        _ = try await oldStore.end(.signOut(forceDiscardOutbox: true))
+                        try oldStore.close()
                     } catch {
                         AccountSession.closeLocalStoreLoggingFailure(
                             oldStore,
@@ -466,7 +466,7 @@ extension AppStore {
                             now: currentNow
                         )
                         staleToClose = staleDisk
-                        discardedSQLiteOutboxCount = try await session.wipeStaleDiskLocalStore(staleDisk)
+                        discardedSQLiteOutboxCount = try await session.retireStaleDiskLocalStore(staleDisk)
                         staleToClose = nil
                         diskWipeSucceeded = true
                     } catch {
@@ -488,6 +488,7 @@ extension AppStore {
             }
 
             guard diskWipeSucceeded else {
+                if shouldReopenOnDisk { session.localStoreMountFailed = true }
                 self?.markPendingLocalStoreDiskWipe(true)
                 return
             }
@@ -580,6 +581,7 @@ extension AppStore {
                         return
                     }
                     session.localStore = reopened
+                    session.localStoreMountFailed = false
                     reopenedTransferred = true
                     AccountSession.closeLocalStoreLoggingFailure(
                         temporaryMemoryStore,
@@ -587,6 +589,7 @@ extension AppStore {
                     )
                 } else {
                     session.localStore = reopened
+                    session.localStoreMountFailed = false
                     reopenedTransferred = true
                     await session.activeEventRouter.attach(localStore: reopened)
                 }
@@ -596,6 +599,7 @@ extension AppStore {
                     session.startLocalStoreObservations()
                 }
             } catch {
+                if self.sharedData.messageCacheUserEpoch == resetEpoch { session.localStoreMountFailed = true }
                 HCDiagnosticSink.record(
                     category: .app,
                     level: .error,
