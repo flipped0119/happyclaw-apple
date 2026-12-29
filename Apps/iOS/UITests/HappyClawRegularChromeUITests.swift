@@ -103,7 +103,7 @@ final class HappyClawRegularChromeUITests: XCTestCase {
         }
 
         let sessionButton = app.collectionViews["sidebar-list"]
-            .buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-row-'")).firstMatch
+            .buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'feed-session-'")).firstMatch
         if sessionButton.waitForExistence(timeout: 4) {
             sessionButton.tap()
         } else {

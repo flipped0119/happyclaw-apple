@@ -11,6 +11,9 @@ struct AssistantIconPicker: View {
     @Binding var selection: HCAssistantIconStyle
     @ScaledMetric(relativeTo: .caption) private var minimumWidth: CGFloat = 88
     @State private var isUpdatingHomeScreenIcon = false
+    #if canImport(UIKit)
+    @State private var homeScreenIconError: String?
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -27,9 +30,12 @@ struct AssistantIconPicker: View {
                     let selected = selection == style
                     let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
                     Button {
-                        guard !selected else { return }
+                        let needsSync = needsHomeScreenIconSync(for: style)
+                        guard !selected || needsSync else { return }
                         HCHaptics.selection()
-                        selection = style
+                        if !selected {
+                            selection = style
+                        }
                         applyHomeScreenIconIfSupported(for: style)
                     } label: {
                         VStack(spacing: 6) {
@@ -70,20 +76,46 @@ struct AssistantIconPicker: View {
             Text("选择「官方经典 / 曜石暗夜 / 暖陶土 / 星环双轨」将同步更新主屏幕应用图标")
                 .font(.caption2)
                 .foregroundStyle(palette.textMuted)
+            if let homeScreenIconError {
+                Text(homeScreenIconError)
+                    .hcFont(.caption)
+                    .foregroundStyle(palette.warning)
+            }
             #endif
         }
         .padding(.vertical, 4)
     }
 
+    private func needsHomeScreenIconSync(for style: HCAssistantIconStyle) -> Bool {
+        #if canImport(UIKit)
+        guard style.syncsHomeScreenAppIcon, UIApplication.shared.supportsAlternateIcons else { return false }
+        return UIApplication.shared.alternateIconName != style.alternateAppIconName
+        #else
+        return false
+        #endif
+    }
+
     private func applyHomeScreenIconIfSupported(for style: HCAssistantIconStyle) {
         #if canImport(UIKit)
+        guard style.syncsHomeScreenAppIcon else {
+            homeScreenIconError = nil
+            return
+        }
         guard UIApplication.shared.supportsAlternateIcons else { return }
         let targetName = style.alternateAppIconName
-        guard UIApplication.shared.alternateIconName != targetName else { return }
+        guard UIApplication.shared.alternateIconName != targetName else {
+            homeScreenIconError = nil
+            return
+        }
         isUpdatingHomeScreenIcon = true
+        homeScreenIconError = nil
         Task { @MainActor in
             defer { isUpdatingHomeScreenIcon = false }
-            try? await UIApplication.shared.setAlternateIconName(targetName)
+            do {
+                try await UIApplication.shared.setAlternateIconName(targetName)
+            } catch {
+                homeScreenIconError = "主屏幕图标未能切换，可再次点击重试"
+            }
         }
         #endif
     }

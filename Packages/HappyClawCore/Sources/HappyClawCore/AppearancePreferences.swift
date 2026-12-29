@@ -170,6 +170,16 @@ public enum HCAssistantIconStyle: String, Codable, Sendable, CaseIterable, Ident
         case .classic, .baby, .persona: return nil
         }
     }
+
+    /// Whether selecting this style updates the iOS Home Screen app icon.
+    /// `.classic` restores the primary icon (`nil`), while `.terminal`, `.paw`, and `.hermes`
+    /// apply their matching alternate icon sets; assistant-only presets leave the Home Screen icon untouched.
+    public var syncsHomeScreenAppIcon: Bool {
+        switch self {
+        case .classic, .terminal, .paw, .hermes: return true
+        case .baby, .persona: return false
+        }
+    }
 }
 
 /// Pure policy determining when a long user message bubble collapses by default

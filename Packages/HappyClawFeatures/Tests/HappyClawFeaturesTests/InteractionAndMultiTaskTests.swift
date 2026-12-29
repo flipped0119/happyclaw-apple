@@ -383,6 +383,12 @@ struct InteractionAndMultiTaskTests {
         #expect(HCAssistantIconStyle.paw.alternateAppIconName == "AppIconTerracotta")
         #expect(HCAssistantIconStyle.hermes.alternateAppIconName == "AppIconAstral")
         #expect(HCAssistantIconStyle.classic.alternateAppIconName == nil)
+        #expect(HCAssistantIconStyle.classic.syncsHomeScreenAppIcon == true)
+        #expect(HCAssistantIconStyle.terminal.syncsHomeScreenAppIcon == true)
+        #expect(HCAssistantIconStyle.paw.syncsHomeScreenAppIcon == true)
+        #expect(HCAssistantIconStyle.hermes.syncsHomeScreenAppIcon == true)
+        #expect(HCAssistantIconStyle.baby.syncsHomeScreenAppIcon == false)
+        #expect(HCAssistantIconStyle.persona.syncsHomeScreenAppIcon == false)
         #expect(AppearancePreferences().assistantIconStyle == .classic)
 
         // Round-trip encoding/decoding preserves chosen icon style
