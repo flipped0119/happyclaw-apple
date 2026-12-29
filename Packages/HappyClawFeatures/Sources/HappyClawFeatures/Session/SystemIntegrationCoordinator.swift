@@ -477,6 +477,8 @@ enum SystemIntegrationCoordinator {
         _ route: HCSystemRoute,
         send: Bool = false,
         appLock: AppLockCoordinator? = nil,
+        expectedAccountID: AccountSessionID? = nil,
+        expectedIdentityGeneration: UUID? = nil,
         loadSessionContent: Bool = true,
         on store: AppStore
     ) async -> Bool {
@@ -489,7 +491,7 @@ enum SystemIntegrationCoordinator {
             return false
         }
         guard case .connected = store.connectionState else {
-            store.pendingSystemRoute = route
+            if !send { store.pendingSystemRoute = route }
             store.showToast("请先登录，再继续快捷操作")
             return false
         }
@@ -513,7 +515,12 @@ enum SystemIntegrationCoordinator {
             }
             return true
         case let .newTask(_, prompt, _), let .ask(prompt, _, _):
-            if prompt.count > 32_000 || (send && prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+            if send {
+                return await SystemRouteSendCoordinator(store: store, lock: appLock).resolveAndSend(
+                    route, expectedAccountID: expectedAccountID, expectedIdentityGeneration: expectedIdentityGeneration
+                )
+            }
+            if prompt.count > 32_000 {
                 store.showToast("提示词不能为空且不能超过 32000 字符"); return false
             }
         case .session, .files, .voiceAsk:
@@ -521,7 +528,7 @@ enum SystemIntegrationCoordinator {
         }
 
         if store.workspaces.isEmpty { await store.refreshWorkspaces() }
-        guard scope.isActive, !appLock.isLocked else { return false }
+        guard scope.isActive, !appLock.effectiveIsLocked else { return false }
 
         let targetWorkspaceQuery: String?
         switch route {
@@ -533,30 +540,17 @@ enum SystemIntegrationCoordinator {
             return true
         }
 
-        let ws: WorkspaceGroup
-        if let query = targetWorkspaceQuery, !query.isEmpty {
-            // Exact IDs are preferred; ambiguous workspace names must never route to the wrong server task.
-            let exactIDs = store.workspaces.filter { $0.jid == query }
-            let matches = exactIDs.isEmpty ? store.workspaces.filter { $0.name == query } : exactIDs
-            guard matches.count == 1, let matched = matches.first else {
-                store.showToast("找不到唯一工作区「\(query)」，请检查当前服务器与工作区名称")
-                return false
-            }
-            ws = matched
-        } else if let fallback = store.selectedWorkspace ?? store.workspaces.first(where: { $0.isMyHome == true || $0.isHome == true }) ?? store.workspaces.first {
-            ws = fallback
-        } else {
-            store.showToast("当前没有可用的工作区")
-            return false
-        }
+        guard let ws = SystemRouteTarget.workspace(
+            targetWorkspaceQuery, fallback: store.selectedWorkspaceJid, store: store
+        ) else { return false }
 
         switch route {
         case let .session(_, id):
             if loadSessionContent {
                 await store.refreshSessions(workspaceJid: ws.jid)
-                guard scope.isActive, !appLock.isLocked else { return false }
+                guard scope.isActive, !appLock.effectiveIsLocked else { return false }
                 await store.ensureSessionLoaded(workspaceJid: ws.jid, sessionId: id)
-                guard scope.isActive, !appLock.isLocked else { return false }
+                guard scope.isActive, !appLock.effectiveIsLocked else { return false }
                 guard store.sessionsByWorkspace[ws.jid]?.contains(where: { $0.id == id }) == true else {
                     store.showToast("会话不存在或已删除"); return false
                 }
@@ -568,16 +562,19 @@ enum SystemIntegrationCoordinator {
                 store.openChatDetail()
             }
         case let .files(_, subpath):
-            store.selectedWorkspaceJid = ws.jid
-            store.selectedTab = .chat
-            if !subpath.isEmpty {
-                store.pendingFilesBrowserSubpath = subpath
+            if SystemRouteTarget.shouldClearSession(
+                for: ws.jid, selectedWorkspace: store.selectedWorkspaceJid, selectedSession: store.selectedSessionId, store: store
+            ) {
+                store.selectedSessionId = nil
+                store.selectedWorkspaceJid = ws.jid
             }
+            store.pendingFilesBrowserSubpath = HCSystemRoute.normalizedFilesSubpath(subpath)
+            store.selectedTab = .chat
             store.showWorkspaceFilesSheet = true
             return true
         case .voiceAsk:
             await store.refreshSessions(workspaceJid: ws.jid)
-            guard scope.isActive, !appLock.isLocked else { return false }
+            guard scope.isActive, !appLock.effectiveIsLocked else { return false }
             let list = store.sessionsByWorkspace[ws.jid] ?? []
             if let session = (store.selectedWorkspaceJid == ws.jid ? list.first { $0.id == store.selectedSessionId } : nil) ?? list.first {
                 await store.selectSession(workspaceJid: ws.jid, sessionId: session.id, switchToChat: true)
@@ -586,13 +583,12 @@ enum SystemIntegrationCoordinator {
                 store.selectedSessionId = nil
                 store.openChatDetail()
             }
-            return scope.isActive && !appLock.isLocked
+            return scope.isActive && !appLock.effectiveIsLocked
         case let .newTask(_, prompt, newSession), let .ask(prompt, _, newSession):
             if !store.composerText.isEmpty || !store.composerAttachments.isEmpty {
                 store.showToast("请先发送或清空当前草稿，再发起快捷任务"); return false
             }
-            let session: SessionInfo?
-            if newSession && !send {
+            if newSession {
                 store.selectedWorkspaceJid = ws.jid
                 store.selectedSessionId = nil
                 store.composerText = prompt
@@ -600,29 +596,25 @@ enum SystemIntegrationCoordinator {
                 store.showToast("请确认创建新会话；提示词已填入草稿")
                 return true
             }
-            if newSession { session = await store.createSession(in: ws.jid) }
-            else {
-                await store.refreshSessions(workspaceJid: ws.jid)
-                guard scope.isActive, !appLock.isLocked else { return false }
-                let list = store.sessionsByWorkspace[ws.jid] ?? []
-                session = (store.selectedWorkspaceJid == ws.jid ? list.first { $0.id == store.selectedSessionId } : nil) ?? list.first
-            }
-            guard scope.isActive, !appLock.isLocked, let session else {
-                if scope.isActive, !appLock.isLocked { store.showToast("无法打开会话，请先创建会话") }
+            await store.refreshSessions(workspaceJid: ws.jid)
+            guard scope.isActive, !appLock.effectiveIsLocked else { return false }
+            let list = store.sessionsByWorkspace[ws.jid] ?? []
+            let session = (store.selectedWorkspaceJid == ws.jid ? list.first { $0.id == store.selectedSessionId } : nil) ?? list.first
+            guard scope.isActive, !appLock.effectiveIsLocked, let session else {
+                if scope.isActive, !appLock.effectiveIsLocked { store.showToast("无法打开会话，请先创建会话") }
                 return false
             }
             await store.selectSession(workspaceJid: ws.jid, sessionId: session.id, switchToChat: true)
-            guard scope.isActive, !appLock.isLocked else { return false }
+            guard scope.isActive, !appLock.effectiveIsLocked else { return false }
             // Keep an existing per-session draft intact.
             guard store.composerText.isEmpty, store.composerAttachments.isEmpty else {
                 store.showToast("目标会话已有草稿，请处理后重试"); return false
             }
             store.composerText = prompt
-            if send { return await store.sendCurrentDraft() }
         case .pending, .tab, .workItem:
             break
         }
-        return scope.isActive && !appLock.isLocked
+        return scope.isActive && !appLock.effectiveIsLocked
     }
 
     static func consumePendingSystemRoute(for store: AppStore, appLock: AppLockCoordinator? = nil) async {
