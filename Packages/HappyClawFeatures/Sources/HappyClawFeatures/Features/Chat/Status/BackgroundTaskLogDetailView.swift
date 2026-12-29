@@ -93,6 +93,7 @@ struct BackgroundTaskLogDetailView: View {
                 .background(palette.canvas)
             }
         }
+        .hcLargeContentSheetSizing()
         .navigationTitle(task?.resolvedTitle ?? "任务详情")
         #if canImport(UIKit)
         .navigationBarTitleDisplayMode(.inline)

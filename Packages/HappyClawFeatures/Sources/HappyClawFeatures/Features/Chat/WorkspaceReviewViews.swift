@@ -172,6 +172,7 @@ struct WorkspaceFilePreview: View {
                 Button("丢弃修改", role: .destructive) { editing = false; draft = text ?? ""; if closeAfterDiscard { dismiss() } }
             }
         }
+        .hcLargeContentSheetSizing()
         .hcAdaptiveSheetFrame(minWidth: 520, idealWidth: 720, minHeight: 520, idealHeight: 680)
     }
 

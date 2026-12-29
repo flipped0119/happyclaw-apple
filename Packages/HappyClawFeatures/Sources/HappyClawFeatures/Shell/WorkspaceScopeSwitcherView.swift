@@ -49,7 +49,7 @@ struct WorkspaceScopeTrigger<Label: View>: View {
     var body: some View {
         let attention = hasAttention
         let title = scope == nil ? "工作区" : feed.scopeTitle
-        let trigger = Button {
+        Button {
             HCHaptics.selection()
             showWorkspaceScopeSwitcher = true
         } label: {
@@ -57,21 +57,14 @@ struct WorkspaceScopeTrigger<Label: View>: View {
         }
         .accessibilityLabel("切换工作区，当前\(title)\(attention ? "，其他工作区有待处理、未读或运行中的会话" : "")")
         .accessibilityIdentifier("chat-list-scope-menu")
-
-        if usePopover {
-            trigger.popover(isPresented: $showWorkspaceScopeSwitcher, arrowEdge: .top) {
-                switcher
-                    .frame(width: 360, height: 520)
-                    .presentationCompactAdaptation(.popover)
-                    .presentationBackground(palette.groupedBackground)
-            }
-        } else {
-            trigger.sheet(isPresented: $showWorkspaceScopeSwitcher) {
-                switcher
-                    .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.visible)
-                    .presentationBackground(palette.groupedBackground)
-            }
+        .hcLockedPopoverOrSheet(
+            isPresented: $showWorkspaceScopeSwitcher,
+            prefersPopover: usePopover,
+            popoverWidth: 360,
+            popoverHeight: 520,
+            popoverBackground: palette.groupedBackground
+        ) {
+            switcher
         }
     }
 
