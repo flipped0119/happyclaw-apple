@@ -76,13 +76,18 @@ struct WorkspaceFilesBrowserSheet: View {
         return "工作区目录 · \(workspace.folder)"
     }
 
-    private var breadcrumbSegments: [(title: String, path: String)] {
-        var result: [(String, String)] = [("根目录", "")]
+    private struct BreadcrumbSegment: Equatable {
+        let title: String
+        let path: String
+    }
+
+    private var breadcrumbSegments: [BreadcrumbSegment] {
+        var result: [BreadcrumbSegment] = [BreadcrumbSegment(title: "根目录", path: "")]
         let parts = currentSubpath.split(separator: "/").map(String.init)
         var acc = ""
         for part in parts {
             acc = acc.isEmpty ? part : "\(acc)/\(part)"
-            result.append((part, acc))
+            result.append(BreadcrumbSegment(title: part, path: acc))
         }
         return result
     }
@@ -292,27 +297,32 @@ struct WorkspaceFilesBrowserSheet: View {
     }
 
     private var filesContentView: some View {
-        VStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
+        let segments = breadcrumbSegments
+        let lastPath = segments.last?.path
+        let visibleEntries = filteredEntries
+
+        return VStack(spacing: 0) {
+            ScrollView(.horizontal) {
                 HStack(spacing: 4) {
-                    ForEach(Array(breadcrumbSegments.enumerated()), id: \.offset) { idx, seg in
-                        if idx > 0 {
+                    ForEach(segments, id: \.path) { seg in
+                        if !seg.path.isEmpty {
                             Image(systemName: "chevron.right")
                                 .hcFont(.micro, weight: .semibold)
                                 .foregroundStyle(palette.textMuted)
                         }
+                        let isCurrent = seg.path == lastPath
                         Button {
                             HCHaptics.selection()
                             currentSubpath = seg.path
                         } label: {
                             Text(seg.title)
-                                .font(.caption.weight(idx == breadcrumbSegments.count - 1 ? .semibold : .regular))
-                                .foregroundStyle(idx == breadcrumbSegments.count - 1 ? palette.textPrimary : palette.textSecondary)
+                                .font(.caption.weight(isCurrent ? .semibold : .regular))
+                                .foregroundStyle(isCurrent ? palette.textPrimary : palette.textSecondary)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .background(
                                     Capsule()
-                                        .fill(idx == breadcrumbSegments.count - 1 ? palette.surface : Color.clear)
+                                        .fill(isCurrent ? palette.surface : Color.clear)
                                 )
                         }
                         .buttonStyle(.plain)
@@ -321,6 +331,7 @@ struct WorkspaceFilesBrowserSheet: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
             }
+            .scrollIndicators(.hidden)
 
             Divider().overlay(palette.border.opacity(0.35))
 
@@ -342,7 +353,7 @@ struct WorkspaceFilesBrowserSheet: View {
                         Task { await loadDirectory() }
                     }
                 }
-            } else if filteredEntries.isEmpty {
+            } else if visibleEntries.isEmpty {
                 ContentUnavailableView {
                     Label(searchText.isEmpty ? "当前目录为空" : "没有匹配的文件", systemImage: "folder")
                 } description: {
@@ -359,7 +370,7 @@ struct WorkspaceFilesBrowserSheet: View {
                             .font(.caption)
                             .foregroundStyle(palette.danger)
                     }
-                    ForEach(filteredEntries) { entry in
+                    ForEach(visibleEntries) { entry in
                         fileRow(entry)
                     }
                 }

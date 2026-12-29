@@ -1,7 +1,9 @@
+import Observation
 import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 import HappyClawChatUI
+import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawKit
 import HappyClawFeatureSupport
@@ -39,9 +41,38 @@ struct ChatRowAction: Identifiable {
     var isConfirmDelete: Bool { if case .confirmDelete = kind { true } else { false } }
 }
 
-/// Sends a row's intent to the list that presents it.
-struct ChatRowActionHandler {
-    let perform: @MainActor (ChatRowAction) -> Void
+/// Stable list-scoped coordinator receiving row action and context-menu intents.
+///
+/// Reference-identity `Equatable` (`===`) so injecting a `@State`-owned instance into
+/// `EnvironmentValues` never invalidates the chat message tree when the parent `body` re-evaluates.
+@MainActor
+@Observable
+final class ChatRowActionHandler: Equatable, ChatMessageContextMenuDispatcher {
+    @ObservationIgnored var onPerform: (@MainActor (ChatRowAction) -> Void)?
+    @ObservationIgnored var onMenuAction: (@MainActor (ChatMessageContextMenuAction, ChatMessageContextMenuDescriptor) -> Void)?
+
+    init(
+        onPerform: (@MainActor (ChatRowAction) -> Void)? = nil,
+        onMenuAction: (@MainActor (ChatMessageContextMenuAction, ChatMessageContextMenuDescriptor) -> Void)? = nil
+    ) {
+        self.onPerform = onPerform
+        self.onMenuAction = onMenuAction
+    }
+
+    func perform(_ action: ChatRowAction) {
+        onPerform?(action)
+    }
+
+    func perform(
+        _ action: ChatMessageContextMenuAction,
+        for descriptor: ChatMessageContextMenuDescriptor
+    ) {
+        onMenuAction?(action, descriptor)
+    }
+
+    nonisolated static func == (lhs: ChatRowActionHandler, rhs: ChatRowActionHandler) -> Bool {
+        lhs === rhs
+    }
 }
 
 extension EnvironmentValues {
@@ -53,11 +84,26 @@ extension EnvironmentValues {
 struct ChatRowActionPresenter: ViewModifier {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene: SceneSession?
+    @Environment(\.openURL) private var openURL
     @Binding var action: ChatRowAction?
-    @State private var presentedImage: ChatImagePreviewRequest?
-    @State private var presentedMermaid: HCMermaidFullscreenRequest?
+    @State private var rowActionHandler = ChatRowActionHandler()
+    @State private var imagePreviewHandler = ChatImagePreviewHandler()
+    @State private var mermaidPreviewHandler = ChatMermaidPreviewHandler()
     @State private var fileCoordinator = ChatFileAttachmentCoordinator()
     @State private var hostWindowBox = HCWindowBox()
+
+    private struct CoordinatorIdentity: Equatable {
+        let store: ObjectIdentifier
+        let scene: ObjectIdentifier?
+    }
+
+    /// Tracks object identity of `store` and `scene` without subscribing to any observed properties.
+    private var coordinatorIdentity: CoordinatorIdentity {
+        CoordinatorIdentity(
+            store: ObjectIdentifier(store),
+            scene: scene.map(ObjectIdentifier.init)
+        )
+    }
 
     /// The current action while it is of the given kind. The sheet closure receives the action
     /// itself, so its content keeps the message through the dismiss animation.
@@ -69,23 +115,13 @@ struct ChatRowActionPresenter: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        let _ = syncCoordinatorHooks()
         content
             #if canImport(UIKit)
             .background(HCUIWindowProbe(box: hostWindowBox))
             #endif
-            .environment(\.chatRowActionHandler, ChatRowActionHandler { incoming in
-                switch incoming.kind {
-                case let .downloadAndExportFile(target, suggestedFilename):
-                    fileCoordinator.requestFile(target: target, mode: .export(suggestedFilename: suggestedFilename))
-                case let .downloadAndQuickLookFile(target):
-                    fileCoordinator.requestFile(target: target, mode: .quickLook)
-                default:
-                    action = incoming
-                }
-            })
-            .environment(\.chatImagePreviewHandler, ChatImagePreviewHandler { presentedImage = $0 })
-            .environment(\.chatMermaidPreviewHandler, ChatMermaidPreviewHandler { presentedMermaid = $0 })
+            .environment(\.chatRowActionHandler, rowActionHandler)
+            .environment(\.chatImagePreviewHandler, imagePreviewHandler)
+            .environment(\.chatMermaidPreviewHandler, mermaidPreviewHandler)
             .environment(\.chatFileAttachmentCoordinator, fileCoordinator)
             .quickLookPreview($fileCoordinator.quickLookURL)
             .fileExporter(
@@ -96,7 +132,7 @@ struct ChatRowActionPresenter: ViewModifier {
             ) { result in
                 fileCoordinator.handleExportCompletion(result)
             }
-            .hcImageViewerCover(item: $presentedImage) { request in
+            .hcImageViewerCover(item: $imagePreviewHandler.presentedRequest) { request in
                 Group {
                     switch request {
                     case let .attachment(chatJid, messageId, index, attachment):
@@ -118,18 +154,24 @@ struct ChatRowActionPresenter: ViewModifier {
                 }
                 .id(request.id)
             }
-            .onAppear { fileCoordinator.isVisible = true }
+            .onAppear {
+                configureCoordinators()
+                fileCoordinator.isVisible = true
+            }
+            .onChange(of: coordinatorIdentity) { _, _ in
+                configureCoordinators()
+            }
             .onDisappear { fileCoordinator.handleDisappear() }
             .onChange(of: scene?.activeSessionKey) { _, _ in
                 fileCoordinator.handleSessionChange()
             }
             .onChange(of: store.loginGeneration) { _, _ in
                 action = nil
-                presentedImage = nil
-                presentedMermaid = nil
+                imagePreviewHandler.dismiss()
+                mermaidPreviewHandler.dismiss()
                 fileCoordinator.resetAll()
             }
-            .sheet(item: $presentedMermaid) { request in
+            .sheet(item: $mermaidPreviewHandler.presentedRequest) { request in
                 HCMermaidFullscreenSheet(request: request)
                     .id(request.id)
             }
@@ -162,11 +204,105 @@ struct ChatRowActionPresenter: ViewModifier {
             } message: { _ in Text("将删除聊天记录；已进入运行中的输入不会因此撤回。") }
     }
 
-    private func syncCoordinatorHooks() {
+    private func configureCoordinators() {
         let store = self.store
         let scene = self.scene
+        let openURL = self.openURL
+        let actionBinding = self.$action
+        let fileCoordinator = self.fileCoordinator
+        let imageHandler = self.imagePreviewHandler
+        let mermaidHandler = self.mermaidPreviewHandler
         let windowBox = self.hostWindowBox
-        let hasLocalModal = { self.action != nil || self.presentedImage != nil || self.presentedMermaid != nil }
+
+        rowActionHandler.onPerform = { incoming in
+            switch incoming.kind {
+            case let .downloadAndExportFile(target, suggestedFilename):
+                fileCoordinator.requestFile(target: target, mode: .export(suggestedFilename: suggestedFilename))
+            case let .downloadAndQuickLookFile(target):
+                fileCoordinator.requestFile(target: target, mode: .quickLook)
+            default:
+                actionBinding.wrappedValue = incoming
+            }
+        }
+
+        let resolveMessages: @MainActor (ChatMessageContextMenuDescriptor) -> (original: ChatMessage, presented: ChatMessage) = { descriptor in
+            let original = scene?.activeMessages.first(where: { $0.id == descriptor.messageId })
+                ?? (scene?.activeSessionKey.flatMap { store.messagesBySessionKey[$0]?.first(where: { $0.id == descriptor.messageId }) })
+                ?? store.messagesBySessionKey[descriptor.chatJid]?.first(where: { $0.id == descriptor.messageId })
+                ?? ChatMessage(
+                    id: descriptor.messageId,
+                    chatJid: descriptor.chatJid,
+                    sender: "",
+                    senderName: "",
+                    content: descriptor.content,
+                    timestamp: "",
+                    isFromMe: true
+                )
+            let presented = original.content == descriptor.content
+                ? original
+                : original.with { $0.content = descriptor.content }
+            return (original, presented)
+        }
+
+        rowActionHandler.onMenuAction = { menuAction, descriptor in
+            switch menuAction {
+            case .shareCard:
+                let (_, presented) = resolveMessages(descriptor)
+                actionBinding.wrappedValue = ChatRowAction(
+                    message: presented,
+                    kind: .shareCard(MessageShareCardContext(store: store, scene: scene))
+                )
+            case .copyAll:
+                HCClipboard.copy(descriptor.content)
+                HCHaptics.success()
+                store.showToast("已复制到剪贴板")
+            case .selectText:
+                let (_, presented) = resolveMessages(descriptor)
+                actionBinding.wrappedValue = ChatRowAction(message: presented, kind: .selectText)
+            case .quote:
+                let (_, presented) = resolveMessages(descriptor)
+                HCHaptics.selection()
+                if let scene { scene.replyingToMessage = presented } else { store.replyingToMessage = presented }
+                store.focusComposerTrigger &+= 1
+            case let .openLinkInApp(url):
+                switch HCLinkPolicy.action(for: url) {
+                case .inApp(let target):
+                    if HCPlatform.isMac || scene == nil {
+                        openURL(target)
+                    } else {
+                        scene?.presentedWebPage = HCWebPage(url: target)
+                    }
+                case .system(let target):
+                    openURL(target)
+                case .refuse:
+                    store.showToast("出于安全考虑，不打开这种链接")
+                }
+            case let .openLinkOutside(url):
+                guard case .inApp = HCLinkPolicy.action(for: url) else { return }
+                openURL(url)
+            case let .copyLink(url):
+                HCClipboard.copy(url.absoluteString)
+                HCHaptics.success()
+                store.showToast("已复制到剪贴板")
+            case .shareLink:
+                break
+            case let .previewFile(path):
+                if let target = scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path) {
+                    let (original, _) = resolveMessages(descriptor)
+                    actionBinding.wrappedValue = ChatRowAction(message: original, kind: .previewFile(target))
+                }
+            case .delete:
+                let (original, _) = resolveMessages(descriptor)
+                actionBinding.wrappedValue = ChatRowAction(message: original, kind: .confirmDelete)
+            }
+        }
+
+        let hasLocalModal: @MainActor () -> Bool = {
+            actionBinding.wrappedValue != nil
+                || imageHandler.presentedRequest != nil
+                || mermaidHandler.presentedRequest != nil
+        }
+
         fileCoordinator.hooks = ChatFileAttachmentCoordinator.Hooks(
             download: { target in await store.accountSession?.downloadReviewFile(target) },
             isTargetCurrent: { target in store.reviewIsCurrent(target) },

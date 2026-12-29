@@ -94,20 +94,9 @@ public final class WebKitMermaidRenderPage: NSObject, HCMermaidRenderPage, WKNav
         webView.isUserInteractionEnabled = false
         webView.accessibilityElementsHidden = true
 
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let preferredScene = scenes.first(where: { $0.activationState == .foregroundActive })
-            ?? scenes.first(where: { $0.activationState == .foregroundInactive })
-            ?? scenes.first
-        let normalWindows: (UIWindowScene) -> [UIWindow] = { scene in
-            scene.windows.filter { !$0.isHidden && $0.windowLevel == .normal }
-        }
-        guard let window = preferredScene.flatMap({ normalWindows($0).first(where: \.isKeyWindow) ?? normalWindows($0).first })
-                ?? scenes.flatMap(normalWindows).first
-                ?? preferredScene?.windows.first(where: \.isKeyWindow)
-                ?? scenes.flatMap(\.windows).first else {
+        guard ensureAttachedToWindow() else {
             throw Failure.unavailable
         }
-        window.insertSubview(webView, at: 0)
         #elseif canImport(AppKit)
         webView.setValue(false, forKey: "drawsBackground")
         let window = NSWindow(
@@ -236,16 +225,23 @@ public final class WebKitMermaidRenderPage: NSObject, HCMermaidRenderPage, WKNav
         fontSize: CGFloat,
         completion: @escaping @MainActor (Result<CGRect, HCMermaidRenderer.Failure>) -> Void
     ) {
+        #if canImport(UIKit)
+        guard !discarded, ensureAttachedToWindow() else {
+            completion(.failure(.unavailable))
+            return
+        }
+        #else
         guard !discarded, webView.window != nil else {
             completion(.failure(.unavailable))
             return
         }
+        #endif
         let scaledMaxWidth = max(120, min(maxWidth, HCMermaidRenderer.defaultMaxWidth)) * Self.density
         let scaledMaxHeight = min(scaledMaxWidth * 1.5, 3072 * Self.density)
         // Bound total decoded snapshot bitmap to <= ~9M physical pixels (~36 MB RGBA, under 40 MB cache cap).
         let backingScale: CGFloat
         #if canImport(UIKit)
-        backingScale = max(1.0, webView.window?.screen.scale ?? 3.0)
+        backingScale = max(1.0, webView.traitCollection.displayScale)
         #else
         backingScale = 1.0 // `scaledMaxWidth` already accounts for 2x CSS density on macOS
         #endif
@@ -310,10 +306,17 @@ public final class WebKitMermaidRenderPage: NSObject, HCMermaidRenderPage, WKNav
         targetScale: CGFloat,
         completion: @escaping @MainActor (Result<HCMermaidRenderedDiagram, HCMermaidRenderer.Failure>) -> Void
     ) {
+        #if canImport(UIKit)
+        guard !discarded, ensureAttachedToWindow() else {
+            completion(.failure(.unavailable))
+            return
+        }
+        #else
         guard !discarded, webView.window != nil else {
             completion(.failure(.unavailable))
             return
         }
+        #endif
         let maxFrameSide = 4096 * Self.density
         let neededWidth = min(maxFrameSide, rect.maxX + 32)
         let neededHeight = min(maxFrameSide, rect.maxY + 32)
@@ -342,10 +345,17 @@ public final class WebKitMermaidRenderPage: NSObject, HCMermaidRenderPage, WKNav
         targetScale: CGFloat,
         completion: @escaping @MainActor (Result<HCMermaidRenderedDiagram, Failure>) -> Void
     ) {
+        #if canImport(UIKit)
+        guard !discarded, ensureAttachedToWindow() else {
+            completion(.failure(.unavailable))
+            return
+        }
+        #else
         guard !discarded, webView.window != nil else {
             completion(.failure(.unavailable))
             return
         }
+        #endif
         let config = WKSnapshotConfiguration()
         config.rect = rect
         #if canImport(UIKit)
@@ -439,6 +449,38 @@ public final class WebKitMermaidRenderPage: NSObject, HCMermaidRenderPage, WKNav
     }
 
     #if canImport(UIKit)
+    /// Re-attaches the offscreen `WKWebView` to a surviving foreground window when its prior host
+    /// window is closed in a multi-window iPadOS / Stage Manager session (`webView.window == nil`).
+    @discardableResult
+    public func ensureAttachedToWindow(preferredWindow: UIWindow? = nil) -> Bool {
+        guard !discarded else { return false }
+        if let currentWindow = webView.window, currentWindow.windowScene != nil {
+            return true
+        }
+        guard let targetWindow = preferredWindow ?? Self.findHostWindow() else {
+            return false
+        }
+        if webView.superview !== targetWindow {
+            webView.removeFromSuperview()
+            targetWindow.insertSubview(webView, at: 0)
+        }
+        return webView.window != nil
+    }
+
+    private static func findHostWindow() -> UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let preferredScene = scenes.first(where: { $0.activationState == .foregroundActive })
+            ?? scenes.first(where: { $0.activationState == .foregroundInactive })
+            ?? scenes.first
+        let normalWindows: (UIWindowScene) -> [UIWindow] = { scene in
+            scene.windows.filter { !$0.isHidden && $0.windowLevel == .normal }
+        }
+        return preferredScene.flatMap { normalWindows($0).first(where: \.isKeyWindow) ?? normalWindows($0).first }
+            ?? scenes.flatMap(normalWindows).first
+            ?? preferredScene?.windows.first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first
+    }
+
     private static func rescaleCGImage(_ source: CGImage, pixelWidth: Int, pixelHeight: Int) -> CGImage? {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(

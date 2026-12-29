@@ -162,7 +162,11 @@ struct HCActivityTimelineProvider: AppIntentTimelineProvider {
 
 struct HappyClawActivityWidgetView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetRenderingMode) private var renderingMode
+    @Environment(\.colorScheme) private var colorScheme
     let entry: HCActivityWidgetEntry
+
+    private var onDark: Bool { colorScheme == .dark }
 
     var body: some View {
         content
@@ -252,10 +256,12 @@ struct HappyClawActivityWidgetView: View {
         return HStack(spacing: 6) {
             Image(systemName: HCFleetSymbol.working)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(HCFleetPalette.working.text(onDark: false))
+                .foregroundStyle(HCFleetPalette.working.text(onDark: onDark))
+                .widgetAccentable()
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
+                .widgetAccentable()
             Spacer(minLength: 4)
             if isStale {
                 Image(systemName: HCFleetSymbol.stale)
@@ -264,14 +270,15 @@ struct HappyClawActivityWidgetView: View {
             } else {
                 Text("\(runningCount)")
                     .font(.caption.weight(.bold).monospacedDigit())
-                    .foregroundStyle(HCFleetPalette.working.text(onDark: false))
+                    .foregroundStyle(HCFleetPalette.working.text(onDark: onDark))
+                    .widgetAccentable()
             }
         }
     }
 
     private func activeTaskRow(_ task: HCSystemSnapshotContent.ActiveTaskSummary, compact: Bool) -> some View {
         let itemKind = HCFleetItemKind(wireKind: task.kind)
-        let dotColor = HCFleetPalette.dot(for: itemKind, onDark: false)
+        let dotColor = HCFleetPalette.dot(for: itemKind, onDark: onDark)
         let progress = resolvedProgress(for: task)
 
         return Link(destination: HCWidgetTimelineSupport.safeDeepLinkURL(task.deepLink)) {
@@ -280,6 +287,7 @@ struct HappyClawActivityWidgetView: View {
                     Circle()
                         .fill(dotColor)
                         .frame(width: 6, height: 6)
+                        .widgetAccentable()
 
                     Text(task.title)
                         .font(.caption.weight(.semibold))
@@ -292,7 +300,10 @@ struct HappyClawActivityWidgetView: View {
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
-                            .background(Color.primary.opacity(0.08), in: Capsule())
+                            .background(
+                                Color.primary.opacity(renderingMode == .accented ? 0.14 : 0.08),
+                                in: Capsule()
+                            )
                             .fixedSize()
                     }
 
@@ -301,8 +312,9 @@ struct HappyClawActivityWidgetView: View {
                     if let progress {
                         Text("\(progress.done)/\(progress.total)")
                             .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(HCFleetPalette.working.text(onDark: false))
+                            .foregroundStyle(HCFleetPalette.working.text(onDark: onDark))
                             .fixedSize()
+                            .widgetAccentable()
                     }
                 }
 
@@ -316,9 +328,10 @@ struct HappyClawActivityWidgetView: View {
                         if let progress {
                             HCFleetProgressBar(
                                 fraction: progress.fraction,
-                                tint: HCFleetPalette.working.dot(onDark: false),
-                                onDark: false
+                                tint: HCFleetPalette.working.dot(onDark: onDark),
+                                onDark: onDark
                             )
+                            .widgetAccentable()
                         }
                     }
                     .padding(.leading, 12)

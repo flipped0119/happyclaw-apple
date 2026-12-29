@@ -196,15 +196,8 @@ public struct HappyClawPalette: Sendable, Equatable {
     }
 }
 
-private struct HappyClawPaletteKey: EnvironmentKey {
-    static let defaultValue = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false)
-}
-
-public extension EnvironmentValues {
-    var hcPalette: HappyClawPalette {
-        get { self[HappyClawPaletteKey.self] }
-        set { self[HappyClawPaletteKey.self] = newValue }
-    }
+extension EnvironmentValues {
+    @Entry public var hcPalette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false)
 }
 
 /// Applies the active HappyClaw theme (including separate Light/Dark palettes, scene-level

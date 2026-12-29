@@ -15,7 +15,6 @@ struct ChatFeatureView: View {
     @Environment(\.hcPalette) var palette
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.hcToolbarVerticalEdge) var toolbarVerticalEdge
-    @Environment(\.hcScenePhase) var scenePhase
     #if os(iOS)
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     #endif
@@ -30,16 +29,34 @@ struct ChatFeatureView: View {
     /// Visible viewport slice (content coords), quantized by HCChatScrollPolicy.visibleBandQuantum (RFC-0003 P0-4).
     typealias VisibleBand = ChatVisibleBand
 
-    @Namespace var floatingGlassNS
+    /// Holds the 6 reference-type chat coordinators behind a single `private` `@State` box so
+    /// SwiftUI's `@State` macro defers allocation lazily instead of heap-allocating 6 instances on
+    /// every parent re-initialization of `ChatFeatureView`.
+    @MainActor
+    private final class Coordinators {
+        let scroll = ChatScrollController()
+        let viewport = SwiftUIChatViewportAdapter()
+        let tableViewport = TableChatViewportAdapter()
+        let rowUIState = ChatRowUIStateStore()
+        let rowPin = ChatRowPin()
+        let collectionViewport = CollectionChatViewportAdapter()
+    }
+
+    @State private var coordinators = Coordinators()
+    /// Owns every programmatic movement of the list; the view only forwards events to it.
+    var scroll: ChatScrollController { coordinators.scroll }
+    var viewport: SwiftUIChatViewportAdapter { coordinators.viewport }
+    /// The Mac table engine's adapter (`HCChatListEnginePolicy`); idle on other platforms.
+    var tableViewport: TableChatViewportAdapter { coordinators.tableViewport }
+    var rowUIState: ChatRowUIStateStore { coordinators.rowUIState }
+    var rowPin: ChatRowPin { coordinators.rowPin }
+    /// Adapter of the `UICollectionView` list engine (`HCChatListEnginePolicy`).
+    var collectionViewport: CollectionChatViewportAdapter { coordinators.collectionViewport }
+
     @State var isContentUnderTopBar = false
     // macOS only (`macOnlyHeight`): iOS keeps these at 0 and must not read them.
     @State var chatColumnHeight: CGFloat = 0
     @State var composerHeight: CGFloat = 0
-    /// Owns every programmatic movement of the list; the view only forwards events to it.
-    @State var scroll = ChatScrollController()
-    @State var viewport = SwiftUIChatViewportAdapter()
-    /// The Mac table engine's adapter (`HCChatListEnginePolicy`); idle on other platforms.
-    @State var tableViewport = TableChatViewportAdapter()
     @State var lastAutoPaginatedOldestId: String?
     @State var renderWindow = ChatRenderWindow()
     /// 窗口变化后要执行的滚动：新行进入视图树之后 `scrollTo` 才找得到它们。
@@ -53,14 +70,11 @@ struct ChatFeatureView: View {
     @State var isHardwareOrSoftwareKeyboardShown = false
     @State var isComposerFocused: Bool = false
     @State var liveTurn = ChatLiveTurnState()
-    @State var rowUIState = ChatRowUIStateStore()
     @State var rowAction: ChatRowAction?
     @State var freshRows = ChatFreshRows()
-    @State var rowPin = ChatRowPin()
-    /// Adapter of the `UICollectionView` list engine (`HCChatListEnginePolicy`).
-    @State var collectionViewport = CollectionChatViewportAdapter()
-    var appLock: AppLockCoordinator { AppLockCoordinator.shared }
     @FocusState var isSearchFieldFocused: Bool
+
+    init() {}
 
     /// Coordinate space of the scroll content, shared by the row extents and the visible band.
     nonisolated static let contentSpace = "chat-scroll-content"
@@ -137,6 +151,7 @@ struct ChatFeatureView: View {
 
 
     var body: some View {
+        @Bindable var bindableScene = scene
         chatContentVStack
             .navigationTitle(scene.selectedSession?.name ?? "HappyClaw")
         #if os(iOS)
@@ -219,8 +234,8 @@ struct ChatFeatureView: View {
         }
         .task { await store.loadChatSkillsIfNeeded() }
         #if canImport(UIKit) && canImport(SafariServices)
-        .sheet(item: Binding(get: { scene.presentedWebPage }, set: { scene.presentedWebPage = $0 })) { page in
-            HCSafariView(url: page.url).ignoresSafeArea()
+        .sheet(item: $bindableScene.presentedWebPage) { page in
+            HCSafariView(url: page.url).ignoresSafeArea(edges: .bottom)
         }
         #endif
         .sheet(item: Binding<WorkspaceGroup?>(
@@ -238,19 +253,13 @@ struct ChatFeatureView: View {
                 initialSubpath: scene.pendingFilesBrowserSubpath
             )
         }
-        .sheet(item: Binding(
-            get: { scene.backgroundTasksSheet },
-            set: { scene.backgroundTasksSheet = $0 }
-        )) { request in
+        .sheet(item: $bindableScene.backgroundTasksSheet) { request in
             BackgroundTasksSheetView(request: request)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .hcAdaptiveSheetFrame(minWidth: 520, idealWidth: 620, minHeight: 460, idealHeight: 640)
         }
-        .sheet(isPresented: Binding(
-            get: { scene.showQuickSwitcher },
-            set: { scene.showQuickSwitcher = $0 }
-        ), onDismiss: {
+        .sheet(isPresented: $bindableScene.showQuickSwitcher, onDismiss: {
             if let jid = store.deferredSessionCreationWorkspaceJid {
                 store.deferredSessionCreationWorkspaceJid = nil
                 scene.newSessionWorkspaceJid = jid

@@ -239,7 +239,7 @@ public struct WorkflowRunDetailSheet: View {
     // MARK: - Quick Filter Strip
 
     private func filterStrip(presentation: WorkflowRunPresentation) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        ScrollView(.horizontal) {
             HStack(spacing: HappyClawSpacing.sm.value) {
                 ForEach(WorkflowAgentFilter.allCases) { filter in
                     let count = presentation.agentCount(for: filter)
@@ -279,6 +279,7 @@ public struct WorkflowRunDetailSheet: View {
                 }
             }
         }
+        .scrollIndicators(.hidden)
     }
 
     // MARK: - Phase Tree & Subagent Cards
@@ -484,7 +485,7 @@ public struct WorkflowRunDetailSheet: View {
             if let promptPreview = agent.promptPreview {
                 VStack(alignment: .leading, spacing: 4) {
                     Divider()
-                        .overlay(palette.border.opacity(0.45))
+                        .overlay { palette.border.opacity(0.45) }
 
                     Label("任务提示", systemImage: "text.quote")
                         .hcFont(.micro, weight: .medium)
@@ -502,7 +503,7 @@ public struct WorkflowRunDetailSheet: View {
             if let preview = agent.resultPreview {
                 VStack(alignment: .leading, spacing: 6) {
                     Divider()
-                        .overlay(palette.border.opacity(0.45))
+                        .overlay { palette.border.opacity(0.45) }
 
                     Text(preview)
                         .hcFont(.caption, design: .monospaced)

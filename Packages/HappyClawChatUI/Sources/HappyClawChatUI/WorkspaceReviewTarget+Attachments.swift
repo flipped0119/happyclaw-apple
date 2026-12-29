@@ -240,10 +240,20 @@ public enum HCSystemFileShare {
     }
 
     private static func resolvedWindow(_ hostWindow: UIWindow?) -> UIWindow? {
+        // Always prefer the caller's window anchor (from `HCUIWindowProbe`) so multi-window
+        // iPadOS / Stage Manager presentations never cross scenes.
         if let hostWindow { return hostWindow }
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let preferredScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
-        return preferredScene?.windows.first(where: \.isKeyWindow) ?? preferredScene?.windows.first
+        // Narrowed fallback when no window anchor is available: restrict strictly to active
+        // foreground scenes' normal, visible windows rather than arbitrary connected scenes.
+        let activeScenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+        return activeScenes
+            .compactMap { scene in
+                scene.windows.first(where: { $0.isKeyWindow && !$0.isHidden && $0.windowLevel == .normal })
+                    ?? scene.windows.first(where: { !$0.isHidden && $0.windowLevel == .normal })
+            }
+            .first
     }
     #else
     public static func isTransitionBusy() -> Bool { false }

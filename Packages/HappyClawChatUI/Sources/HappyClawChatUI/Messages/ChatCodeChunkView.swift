@@ -165,7 +165,7 @@ private struct ChatCodeSyncedScroll<Content: View>: View {
     @State private var ownOffset: CGFloat = 0
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        ScrollView(.horizontal) {
             content()
                 .padding(.horizontal, HCCodeBlockMetrics.padding)
                 .fixedSize(horizontal: true, vertical: false)
@@ -176,6 +176,7 @@ private struct ChatCodeSyncedScroll<Content: View>: View {
                 // Every chunk as wide as the widest: all scroll equally far, lines stay aligned.
                 .frame(minWidth: sync.contentWidth, alignment: .leading)
         }
+        .scrollIndicators(.hidden)
         .hcExcludedFromSwipeToQuote()
         .scrollPosition($position)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)

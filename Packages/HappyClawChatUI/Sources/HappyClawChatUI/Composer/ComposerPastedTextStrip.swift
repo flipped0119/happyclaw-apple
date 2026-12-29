@@ -23,13 +23,14 @@ public struct ComposerPastedTextStrip: View {
 
     public var body: some View {
         if !blocks.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
+            ScrollView(.horizontal) {
                 HStack(spacing: 8) {
                     ForEach(blocks) { block in chip(block) }
                 }
                 .padding(.horizontal, HCComposerMetrics.contentInset)
                 .padding(.top, 10)
             }
+            .scrollIndicators(.hidden)
             .sheet(item: $previewing) { block in
                 PastedTextPreview(block: block, onRemove: onRemove, onExpandToComposer: onExpandToComposer)
                     .presentationDetents([.medium, .large])

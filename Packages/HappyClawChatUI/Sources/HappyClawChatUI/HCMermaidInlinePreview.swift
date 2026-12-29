@@ -16,9 +16,10 @@ public struct HCMermaidSidewaysScroll<Content: View>: View {
     }
 
     public var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        ScrollView(.horizontal) {
             content
         }
+        .scrollIndicators(.hidden)
         .hcExcludedFromSwipeToQuote()
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .onScrollGeometryChange(for: EdgeState.self) { geo in

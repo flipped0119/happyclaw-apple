@@ -255,12 +255,13 @@ public struct HCLaTeXBlockView: View {
                     .foregroundStyle(palette.textSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal) {
                     Text(HCLaTeXMathFormatter.format(latex))
                         .hcFont(.body, weight: .medium, design: .serif)
                         .foregroundStyle(palette.textPrimary)
                         .padding(.vertical, 4)
                 }
+                .scrollIndicators(.hidden)
                 .hcExcludedFromSwipeToQuote()
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             }

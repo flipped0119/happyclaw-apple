@@ -145,13 +145,15 @@ public extension View {
 private struct HCSymbolBounceModifier<V: Equatable>: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let value: V
-    @ViewBuilder
+    @State private var triggerCount = 0
+
     func body(content: Content) -> some View {
-        if reduceMotion {
-            content
-        } else {
-            content.symbolEffect(.bounce, value: value)
-        }
+        content
+            .symbolEffect(.bounce, value: triggerCount)
+            .onChange(of: value) { _, _ in
+                guard !reduceMotion else { return }
+                triggerCount &+= 1
+            }
     }
 }
 

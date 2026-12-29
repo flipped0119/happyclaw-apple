@@ -14,16 +14,15 @@ import HappyClawKit
 ///
 /// `HCConversationListToolbarLayout` decides what goes where.
 extension SessionsListContentView {
-    /// The list fills a split view's sidebar column on an iPad (or the iPad build on a Mac). Decided
-    /// by the container, not `horizontalSizeClass`: SwiftUI reports the sidebar column itself as
-    /// compact. Only the compact `NavigationStack` passes `onOpenCompactSession`. An iPhone in
-    /// landscape (regular width) also shows the split view but keeps its own bar layout. The native
-    /// Mac app has its own shell and never shows this list.
+    /// The list fills a split view's sidebar column (unfolded Duo, iPad split/full screen,
+    /// iPad on Mac). Decided by the container, not `horizontalSizeClass` or `userInterfaceIdiom`:
+    /// SwiftUI reports the sidebar column itself as compact. Only the compact `NavigationStack`
+    /// passes `onOpenCompactSession`.
     var isSidebarColumn: Bool {
-        HCShellChromePolicy.isSidebarColumn(inCompactStack: onOpenCompactSession != nil, isPadIdiom: HCShellChromePolicy.isPadIdiom)
+        HCShellChromePolicy.isSidebarColumn(inCompactStack: onOpenCompactSession != nil)
     }
 
-    /// A detail column sits beside the list (iPad and iPhone landscape split view).
+    /// A detail column sits beside the list (any split view).
     var hasDetailColumn: Bool { HCShellChromePolicy.hasDetailColumn(inCompactStack: onOpenCompactSession != nil) }
 
     var toolbarLayout: HCConversationListToolbarLayout {
@@ -31,6 +30,58 @@ extension SessionsListContentView {
     }
 
     var showsScopeHeader: Bool { toolbarLayout.scopeTitlePlacement == .sidebarHeader }
+
+    /// Hoists `#available` out of `@ToolbarContentBuilder` to avoid Xcode 27.2 Release `-O`
+    /// `ToolbarContentBuilder.buildLimitedAvailability` link failures (see `ChatTraceStyle.swift`).
+    @ViewBuilder
+    func applyingConversationListToolbar<V: View>(to view: V) -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            view.toolbar { conversationListToolbar26 }
+        } else {
+            view.toolbar { conversationListToolbar }
+        }
+    }
+
+    @available(iOS 26.0, macOS 26.0, *)
+    @ToolbarContentBuilder
+    var conversationListToolbar26: some ToolbarContent {
+        let layout = toolbarLayout
+        let secondaryBarItems = layout.barItems.filter { $0 != .action(.newSession) }
+        let hasNewSessionBarItem = layout.barItems.contains(.action(.newSession))
+
+        if usesCardFeed {
+            ToolbarItem(placement: .navigation) {
+                accountAvatarButton
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
+        if layout.scopeTitlePlacement == .principal {
+            ToolbarItem(placement: .principal) {
+                scopeTitleMenu(layout, style: .bar)
+            }
+        }
+        if usesCardFeed || !secondaryBarItems.isEmpty {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if usesCardFeed {
+                    moreActionsMenu(layout)
+                }
+                ForEach(secondaryBarItems, id: \.self) { item in
+                    switch item {
+                    case let .action(action):
+                        conversationListActionButton(action, inBar: true)
+                    }
+                }
+            }
+        }
+        if hasNewSessionBarItem && (usesCardFeed || !secondaryBarItems.isEmpty) {
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+        }
+        if hasNewSessionBarItem {
+            ToolbarItem(placement: .primaryAction) {
+                conversationListActionButton(.newSession, inBar: true)
+            }
+        }
+    }
 
     @ToolbarContentBuilder
     var conversationListToolbar: some ToolbarContent {
@@ -97,8 +148,7 @@ extension SessionsListContentView {
                 }
             }
             .frame(width: 32, height: 32)
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
+            .contentShape(Circle())
         }
         .accessibilityLabel(name.isEmpty ? "账号与设置" : "账号与设置，\(name)")
         .accessibilityIdentifier("chat-list-account-avatar")
@@ -122,7 +172,6 @@ extension SessionsListContentView {
                             .offset(x: 9, y: -7)
                     }
                 }
-                .frame(minWidth: 44, minHeight: 44)
         }
         .accessibilityLabel(layout.badgesOverflowButton ? "更多操作，收件箱 \(store.pendingInboxBadgeCount) 项待处理" : "更多操作")
         .accessibilityIdentifier("chat-list-more-menu")
@@ -215,7 +264,6 @@ extension SessionsListContentView {
                             HCToolbarBadge(count: store.pendingInboxBadgeCount, palette: palette)
                                 .offset(x: 9, y: -7)
                         }
-                        .frame(minWidth: 44, minHeight: 44)
                 }
                 .accessibilityLabel("收件箱，\(store.pendingInboxBadgeCount) 项待处理")
                 .accessibilityIdentifier("chat-inbox-button")
@@ -266,15 +314,12 @@ extension SessionsListContentView {
                     scene.newSessionWorkspaceJid = wsJid
                 }
             } label: {
-                Group {
-                    if store.isCreatingSession {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Label("新建会话", systemImage: "square.and.pencil")
-                    }
+                if store.isCreatingSession {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Label("新建会话", systemImage: "square.and.pencil")
                 }
-                .frame(minWidth: 44, minHeight: 44)
             }
             .disabled(store.isCreatingSession || activeTargetWorkspaceForNewSession == nil)
             .accessibilityLabel("新建会话")

@@ -4,20 +4,18 @@ import HappyClawCore
 
 /// Window structure of the iOS / iPadOS shell (the native Mac app has its own shell).
 ///
-/// A regular-width iPad window (full screen, landscape or portrait, 1/2 split on a 13" iPad, a
-/// wide Stage Manager window, the iPad build on a Mac) shows one
-/// `NavigationSplitView`: the conversation list is its sidebar, and a section switcher in the
-/// sidebar footer (bottom bar on the other sections, ⌘1–⌘4 from the menu) changes section. The
-/// system `TabView(.sidebarAdaptable)` would add a floating top tab bar with its own sidebar
-/// toggle above the split view's, so two sidebar toggles and two navigation layers stacked on
-/// one screen, with the detail title squeezed under the tab bar (#300). HIG Tab bars: "To present
-/// a sidebar without the option to convert it to a tab bar, use a navigation split view instead
-/// of a tab view."
+/// Any regular-width window (iPad full screen, landscape or portrait, 1/2 split on a 13" iPad,
+/// a wide Stage Manager window, the iPad build on a Mac, an unfolded iPhone Duo, or a wide
+/// landscape iPhone) shows one `NavigationSplitView`: the conversation list is its sidebar, and
+/// a section switcher in the sidebar footer (bottom bar on the other sections, ⌘1–⌘4 from the
+/// menu) changes section. The system `TabView(.sidebarAdaptable)` would add a floating top tab
+/// bar with its own sidebar toggle above the split view's, so two sidebar toggles and two
+/// navigation layers stacked on one screen, with the detail title squeezed under the tab bar
+/// (#300). HIG Tab bars: "To present a sidebar without the option to convert it to a tab bar,
+/// use a navigation split view instead of a tab view."
 ///
-/// A compact-width window (iPhone, 1/3 split, narrow Stage Manager window) keeps the system
-/// `TabView` with its bottom tab bar. So does an iPhone in a regular-width window (Plus / Pro Max
-/// in landscape, an unfolded Duo): its tab bar sits at the bottom with no sidebar toggle, so
-/// nothing stacks. When chat hides that bar, the sidebar still offers section switching.
+/// Any compact-width window (iPhone portrait, folded Duo, 1/3 split, iPad Slide Over, narrow
+/// Stage Manager window) keeps the system `TabView` with its bottom tab bar.
 enum HCShellChromePolicy: Equatable, Sendable {
     static func == (lhs: Self, rhs: Self) -> Bool { switch lhs {} }
 
@@ -28,13 +26,12 @@ enum HCShellChromePolicy: Equatable, Sendable {
         case sectionShell
     }
 
-    /// `isPadIdiom`: an iPad, or the iPad build running on a Mac.
-    static func navigation(isRegularWidth: Bool, isPadIdiom: Bool) -> Navigation {
-        isRegularWidth && isPadIdiom ? .sectionShell : .tabView
+    static func navigation(isRegularWidth: Bool) -> Navigation {
+        isRegularWidth ? .sectionShell : .tabView
     }
 
-    static func usesSectionShell(isRegularWidth: Bool, isPadIdiom: Bool) -> Bool {
-        navigation(isRegularWidth: isRegularWidth, isPadIdiom: isPadIdiom) == .sectionShell
+    static func usesSectionShell(isRegularWidth: Bool) -> Bool {
+        navigation(isRegularWidth: isRegularWidth) == .sectionShell
     }
 
     static func showsSidebarSectionBar(usesSectionShell: Bool, hidesChatTabBar: Bool) -> Bool {
@@ -55,22 +52,30 @@ enum HCShellChromePolicy: Equatable, Sendable {
         let max: CGFloat
     }
 
+    /// Regular windows narrower than this (e.g. unfolded Duo portrait or narrow Stage Manager)
+    /// tighten the sidebar column so the detail column keeps comfortable reading room.
+    static let compactSidebarContainerWidthThreshold: CGFloat = 800
+
     /// Conversation list column. Its bar holds only the avatar, 更多, new conversation and the
     /// split view's sidebar toggle; the scope title has its own row below, so the column only has
-    /// to fit the cards. 320pt leaves an 11" iPad in portrait (834pt) a 514pt detail column.
-    /// An iPhone in landscape keeps the previous column.
-    static func sidebarColumnWidth(isiPadOnMac: Bool, isPadIdiom: Bool = true) -> ColumnWidth {
+    /// to fit the cards. 320pt leaves an 11" iPad in portrait (834pt) a 514pt detail column;
+    /// narrower regular containers (<800pt) tighten to 280pt ideal.
+    static func sidebarColumnWidth(isiPadOnMac: Bool, containerWidth: CGFloat? = nil) -> ColumnWidth {
         if isiPadOnMac { return ColumnWidth(min: 280, ideal: 340, max: 440) }
-        return isPadIdiom ? ColumnWidth(min: 260, ideal: 320, max: 400) : ColumnWidth(min: 240, ideal: 280, max: 360)
+        if let containerWidth, containerWidth.isFinite, containerWidth > 0,
+           containerWidth < compactSidebarContainerWidthThreshold {
+            return ColumnWidth(min: 240, ideal: 280, max: 360)
+        }
+        return ColumnWidth(min: 260, ideal: 320, max: 400)
     }
 
-    /// The conversation list sits in a split view's sidebar column (no compact `NavigationStack`)
-    /// with an iPad's bar layout. An iPhone in landscape shows the split view but keeps its bar.
-    static func isSidebarColumn(inCompactStack: Bool, isPadIdiom: Bool) -> Bool {
-        !inCompactStack && isPadIdiom
+    /// The conversation list sits in a split view's sidebar column (no compact `NavigationStack`).
+    /// Driven purely by the container (`!inCompactStack`), never by `userInterfaceIdiom`.
+    static func isSidebarColumn(inCompactStack: Bool) -> Bool {
+        !inCompactStack
     }
 
-    /// A detail column sits beside the list (any split view, iPhone landscape included).
+    /// A detail column sits beside the list (any split view).
     static func hasDetailColumn(inCompactStack: Bool) -> Bool { !inCompactStack }
 
     /// The agent to show: the remembered one while it still exists, else the first (nil when

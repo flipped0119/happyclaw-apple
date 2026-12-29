@@ -15,9 +15,8 @@ public struct HCLightboxIconLabel: View {
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
             .foregroundStyle(.white)
             .frame(width: HCLightboxLayout.buttonSize, height: HCLightboxLayout.buttonSize)
-            .background(.ultraThinMaterial, in: Circle())
-            .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5))
             .contentShape(Circle())
+            .hcLiquidGlass(in: Circle(), interactive: true)
     }
 }
 
@@ -56,13 +55,15 @@ private struct HCLightboxChrome<Actions: View>: ViewModifier {
     func body(content: Content) -> some View {
         content
             .safeAreaInset(edge: .top, spacing: 0) {
-                HStack(spacing: 10) {
-                    Button(action: dismiss) { HCLightboxIconLabel(systemName: "xmark") }
-                        .buttonStyle(HCTactileButtonStyle(.icon))
-                        .accessibilityLabel("关闭图片预览")
-                        .keyboardShortcut(.cancelAction)
-                    Spacer(minLength: 0)
-                    actions()
+                HCGlassEffectGroup(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Button(action: dismiss) { HCLightboxIconLabel(systemName: "xmark") }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("关闭图片预览")
+                            .keyboardShortcut(.cancelAction)
+                        Spacer(minLength: 0)
+                        actions()
+                    }
                 }
                 .padding(.horizontal, HCLightboxLayout.barPadding)
                 .padding(.vertical, 8)
@@ -83,7 +84,7 @@ private struct HCLightboxChrome<Actions: View>: ViewModifier {
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .hcLiquidGlass(in: Capsule(), interactive: false)
                         .transition(.opacity)
                         .accessibilityElement(children: .combine)
                     }

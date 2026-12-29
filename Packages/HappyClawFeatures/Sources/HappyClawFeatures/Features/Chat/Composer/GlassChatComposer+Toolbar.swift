@@ -55,33 +55,30 @@ extension GlassChatComposer {
         let showStop = layout.stopButtonStyle != .hidden
         let showSend = canSend || (HCPlatform.isMac && !(streaming || stopping))
 
-        return HCGlassEffectGroup(spacing: 0) {
-            HStack(spacing: 0) {
-                // Follow-up mode while a reply runs: one labelled capsule that toggles 排队 ⇄ 插队
-                // (was an unlabeled 30pt glyph behind a menu).
-                if streaming || scene.composerFollowUpMode == .steer {
-                    followUpModeToggle
-                        .transition(.hcComposerSwap(reduceMotion: reduceMotion))
-                }
+        return HStack(spacing: 0) {
+            // Follow-up mode while a reply runs: one labelled capsule that toggles 排队 ⇄ 插队
+            // (was an unlabeled 30pt glyph behind a menu).
+            if streaming || scene.composerFollowUpMode == .steer {
+                followUpModeToggle
+                    .transition(.hcComposerSwap(reduceMotion: reduceMotion))
+            }
 
-                if !canSend && !streaming || voiceDictation.state != .idle {
-                    micControl
-                        .hcGlassMorphID("composer-mic", in: composerActionNS)
-                }
+            if !canSend && !streaming || voiceDictation.state != .idle {
+                micControl
+            }
 
-                // Primary & secondary run/send actions with explicit anti-mistap gap when both appear.
-                HStack(spacing: layout.actionButtonSpacing) {
-                    if showStop {
-                        stopActionButton(stopping: stopping, style: layout.stopButtonStyle)
-                    }
-                    if showSend {
-                        sendActionButton(streaming: streaming, canSend: canSend, glyph: layout.sendButtonGlyph)
-                    }
+            // Primary & secondary run/send actions with explicit anti-mistap gap when both appear.
+            HStack(spacing: layout.actionButtonSpacing) {
+                if showStop {
+                    stopActionButton(stopping: stopping, style: layout.stopButtonStyle)
+                }
+                if showSend {
+                    sendActionButton(streaming: streaming, canSend: canSend, glyph: layout.sendButtonGlyph)
                 }
             }
-            .animation(HCMotion.resolve(HCComposerMotion.swap, reduceMotion: reduceMotion), value: streaming)
-            .animation(HCMotion.resolve(HCComposerMotion.swap, reduceMotion: reduceMotion), value: canSend)
         }
+        .animation(HCMotion.resolve(HCComposerMotion.swap, reduceMotion: reduceMotion), value: streaming)
+        .animation(HCMotion.resolve(HCComposerMotion.swap, reduceMotion: reduceMotion), value: canSend)
     }
 
     private func stopActionButton(
@@ -128,7 +125,6 @@ extension GlassChatComposer {
         }
         .buttonStyle(HCComposerPressStyle())
         .disabled(stopping)
-        .hcGlassMorphID("composer-stop", in: composerActionNS)
         .transition(.hcComposerSwap(reduceMotion: reduceMotion))
         .accessibilityLabel(stopping ? "正在停止生成" : "停止生成")
     }
@@ -166,7 +162,6 @@ extension GlassChatComposer {
         #if canImport(AppKit)
         .help("发送消息（⌘↩）")
         #endif
-        .hcGlassMorphID("composer-send", in: composerActionNS)
         .contextMenu {
             if streaming, canSend {
                 Button { triggerSendDraft(mode: .steer) } label: { Label("插队发送（打断当前回复）", systemImage: "bolt.fill") }

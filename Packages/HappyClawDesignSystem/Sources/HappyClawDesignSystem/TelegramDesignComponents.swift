@@ -190,7 +190,7 @@ public struct HCGlassTabSwitcherBar: View {
             }
         }
         .padding(5)
-        .hcLiquidGlass(in: Capsule(), interactive: false)
+        .hcLiquidGlass(in: Capsule(), interactive: true)
     }
 }
 

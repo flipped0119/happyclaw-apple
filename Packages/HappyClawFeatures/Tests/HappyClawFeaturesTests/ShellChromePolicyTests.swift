@@ -10,15 +10,14 @@ import HappyClawKit
 /// split view in regular width, the system tab bar kept in compact width.
 @Suite("Shell chrome: one navigation structure per window")
 struct ShellChromePolicyTests {
-    @Test func regularWidthIPadUsesTheSectionShellEverythingElseKeepsTheTabView() {
-        // iPad portrait / landscape, 1/2 split on 13", wide Stage Manager, iPad build on a Mac.
-        #expect(HCShellChromePolicy.navigation(isRegularWidth: true, isPadIdiom: true) == .sectionShell)
-        #expect(HCShellChromePolicy.usesSectionShell(isRegularWidth: true, isPadIdiom: true))
-        // 1/3 split, narrow Stage Manager window.
-        #expect(HCShellChromePolicy.navigation(isRegularWidth: false, isPadIdiom: true) == .tabView)
-        // iPhone portrait, and Plus / Pro Max landscape (regular width): unchanged bottom tab bar.
-        #expect(HCShellChromePolicy.navigation(isRegularWidth: false, isPadIdiom: false) == .tabView)
-        #expect(HCShellChromePolicy.navigation(isRegularWidth: true, isPadIdiom: false) == .tabView)
+    @Test func regularWidthUsesTheSectionShellCompactWidthKeepsTheTabView() {
+        // Any regular-width window: iPad full screen / 1/2 split / wide Stage Manager, iPad on Mac,
+        // unfolded iPhone Duo, or regular-width landscape iPhone.
+        #expect(HCShellChromePolicy.navigation(isRegularWidth: true) == .sectionShell)
+        #expect(HCShellChromePolicy.usesSectionShell(isRegularWidth: true))
+        // Any compact-width window: iPhone portrait, folded Duo, iPad Slide Over / 1/3 split.
+        #expect(HCShellChromePolicy.navigation(isRegularWidth: false) == .tabView)
+        #expect(!HCShellChromePolicy.usesSectionShell(isRegularWidth: false))
     }
 
     /// Review: switching shells rebuilds Settings, so the shell migrates its navigation. A page
@@ -43,15 +42,20 @@ struct ShellChromePolicyTests {
     }
 
     @Test func sidebarColumnFitsCardsAndLeavesTheDetailRoom() {
-        let pad = HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: false)
+        let standard = HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: false)
         let mac = HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: true)
-        #expect(pad == .init(min: 260, ideal: 320, max: 400))
-        #expect(mac.ideal > pad.ideal && mac.max >= mac.ideal && mac.min >= pad.min)
+        #expect(standard == .init(min: 260, ideal: 320, max: 400))
+        #expect(mac.ideal > standard.ideal && mac.max >= mac.ideal && mac.min >= standard.min)
         // 11" iPad portrait is 834pt wide: the detail keeps at least 400pt beside the ideal column.
-        #expect(834 - pad.ideal >= 400)
-        for width in [pad, mac] { #expect(width.min <= width.ideal && width.ideal <= width.max) }
-        // iPhone landscape split view keeps its previous column.
-        #expect(HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: false, isPadIdiom: false) == .init(min: 240, ideal: 280, max: 360))
+        #expect(834 - standard.ideal >= 400)
+        // Narrower regular containers (<800pt, e.g. unfolded Duo portrait or narrow Stage Manager)
+        // tighten the sidebar so detail retains comfortable width.
+        let compactRegular = HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: false, containerWidth: 720)
+        #expect(compactRegular == .init(min: 240, ideal: 280, max: 360))
+        #expect(720 - compactRegular.ideal >= 440)
+        // Containers >= 800pt (e.g. 11" iPad portrait 834pt, unfolded Duo landscape 810pt) use standard column.
+        #expect(HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: false, containerWidth: 834) == standard)
+        for width in [compactRegular, standard, mac] { #expect(width.min <= width.ideal && width.ideal <= width.max) }
     }
 
     @Test func compactTitleKeepsClearOfTheBarButtons() {
@@ -59,14 +63,12 @@ struct ShellChromePolicyTests {
         #expect(HCShellChromePolicy.compactScopeTitleMaxWidth <= 375 - 4 * 44 - 32)
     }
 
-    @Test func containerDecidesTheSidebarLayoutNotTheSizeClass() {
-        // iPad split view: sidebar layout and a detail column.
-        #expect(HCShellChromePolicy.isSidebarColumn(inCompactStack: false, isPadIdiom: true))
+    @Test func containerDecidesTheSidebarLayoutNotTheIdiomOrSizeClass() {
+        // Split view (iPad full/split, unfolded Duo, regular-width window): sidebar layout + detail column.
+        #expect(HCShellChromePolicy.isSidebarColumn(inCompactStack: false))
         #expect(HCShellChromePolicy.hasDetailColumn(inCompactStack: false))
-        // iPhone landscape split view: detail column, but the iPhone bar layout.
-        #expect(!HCShellChromePolicy.isSidebarColumn(inCompactStack: false, isPadIdiom: false))
-        // Compact stack (iPhone portrait, iPad 1/3): neither.
-        #expect(!HCShellChromePolicy.isSidebarColumn(inCompactStack: true, isPadIdiom: true))
+        // Compact stack (iPhone portrait, folded Duo, iPad Slide Over / 1/3): neither.
+        #expect(!HCShellChromePolicy.isSidebarColumn(inCompactStack: true))
         #expect(!HCShellChromePolicy.hasDetailColumn(inCompactStack: true))
     }
 

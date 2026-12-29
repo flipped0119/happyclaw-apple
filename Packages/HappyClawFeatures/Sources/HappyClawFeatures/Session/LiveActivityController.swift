@@ -220,7 +220,9 @@ public final class LiveActivityController {
             store.registeredAPNsToken = token
             dirty = true
             if scheduleResume { resume() }
-            store.showToast(result.serverConfigured == false ? "令牌已同步，但服务端未配置 APNs 密钥" : "APNs 推送已激活")
+            if result.serverConfigured == false {
+                store.showToast("令牌已同步，但服务端未配置 APNs 密钥")
+            }
         }
     }
 

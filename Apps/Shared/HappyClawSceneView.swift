@@ -69,23 +69,13 @@ private final class LazySceneSessionHolder {
     }
 }
 
-/// Every window gets its own lightweight `SceneSession` while sharing the single `AccountSession`
-/// (and its one `AppStore`) on `AppEnvironment` — zero `makeWindowStore()` clones.
-private struct HappyClawWindowContent: View {
-    let environment: AppEnvironment
+private struct MainScenePhaseSideEffectModifier: ViewModifier {
+    let sceneSession: SceneSession
     @Environment(\.hcScenePhase) private var phase
-    @State private var sessionHolder = LazySceneSessionHolder()
     @State private var wasInBackground = false
 
-    var body: some View {
-        let store = environment.activeStore
-        let sceneSession = sessionHolder.resolve(environment: environment, isMainWindow: true)
-        HappyClawRootView(store: store)
-            .id(environment.rootSubtreeID)
-            .environment(environment)
-            .environment(sceneSession)
-            .focusedSceneValue(\.happyClawSceneSession, sceneSession)
-            .focusedSceneValue(\.happyClawWindowStore, store)
+    func body(content: Content) -> some View {
+        content
             .onChange(of: phase, initial: true) { _, newPhase in
                 if newPhase == .active {
                     sceneSession.seedSelectionSynchronouslyIfPossible()
@@ -111,6 +101,37 @@ private struct HappyClawWindowContent: View {
                 }
                 sceneSession.updatePhase(newPhase)
             }
+    }
+}
+
+private struct AuxiliaryScenePhaseSideEffectModifier: ViewModifier {
+    let sceneSession: SceneSession
+    @Environment(\.hcScenePhase) private var phase
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: phase, initial: true) { _, newPhase in
+                sceneSession.updatePhase(newPhase)
+            }
+    }
+}
+
+/// Every window gets its own lightweight `SceneSession` while sharing the single `AccountSession`
+/// (and its one `AppStore`) on `AppEnvironment` — zero `makeWindowStore()` clones.
+private struct HappyClawWindowContent: View {
+    let environment: AppEnvironment
+    @State private var sessionHolder = LazySceneSessionHolder()
+
+    var body: some View {
+        let store = environment.activeStore
+        let sceneSession = sessionHolder.resolve(environment: environment, isMainWindow: true)
+        HappyClawRootView(store: store)
+            .id(environment.rootSubtreeID)
+            .environment(environment)
+            .environment(sceneSession)
+            .focusedSceneValue(\.happyClawSceneSession, sceneSession)
+            .focusedSceneValue(\.happyClawWindowStore, store)
+            .modifier(MainScenePhaseSideEffectModifier(sceneSession: sceneSession))
             .onDisappear {
                 sceneSession.disconnect()
             }
@@ -124,7 +145,6 @@ private struct HappyClawWindowContent: View {
 
 private struct HappyClawAuxiliaryWindowContent<Content: View>: View {
     let environment: AppEnvironment
-    @Environment(\.hcScenePhase) private var phase
     @State private var sessionHolder = LazySceneSessionHolder()
     @ViewBuilder let content: () -> Content
 
@@ -133,9 +153,7 @@ private struct HappyClawAuxiliaryWindowContent<Content: View>: View {
         content()
             .environment(environment)
             .environment(sceneSession)
-            .onChange(of: phase, initial: true) { _, newPhase in
-                sceneSession.updatePhase(newPhase)
-            }
+            .modifier(AuxiliaryScenePhaseSideEffectModifier(sceneSession: sceneSession))
             .onDisappear {
                 sceneSession.disconnect()
             }

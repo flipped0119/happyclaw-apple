@@ -91,7 +91,14 @@ struct SessionsListContentView: View {
         self.scene = scene
         self._preferredCompactColumn = preferredCompactColumn
         self.onOpenCompactSession = onOpenCompactSession
-        self._feedModel = State(initialValue: Self.feedModel(store: store, scene: scene))
+        // Avoid mutating external @Observable state (`scene.conversationFeedModel`) during View.init;
+        // persist/reconcile on appear instead.
+        self._feedModel = State(initialValue: Self.initialFeedModel(store: store, scene: scene))
+    }
+
+    private static func initialFeedModel(store: AppStore, scene: SceneSession) -> SessionFeedModel {
+        if let kept = scene.conversationFeedModel, kept.store === store { return kept }
+        return SessionFeedModel(store: store, sceneSession: scene, promotePinned: promotesPinned)
     }
 
     /// The window's feed model, reused across size-class changes so
@@ -246,7 +253,7 @@ struct SessionsListContentView: View {
     var body: some View {
         @Bindable var bindableFeed = feedModel
 
-        sidebarList
+        let configuredList = sidebarList
         .hcListDensity()
         .onChange(of: activeWorkItemWorkspace) { previous, jid in
             guard let jid else { return }
@@ -261,7 +268,7 @@ struct SessionsListContentView: View {
         .navigationTitle(showWorkspaceDirectoryMode ? "工作区" : feedModel.scopeTitle)
         // Sidebar column: the title has its own row (`scopeHeader`), not the narrow bar.
         .toolbar(removing: showsScopeHeader ? .title : nil)
-        .safeAreaInset(edge: .top, spacing: 0) {
+        .hcSafeAreaBar(edge: .top, spacing: 0) {
             // Hidden while searching: results span every scope and the field needs the room.
             if showsScopeHeader && !feedModel.isSearching { scopeHeader }
         }
@@ -270,8 +277,14 @@ struct SessionsListContentView: View {
             feedModel.restart()
             feedModel.sync()
         }
-        .toolbar { conversationListToolbar }
+
+        applyingConversationListToolbar(to: configuredList)
         .onAppear {
+            if let kept = scene.conversationFeedModel, kept.store === store {
+                if kept !== feedModel { feedModel = kept }
+            } else {
+                scene.conversationFeedModel = feedModel
+            }
             feedModel.start()
             feedModel.beginObserving(observationToken)
         }

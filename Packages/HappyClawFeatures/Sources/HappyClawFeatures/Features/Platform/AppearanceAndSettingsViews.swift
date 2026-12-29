@@ -15,18 +15,15 @@ public struct HappyClawSettingsTabsView: View {
 
     public var body: some View {
         TabView {
-            AppearanceSettingsView()
-                .tabItem {
-                    Label("外观主题", systemImage: "paintpalette")
-                }
-            VoiceInputSettingsView()
-                .tabItem {
-                    Label("语音输入", systemImage: "waveform.and.mic")
-                }
-            AccountSettingsView(embeddedInSettingsWindow: true)
-                .tabItem {
-                    Label("账号与连接", systemImage: "gearshape")
-                }
+            Tab("外观主题", systemImage: "paintpalette") {
+                AppearanceSettingsView()
+            }
+            Tab("语音输入", systemImage: "waveform.and.mic") {
+                VoiceInputSettingsView()
+            }
+            Tab("账号与连接", systemImage: "gearshape") {
+                AccountSettingsView(embeddedInSettingsWindow: true)
+            }
         }
     }
 }

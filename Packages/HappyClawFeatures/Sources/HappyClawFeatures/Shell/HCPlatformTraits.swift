@@ -29,20 +29,31 @@ extension View {
         #endif
     }
 
-    /// iPhone: the tab bar shrinks while scrolling down (iOS 26). iPad, macOS and older systems keep it.
-    @MainActor @ViewBuilder
+    /// Compact-width iOS windows (iPhone portrait, iPad Slide Over / narrow split):
+    /// the bottom tab bar shrinks while scrolling down (iOS 26+). Regular-width windows
+    /// (unfolded Duo, iPad split/full screen) and macOS keep it unminimized.
     func hcTabBarMinimizesOnScrollDown() -> some View {
         #if canImport(AppKit)
         self
         #else
-        if #available(iOS 26.0, *), HCPlatform.isPhone {
-            self.tabBarMinimizeBehavior(.onScrollDown)
-        } else {
-            self
-        }
+        modifier(HCTabBarMinimizeModifier())
         #endif
     }
 }
+
+#if !canImport(AppKit)
+private struct HCTabBarMinimizeModifier: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.tabBarMinimizeBehavior(horizontalSizeClass == .compact ? .onScrollDown : .never)
+        } else {
+            content
+        }
+    }
+}
+#endif
 
 #if canImport(AppKit)
 

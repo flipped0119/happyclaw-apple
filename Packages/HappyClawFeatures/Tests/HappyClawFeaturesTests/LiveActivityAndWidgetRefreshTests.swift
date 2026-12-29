@@ -653,4 +653,33 @@ extension LiveActivityAndWidgetRefreshTests {
         #expect(persisted.hidePreview && persisted.fullPreviewLeaseUntilMs == nil && !c.canPublishPlaintext())
         #expect(persisted.minPrivacyEpoch == 2)
     }
+
+    @Test(.timeLimit(.minutes(1)))
+    func syncTokenSilencesActivationToastWhenServerConfigured() async throws {
+        let policy = PushFixture.policy
+
+        let configuredFixture = try PushFixture()
+        defer { configuredFixture.clean() }
+        let configuredController = configuredFixture.controller()
+        configuredFixture.respond { req in
+            req.url?.lastPathComponent == "register"
+                ? #"{"success":true,"configured":true,"session_tag":"tag"}"#
+                : policy
+        }
+        await configuredController.syncToken("token-configured")
+        #expect(configuredFixture.store.registeredAPNsToken == "token-configured")
+        #expect(configuredFixture.store.platformToast == nil)
+
+        let unconfiguredFixture = try PushFixture()
+        defer { unconfiguredFixture.clean() }
+        let unconfiguredController = unconfiguredFixture.controller()
+        unconfiguredFixture.respond { req in
+            req.url?.lastPathComponent == "register"
+                ? #"{"success":true,"configured":false,"session_tag":"tag"}"#
+                : policy
+        }
+        await unconfiguredController.syncToken("token-unconfigured")
+        #expect(unconfiguredFixture.store.registeredAPNsToken == "token-unconfigured")
+        #expect(unconfiguredFixture.store.platformToast == "令牌已同步，但服务端未配置 APNs 密钥")
+    }
 }

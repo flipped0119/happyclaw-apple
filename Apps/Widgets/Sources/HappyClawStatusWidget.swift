@@ -164,7 +164,11 @@ struct HCStatusTimelineProvider: AppIntentTimelineProvider {
 
 struct HappyClawStatusWidgetView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetRenderingMode) private var renderingMode
+    @Environment(\.colorScheme) private var colorScheme
     let entry: HCStatusWidgetEntry
+
+    private var onDark: Bool { colorScheme == .dark }
 
     var body: some View {
         content
@@ -285,6 +289,7 @@ struct HappyClawStatusWidgetView: View {
                     .font(.caption.weight(.semibold))
                     .lineLimit(1)
             }
+            .widgetAccentable()
             Text("运行 \(running) · 待处理 \(pending)")
                 .font(.caption2.weight(.medium))
                 .monospacedDigit()
@@ -330,8 +335,8 @@ struct HappyClawStatusWidgetView: View {
             headerRow(title: headerTitle(scope: scope), isStale: entry.isStale)
 
             HStack(spacing: 8) {
-                countMetric(value: pending, label: "待处理", color: HCFleetPalette.needsYou.text(onDark: false))
-                countMetric(value: running, label: "运行中", color: HCFleetPalette.working.text(onDark: false))
+                countMetric(value: pending, label: "待处理", color: HCFleetPalette.needsYou.text(onDark: onDark))
+                countMetric(value: running, label: "运行中", color: HCFleetPalette.working.text(onDark: onDark))
             }
 
             Spacer(minLength: 0)
@@ -369,8 +374,8 @@ struct HappyClawStatusWidgetView: View {
             HStack(spacing: 8) {
                 headerRow(title: headerTitle(scope: scope), isStale: entry.isStale)
                 Spacer(minLength: 4)
-                countPill(symbol: HCFleetSymbol.needsYou, count: pending, color: HCFleetPalette.needsYou.text(onDark: false))
-                countPill(symbol: HCFleetSymbol.working, count: running, color: HCFleetPalette.working.text(onDark: false))
+                countPill(symbol: HCFleetSymbol.needsYou, count: pending, color: HCFleetPalette.needsYou.text(onDark: onDark))
+                countPill(symbol: HCFleetSymbol.working, count: running, color: HCFleetPalette.working.text(onDark: onDark))
             }
 
             if scope == .missingSelection {
@@ -425,8 +430,8 @@ struct HappyClawStatusWidgetView: View {
             headerRow(title: headerTitle(scope: scope), isStale: entry.isStale)
 
             HStack(spacing: 10) {
-                largeStatTile(title: "待处理", count: pending, color: HCFleetPalette.needsYou.text(onDark: false))
-                largeStatTile(title: "运行中", count: running, color: HCFleetPalette.working.text(onDark: false))
+                largeStatTile(title: "待处理", count: pending, color: HCFleetPalette.needsYou.text(onDark: onDark))
+                largeStatTile(title: "运行中", count: running, color: HCFleetPalette.working.text(onDark: onDark))
                 if allowPlaintext, case .all = scope {
                     largeStatTile(title: "工作区", count: snapshot.workspaces.count, color: .primary)
                 }
@@ -488,10 +493,12 @@ struct HappyClawStatusWidgetView: View {
         HStack(spacing: 5) {
             Image(systemName: "tray.full.fill")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(HCFleetPalette.needsYou.text(onDark: false))
+                .foregroundStyle(HCFleetPalette.needsYou.text(onDark: onDark))
+                .widgetAccentable()
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
+                .widgetAccentable()
             if isStale {
                 Image(systemName: HCFleetSymbol.stale)
                     .font(.caption2)
@@ -506,6 +513,7 @@ struct HappyClawStatusWidgetView: View {
                 .font(.title3.weight(.bold).monospacedDigit())
                 .foregroundStyle(color)
                 .lineLimit(1)
+                .widgetAccentable()
             Text(label)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
@@ -524,6 +532,7 @@ struct HappyClawStatusWidgetView: View {
         .foregroundStyle(color)
         .lineLimit(1)
         .fixedSize()
+        .widgetAccentable()
     }
 
     private func largeStatTile(title: String, count: Int, color: Color) -> some View {
@@ -532,6 +541,7 @@ struct HappyClawStatusWidgetView: View {
                 .font(.title3.weight(.bold).monospacedDigit())
                 .foregroundStyle(color)
                 .lineLimit(1)
+                .widgetAccentable()
             Text(title)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
@@ -540,15 +550,19 @@ struct HappyClawStatusWidgetView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(
+            Color.primary.opacity(renderingMode == .accented ? 0.10 : 0.06),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
     }
 
     private func pendingRow(_ item: HCSystemSnapshotContent.PendingItemSummary, compact: Bool) -> some View {
         Link(destination: HCWidgetTimelineSupport.safeDeepLinkURL(item.deepLink)) {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(HCFleetPalette.needsYou.dot(onDark: false))
+                    .fill(HCFleetPalette.needsYou.dot(onDark: onDark))
                     .frame(width: 6, height: 6)
+                    .widgetAccentable()
                 Text(item.title)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.primary)

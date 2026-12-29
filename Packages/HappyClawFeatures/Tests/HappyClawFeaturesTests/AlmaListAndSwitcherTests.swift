@@ -159,6 +159,8 @@ struct AlmaListAndSwitcherTests {
             opacity: dark ? 0.20 : 0.12
         ))
         #expect(automatic != WorkspaceScopeIconStyle.resolve(.automatic(.multi), jid: "web:b", palette: palette))
+        let homeBadge = WorkspaceScopeIconStyle.resolve(.automatic(.multi), jid: workspace.jid, isHome: true, palette: palette)
+        #expect(homeBadge == .badge(symbol: "house.fill", tint: palette.accent, opacity: dark ? 0.20 : 0.12))
         #expect(WorkspaceSidebarIcon.glyphColumnWidth == 26)
         for value in ["🚀", "★"] {
             let icon = HCWorkspaceIconResolver.resolve(workspace.withIconEmoji(value), customIcon: nil, showsAgentAvatar: false)

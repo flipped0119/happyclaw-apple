@@ -22,26 +22,50 @@ public struct HCLiquidGlassModifier<S: Shape>: ViewModifier {
         self.tinted = tinted
     }
 
+    public nonisolated static func shouldUseOpaqueFallback(
+        reduceTransparency: Bool,
+        reduceGlassEffects: Bool
+    ) -> Bool {
+        reduceTransparency || reduceGlassEffects
+    }
+
+    private var usesOpaqueFallback: Bool {
+        Self.shouldUseOpaqueFallback(
+            reduceTransparency: reduceTransparency,
+            reduceGlassEffects: palette.reduceGlassEffects
+        )
+    }
+
     public func body(content: Content) -> some View {
-        if reduceTransparency || palette.reduceGlassEffects {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macOS 26.0, *) {
             content
-                .background(
-                    shape.fill(palette.elevated)
-                        .overlay(shape.fill(tinted ? palette.accentSoft : Color.clear))
-                        .overlay(shape.stroke(palette.border, lineWidth: 0.75))
-                        .shadow(color: Color.black.opacity(palette.isDark ? 0.35 : 0.08), radius: 12, y: 4)
-                )
+                .glassEffect(usesOpaqueFallback ? .identity : resolvedNativeGlass, in: shape)
+                .background {
+                    if usesOpaqueFallback {
+                        opaqueFallbackBackground
+                    }
+                }
         } else {
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, macOS 26.0, *) {
-                content.glassEffect(resolvedNativeGlass, in: shape)
-            } else {
-                fallbackGlass(content)
-            }
-            #else
-            fallbackGlass(content)
-            #endif
+            content
+                .background {
+                    if usesOpaqueFallback {
+                        opaqueFallbackBackground
+                    } else {
+                        legacyGlassBackground
+                    }
+                }
         }
+        #else
+        content
+            .background {
+                if usesOpaqueFallback {
+                    opaqueFallbackBackground
+                } else {
+                    legacyGlassBackground
+                }
+            }
+        #endif
     }
 
     #if compiler(>=6.2)
@@ -58,37 +82,40 @@ public struct HCLiquidGlassModifier<S: Shape>: ViewModifier {
     }
     #endif
 
-    @ViewBuilder
-    private func fallbackGlass(_ content: Content) -> some View {
-        content
-            .background(
-                shape
-                    .fill(.ultraThinMaterial)
-                    .overlay(
-                        shape.fill(
-                            tinted
-                                ? palette.accent.opacity(palette.isDark ? 0.22 : 0.12)
-                                : palette.elevated.opacity(palette.isDark ? 0.38 : 0.56)
-                        )
-                    )
-                    .overlay(
-                        shape.stroke(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(palette.isDark ? 0.12 : 0.72),
-                                    palette.border.opacity(0.65),
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 0.9
-                        )
-                    )
-                    .shadow(
-                        color: Color.black.opacity(palette.isDark ? 0.36 : 0.09),
-                        radius: 16,
-                        y: 6
-                    )
+    private var opaqueFallbackBackground: some View {
+        shape.fill(palette.elevated)
+            .overlay { shape.fill(tinted ? palette.accentSoft : Color.clear) }
+            .overlay { shape.stroke(palette.border, lineWidth: 0.75) }
+            .shadow(color: Color.black.opacity(palette.isDark ? 0.35 : 0.08), radius: 12, y: 4)
+    }
+
+    private var legacyGlassBackground: some View {
+        shape
+            .fill(.ultraThinMaterial)
+            .overlay {
+                shape.fill(
+                    tinted
+                        ? palette.accent.opacity(palette.isDark ? 0.22 : 0.12)
+                        : palette.elevated.opacity(palette.isDark ? 0.38 : 0.56)
+                )
+            }
+            .overlay {
+                shape.stroke(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(palette.isDark ? 0.12 : 0.72),
+                            palette.border.opacity(0.65),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.9
+                )
+            }
+            .shadow(
+                color: Color.black.opacity(palette.isDark ? 0.36 : 0.09),
+                radius: 16,
+                y: 6
             )
     }
 }
@@ -209,45 +236,23 @@ public extension View {
     /// Frosted fade under the navigation bar, shown only while content is scrolled beneath it.
     /// iOS/macOS 26 draw nothing here: `hcSoftScrollEdge()` lets the system blur the top edge
     /// only when content sits under the bar, like native apps. Earlier systems (and builds
-    /// without the 26 SDK, where `hcSoftScrollEdge()` is a no-op) show this material only while
-    /// `isContentUnderBar` is true. Never takes touches.
+    /// without the 26 SDK, where `hcSoftScrollEdge()` is a no-op) show a lightweight top material
+    /// fade without `GeometryReader` safe-area reads. Never takes touches.
     @ViewBuilder
     func hcTopScrollEdgeBlur(isContentUnderBar: Bool, extraHeight: CGFloat = 22) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, macOS 26.0, *) {
             self
         } else {
-            hcTopScrollEdgeFallback(isContentUnderBar: isContentUnderBar, extraHeight: extraHeight)
+            overlay(alignment: .top) {
+                HCTopScrollEdgeOverlay(isContentUnderBar: isContentUnderBar, extraHeight: extraHeight)
+            }
         }
         #else
-        hcTopScrollEdgeFallback(isContentUnderBar: isContentUnderBar, extraHeight: extraHeight)
-        #endif
-    }
-
-    private func hcTopScrollEdgeFallback(isContentUnderBar: Bool, extraHeight: CGFloat) -> some View {
         overlay(alignment: .top) {
-            GeometryReader { proxy in
-                let top = proxy.safeAreaInsets.top
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .mask(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .black, location: 0),
-                                .init(color: .black, location: top / max(top + extraHeight, 1)),
-                                .init(color: .clear, location: 1)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .frame(height: top + extraHeight)
-                    .offset(y: -top)
-                    .opacity(top > 0 && isContentUnderBar ? 1 : 0)
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            HCTopScrollEdgeOverlay(isContentUnderBar: isContentUnderBar, extraHeight: extraHeight)
         }
+        #endif
     }
 
     /// Interactive translucent glass capsule pill used inside floating Liquid Glass docks
@@ -338,6 +343,29 @@ private struct HCGlassPillToggleModifier: ViewModifier {
                             )
                     )
             )
+    }
+}
+
+private struct HCTopScrollEdgeOverlay: View {
+    let isContentUnderBar: Bool
+    let extraHeight: CGFloat
+
+    var body: some View {
+        Rectangle()
+            .fill(.ultraThinMaterial)
+            .frame(height: extraHeight)
+            .ignoresSafeArea(edges: .top)
+            .mask {
+                LinearGradient(
+                    colors: [.black, .clear],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea(edges: .top)
+            }
+            .opacity(isContentUnderBar ? 1 : 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 

@@ -429,7 +429,7 @@ public struct HCShareCardCodeBlock: View {
     public static func codeText(_ text: AttributedString, theme: HCShareCardTheme) -> Text {
         Text(text)
             .font(theme.codeFont)
-            .foregroundColor(theme.text)
+            .foregroundStyle(theme.text)
     }
 
     /// Code longer than this is drawn in the plain code colour: highlighting runs on the main

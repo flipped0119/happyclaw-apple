@@ -654,13 +654,6 @@ extension SceneSession.SeedSelectionInputs {
 
 // MARK: - SwiftUI Environment & Focused Values
 
-private struct HappyClawSceneSessionFocusedKey: FocusedValueKey {
-    typealias Value = SceneSession
-}
-
-public extension FocusedValues {
-    var happyClawSceneSession: SceneSession? {
-        get { self[HappyClawSceneSessionFocusedKey.self] }
-        set { self[HappyClawSceneSessionFocusedKey.self] = newValue }
-    }
+extension FocusedValues {
+    @Entry public var happyClawSceneSession: SceneSession?
 }

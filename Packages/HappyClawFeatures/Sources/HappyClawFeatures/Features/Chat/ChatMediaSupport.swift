@@ -425,7 +425,7 @@ struct ComposerAttachmentPreviewStrip: View {
     var body: some View {
         if !attachments.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         ForEach(attachments) { item in
                             ZStack(alignment: .topTrailing) {
@@ -457,6 +457,7 @@ struct ComposerAttachmentPreviewStrip: View {
                     }
                     .padding(.horizontal, HCComposerMetrics.contentInset)
                 }
+                .scrollIndicators(.hidden)
 
                 Text("已添加 \(attachments.count)/10 张图片")
                     .font(.caption2)

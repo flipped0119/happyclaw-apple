@@ -169,10 +169,10 @@ enum ComposerAutocompletePolicy {
         !hasMarkedText && rendersOverlay(trigger: trigger, optionsCount: optionsCount)
     }
 
-    /// Keeps the menu unclipped above the software keyboard on compact phones while leaving generous
-    /// vertical room on iPad and macOS.
-    static func maxHeight(isKeyboardActive: Bool, isPhone: Bool) -> CGFloat {
-        isPhone && isKeyboardActive ? 168 : 220
+    /// Keeps the menu unclipped above the software keyboard in compact height/width windows
+    /// while leaving generous vertical room in regular-height windows.
+    static func maxHeight(isKeyboardActive: Bool, isCompactHeight: Bool) -> CGFloat {
+        isCompactHeight && isKeyboardActive ? 168 : 220
     }
 }
 
@@ -266,7 +266,7 @@ struct ComposerAutocompleteOverlay: View {
                             if options.indices.contains(index) { proxy.scrollTo(options[index].id) }
                         }
                 }
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .hcLiquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: false)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("补全建议")
                 .accessibilityAction(.escape) { onDismiss?() }
@@ -280,7 +280,7 @@ struct ComposerAutocompleteOverlay: View {
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .padding(.horizontal, 12)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .hcLiquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: false)
                 .accessibilityElement(children: .combine)
                 .accessibilityAction(.escape) { onDismiss?() }
             }

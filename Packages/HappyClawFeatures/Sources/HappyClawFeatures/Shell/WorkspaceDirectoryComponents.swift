@@ -731,13 +731,20 @@ enum WorkspaceScopeIconStyle: Equatable {
     case emoji(String)
     case badge(symbol: String, tint: Color, opacity: Double)
 
-    static func resolve(_ icon: HCWorkspaceResolvedIcon, jid: String, palette: HappyClawPalette) -> Self {
+    static func resolve(
+        _ icon: HCWorkspaceResolvedIcon,
+        jid: String,
+        isHome: Bool = false,
+        palette: HappyClawPalette
+    ) -> Self {
         switch icon {
         case .emoji(let value):
             return .emoji(value)
         case .automatic(let kind):
+            let symbol = isHome ? "house.fill" : kind.symbolName
+            let tint = isHome ? palette.accent : palette.workspaceColor(for: jid)
             return .badge(
-                symbol: kind.symbolName, tint: palette.workspaceColor(for: jid),
+                symbol: symbol, tint: tint,
                 opacity: palette.isDark ? 0.20 : 0.12
             )
         }
@@ -748,12 +755,13 @@ extension WorkspaceSidebarIcon {
     @ViewBuilder
     func scopeGlyph(palette: HappyClawPalette) -> some View {
         let icon = HCWorkspaceIconResolver.resolve(workspace, customIcon: customIcon, showsAgentAvatar: showsAgentAvatar)
-        switch WorkspaceScopeIconStyle.resolve(icon, jid: workspace.jid, palette: palette) {
+        let isHome = workspace.isHome == true || workspace.isMyHome == true
+        switch WorkspaceScopeIconStyle.resolve(icon, jid: workspace.jid, isHome: isHome, palette: palette) {
         case .emoji(let value):
             Text(value).hcFont(.body).lineLimit(1).accessibilityHidden(true)
         case let .badge(symbol, tint, opacity):
             Image(systemName: symbol)
-                .hcFont(.meta, weight: .medium)
+                .hcFont(.caption, weight: .semibold)
                 .foregroundStyle(tint)
                 .frame(width: Self.glyphColumnWidth, height: Self.glyphColumnWidth)
                 .background(tint.opacity(opacity), in: RoundedRectangle(cornerRadius: 7, style: .continuous))

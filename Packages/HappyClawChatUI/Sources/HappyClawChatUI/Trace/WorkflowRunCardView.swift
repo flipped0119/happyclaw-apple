@@ -181,7 +181,7 @@ public struct WorkflowRunCardView: View, Equatable {
     private func expandedContent(presentation: WorkflowRunPresentation) -> some View {
         let model = presentation.model
         VStack(alignment: .leading, spacing: HappyClawSpacing.sm.value) {
-            Divider().overlay(palette.border.opacity(0.5))
+            Divider().overlay { palette.border.opacity(0.5) }
 
             if let errorHeadline = model.errorHeadline {
                 HStack(alignment: .top, spacing: 6) {
@@ -278,7 +278,7 @@ private struct WorkflowPhaseTrackView: View, Equatable {
     }
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        ScrollView(.horizontal) {
             HStack(spacing: 6) {
                 ForEach(presentation.model.phases) { phase in
                     HStack(spacing: 4) {
@@ -301,6 +301,7 @@ private struct WorkflowPhaseTrackView: View, Equatable {
                 }
             }
         }
+        .scrollIndicators(.hidden)
     }
 
     @ViewBuilder

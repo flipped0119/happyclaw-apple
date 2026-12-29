@@ -179,17 +179,14 @@ public struct HCApprovalQuestion: Identifiable, Sendable, Equatable {
         case multiple
     }
 
-    public struct Choice: Hashable, Sendable {
+    public struct Choice: Hashable, Sendable, Identifiable {
+        public var id: String { label }
         public var label: String
         public var detail: String?
         public var tag: String?
         public var isEnabled: Bool
-
         public init(_ label: String, detail: String? = nil, tag: String? = nil, isEnabled: Bool = true) {
-            self.label = label
-            self.detail = detail
-            self.tag = tag
-            self.isEnabled = isEnabled
+            (self.label, self.detail, self.tag, self.isEnabled) = (label, detail, tag, isEnabled)
         }
     }
 
@@ -317,7 +314,7 @@ public struct HCApprovalCard: View {
                     .foregroundStyle(palette.textPrimary)
 
                 VStack(spacing: 8) {
-                    ForEach(Array(question.choices.enumerated()), id: \.offset) { idx, choice in
+                    ForEach(Array(question.choices.enumerated()), id: \.element.id) { idx, choice in
                         let isPicked = (answers.picks[currentIndex] ?? []).contains(idx)
                         Button {
                             withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) { answers.toggle(idx, in: currentIndex, kind: question.kind) }
@@ -462,14 +459,11 @@ public struct HCTaskItem: Identifiable, Sendable, Equatable {
         case failed
     }
 
-    public struct Detail: Hashable, Sendable {
+    public struct Detail: Hashable, Sendable, Identifiable {
+        public var id: String { "\(label)::\(meta)" }
         public var label: String
         public var meta: String
-
-        public init(_ label: String, meta: String) {
-            self.label = label
-            self.meta = meta
-        }
+        public init(_ label: String, meta: String) { (self.label, self.meta) = (label, meta) }
     }
 
     public struct Phase: Hashable, Sendable, Identifiable {
@@ -604,7 +598,7 @@ public struct HCTaskRows: View {
                     .buttonStyle(HCTactileButtonStyle(.card))
 
                     if !task.phases.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
+                        ScrollView(.horizontal) {
                             HStack(spacing: 6) {
                                 ForEach(task.phases) { phase in
                                     phaseChip(phase)
@@ -613,13 +607,14 @@ public struct HCTaskRows: View {
                             .padding(.horizontal, 12)
                             .padding(.bottom, isOpen ? 8 : 10)
                         }
+                        .scrollIndicators(.hidden)
                     }
 
                     if isOpen && !task.details.isEmpty {
                         Divider()
                             .padding(.horizontal, 12)
                         VStack(alignment: .leading, spacing: 6) {
-                            ForEach(task.details, id: \.self) { detail in
+                            ForEach(task.details) { detail in
                                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                                     Text(detail.label)
                                         .font(.caption)
@@ -637,7 +632,7 @@ public struct HCTaskRows: View {
                         .padding(.vertical, 9)
                     }
                 }
-                if index < tasks.count - 1 { Divider().overlay(palette.border.opacity(0.5)).padding(.leading, 42) }
+                if index < tasks.count - 1 { Divider().overlay { palette.border.opacity(0.5) }.padding(.leading, 42) }
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous)).hcPaperCard(cornerRadius: 16)
@@ -805,7 +800,7 @@ public struct HCToastCapsule: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, actionTitle == nil ? 10 : 4)
-        .hcLiquidGlass(in: Capsule(), interactive: false)
+        .hcLiquidGlass(in: Capsule(), interactive: true)
         .onTapGesture { onDismiss() }
     }
 }

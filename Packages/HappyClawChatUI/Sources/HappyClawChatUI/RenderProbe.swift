@@ -51,15 +51,8 @@ public enum RenderProbe {
     }
 }
 
-private struct RenderProbeScopeKey: EnvironmentKey {
-    static let defaultValue: RenderProbe.Scope? = nil
-}
-
 extension EnvironmentValues {
-    public var renderProbeScope: RenderProbe.Scope? {
-        get { self[RenderProbeScopeKey.self] }
-        set { self[RenderProbeScopeKey.self] = newValue }
-    }
+    @Entry public var renderProbeScope: RenderProbe.Scope? = nil
 }
 
 extension View {

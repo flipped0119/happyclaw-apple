@@ -110,12 +110,14 @@ struct WorkspaceScopeSwitcherView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
                 .toolbar {
-                    ToolbarItemGroup(placement: .primaryAction) {
+                    ToolbarItem(placement: .primaryAction) {
                         Button("新建工作区", systemImage: "folder.badge.plus") {
                             choose(.toolbar(.newWorkspace))
                         }
                         .labelStyle(.iconOnly)
                         .accessibilityIdentifier("chat-list-scope-new-workspace")
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
                         Button("完成") { dismiss() }
                             .accessibilityIdentifier("chat-list-scope-done")
                     }
@@ -139,10 +141,18 @@ struct WorkspaceScopeSwitcherView: View {
                             name: "全部", count: sidebar.candidates.keys.reduce(0) { $0 + feed.conversationCount(in: $1) },
                             selected: scope == .all, signal: nil
                         ) {
-                            Image(systemName: "tray.full").foregroundStyle(palette.textSecondary)
+                            Image(systemName: "tray.full")
+                                .hcFont(.caption, weight: .semibold)
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(width: WorkspaceSidebarIcon.glyphColumnWidth, height: WorkspaceSidebarIcon.glyphColumnWidth)
+                                .background(
+                                    palette.textSecondary.opacity(palette.isDark ? 0.18 : 0.10),
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                )
                         }
                     }
                     .accessibilityIdentifier("chat-list-scope-all")
+                    .listRowInsets(ScopeRowLabel<EmptyView>.rowInsets)
                     .listRowBackground(palette.groupedCard)
                 }
                 if !projection.attention.isEmpty {
@@ -232,6 +242,7 @@ struct WorkspaceScopeSwitcherView: View {
             }
         }
         .accessibilityIdentifier(identifier ?? "chat-list-scope-\(ws.jid)")
+        .listRowInsets(ScopeRowLabel<EmptyView>.rowInsets)
         .listRowBackground(palette.groupedCard)
         .contextMenu {
             if let account {
@@ -284,6 +295,8 @@ private struct ScopeSearchField: View {
 }
 
 private struct ScopeRowLabel<Glyph: View>: View {
+    static var rowInsets: EdgeInsets { EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16) }
+
     @Environment(\.hcPalette) private var palette
     let name: String
     let count: Int
@@ -292,14 +305,15 @@ private struct ScopeRowLabel<Glyph: View>: View {
     @ViewBuilder let glyph: () -> Glyph
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 12) {
             glyph().frame(width: WorkspaceSidebarIcon.glyphColumnWidth)
             Text(name)
                 .hcFont(.body, weight: selected ? .semibold : .regular)
-                .foregroundStyle(palette.textPrimary)
+                .foregroundStyle(selected ? palette.accent : palette.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            Spacer(minLength: 0)
+                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+            Spacer(minLength: 8)
             HStack(spacing: 8) {
                 if let signal {
                     Circle()
@@ -307,22 +321,20 @@ private struct ScopeRowLabel<Glyph: View>: View {
                         .frame(width: 7, height: 7)
                         .accessibilityLabel(signal.label)
                 }
-                Text("\(count)")
-                    .hcFont(.caption, weight: .medium).monospacedDigit()
-                    .foregroundStyle(palette.textSecondary)
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(palette.elevated, in: Capsule())
                 if selected {
                     Image(systemName: "checkmark")
-                        .hcFont(.meta, weight: .bold)
+                        .hcFont(.caption, weight: .bold)
                         .foregroundStyle(palette.accent)
                         .accessibilityHidden(true)
                 }
+                Text("\(count)")
+                    .hcFont(.meta, weight: .regular).monospacedDigit()
+                    .foregroundStyle(palette.textSecondary)
             }
             .fixedSize()
             .layoutPriority(1)
         }
-        .frame(minHeight: 44)
+        .frame(minHeight: 40)
         .contentShape(Rectangle())
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
