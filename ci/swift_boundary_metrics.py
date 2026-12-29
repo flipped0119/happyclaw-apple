@@ -4,13 +4,13 @@ import re
 import sys
 
 
-TOKEN = re.compile(r'//[^\n]*|/\*|(#*)("""|")')
+TOKEN = re.compile(r'//[^\n]*|/\*|(#*)("""|")|(#+)/')
 COMMENT = re.compile(r'/\*|\*/')
-INTERPOLATION = re.compile(r'[()]|//[^\n]*|/\*|(#*)("""|")')
+INTERPOLATION = re.compile(r'[()]|' + TOKEN.pattern)
 
 
 def literal_end(text, token):
-    """Skip nested comments, raw/multiline strings and quoted interpolation arguments."""
+    """Skip comments, extended regexes and strings with nested interpolations."""
     pos = token.end()
     if token[0].startswith("//"):
         return pos
@@ -20,14 +20,23 @@ def literal_end(text, token):
             depth += 1 if match[0] == "/*" else -1
             if not depth:
                 return match.end()
-        return len(text)
+        raise ValueError("unclosed block comment")
 
-    hashes, quote = token.groups()
+    hashes, quote, regex_hashes = token.groups()
+    if regex_hashes:
+        end = "/" + regex_hashes
+        close = text.find(end, pos)
+        if close == -1:
+            raise ValueError("unclosed extended regex literal")
+        return close + len(end)
+
     escape = "\\" + hashes
     end = quote + hashes
     while pos < len(text):
         if text.startswith(end, pos):
             return pos + len(end)
+        if quote == '"' and text[pos] == "\n":
+            raise ValueError("unclosed string literal")
         if not text.startswith(escape, pos):
             pos += 1
             continue
@@ -38,7 +47,7 @@ def literal_end(text, token):
             while depth:
                 nested = INTERPOLATION.search(text, pos)
                 if not nested:
-                    return len(text)
+                    raise ValueError("unclosed string interpolation")
                 if nested[0] in ("(", ")"):
                     depth += 1 if nested[0] == "(" else -1
                     pos = nested.end()
@@ -46,7 +55,7 @@ def literal_end(text, token):
                     pos = literal_end(text, nested)
         else:
             pos += 1
-    return len(text)
+    raise ValueError("unclosed string literal")
 
 
 def code_only(text):
@@ -136,9 +145,10 @@ def main():
         name = line.rstrip("\n")
         path = Path(name)
         text = path.read_text(encoding="utf-8")
-        if not any(word in text for word in ("AppStore", "HCSharedAppData", "canImport", "JSONSerialization")):
-            continue
-        code = code_only(text)
+        try:
+            code = code_only(text)
+        except ValueError as exc:
+            sys.exit(f"ERROR: {name}: {exc}")
         if name.startswith(("Packages/HappyClawSession/Sources/", "Packages/HappyClawCore/Sources/")):
             for number, line in enumerate(code.splitlines(), 1):
                 if UI.search(line):

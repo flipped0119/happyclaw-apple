@@ -230,7 +230,15 @@ EOF
 
   local core="$tmp/Packages/HappyClawCore/Sources/HappyClawCore/UI.swift"
   local session="$tmp/Packages/HappyClawSession/Sources/HappyClawSession/UI.swift"
+  printf 'let quote = #/"/#\n#if canImport(UIKit)\n#endif\n' > "$core"
+  assert_fail "UI directive after extended regex" "UI.swift:2: forbidden UI canImport directive"
+  printf 'let broken = "unclosed\nextension AppStore {}\n' > "$core"
+  assert_fail "unclosed string before extension" "UI.swift: unclosed string literal"
   cat > "$core" <<'EOF'
+let nested = "\(match(##/"/##, #"text"#))"
+let pattern = #/
+#if canImport(UIKit)
+/#
 // #if canImport(UIKit)
 /*
 #elseif canImport(AppKit)
@@ -603,7 +611,9 @@ EOF
   rm -f "$t/ZZA.swift" "$t/ZZB.swift"
   printf '/* unclosed comment at the end of a file\n' > "$tmp/Apps/Shared/ZZA.swift"
   printf 'func bg() { _ = Task.detached { } }\n' > "$tmp/Apps/Shared/ZZB.swift"
-  assert_fail "unclosed /* does not hide the next source file" "metric task_detached_calls = 1, baseline 0"
+  assert_fail "unclosed source comment fails closed" "Apps/Shared/ZZA.swift: unclosed block comment"
+  printf 'let marker = "/*"\n' > "$tmp/Apps/Shared/ZZA.swift"
+  assert_fail "comment marker in a string does not hide the next source file" "metric task_detached_calls = 1, baseline 0"
   rm -f "$tmp/Apps/Shared/ZZA.swift" "$tmp/Apps/Shared/ZZB.swift"
 
   assert_pass "clean fixture after negative checks"

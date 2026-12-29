@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,9 @@ def check_deletion(kind, key, root):
 
 
 def read_lf_text(path, source):
+    mode = path.lstat().st_mode
+    if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
+        raise ValueError(f"{source}: baseline must be a regular file, not a symlink: {path}")
     raw = path.read_bytes()
     if b"\r" in raw:
         raise ValueError(f"{source}: carriage return is forbidden; use LF line endings")
@@ -101,6 +105,12 @@ class BaselineTests(unittest.TestCase):
             with self.assertRaisesRegex((ValueError, OSError), error):
                 verify(self.base, self.head, self.root, self.current)
         else:
+            verify(self.base, self.head, self.root, self.current)
+
+    def test_symlink_head(self):
+        self.base.write_text("metric fixed 0\n")
+        self.head.symlink_to(self.base)
+        with self.assertRaisesRegex(ValueError, "head: .*symlink"):
             verify(self.base, self.head, self.root, self.current)
 
     def test_limits(self):
