@@ -22,6 +22,7 @@ struct MessagePageRefreshTests {
     private struct Page: Encodable {
         let messages: [ChatMessage]
         let hasMore: Bool?
+        var hasMoreAfter: Bool? = nil
     }
 
     private func makeStore(cacheRoot: URL? = nil) throws -> AppStore {
@@ -38,7 +39,10 @@ struct MessagePageRefreshTests {
 
     enum DeltaResponse: Sendable, CaseIterable { case full, ignored, malformed }
 
-    private func serve(latest: Int = 1, hydrate: Bool = false, delta: DeltaResponse? = nil) {
+    private func serve(
+        latest: Int = 1, hydrate: Bool = false, delta: DeltaResponse? = nil,
+        deltaPage: (@Sendable (Int) throws -> Page)? = nil
+    ) {
         transport.handler = { [requests] request in
             guard let url = request.url else { throw URLError(.badURL) }
             let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -59,7 +63,7 @@ struct MessagePageRefreshTests {
                     case .malformed:
                         return StubHTTPTransport.response(for: request, body: "{}")
                     case nil:
-                        page = Page(messages: [Self.row(session, cursor + 1)], hasMore: nil)
+                        page = try deltaPage?(cursor) ?? Page(messages: [Self.row(session, cursor + 1)], hasMore: nil)
                     }
                 } else if let before = value("beforeSequence") {
                     requests.withLock { $0.append("\(session) before \(before)") }
@@ -108,6 +112,104 @@ struct MessagePageRefreshTests {
         #expect(requests.value == ["a latest", "a after 1 limit 50", "a latest"])
         #expect(store.messagesBySessionKey[key]?.last?.id == "a-5")
         #expect(store.sharedData.threadLedger.lastFullPageAtBySessionKey[key] == clock.value)
+    }
+
+    @Test func fullDeltaWithExplicitEndDoesNotFetchLatest() async throws {
+        let store = try makeStore()
+        serve { _ in
+            Page(messages: (2...51).map { Self.row("a", $0) }, hasMore: nil, hasMoreAfter: false)
+        }
+        let start = clock.value
+        await store.selectSession(workspaceJid: "web:w", sessionId: "a")
+        clock.value = start.addingTimeInterval(1)
+        await store.selectSession(workspaceJid: "web:w", sessionId: "a")
+        #expect(requests.value == ["a latest", "a after 1 limit 50"])
+        #expect(store.messagesBySessionKey[key]?.compactMap(\.ingestSequence) == Array(1...51))
+        #expect(store.hasMoreMessagesBySessionKey[key] == true)
+        #expect(store.sharedData.threadLedger.lastFullPageAtBySessionKey[key] == start)
+    }
+
+    @Test func pagedDeltaCommitsEveryPage() async throws {
+        let store = try makeStore()
+        let account = try AccountIdentityKey(serverURL: "https://example.invalid", userId: "u")
+        let local = try LocalStore.openInMemory(account: account)
+        defer { try? local.close() }
+        await store.activeEventRouter.attach(localStore: local)
+        serve { cursor in
+            Page(messages: [Self.row("a", cursor + 2), Self.row("a", cursor + 1)],
+                 hasMore: nil, hasMoreAfter: cursor < 5)
+        }
+        let start = clock.value
+        await store.selectSession(workspaceJid: "web:w", sessionId: "a")
+        clock.value = start.addingTimeInterval(1)
+        await store.selectSession(workspaceJid: "web:w", sessionId: "a")
+        await store.activeEventRouter.drainPendingWrites()
+        #expect(requests.value == ["a latest", "a after 1 limit 50", "a after 3 limit 50", "a after 5 limit 50"])
+        let ids = (1...7).map { "a-\($0)" }
+        #expect(store.messagesBySessionKey[key]?.map(\.id) == ids)
+        #expect(try await local.reader.fetchMessages(sessionKey: key).map(\.id).sorted() == ids)
+        #expect(store.sharedData.threadLedger.lastFullPageAtBySessionKey[key] == start)
+    }
+
+    enum IncompleteDelta: CaseIterable, Sendable { case tooMany, empty, stalled, secondPageFailed }
+
+    @Test(arguments: IncompleteDelta.allCases)
+    func incompleteDeltaFallsBackToLatest(_ scenario: IncompleteDelta) async throws {
+        let store = try makeStore()
+        serve()
+        await store.selectSession(workspaceJid: "web:w", sessionId: "a")
+        clock.value = clock.value.addingTimeInterval(1)
+        serve(latest: 9) { cursor in
+            if scenario == .secondPageFailed && cursor == 2 { throw URLError(.badServerResponse) }
+            let next = scenario == .stalled ? cursor : cursor + 1
+            return Page(messages: scenario == .empty ? [] : [Self.row("a", next)], hasMore: nil, hasMoreAfter: true)
+        }
+        await store.selectSession(workspaceJid: "web:w", sessionId: "a")
+        let count = switch scenario {
+        case .tooMany: 4
+        case .secondPageFailed: 2
+        case .empty, .stalled: 1
+        }
+        let attempts = (1...count).map { "a after \($0) limit 50" }
+        #expect(requests.value == ["a latest"] + attempts + ["a latest"])
+        #expect(store.messagesBySessionKey[key]?.last?.id == "a-9")
+        #expect(store.sharedData.threadLedger.lastFullPageAtBySessionKey[key] == clock.value)
+    }
+
+    @Test func cancelledSecondPageDoesNotFetchLatest() async throws {
+        let store = try makeStore()
+        serve { cursor in
+            if cursor == 2 { throw CancellationError() }
+            return Page(messages: [Self.row("a", 2)], hasMore: nil, hasMoreAfter: true)
+        }
+        await store.selectSession(workspaceJid: "web:w", sessionId: "a")
+        let refresh = MessagePageRefresh(store: store, key: key)
+        let client = try #require(store.apiClient)
+        await #expect(throws: CancellationError.self) {
+            _ = try await refresh.fetch(client: client, workspaceJid: "web:w", sessionId: "a")
+        }
+        #expect(requests.value == ["a latest", "a after 1 limit 50", "a after 2 limit 50"])
+    }
+
+    @Test func taskCancelledDuringDeltaDiscardsResponse() async throws {
+        let store = try makeStore()
+        serve()
+        await store.selectSession(workspaceJid: "web:w", sessionId: "a")
+        let refresh = MessagePageRefresh(store: store, key: key)
+        let client = try #require(store.apiClient)
+        let pending = LockedBox<Task<MessagePageRefresh.Result, any Error>?>(nil)
+        serve { _ in
+            pending.value?.cancel()
+            return Page(messages: [Self.row("a", 2)], hasMore: nil, hasMoreAfter: false)
+        }
+        // The main actor installs the handle before the fetch can start.
+        let task = Task { @MainActor in
+            try await refresh.fetch(client: client, workspaceJid: "web:w", sessionId: "a")
+        }
+        pending.value = task
+        defer { pending.value = nil }
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(requests.value == ["a latest", "a after 1 limit 50"])
     }
 
     @Test func placeholdersEmptyRowsAndHistoryResetRequireLatest() async throws {
@@ -327,5 +429,35 @@ struct MessagePageRefreshTests {
         await executor.resync(domains: [], visibleSessionKeys: [key], resumeID: UUID())
         #expect(requests.value == ["a latest", "a latest"])
         #expect(router.cursor == 9)
+    }
+
+    @Test func gapBackfillReusedLatestAndHolePagesFilterTombstonedRows() async throws {
+        let store = try makeStore()
+        let router = store.activeEventRouter
+        let account = try AccountIdentityKey(serverURL: "https://example.invalid", userId: "u")
+        let local = try LocalStore.openInMemory(account: account)
+        defer { try? local.close() }
+        await router.attach(localStore: local)
+        // Seed local store with a-1 and a gap before a-3 so resync pulls latest (a-3) and hole (a-2).
+        serve()
+        await store.selectSession(workspaceJid: "web:w", sessionId: "a")
+        await router.drainPendingWrites()
+        requests.value = []
+        clock.value = clock.value.addingTimeInterval(10)
+
+        // Tombstone both a-2 (hole page) and a-3 (reused latest page) before resync commits backfill.
+        store.sharedData.threadLedger.addTombstone("a-2", for: key, at: clock.value)
+        store.sharedData.threadLedger.addTombstone("a-3", for: key, at: clock.value)
+        serve(latest: 3)
+        router.beginResyncBuffering(targetCursor: 10)
+        await AppStoreSyncExecutor(store: store).resync(
+            domains: [.messages], visibleSessionKeys: [key], resumeID: UUID()
+        )
+        await router.drainPendingWrites()
+        #expect(requests.value.sorted() == ["a before 3", "a latest"])
+        let storedIds = try await local.reader.fetchMessages(sessionKey: key).map(\.id)
+        #expect(!storedIds.contains("a-2"))
+        #expect(!storedIds.contains("a-3"))
+        #expect(storedIds.contains("a-1"))
     }
 }

@@ -28,13 +28,40 @@ struct MessagePageRefresh: Sendable {
     }
 
     func fetch(client: HappyClawAPIClient, workspaceJid: String, sessionId: String) async throws -> Result {
-        if let cursor,
-           let delta = try? await client.fetchMessagesAfter(
-               workspaceJid: workspaceJid, sessionId: sessionId,
-               afterSequence: cursor, limit: AppStoreSyncExecutor.deltaPageLimit
-           ), delta.honored, delta.messages.count < AppStoreSyncExecutor.deltaPageLimit {
-            return Result(messages: AppStoreSyncExecutor.mergeDelta(existing: existing, delta: delta.messages),
-                          hasMore: hasMore, delta: delta)
+        if var nextCursor = cursor {
+            let limit = AppStoreSyncExecutor.deltaPageLimit
+            var collected: [ChatMessage] = []
+            for page in 1...AppStoreSyncExecutor.maxDeltaPages {
+                try Task.checkCancellation()
+                let delta: MessageDeltaPage
+                do {
+                    delta = try await client.fetchMessagesAfter(
+                        workspaceJid: workspaceJid, sessionId: sessionId, afterSequence: nextCursor, limit: limit
+                    )
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    break
+                }
+                try Task.checkCancellation()
+                guard delta.honored else { break }
+                collected.append(contentsOf: delta.messages)
+
+                if delta.hasMoreAfter == true {
+                    guard page < AppStoreSyncExecutor.maxDeltaPages,
+                          let advanced = delta.messages.compactMap(\.ingestSequence).max(),
+                          advanced > nextCursor else { break }
+                    nextCursor = advanced
+                    continue
+                }
+                // Legacy servers omit hasMoreAfter. A full page may still be truncated.
+                guard delta.hasMoreAfter == false || delta.messages.count < limit else { break }
+                return Result(
+                    messages: AppStoreSyncExecutor.mergeDelta(existing: existing, delta: collected),
+                    hasMore: hasMore,
+                    delta: MessageDeltaPage(messages: collected, honored: true, hasMoreAfter: delta.hasMoreAfter)
+                )
+            }
         }
         try Task.checkCancellation()
         let page = try await client.fetchMessagesPage(workspaceJid: workspaceJid, sessionId: sessionId)

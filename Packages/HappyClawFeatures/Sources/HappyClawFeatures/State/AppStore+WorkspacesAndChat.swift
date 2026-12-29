@@ -433,11 +433,9 @@ extension AppStore {
     /// Coalesce concurrent selections of the same session until the running load clears its flags.
     func loadSessionContent(workspaceJid: String, sessionId: String, key: String, generation: UUID? = nil) async {
         let scope = taskScope, expectedGen = generation ?? scope.id, sessionEpoch = sessionPaging.sessionIdentityEpochByKey[key] ?? 0
-        let canContinue = AppLockActionGate.continuationCheck(for: self)
-        let startUserEpoch = sharedData.messageCacheUserEpoch
+        let canContinue = AppLockActionGate.continuationCheck(for: self), startUserEpoch = sharedData.messageCacheUserEpoch
         func isCurrent() -> Bool {
-            canContinue() && scope.id == expectedGen && sharedData.messageCacheUserEpoch == startUserEpoch
-                && (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch
+            canContinue() && scope.id == expectedGen && sharedData.messageCacheUserEpoch == startUserEpoch && (sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch
         }
         guard scope.isActive, scope.id == expectedGen, !sessionContentLoadsInFlight.contains(key) else { return }
         sessionContentLoadsInFlight.insert(key)

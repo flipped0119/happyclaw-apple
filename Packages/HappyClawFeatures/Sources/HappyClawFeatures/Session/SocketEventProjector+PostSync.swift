@@ -546,12 +546,13 @@ extension SocketEventProjector {
         ticket: ThreadStateLedger.FetchTicket? = nil,
         delta: MessageDeltaPage? = nil
     ) -> [ChatMessage] {
-        applyMessagesPage(fresh: fresh, hasMore: hasMore, for: key, startedAtLiveGen: startedAtLiveGen, ticket: ticket).messages
+        applyMessagesPage(fresh: fresh, hasMore: hasMore, for: key, startedAtLiveGen: startedAtLiveGen, ticket: ticket, delta: delta).messages
     }
 
     func applyMessagesPage(
         fresh: [ChatMessage], hasMore: Bool, for key: String,
-        startedAtLiveGen: UInt64?, ticket: ThreadStateLedger.FetchTicket?
+        startedAtLiveGen: UInt64?, ticket: ThreadStateLedger.FetchTicket?,
+        delta: MessageDeltaPage? = nil
     ) -> (messages: [ChatMessage], applied: Bool) {
         let fresh = fresh.map { Self.normalizingDeliveryRunId($0) }
         let rawExisting = store.messagesBySessionKey[key] ?? []

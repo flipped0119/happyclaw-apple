@@ -267,7 +267,13 @@ final class AppStoreSyncExecutor: SyncExecuting {
                 // A reset can reuse the same applied sequence in a different user's ledger.
                 guard store.sharedData.messageCacheUserEpoch == startUserEpoch else { throw CancellationError() }
                 if beforeSequence == nil, let latest = latestPages[key], latest.isCurrent(in: store) {
-                    return latest.page
+                    let persisted = latest.page.messages.filter { !store.sharedData.threadLedger.isTombstoned($0.id, for: key) }
+                    return ResyncBackfillPage(
+                        sessionKey: latest.page.sessionKey,
+                        messages: persisted,
+                        hasMore: latest.page.hasMore,
+                        coveredRange: latest.page.coveredRange
+                    )
                 }
                 let (workspaceJid, sid) = SessionAddress.split(key)
                 guard let sid else { return ResyncBackfillPage(sessionKey: key, messages: [], hasMore: false) }
@@ -277,9 +283,10 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     beforeSequence: beforeSequence
                 )
                 guard store.sharedData.messageCacheUserEpoch == startUserEpoch else { throw CancellationError() }
+                let persisted = page.messages.filter { !store.sharedData.threadLedger.isTombstoned($0.id, for: key) }
                 return ResyncBackfillPage(
                     sessionKey: key,
-                    messages: page.messages,
+                    messages: persisted,
                     hasMore: page.hasMore,
                     coveredRange: EventRouter.inferCoverageInterval(from: page.messages)
                 )
@@ -639,8 +646,9 @@ final class AppStoreSyncExecutor: SyncExecuting {
         return now.timeIntervalSince(lastFullPageAt) < fullPageRefreshInterval
     }
 
-    /// A full delta page means the gap may be larger: page normally instead.
+    /// Match the web client's MAX_REFRESH_PAGES budget (up to 200 messages).
     nonisolated static let deltaPageLimit = 50
+    nonisolated static let maxDeltaPages = 4
 
     /// The newest confirmed `ingest_sequence` to resync after, or nil when only a latest page is safe
     /// (disk-cache placeholders still need replacing, or nothing confirmed is loaded).

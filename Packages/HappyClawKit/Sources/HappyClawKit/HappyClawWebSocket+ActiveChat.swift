@@ -82,13 +82,13 @@ extension HappyClawWebSocketClient {
         }
         let basePath = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
         components.path = basePath + "/ws"
+        var items = components.queryItems ?? []
         if let deviceId, !deviceId.isEmpty {
-            components.queryItems = (components.queryItems ?? []) + [URLQueryItem(name: "device_id", value: deviceId)]
+            items.append(URLQueryItem(name: "device_id", value: deviceId))
         }
         // Upstream HappyClaw requires `resume=1` on the initial connect so the server opens a
-        // per-user resume stream and stamps `seq` + `ws_resume_ack`; reconnects additionally send
-        // `afterSeq` and (when known) `streamId`.
-        var items = components.queryItems ?? []
+        // per-user resume stream and stamps `seq` + `ws_resume_ack` (and enables permessage-deflate);
+        // reconnects additionally send `afterSeq` and (when known) `streamId`.
         items.append(URLQueryItem(name: "resume", value: "1"))
         if lastReceivedSeq > 0 {
             items.append(URLQueryItem(name: "afterSeq", value: String(lastReceivedSeq)))
@@ -96,10 +96,10 @@ extension HappyClawWebSocketClient {
                 items.append(URLQueryItem(name: "streamId", value: lastStreamId))
             }
         }
-        components.queryItems = items
         if let activeChatJid {
-            components.queryItems = (components.queryItems ?? []) + [URLQueryItem(name: "activeChatJid", value: activeChatJid)]
+            items.append(URLQueryItem(name: "activeChatJid", value: activeChatJid))
         }
+        components.queryItems = items
         return components.url
     }
 }

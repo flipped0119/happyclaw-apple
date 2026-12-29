@@ -226,12 +226,15 @@ public final class EventRouter: AccountSessionEventRouterHook {
     public func handleResumeAck(_ ack: WSResumeAckPayload) async throws -> WSCursorDecision {
         await acquireRouteGate()
         defer { releaseRouteGate() }
+        let adoptBaseline = adoptNextSequenceAsBaseline
         adoptNextSequenceAsBaseline = false
-        let decision = EventSequenceClassifier.classifyResumeAck(
-            ack,
-            currentCursor: cursor,
-            currentStreamId: streamId
-        )
+        let decision: WSCursorDecision
+        if adoptBaseline && !ack.gap {
+            // A fresh connection already requested a full sync. Its ack starts a new sequence space.
+            decision = .inSync(cursor: ack.latestSeq, streamId: EventSequenceClassifier.normalizedNonEmpty(ack.streamId))
+        } else {
+            decision = EventSequenceClassifier.classifyResumeAck(ack, currentCursor: cursor, currentStreamId: streamId)
+        }
         switch decision {
         case let .inSync(nextCursor, nextStreamId):
             if isBufferingForResync {

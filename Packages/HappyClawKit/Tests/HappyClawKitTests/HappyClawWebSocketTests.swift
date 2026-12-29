@@ -843,10 +843,9 @@ struct HappyClawWebSocketTests {
     func resumeURLCarriesStreamId() async {
         let lost = URLError(.networkConnectionLost)
         let script = MockWebSocketScript(attempts: [
-            // Fresh connect: the ack names the stream, then a live frame moves the cursor.
+            // The first ack alone supplies both the cursor and stream for reconnect.
             .init(openError: nil, messages: [
-                .text(#"{"type":"ws_resume_ack","afterSeq":0,"latestSeq":5,"replayed":0,"gap":false,"streamId":"s-1"}"#),
-                .text(#"{"type":"run_started","chatJid":"web:w1#agent:s1","runId":"r1","seq":6}"#),
+                .text(#"{"type":"ws_resume_ack","afterSeq":6,"latestSeq":6,"replayed":0,"gap":false,"streamId":"s-1"}"#),
             ], receiveError: lost),
             // Resume: replayed frame first, the ack after it (no streamId: an older server).
             .init(openError: nil, messages: [

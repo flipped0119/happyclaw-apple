@@ -95,10 +95,19 @@ struct IncrementalAPITests {
         }
         let delta = try await makeClient().fetchMessagesAfter(workspaceJid: "web:w", sessionId: "s", afterSequence: 4)
         #expect(delta.honored)
+        #expect(delta.hasMoreAfter == nil)
         #expect(delta.messages.map(\.id) == ["a", "b"])
         serve(#"{"messages":[\#(Self.message("a", 5))],"hasMore":true}"#)
         #expect(try await makeClient().fetchMessagesAfter(workspaceJid: "web:w", sessionId: "s", afterSequence: 4).honored == false)
         serve(#"{"messages":[\#(Self.message("old", 3))]}"#)
         #expect(try await makeClient().fetchMessagesAfter(workspaceJid: "web:w", sessionId: "s", afterSequence: 4).honored == false)
+    }
+
+    @Test(arguments: [true, false])
+    func deltaDecodesHasMoreAfter(_ more: Bool) async throws {
+        serve(#"{"messages":[\#(Self.message("a", 5))],"hasMoreAfter":\#(more)}"#)
+        let delta = try await makeClient().fetchMessagesAfter(workspaceJid: "web:w", sessionId: "s", afterSequence: 4)
+        #expect(delta.honored)
+        #expect(delta.hasMoreAfter == more)
     }
 }
