@@ -153,6 +153,12 @@ public final class LocalStoreReader: Sendable {
         }
     }
 
+    public func fetchAccountUserId() async throws -> String? {
+        try await databaseReader.read { db in
+            try Self.metaValue(for: .accountUserId, in: db)
+        }
+    }
+
     public func hasCompletedLegacyCacheImport() async throws -> Bool {
         try await databaseReader.read { db in
             try Self.metaValue(for: .hcStateCacheImportedAt, in: db) != nil

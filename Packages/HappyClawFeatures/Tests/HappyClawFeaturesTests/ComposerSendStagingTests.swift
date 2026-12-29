@@ -1058,13 +1058,20 @@ struct ComposerSendStagingTests {
                 timestamp: "2026-12-06T00:00:00Z", createdAt: clock.value, isSending: false,
                 draftText: "hello", draftUpdatedAt: nil, originWindow: nil, draftClearedOnPersist: true
             )
-            try await localStore.writer.enqueueOutbox(pending.asLocalOutboxEntry())
-            try await localStore.writer.updateOutboxStatus(clientMessageId: pending.id, error: "offline", autoRetryCount: 1, canAutoRetry: true)
+            let router = EventRouter()
+            await router.attach(localStore: localStore)
+            try await router.commitOutboxUpsert(pending.asLocalOutboxEntry())
+            router.enqueueOutboxStatusUpdate(clientMessageId: pending.id, error: "offline", autoRetryCount: 1, canAutoRetry: true)
+            await router.drainPendingWrites()
+            router.resetForAccountUserChange(temporaryStore: nil)
             try await localStore.close()
 
             let reopenedStore = try LocalStore.open(account: accountKey, rootDirectory: sqliteRoot, now: clock.value)
             let restoredEntry = try #require(try await reopenedStore.reader.fetchOutbox().first { $0.clientMessageId == pending.id })
             #expect(restoredEntry.draftClearedOnPersist == true)
+            #expect(restoredEntry.error == "offline")
+            #expect(restoredEntry.autoRetryCount == 1)
+            #expect(restoredEntry.canAutoRetry == true)
             let restoredPending = restoredEntry.asPendingOutgoingMessage(now: clock.value)
             #expect(restoredPending.draftClearedOnPersist == true)
             h.store.draftsBySessionKey[s1Scoped] = SyncedDraft(text: "hello", updatedAt: clock.value.timeIntervalSince1970 - 100)

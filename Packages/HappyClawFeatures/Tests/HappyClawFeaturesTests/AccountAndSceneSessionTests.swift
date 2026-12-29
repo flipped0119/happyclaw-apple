@@ -715,13 +715,17 @@ struct AccountAndSceneSessionTests {
         // Case 1: pending outbox blocks non-forced sign-out deletion -> warning diagnostic recorded.
         let account1 = try AccountIdentityKey(serverURL: "https://diag1.example", userId: "alice")
         let localStore1 = try LocalStore.open(account: account1, rootDirectory: tempRoot)
-        try await localStore1.writer.enqueueOutbox(LocalOutboxEntry(
+        let router = EventRouter()
+        await router.attach(localStore: localStore1)
+        try await router.commitOutboxUpsert(LocalOutboxEntry(
             clientMessageId: "cm1",
             sessionKey: "web:w1#agent:s1",
             content: "unsent",
             mode: .queue,
             timestamp: "2026-12-09T00:00:00Z"
         ))
+        await router.drainPendingWrites()
+        router.resetForAccountUserChange(temporaryStore: nil)
 
         let (env, defaults, suite) = try makeEnvironment(tempRoot: tempRoot)
         defer { defaults.removePersistentDomain(forName: suite) }

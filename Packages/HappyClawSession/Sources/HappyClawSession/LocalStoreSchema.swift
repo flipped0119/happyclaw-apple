@@ -8,6 +8,7 @@ public enum LocalMetaKey: String, Sendable {
     case lastSelectedSessionKey = "last_selected_session_key"
     case schemaVersion = "schema_version"
     case hcStateCacheImportedAt = "hc_state_cache_imported_at"
+    case accountUserId = "account_user_id"
     case accountIdentity = "account_identity"
     case workspacesSnapshot = "workspaces_snapshot"
 }
