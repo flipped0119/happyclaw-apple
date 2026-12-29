@@ -7,8 +7,9 @@ private final class LockDestination: AppLockStateStoring, @unchecked Sendable {
     var state: HCAppLockState?
     var failure: String?
     var writes = 0
+    var unreadable = false
 
-    func load() -> HCAppLockState? { state }
+    func load() -> HCAppLockState? { unreadable ? nil : state }
     func clear() { state = nil }
     func save(_ state: HCAppLockState) throws {
         writes += 1
@@ -91,6 +92,69 @@ private final class LockEvents {
         #expect(primary.state?.delaySeconds == 60)
         #expect(primary.state == mirror.state)
         #expect(!lock.hasPendingPersistenceConvergence)
+    }
+
+    @Test(arguments: [true, false])
+    func staleDisabledMirrorCannotUndoPartialEnable(protectedCredentials: Bool) async throws {
+        let migratedKey = "happyclaw.apple.app_lock_migrated_to_keychain.v1"
+        let enabledKey = "happyclaw.apple.app_lock_enabled.v1"
+        let primary = LockDestination()
+        let mirror = LockDestination()
+        let composite = CompositeAppLockStateStore(primary: primary, mirror: mirror)
+        let preferences = try defaults()
+        let lock = AppLockCoordinator(userDefaults: preferences, lockStateStore: composite, authenticator: { _ in .succeeded })
+        #expect(await lock.updateLockDelay(.fiveMinutes) == .persisted)
+        mirror.failure = "offline"
+        #expect(await lock.updateEnabled(true) == .partiallyPersisted(issues: [.sharedMirrorLockStateWriteFailed("offline")]))
+        #expect(primary.state?.enabled == true && mirror.state?.enabled == false)
+        #expect(preferences.bool(forKey: migratedKey) && preferences.bool(forKey: enabledKey))
+
+        // Isolate each source of protection evidence on restart.
+        let restartDefaults = protectedCredentials ? try defaults() : preferences
+        primary.unreadable = true
+        primary.failure = "offline"
+        let relaunched = AppLockCoordinator(
+            userDefaults: restartDefaults, lockStateStore: composite, authenticator: { _ in .succeeded },
+            hasProtectedCredentialsProvider: { protectedCredentials }
+        )
+        #expect(relaunched.isEnabled && relaunched.isLocked && relaunched.autoPromptPending)
+        #expect(relaunched.lockDelay == .immediate && relaunched.persistedLockState.lastActiveAt == nil)
+        #expect(relaunched.hasPendingPersistenceConvergence)
+        #expect(relaunched.lastMutationResult == .partiallyPersisted(issues: relaunched.pendingPersistenceIssues))
+        #expect(relaunched.lastError != nil)
+        #expect(restartDefaults.bool(forKey: migratedKey) && restartDefaults.bool(forKey: enabledKey))
+
+        // Leave only the migration flag as evidence on the next launch.
+        restartDefaults.removeObject(forKey: enabledKey)
+        mirror.unreadable = true
+        let second = AppLockCoordinator(userDefaults: restartDefaults, lockStateStore: composite)
+        #expect(second.isEnabled && second.isLocked && second.lockDelay == .immediate)
+
+        primary.unreadable = false
+        mirror.unreadable = false
+        primary.failure = nil
+        mirror.failure = nil
+        #expect(await relaunched.retryPendingConvergence() == .persisted)
+        #expect(!relaunched.hasPendingPersistenceConvergence)
+        #expect(primary.state == HCAppLockState(enabled: true) && mirror.state == primary.state)
+    }
+
+    @Test func reconciliationReplacesPendingDisableWhenMigrationEvidenceAppears() async throws {
+        let primary = LockDestination()
+        let mirror = LockDestination()
+        mirror.state = HCAppLockState(enabled: false, delaySeconds: 300)
+        let preferences = try defaults()
+        let lock = AppLockCoordinator(
+            userDefaults: preferences, lockStateStore: CompositeAppLockStateStore(primary: primary, mirror: mirror),
+            authenticator: { _ in .succeeded }
+        )
+        #expect(!lock.isEnabled && lock.hasPendingPersistenceConvergence)
+        preferences.set(true, forKey: "happyclaw.apple.app_lock_migrated_to_keychain.v1")
+        lock.reconcilePersistedState()
+        #expect(lock.isEnabled && lock.isLocked && lock.autoPromptPending)
+        #expect(lock.lockDelay == .immediate && lock.hasPendingPersistenceConvergence)
+        #expect(await lock.retryPendingConvergence() == .persisted)
+        #expect(primary.state == HCAppLockState(enabled: true) && mirror.state == primary.state)
     }
 
     @Test func disableCommitsSecurityBeforeLockStateAndUnlock() async throws {

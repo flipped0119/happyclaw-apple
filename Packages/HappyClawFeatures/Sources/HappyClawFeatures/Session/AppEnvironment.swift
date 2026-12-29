@@ -306,11 +306,14 @@ public final class AppEnvironment {
     /// 冷启动或 App Lock 解锁后，先绑定账号与场景，再从该账号的命名空间回填磁盘缓存。
     /// 交互登录走 `commitAuthenticatedSession`，不复用上一账号的页面快照。
     @discardableResult
-    func restoreSavedAccountSession(authenticationContext: HCAuthContextBox? = nil) -> Task<Void, Never>? {
+    func restoreSavedAccountSession(
+        authenticationContext: HCAuthContextBox? = nil, appLock: AppLockCoordinator? = nil
+    ) -> Task<Void, Never>? {
         guard currentSession == nil, !signedOutStore.isSwitchingServer else { return nil }
+        let resolvedAppLock = appLock ?? appLockSecurityRegistration?.coordinator ?? .shared
         let creds: ServerCredentials
         switch AppLockSecurityBridge.readCredentialsForRestore(
-            store: signedOutStore, authenticationContext: authenticationContext?.rawValue
+            store: signedOutStore, authenticationContext: authenticationContext?.rawValue, appLock: resolvedAppLock
         ) {
         case let .found(found):
             awaitingProtectedData = false

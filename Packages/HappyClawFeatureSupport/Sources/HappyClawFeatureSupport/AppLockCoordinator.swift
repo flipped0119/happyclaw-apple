@@ -151,23 +151,28 @@ public final class AppLockCoordinator {
         let defaultsDelay = LockDelay(rawValue: userDefaults.integer(forKey: Self.delayDefaultsKey)) ?? .immediate
         let loaded = resolvedStore.loadWithStatus()
         if let stored = loaded.state {
-            isEnabled = stored.enabled
-            isLocked = stored.enabled
-            autoPromptPending = stored.enabled
-            lockDelay = LockDelay(rawValue: stored.delaySeconds) ?? .immediate
-            lastActiveWallTime = stored.enabled ? nil : stored.lastActiveAt
+            // A stale disabled mirror can be the only readable item after a partial enable.
+            let protected = self.hasProtectedCredentialsProvider
+            let restore = !stored.enabled && !loaded.isConverged
+                && (protected() || userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey))
+            let effectiveEnabled = stored.enabled || restore
+            isEnabled = effectiveEnabled
+            isLocked = effectiveEnabled
+            autoPromptPending = effectiveEnabled
+            lockDelay = restore ? .immediate : (LockDelay(rawValue: stored.delaySeconds) ?? .immediate)
+            lastActiveWallTime = effectiveEnabled ? nil : stored.lastActiveAt
             if loaded.isConverged {
                 lastPersistedState = stored
             } else {
                 let issues = loaded.convergenceIssues.map(AppLockPersistenceIssue.init)
                 lastPersistedState = nil
                 pendingPersistenceIssues = issues
-                pendingConvergenceTarget = stored.enabled ? .enable : .disable
+                pendingConvergenceTarget = effectiveEnabled ? .enable : .disable
                 let result = AppLockMutationResult.partiallyPersisted(issues: issues)
                 lastMutationResult = result
                 lastError = result.userMessage
             }
-            syncDefaults(persistedLockState)
+            if loaded.isConverged || effectiveEnabled { syncDefaults(persistedLockState) }
         } else {
             // Missing after migration or with protected credentials: restore the strictest policy.
             let restore = self.hasProtectedCredentialsProvider() || userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey)
@@ -244,9 +249,11 @@ public final class AppLockCoordinator {
     public func reconcilePersistedState() {
         let loaded = lockStateStore.loadWithStatus()
         if let stored = loaded.state {
-            if stored.enabled, !isEnabled {
+            let restore = !stored.enabled && !loaded.isConverged && !isEnabled
+                && (hasProtectedCredentialsProvider() || userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey))
+            if stored.enabled || restore, !isEnabled {
                 isEnabled = true
-                lockDelay = LockDelay(rawValue: stored.delaySeconds) ?? .immediate
+                lockDelay = restore ? .immediate : (LockDelay(rawValue: stored.delaySeconds) ?? .immediate)
                 isLocked = true
                 autoPromptPending = true
                 lastAuthenticatedContext = nil
@@ -263,6 +270,12 @@ public final class AppLockCoordinator {
                     .filter { !existingCategories.contains($0.isSameDestinationCategory) }
                 lastPersistedState = nil
                 if !unseen.isEmpty { recordSecurityIssues(unseen) }
+                if restore {
+                    pendingConvergenceTarget = .enable
+                    record(.partiallyPersisted(issues: pendingPersistenceIssues))
+                    syncDefaults(persistedLockState)
+                }
+                if !isEnabled { return }
             } else if !hasPendingPersistenceConvergence {
                 lastPersistedState = stored
             }

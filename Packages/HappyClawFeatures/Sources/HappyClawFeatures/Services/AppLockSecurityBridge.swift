@@ -4,7 +4,7 @@ import HappyClawFeatureSupport
 import HappyClawKit
 
 final class AppLockSecurityRegistration: @unchecked Sendable {
-    private weak var coordinator: AppLockCoordinator?
+    private(set) weak var coordinator: AppLockCoordinator?
     private let token: UUID
 
     @MainActor init(coordinator: AppLockCoordinator, token: UUID) {
@@ -237,10 +237,9 @@ enum AppLockSecurityBridge {
         authenticationContext: AnyObject?,
         appLock: AppLockCoordinator = .shared
     ) -> CredentialReadResult {
+        // A crash during disable can leave standard credentials under an enabled policy.
+        guard !appLock.isLocked else { return .absent }
         _ = store.keychain.migrateLegacySynchronizableCredentials()
-        if authenticationContext == nil, appLock.isLocked, store.keychain.hasProtectedCredentials {
-            return .absent
-        }
         return store.keychain.readCredentials(authenticationContext: authenticationContext)
     }
 
@@ -304,7 +303,7 @@ enum AppLockSecurityBridge {
     }
 
     static func applyPostStateChangeEffects(
-        for store: AppStore, coordinator: AppLockCoordinator, enabledToggled: Bool,
+        for store: AppStore, coordinator: AppLockCoordinator, enabledToggled: Bool, didUnlock: Bool,
         publishSnapshot: @MainActor (AppStore, AppLockCoordinator) -> Void = { $0.publishSystemSnapshot(appLock: $1) }
     ) {
         guard store.persistsSessionState else { return }
@@ -312,13 +311,13 @@ enum AppLockSecurityBridge {
             store.sharedData.pushController?.preferencesChanged(lockEnabled: coordinator.isEnabled)
         }
         publishSnapshot(store, coordinator)
-        // Resume a protected cold start only for the current store.
+        // Standard credentials only need a deferred restore on the transition out of lock.
         guard !coordinator.isLocked, store.apiClient == nil, case .signedOut = store.connectionState,
-              store.keychain.hasProtectedCredentials else { return }
+              store.keychain.hasProtectedCredentials || (didUnlock && store.keychain.loadUnprotected() != nil) else { return }
         let context = coordinator.lastAuthenticatedContext
         if let environment = store.appEnvironment {
             guard environment.activeStore === store else { return }
-            environment.restoreSavedAccountSession(authenticationContext: context)
+            environment.restoreSavedAccountSession(authenticationContext: context, appLock: coordinator)
         } else {
             Task { @MainActor [weak store] in
                 await store?.restoreSavedSessionNow(authenticationContext: context?.rawValue)
@@ -361,15 +360,18 @@ enum AppLockSecurityBridge {
         publishSnapshot: @escaping @MainActor (AppStore, AppLockCoordinator) -> Void
     ) -> UUID {
         var lastObservedEnabled = appLock.isEnabled
+        var lastObservedLocked = appLock.isLocked
         return appLock.addSecurityBridgeObserver(onPersistSecurity: { _, transition in
             guard let store = resolve() else { return [] }
             return applyCredentialSecurity(for: store, transition: transition, extensionStoreProvider: extensionStoreProvider)
         }, onStateDidChange: { coordinator in
             let toggled = lastObservedEnabled != coordinator.isEnabled
+            let didUnlock = lastObservedLocked && !coordinator.isLocked
+            lastObservedLocked = coordinator.isLocked
             lastObservedEnabled = coordinator.isEnabled
             guard let store = resolve() else { return }
             applyPostStateChangeEffects(for: store, coordinator: coordinator, enabledToggled: toggled,
-                                        publishSnapshot: publishSnapshot)
+                                        didUnlock: didUnlock, publishSnapshot: publishSnapshot)
         })
     }
 }

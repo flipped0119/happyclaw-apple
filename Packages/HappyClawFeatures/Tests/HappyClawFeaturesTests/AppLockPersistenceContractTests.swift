@@ -41,7 +41,11 @@ private final class ContractCredentials: CredentialStoring, @unchecked Sendable 
     var saves = 0
     var receivedContext = false
 
-    func load() -> ServerCredentials? { value }
+    var reads = 0
+    func load() -> ServerCredentials? {
+        reads += 1
+        return value
+    }
     func save(_ credentials: ServerCredentials) throws {
         try save(credentials, synchronizable: false, requireUserPresence: false)
     }
@@ -250,6 +254,66 @@ private final class UnlockCount {
         #expect(await lock.retryPendingConvergence() == .persisted)
         #expect(count.value == 1 && !lock.isEnabled && !lock.isLocked)
         await env.closeCurrentSession(reason: .cancelled)?.value
+    }
+
+    enum Recovery: CaseIterable, Sendable { case reprotect, fallback, disable }
+
+    @Test(arguments: Recovery.allCases)
+    func interruptedDisableDefersRestoreUntilUnlock(recovery: Recovery) async throws {
+        let fixture = try ContractFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let storage = CompositeAppLockStateStore(
+            primary: KeychainAppLockStore(backing: LockItemBacking()),
+            mirror: KeychainAppLockStore(backing: LockItemBacking())
+        )
+        let primary = fixture.primary
+        let shared = fixture.shared
+        do {
+            let env = fixture.environment()
+            let lock = fixture.coordinator(storage)
+            _ = await fixture.connect(env, user: "a")
+            env.installAppLockSecurityBridge(appLock: lock, extensionStoreProvider: { shared })
+            #expect(await lock.updateEnabled(true) == .persisted)
+            #expect(primary.hasProtectedCredentials && storage.load()?.enabled == true)
+            await env.closeCurrentSession(reason: .cancelled)?.value
+        }
+
+        // Stop disable after the credential downgrade, before either policy write.
+        _ = try primary.setUserPresenceProtection(false, authenticationContext: NSObject())
+        #expect(!primary.hasProtectedCredentials && primary.loadUnprotected() != nil)
+        let relaunchedLock = fixture.coordinator(storage)
+        let relaunchedEnv = fixture.environment()
+        relaunchedEnv.installAppLockSecurityBridge(appLock: relaunchedLock, extensionStoreProvider: { shared })
+        let store = relaunchedEnv.signedOutStore
+        #expect(relaunchedLock.isEnabled && relaunchedLock.isLocked)
+        let reads = primary.reads
+        #expect(AppLockSecurityBridge.readCredentialsForRestore(
+            store: store, authenticationContext: NSObject(), appLock: relaunchedLock
+        ) == .absent)
+        #expect(AppLockSecurityBridge.loadCredentialsForRestore(
+            store: store, authenticationContext: nil, appLock: relaunchedLock
+        ) == nil)
+        #expect(relaunchedEnv.restoreSavedAccountSession() == nil)
+        #expect(primary.reads == reads)
+        #expect(relaunchedEnv.currentSession == nil && store.connectionState == .signedOut)
+
+        if recovery == .disable {
+            #expect(await relaunchedLock.updateEnabled(false) == .persisted)
+        } else {
+            primary.rejectProtection = recovery == .fallback
+            await relaunchedLock.unlock()
+        }
+        #expect(!relaunchedLock.isLocked)
+        #expect(primary.hasProtectedCredentials == (recovery == .reprotect))
+        #expect(relaunchedEnv.currentSession != nil)
+        await relaunchedEnv.closeCurrentSession(reason: .cancelled)?.value
+
+        if recovery == .disable {
+            // A later settings change while already unlocked must not restore again.
+            #expect(primary.loadUnprotected() != nil)
+            #expect(await relaunchedLock.updateLockDelay(.oneMinute) == .persisted)
+            #expect(relaunchedEnv.currentSession == nil)
+        }
     }
 
     @Test func bothCredentialFailuresBlockDisableUntilRetry() async throws {
