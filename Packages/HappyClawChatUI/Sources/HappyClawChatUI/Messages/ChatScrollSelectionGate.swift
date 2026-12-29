@@ -31,19 +31,13 @@ public final class ChatScrollSelectionGate {
     }
 }
 
-private struct ChatScrollSelectionGateKey: EnvironmentKey {
-    static let defaultValue: ChatScrollSelectionGate? = nil
-}
-
 extension EnvironmentValues {
-    public var chatScrollSelectionGate: ChatScrollSelectionGate? {
-        get { self[ChatScrollSelectionGateKey.self] }
-        set { self[ChatScrollSelectionGateKey.self] = newValue }
-    }
+    @Entry public var chatScrollSelectionGate: ChatScrollSelectionGate? = nil
 }
 
 /// Leaf modifier attached strictly to the user-bubble `Text` so reading `gate.isScrolling` only
-/// invalidates the visible user-bubble text leaves on scroll start/stop transitions.
+/// invalidates the visible user-bubble text leaves on scroll start/stop transitions without
+/// branching `_ConditionalContent` or resetting `Text` view identity.
 public struct HCUserBubbleScrollAwareSelection: ViewModifier {
     @Environment(\.chatScrollSelectionGate) private var gate
 
@@ -51,10 +45,8 @@ public struct HCUserBubbleScrollAwareSelection: ViewModifier {
 
     public func body(content: Content) -> some View {
         let enabled = ChatScrollSelectionGate.allowsUserBubbleSelection(isScrolling: gate?.isScrolling ?? false)
-        if enabled {
-            content.textSelection(.enabled)
-        } else {
-            content.textSelection(.disabled)
-        }
+        content
+            .textSelection(.enabled)
+            .allowsHitTesting(enabled)
     }
 }

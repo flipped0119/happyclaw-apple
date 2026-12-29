@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
@@ -114,11 +115,33 @@ public struct HCMermaidFullscreenRequest: Identifiable, Equatable {
     }
 }
 
-public struct ChatMermaidPreviewHandler {
-    public let present: @MainActor (HCMermaidFullscreenRequest) -> Void
+/// Stable list-scoped coordinator for Mermaid fullscreen sheet presentation.
+///
+/// Reference-identity `Equatable` (`===`) avoids closure environment invalidation across the chat tree.
+@MainActor
+@Observable
+public final class ChatMermaidPreviewHandler: Equatable {
+    public var presentedRequest: HCMermaidFullscreenRequest?
+    @ObservationIgnored private var onPresent: (@MainActor (HCMermaidFullscreenRequest) -> Void)?
 
-    public init(present: @escaping @MainActor (HCMermaidFullscreenRequest) -> Void) {
-        self.present = present
+    public init(present: (@MainActor (HCMermaidFullscreenRequest) -> Void)? = nil) {
+        self.onPresent = present
+    }
+
+    public func present(_ request: HCMermaidFullscreenRequest) {
+        if let onPresent {
+            onPresent(request)
+        } else {
+            presentedRequest = request
+        }
+    }
+
+    public func dismiss() {
+        presentedRequest = nil
+    }
+
+    public nonisolated static func == (lhs: ChatMermaidPreviewHandler, rhs: ChatMermaidPreviewHandler) -> Bool {
+        lhs === rhs
     }
 }
 
@@ -432,7 +455,7 @@ public struct HCMermaidDiagramCard: View {
             .padding(.horizontal, 12)
             .padding(.top, 10)
 
-            ScrollView(.horizontal, showsIndicators: false) {
+            ScrollView(.horizontal) {
                 Text(source)
                     .font(palette.codeFont)
                     .foregroundStyle(palette.textSecondary)
@@ -440,6 +463,7 @@ public struct HCMermaidDiagramCard: View {
                     .padding(.bottom, 12)
                     .fixedSize(horizontal: true, vertical: false)
             }
+            .scrollIndicators(.hidden)
             .hcExcludedFromSwipeToQuote()
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         }
@@ -588,13 +612,14 @@ public struct HCMermaidDiagramCard: View {
                     .padding(.horizontal, 12)
                     .padding(.top, 8)
             }
-            ScrollView(.horizontal, showsIndicators: false) {
+            ScrollView(.horizontal) {
                 Text(source)
                     .font(palette.codeFont)
                     .foregroundStyle(palette.textSecondary)
                     .padding(12)
                     .fixedSize(horizontal: true, vertical: false)
             }
+            .scrollIndicators(.hidden)
             .hcExcludedFromSwipeToQuote()
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         }
