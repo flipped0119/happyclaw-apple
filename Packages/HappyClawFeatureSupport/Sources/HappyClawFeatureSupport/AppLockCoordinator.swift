@@ -91,6 +91,7 @@ public final class AppLockCoordinator {
     @ObservationIgnored private var lastPersistedState: HCAppLockState?
     @ObservationIgnored private var scenePhases: [UUID: ScenePhase] = [:]
     @ObservationIgnored private var autoUnlockTask: Task<Void, Never>?
+    @ObservationIgnored var unlockDeparture: (instant: ContinuousClock.Instant, wall: Date)?
     @ObservationIgnored var backgroundedAt: ContinuousClock.Instant?
     @ObservationIgnored let graceWait: GraceWait
     @ObservationIgnored var graceTask: Task<Void, Never>?
@@ -474,6 +475,7 @@ public final class AppLockCoordinator {
         let previousPhase = scenePhases[scene]
         let wasForeground = hasForegroundScene
         scenePhases[scene] = phase
+        if phase == .active { unlockDeparture = nil }
         guard isEnabled else {
             endGracePeriod()
             obscuredScenes.removeAll()
@@ -539,9 +541,8 @@ public final class AppLockCoordinator {
         scenePhases.values.contains { $0 != .background }
     }
 
-    /// Locks right away when no grace period is set, so the app-switcher snapshot and the first
-    /// frame after returning never show content.
     private func appDidEnterBackground() {
+        if isLocked, isUnlocking, unlockDeparture == nil { unlockDeparture = (now(), wallNow()) }
         if lockDelay == .immediate {
             lockIfEnabled()
         } else if isLocked {
@@ -631,6 +632,7 @@ public final class AppLockCoordinator {
 
     @discardableResult
     private func disable(context: HCAuthContextBox?, unavailable: String? = nil) -> AppLockMutationResult {
+        unlockDeparture = nil
         let state = HCAppLockState(enabled: false, delaySeconds: lockDelay.rawValue)
         if let unavailable {
             // A removed passcode must never trap the user, even if the stores are unavailable.
@@ -711,21 +713,25 @@ public final class AppLockCoordinator {
 
     public func unlock() async {
         guard isLocked, !isUnlocking else { return }
+        unlockDeparture = nil
         isUnlocking = true
         lastError = nil
-        defer { isUnlocking = false }
+        defer {
+            unlockDeparture = nil
+            isUnlocking = false
+        }
 
         let (outcome, context) = await contextAuthenticator("验证身份以解锁 HappyClaw")
         switch outcome {
         case .succeeded:
-            endGracePeriod()
+            guard prepareGraceForUnlock(hasForegroundScene: hasForegroundScene) else { return }
             lastAuthenticatedContext = context
-            lastActiveWallTime = wallNow()
+            lastActiveWallTime = unlockDeparture?.wall ?? wallNow()
             persistLockState(target: HCAppLockState(enabled: isEnabled, delaySeconds: lockDelay.rawValue,
                                                    lastActiveAt: lastActiveWallTime))
             recordSecurityIssues(persistSecurity(.unlock, enabled: isEnabled, locked: false, context: context))
             isLocked = false
-            notifyStateDidChange()
+            if !scheduleGraceExpiration() { notifyStateDidChange() }
         case let .unavailable(reason):
             disable(context: nil, unavailable: reason)
         case .failed:

@@ -47,6 +47,87 @@ struct AppLockGracePeriodTests {
         return (lock, storage)
     }
 
+    @Test(arguments: [true, false], [0, 20, 61])
+    func lastWindowLeavesDuringAuthentication(disconnect: Bool, elapsed: Int) async throws {
+        let timer = Timer()
+        let defaults = try #require(TestDefaults.suite(named: "late-auth-\(UUID())"))
+        let storage = UserDefaultsBackedAppLockStore(defaults: defaults)
+        let delay = elapsed == 0 ? 0 : 60
+        try storage.save(HCAppLockState(enabled: true, delaySeconds: delay))
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        let lock = AppLockCoordinator(
+            userDefaults: defaults, lockStateStore: storage,
+            authenticator: { _ in
+                started.continuation.finish()
+                for await _ in release.stream { break }
+                return .succeeded
+            },
+            now: { timer.instant.withLock { $0 } }, graceWait: { await timer.wait($0) }
+        )
+        let scene = UUID()
+        lock.sceneDidChangePhase(scene, to: .active)
+        var unlocks = 0
+        lock.addUnlockObserver { unlocks += 1 }
+        let attempt = Task { await lock.autoUnlockIfPending() }
+        for await _ in started.stream { break }
+        #expect(lock.isUnlocking)
+        if disconnect { lock.sceneDidDisconnect(scene) }
+        else { lock.sceneDidChangePhase(scene, to: .background) }
+        timer.advance(elapsed)
+        release.continuation.finish()
+        await attempt.value
+
+        if elapsed >= delay {
+            #expect(lock.isLocked)
+            #expect(lock.autoPromptPending)
+            #expect(lock.lastAuthenticatedContext == nil)
+            #expect(unlocks == 0)
+            #expect(storage.load() == HCAppLockState(enabled: true, delaySeconds: delay))
+            #expect(lock.graceTask == nil)
+        } else {
+            #expect(unlocks == 1)
+            #expect(!lock.refreshForExternalEntry())
+            let task = try #require(lock.graceTask)
+            let wait = try await timer.next()
+            #expect(wait.duration == .seconds(40))
+            timer.advance(40)
+            wait.wake.resume()
+            await task.value
+            #expect(lock.isLocked)
+            #expect(storage.load() == HCAppLockState(enabled: true, delaySeconds: 60))
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func timerReconcilesShorterStoredDelayBeforeWriting(waitFails: Bool) async throws {
+        let timer = Timer()
+        let defaults = try #require(TestDefaults.suite(named: "timer-policy-\(UUID())"))
+        let storage = UserDefaultsBackedAppLockStore(defaults: defaults)
+        let lock = AppLockCoordinator(
+            userDefaults: defaults, lockStateStore: storage, authenticator: { _ in .succeeded },
+            now: { timer.instant.withLock { $0 } }, graceWait: { duration in
+                await timer.wait(duration)
+                if waitFails { throw URLError(.timedOut) }
+            }
+        )
+        try #require(await lock.setEnabled(true))
+        try #require(await lock.setLockDelay(.fiveMinutes))
+        let scene = UUID()
+        lock.sceneDidChangePhase(scene, to: .active)
+        lock.sceneDidChangePhase(scene, to: .background)
+        let task = try #require(lock.graceTask)
+        let wait = try await timer.next()
+        #expect(wait.duration == .seconds(300))
+        try storage.save(HCAppLockState(enabled: true, delaySeconds: 60, lastActiveAt: Date()))
+        timer.advance(300)
+        wait.wake.resume()
+        await task.value
+        #expect(lock.isLocked)
+        #expect(lock.lockDelay == .oneMinute)
+        #expect(storage.load() == HCAppLockState(enabled: true, delaySeconds: 60))
+    }
+
     @Test(arguments: [true, false])
     func expiresWithoutForeground(disconnect: Bool) async throws {
         let timer = Timer()

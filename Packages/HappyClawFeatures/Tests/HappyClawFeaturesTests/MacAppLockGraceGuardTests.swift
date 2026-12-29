@@ -7,7 +7,14 @@ import Testing
 @testable import HappyClawFeatures
 
 private final class GraceURLProtocol: URLProtocol, @unchecked Sendable {
+    struct PendingWrite: @unchecked Sendable {
+        let method: String?
+        let path: String?
+        let respond: () -> Void
+    }
+
     static let requests = OSAllocatedUnfairLock(initialState: [String]())
+    static let pendingWrite = OSAllocatedUnfairLock<AsyncStream<PendingWrite>.Continuation?>(initialState: nil)
     static var paths: [String] { requests.withLock { $0 } }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -15,13 +22,22 @@ private final class GraceURLProtocol: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 
     override func startLoading() {
+        Self.requests.withLock { $0.append(request.url?.path ?? "") }
+        if request.httpMethod != "GET", let gate = Self.pendingWrite.withLock({ $0 }) {
+            let pending = PendingWrite(method: request.httpMethod, path: request.url?.path, respond: { self.respond() })
+            gate.yield(pending)
+            return
+        }
+        respond()
+    }
+
+    func respond() {
         guard let url = request.url,
               let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
                                              headerFields: ["Content-Type": "application/json"]) else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
-        Self.requests.withLock { $0.append(url.path) }
         let body: String
         switch url.lastPathComponent {
         case "interrupt": body = #"{"success":true,"interrupted":true}"#
@@ -145,6 +161,50 @@ struct MacAppLockGraceGuardTests {
             #expect(!store.isCreatingSession)
             #expect(!store.isSessionStopping(workspaceJid: "home", sessionId: "running"))
             #expect(GraceURLProtocol.paths.isEmpty)
+        }
+    }
+
+    enum Mutation: Sendable { case create, renameWorkspace, renameSession, deleteSession }
+
+    @Test(arguments: [Mutation.create, .renameWorkspace, .renameSession, .deleteSession])
+    func lockDuringWriteBlocksSelectionAndFollowUps(_ mutation: Mutation) async throws {
+        try await withMenu { store, lock, _, _ in
+            store.composerText = "unsent draft"
+            let gate = AsyncStream<GraceURLProtocol.PendingWrite>.makeStream()
+            GraceURLProtocol.pendingWrite.withLock { $0 = gate.continuation }
+            defer {
+                GraceURLProtocol.pendingWrite.withLock { $0 = nil }
+                gate.continuation.finish()
+            }
+            let write = Task<SessionInfo?, Never> { @MainActor in
+                defer { gate.continuation.finish() }
+                switch mutation {
+                case .create: return await store.createSession(in: "home")
+                case .renameWorkspace: await store.renameWorkspace(jid: "home", name: "New")
+                case .renameSession: await store.renameSession(workspaceJid: "home", sessionId: "running", name: "New")
+                case .deleteSession: await store.deleteSession(workspaceJid: "home", sessionId: "running")
+                }
+                return nil
+            }
+            for await pending in gate.stream {
+                GraceURLProtocol.pendingWrite.withLock { $0 = nil }
+                if case .create = mutation {
+                    #expect(pending.method == "POST")
+                    #expect(pending.path == "/api/groups/home/sessions")
+                    #expect(store.isCreatingSession)
+                }
+                lock.lockIfEnabled()
+                pending.respond()
+                break
+            }
+            let result = await write.value
+            #expect(result == nil)
+            #expect(lock.isLocked)
+            #expect(store.selectedWorkspaceJid == "home")
+            #expect(store.selectedSessionId == "running")
+            #expect(store.composerText == "unsent draft")
+            #expect(!store.isCreatingSession)
+            #expect(GraceURLProtocol.paths.count == 1)
         }
     }
 

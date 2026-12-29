@@ -162,12 +162,12 @@ extension AppStore {
         guard AppLockActionGate.allows(self), let client = apiClient else { return }
         do {
             try await client.renameWorkspace(jid: jid, name: trimmed)
-            guard scope.isActive else { return }
+            guard scope.isActive, AppLockActionGate.allows(self) else { return }
             await refreshWorkspaces()
-            guard scope.isActive else { return }
+            guard scope.isActive, AppLockActionGate.allows(self) else { return }
             showToast("已重命名工作区")
         } catch {
-            guard scope.isActive else { return }
+            guard scope.isActive, AppLockActionGate.allows(self) else { return }
             chatError = error.localizedDescription
             showToast("重命名失败：\(error.localizedDescription)")
         }
@@ -312,12 +312,12 @@ extension AppStore {
         guard AppLockActionGate.allows(self), let client = apiClient else { return }
         do {
             try await client.renameSession(workspaceJid: workspaceJid, sessionId: sessionId, name: trimmed)
-            guard scope.isActive else { return }
+            guard scope.isActive, AppLockActionGate.allows(self) else { return }
             await refreshSessions(workspaceJid: workspaceJid)
-            guard scope.isActive else { return }
+            guard scope.isActive, AppLockActionGate.allows(self) else { return }
             showToast("已重命名会话")
         } catch {
-            guard scope.isActive else { return }
+            guard scope.isActive, AppLockActionGate.allows(self) else { return }
             chatError = error.localizedDescription
         }
     }
@@ -581,7 +581,7 @@ extension AppStore {
         guard let client = apiClient else { chatError = "尚未连接服务器"; return nil }
         do {
             let session = try await client.createSession(workspaceJid: workspaceJid, name: name, model: model, worktree: worktree)
-            guard scope.isActive else { return nil }
+            guard scope.isActive, AppLockActionGate.allows(self) else { return nil }
             var list = sessionsByWorkspace[workspaceJid] ?? []
             list.removeAll { $0.id == session.id }
             list.insert(session, at: 0)
@@ -612,25 +612,24 @@ extension AppStore {
             sharedData.fileRequestsByWorkspace[workspaceJid] = filesRequest
             async let filesTask = try? client.fetchFiles(workspaceJid: workspaceJid, sessionId: session.id)
             _ = await sessionsTask
-            guard scope.isActive else { return nil }
-            if let selection = await selectionTask, (modelSelectionRequestGenBySessionKey[key] ?? 0) == modelRequestGen,
+            guard scope.isActive, AppLockActionGate.allows(self) else { return nil }
+            let selection = await selectionTask
+            guard scope.isActive, AppLockActionGate.allows(self) else { return nil }
+            if let selection, (modelSelectionRequestGenBySessionKey[key] ?? 0) == modelRequestGen,
                sharedData.modelSelectionRollbackBySessionKey[key] == nil {
-                guard scope.isActive else { return nil }
                 applyModelSelectionState(selection, workspaceJid: workspaceJid, sessionKey: key)
             }
-            if let files = await filesTask {
-                guard scope.isActive else { return nil }
-                if sharedData.fileRequestsByWorkspace[workspaceJid] == filesRequest {
-                    // This is the new session's root listing, so the inspector
-                    // path moves to the root with it.
-                    currentFilesSubpathByWorkspace[workspaceJid] = ""
-                    filesByWorkspace[workspaceJid] = files
-                }
+            let files = await filesTask
+            guard scope.isActive, AppLockActionGate.allows(self) else { return nil }
+            if let files, sharedData.fileRequestsByWorkspace[workspaceJid] == filesRequest {
+                // The new session's root listing resets the inspector path.
+                currentFilesSubpathByWorkspace[workspaceJid] = ""
+                filesByWorkspace[workspaceJid] = files
             }
             showToast("已新建会话")
             return session
         } catch {
-            guard scope.isActive else { return nil }
+            guard scope.isActive, AppLockActionGate.allows(self) else { return nil }
             chatError = error.localizedDescription
             return nil
         }
@@ -641,7 +640,7 @@ extension AppStore {
         guard AppLockActionGate.allows(self), let client = apiClient else { return }
         do {
             try await client.deleteSession(workspaceJid: workspaceJid, sessionId: sessionId)
-            guard scope.isActive else { return }
+            guard scope.isActive, AppLockActionGate.allows(self) else { return }
             let deletedKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
             markAuthoritativeMessageReconcile(for: deletedKey); sharedData.threadLedger.clearSession(deletedKey, at: now())
             apiClient?.invalidateResponseCacheSoon(forMutationPath: "/follow-ups")
@@ -651,19 +650,20 @@ extension AppStore {
             evictCachedMessages(for: deletedKey)
             activeEventRouter.enqueueSessionDeletionCommit(sessionKey: deletedKey)
             await refreshSessions(workspaceJid: workspaceJid)
-            guard scope.isActive else { return }
+            guard scope.isActive, AppLockActionGate.allows(self) else { return }
             if appEnvironment == nil, selectedWorkspaceJid == workspaceJid && selectedSessionId == sessionId {
                 if let next = sessionsByWorkspace[workspaceJid]?.first {
                     await selectSession(workspaceJid: workspaceJid, sessionId: next.id)
-                    guard scope.isActive else { return }
+                    guard scope.isActive, AppLockActionGate.allows(self) else { return }
                 } else {
                     selectedSessionId = nil
                 }
             }
             await appEnvironment?.handleDeletedSession(workspaceJid: workspaceJid, sessionId: sessionId)
+            guard scope.isActive, AppLockActionGate.allows(self) else { return }
             showToast("已删除会话")
         } catch {
-            guard scope.isActive else { return }
+            guard scope.isActive, AppLockActionGate.allows(self) else { return }
             chatError = error.localizedDescription
         }
     }

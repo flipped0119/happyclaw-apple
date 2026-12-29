@@ -3,6 +3,22 @@ import Foundation
 extension AppLockCoordinator {
     public typealias GraceWait = @MainActor @Sendable (Duration) async throws -> Void
 
+    /// Only a departure during this authentication constrains its result.
+    /// Keep both the monotonic and extension deadlines anchored to that departure.
+    func prepareGraceForUnlock(hasForegroundScene: Bool) -> Bool {
+        reconcilePersistedState()
+        guard isEnabled, !hasForegroundScene, let departure = unlockDeparture else {
+            unlockDeparture = nil
+            return true
+        }
+        guard lockDelay != .immediate, now() - departure.instant < .seconds(lockDelay.rawValue) else {
+            lockIfEnabled()
+            return false
+        }
+        backgroundedAt = departure.instant
+        return true
+    }
+
     func endGracePeriod() {
         cancelGraceTimer()
         backgroundedAt = nil
@@ -33,19 +49,19 @@ extension AppLockCoordinator {
         graceTask = Task { [weak self, now, graceWait] in
             guard !Task.isCancelled else { return }
             let remaining = deadline - now()
+            var waitFailed = false
             if remaining > .zero {
                 do { try await graceWait(remaining) }
-                catch {
-                    guard !Task.isCancelled, let self, self.graceGeneration == generation else { return }
-                    self.lockIfEnabled()
-                    return
-                }
+                catch { waitFailed = true }
             }
             guard !Task.isCancelled, let self, self.graceGeneration == generation else { return }
             self.graceTask = nil
             self.graceGeneration = nil
-            // Recompute against the live delay, including after early wakes.
-            self.scheduleGraceExpiration()
+            // A stricter persisted policy may itself lock or install a replacement timer.
+            self.reconcilePersistedState()
+            guard !self.isLocked, self.isEnabled, self.backgroundedAt != nil, self.graceTask == nil else { return }
+            if waitFailed { self.lockIfEnabled() }
+            else { self.scheduleGraceExpiration() }
         }
         return false
     }
