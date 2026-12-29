@@ -133,7 +133,7 @@ struct AppearanceSettingsView: View {
                     )
                 }
                 .padding(.vertical, 4)
-                .listRowBackground(palette.surface)
+                .listRowBackground(palette.groupedCard)
             } header: {
                 Text("所见即所得预览")
             }
@@ -149,7 +149,7 @@ struct AppearanceSettingsView: View {
                 .onChange(of: preferences.appearance.appearanceMode) { _, _ in
                     HCHaptics.selection()
                 }
-                .listRowBackground(palette.surface)
+                .listRowBackground(palette.groupedCard)
 
                 Toggle(isOn: $preferences.appearance.separateLightDarkThemes) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -166,7 +166,7 @@ struct AppearanceSettingsView: View {
                         preferences.appearance.darkColorScheme = .midnight
                     }
                 }
-                .listRowBackground(palette.surface)
+                .listRowBackground(palette.groupedCard)
             } header: {
                 Text("明暗模式与日夜联动")
             }
@@ -216,7 +216,7 @@ struct AppearanceSettingsView: View {
                     HCHaptics.selection()
                     preferences.appearance.useAnthropicSerif = (next == .serif)
                 }
-                .listRowBackground(palette.surface)
+                .listRowBackground(palette.groupedCard)
 
                 if preferences.appearance.fontFamily != palette.scheme.recommendedFontFamily {
                     Button {
@@ -232,7 +232,7 @@ struct AppearanceSettingsView: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.accent)
                     }
-                    .listRowBackground(palette.surface)
+                    .listRowBackground(palette.groupedCard)
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -254,7 +254,7 @@ struct AppearanceSettingsView: View {
                     }
                 }
                 .padding(.vertical, 2)
-                .listRowBackground(palette.surface)
+                .listRowBackground(palette.groupedCard)
             } header: {
                 Text("字体与全局字号")
             } footer: {
@@ -274,7 +274,7 @@ struct AppearanceSettingsView: View {
                 .onChange(of: preferences.appearance.wrapsCodeLines) { _, _ in
                     HCHaptics.selection()
                 }
-                .listRowBackground(palette.surface)
+                .listRowBackground(palette.groupedCard)
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -292,7 +292,7 @@ struct AppearanceSettingsView: View {
                     .tint(palette.accent)
                 }
                 .padding(.vertical, 2)
-                .listRowBackground(palette.surface)
+                .listRowBackground(palette.groupedCard)
             } header: {
                 Text("代码块与 Diff 高亮")
             }
@@ -312,7 +312,7 @@ struct AppearanceSettingsView: View {
                 .onChange(of: preferences.appearance.returnKeySendsMessage) { _, _ in
                     HCHaptics.selection()
                 }
-                .listRowBackground(palette.surface)
+                .listRowBackground(palette.groupedCard)
             } header: {
                 Text("输入与快捷键")
             }
@@ -320,92 +320,11 @@ struct AppearanceSettingsView: View {
 
             // 7. Assistant Icon Style, Brand Accent & Haptics
             Section("助手图标、光晕与触感") {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("助手图标样式")
-                            .font(.subheadline.weight(.medium))
-                        Spacer()
-                        Text(preferences.appearance.assistantIconStyle.displayName)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.accent)
-                    }
+                AssistantIconPicker(selection: $preferences.appearance.assistantIconStyle)
+                    .listRowBackground(palette.groupedCard)
 
-                    LazyVGrid(
-                        columns: [
-                            GridItem(.flexible(), spacing: 8),
-                            GridItem(.flexible(), spacing: 8),
-                            GridItem(.flexible(), spacing: 8),
-                        ],
-                        spacing: 8
-                    ) {
-                        ForEach(HCAssistantIconStyle.allCases) { style in
-                            let selected = preferences.appearance.assistantIconStyle == style
-                            Button {
-                                HCHaptics.selection()
-                                preferences.appearance.assistantIconStyle = style
-                            } label: {
-                                VStack(spacing: 6) {
-                                    HCBrandMark(size: 36, styleOverride: style)
-                                    Text(style.displayName)
-                                        .font(.caption2.weight(selected ? .semibold : .medium))
-                                        .foregroundStyle(selected ? palette.accent : palette.textPrimary)
-                                        .lineLimit(1)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                                .padding(.horizontal, 4)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(selected ? palette.accentSoft : palette.canvas.opacity(0.65))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .strokeBorder(
-                                                    selected ? palette.accent : palette.border.opacity(0.55),
-                                                    lineWidth: selected ? 1.4 : 0.7
-                                                )
-                                        )
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("助手图标：\(style.displayName)")
-                        }
-                    }
-                }
-                .padding(.vertical, 4)
-                .listRowBackground(palette.surface)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("徽标光晕点缀色")
-                        .font(.subheadline)
-                    HStack(spacing: 12) {
-                        ForEach(HCBrandAccentPreset.allCases) { preset in
-                            let isSelected = preferences.appearance.brandAccentPreset == preset
-                            let swatchColor: Color = preset.hex.map { Color(token: RGBColorToken(hex: $0)) } ?? palette.accent
-                            Button {
-                                HCHaptics.selection()
-                                preferences.appearance.brandAccentPreset = preset
-                            } label: {
-                                ZStack {
-                                    Circle()
-                                        .fill(swatchColor)
-                                        .frame(width: 28, height: 28)
-                                    if isSelected {
-                                        Circle()
-                                            .strokeBorder(palette.textPrimary, lineWidth: 2)
-                                            .frame(width: 34, height: 34)
-                                        Image(systemName: "checkmark")
-                                            .hcScaledFont(size: 11, weight: .bold)
-                                            .foregroundStyle(.white)
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(preset.displayName)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-                .listRowBackground(palette.surface)
+                BrandAccentPicker(selection: $preferences.appearance.brandAccentPreset)
+                    .listRowBackground(palette.groupedCard)
 
                 Toggle(isOn: $preferences.appearance.reduceGlassEffects) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -418,7 +337,7 @@ struct AppearanceSettingsView: View {
                 .onChange(of: preferences.appearance.reduceGlassEffects) { _, _ in
                     HCHaptics.selection()
                 }
-                .listRowBackground(palette.surface)
+                .listRowBackground(palette.groupedCard)
 
                 Toggle(isOn: $preferences.hapticsEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -433,7 +352,7 @@ struct AppearanceSettingsView: View {
                         HCHaptics.medium()
                     }
                 }
-                .listRowBackground(palette.surface)
+                .listRowBackground(palette.groupedCard)
             }
         }
         .hcGroupedFormStyle()
@@ -483,7 +402,7 @@ struct AppearanceSettingsView: View {
                     }
                 }
             }
-            .listRowBackground(palette.surface)
+            .listRowBackground(palette.groupedCard)
         }
     }
 }
@@ -521,6 +440,7 @@ struct AccountSettingsView: View {
                 LabeledContent("服务端地址", value: store.serverURLString.isEmpty ? "未设置" : store.serverURLString)
                 LabeledContent("WebSocket", value: store.wsConnected ? "已连接" : "重连中")
             }
+            .listRowBackground(palette.groupedCard)
 
             if !preferences.savedServerBookmarks.isEmpty {
                 Section("切换已保存服务器") {
@@ -535,6 +455,7 @@ struct AccountSettingsView: View {
                         }.frame(minHeight: 44).disabled(store.isSwitchingServer)
                     }
                 }
+                .listRowBackground(palette.groupedCard)
             }
             Section("安全与设备配对") {
                 OpenInWebButton(title: "个人资料", route: .profile, systemImage: "person.crop.circle")
@@ -613,6 +534,7 @@ struct AccountSettingsView: View {
                     }
                 }
             }
+            .listRowBackground(palette.groupedCard)
 
             Section {
                 Toggle(isOn: $preferences.iCloudSyncEnabled) {
@@ -649,6 +571,7 @@ struct AccountSettingsView: View {
             } footer: {
                 Text("隐私边界：聊天记录、记忆与工作区文件仅存于自托管 HappyClaw 服务端，绝不上传至 iCloud。")
             }
+            .listRowBackground(palette.groupedCard)
 
             Section("待处理角标") {
                 Toggle("在 App 图标上显示待处理数", isOn: Binding(
@@ -667,8 +590,10 @@ struct AccountSettingsView: View {
                     #endif
                 }
             }
+            .listRowBackground(palette.groupedCard)
 
             APNsSettingsSection(isSendingTestPush: $isSendingTestPush)
+            .listRowBackground(palette.groupedCard)
 
             Section {
                 Button(role: .destructive) {
@@ -678,11 +603,13 @@ struct AccountSettingsView: View {
                         .frame(maxWidth: .infinity)
                 }
             }
+            .listRowBackground(palette.groupedCard)
 
             Section("关于应用") {
                 LabeledContent("版本号", value: appVersionDisplay)
                 LabeledContent("构建号", value: appBuildDisplay)
             }
+            .listRowBackground(palette.groupedCard)
         }
         .hcGroupedFormStyle()
         .navigationTitle("账号与服务器设置")

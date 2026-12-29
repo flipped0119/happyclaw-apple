@@ -80,6 +80,7 @@ struct VoiceInputSettingsView: View {
                     }
                 }
             }
+            .listRowBackground(palette.groupedCard)
 
             // 2. Recognition Language & Hotwords
             Section("识别语言与热词") {
@@ -90,6 +91,7 @@ struct VoiceInputSettingsView: View {
                 }
                 TextField("自定义热词提示（如：HappyClaw、SwiftUI、Kubernetes）", text: $preferences.voicePreferences.promptHotwords)
             }
+            .listRowBackground(palette.groupedCard)
 
             // 3. Live Voice Test Bench
             Section("实时试音测试") {
@@ -165,6 +167,7 @@ struct VoiceInputSettingsView: View {
                 }
                 .padding(.vertical, 4)
             }
+            .listRowBackground(palette.groupedCard)
         }
         .hcGroupedFormStyle()
         .navigationTitle("语音输入")

@@ -97,7 +97,7 @@ public extension View {
     }
 
     /// Applies Apple-native grouped Form appearance on both macOS 26 Tahoe (`.formStyle(.grouped)`)
-    /// and iOS 26/27, painted with the active Hermex theme `palette.canvas` and `palette.accent`
+    /// and iOS 26/27, painted with the active Hermex theme grouped background and `palette.accent`
     /// so every settings and detail Form visibly reflects all 7 themes.
     func hcGroupedFormStyle() -> some View {
         modifier(HCThemedFormModifier())
@@ -110,7 +110,7 @@ public extension View {
     }
 
     /// Applies Apple-native grouped content list style on macOS (`.inset`) and `.insetGrouped` on iOS,
-    /// painted with the active Hermex theme `palette.canvas` so every list screen reflects the active theme.
+    /// painted with the active Hermex theme grouped background so every list screen reflects the active theme.
     func hcGroupedListStyle() -> some View {
         modifier(HCThemedGroupedListModifier())
     }
@@ -129,7 +129,7 @@ private struct HCThemedFormModifier: ViewModifier {
         #else
         content
             .scrollContentBackground(.hidden)
-            .background(palette.canvas.ignoresSafeArea())
+            .background(palette.groupedBackground.ignoresSafeArea())
             .tint(palette.accent)
         #endif
     }
@@ -149,7 +149,7 @@ private struct HCThemedGroupedListModifier: ViewModifier {
         content
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(palette.canvas.ignoresSafeArea())
+            .background(palette.groupedBackground.ignoresSafeArea())
             .tint(palette.accent)
         #else
         content
