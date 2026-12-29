@@ -7,14 +7,20 @@ import UIKit
 import AppKit
 #endif
 
-extension HCShellChromePolicy {
-    /// An iPad, or the iPad build running on a Mac (both report the pad idiom).
-    @MainActor static var isPadIdiom: Bool {
-        #if canImport(UIKit)
-        UIDevice.current.userInterfaceIdiom == .pad
-        #else
-        false
-        #endif
+extension View {
+    /// Uses iOS 26 / macOS 26 `.safeAreaBar(edge:spacing:)` so system scroll edge effects
+    /// blend cleanly behind chrome bars, falling back to `.safeAreaInset` on older releases.
+    @ViewBuilder
+    func hcSafeAreaBar<BarContent: View>(
+        edge: VerticalEdge,
+        spacing: CGFloat? = 0,
+        @ViewBuilder content: () -> BarContent
+    ) -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            self.safeAreaBar(edge: edge, spacing: spacing, content: content)
+        } else {
+            self.safeAreaInset(edge: edge, spacing: spacing, content: content)
+        }
     }
 }
 
@@ -112,7 +118,7 @@ struct HCSectionShell<Content: View, Fallback: View>: View {
 
     private var isRegularWidth: Bool {
         #if canImport(UIKit)
-        horizontalSizeClass != .compact
+        horizontalSizeClass == .regular
         #else
         true
         #endif
@@ -121,7 +127,7 @@ struct HCSectionShell<Content: View, Fallback: View>: View {
     private var selected: AppTab { HCShellChromePolicy.section(for: scene.selectedTab) }
 
     private var usesSectionShell: Bool {
-        HCShellChromePolicy.usesSectionShell(isRegularWidth: isRegularWidth, isPadIdiom: HCShellChromePolicy.isPadIdiom)
+        HCShellChromePolicy.usesSectionShell(isRegularWidth: isRegularWidth)
     }
 
     var body: some View {
@@ -146,7 +152,7 @@ struct HCSectionShell<Content: View, Fallback: View>: View {
         if let policy {
             HCSectionStack(policy: policy) { tab in
                 content(tab)
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                    .hcSafeAreaBar(edge: .bottom, spacing: 0) {
                         if tab != .chat { HCSectionBar(showsTitles: true) }
                     }
             }

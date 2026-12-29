@@ -12,23 +12,23 @@ public enum HCDuoAdaptiveLayoutPolicy: Equatable, Sendable {
     public static func == (lhs: Self, rhs: Self) -> Bool { switch lhs {} }
 
     public static func posture(
-        width: CGFloat, height: CGFloat, isRegularWidth: Bool, isPadIdiom: Bool
+        width: CGFloat, height: CGFloat, isRegularWidth: Bool
     ) -> HCDuoWindowPosture {
         guard isRegularWidth, width.isFinite, height.isFinite, width > 0, height > 0 else {
             return .compact
         }
-        return isPadIdiom || width >= height ? .wideRegular : .tallRegular
+        return width >= height ? .wideRegular : .tallRegular
     }
 
     /// Quantize the signed difference into tall, near-square and wide. Retain the
     /// last regular direction within 16pt of square, even across rounding boundaries.
     public static func quantizedPosture(
-        size: CGSize, isRegularWidth: Bool, isPadIdiom: Bool, previous: HCDuoWindowPosture? = nil
+        size: CGSize, isRegularWidth: Bool, previous: HCDuoWindowPosture? = nil
     ) -> HCDuoWindowPosture {
         let raw = posture(
-            width: size.width, height: size.height, isRegularWidth: isRegularWidth, isPadIdiom: isPadIdiom
+            width: size.width, height: size.height, isRegularWidth: isRegularWidth
         )
-        guard raw != .compact, !isPadIdiom, abs(size.width - size.height) < 16,
+        guard raw != .compact, abs(size.width - size.height) < 16,
               let previous, previous != .compact else { return raw }
         return previous
     }
@@ -45,12 +45,11 @@ public enum HCDuoAdaptiveLayoutPolicy: Equatable, Sendable {
         hasActiveSession && (posture == .tallRegular || (posture == .wideRegular && wideWindowConflict))
     }
 
-    /// Allow a 400pt detail beside the phone sidebar and ten touch rows vertically.
-    /// The iPad section shell has no system bottom tab bar to hide.
-    public static func wideWindowConflict(size: CGSize, isPadIdiom: Bool, previous: Bool = false) -> Bool {
-        guard !isPadIdiom, size.width.isFinite, size.height.isFinite,
+    /// Allow a 400pt detail beside the sidebar and ten touch rows vertically.
+    public static func wideWindowConflict(size: CGSize, previous: Bool = false) -> Bool {
+        guard size.width.isFinite, size.height.isFinite,
               size.width > 0, size.height > 0 else { return false }
-        let sidebar = HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: false, isPadIdiom: false)
+        let sidebar = HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: false, containerWidth: size.width)
         // Require clearance before restoring the bar to avoid flicker during resizing.
         let clearance: CGFloat = previous ? 16 : 0
         return size.width < sidebar.min + 400 + clearance || size.height < 440 + clearance

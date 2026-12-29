@@ -250,8 +250,8 @@ struct ComposerBoundedSizingAndHonestUITests {
         #expect(ComposerAutocompletePolicy.dismissedKey(afterTextChange: "/cl", current: nil) == nil)
         #expect(ComposerAutocompletePolicy.dismissedKey(afterFocusChange: true, current: key) == key)
         #expect(ComposerAutocompletePolicy.dismissedKey(afterFocusChange: false, current: key) == nil)
-        #expect(ComposerAutocompletePolicy.maxHeight(isKeyboardActive: true, isPhone: true) == 168)
-        #expect(ComposerAutocompletePolicy.maxHeight(isKeyboardActive: false, isPhone: true) == 220)
+        #expect(ComposerAutocompletePolicy.maxHeight(isKeyboardActive: true, isCompactHeight: true) == 168)
+        #expect(ComposerAutocompletePolicy.maxHeight(isKeyboardActive: false, isCompactHeight: true) == 220)
     }
 
     @Test("Thin/hair spaces never trigger the guaranteed-overflow short-circuit")
@@ -315,9 +315,9 @@ struct ComposerBoundedSizingAndHonestUITests {
         #expect(!ComposerAutocompletePolicy.canDismissWithEscape(trigger: slash, optionsCount: 3, hasMarkedText: true))
         #expect(ComposerAutocompletePolicy.canDismissWithEscape(trigger: slash, optionsCount: 3, hasMarkedText: false))
 
-        #expect(ComposerAutocompletePolicy.maxHeight(isKeyboardActive: true, isPhone: true) == 168)
-        #expect(ComposerAutocompletePolicy.maxHeight(isKeyboardActive: false, isPhone: true) == 220)
-        #expect(ComposerAutocompletePolicy.maxHeight(isKeyboardActive: true, isPhone: false) == 220)
+        #expect(ComposerAutocompletePolicy.maxHeight(isKeyboardActive: true, isCompactHeight: true) == 168)
+        #expect(ComposerAutocompletePolicy.maxHeight(isKeyboardActive: false, isCompactHeight: true) == 220)
+        #expect(ComposerAutocompletePolicy.maxHeight(isKeyboardActive: true, isCompactHeight: false) == 220)
     }
 
     @MainActor

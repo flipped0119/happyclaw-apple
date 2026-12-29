@@ -16,15 +16,6 @@ struct AutomationsFeatureView: View {
     private var segment: Int { scene.automationsSegment }
     private var workItemFilter: WorkItemFilter { scene.automationsWorkItemFilter }
     private var selectedWorkspaceJid: String? { scene.automationsWorkspaceJid }
-    private var segmentBinding: Binding<Int> {
-        Binding(get: { scene.automationsSegment }, set: { scene.automationsSegment = $0 })
-    }
-    private var workItemFilterBinding: Binding<WorkItemFilter> {
-        Binding(get: { scene.automationsWorkItemFilter }, set: { scene.automationsWorkItemFilter = $0 })
-    }
-    private var selectedWorkspaceBinding: Binding<String?> {
-        Binding(get: { scene.automationsWorkspaceJid }, set: { scene.automationsWorkspaceJid = $0 })
-    }
     @State private var searchText = ""
     private var trimmedQuery: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -52,6 +43,7 @@ struct AutomationsFeatureView: View {
     }
 
     var body: some View {
+        @Bindable var bindableScene = scene
         let activeAccount = account
         let automations = activeAccount?.automationsStore
         let wsErrors = (activeAccount?.workItemsStore.workspaceErrors ?? [:]).sorted { $0.key < $1.key }
@@ -79,7 +71,7 @@ struct AutomationsFeatureView: View {
                     }
                 }
                 Section {
-                    Picker("视图", selection: segmentBinding) {
+                    Picker("视图", selection: $bindableScene.automationsSegment) {
                         Text("定时自动化 (\(automations?.items.count ?? 0))").tag(0)
                         Text("工作项队列 (\(workItems.count))").tag(1)
                     }
@@ -117,9 +109,9 @@ struct AutomationsFeatureView: View {
                 } else {
                     Section {
                         if dynamicTypeSize.isAccessibilitySize {
-                            WorkItemFilterPicker(selection: workItemFilterBinding, counts: workItemFilterCounts)
+                            WorkItemFilterPicker(selection: $bindableScene.automationsWorkItemFilter, counts: workItemFilterCounts)
                         } else {
-                            WorkItemFilterPicker(selection: workItemFilterBinding, counts: workItemFilterCounts)
+                            WorkItemFilterPicker(selection: $bindableScene.automationsWorkItemFilter, counts: workItemFilterCounts)
                                 .listRowBackground(Color.clear)
                                 .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
                         }
@@ -179,7 +171,7 @@ struct AutomationsFeatureView: View {
                 ToolbarItemGroup(placement: .primaryAction) {
                     if segment == 1 && (availableWorkItemWorkspaces.count > 1 || selectedWorkspaceJid != nil) {
                         WorkItemsWorkspaceFilterMenu(
-                            selectedWorkspaceJid: selectedWorkspaceBinding,
+                            selectedWorkspaceJid: $bindableScene.automationsWorkspaceJid,
                             workspaceJids: availableWorkItemWorkspaces,
                             workspaceNamesByJid: wsNames
                         )

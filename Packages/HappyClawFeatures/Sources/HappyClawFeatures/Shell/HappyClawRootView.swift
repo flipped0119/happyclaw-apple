@@ -78,6 +78,22 @@ private struct SceneSelectionSeedObserver: View {
     }
 }
 
+private struct AppLockOverlayDismissModifier: ViewModifier {
+    let coordinator: AppLockCoordinator
+    let scene: SceneSession
+    let store: AppStore
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: coordinator.isLocked, initial: true) { _, locked in
+                if locked {
+                    scene.dismissTransientOverlaysForAppLock()
+                    store.dismissTransientOverlaysForAppLock()
+                }
+            }
+    }
+}
+
 private struct RootContentContainer: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
@@ -85,34 +101,34 @@ private struct RootContentContainer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var toolbarVerticalEdge: HorizontalEdge? = nil
     @State private var pendingPaletteAction: (@MainActor () -> Void)? = nil
-    private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
 
     var body: some View {
+        @Bindable var bindableScene = scene
+        let appLock = AppLockCoordinator.shared
+
         ZStack(alignment: .top) {
             palette.canvas.ignoresSafeArea()
 
-            Group {
-                switch store.connectionState {
-                case .signedOut:
-                    ServerLoginView()
-                case .authenticating:
-                    VStack(spacing: 14) {
-                        HCBrandMark(size: 56)
-                        ProgressView().tint(palette.accent)
-                        Button("取消") { store.cancelAuthentication() }.frame(minHeight: 44)
-                        Text("正在连接 HappyClaw…").font(.subheadline.weight(.medium)).foregroundStyle(palette.textSecondary)
-                    }
-                    // Center the logo (not the stack) on the screen to match the 56pt `LaunchLogo`.
-                    .alignmentGuide(VerticalAlignment.center) { _ in 28 }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .ignoresSafeArea(.container)
-                case .connected:
-                    #if os(macOS)
-                    MacTelegramShellView()
-                    #else
-                    MainShellView()
-                    #endif
+            switch store.connectionState {
+            case .signedOut:
+                ServerLoginView()
+            case .authenticating:
+                VStack(spacing: 14) {
+                    HCBrandMark(size: 56)
+                    ProgressView().tint(palette.accent)
+                    Button("取消") { store.cancelAuthentication() }.frame(minHeight: 44)
+                    Text("正在连接 HappyClaw…").font(.subheadline.weight(.medium)).foregroundStyle(palette.textSecondary)
                 }
+                // Center the logo (not the stack) on the screen to match the 56pt `LaunchLogo`.
+                .alignmentGuide(VerticalAlignment.center) { _ in 28 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea(.container, edges: .vertical)
+            case .connected:
+                #if os(macOS)
+                MacTelegramShellView()
+                #else
+                MainShellView()
+                #endif
             }
 
             #if !canImport(UIKit)
@@ -130,12 +146,7 @@ private struct RootContentContainer: View {
             #endif
         }
         .hcAppLockGate(coordinator: appLock)
-        .onChange(of: appLock.isLocked, initial: true) { _, locked in
-            if locked {
-                scene.dismissTransientOverlaysForAppLock()
-                store.dismissTransientOverlaysForAppLock()
-            }
-        }
+        .modifier(AppLockOverlayDismissModifier(coordinator: appLock, scene: scene, store: store))
         #if canImport(UIKit)
         // RFC-0003 P1-5: the toast lives in its own pass-through window above sheets.
         .background(HCToastWindowAnchor(toast: store.platformToast, palette: palette) { store.platformToast = nil })
@@ -156,7 +167,7 @@ private struct RootContentContainer: View {
             Text("会删除当前会话消息并清空模型上下文。工作区文件和持久记忆会保留。")
         }
         .sheet(
-            isPresented: Binding(get: { scene.commandPalettePresented }, set: { scene.commandPalettePresented = $0 }),
+            isPresented: $bindableScene.commandPalettePresented,
             onDismiss: {
                 let action = pendingPaletteAction
                 pendingPaletteAction = nil
@@ -183,10 +194,10 @@ private struct RootContentContainer: View {
                 scene.presentedWorkItemDetailID = nil
             }
         }
-        .openWebRoute(on: Binding(get: { scene.profileBindingWorkspaceJid }, set: { scene.profileBindingWorkspaceJid = $0 })) { jid in
+        .openWebRoute(on: $bindableScene.profileBindingWorkspaceJid) { jid in
             store.workspaces.first { $0.jid == jid }.map { HCWebRoute.workspaceSettings(folder: $0.folder) } ?? .home
         }
-        .openWebRoute(on: Binding(get: { scene.imBindingTarget }, set: { scene.imBindingTarget = $0 })) { _ in .imBindings }
+        .openWebRoute(on: $bindableScene.imBindingTarget) { _ in .imBindings }
         .background { SceneSelectionSeedObserver() }
         // RFC-0003 P0-1: `systemSnapshot` / `pendingInboxCount` read every reducer, so they change at
         // the 20Hz streaming flush rate. Observe them in a zero-size leaf so only that leaf re-runs,
@@ -260,6 +271,7 @@ private struct MainShellView: View {
 
     @State private var posture: HCDuoWindowPosture = .compact
     @State private var wideWindowConflict = false
+    @State private var sidebarWidth = HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: HCiPadOnMacChromePolicy.isActive)
     #if canImport(UIKit)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -267,20 +279,25 @@ private struct MainShellView: View {
     // Otherwise focusing the composer could change the apparent window orientation.
     private var windowObserver: some View {
         let regular = horizontalSizeClass == .regular
-        let pad = HCShellChromePolicy.isPadIdiom
         let previous = posture
         let hadConflict = wideWindowConflict
         return Color.clear
             .onGeometryChange(for: HCDuoWindowPosture.self) { proxy in
                 HCDuoAdaptiveLayoutPolicy.quantizedPosture(
-                    size: proxy.size, isRegularWidth: regular, isPadIdiom: pad, previous: previous
+                    size: proxy.size, isRegularWidth: regular, previous: previous
                 )
             } action: { posture = $0 }
             .onGeometryChange(for: Bool.self) { proxy in
                 regular && HCDuoAdaptiveLayoutPolicy.wideWindowConflict(
-                    size: proxy.size, isPadIdiom: pad, previous: hadConflict
+                    size: proxy.size, previous: hadConflict
                 )
             } action: { wideWindowConflict = $0 }
+            .onGeometryChange(for: HCShellChromePolicy.ColumnWidth.self) { proxy in
+                HCShellChromePolicy.sidebarColumnWidth(
+                    isiPadOnMac: HCiPadOnMacChromePolicy.isActive,
+                    containerWidth: proxy.size.width
+                )
+            } action: { sidebarWidth = $0 }
             .ignoresSafeArea()
             .allowsHitTesting(false)
     }
@@ -307,7 +324,7 @@ private struct MainShellView: View {
     @ViewBuilder private func tabContent(_ tab: AppTab) -> some View {
         switch tab {
         case .chat, .workspaces:
-            ChatWorkbenchView(posture: posture, wideWindowConflict: wideWindowConflict)
+            ChatWorkbenchView(posture: posture, wideWindowConflict: wideWindowConflict, sidebarWidth: sidebarWidth)
         case .agents: AgentsFeatureView()
         case .automations: AutomationsFeatureView()
         case .platform: PlatformHubView()
@@ -337,6 +354,7 @@ private typealias CompactChatRoute = HCAdaptiveNavigationPolicy.CompactChatStack
 private struct ChatWorkbenchView: View {
     let posture: HCDuoWindowPosture
     let wideWindowConflict: Bool
+    let sidebarWidth: HCShellChromePolicy.ColumnWidth
 
     private var activeRoute: HCAdaptiveNavigationPolicy.ChatRouteKey? {
         guard let ws = scene.selectedWorkspaceJid, let sid = scene.selectedSessionId else { return nil }
@@ -353,9 +371,7 @@ private struct ChatWorkbenchView: View {
         )
     }
 
-    @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
-    @Environment(\.hcPalette) private var palette
     #if canImport(UIKit)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -367,30 +383,25 @@ private struct ChatWorkbenchView: View {
     /// switch back to 对话.
     @MainActor private static var didApplyLaunchArgs = false
 
-    private var isCompactPhone: Bool {
+    private var isRegularWidth: Bool {
         #if canImport(UIKit)
-        return horizontalSizeClass == .compact
+        horizontalSizeClass == .regular
         #else
-        return false
+        true
         #endif
     }
 
     /// Regular width: `HCSectionShell` replaces the TabView, so the chat sidebar footer carries
     /// the section switcher.
     private var usesSectionShell: Bool {
-        HCShellChromePolicy.usesSectionShell(isRegularWidth: !isCompactPhone, isPadIdiom: HCShellChromePolicy.isPadIdiom)
-    }
-
-    private var sidebarWidth: HCShellChromePolicy.ColumnWidth {
-        HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: HCiPadOnMacChromePolicy.isActive,
-                                               isPadIdiom: HCShellChromePolicy.isPadIdiom)
+        HCShellChromePolicy.usesSectionShell(isRegularWidth: isRegularWidth)
     }
 
     var body: some View {
         @Bindable var bindableScene = scene
 
         Group {
-            if isCompactPhone {
+            if !isRegularWidth {
                 NavigationStack(path: $compactPath) {
                     WorkspaceSessionSidebarView(
                         preferredCompactColumn: $preferredCompactColumn,
@@ -451,7 +462,7 @@ private struct ChatWorkbenchView: View {
                         preferredCompactColumn: $preferredCompactColumn,
                         onOpenCompactSession: nil
                     )
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                    .hcSafeAreaBar(edge: .bottom, spacing: 0) {
                         if HCShellChromePolicy.showsSidebarSectionBar(
                             usesSectionShell: usesSectionShell, hidesChatTabBar: hidesTabBar
                         ) { HCSectionBar() }
@@ -491,8 +502,8 @@ private struct ChatWorkbenchView: View {
             consumePendingOpenChatDetail()
             // Rebuilt after a size-class change (e.g. the Mac window narrowed): the regular
             // inspector column has no compact counterpart, so don't reopen it as a sheet.
-            if isCompactPhone, scene.inspectorPresented { scene.inspectorPresented = false }
-            if isCompactPhone, scene.chatInboxPresented {
+            if !isRegularWidth, scene.inspectorPresented { scene.inspectorPresented = false }
+            if !isRegularWidth, scene.chatInboxPresented {
                 compactPath = HCAdaptiveNavigationPolicy.compactChatPath(compactPath, inboxPresented: true)
             }
         }
@@ -500,13 +511,13 @@ private struct ChatWorkbenchView: View {
             seedInitialCompactRouteIfNeeded()
         }
         .onChange(of: scene.chatInboxPresented) { _, presented in
-            guard isCompactPhone else { return }
+            guard !isRegularWidth else { return }
             let next = HCAdaptiveNavigationPolicy.compactChatPath(compactPath, inboxPresented: presented)
             if next != compactPath { compactPath = next }
         }
         .onChange(of: compactPath) { _, path in
             // 用户从收件箱返回（系统返回按钮或侧滑）时同步收起状态。
-            guard isCompactPhone else { return }
+            guard !isRegularWidth else { return }
             let presented = HCAdaptiveNavigationPolicy.inboxPresented(
                 afterCompactPathChange: path,
                 currentlyPresented: scene.chatInboxPresented
@@ -524,7 +535,7 @@ private struct ChatWorkbenchView: View {
         #if canImport(UIKit)
         // Observe outside the conditional so the previous context survives a fold.
         .onChange(of: splitContext, initial: true) { old, new in
-            if !isCompactPhone, let update = HCDuoAdaptiveLayoutPolicy.splitVisibilityUpdate(
+            if isRegularWidth, let update = HCDuoAdaptiveLayoutPolicy.splitVisibilityUpdate(
                 from: old, to: new, hasConfiguredVisibility: scene.hasConfiguredChatSplitVisibility
             ) {
                 let firstSeed = !scene.hasConfiguredChatSplitVisibility
@@ -534,10 +545,10 @@ private struct ChatWorkbenchView: View {
                 }
             }
         }
-        .onChange(of: isCompactPhone) { wasCompact, compact in
+        .onChange(of: isRegularWidth) { wasRegular, regular in
             let next = HCAdaptiveNavigationPolicy.transitionChatPresentation(
-                fromRegular: !wasCompact,
-                toRegular: !compact,
+                fromRegular: wasRegular,
+                toRegular: regular,
                 compactPath: compactPath,
                 activeRoute: activeRoute,
                 inboxPresented: scene.chatInboxPresented,
@@ -565,7 +576,7 @@ private struct ChatWorkbenchView: View {
     }
 
     private func seedInitialCompactRouteIfNeeded() {
-        guard isCompactPhone, !didSeedInitialCompactRoute else { return }
+        guard !isRegularWidth, !didSeedInitialCompactRoute else { return }
         guard let wsJid = scene.selectedWorkspaceJid, let sid = scene.selectedSessionId else { return }
         didSeedInitialCompactRoute = true
         if compactPath.isEmpty {
@@ -574,7 +585,7 @@ private struct ChatWorkbenchView: View {
     }
 
     private func pushActiveSessionInCompact() {
-        guard isCompactPhone,
+        guard !isRegularWidth,
               let wsJid = scene.selectedWorkspaceJid,
               let sid = scene.selectedSessionId else { return }
         didSeedInitialCompactRoute = true

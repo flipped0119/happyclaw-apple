@@ -11,26 +11,43 @@ struct DuoAdaptiveLayoutTests {
     typealias Context = Layout.SplitContext
 
     @Test func phoneDuoAndPadWindows() {
-        let windows: [(CGFloat, CGFloat, Bool, Bool, HCDuoWindowPosture)] = [
-            (393, 852, false, false, .compact),     // iPhone portrait
-            (932, 430, true, false, .wideRegular), // Pro Max landscape
-            (360, 780, false, false, .compact),     // folded
-            (720, 810, true, false, .tallRegular),
-            (810, 720, true, false, .wideRegular),
-            (720, 720, true, false, .wideRegular),
-            (834, 1194, true, true, .wideRegular),
-            (1194, 834, true, true, .wideRegular),
-            (375, 1024, false, true, .compact),
-            (900, 650, true, true, .wideRegular)
+        let windows: [(CGFloat, CGFloat, Bool, HCDuoWindowPosture)] = [
+            (393, 852, false, .compact),     // iPhone portrait
+            (932, 430, true, .wideRegular),  // Pro Max landscape
+            (360, 780, false, .compact),     // folded Duo
+            (720, 810, true, .tallRegular),  // unfolded Duo portrait
+            (810, 720, true, .wideRegular),  // unfolded Duo landscape
+            (720, 720, true, .wideRegular),  // square regular window
+            (834, 1194, true, .tallRegular), // iPad 11" portrait (tall regular)
+            (1194, 834, true, .wideRegular), // iPad 11" landscape
+            (375, 1024, false, .compact),    // iPad Slide Over / 1/3 split
+            (900, 650, true, .wideRegular),  // iPad Stage Manager wide
+            (680, 1024, true, .tallRegular), // iPad Stage Manager tall regular
         ]
-        for (width, height, regular, pad, expected) in windows {
+        for (width, height, regular, expected) in windows {
             #expect(Layout.posture(
-                width: width, height: height, isRegularWidth: regular, isPadIdiom: pad
+                width: width, height: height, isRegularWidth: regular
             ) == expected)
             #expect(Layout.quantizedPosture(
-                size: CGSize(width: width, height: height), isRegularWidth: regular, isPadIdiom: pad
+                size: CGSize(width: width, height: height), isRegularWidth: regular
             ) == expected)
         }
+    }
+
+    @Test func iPadStageManagerTallRegularWindowAdaptsLikeUnfoldedDuo() {
+        // Tall regular Stage Manager window (e.g. 680×1024 or 740×980): classifies as `.tallRegular`,
+        // collapses sidebar when a chat is active, and applies dead-band hysteresis near square.
+        let tallStage = CGSize(width: 680, height: 1024)
+        let posture = Layout.quantizedPosture(size: tallStage, isRegularWidth: true)
+        #expect(posture == .tallRegular)
+        #expect(Layout.preferredSplitColumnVisibility(posture: posture, hasActiveSession: true) == .detailOnly)
+        #expect(Layout.preferredSplitColumnVisibility(posture: posture, hasActiveSession: false) == .all)
+
+        // Resizing near square from tall keeps `.tallRegular` until width clears height by >= 16pt.
+        let nearSquare = CGSize(width: 810, height: 800)
+        #expect(Layout.quantizedPosture(size: nearSquare, isRegularWidth: true, previous: .tallRegular) == .tallRegular)
+        let clearlyWide = CGSize(width: 820, height: 800)
+        #expect(Layout.quantizedPosture(size: clearlyWide, isRegularWidth: true, previous: .tallRegular) == .wideRegular)
     }
 
     @Test func invalidGeometryAndCompactWidthOverrideHistory() {
@@ -40,16 +57,16 @@ struct DuoAdaptiveLayoutTests {
         ]
         for size in sizes {
             #expect(Layout.quantizedPosture(
-                size: size, isRegularWidth: true, isPadIdiom: false, previous: .wideRegular
+                size: size, isRegularWidth: true, previous: .wideRegular
             ) == .compact)
-            #expect(!Layout.wideWindowConflict(size: size, isPadIdiom: false))
+            #expect(!Layout.wideWindowConflict(size: size))
         }
         let square = CGSize(width: 720, height: 721)
         #expect(Layout.quantizedPosture(
-            size: square, isRegularWidth: false, isPadIdiom: false, previous: .tallRegular
+            size: square, isRegularWidth: false, previous: .tallRegular
         ) == .compact)
         #expect(Layout.quantizedPosture(
-            size: square, isRegularWidth: true, isPadIdiom: true, previous: .tallRegular
+            size: square, isRegularWidth: true, previous: .wideRegular
         ) == .wideRegular)
     }
 
@@ -57,7 +74,7 @@ struct DuoAdaptiveLayoutTests {
         var last = HCDuoWindowPosture.compact
         func resize(_ width: CGFloat) -> HCDuoWindowPosture {
             Layout.quantizedPosture(
-                size: CGSize(width: width, height: 720), isRegularWidth: true, isPadIdiom: false, previous: last
+                size: CGSize(width: width, height: 720), isRegularWidth: true, previous: last
             )
         }
         last = resize(719.9)
@@ -89,23 +106,23 @@ struct DuoAdaptiveLayoutTests {
         #expect(HCShellChromePolicy.showsSidebarSectionBar(usesSectionShell: true, hidesChatTabBar: false))
     }
 
-    @Test func wideConflictOnlyForConstrainedPhoneWindows() {
+    @Test func wideConflictRespondsPurelyToWindowGeometry() {
         let low = CGSize(width: 932, height: 430)
         let narrow = CGSize(width: 620, height: 540)
         for size in [low, narrow] {
-            let conflict = Layout.wideWindowConflict(size: size, isPadIdiom: false)
+            let conflict = Layout.wideWindowConflict(size: size)
             #expect(conflict)
             #expect(Layout.hidesBottomTabBarInChat(
                 posture: .wideRegular, hasActiveSession: true, wideWindowConflict: conflict
             ))
-            #expect(!Layout.wideWindowConflict(size: size, isPadIdiom: true))
         }
         #expect(Layout.wideWindowConflict(
-            size: CGSize(width: 932, height: 440.1), isPadIdiom: false, previous: true
+            size: CGSize(width: 932, height: 440.1), previous: true
         ))
         #expect(!Layout.wideWindowConflict(
-            size: CGSize(width: 810, height: 720), isPadIdiom: false, previous: true
+            size: CGSize(width: 810, height: 720), previous: true
         ))
+        #expect(!Layout.wideWindowConflict(size: CGSize(width: 1194, height: 834)))
     }
 
     @Test func splitDefaultsAndManualOverrides() {

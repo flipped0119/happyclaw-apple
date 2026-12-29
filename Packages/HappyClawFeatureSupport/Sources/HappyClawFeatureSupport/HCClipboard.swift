@@ -9,6 +9,7 @@ public extension HCClipboard {
     /// foreground (another app may have copied an image meanwhile).
     static let imageAvailabilityTriggers: [Notification.Name] = [
         UIPasteboard.changedNotification,
+        UIScene.didActivateNotification,
         UIApplication.didBecomeActiveNotification,
     ]
 }

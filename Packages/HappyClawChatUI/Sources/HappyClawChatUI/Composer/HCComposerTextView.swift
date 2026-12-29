@@ -508,17 +508,36 @@ public final class HCComposerUITextView: UITextView {
 
 #if canImport(UIKit)
 extension HCKeyboardFramePolicy {
-    /// Reads `keyboardFrameEnd` against the key window (screen coordinates on iOS 16+).
+    /// Source-compatible overload that reads `keyboardFrameEnd` against the active key window.
+    /// Prefer `coversComposer(_:in:)` whenever a local window anchor is available.
     @MainActor
     public static func coversComposer(_ note: Notification) -> Bool {
+        coversComposer(note, in: nil)
+    }
+
+    /// Reads `keyboardFrameEnd` against the provided window (falling back to the active foreground
+    /// key window only when `window` is nil), converting from `(note.object as? UIScreen)?.coordinateSpace`
+    /// instead of reading the window's screen directly.
+    @MainActor
+    public static func coversComposer(_ note: Notification, in window: UIWindow?) -> Bool {
         guard let endFrame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
-              let window = UIApplication.shared.connectedScenes
-                  .compactMap({ $0 as? UIWindowScene })
-                  .flatMap(\.windows)
-                  .first(where: \.isKeyWindow)
+              let targetWindow = window ?? activeKeyWindow()
         else { return false }
-        let inWindow = window.convert(endFrame, from: window.screen.coordinateSpace)
-        return coversComposer(endFrame: inWindow, windowBounds: window.bounds)
+        let inWindow: CGRect
+        if let screen = note.object as? UIScreen {
+            inWindow = targetWindow.convert(endFrame, from: screen.coordinateSpace)
+        } else {
+            inWindow = targetWindow.convert(endFrame, from: nil as UIWindow?)
+        }
+        return coversComposer(endFrame: inWindow, windowBounds: targetWindow.bounds)
+    }
+
+    @MainActor
+    private static func activeKeyWindow() -> UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let preferred = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        return preferred?.windows.first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow)
     }
 }
 #endif

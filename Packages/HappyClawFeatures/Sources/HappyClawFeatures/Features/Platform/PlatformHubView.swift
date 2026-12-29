@@ -14,11 +14,11 @@ struct PlatformHubView: View {
     #endif
     @State private var searchText = ""
 
-    private var isCompact: Bool {
+    private var isRegularWidth: Bool {
         #if os(iOS)
-        return horizontalSizeClass == .compact
+        horizontalSizeClass == .regular
         #else
-        return false
+        true
         #endif
     }
 
@@ -26,7 +26,7 @@ struct PlatformHubView: View {
         @Bindable var bindableScene = scene
 
         Group {
-            if isCompact {
+            if !isRegularWidth {
                 NavigationStack(path: $bindableScene.platformPath) {
                     hubCompactList
                         .navigationDestination(for: PlatformDestination.self) { destination in
