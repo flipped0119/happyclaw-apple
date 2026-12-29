@@ -47,6 +47,46 @@ struct AppLockGracePeriodTests {
         return (lock, storage)
     }
 
+    @Test(arguments: [true, false])
+    func lastWindowLeavesBeforeQueuedPromptRuns(disconnect: Bool) async throws {
+        let defaults = try #require(TestDefaults.suite(named: "queued-prompt-\(UUID())"))
+        let storage = UserDefaultsBackedAppLockStore(defaults: defaults)
+        try storage.save(HCAppLockState(enabled: true, delaySeconds: 60))
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let lock = AppLockCoordinator(userDefaults: defaults, lockStateStore: storage, authenticator: { _ in
+            calls.withLock { $0 += 1 }
+            return .succeeded
+        })
+        let scene = UUID()
+        lock.sceneDidChangePhase(scene, to: .active)
+        lock.requestAutoUnlock()
+        let queued = try #require(lock.autoUnlockTask)
+        if disconnect { lock.sceneDidDisconnect(scene) }
+        else { lock.sceneDidChangePhase(scene, to: .background) }
+        await queued.value
+        #expect(queued.isCancelled)
+        #expect(calls.withLock { $0 } == 0)
+        #expect(lock.isLocked)
+        #expect(lock.autoPromptPending)
+        #expect(lock.refreshForExternalEntry())
+        lock.requestAutoUnlock()
+        #expect(lock.autoUnlockTask == nil)
+
+        lock.sceneDidChangePhase(scene, to: .active)
+        lock.requestAutoUnlock()
+        let inactive = try #require(lock.autoUnlockTask)
+        lock.sceneDidChangePhase(scene, to: .inactive)
+        await inactive.value
+        #expect(calls.withLock { $0 } == 0)
+        #expect(lock.autoPromptPending)
+        lock.sceneDidChangePhase(scene, to: .active)
+        lock.requestAutoUnlock()
+        let retry = try #require(lock.autoUnlockTask)
+        await retry.value
+        #expect(calls.withLock { $0 } == 1)
+        #expect(!lock.isLocked)
+    }
+
     enum Departure: CaseIterable, Sendable { case disconnect, background, backgroundThenInactive }
 
     @Test(arguments: Departure.allCases, [0, 20, 61])

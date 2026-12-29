@@ -15,6 +15,8 @@ private final class GraceURLProtocol: URLProtocol, @unchecked Sendable {
         let respond: () -> Void
     }
 
+    enum Fixture: Sendable { case standard, paged, savedSession, pinSuccess, pinFailure, modelFailure }
+    static let fixture = OSAllocatedUnfairLock(initialState: Fixture.standard)
     static let requests = OSAllocatedUnfairLock(initialState: [String]())
     static let pendingWrite = OSAllocatedUnfairLock<AsyncStream<PendingWrite>.Continuation?>(initialState: nil)
     static let pendingRead = OSAllocatedUnfairLock<AsyncStream<PendingWrite>.Continuation?>(initialState: nil)
@@ -27,6 +29,11 @@ private final class GraceURLProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         Self.requests.withLock { $0.append(request.url?.path ?? "") }
+        // The saved-selection test pauses the backfill, not the initial workspace list.
+        if request.url?.lastPathComponent == "groups", Self.fixture.withLock({ $0 == .savedSession }) {
+            respond()
+            return
+        }
         let queue = request.httpMethod == "GET" ? Self.pendingRead : Self.pendingWrite
         let gate = queue.withLock { pending in
             defer { pending = nil }
@@ -42,7 +49,11 @@ private final class GraceURLProtocol: URLProtocol, @unchecked Sendable {
 
     func respond() {
         let reply = Self.interruptReply.withLock { $0 }
-        let status = request.url?.lastPathComponent == "interrupt" && reply == .failure ? 400 : 200
+        let fixture = Self.fixture.withLock { $0 }
+        let failed = (request.url?.lastPathComponent == "interrupt" && reply == .failure)
+            || (request.httpMethod == "PATCH" && fixture == .pinFailure)
+            || (request.url?.lastPathComponent == "model-selection" && fixture == .modelFailure)
+        let status = failed ? 400 : 200
         guard let url = request.url,
               let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
                                              headerFields: ["Content-Type": "application/json"]) else {
@@ -51,6 +62,21 @@ private final class GraceURLProtocol: URLProtocol, @unchecked Sendable {
         }
         let body: String
         switch url.lastPathComponent {
+        case "groups" where fixture == .savedSession:
+            body = #"""
+            {"groups":{"home":{"name":"Home","folder":"home","is_my_home":true}},
+             "sessions_by_group":{"home":[{"id":"first","name":"First"}]},
+             "sessions_page_by_group":{"home":{"limit":1,"total":2,"hasMore":true}}}
+            """#
+        case "agents" where fixture == .paged || fixture == .savedSession:
+            let offset = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "offset" }?.value
+            body = offset == "1"
+                ? #"{"sessions":[{"id":"saved","name":"Saved"}],"total":2,"hasMore":false}"#
+                : #"{"sessions":[{"id":"first","name":"First"}],"total":2,"hasMore":true}"#
+        case "running" where request.httpMethod == "PATCH" && fixture == .pinSuccess:
+            body = #"{"success":true,"pinned_at":"2001-01-01T00:00:00Z"}"#
+        case "running" where fixture == .pinFailure:
+            body = #"{"error":"pin failed"}"#
         case "interrupt":
             body = reply == .idle ? #"{"success":true,"interrupted":false}"# : #"{"success":true,"interrupted":true}"#
         case "messages": body = #"{"messages":[],"hasMore":false}"#
@@ -73,6 +99,7 @@ struct MacAppLockGraceGuardTests {
         _ test: @MainActor (AppStore, AppLockCoordinator, MacMenuBarActionController, (Int) -> Void) async throws -> Void
     ) async throws {
         GraceURLProtocol.requests.withLock { $0.removeAll() }
+        defer { GraceURLProtocol.fixture.withLock { $0 = .standard } }
         let defaults = try #require(TestDefaults.suite(named: "menu-lock-\(UUID())"))
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [GraceURLProtocol.self]
@@ -139,6 +166,147 @@ struct MacAppLockGraceGuardTests {
         }
         #expect(received)
         return await completion.value
+    }
+
+    @Test func externalPagingStopsBeforeSecondRequest() async throws {
+        try await withMenu { store, lock, _, advance in
+            GraceURLProtocol.fixture.withLock { $0 = .paged }
+            await withSuspendedResponse(read: true) {
+                WindowCommandActionDispatcher.runAsync(store: store) {
+                    await store.refreshSessions(workspaceJid: "home")
+                }
+            } beforeResponse: { pending in
+                #expect(pending.path == "/api/groups/home/agents")
+                advance(60)
+            }
+            #expect(lock.isLocked)
+            #expect(GraceURLProtocol.paths == ["/api/groups/home/agents"])
+            #expect(store.sessionsByWorkspace["home"] == nil)
+            #expect(store.chatError == nil)
+
+            // Same first page requires a second request for ordinary background sync.
+            await store.refreshSessions(workspaceJid: "home")
+            #expect(GraceURLProtocol.paths.count == 3)
+            #expect(store.sessionsByWorkspace["home"]?.count == 2)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func savedSessionBackfillStopsBeforeSelectionAndHydration(windowed: Bool) async throws {
+        try await withMenu { standalone, lock, _, advance in
+            GraceURLProtocol.fixture.withLock { $0 = .savedSession }
+            let defaults = standalone.userDefaults
+            defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
+            let environment = AppEnvironment(
+                keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
+                httpTransport: standalone.transports.http, autoRestore: false, enableWebSocket: false,
+                registerAsActive: false, wireSystemServices: false
+            )
+            let store: AppStore
+            let scene: SceneSession?
+            if windowed {
+                environment.appLockSecurityRegistration = AppLockSecurityBridge.attach(
+                    environment: environment, appLock: lock, extensionStoreProvider: { nil }, publishSnapshot: { _, _ in }
+                )
+                store = environment.replaceSession(serverURL: "https://menu.example.com", username: "tester").next.store
+                store.connectionState = .connected(demo: false)
+                store.apiClient = standalone.apiClient
+                scene = environment.makeSceneSession()
+            } else {
+                store = standalone
+                scene = nil
+            }
+            defer { environment.uninstallAppLockSecurityBridge() }
+            store.selectedWorkspaceJid = nil
+            store.selectedSessionId = nil
+            let workspaceKey = store.scopedDefaultsKey(AppStore.lastWorkspaceDefaultsKey)
+            let sessionKey = store.scopedDefaultsKey(AppStore.lastSessionDefaultsKey)
+            defaults.set("home", forKey: workspaceKey)
+            defaults.set("saved", forKey: sessionKey)
+            let menu = MacMenuBarActionController(store: store, scene: scene)
+            await withSuspendedResponse(read: true) {
+                Task { await menu.perform(.refresh) {} }
+            } beforeResponse: { pending in
+                #expect(pending.path == "/api/groups/home/agents")
+                #expect(store.sessionsByWorkspace["home"]?.map(\.id) == ["first"])
+                advance(60)
+            }
+            #expect(lock.isLocked)
+            #expect(scene?.selectedWorkspaceJid == nil)
+            #expect(scene?.selectedSessionId == nil)
+            #expect(store.selectedWorkspaceJid == nil)
+            #expect(store.selectedSessionId == nil)
+            #expect(defaults.string(forKey: workspaceKey) == "home")
+            #expect(defaults.string(forKey: sessionKey) == "saved")
+            #expect(store.sessionsByWorkspace["home"]?.map(\.id) == ["first"])
+            #expect(GraceURLProtocol.paths == ["/api/groups", "/api/groups/home/agents"])
+        }
+    }
+
+    @Test func lockedModelResponseDoesNotLaunchWorkspaceFallback() async throws {
+        try await withMenu { store, lock, _, advance in
+            GraceURLProtocol.fixture.withLock { $0 = .modelFailure }
+            await withSuspendedResponse(read: true) {
+                WindowCommandActionDispatcher.runAsync(store: store) {
+                    await store.loadActiveModelSelection(force: true, workspaceJid: "home", sessionId: "running")
+                }
+            } beforeResponse: { pending in
+                #expect(pending.path == "/api/groups/home/model-selection")
+                advance(60)
+            }
+            #expect(lock.isLocked)
+            #expect(store.modelSelectionError == nil)
+            #expect(GraceURLProtocol.paths == ["/api/groups/home/model-selection"])
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func lockedPinCompletionSuppressesUIAndOnlyRollsBackFailure(fails: Bool) async throws {
+        try await withMenu { store, lock, _, advance in
+            GraceURLProtocol.fixture.withLock { $0 = fails ? .pinFailure : .pinSuccess }
+            let session = SessionInfo(id: "running", name: "Private title", createdAt: "2026-01-01T00:00:00Z")
+            let key = SessionAddress.runtimeJid(workspaceJid: "home", sessionId: session.id)
+            store.sessionsByWorkspace["home"] = [session]
+            var optimistic: SyncedSessionPin?
+            await withSuspendedResponse(read: false) {
+                WindowCommandActionDispatcher.runAsync(store: store) {
+                    await store.togglePinSession(workspaceJid: "home", session: session)
+                }
+            } beforeResponse: { pending in
+                #expect(pending.method == "PATCH")
+                #expect(pending.path == "/api/groups/home/sessions/running")
+                optimistic = store.pinnedSessionsByKey[key]
+                #expect(optimistic?.pinned == true)
+                advance(60)
+            }
+            #expect(lock.isLocked)
+            #expect(store.platformToast == nil)
+            #expect(store.chatError == nil)
+            #expect(GraceURLProtocol.paths.count == 1)
+            if fails {
+                #expect(store.sessionsByWorkspace["home"]?.first?.isPinned == false)
+                #expect(store.pinnedSessionsByKey[key]?.pinned == false)
+            } else {
+                #expect(store.sessionsByWorkspace["home"]?.first?.pinnedAt == optimistic?.pinnedAt)
+                #expect(store.pinnedSessionsByKey[key] == optimistic)
+            }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func directPinRejectsLockedOrExpiredEntry(alreadyLocked: Bool) async throws {
+        try await withMenu { store, lock, _, advance in
+            let session = SessionInfo(id: "running", name: "Private title", createdAt: "2026-01-01T00:00:00Z")
+            store.sessionsByWorkspace["home"] = [session]
+            if alreadyLocked { lock.lockIfEnabled() } else { advance(60) }
+            await store.togglePinSession(workspaceJid: "home", session: session)
+            #expect(lock.isLocked)
+            #expect(store.sessionsByWorkspace["home"] == [session])
+            #expect(store.pinnedSessionsByKey.isEmpty)
+            #expect(store.chatError == nil)
+            #expect(store.platformToast == nil)
+            #expect(GraceURLProtocol.paths.isEmpty)
+        }
     }
 
     @Test(arguments: GraceInterruptReply.allCases)

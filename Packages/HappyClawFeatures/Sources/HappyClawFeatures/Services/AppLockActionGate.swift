@@ -16,6 +16,22 @@ enum AppLockActionGate {
         scope.isActive && (!enforce || allows(store))
     }
 
+    /// Capture the originating account scope and task-local policy, but read the lock live.
+    static func continuationCheck(for store: AppStore) -> @MainActor @Sendable () -> Bool {
+        let scope = store.taskScope, enforce = enforcesExternalContinuationLock
+        return { [weak store] in
+            guard let store else { return false }
+            return allowsContinuation(store, scope: scope, enforce: enforce)
+        }
+    }
+
+    /// Background paging stays off the main actor. External paging checks every request.
+    static func pageCheck(for store: AppStore) -> (@Sendable () async -> Bool)? {
+        guard enforcesExternalContinuationLock else { return nil }
+        let check = continuationCheck(for: store)
+        return { await check() }
+    }
+
     static func coordinator(for store: AppStore, appLock: AppLockCoordinator? = nil) -> AppLockCoordinator {
         appLock ?? store.appEnvironment?.appLockSecurityRegistration?.coordinator
             ?? AppLockSecurityBridge.attachedCoordinator(for: store) ?? .shared

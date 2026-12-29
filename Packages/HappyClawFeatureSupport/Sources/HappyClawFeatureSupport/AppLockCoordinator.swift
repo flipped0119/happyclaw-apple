@@ -90,7 +90,7 @@ public final class AppLockCoordinator {
     /// do not issue redundant Keychain writes on the main thread when nothing changed.
     @ObservationIgnored private var lastPersistedState: HCAppLockState?
     @ObservationIgnored private var scenePhases: [UUID: ScenePhase] = [:]
-    @ObservationIgnored private var autoUnlockTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var autoUnlockTask: Task<Void, Never>?
     @ObservationIgnored var unlockDeparture: (instant: ContinuousClock.Instant, wall: Date)?
     @ObservationIgnored var backgroundedAt: ContinuousClock.Instant?
     @ObservationIgnored let graceWait: GraceWait
@@ -191,7 +191,11 @@ public final class AppLockCoordinator {
         }
     }
 
-    deinit { graceTask?.cancel() }
+    deinit {
+        autoUnlockTask?.cancel()
+        autoUnlockTask = nil
+        graceTask?.cancel()
+    }
 
     public func lockIfEnabled() {
         guard isEnabled else { return }
@@ -423,7 +427,7 @@ public final class AppLockCoordinator {
             lastError = nil
             defer {
                 isUnlocking = false
-                resumeAutoUnlockIfNeeded()
+                requestAutoUnlock()
             }
             let (outcome, context) = await contextAuthenticator("验证身份以延长 HappyClaw 应用锁的等待时间")
             switch outcome {
@@ -541,6 +545,8 @@ public final class AppLockCoordinator {
     }
 
     private func appDidEnterBackground() {
+        autoUnlockTask?.cancel()
+        autoUnlockTask = nil
         if isLocked, isUnlocking, unlockDeparture == nil { unlockDeparture = (now(), wallNow()) }
         if lockDelay == .immediate {
             lockIfEnabled()
@@ -686,20 +692,16 @@ public final class AppLockCoordinator {
         return result
     }
 
-    /// The app may have locked while another authentication held `isUnlocking` (it went to the
-    /// background in the middle of it); the overlay's request was turned away then, and the scene
-    /// phase will not change again to repeat it. Ask now, if a window is frontmost.
-    private func resumeAutoUnlockIfNeeded() {
-        guard scenePhases.values.contains(.active) else { return }
-        requestAutoUnlock()
-    }
-
-    /// Starts the overlay's automatic attempt in a task the coordinator owns (see `autoUnlockTask`).
+    /// A window may leave between scheduling the overlay prompt and running it.
     public func requestAutoUnlock() {
-        guard autoPromptPending, isLocked, !isUnlocking, autoUnlockTask == nil else { return }
+        guard !Task.isCancelled, scenePhases.values.contains(.active), autoPromptPending,
+              isLocked, !isUnlocking, autoUnlockTask == nil else { return }
         autoUnlockTask = Task { [weak self] in
-            await self?.autoUnlockIfPending()
-            self?.autoUnlockTask = nil
+            guard !Task.isCancelled, let self else { return }
+            // Background cancellation may already have made room for a newer task.
+            defer { if !Task.isCancelled { self.autoUnlockTask = nil } }
+            guard self.scenePhases.values.contains(.active) else { return }
+            await self.autoUnlockIfPending()
         }
     }
 

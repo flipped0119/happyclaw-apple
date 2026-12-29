@@ -18,14 +18,14 @@ extension AppStore {
     nonisolated static func fetchSessionWindow(
         client: HappyClawAPIClient,
         workspaceJid: String,
-        minimumCount: Int = SessionListPaging.pageSize
+        minimumCount: Int = SessionListPaging.pageSize, canContinue: (@Sendable () async -> Bool)? = nil
     ) async throws -> (sessions: [SessionInfo], state: SessionPageState?, isAuthoritative: Bool) {
-        try await SessionPagingCoordinator.fetchSessionWindow(client: client, workspaceJid: workspaceJid, minimumCount: minimumCount)
+        try await SessionPagingCoordinator.fetchSessionWindow(client: client, workspaceJid: workspaceJid, minimumCount: minimumCount, canContinue: canContinue)
     }
 
     @inline(never)
-    nonisolated static func fetchSessionWindowResult(client: HappyClawAPIClient, workspaceJid: String, minimumCount: Int, agentStatusRevision: Int = 0, headSequence: Int? = nil, fetchToken: UUID? = nil, routerSessionMutationRevision: UInt64? = nil) async -> SessionWindowFetchResult {
-        await SessionPagingCoordinator.fetchSessionWindowResult(client: client, workspaceJid: workspaceJid, minimumCount: minimumCount, agentStatusRevision: agentStatusRevision, headSequence: headSequence, fetchToken: fetchToken, routerSessionMutationRevision: routerSessionMutationRevision)
+    nonisolated static func fetchSessionWindowResult(client: HappyClawAPIClient, workspaceJid: String, minimumCount: Int, agentStatusRevision: Int = 0, headSequence: Int? = nil, fetchToken: UUID? = nil, routerSessionMutationRevision: UInt64? = nil, canContinue: (@Sendable () async -> Bool)? = nil) async -> SessionWindowFetchResult {
+        await SessionPagingCoordinator.fetchSessionWindowResult(client: client, workspaceJid: workspaceJid, minimumCount: minimumCount, agentStatusRevision: agentStatusRevision, headSequence: headSequence, fetchToken: fetchToken, routerSessionMutationRevision: routerSessionMutationRevision, canContinue: canContinue)
     }
 
     func applySessionWindow(workspaceJid: String, sessions: [SessionInfo], state: SessionPageState?, sinceAgentStatusRevision: Int? = nil) {
