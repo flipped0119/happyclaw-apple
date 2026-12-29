@@ -102,8 +102,14 @@ final class HappyClawRegularChromeUITests: XCTestCase {
             XCTAssertTrue(app.buttons["chat-list-new-session"].isHittable, "\(tag)：新建对话直接在侧栏顶栏，不在溢出菜单里")
         }
 
-        let firstRow = app.collectionViews["sidebar-list"].cells.element(boundBy: 1)
-        if firstRow.waitForExistence(timeout: 4) { firstRow.tap() }
+        let sessionButton = app.collectionViews["sidebar-list"]
+            .buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-row-'")).firstMatch
+        if sessionButton.waitForExistence(timeout: 4) {
+            sessionButton.tap()
+        } else {
+            let fallbackRow = app.collectionViews["sidebar-list"].cells.element(boundBy: 1)
+            if fallbackRow.waitForExistence(timeout: 4) { fallbackRow.tap() }
+        }
         XCTAssertTrue(app.buttons["chat-files-button"].waitForExistence(timeout: 8), "\(tag)：应打开对话")
         snapshot("\(tag)-3-chat")
         checkRegularChrome(app, "\(tag) 对话")

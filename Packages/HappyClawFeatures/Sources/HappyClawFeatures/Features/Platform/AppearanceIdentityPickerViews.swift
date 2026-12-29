@@ -2,40 +2,52 @@ import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
+#if canImport(UIKit)
+import UIKit
+#endif
 
 struct AssistantIconPicker: View {
     @Environment(\.hcPalette) private var palette
     @Binding var selection: HCAssistantIconStyle
-    @ScaledMetric(relativeTo: .caption) private var minimumWidth: CGFloat = 84
+    @ScaledMetric(relativeTo: .caption) private var minimumWidth: CGFloat = 88
+    @State private var isUpdatingHomeScreenIcon = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("助手图标样式")
-                .font(.subheadline.weight(.medium))
+            HStack {
+                Text("应用与助手图标")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Text(selection.displayName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+            }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: minimumWidth), spacing: 8)], spacing: 8) {
                 ForEach(HCAssistantIconStyle.allCases) { style in
                     let selected = selection == style
-                    let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
                     Button {
                         guard !selected else { return }
                         HCHaptics.selection()
                         selection = style
+                        applyHomeScreenIconIfSupported(for: style)
                     } label: {
                         VStack(spacing: 6) {
-                            HCBrandMark(size: 32, styleOverride: style)
+                            HCBrandMark(size: 44, styleOverride: style)
                             Text(style.displayName)
                                 .font(.caption)
                                 .foregroundStyle(palette.textPrimary)
                                 .multilineTextAlignment(.center)
-                                .lineLimit(2, reservesSpace: true)
+                                .lineLimit(1)
                         }
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 10)
+                        .padding(.horizontal, 4)
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(selected ? palette.accent.opacity(0.07) : Color.clear, in: shape)
+                        .background(selected ? palette.accent.opacity(0.08) : Color.clear, in: shape)
                         .overlay {
                             shape.strokeBorder(
                                 selected ? palette.accent.opacity(0.55) : palette.border.opacity(0.6),
-                                lineWidth: 0.5
+                                lineWidth: selected ? 1.0 : 0.5
                             )
                         }
                         .overlay(alignment: .topTrailing) {
@@ -49,12 +61,31 @@ struct AssistantIconPicker: View {
                         .contentShape(shape)
                     }
                     .buttonStyle(.plain)
+                    .disabled(isUpdatingHomeScreenIcon)
                     .accessibilityLabel("助手图标：\(style.displayName)")
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
+            #if canImport(UIKit)
+            Text("选择「官方经典 / 曜石暗夜 / 暖陶土 / 星环双轨」将同步更新主屏幕应用图标")
+                .font(.caption2)
+                .foregroundStyle(palette.textMuted)
+            #endif
         }
         .padding(.vertical, 4)
+    }
+
+    private func applyHomeScreenIconIfSupported(for style: HCAssistantIconStyle) {
+        #if canImport(UIKit)
+        guard UIApplication.shared.supportsAlternateIcons else { return }
+        let targetName = style.alternateAppIconName
+        guard UIApplication.shared.alternateIconName != targetName else { return }
+        isUpdatingHomeScreenIcon = true
+        Task { @MainActor in
+            defer { isUpdatingHomeScreenIcon = false }
+            try? await UIApplication.shared.setAlternateIconName(targetName)
+        }
+        #endif
     }
 }
 

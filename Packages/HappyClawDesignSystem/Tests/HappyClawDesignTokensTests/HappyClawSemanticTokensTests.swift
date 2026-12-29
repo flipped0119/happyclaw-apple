@@ -103,9 +103,14 @@ struct HappyClawSemanticTokensTests {
         for color in HappyClawWorkspaceColor.light {
             #expect(HappyClawWorkspaceColor.glyph.contrastRatio(with: color) >= 4.5, "\(color.hex)")
         }
-        // Dark fills are lighter; the glyph is a single bold letter (large text, AA 3:1).
+        // Dark fills are lighter: readable as foreground text on every dark raised card (AA 4.5:1)
+        // while keeping the white initial glyph legible (AA large 3:1).
         for color in HappyClawWorkspaceColor.dark {
             #expect(HappyClawWorkspaceColor.glyph.contrastRatio(with: color) >= 3.0, "\(color.hex)")
+            for palette in HappyClawTokenPalette.allCases {
+                let darkCard = HappyClawColorTokens.resolve(palette: palette, isDark: true).groupedCard
+                #expect(color.contrastRatio(with: darkCard) >= 4.5, "\(color.hex) on \(palette.rawValue) dark card")
+            }
         }
     }
 

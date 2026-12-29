@@ -98,8 +98,8 @@ public enum HappyClawWorkspaceColor {
     ].map { RGBColorToken(hex: $0) }
 
     public static let dark: [RGBColorToken] = [
-        "#AB6146", "#5076A2", "#437D63", "#8161AD",
-        "#AB5076", "#387982", "#896F36", "#68717E",
+        "#D27D5C", "#6297D0", "#50A27E", "#A582DC",
+        "#D37699", "#46A0A7", "#AD8F4D", "#8A94A2",
     ].map { RGBColorToken(hex: $0) }
 
     public static let glyph = RGBColorToken(hex: "#FFFFFF")

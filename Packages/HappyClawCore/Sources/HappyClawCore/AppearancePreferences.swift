@@ -128,36 +128,46 @@ public enum HCBrandAccentPreset: String, Codable, Sendable, CaseIterable, Identi
     }
 }
 
-/// Curated vector assistant icon presets (Hermes & Persona inspired, plus the user-requested "奶娃" mascot).
+/// Curated high-resolution assistant & brand icon presets (raw values preserved for upgrade compatibility).
 public enum HCAssistantIconStyle: String, Codable, Sendable, CaseIterable, Identifiable {
     case classic
     case baby
-    case hermes
-    case persona
     case terminal
     case paw
+    case hermes
+    case persona
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
-        case .classic: return "经典星芒"
-        case .baby: return "奶娃"
-        case .hermes: return "Hermes 双环"
-        case .persona: return "Persona 光球"
-        case .terminal: return "终端极客"
-        case .paw: return "招财猫爪"
+        case .classic: return "官方经典"
+        case .baby: return "瓷白极简"
+        case .terminal: return "曜石暗夜"
+        case .paw: return "暖陶土"
+        case .hermes: return "星环双轨"
+        case .persona: return "液态光球"
         }
     }
 
     public var subtitle: String {
         switch self {
-        case .classic: return "HappyClaw 默认"
-        case .baby: return "萌系小奶娃"
-        case .hermes: return "极简双环星标"
-        case .persona: return "液态柔光球"
-        case .terminal: return "极客命令提示符"
-        case .paw: return "治愈软萌猫爪"
+        case .classic: return "HappyClaw 暖奶白"
+        case .baby: return "石墨雕纹 · 纯净瓷白"
+        case .terminal: return "深炭磨砂 · 暖铜徽标"
+        case .paw: return "丝绒陶土 · 象牙浮雕"
+        case .hermes: return "钛灰星轨 · 几何星芒"
+        case .persona: return "柔光缎面 · 立体球体"
+        }
+    }
+
+    /// Alternate iOS Home Screen icon set name (or `nil` for the primary liquid-glass icon).
+    public var alternateAppIconName: String? {
+        switch self {
+        case .terminal: return "AppIconObsidian"
+        case .paw: return "AppIconTerracotta"
+        case .hermes: return "AppIconAstral"
+        case .classic, .baby, .persona: return nil
         }
     }
 }
