@@ -203,10 +203,12 @@ public final class AppLockCoordinator {
         autoPromptPending = true
         lastError = nil
         persistLockState()
-        if !wasLocked {
-            recordSecurityIssues(persistSecurity(.lock, enabled: true, locked: true, context: nil))
-            notifyStateDidChange()
-        }
+        if !wasLocked { publishLockTransition() }
+    }
+
+    func publishLockTransition() {
+        recordSecurityIssues(persistSecurity(.lock, enabled: true, locked: true, context: nil))
+        notifyStateDidChange()
     }
 
     @discardableResult
@@ -256,11 +258,8 @@ public final class AppLockCoordinator {
     /// cannot silently disable App Lock or lengthen the grace period during a live session.
     /// Only writes back to Keychain when a deleted/tampered lock-state item must be restored.
     public func reconcilePersistedState() {
-        let previousDelay = lockDelay
-        defer {
-            if isLocked { endGracePeriod() }
-            else if previousDelay != lockDelay { scheduleGraceExpiration() }
-        }
+        let wasLocked = isLocked, previousDelay = lockDelay
+        defer { finishReconcile(wasLocked: wasLocked, previousDelay: previousDelay) }
         let loaded = lockStateStore.loadWithStatus()
         if let stored = loaded.state {
             let restore = !stored.enabled && !loaded.isConverged && !isEnabled
@@ -724,7 +723,7 @@ public final class AppLockCoordinator {
         let (outcome, context) = await contextAuthenticator("验证身份以解锁 HappyClaw")
         switch outcome {
         case .succeeded:
-            guard prepareGraceForUnlock(hasForegroundScene: hasForegroundScene) else { return }
+            guard prepareGraceForUnlock(hasActiveScene: scenePhases.values.contains(.active)) else { return }
             lastAuthenticatedContext = context
             lastActiveWallTime = unlockDeparture?.wall ?? wallNow()
             persistLockState(target: HCAppLockState(enabled: isEnabled, delaySeconds: lockDelay.rawValue,

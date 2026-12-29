@@ -6,6 +6,8 @@ import os
 import Testing
 @testable import HappyClawFeatures
 
+enum GraceInterruptReply: CaseIterable, Sendable { case interrupted, idle, failure }
+
 private final class GraceURLProtocol: URLProtocol, @unchecked Sendable {
     struct PendingWrite: @unchecked Sendable {
         let method: String?
@@ -15,6 +17,8 @@ private final class GraceURLProtocol: URLProtocol, @unchecked Sendable {
 
     static let requests = OSAllocatedUnfairLock(initialState: [String]())
     static let pendingWrite = OSAllocatedUnfairLock<AsyncStream<PendingWrite>.Continuation?>(initialState: nil)
+    static let pendingRead = OSAllocatedUnfairLock<AsyncStream<PendingWrite>.Continuation?>(initialState: nil)
+    static let interruptReply = OSAllocatedUnfairLock(initialState: GraceInterruptReply.interrupted)
     static var paths: [String] { requests.withLock { $0 } }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -23,7 +27,12 @@ private final class GraceURLProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         Self.requests.withLock { $0.append(request.url?.path ?? "") }
-        if request.httpMethod != "GET", let gate = Self.pendingWrite.withLock({ $0 }) {
+        let queue = request.httpMethod == "GET" ? Self.pendingRead : Self.pendingWrite
+        let gate = queue.withLock { pending in
+            defer { pending = nil }
+            return pending
+        }
+        if let gate {
             let pending = PendingWrite(method: request.httpMethod, path: request.url?.path, respond: { self.respond() })
             gate.yield(pending)
             return
@@ -32,15 +41,19 @@ private final class GraceURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     func respond() {
+        let reply = Self.interruptReply.withLock { $0 }
+        let status = request.url?.lastPathComponent == "interrupt" && reply == .failure ? 400 : 200
         guard let url = request.url,
-              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+              let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
                                              headerFields: ["Content-Type": "application/json"]) else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
         let body: String
         switch url.lastPathComponent {
-        case "interrupt": body = #"{"success":true,"interrupted":true}"#
+        case "interrupt":
+            body = reply == .idle ? #"{"success":true,"interrupted":false}"# : #"{"success":true,"interrupted":true}"#
+        case "messages": body = #"{"messages":[],"hasMore":false}"#
         case "groups": body = #"{"groups":{},"sessions_by_group":{}}"#
         case "sessions" where request.httpMethod == "POST":
             body = #"{"session":{"id":"created","name":"Created"}}"#
@@ -99,6 +112,191 @@ struct MacAppLockGraceGuardTests {
         }
         lock.removeSecurityBridgeObserver(token)
         #expect(AppLockSecurityBridge.attachedCoordinator(for: store) == nil)
+    }
+
+    /// Pause only the first matching request. Finish the stream even if the action exits
+    /// without making a request, so a regression fails the assertion instead of hanging.
+    private func withSuspendedResponse<Value: Sendable>(
+        read: Bool, start: @MainActor () -> Task<Value, Never>,
+        beforeResponse: @MainActor (GraceURLProtocol.PendingWrite) -> Void
+    ) async -> Value {
+        let gate = AsyncStream<GraceURLProtocol.PendingWrite>.makeStream()
+        let queue = read ? GraceURLProtocol.pendingRead : GraceURLProtocol.pendingWrite
+        queue.withLock { $0 = gate.continuation }
+        defer { queue.withLock { $0 = nil } }
+        let task = start()
+        let completion = Task {
+            defer { gate.continuation.finish() }
+            return await task.value
+        }
+        var received = false
+        for await pending in gate.stream {
+            queue.withLock { $0 = nil }
+            received = true
+            beforeResponse(pending)
+            pending.respond()
+            break
+        }
+        #expect(received)
+        return await completion.value
+    }
+
+    @Test(arguments: GraceInterruptReply.allCases)
+    func lockedInterruptResponseOnlyClearsStoppingMarker(_ reply: GraceInterruptReply) async throws {
+        try await withMenu { store, lock, _, _ in
+            let key = SessionAddress.runtimeJid(workspaceJid: "home", sessionId: "running")
+            var reducer = StreamTurnReducer()
+            reducer.start()
+            reducer.apply(StreamEventPayload(eventType: "text_delta", text: "pending"))
+            store.reducerBySessionKey[key] = reducer
+            store.runnerStates[key] = "running"
+            store.chatError = "unchanged"
+            GraceURLProtocol.interruptReply.withLock { $0 = reply }
+            defer { GraceURLProtocol.interruptReply.withLock { $0 = .interrupted } }
+            let interrupted = await withSuspendedResponse(read: false) {
+                Task { await store.interruptSession(workspaceJid: "home", sessionId: "running") }
+            } beforeResponse: { pending in
+                #expect(pending.method == "POST")
+                #expect(pending.path?.hasSuffix("/interrupt") == true)
+                #expect(store.stoppingSessionKeys.contains(key))
+                lock.lockIfEnabled()
+            }
+            #expect(!interrupted)
+            #expect(!store.stoppingSessionKeys.contains(key))
+            #expect(store.interruptFallbackTasks[key] == nil)
+            #expect(store.runnerStates[key] == "running")
+            #expect(store.reducerBySessionKey[key] == reducer)
+            #expect(store.chatError == "unchanged")
+            #expect(store.platformToast == nil)
+            #expect(GraceURLProtocol.paths.count == 1)
+        }
+    }
+
+    @Test func lockedFallbackClearsMarkerWithoutReconcilingOrFetching() async throws {
+        try await withMenu { store, lock, _, _ in
+            let key = SessionAddress.runtimeJid(workspaceJid: "home", sessionId: "running")
+            var reducer = StreamTurnReducer()
+            reducer.start()
+            reducer.apply(StreamEventPayload(eventType: "text_delta", text: "pending"))
+            reducer.apply(StreamEventPayload(eventType: "status", statusText: "interrupted"))
+            try #require(reducer.isInterrupted)
+            store.reducerBySessionKey[key] = reducer
+            store.stoppingSessionKeys.insert(key)
+            store.scheduleInterruptFallback(for: key, delay: .zero)
+            let fallback = try #require(store.interruptFallbackTasks[key])
+            lock.lockIfEnabled()
+            await fallback.value
+            #expect(!store.stoppingSessionKeys.contains(key))
+            #expect(store.interruptFallbackTasks[key] == nil)
+            #expect(store.reducerBySessionKey[key] == reducer)
+            #expect(store.messagesBySessionKey[key] == nil)
+            #expect(GraceURLProtocol.paths.isEmpty)
+        }
+    }
+
+    @Test func lockDuringFallbackFetchDiscardsMessagePage() async throws {
+        try await withMenu { store, lock, _, _ in
+            let key = SessionAddress.runtimeJid(workspaceJid: "home", sessionId: "running")
+            store.hasMoreMessagesBySessionKey[key] = true
+            store.stoppingSessionKeys.insert(key)
+            await withSuspendedResponse(read: true) {
+                store.scheduleInterruptFallback(for: key, delay: .zero)
+                let fallback = store.interruptFallbackTasks[key]
+                return Task<Void, Never> { if let fallback { await fallback.value } }
+            } beforeResponse: { pending in
+                #expect(pending.path == "/api/groups/home/messages")
+                lock.lockIfEnabled()
+            }
+            #expect(store.hasMoreMessagesBySessionKey[key] == true)
+            #expect(!store.stoppingSessionKeys.contains(key))
+            #expect(GraceURLProtocol.paths.count == 1)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func externalRefreshDiscardsLockedResponse(windowCommand: Bool) async throws {
+        try await withMenu { store, lock, menu, _ in
+            store.workspaces = [WorkspaceGroup(jid: "home", name: "Home", folder: "home")]
+            store.chatError = "unchanged"
+            await withSuspendedResponse(read: true) {
+                if windowCommand {
+                    return WindowCommandActionDispatcher.runAsync(store: store) { await store.refreshWorkspaces() }
+                }
+                return Task { await menu.perform(.refresh) {} }
+            } beforeResponse: { pending in
+                #expect(pending.method == "GET")
+                #expect(pending.path == "/api/groups")
+                lock.lockIfEnabled()
+            }
+            #expect(store.workspaces.map(\.jid) == ["home"])
+            #expect(store.selectedSessionId == "running")
+            #expect(store.chatError == "unchanged")
+            #expect(!store.isLoadingSessions)
+            #expect(GraceURLProtocol.paths == ["/api/groups"])
+        }
+    }
+
+    @Test func guardedSessionRefreshDiscardsLockedResponseButBackgroundSyncRemainsAvailable() async throws {
+        try await withMenu { store, lock, _, _ in
+            await withSuspendedResponse(read: true) {
+                Task { await store.renameSession(workspaceJid: "home", sessionId: "running", name: "New") }
+            } beforeResponse: { pending in
+                #expect(pending.path == "/api/groups/home/agents")
+                lock.lockIfEnabled()
+            }
+            #expect(store.sessionsByWorkspace["home"] == nil)
+            #expect(store.platformToast == nil)
+            #expect(!AppLockActionGate.enforcesExternalContinuationLock)
+            await store.refreshSessions(workspaceJid: "home")
+            #expect(store.sessionsByWorkspace["home"]?.first?.id == "created")
+        }
+    }
+
+    @Test func staleSyncCommandCannotChangeTab() async throws {
+        try await withMenu { store, lock, _, advance in
+            advance(60)
+            #expect(!lock.isLocked)
+            WindowCommandActionDispatcher.runSync(store: store) { store.selectedTab = .agents }
+            #expect(lock.isLocked)
+            #expect(store.selectedTab == .chat)
+            #expect(GraceURLProtocol.paths.isEmpty)
+        }
+    }
+
+    @Test func queuedCommandChecksGraceInsideTask() async throws {
+        try await withMenu { store, lock, _, advance in
+            let task = WindowCommandActionDispatcher.runAsync(store: store) {
+                store.selectedTab = .agents
+                await store.refreshWorkspaces()
+            }
+            advance(60)
+            #expect(!lock.isLocked)
+            await task.value
+            #expect(lock.isLocked)
+            #expect(store.selectedTab == .chat)
+            #expect(GraceURLProtocol.paths.isEmpty)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func commandsWithinGraceAndAfterUnlock(expireFirst: Bool) async throws {
+        try await withMenu { store, lock, _, advance in
+            advance(expireFirst ? 60 : 59)
+            if expireFirst {
+                try #require(lock.refreshForExternalEntry())
+                await lock.unlock()
+            }
+            WindowCommandActionDispatcher.runSync(store: store) { store.selectedTab = .agents }
+            #expect(store.selectedTab == .agents)
+            let command = WindowCommandActionDispatcher.runAsync(store: store) {
+                #expect(AppLockActionGate.enforcesExternalContinuationLock)
+                await store.refreshWorkspaces()
+            }
+            await command.value
+            #expect(!lock.isLocked)
+            #expect(GraceURLProtocol.paths.contains("/api/groups"))
+            #expect(!AppLockActionGate.enforcesExternalContinuationLock)
+        }
     }
 
     @Test func explicitAndEnvironmentLocksPrecedeStoreAttachment() throws {

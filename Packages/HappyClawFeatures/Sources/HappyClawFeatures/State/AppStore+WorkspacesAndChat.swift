@@ -10,9 +10,11 @@ extension AppStore {
     // MARK: - Workspaces & Chat
 
     public func refreshWorkspaces(afterCurrent: Bool = false) async {
-        let scope = taskScope
-        guard let client = apiClient else { return }
+        let scope = taskScope, enforceLock = AppLockActionGate.enforcesExternalContinuationLock
+        let canContinue: @MainActor @Sendable () -> Bool = { AppLockActionGate.allowsContinuation(self, scope: scope, enforce: enforceLock) }
+        guard canContinue(), let client = apiClient else { return }
         await refreshCoalescer.run(key: "workspaces", ttl: 5, force: true, afterCurrent: afterCurrent) {
+            guard canContinue() else { return false }
             let busyRequest = self.beginBusy(\.isLoadingSessions)
             defer { self.endBusy(\.isLoadingSessions, request: busyRequest, scope: scope) }
 
@@ -20,9 +22,9 @@ extension AppStore {
                 let bulkFetch = SessionPagingCoordinator.beginBulkSessionFetch(store: self), syncRev = self.activeEventRouter.beginSessionSyncRevision(), iconRevs = self.accountSession?.captureWorkspaceIconRevisions() ?? [:]
                 defer { SessionPagingCoordinator.endBulkSessionFetch(store: self, token: bulkFetch.token); self.activeEventRouter.endSessionSyncRevision(syncRev.token) }
                 let snapshot = try await client.fetchWorkspacesWithSessions(includeSessions: true, sessionsLimit: SessionListPaging.pageSize)
+                guard canContinue() else { return false }
                 let list = self.accountSession?.reconcileRefreshedWorkspaces(snapshot.workspaces, sinceIconRevisions: iconRevs) ?? snapshot.workspaces
                 let bundledSessions = snapshot.sessionsByWorkspace
-                guard scope.isActive else { return false }
                 self.workspaces = list
                 self.saveStateCacheIfChanged("workspaces", value: self.accountSession?.confirmedWorkspacesSnapshot(from: list) ?? list)
 
@@ -51,11 +53,12 @@ extension AppStore {
                     self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
                     self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: self.accountSession?.confirmedWorkspacesSnapshot(from: list) ?? list, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: syncRev.revision)
                 } else if let priorityJid {
+                    guard canContinue() else { return false }
                     do {
                         let fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: self, workspaceJid: priorityJid), prioSync = self.activeEventRouter.beginSessionSyncRevision()
                         defer { SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: priorityJid, token: fetch.token); self.activeEventRouter.endSessionSyncRevision(prioSync.token) }
                         let window = try await Self.fetchSessionWindow(client: client, workspaceJid: priorityJid, minimumCount: self.sessionRefreshTarget(in: priorityJid))
-                        guard scope.isActive else { return false }
+                        guard canContinue() else { return false }
                         if self.applyRefreshedSessionHead(workspaceJid: priorityJid, head: window.sessions, state: window.state, sinceAgentStatusRevision: fetch.revision, headSequence: fetch.headSequence, isAuthoritative: window.isAuthoritative) {
                             priorityLoaded = window.isAuthoritative; self.reconcileServerSessionPins(workspaceJid: priorityJid, sessions: SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: priorityJid, rawServerSessions: window.sessions, sinceAgentStatusRevision: fetch.revision))
                             self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
@@ -63,46 +66,46 @@ extension AppStore {
                             self.mirrorWorkspacesAndSessionsToEventRouter(workspaces: self.accountSession?.confirmedWorkspacesSnapshot() ?? self.workspaces, workspaceJid: priorityJid, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: prioSync.revision)
                         }
                     } catch {
-                        guard scope.isActive else { return false }
+                        guard canContinue() else { return false }
                         firstError = error.localizedDescription
                     }
                 }
 
-                // Reconcile & hydrate active window selection(s) immediately without clobbering
-                // SceneSession-persisted UserDefaults when managed by AppEnvironment.
+                // Let SceneSession own window selection and its persisted defaults.
                 var hydratedSessionKeys: Set<String> = []
                 let initialLoadedJids = bundledSessions.map { Set($0.keys).filter { !self.sessionPaging.degradedPagingWorkspaces.contains($0) } }
                     ?? (priorityLoaded ? Set([priorityJid].compactMap { $0 }) : [])
-                guard await SceneSession.reconcileSelectionAfterWorkspacesRefresh(
-                    store: self,
-                    priorityJid: priorityJid,
-                    savedWs: savedWs,
-                    loadedWorkspaceJids: initialLoadedJids,
-                    hydratedSessionKeys: &hydratedSessionKeys
-                ) else { return false }
+                guard canContinue(), await SceneSession.reconcileSelectionAfterWorkspacesRefresh(
+                    store: self, priorityJid: priorityJid, savedWs: savedWs,
+                    loadedWorkspaceJids: initialLoadedJids, hydratedSessionKeys: &hydratedSessionKeys
+                ), canContinue() else { return false }
 
                 // Step B (only when server did not bundle sessions): warm up remaining workspaces with bounded concurrency.
                 let remainingJids = bundledSessions == nil ? list.map(\.jid).filter { $0 != priorityJid } : []
                 if !remainingJids.isEmpty {
                     let maxConcurrent = 3
                     var nextIndex = 0, acceptedFallbackJids: Set<String> = []
-                    await withTaskGroup(of: SessionWindowFetchResult.self) { group in
-                        guard scope.isActive else { return }
+                    let completed = await withTaskGroup(of: SessionWindowFetchResult?.self) { group -> Bool in
+                        guard canContinue() else { group.cancelAll(); return false }
                         var inFlightTokens: [(String, UUID, UUID)] = []
                         defer { for (jid, token, sToken) in inFlightTokens { SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: jid, token: token); self.activeEventRouter.endSessionSyncRevision(sToken) } }
                         @MainActor func enqueue(_ jid: String) {
+                            guard !group.isCancelled, canContinue() else { group.cancelAll(); return }
                             let minimum = self.sessionRefreshTarget(in: jid), fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: self, workspaceJid: jid), sRev = self.activeEventRouter.beginSessionSyncRevision()
                             inFlightTokens.append((jid, fetch.token, sRev.token))
-                            group.addTask { await Self.fetchSessionWindowResult(client: client, workspaceJid: jid, minimumCount: minimum, agentStatusRevision: fetch.revision, headSequence: fetch.headSequence, fetchToken: fetch.token, routerSessionMutationRevision: sRev.revision) }
+                            group.addTask {
+                                if enforceLock, !(await canContinue()) { return nil }
+                                return await Self.fetchSessionWindowResult(client: client, workspaceJid: jid, minimumCount: minimum, agentStatusRevision: fetch.revision, headSequence: fetch.headSequence, fetchToken: fetch.token, routerSessionMutationRevision: sRev.revision)
+                            }
                         }
                         while nextIndex < min(maxConcurrent, remainingJids.count) { enqueue(remainingJids[nextIndex]); nextIndex += 1 }
                         for await result in group {
+                            guard let result, !group.isCancelled, canContinue() else { group.cancelAll(); return false }
                             if let token = result.fetchToken, let idx = inFlightTokens.firstIndex(where: { $0.1 == token }) {
                                 let (_, fTok, sTok) = inFlightTokens.remove(at: idx)
                                 SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: result.workspaceJid, token: fTok)
                                 self.activeEventRouter.endSessionSyncRevision(sTok)
                             }
-                            guard scope.isActive else { group.cancelAll(); break }
                             if let sessions = result.sessions, self.applyRefreshedSessionHead(workspaceJid: result.workspaceJid, head: sessions, state: result.state, sinceAgentStatusRevision: result.agentStatusRevision, headSequence: result.headSequence, isAuthoritative: result.isAuthoritative) {
                                 if result.isAuthoritative { acceptedFallbackJids.insert(result.workspaceJid) }
                                 self.reconcileServerSessionPins(workspaceJid: result.workspaceJid, sessions: SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: result.workspaceJid, rawServerSessions: sessions, sinceAgentStatusRevision: result.agentStatusRevision))
@@ -110,17 +113,17 @@ extension AppStore {
                             } else if result.sessions == nil, let errorMessage = result.errorMessage, firstError == nil { firstError = errorMessage }
                             if nextIndex < remainingJids.count { enqueue(remainingJids[nextIndex]); nextIndex += 1 }
                         }
+                        return !group.isCancelled
                     }
-                    guard scope.isActive else { return false }
+                    guard completed, canContinue() else { return false }
                     self.saveStateCacheIfChanged("sessions_by_workspace", value: self.sessionsByWorkspace)
                     self.activeEventRouter.enqueueWorkspacesAndSessionsCommit(workspaces: self.accountSession?.confirmedWorkspacesSnapshot() ?? self.workspaces, sessions: [])
                     if let appEnvironment = self.appEnvironment {
-                        guard await SceneSession.reconcileAfterWorkspacesRefresh(
-                            store: self,
-                            appEnvironment: appEnvironment,
+                        guard canContinue(), await SceneSession.reconcileAfterWorkspacesRefresh(
+                            store: self, appEnvironment: appEnvironment,
                             loadedWorkspaceJids: initialLoadedJids.union(acceptedFallbackJids),
                             hydratedSessionKeys: &hydratedSessionKeys
-                        ) else { return false }
+                        ), canContinue() else { return false }
                     }
                 }
 
@@ -129,19 +132,18 @@ extension AppStore {
                 }
 
                 if let apnsHex = APNsPushCenter.shared.deviceTokenHex {
+                    guard canContinue() else { return false }
                     await self.syncAPNsTokenToServer(apnsHex)
-                    guard scope.isActive else { return false }
+                    guard canContinue() else { return false }
                 }
                 return true
             } catch {
-                guard scope.isActive else { return false }
+                guard canContinue() else { return false }
                 self.chatError = error.localizedDescription
                 return false
             }
         }
     }
-
-
 
     /// Inserts a canonical HappyClaw `@"relative/path"` file mention into the active composer draft.
     public func insertFilePathMention(_ relativePath: String) {
@@ -163,7 +165,7 @@ extension AppStore {
         do {
             try await client.renameWorkspace(jid: jid, name: trimmed)
             guard scope.isActive, AppLockActionGate.allows(self) else { return }
-            await refreshWorkspaces()
+            await AppLockActionGate.withExternalLockGuard { await self.refreshWorkspaces() }
             guard scope.isActive, AppLockActionGate.allows(self) else { return }
             showToast("已重命名工作区")
         } catch {
@@ -313,7 +315,7 @@ extension AppStore {
         do {
             try await client.renameSession(workspaceJid: workspaceJid, sessionId: sessionId, name: trimmed)
             guard scope.isActive, AppLockActionGate.allows(self) else { return }
-            await refreshSessions(workspaceJid: workspaceJid)
+            await AppLockActionGate.withExternalLockGuard { await self.refreshSessions(workspaceJid: workspaceJid) }
             guard scope.isActive, AppLockActionGate.allows(self) else { return }
             showToast("已重命名会话")
         } catch {
@@ -323,19 +325,20 @@ extension AppStore {
     }
 
     public func refreshSessions(workspaceJid: String) async {
-        let scope = taskScope
-        guard let client = apiClient else { return }
+        let scope = taskScope, enforceLock = AppLockActionGate.enforcesExternalContinuationLock
+        guard AppLockActionGate.allowsContinuation(self, scope: scope, enforce: enforceLock), let client = apiClient else { return }
         do {
             let fetch = SessionPagingCoordinator.beginWorkspaceSessionFetch(store: self, workspaceJid: workspaceJid), syncRev = activeEventRouter.beginSessionSyncRevision()
             defer { SessionPagingCoordinator.endWorkspaceSessionFetch(store: self, workspaceJid: workspaceJid, token: fetch.token); activeEventRouter.endSessionSyncRevision(syncRev.token) }
             let window = try await Self.fetchSessionWindow(client: client, workspaceJid: workspaceJid, minimumCount: sessionRefreshTarget(in: workspaceJid))
-            guard scope.isActive, applyRefreshedSessionHead(workspaceJid: workspaceJid, head: window.sessions, state: window.state, sinceAgentStatusRevision: fetch.revision, headSequence: fetch.headSequence, isAuthoritative: window.isAuthoritative) else { return }
+            guard AppLockActionGate.allowsContinuation(self, scope: scope, enforce: enforceLock),
+                  applyRefreshedSessionHead(workspaceJid: workspaceJid, head: window.sessions, state: window.state, sinceAgentStatusRevision: fetch.revision, headSequence: fetch.headSequence, isAuthoritative: window.isAuthoritative) else { return }
             let accepted = SessionPagingCoordinator.acceptedServerSessionsForPinReconciliation(store: self, workspaceJid: workspaceJid, rawServerSessions: window.sessions, sinceAgentStatusRevision: fetch.revision)
             reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: accepted)
             let replaced: Set<String> = (window.isAuthoritative && window.state == nil) ? [workspaceJid] : []
             mirrorWorkspacesAndSessionsToEventRouter(workspaceJid: workspaceJid, replacedWorkspaceJids: replaced, sinceSessionMutationRevision: syncRev.revision)
         } catch {
-            guard scope.isActive else { return }
+            guard AppLockActionGate.allowsContinuation(self, scope: scope, enforce: enforceLock) else { return }
             chatError = error.localizedDescription
         }
     }
@@ -605,7 +608,7 @@ extension AppStore {
             requestScrollToBottom()
 
             // Hydrate session metadata & model selection in parallel without flashing stale messages.
-            async let sessionsTask: Void = refreshSessions(workspaceJid: workspaceJid)
+            async let sessionsTask: Void = AppLockActionGate.withExternalLockGuard { await self.refreshSessions(workspaceJid: workspaceJid) }
             let modelRequestGen = modelSelectionRequestGenBySessionKey[key] ?? 0
             async let selectionTask = try? client.fetchModelSelection(workspaceJid: workspaceJid, sessionId: session.id)
             let filesRequest = UUID()
@@ -649,7 +652,7 @@ extension AppStore {
             serverConfirmedSessions.insert(deletedKey)
             evictCachedMessages(for: deletedKey)
             activeEventRouter.enqueueSessionDeletionCommit(sessionKey: deletedKey)
-            await refreshSessions(workspaceJid: workspaceJid)
+            await AppLockActionGate.withExternalLockGuard { await self.refreshSessions(workspaceJid: workspaceJid) }
             guard scope.isActive, AppLockActionGate.allows(self) else { return }
             if appEnvironment == nil, selectedWorkspaceJid == workspaceJid && selectedSessionId == sessionId {
                 if let next = sessionsByWorkspace[workspaceJid]?.first {
@@ -919,6 +922,11 @@ extension AppStore {
         do {
             let interrupted = try await client.interruptSession(workspaceJid: workspaceJid, sessionId: sessionId)
             guard scope.isActive else { return false }
+            guard AppLockActionGate.allows(self) else {
+                stoppingSessionKeys.remove(key)
+                cancelInterruptFallback(for: key)
+                return false
+            }
             if !interrupted {
                 stoppingSessionKeys.remove(key)
                 cancelInterruptFallback(for: key)
@@ -939,10 +947,9 @@ extension AppStore {
         } catch {
             guard scope.isActive else { return false }
             stoppingSessionKeys.remove(key)
+            guard AppLockActionGate.allows(self) else { return false }
             let message = error.localizedDescription
-            if activeSessionKey == key {
-                chatError = message
-            }
+            if activeSessionKey == key { chatError = message }
             showToast("停止失败：\(message)")
             return false
         }
@@ -957,11 +964,7 @@ extension AppStore {
         interruptFallbackTasks.removeValue(forKey: key)?.cancel()
     }
 
-    func scheduleInterruptFallback(
-        for key: String,
-        scope: AccountTaskScope? = nil,
-        delay: Duration = .seconds(10)
-    ) {
+    func scheduleInterruptFallback(for key: String, scope: AccountTaskScope? = nil, delay: Duration = .seconds(10)) {
         let scope = scope ?? taskScope
         cancelInterruptFallback(for: key)
         interruptFallbackTasks[key] = taskScope.spawnKeyed("interrupt-fallback:\(key)") { [weak self] in
@@ -969,17 +972,14 @@ extension AppStore {
             guard let self, scope.isActive else { return }
             self.interruptFallbackTasks.removeValue(forKey: key)
             let wasStopping = self.stoppingSessionKeys.remove(key) != nil
+            guard AppLockActionGate.allows(self) else { return }
             let isFrozen = self.reducerBySessionKey[key]?.isInterrupted == true
             if isFrozen {
                 var reducer = self.reducerBySessionKey[key] ?? StreamTurnReducer()
                 let pendingText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !pendingText.isEmpty {
-                    self.reconcileAgentReply(
-                        chatJid: key,
-                        text: reducer.partialText,
-                        runId: self.activeRunIdBySessionKey[key],
-                        steps: reducer.steps.isEmpty ? nil : reducer.steps
-                    )
+                    self.reconcileAgentReply(chatJid: key, text: reducer.partialText,
+                                             runId: self.activeRunIdBySessionKey[key], steps: reducer.steps.isEmpty ? nil : reducer.steps)
                 }
                 reducer.reset()
                 self.reducerBySessionKey[key] = reducer
@@ -989,7 +989,7 @@ extension AppStore {
                 if let sid, let client = self.apiClient {
                     let fallbackStartLiveGen = self.currentLiveMessageGen(for: key)
                     let fallbackTicket = self.sharedData.threadLedger.beginFetch(for: key, at: self.now())
-                    if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid), scope.isActive {
+                    if let page = try? await client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid), scope.isActive, AppLockActionGate.allows(self) {
                         _ = self.reconcileLatestMessagesPage(
                             fresh: page.messages, hasMore: page.hasMore, for: key,
                             startedAtLiveGen: fallbackStartLiveGen, ticket: fallbackTicket

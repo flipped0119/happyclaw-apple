@@ -78,25 +78,15 @@ public struct HappyClawWindowCommands: Commands {
         }
     }
 
-    // Shortcut delivery can race the snapshot used by .disabled.
-    private func allowsCommand() -> Bool {
-        if let store = store ?? scene?.store { return AppLockActionGate.allows(store) }
-        return !AppLockCoordinator.shared.refreshForExternalEntry()
-    }
-
     private func guardedButton(_ title: String, action: @escaping @MainActor () -> Void) -> some View {
         Button(title) {
-            guard allowsCommand() else { return }
-            action()
+            WindowCommandActionDispatcher.runSync(store: store ?? scene?.store, action: action)
         }
     }
 
     private func asyncButton(_ title: String, action: @escaping @MainActor () async -> Void) -> some View {
         Button(title) {
-            Task { @MainActor in
-                guard allowsCommand() else { return }
-                await action()
-            }
+            WindowCommandActionDispatcher.runAsync(store: store ?? scene?.store, action: action)
         }
     }
 

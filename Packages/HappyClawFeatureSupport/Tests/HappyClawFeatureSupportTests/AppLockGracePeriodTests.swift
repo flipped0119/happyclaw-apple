@@ -47,8 +47,10 @@ struct AppLockGracePeriodTests {
         return (lock, storage)
     }
 
-    @Test(arguments: [true, false], [0, 20, 61])
-    func lastWindowLeavesDuringAuthentication(disconnect: Bool, elapsed: Int) async throws {
+    enum Departure: CaseIterable, Sendable { case disconnect, background, backgroundThenInactive }
+
+    @Test(arguments: Departure.allCases, [0, 20, 61])
+    func lastWindowLeavesDuringAuthentication(departure: Departure, elapsed: Int) async throws {
         let timer = Timer()
         let defaults = try #require(TestDefaults.suite(named: "late-auth-\(UUID())"))
         let storage = UserDefaultsBackedAppLockStore(defaults: defaults)
@@ -72,8 +74,13 @@ struct AppLockGracePeriodTests {
         let attempt = Task { await lock.autoUnlockIfPending() }
         for await _ in started.stream { break }
         #expect(lock.isUnlocking)
-        if disconnect { lock.sceneDidDisconnect(scene) }
-        else { lock.sceneDidChangePhase(scene, to: .background) }
+        switch departure {
+        case .disconnect: lock.sceneDidDisconnect(scene)
+        case .background: lock.sceneDidChangePhase(scene, to: .background)
+        case .backgroundThenInactive:
+            lock.sceneDidChangePhase(scene, to: .background)
+            lock.sceneDidChangePhase(scene, to: .inactive)
+        }
         timer.advance(elapsed)
         release.continuation.finish()
         await attempt.value
@@ -97,6 +104,48 @@ struct AppLockGracePeriodTests {
             #expect(lock.isLocked)
             #expect(storage.load() == HCAppLockState(enabled: true, delaySeconds: 60))
         }
+    }
+
+    @Test func missingPolicyOnTimerWakePublishesOneLockTransition() async throws {
+        let timer = Timer()
+        let (lock, storage) = try await makeLock(timer)
+        let scene = UUID()
+        lock.sceneDidChangePhase(scene, to: .active)
+        lock.sceneDidChangePhase(scene, to: .background)
+        let task = try #require(lock.graceTask)
+        let wait = try await timer.next()
+        var transitions: [AppLockStateTransition.Kind] = []
+        var snapshots: [Bool] = []
+        lock.addSecurityBridgeObserver(onPersistSecurity: { _, transition in
+            transitions.append(transition.kind)
+            return []
+        }, onStateDidChange: { snapshots.append($0.isLocked) })
+        storage.clear()
+        timer.advance(60)
+        wait.wake.resume()
+        await task.value
+        #expect(lock.isLocked)
+        #expect(lock.graceTask == nil)
+        #expect(storage.load() == HCAppLockState(enabled: true, delaySeconds: 60))
+        #expect(transitions == [.lock])
+        #expect(snapshots == [true])
+    }
+
+    @Test func newlyEnabledPolicyPublishesLockOnlyOnTransition() throws {
+        let defaults = try #require(TestDefaults.suite(named: "enable-reconcile-\(UUID())"))
+        let storage = UserDefaultsBackedAppLockStore(defaults: defaults)
+        let lock = AppLockCoordinator(userDefaults: defaults, lockStateStore: storage)
+        var transitions: [AppLockStateTransition.Kind] = []
+        var snapshots: [Bool] = []
+        lock.addSecurityBridgeObserver(onPersistSecurity: { _, transition in
+            transitions.append(transition.kind)
+            return []
+        }, onStateDidChange: { snapshots.append($0.isLocked) })
+        try storage.save(HCAppLockState(enabled: true))
+        lock.reconcilePersistedState()
+        lock.reconcilePersistedState()
+        #expect(transitions == [.lock])
+        #expect(snapshots == [true])
     }
 
     @Test(arguments: [true, false])

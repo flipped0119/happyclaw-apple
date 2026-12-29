@@ -1,9 +1,21 @@
 import HappyClawCore
 import HappyClawFeatureSupport
 import HappyClawKit
+import HappyClawSession
 
 @MainActor
 enum AppLockActionGate {
+    // Ordinary background sync shares these refresh methods and must remain independent of UI lock.
+    @TaskLocal static var enforcesExternalContinuationLock = false
+
+    static func withExternalLockGuard<T: Sendable>(_ operation: @MainActor () async -> T) async -> T {
+        await $enforcesExternalContinuationLock.withValue(true) { await operation() }
+    }
+
+    static func allowsContinuation(_ store: AppStore, scope: AccountTaskScope, enforce: Bool) -> Bool {
+        scope.isActive && (!enforce || allows(store))
+    }
+
     static func coordinator(for store: AppStore, appLock: AppLockCoordinator? = nil) -> AppLockCoordinator {
         appLock ?? store.appEnvironment?.appLockSecurityRegistration?.coordinator
             ?? AppLockSecurityBridge.attachedCoordinator(for: store) ?? .shared
@@ -11,6 +23,29 @@ enum AppLockActionGate {
 
     static func allows(_ store: AppStore, appLock: AppLockCoordinator? = nil) -> Bool {
         !coordinator(for: store, appLock: appLock).refreshForExternalEntry()
+    }
+}
+
+@MainActor
+enum WindowCommandActionDispatcher {
+    private static func allows(store: AppStore?, appLock: AppLockCoordinator?) -> Bool {
+        if let store { return AppLockActionGate.allows(store, appLock: appLock) }
+        return !(appLock ?? .shared).refreshForExternalEntry()
+    }
+
+    static func runSync(store: AppStore?, appLock: AppLockCoordinator? = nil, action: @MainActor () -> Void) {
+        guard allows(store: store, appLock: appLock) else { return }
+        action()
+    }
+
+    @discardableResult
+    static func runAsync(
+        store: AppStore?, appLock: AppLockCoordinator? = nil, action: @escaping @MainActor () async -> Void
+    ) -> Task<Void, Never> {
+        Task { @MainActor in
+            guard allows(store: store, appLock: appLock) else { return }
+            await AppLockActionGate.withExternalLockGuard(action)
+        }
     }
 }
 
@@ -34,6 +69,12 @@ public struct MacMenuBarActionController {
     }
 
     public func perform(_ action: Action, openMainWindow: @MainActor () -> Void) async {
+        await AppLockActionGate.withExternalLockGuard {
+            await execute(action, openMainWindow: openMainWindow)
+        }
+    }
+
+    private func execute(_ action: Action, openMainWindow: @MainActor () -> Void) async {
         let lock = AppLockActionGate.coordinator(for: store)
         guard !lock.refreshForExternalEntry() else { return }
         switch action {

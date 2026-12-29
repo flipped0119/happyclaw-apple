@@ -5,9 +5,9 @@ extension AppLockCoordinator {
 
     /// Only a departure during this authentication constrains its result.
     /// Keep both the monotonic and extension deadlines anchored to that departure.
-    func prepareGraceForUnlock(hasForegroundScene: Bool) -> Bool {
+    func prepareGraceForUnlock(hasActiveScene: Bool) -> Bool {
         reconcilePersistedState()
-        guard isEnabled, !hasForegroundScene, let departure = unlockDeparture else {
+        guard isEnabled, !hasActiveScene, let departure = unlockDeparture else {
             unlockDeparture = nil
             return true
         }
@@ -17,6 +17,15 @@ extension AppLockCoordinator {
         }
         backgroundedAt = departure.instant
         return true
+    }
+
+    func finishReconcile(wasLocked: Bool, previousDelay: LockDelay) {
+        if isLocked {
+            endGracePeriod()
+            if !wasLocked { publishLockTransition() }
+        } else if previousDelay != lockDelay {
+            scheduleGraceExpiration()
+        }
     }
 
     func endGracePeriod() {
