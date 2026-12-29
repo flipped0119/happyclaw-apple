@@ -17,9 +17,11 @@ import HappyClawCore
 /// A compact-width window (iPhone, 1/3 split, narrow Stage Manager window) keeps the system
 /// `TabView` with its bottom tab bar. So does an iPhone in a regular-width window (Plus / Pro Max
 /// in landscape, an unfolded Duo): its tab bar sits at the bottom with no sidebar toggle, so
-/// nothing stacks, and its layout stays as it was.
-enum HCShellChromePolicy {
-    enum Navigation: Equatable {
+/// nothing stacks. When chat hides that bar, the sidebar still offers section switching.
+enum HCShellChromePolicy: Equatable, Sendable {
+    static func == (lhs: Self, rhs: Self) -> Bool { switch lhs {} }
+
+    enum Navigation: Equatable, Sendable {
         /// System `TabView` (bottom tab bar).
         case tabView
         /// One `NavigationSplitView` with the section switcher.
@@ -35,6 +37,10 @@ enum HCShellChromePolicy {
         navigation(isRegularWidth: isRegularWidth, isPadIdiom: isPadIdiom) == .sectionShell
     }
 
+    static func showsSidebarSectionBar(usesSectionShell: Bool, hidesChatTabBar: Bool) -> Bool {
+        usesSectionShell || hidesChatTabBar
+    }
+
     /// Sections offered by the section switcher, in tab order.
     static let sectionTabs: [AppTab] = [.chat, .agents, .automations, .platform]
 
@@ -43,7 +49,7 @@ enum HCShellChromePolicy {
         tab == .workspaces ? .chat : tab
     }
 
-    struct ColumnWidth: Equatable {
+    struct ColumnWidth: Equatable, Sendable {
         let min: CGFloat
         let ideal: CGFloat
         let max: CGFloat

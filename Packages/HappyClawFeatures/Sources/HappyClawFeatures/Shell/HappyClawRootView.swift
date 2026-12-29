@@ -258,9 +258,40 @@ private struct MainShellView: View {
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
 
+    @State private var posture: HCDuoWindowPosture = .compact
+    @State private var wideWindowConflict = false
+    #if canImport(UIKit)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    // Measure outside the tabs and ignore the keyboard only on the measuring layer.
+    // Otherwise focusing the composer could change the apparent window orientation.
+    private var windowObserver: some View {
+        let regular = horizontalSizeClass == .regular
+        let pad = HCShellChromePolicy.isPadIdiom
+        let previous = posture
+        let hadConflict = wideWindowConflict
+        return Color.clear
+            .onGeometryChange(for: HCDuoWindowPosture.self) { proxy in
+                HCDuoAdaptiveLayoutPolicy.quantizedPosture(
+                    size: proxy.size, isRegularWidth: regular, isPadIdiom: pad, previous: previous
+                )
+            } action: { posture = $0 }
+            .onGeometryChange(for: Bool.self) { proxy in
+                regular && HCDuoAdaptiveLayoutPolicy.wideWindowConflict(
+                    size: proxy.size, isPadIdiom: pad, previous: hadConflict
+                )
+            } action: { wideWindowConflict = $0 }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+    }
+    #endif
+
     var body: some View {
         HCSectionShell(content: tabContent, fallback: tabView)
             .tint(palette.accent)
+            #if canImport(UIKit)
+            .background { windowObserver }
+            #endif
             .onChange(of: scene.selectedTab) { _, newTab in
                 if newTab == .workspaces {
                     scene.selectedTab = .chat
@@ -275,7 +306,8 @@ private struct MainShellView: View {
 
     @ViewBuilder private func tabContent(_ tab: AppTab) -> some View {
         switch tab {
-        case .chat, .workspaces: ChatWorkbenchView()
+        case .chat, .workspaces:
+            ChatWorkbenchView(posture: posture, wideWindowConflict: wideWindowConflict)
         case .agents: AgentsFeatureView()
         case .automations: AutomationsFeatureView()
         case .platform: PlatformHubView()
@@ -303,10 +335,28 @@ private typealias CompactChatRoute = HCAdaptiveNavigationPolicy.CompactChatStack
 ///   and popping back restores it reliably with zero `UISplitViewController` compact-mode instability.
 /// - Regular width (iPad / unfolded Duo 7.6" / macOS): uses native `NavigationSplitView` + trailing Inspector.
 private struct ChatWorkbenchView: View {
+    let posture: HCDuoWindowPosture
+    let wideWindowConflict: Bool
+
+    private var activeRoute: HCAdaptiveNavigationPolicy.ChatRouteKey? {
+        guard let ws = scene.selectedWorkspaceJid, let sid = scene.selectedSessionId else { return nil }
+        return .init(workspaceJid: ws, sessionId: sid)
+    }
+
+    private var splitContext: HCDuoAdaptiveLayoutPolicy.SplitContext {
+        .init(posture: posture, selection: activeRoute)
+    }
+
+    private var hidesTabBar: Bool {
+        HCDuoAdaptiveLayoutPolicy.hidesBottomTabBarInChat(
+            posture: posture, hasActiveSession: activeRoute != nil, wideWindowConflict: wideWindowConflict
+        )
+    }
+
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
-    #if os(iOS)
+    #if canImport(UIKit)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
@@ -318,7 +368,7 @@ private struct ChatWorkbenchView: View {
     @MainActor private static var didApplyLaunchArgs = false
 
     private var isCompactPhone: Bool {
-        #if os(iOS)
+        #if canImport(UIKit)
         return horizontalSizeClass == .compact
         #else
         return false
@@ -363,7 +413,7 @@ private struct ChatWorkbenchView: View {
                         switch route {
                         case let .session(key):
                             ChatFeatureView()
-                                #if os(iOS)
+                                #if canImport(UIKit)
                                 .toolbar(.hidden, for: .tabBar)
                                 #endif
                                 .task(id: "\(key.workspaceJid)#\(key.sessionId)") {
@@ -378,7 +428,7 @@ private struct ChatWorkbenchView: View {
                         case .inbox:
                             // 收件箱压在对话导航栈里：返回回到对话页，不切到「平台」标签页。
                             PendingInboxView()
-                                #if os(iOS)
+                                #if canImport(UIKit)
                                 .toolbar(.hidden, for: .tabBar)
                                 #endif
                         }
@@ -402,7 +452,9 @@ private struct ChatWorkbenchView: View {
                         onOpenCompactSession: nil
                     )
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if usesSectionShell { HCSectionBar() }
+                        if HCShellChromePolicy.showsSidebarSectionBar(
+                            usesSectionShell: usesSectionShell, hidesChatTabBar: hidesTabBar
+                        ) { HCSectionBar() }
                     }
                     .navigationSplitViewColumnWidth(
                         min: sidebarWidth.min, ideal: sidebarWidth.ideal, max: sidebarWidth.max
@@ -417,6 +469,9 @@ private struct ChatWorkbenchView: View {
                         }
                 }
                 .navigationSplitViewStyle(.balanced)
+                #if canImport(UIKit)
+                .toolbar(hidesTabBar ? .hidden : .automatic, for: .tabBar)
+                #endif
                 .sheet(isPresented: $bindableScene.chatInboxPresented) {
                     NavigationStack {
                         PendingInboxView()
@@ -466,31 +521,29 @@ private struct ChatWorkbenchView: View {
                 consumePendingOpenChatDetail()
             }
         }
-        #if os(iOS)
-        .onChange(of: horizontalSizeClass) { oldSizeClass, newSizeClass in
-            // iPhone Duo fold/unfold continuity via unit-tested pure policy.
-            if newSizeClass == .compact && scene.inspectorPresented {
-                scene.inspectorPresented = false
+        #if canImport(UIKit)
+        // Observe outside the conditional so the previous context survives a fold.
+        .onChange(of: splitContext, initial: true) { old, new in
+            if !isCompactPhone, let update = HCDuoAdaptiveLayoutPolicy.splitVisibilityUpdate(
+                from: old, to: new, current: scene.chatSplitVisibility
+            ), scene.chatSplitVisibility != update {
+                scene.chatSplitVisibility = update
             }
-            let activeRoute: HCAdaptiveNavigationPolicy.ChatRouteKey? = {
-                guard let ws = scene.selectedWorkspaceJid, let sid = scene.selectedSessionId else { return nil }
-                return .init(workspaceJid: ws, sessionId: sid)
-            }()
-            let currentKeys = HCAdaptiveNavigationPolicy.sessionRoutes(in: compactPath)
-            let nextKeys = HCAdaptiveNavigationPolicy.transitionCompactChatPath(
-                fromRegular: oldSizeClass == .regular,
-                toRegular: newSizeClass == .regular,
-                currentPath: currentKeys,
-                activeRoute: activeRoute
+        }
+        .onChange(of: isCompactPhone) { wasCompact, compact in
+            let next = HCAdaptiveNavigationPolicy.transitionChatPresentation(
+                fromRegular: !wasCompact,
+                toRegular: !compact,
+                compactPath: compactPath,
+                activeRoute: activeRoute,
+                inboxPresented: scene.chatInboxPresented,
+                inspectorPresented: scene.inspectorPresented
             )
-            // 宽屏的收件箱是 sheet；切回窄屏时把它改成栈内页面，保持打开状态。
-            compactPath = HCAdaptiveNavigationPolicy.compactChatPath(
-                nextKeys.map { CompactChatRoute.session($0) },
-                inboxPresented: newSizeClass == .compact && scene.chatInboxPresented
-            )
-            if !compactPath.isEmpty {
-                didSeedInitialCompactRoute = true
+            if scene.inspectorPresented != next.inspectorPresented {
+                scene.inspectorPresented = next.inspectorPresented
             }
+            compactPath = next.compactPath
+            if !compactPath.isEmpty { didSeedInitialCompactRoute = true }
         }
         #endif
         .task {
