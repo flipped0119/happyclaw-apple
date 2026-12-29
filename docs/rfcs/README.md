@@ -31,3 +31,4 @@
 | RFC-0006 | 在途（`docs/rfc-0006-prod-parity-and-ux`，`#323`） | 对齐上游与 `prod` 最新能力（v96 图标同步、Worker 引导/MCP、RFC-0004 提速）与 Persona/Alma 体验优化 |
 | RFC-0007 | [`0007-alma-visual-dark-theme-and-trace-stability.md`](0007-alma-visual-dark-theme-and-trace-stability.md)（`#345`） | 对标 Alma 视觉美学与体验重构：护眼深色色板、外观去反相、无闪烁思考预取、会话列表与工作区切换器精炼 |
 | RFC-0008 | [`0008-multiform-ipad-duo-mac-adaptation.md`](0008-multiform-ipad-duo-mac-adaptation.md)（`#349`） | 多形态适配升级：iPad 侧栏释放与 Tab 保活、iPhone Duo 折合连续性、宽屏锁定 Sheet（对标 Alma） |
+| RFC-0009 | [`0009-apple-hig-liquid-glass-swiftui-resizability.md`](0009-apple-hig-liquid-glass-swiftui-resizability.md)（`#355`） | Apple HIG 极限 UI 优化：Widgets/全端 Liquid Glass、SwiftUI 聊天热路径性能与数据流、iPhone Duo/iPad 多窗解耦 |
