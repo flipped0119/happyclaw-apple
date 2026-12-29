@@ -3,6 +3,7 @@ import HappyClawChatUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
+import HappyClawFeatureSupport
 import HappyClawKit
 
 extension ChatFeatureView {
@@ -29,64 +30,27 @@ extension ChatFeatureView {
 
                 // One scroll surface per session, opening phase and engine; the SwiftUI adapter's
                 // token remounts it to recover a stranded LazyVStack (#44/#58/#136).
+                // Inject `hcWorkspaceLinkRoot` once at list scope so individual `ChatMessageRow`
+                // bodies never read `selectedWorkspace` (which transitively observes `workspaces`).
                 messageScrollSurface
+                    .environment(\.hcWorkspaceLinkRoot, scene.selectedWorkspace?.customCwd)
                     .id(ChatOpeningPhase.surfaceIdentity(
                         sessionKey: scene.activeSessionKey,
                         surfaceToken: viewport.surfaceToken,
                         phase: openingPhase,
                         engine: surfaceEngine
                     ))
-
-                // Unified background work dock (delegated Workers + SDK background tasks) above composer.
-                // Self-hiding and observation-isolated so unrelated sessions/1Hz ticks never redraw chat.
-                BackgroundWorkDockView()
-                    .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
-                    .padding(.horizontal, horizontalPadding)
-                    .frame(maxWidth: .infinity)
-
-                // Leaf view reading `workItemsStore` directly so `ChatFeatureView.body` stays
-                // unsubscribed from full `workItems` updates while keeping approvals pinned above composer.
-                WorkItemApprovalComposerBanner(horizontalPadding: composerHorizontalPadding)
-
-                // Composer docked directly in VStack so it tracks UIKit's keyboard safe area
-                // frame-by-frame with zero nested GlassEffectContainer offscreen pass overhead.
-                GlassChatComposer(
-                    isComposerFocused: $isComposerFocused,
-                    isKeyboardActive: isKeyboardActive
-                )
-                .frame(maxWidth: HCReadingColumnPolicy.composerMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
-                .padding(.horizontal, composerHorizontalPadding)
-                .padding(.top, 4)
-                .padding(.bottom, isKeyboardActive ? 4 : 0)
-                // Only the macOS centred composer reads these heights; on iOS they changed every
-                // keyboard frame and re-rendered the page for nothing, so iOS reports a constant.
-                .onGeometryChange(for: CGFloat.self) { Self.macOnlyHeight($0) } action: { composerHeight = $0 }
-                .padding(.bottom, centeredComposerLift)
-                .frame(maxWidth: .infinity)
-                .background(palette.canvas.ignoresSafeArea(edges: .bottom))
-                .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: centersComposer)
-                .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: scene.activeFollowUps.count)
+                    // Mount composer & bottom docks in `.safeAreaInset(edge: .bottom)` outside `.id`
+                    // so session switches preserve composer focus while `ScrollView` extends beneath
+                    // the translucent Liquid Glass capsule without occluding the tail message.
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        composerBottomDock
+                    }
             }
             .background(palette.canvas.ignoresSafeArea())
             .onGeometryChange(for: CGFloat.self) { Self.macOnlyHeight($0) } action: { chatColumnHeight = $0 }
             .background { ChatLiveTurnObserver(state: $liveTurn) { scroll.handle(.streamDeltaArrived) } }
-            .onChange(of: scroll.scrollActionCount) { _, _ in
-                HCHaptics.light()
-            }
-            .onChange(of: scenePhase, initial: true) { _, phase in
-                switch phase {
-                case .background:
-                    // Capture the reading position before iOS may reclaim rows or the process.
-                    scroll.handle(.sceneEnteredBackground)
-                case .inactive:
-                    scroll.handle(.sceneBecameInactive)
-                case .active:
-                    scroll.handle(.sceneBecameActive)
-                }
-            }
-            .onChange(of: appLock.isLocked, initial: true) { _, locked in
-                scroll.handle(.lockChanged(isLocked: locked))
-            }
+            .modifier(ChatPageSideEffectsModifier(scroll: scroll, isComposerFocused: $isComposerFocused))
             .onChange(of: scene.activeSessionKey) { oldKey, _ in
                 // Save the outgoing session's reading row (unless the mount already did), then
                 // clear search/pagination chrome for the new session.
@@ -112,9 +76,6 @@ extension ChatFeatureView {
             .onChange(of: scene.activeMessages.isEmpty, initial: true) { _, _ in
                 renderWindow.anchor(scene.activeMessages, sessionKey: scene.activeSessionKey)
             }
-            .onChange(of: store.focusComposerTrigger) { _, _ in
-                isComposerFocused = true
-            }
             .task(id: scene.selectedWorkspaceJid) {
                 if let wsJid = scene.selectedWorkspaceJid {
                     await scene.accountSession?.loadWorkspaceWorkItems(workspaceJid: wsJid)
@@ -129,6 +90,86 @@ extension ChatFeatureView {
                 // Leaving the conversation (back to the list, switching tabs) keeps the spot.
                 scroll.handle(.disappeared)
                 store.isChatKeyboardActive = false
+            }
+    }
+
+    private var composerBottomDock: some View {
+        VStack(spacing: 0) {
+            // Unified background work dock (delegated Workers + SDK background tasks) above composer.
+            // Self-hiding and observation-isolated so unrelated sessions/1Hz ticks never redraw chat.
+            BackgroundWorkDockView()
+                .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
+                .padding(.horizontal, horizontalPadding)
+                .frame(maxWidth: .infinity)
+
+            // Leaf view reading `workItemsStore` directly so `ChatFeatureView.body` stays
+            // unsubscribed from full `workItems` updates while keeping approvals pinned above composer.
+            WorkItemApprovalComposerBanner(horizontalPadding: composerHorizontalPadding)
+
+            GlassChatComposer(
+                isComposerFocused: $isComposerFocused,
+                isKeyboardActive: isKeyboardActive
+            )
+            .frame(maxWidth: HCReadingColumnPolicy.composerMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
+            .padding(.horizontal, composerHorizontalPadding)
+            .padding(.top, 4)
+            .padding(.bottom, isKeyboardActive ? 4 : 0)
+            // Only the macOS centred composer reads these heights; on iOS they changed every
+            // keyboard frame and re-rendered the page for nothing, so iOS reports a constant.
+            .onGeometryChange(for: CGFloat.self) { Self.macOnlyHeight($0) } action: { composerHeight = $0 }
+            .padding(.bottom, centeredComposerLift)
+            .frame(maxWidth: .infinity)
+            .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: centersComposer)
+            .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: scene.activeFollowUps.count)
+        }
+        .background { ChatComposerDockBackground() }
+    }
+}
+
+/// Keeps the bottom composer dock clear for Liquid Glass refraction under normal transparency,
+/// while restoring a crisp canvas backing when Reduce Transparency or reduced glass is enabled.
+private struct ChatComposerDockBackground: View {
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        palette.canvas
+            .opacity((reduceTransparency || palette.reduceGlassEffects) ? 1 : 0)
+            .ignoresSafeArea(edges: .bottom)
+    }
+}
+
+/// Isolates pure side-effect `.onChange(of:)` subscriptions (`hcScenePhase`, `AppLockCoordinator`,
+/// `scrollActionCount`, `focusComposerTrigger`) so none of them invalidate `ChatFeatureView.body`.
+private struct ChatPageSideEffectsModifier: ViewModifier {
+    @Environment(\.hcScenePhase) private var scenePhase
+    @Environment(AppStore.self) private var store
+    let scroll: ChatScrollController
+    @Binding var isComposerFocused: Bool
+
+    private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: scroll.scrollActionCount) { _, _ in
+                HCHaptics.light()
+            }
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                switch phase {
+                case .background:
+                    // Capture the reading position before iOS may reclaim rows or the process.
+                    scroll.handle(.sceneEnteredBackground)
+                case .inactive:
+                    scroll.handle(.sceneBecameInactive)
+                case .active:
+                    scroll.handle(.sceneBecameActive)
+                }
+            }
+            .onChange(of: appLock.isLocked, initial: true) { _, locked in
+                scroll.handle(.lockChanged(isLocked: locked))
+            }
+            .onChange(of: store.focusComposerTrigger) { _, _ in
+                isComposerFocused = true
             }
     }
 }
@@ -302,67 +343,73 @@ struct ChatScrollOverlay: View {
     let horizontalPadding: CGFloat
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var overlayGlassNS
 
     var body: some View {
         // Only float RunStatusBar when the user scrolled away from the live turn at the bottom,
         // preventing overlap with `StreamingTurnRow`'s own inline status indicator.
         let showFloatingStatus = showsLiveTurn && !scroll.isNearBottom
         let showsJumpButton = scroll.showsJumpToBottom
-        if showFloatingStatus || showsJumpButton {
-            HCGlassEffectGroup(spacing: 8) {
-                HStack(alignment: .center, spacing: 8) {
-                    if showFloatingStatus {
-                        Button {
-                            scroll.perform(.followBottom)
-                        } label: {
-                            ChatLiveRunStatusBar()
-                        }
-                        .buttonStyle(HCTactileButtonStyle(.capsule))
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+        let isAnyControlVisible = showFloatingStatus || showsJumpButton
+        // Keep `HCGlassEffectGroup` permanently mounted so Liquid Glass morphs cleanly between
+        // states instead of tearing down and recreating the `GlassEffectContainer`.
+        HCGlassEffectGroup(spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                if showFloatingStatus {
+                    Button {
+                        scroll.perform(.followBottom)
+                    } label: {
+                        ChatLiveRunStatusBar()
                     }
+                    .buttonStyle(HCTactileButtonStyle(.capsule))
+                    .hcGlassMorphID("run-status", in: overlayGlassNS)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
 
-                    Spacer(minLength: 4)
+                Spacer(minLength: 4)
 
-                    if showsJumpButton {
-                        Button {
-                            scroll.perform(.followBottom)
-                        } label: {
-                            ZStack(alignment: .topTrailing) {
-                                Image(systemName: "arrow.down")
-                                    .hcScaledFont(size: 14, weight: .bold)
-                                    .foregroundStyle(palette.textPrimary)
-                                    .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-                                    .contentShape(Circle())
+                if showsJumpButton {
+                    Button {
+                        scroll.perform(.followBottom)
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "arrow.down")
+                                .hcScaledFont(size: 14, weight: .bold)
+                                .foregroundStyle(palette.textPrimary)
+                                .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
+                                .contentShape(Circle())
 
-                                if scroll.unseenCount > 0 {
-                                    Text(scroll.unseenCount > 99 ? "99+" : "\(scroll.unseenCount)")
-                                        .font(Font.hc(.micro, weight: .bold).monospacedDigit())
-                                        .contentTransition(.numericText())
-                                        .foregroundStyle(palette.onAccent)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1.5)
-                                        .background(Capsule().fill(palette.accent))
-                                        .offset(x: 4, y: -4)
-                                } else if scroll.hasUnseenBottomContent {
-                                    Circle()
-                                        .fill(palette.accent)
-                                        .frame(width: 9, height: 9)
-                                        .offset(x: -4, y: 4)
-                                }
+                            if scroll.unseenCount > 0 {
+                                Text(scroll.unseenCount > 99 ? "99+" : "\(scroll.unseenCount)")
+                                    .font(Font.hc(.micro, weight: .bold).monospacedDigit())
+                                    .contentTransition(.numericText())
+                                    .foregroundStyle(palette.onAccent)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(Capsule().fill(palette.accent))
+                                    .offset(x: 4, y: -4)
+                            } else if scroll.hasUnseenBottomContent {
+                                Circle()
+                                    .fill(palette.accent)
+                                    .frame(width: 9, height: 9)
+                                    .offset(x: -4, y: 4)
                             }
                         }
-                        .buttonStyle(HCTactileButtonStyle(.icon))
-                        .hcLiquidGlass(in: Circle(), interactive: true, tinted: scroll.hasUnseenBottomContent || scroll.unseenCount > 0)
-                        .transition(.scale(scale: 0.85).combined(with: .opacity))
-                        .accessibilityLabel(scroll.unseenCount > 0 ? "有 \(scroll.unseenCount) 条新消息，点击回到底部" : "快速回到底部最新消息")
                     }
+                    .buttonStyle(.plain)
+                    .hcLiquidGlass(in: Circle(), interactive: true, tinted: scroll.hasUnseenBottomContent || scroll.unseenCount > 0)
+                    .hcGlassMorphID("jump-bottom", in: overlayGlassNS)
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+                    .accessibilityLabel(scroll.unseenCount > 0 ? "有 \(scroll.unseenCount) 条新消息，点击回到底部" : "快速回到底部最新消息")
                 }
-                .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
-                .padding(.horizontal, horizontalPadding)
-                .padding(.bottom, 8)
-                .frame(maxWidth: .infinity)
             }
-            .animation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion), value: showFloatingStatus)
+            .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
+            .padding(.horizontal, horizontalPadding)
+            .padding(.bottom, isAnyControlVisible ? 8 : 0)
+            .frame(maxWidth: .infinity)
         }
+        .allowsHitTesting(isAnyControlVisible)
+        .animation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion), value: showFloatingStatus)
+        .animation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion), value: showsJumpButton)
     }
 }

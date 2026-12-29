@@ -117,7 +117,6 @@ struct ChatMessageRow: View {
                     return openWebLink(url)
                 }
             })
-            .environment(\.hcWorkspaceLinkRoot, (scene?.selectedWorkspace ?? store.selectedWorkspace)?.customCwd)
             .environment(\.chatRowStateScope, resolvedRowScope)
     }
 
@@ -475,13 +474,14 @@ struct ChatMessageRow: View {
     @ViewBuilder
     private func proseWithMenu(_ base: some View) -> some View {
         #if canImport(UIKit)
-        if HCNativeProse.isEnabled(isStreaming: false, exportMode: false, chatRow: true) {
+        if HCNativeProse.isEnabled(isStreaming: false, exportMode: false, chatRow: true),
+           let actionHandler {
             // Native UIKit `UIContextMenuInteraction` inside `HCNativeProseUIView` / `HCNativeTableUIView` /
             // `HCNativeAttributedText` anchors the menu at the touch point with zero giant-message lift or
             // raw-Markdown preview morph, while leaving image `.contextMenu` gestures uncontested.
+            // Pure descriptor + stable reference dispatcher (`Equatable`) avoids closure environment churn.
             base
-                .environment(\.chatMessageContextMenuProvider, makeNativeContextMenuProvider())
-                .environment(\.chatMessageCompactBlockMenu, { AnyView(messageActions) })
+                .environment(\.chatMessageContextMenuProvider, makeNativeContextMenuProvider(dispatcher: actionHandler))
         } else {
             base.contextMenu { messageActions }
         }
@@ -491,62 +491,20 @@ struct ChatMessageRow: View {
     }
 
     #if canImport(UIKit)
-    private func makeNativeContextMenuProvider() -> ChatMessageContextMenuProvider {
-        // Capture concrete dependencies instead of the SwiftUI `ChatMessageRow` view struct so
-        // recycled UIKit views never hold stale SwiftUI `@Environment`/`@State` wrappers.
-        let original = self.message
-        let message = presentedMessage
-        let content = message.content
-        let canDelete = state.canDelete
-        let deleteBusy = state.deleteBusy
-        let store = self.store
-        let scene = self.scene
-        let actionHandler = self.actionHandler
-        let openURLEnv = self.openURLEnv
-        return ChatMessageContextMenuProvider { requestShare in
-            ChatMessageContextMenuProvider.buildMessageMenu(
-                content: content,
-                canDelete: canDelete,
-                deleteBusy: deleteBusy,
-                onShareCard: {
-                    actionHandler?.perform(ChatRowAction(message: message, kind: .shareCard(MessageShareCardContext(store: store, scene: scene))))
-                },
-                onCopyAll: {
-                    HCClipboard.copy(content)
-                    HCHaptics.success()
-                    store.showToast("已复制到剪贴板")
-                },
-                onSelectText: {
-                    actionHandler?.perform(ChatRowAction(message: message, kind: .selectText))
-                },
-                onQuote: {
-                    HCHaptics.selection()
-                    if let scene { scene.replyingToMessage = message } else { store.replyingToMessage = message }
-                    store.focusComposerTrigger &+= 1
-                },
-                onOpenLinkInApp: { url in
-                    Self.openLinkFromMenu(url, scene: scene, store: store, openURL: openURLEnv)
-                },
-                onOpenLinkOutside: { url in
-                    guard case .inApp = HCLinkPolicy.action(for: url) else { return }
-                    openURLEnv(url)
-                },
-                onCopyLink: { url in
-                    HCClipboard.copy(url.absoluteString)
-                    HCHaptics.success()
-                    store.showToast("已复制到剪贴板")
-                },
-                onShareLink: { url in requestShare(url) },
-                onPreviewFile: { path in
-                    if let target = scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path) {
-                        actionHandler?.perform(ChatRowAction(message: original, kind: .previewFile(target)))
-                    }
-                },
-                onDelete: {
-                    actionHandler?.perform(ChatRowAction(message: original, kind: .confirmDelete))
-                }
-            )
-        }
+    private func makeNativeContextMenuProvider(
+        dispatcher: any ChatMessageContextMenuDispatcher
+    ) -> ChatMessageContextMenuProvider {
+        ChatMessageContextMenuProvider(
+            descriptor: ChatMessageContextMenuDescriptor(
+                messageId: message.id,
+                chatJid: message.chatJid,
+                content: presentedText,
+                hasVisibleText: hasVisibleText,
+                canDelete: state.canDelete,
+                deleteBusy: state.deleteBusy
+            ),
+            dispatcher: dispatcher
+        )
     }
     #endif
 

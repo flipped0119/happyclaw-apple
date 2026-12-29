@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import SwiftUI
 import HappyClawFeatureSupport
 import HappyClawKit
@@ -19,12 +20,34 @@ public enum ChatImagePreviewRequest: Identifiable {
     }
 }
 
-/// Sends a row's image-preview intent to the list that presents it.
-public struct ChatImagePreviewHandler {
-    public let present: @MainActor (ChatImagePreviewRequest) -> Void
+/// Stable list-scoped coordinator that receives image-preview intents from chat rows.
+///
+/// Reference-identity `Equatable` (`===`) so injecting a `@State`-owned instance into
+/// `EnvironmentValues` never invalidates the message tree on parent `body` re-evaluation.
+@MainActor
+@Observable
+public final class ChatImagePreviewHandler: Equatable {
+    public var presentedRequest: ChatImagePreviewRequest?
+    @ObservationIgnored private var onPresent: (@MainActor (ChatImagePreviewRequest) -> Void)?
 
-    public init(present: @escaping @MainActor (ChatImagePreviewRequest) -> Void) {
-        self.present = present
+    public init(present: (@MainActor (ChatImagePreviewRequest) -> Void)? = nil) {
+        self.onPresent = present
+    }
+
+    public func present(_ request: ChatImagePreviewRequest) {
+        if let onPresent {
+            onPresent(request)
+        } else {
+            presentedRequest = request
+        }
+    }
+
+    public func dismiss() {
+        presentedRequest = nil
+    }
+
+    public nonisolated static func == (lhs: ChatImagePreviewHandler, rhs: ChatImagePreviewHandler) -> Bool {
+        lhs === rhs
     }
 }
 

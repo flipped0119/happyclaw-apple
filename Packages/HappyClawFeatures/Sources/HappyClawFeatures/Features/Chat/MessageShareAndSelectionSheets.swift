@@ -91,7 +91,7 @@ struct HCSelectableTextSheet: View {
         }
         #if canImport(UIKit) && canImport(SafariServices)
         .sheet(item: $presentedWebPage) { page in
-            HCSafariView(url: page.url).ignoresSafeArea()
+            HCSafariView(url: page.url).ignoresSafeArea(edges: .bottom)
         }
         #endif
         .onChange(of: store.loginGeneration) { _, _ in dismiss() }

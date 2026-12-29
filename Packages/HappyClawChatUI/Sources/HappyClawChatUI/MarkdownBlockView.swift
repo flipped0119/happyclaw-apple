@@ -69,17 +69,27 @@ public struct MarkdownProseText: View {
                 ? (streamingParser?.latestListDepths ?? MarkdownReader.listDepths(content, cacheResult: false))
                 : MarkdownReader.listDepths(content, cacheResult: true))
         let lastID = current.last?.id
-        streamingParserLifecycle(Group {
-            #if canImport(UIKit)
-            if HCNativeProse.isEnabled(isStreaming: isStreaming, exportMode: exportMode, chatRow: nativeProseRow) {
-                nativeBody(current, listDepths: listDepths)
-            } else {
-                swiftUIBody(current, listDepths: listDepths, lastID: lastID)
+        proseContent(current, listDepths: listDepths, lastID: lastID)
+            .onChange(of: isStreaming, initial: true) { _, streaming in
+                if streaming {
+                    if streamingParser == nil { streamingParser = MarkdownStreamingParser() }
+                } else if streamingParser != nil {
+                    streamingParser = nil
+                }
             }
-            #else
+    }
+
+    @ViewBuilder
+    private func proseContent(_ current: [MarkdownBlock], listDepths: [Int: Int], lastID: Int?) -> some View {
+        #if canImport(UIKit)
+        if HCNativeProse.isEnabled(isStreaming: isStreaming, exportMode: exportMode, chatRow: nativeProseRow) {
+            nativeBody(current, listDepths: listDepths)
+        } else {
             swiftUIBody(current, listDepths: listDepths, lastID: lastID)
-            #endif
-        })
+        }
+        #else
+        swiftUIBody(current, listDepths: listDepths, lastID: lastID)
+        #endif
     }
 
     #if canImport(UIKit)
@@ -119,7 +129,6 @@ public struct MarkdownProseText: View {
                         listDepth: listDepths[block.id] ?? 0, quoteDepth: quoteDepth
                     )
                     .equatable()
-                    .modifier(HCConditionalTextSelection(enabled: allowSelection))
                     .modifier(HCCompactBlockContextMenuModifier(enabled: Self.usesCompactBlockContextMenu(block)))
                 }
             }
@@ -164,9 +173,6 @@ public struct MarkdownProseText: View {
                         quoteDepth: quoteDepth
                     )
                     .equatable()
-                    // Per-block, not on the whole stack: a container-level textSelection makes every
-                    // streaming re-render re-propagate selection state across all blocks.
-                    .modifier(HCConditionalTextSelection(enabled: allowSelection))
                 }
             }
         }
@@ -198,16 +204,6 @@ public struct MarkdownProseText: View {
         }
         flush()
         return out
-    }
-
-    private func streamingParserLifecycle<V: View>(_ content: V) -> some View {
-        content.onChange(of: isStreaming, initial: true) { _, streaming in
-            if streaming {
-                if streamingParser == nil { streamingParser = MarkdownStreamingParser() }
-            } else if streamingParser != nil {
-                streamingParser = nil
-            }
-        }
     }
 }
 
@@ -361,7 +357,12 @@ public struct MarkdownBlockView: View, Equatable {
                     .fill(palette.surface.opacity(0.6))
             )
         case .table(_, let headers, let rows):
-            NativeMarkdownTable(headers: headers, rows: rows, exportMode: exportMode)
+            if allowSelection && !exportMode {
+                NativeMarkdownTable(headers: headers, rows: rows, exportMode: exportMode)
+                    .textSelection(.enabled)
+            } else {
+                NativeMarkdownTable(headers: headers, rows: rows, exportMode: exportMode)
+            }
         case .codeBlock(_, let language, let code):
             if exportMode {
                 if HCMermaidParser.isMermaidLanguage(language),
@@ -475,26 +476,26 @@ public struct MarkdownBlockView: View, Equatable {
         let attributed = ChatPlainLinkDetector.linkedInlineMarkdown(effective, cacheResult: sealed)
         #if canImport(UIKit)
         if let links = HCTextLinks(attributed) {
-            Text(attributed).modifier(HCLinkPressModifier(links: links))
+            if allowSelection {
+                Text(attributed)
+                    .modifier(HCLinkPressModifier(links: links))
+                    .textSelection(.enabled)
+            } else {
+                Text(attributed)
+                    .modifier(HCLinkPressModifier(links: links))
+            }
+        } else if allowSelection {
+            Text(attributed).textSelection(.enabled)
         } else {
             Text(attributed)
         }
         #else
-        Text(attributed)
-        #endif
-    }
-}
-
-private struct HCConditionalTextSelection: ViewModifier {
-    let enabled: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if enabled {
-            content.textSelection(.enabled)
+        if allowSelection {
+            Text(attributed).textSelection(.enabled)
         } else {
-            content
+            Text(attributed)
         }
+        #endif
     }
 }
 
@@ -571,11 +572,12 @@ public struct MarkdownCodeBlockView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .overlay(alignment: .bottom) { if collapsed { HCCodeFade() } }
             } else {
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal) {
                     codeBodyView(collapsed: collapsed)
                         .padding(12)
                         .fixedSize(horizontal: true, vertical: false)
                 }
+                .scrollIndicators(.hidden)
                 .hcExcludedFromSwipeToQuote()
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .overlay(alignment: .bottom) { if collapsed { HCCodeFade() } }
@@ -663,12 +665,11 @@ private struct HeaderYReporter: ViewModifier {
     let enabled: Bool
     let box: MarkdownCodeBlockView.HeaderY
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        if enabled {
-            content.onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(ChatRowCoordinateSpace.name)).minY } action: { box.value = $0 }
-        } else {
-            content
+        content.onGeometryChange(for: CGFloat?.self) { proxy in
+            enabled ? proxy.frame(in: .named(ChatRowCoordinateSpace.name)).minY : nil
+        } action: { newValue in
+            box.value = newValue
         }
     }
 }

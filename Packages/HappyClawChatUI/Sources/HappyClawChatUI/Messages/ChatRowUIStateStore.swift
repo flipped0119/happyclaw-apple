@@ -8,7 +8,11 @@ import SwiftUI
 /// rebuilt row reads its previous state on its first frame.
 ///
 /// Each key has its own observable flag, so toggling one row re-evaluates only that row.
+///
+/// Conforms to `@Observable` solely to support KeyPath `@Bindable` subscript projections; all
+/// internal dictionaries stay `@ObservationIgnored` so per-key `Flag`/`ChoiceBox` isolation holds.
 @MainActor
+@Observable
 public final class ChatRowUIStateStore {
     @MainActor @Observable
     public final class Flag {
@@ -22,7 +26,7 @@ public final class ChatRowUIStateStore {
         public var value = 0
     }
 
-    private var flags: [String: Flag] = [:]
+    @ObservationIgnored private var flags: [String: Flag] = [:]
     private let generation = Generation()
 
     public init() {}
@@ -32,7 +36,7 @@ public final class ChatRowUIStateStore {
         public var value: String?
     }
 
-    private var choices: [String: ChoiceBox] = [:]
+    @ObservationIgnored private var choices: [String: ChoiceBox] = [:]
     private let choiceGeneration = Generation()
     /// Flags kept before switched-off ones are dropped; a long session never grows without bound.
     public nonisolated static let flagLimit = 2_000
@@ -103,7 +107,7 @@ public final class ChatRowUIStateStore {
         }
     }
 
-    public private(set) var lastFold: FoldEvent?
+    @ObservationIgnored public private(set) var lastFold: FoldEvent?
 
     /// Call just before flipping a code block's flag.
     public func noteFold(scope: String?, part: String, expanding: Bool, headerMinYInRow: CGFloat? = nil) {
@@ -116,8 +120,8 @@ public final class ChatRowUIStateStore {
 
     /// Long code blocks the reader saw stream (`HCCodeFold.fingerprint`), oldest first: once the
     /// reply settles they open expanded instead of collapsing under the reader's eyes.
-    private var streamedLongCode: [Int] = []
-    private var streamedLongCodeSet: Set<Int> = []
+    @ObservationIgnored private var streamedLongCode: [Int] = []
+    @ObservationIgnored private var streamedLongCodeSet: Set<Int> = []
     public nonisolated static let streamedLongCodeLimit = 64
 
     public func noteStreamedLongCode(_ fingerprint: Int) {
@@ -179,8 +183,8 @@ public final class ChatRowUIStateStore {
 
     /// Least recently used first out: a long session never grows without bound, and the blocks on
     /// screen (read on every render) are never the ones dropped.
-    private var codeScrolls: [String: (scroll: CodeScroll, used: Int)] = [:]
-    private var codeScrollClock = 0
+    @ObservationIgnored private var codeScrolls: [String: (scroll: CodeScroll, used: Int)] = [:]
+    @ObservationIgnored private var codeScrollClock = 0
 
     public func codeScroll(_ key: String) -> CodeScroll {
         codeScrollClock &+= 1
@@ -200,14 +204,33 @@ public final class ChatRowUIStateStore {
 
     public var codeScrollCount: Int { codeScrolls.count }
 
+    /// KeyPath-compatible subscript for boolean row flags (resolved by key on every access so
+    /// pruned switched-off entries read back as `false` and recreate cleanly on the next toggle).
+    public subscript(flag key: String) -> Bool {
+        get { isOn(key) }
+        set { set(key, newValue) }
+    }
+
+    /// KeyPath-compatible subscript for long code-block fold state (`isCodeExpanded` / `setCode`).
+    public subscript(codeExpanded key: String, fingerprint fingerprint: Int?) -> Bool {
+        get { isCodeExpanded(key, fingerprint: { fingerprint }) }
+        set { setCode(key, newValue) }
+    }
+
+    /// KeyPath-compatible subscript for raw choice values (`choiceValue` / `setChoiceValue`).
+    public subscript(choiceRaw key: String) -> String? {
+        get { choiceValue(key) }
+        set { setChoiceValue(key, newValue) }
+    }
+
     /// Binding to the stored flag, or to `fallback` (the view's own `@State`) when the view is
     /// shown outside a chat list (share card, export, previews).
     public static func binding(_ store: ChatRowUIStateStore?, scope: String?, part: String, fallback: Binding<Bool>) -> Binding<Bool> {
         guard let store, let scope, !scope.isEmpty else { return fallback }
         let k = key(scope: scope, part: part)
-        // Resolved by key on every access, never a captured flag: a pruned (switched-off) entry
-        // simply reads as off again, and the next toggle creates a fresh one.
-        return Binding(get: { store.isOn(k) }, set: { store.set(k, $0) })
+        // KeyPath binding through `@Bindable` avoids allocating closure bindings on every `body`.
+        @Bindable var bindable = store
+        return $bindable[flag: k]
     }
 
     /// `binding` for a long code block's fold (`isCodeExpanded`, `setCode`).
@@ -216,7 +239,9 @@ public final class ChatRowUIStateStore {
     ) -> Binding<Bool> {
         guard let store, let scope, !scope.isEmpty else { return fallback }
         let k = key(scope: scope, part: part)
-        return Binding(get: { store.isCodeExpanded(k, fingerprint: fingerprint) }, set: { store.setCode(k, $0) })
+        let resolvedFingerprint = (store.flags[k] == nil && !store.streamedLongCodeSet.isEmpty) ? fingerprint() : nil
+        @Bindable var bindable = store
+        return $bindable[codeExpanded: k, fingerprint: resolvedFingerprint]
     }
 
     public func choiceValue(_ key: String) -> String? {

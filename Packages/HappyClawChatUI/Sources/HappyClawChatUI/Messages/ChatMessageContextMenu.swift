@@ -1,3 +1,4 @@
+import Foundation
 import HappyClawCore
 import HappyClawFeatureSupport
 import SwiftUI
@@ -5,20 +6,155 @@ import SwiftUI
 import UIKit
 #endif
 
-/// Builds a native UIKit `UIMenu` for long-pressing non-link assistant prose without lifting
-/// the entire multi-screen `MarkdownProseText` or morphing into a raw-Markdown preview card.
-public struct ChatMessageContextMenuProvider {
+/// Action kinds dispatched from a chat message's context menu (both native UIKit menus on prose/tables
+/// and SwiftUI compact-block menus on task/math/mermaid blocks).
+public enum ChatMessageContextMenuAction: Equatable, Sendable {
+    case shareCard
+    case copyAll
+    case selectText
+    case quote
+    case openLinkInApp(URL)
+    case openLinkOutside(URL)
+    case copyLink(URL)
+    case shareLink(URL)
+    case previewFile(String)
+    case delete
+}
+
+/// Pure value payload describing one message row's context menu state so `ChatMessageContextMenuProvider`
+/// compares by value + dispatcher identity without capturing closures in `EnvironmentValues`.
+public struct ChatMessageContextMenuDescriptor: Equatable, Sendable {
+    public let messageId: String
+    public let chatJid: String
+    public let content: String
+    public let hasVisibleText: Bool
+    public let canDelete: Bool
+    public let deleteBusy: Bool
+
+    public init(
+        messageId: String,
+        chatJid: String,
+        content: String,
+        hasVisibleText: Bool = true,
+        canDelete: Bool,
+        deleteBusy: Bool
+    ) {
+        self.messageId = messageId
+        self.chatJid = chatJid
+        self.content = content
+        self.hasVisibleText = hasVisibleText
+        self.canDelete = canDelete
+        self.deleteBusy = deleteBusy
+    }
+}
+
+/// Stable reference-identity dispatcher owned at list scope (`ChatRowActionPresenter`) so rows never
+/// allocate or inject closures into `EnvironmentValues`.
+@MainActor
+public protocol ChatMessageContextMenuDispatcher: AnyObject {
+    func perform(
+        _ action: ChatMessageContextMenuAction,
+        for descriptor: ChatMessageContextMenuDescriptor
+    )
+}
+
+/// Builds a native UIKit `UIMenu` (and SwiftUI compact-block menu) for long-pressing non-link
+/// assistant prose without lifting the entire multi-screen `MarkdownProseText` or morphing into a
+/// raw-Markdown preview card.
+///
+/// Compares by pure descriptor equality plus dispatcher reference identity (`===`) so SwiftUI skips
+/// subtree invalidation when an unchanged row re-evaluates.
+public struct ChatMessageContextMenuProvider: Equatable {
     #if canImport(UIKit)
     public static let messageMenuIdentifier = "io.happyclaw.chat.messageMenu"
 
-    public let makeMenu: @MainActor (
-        _ requestShare: @escaping @MainActor (URL) -> Void
-    ) -> UIMenu
+    /// Reference box for custom UIKit menu builders (used by tests) so the struct holds no closure.
+    private final class CustomMenuBox {
+        let build: @MainActor (_ requestShare: @escaping @MainActor (URL) -> Void) -> UIMenu
 
+        init(build: @escaping @MainActor (_ requestShare: @escaping @MainActor (URL) -> Void) -> UIMenu) {
+            self.build = build
+        }
+    }
+    #endif
+
+    private enum Backing {
+        case structured(ChatMessageContextMenuDescriptor, any ChatMessageContextMenuDispatcher)
+        #if canImport(UIKit)
+        case custom(CustomMenuBox)
+        #endif
+    }
+
+    private let backing: Backing
+
+    public init(
+        descriptor: ChatMessageContextMenuDescriptor,
+        dispatcher: any ChatMessageContextMenuDispatcher
+    ) {
+        self.backing = .structured(descriptor, dispatcher)
+    }
+
+    #if canImport(UIKit)
     public init(
         makeMenu: @escaping @MainActor (_ requestShare: @escaping @MainActor (URL) -> Void) -> UIMenu
     ) {
-        self.makeMenu = makeMenu
+        self.backing = .custom(CustomMenuBox(build: makeMenu))
+    }
+    #endif
+
+    public var descriptor: ChatMessageContextMenuDescriptor? {
+        if case let .structured(descriptor, _) = backing { return descriptor }
+        return nil
+    }
+
+    public var dispatcher: (any ChatMessageContextMenuDispatcher)? {
+        if case let .structured(_, dispatcher) = backing { return dispatcher }
+        return nil
+    }
+
+    public nonisolated static func == (lhs: ChatMessageContextMenuProvider, rhs: ChatMessageContextMenuProvider) -> Bool {
+        #if canImport(UIKit)
+        switch (lhs.backing, rhs.backing) {
+        case let (.structured(lDesc, lDisp), .structured(rDesc, rDisp)):
+            return lDesc == rDesc && lDisp === rDisp
+        case let (.custom(lBox), .custom(rBox)):
+            return lBox === rBox
+        default:
+            return false
+        }
+        #else
+        switch (lhs.backing, rhs.backing) {
+        case let (.structured(lDesc, lDisp), .structured(rDesc, rDisp)):
+            return lDesc == rDesc && lDisp === rDisp
+        }
+        #endif
+    }
+
+    #if canImport(UIKit)
+    @MainActor
+    public func makeMenu(
+        _ requestShare: @escaping @MainActor (URL) -> Void
+    ) -> UIMenu {
+        switch backing {
+        case let .custom(box):
+            return box.build(requestShare)
+        case let .structured(descriptor, dispatcher):
+            return Self.buildMessageMenu(
+                content: descriptor.content,
+                canDelete: descriptor.canDelete,
+                deleteBusy: descriptor.deleteBusy,
+                onShareCard: { dispatcher.perform(.shareCard, for: descriptor) },
+                onCopyAll: { dispatcher.perform(.copyAll, for: descriptor) },
+                onSelectText: { dispatcher.perform(.selectText, for: descriptor) },
+                onQuote: { dispatcher.perform(.quote, for: descriptor) },
+                onOpenLinkInApp: { url in dispatcher.perform(.openLinkInApp(url), for: descriptor) },
+                onOpenLinkOutside: { url in dispatcher.perform(.openLinkOutside(url), for: descriptor) },
+                onCopyLink: { url in dispatcher.perform(.copyLink(url), for: descriptor) },
+                onShareLink: { url in requestShare(url) },
+                onPreviewFile: { path in dispatcher.perform(.previewFile(path), for: descriptor) },
+                onDelete: { dispatcher.perform(.delete, for: descriptor) }
+            )
+        }
     }
 
     /// Anchors the UIKit context menu to a 1×1 transparent subview at the user's touch point
@@ -73,9 +209,11 @@ public struct ChatMessageContextMenuProvider {
             UIAction(title: "引用并追问", image: UIImage(systemName: "quote.bubble")) { _ in onQuote() },
         ]
 
-        let links = HCLinkPolicy.webLinks(in: content)
-        if !links.isEmpty {
-            let linkMenus: [UIMenuElement] = links.map { url in
+        let menuMeta = ChatMessageMenuMetadataCache.shared.metadata(for: content) {
+            Self.menuFileReferences(in: $0)
+        }
+        if !menuMeta.webLinks.isEmpty {
+            let linkMenus: [UIMenuElement] = menuMeta.webLinks.map { url in
                 UIMenu(
                     title: HCLinkPolicy.shortTitle(url),
                     image: UIImage(systemName: "link"),
@@ -90,9 +228,8 @@ public struct ChatMessageContextMenuProvider {
             elements.append(UIMenu(title: "链接", options: .displayInline, children: linkMenus))
         }
 
-        let fileRefs = Self.menuFileReferences(in: content)
-        if !fileRefs.isEmpty {
-            let fileActions: [UIMenuElement] = fileRefs.map { path in
+        if !menuMeta.fileRefs.isEmpty {
+            let fileActions: [UIMenuElement] = menuMeta.fileRefs.map { path in
                 UIAction(title: path, image: UIImage(systemName: "doc.text.magnifyingglass")) { _ in onPreviewFile(path) }
             }
             elements.append(UIMenu(title: "文件", options: .displayInline, children: fileActions))
@@ -152,24 +289,101 @@ public struct ChatMessageContextMenuProvider {
     }
 }
 
+/// SwiftUI menu items constructed directly from pure descriptor data and a stable reference
+/// dispatcher, replacing the closure-typed `chatMessageCompactBlockMenu` environment key.
+public struct HCMessageContextMenuItems: View {
+    public let descriptor: ChatMessageContextMenuDescriptor
+    public let dispatcher: any ChatMessageContextMenuDispatcher
+
+    public init(
+        descriptor: ChatMessageContextMenuDescriptor,
+        dispatcher: any ChatMessageContextMenuDispatcher
+    ) {
+        self.descriptor = descriptor
+        self.dispatcher = dispatcher
+    }
+
+    public var body: some View {
+        if descriptor.hasVisibleText {
+            Button("分享回复", systemImage: "square.and.arrow.up") {
+                dispatcher.perform(.shareCard, for: descriptor)
+            }
+            Button("复制全文", systemImage: "doc.on.doc") {
+                dispatcher.perform(.copyAll, for: descriptor)
+            }
+            Button("自由选择文本", systemImage: "selection.pin.in.out") {
+                dispatcher.perform(.selectText, for: descriptor)
+            }
+            Button("引用并追问", systemImage: "quote.bubble") {
+                dispatcher.perform(.quote, for: descriptor)
+            }
+            let menuMeta = ChatMessageMenuMetadataCache.shared.metadata(for: descriptor.content) {
+                ChatMessageContextMenuProvider.menuFileReferences(in: $0)
+            }
+            if !menuMeta.webLinks.isEmpty {
+                Section("链接") {
+                    ForEach(menuMeta.webLinks, id: \.absoluteString) { url in
+                        Menu(HCLinkPolicy.shortTitle(url)) {
+                            Button("打开", systemImage: "safari") {
+                                dispatcher.perform(.openLinkInApp(url), for: descriptor)
+                            }
+                            Button("在浏览器中打开", systemImage: "arrow.up.forward.app") {
+                                dispatcher.perform(.openLinkOutside(url), for: descriptor)
+                            }
+                            Button("复制链接", systemImage: "link") {
+                                dispatcher.perform(.copyLink(url), for: descriptor)
+                            }
+                            ShareLink(item: url) {
+                                Label("分享链接", systemImage: "square.and.arrow.up")
+                            }
+                        }
+                    }
+                }
+            }
+            if !menuMeta.fileRefs.isEmpty {
+                Section("文件") {
+                    ForEach(menuMeta.fileRefs, id: \.self) { path in
+                        Button {
+                            dispatcher.perform(.previewFile(path), for: descriptor)
+                        } label: {
+                            Label(path, systemImage: "doc.text.magnifyingglass")
+                        }
+                    }
+                }
+            }
+        }
+        if descriptor.canDelete {
+            Button("删除消息", systemImage: "trash", role: .destructive) {
+                dispatcher.perform(.delete, for: descriptor)
+            }
+            .disabled(descriptor.deleteBusy)
+        }
+    }
+}
+
 /// Attaches the message menu to compact SwiftUI-drawn fallback blocks inside `nativeBody`
 /// (task rows, math blocks, inline-math paragraphs, mermaid cards) so messages composed solely
-/// of those blocks remain long-pressable without lifting the whole multi-screen message.
+/// of those blocks remain long-pressable without lifting the whole multi-screen message or
+/// wrapping `content` in a structural `if/else` branch.
 public struct HCCompactBlockContextMenuModifier: ViewModifier {
-    @Environment(\.chatMessageCompactBlockMenu) private var buildMenu
+    @Environment(\.chatMessageContextMenuProvider) private var provider
     public let enabled: Bool
 
-    @ViewBuilder
+    public init(enabled: Bool) {
+        self.enabled = enabled
+    }
+
     public func body(content: Content) -> some View {
-        if enabled, let buildMenu {
-            content.contextMenu { buildMenu() }
-        } else {
-            content
+        content.contextMenu {
+            if enabled,
+               let descriptor = provider?.descriptor,
+               let dispatcher = provider?.dispatcher {
+                HCMessageContextMenuItems(descriptor: descriptor, dispatcher: dispatcher)
+            }
         }
     }
 }
 
 extension EnvironmentValues {
     @Entry public var chatMessageContextMenuProvider: ChatMessageContextMenuProvider? = nil
-    @Entry public var chatMessageCompactBlockMenu: (() -> AnyView)? = nil
 }
