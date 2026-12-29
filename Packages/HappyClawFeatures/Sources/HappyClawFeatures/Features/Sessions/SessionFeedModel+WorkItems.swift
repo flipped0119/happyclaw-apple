@@ -107,7 +107,7 @@ extension SessionFeedModel {
             boundaries: boundaries,
             calendar: calendar
         )
-        return [.row(rowState)] + lines.map(SessionFeedRenderedEntry.workItem)
+        return [.row(rowState)] + WorkItemEndedInlineCapPolicy.apply(lines).map(SessionFeedRenderedEntry.workItem)
     }
 
     /// Asks a workspace for its work items when a listed worker has none known, so the worker can
@@ -166,5 +166,49 @@ struct WorkItemRequest: Equatable {
         guard let answered else { return false }
         let wait = answered ? Self.refreshAfterAnswer : Self.retryAfterFailure
         return now.timeIntervalSince(at) >= wait
+    }
+}
+
+/// Input is one fold, already sorted by phase and most recent update.
+enum WorkItemEndedInlineCapPolicy {
+    static let limit = 3
+    private static let queuePrefix = "work-item-queue:"
+
+    static func overflowParentRowId(for parentRowId: String) -> String {
+        queuePrefix + parentRowId
+    }
+
+    static func isOverflowToggle(_ toggle: WorkItemEndedToggleViewState) -> Bool {
+        toggle.parentRowId.hasPrefix(queuePrefix)
+    }
+
+    static func apply(_ lines: [WorkItemFoldEntryViewState]) -> [WorkItemFoldEntryViewState] {
+        guard case .disclosure(let summary)? = lines.first, summary.endedCount > limit,
+              lines.count(where: { line in
+                  if case .child(let child) = line { return child.isEnded }
+                  return false
+              }) > limit else { return lines }
+
+        var ended = 0
+        var visible = lines.compactMap { line -> WorkItemFoldEntryViewState? in
+            guard case .child(let child) = line, child.isEnded else { return line }
+            ended += 1
+            guard ended <= limit || child.isSelected else { return nil }
+            // A selected worker can survive the cut even at the very end of the original fold.
+            guard child.isLastInGroup else { return line }
+            return .child(WorkItemChildRowViewState(
+                id: child.id, parentRowId: child.parentRowId, runtimeKey: child.runtimeKey,
+                workspaceJid: child.workspaceJid, sessionId: child.sessionId, itemId: child.itemId,
+                seq: child.seq, title: child.title, stageLabel: child.stageLabel, symbolName: child.symbolName,
+                tone: child.tone, showsActivityDot: child.showsActivityDot, detail: child.detail,
+                timeLabel: child.timeLabel, phase: child.phase, isSelected: child.isSelected, isBusy: child.isBusy,
+                isLastInGroup: false, parentTitle: child.parentTitle, isUnread: child.isUnread
+            ))
+        }
+        visible.append(.endedToggle(WorkItemEndedToggleViewState(
+            parentRowId: overflowParentRowId(for: summary.parentRowId),
+            count: summary.total, isExpanded: false, isLastInGroup: true
+        )))
+        return visible
     }
 }

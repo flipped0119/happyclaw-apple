@@ -195,6 +195,7 @@ struct SessionsListContentView: View {
         // UIKit's `UINavigationController` / `UISearchController` / `UIRefreshControl` stay bound
         // to one `contentScrollView` and never overlap the navigation title or search bar.
         List {
+            if !feedModel.isSearching { cardControls }
             if showWorkspaceDirectoryMode {
                 workspaceDirectorySections
             } else {
@@ -361,26 +362,24 @@ struct SessionsListContentView: View {
 
     // MARK: - Minimal Time-Sectioned Conversation Feed (#121 Plan A v2)
 
-    @ViewBuilder
-    private var minimalConversationSections: some View {
-        let sections = feedModel.statusFilter == .all && !feedModel.isSearching
-            ? SessionFeedRenderedSection.liftingWaiting(feedModel.renderedSections)
-            : feedModel.renderedSections
-        let callbacks = rowCallbacks
-        let foldCallbacks = workItemFoldCallbacks
-        let triggerId = feedModel.prefetchTriggerId
+    private var cardControls: some View {
+        Section {
+            SessionListModeToggleBar(grouped: showWorkspaceDirectoryMode, palette: palette) {
+                showWorkspaceDirectoryMode = $0
+            }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
 
-        if usesCardFeed, !feedModel.isSearching {
-            let chips = SessionStatusFilter.visibleChips(counts: feedModel.statusCounts, selected: feedModel.statusFilter)
-            if !chips.isEmpty {
-                Section {
+            if !showWorkspaceDirectoryMode {
+                let chips = SessionStatusFilter.visibleChips(counts: feedModel.statusCounts, selected: feedModel.statusFilter)
+                if !chips.isEmpty {
                     SessionStatusFilterBar(
                         chips: chips,
                         selected: feedModel.statusFilter,
                         counts: feedModel.statusCounts,
                         palette: palette
                     ) { filter in
-                        HCHaptics.light()
                         feedModel.statusFilter = filter
                     }
                     .listRowInsets(EdgeInsets())
@@ -401,6 +400,16 @@ struct SessionsListContentView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var minimalConversationSections: some View {
+        let sections = feedModel.statusFilter == .all && !feedModel.isSearching
+            ? SessionFeedRenderedSection.liftingWaiting(feedModel.renderedSections)
+            : feedModel.renderedSections
+        let callbacks = rowCallbacks
+        let foldCallbacks = workItemFoldCallbacks
+        let triggerId = feedModel.prefetchTriggerId
 
         if feedModel.isSearching {
             Section {

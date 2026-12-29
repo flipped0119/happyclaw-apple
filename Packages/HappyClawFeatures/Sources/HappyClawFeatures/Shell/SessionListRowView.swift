@@ -132,69 +132,68 @@ struct SessionListRowContentView: View {
     /// iPhone / iPad inbox row, two lines like Messages / Telegram:
     /// 1. indicator · title · time (or the live status in its semantic colour)
     /// 2. workspace tag (hashed colour) · plain-text preview
-    /// The leading indicator column is reserved on every row so titles stay aligned, but it is
-    /// only drawn for running, waiting, failed or unread rows.
+    @ViewBuilder
     private var cardLabel: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            SessionStatusDot(kind: SessionStatusDot.Kind(state: state), palette: palette)
-                // The status pill already reads the same status aloud.
-                .accessibilityHidden(state.trailingStatus != nil)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    if state.isAutomationRun {
-                        Image(systemName: "arrow.2.circlepath")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(palette.textMuted)
-                            .accessibilityLabel("自动化运行")
-                    }
-                    if state.workItemTag != nil {
-                        Image(systemName: "square.stack.3d.up")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(palette.textMuted)
-                            .accessibilityHidden(true)
-                    }
-                    Text(state.title)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(state.isAutomationRun ? palette.textSecondary : palette.textPrimary)
-                        .lineLimit(SessionRowTypography.titleLineLimit(dynamicTypeSize))
-                        .truncationMode(.tail)
-                        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-                    Spacer(minLength: 8)
-                    if rowStyle.statusReplacesTime, let status = state.trailingStatus {
-                        // The time slot carried the unread accent; keep the cue as a leading dot.
-                        if state.isUnread {
-                            Circle().fill(palette.accent).frame(width: 6, height: 6)
-                                // Centre the dot on the footnote x-height instead of resting on the baseline.
-                                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 3 }
-                        }
-                        Text(status.label)
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(statusColor(status))
-                            .lineLimit(1)
-                            .layoutPriority(1)
-                    } else if let timeLabel = state.timeLabel {
-                        Text(timeLabel)
-                            .font(.footnote.monospacedDigit())
-                            .foregroundStyle(state.isUnread ? palette.accent : palette.textMuted)
-                            .lineLimit(1)
-                            .layoutPriority(1)
-                    }
+        let dot = SessionStatusDot.Kind(state: state)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if dot.isVisible {
+                    SessionStatusDot(kind: dot, palette: palette)
+                        .accessibilityHidden(true)
                 }
-                let hasSecondLine = state.workspaceTag != nil || secondLinePreview?.isEmpty == false
-                if dynamicTypeSize >= .xxLarge {
+                if state.isAutomationRun {
+                    Image(systemName: "arrow.2.circlepath")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.textMuted)
+                        .accessibilityLabel("自动化运行")
+                }
+                if state.workItemTag != nil {
+                    Image(systemName: "square.stack.3d.up")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.textMuted)
+                        .accessibilityHidden(true)
+                }
+                Text(state.title)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(state.isAutomationRun ? palette.textSecondary : palette.textPrimary)
+                    .lineLimit(SessionRowTypography.titleLineLimit(dynamicTypeSize))
+                    .truncationMode(.tail)
+                Spacer(minLength: 8)
+                if rowStyle.statusReplacesTime, let status = state.trailingStatus {
+                    // The time slot carried the unread accent; keep the cue as a leading dot.
+                    if state.isUnread {
+                        Circle().fill(palette.accent).frame(width: 6, height: 6)
+                            // Centre the dot on the footnote x-height instead of resting on the baseline.
+                            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 3 }
+                    }
+                    Text(status.label)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(statusColor(status))
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                } else if let timeLabel = state.timeLabel {
+                    Text(timeLabel)
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(state.isUnread ? palette.accent : palette.textMuted)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                }
+            }
+            let hasSecondLine = state.workspaceTag != nil || secondLinePreview?.isEmpty == false
+            if dynamicTypeSize >= .xxLarge {
+                if hasSecondLine { secondLine }
+                if let status = pillStatus { statusPill(status) }
+            } else if hasSecondLine || pillStatus != nil {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if hasSecondLine { secondLine }
-                    if let status = pillStatus { statusPill(status) }
-                } else if hasSecondLine || pillStatus != nil {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        if hasSecondLine { secondLine }
-                        Spacer(minLength: 0)
-                        if let status = pillStatus {
-                            statusPill(status).layoutPriority(1)
-                        }
+                    Spacer(minLength: 0)
+                    if let status = pillStatus {
+                        statusPill(status).layoutPriority(1)
                     }
                 }
             }
         }
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         // Titles are always semibold now, so unread is also spoken, not only shown by the dot.
@@ -462,7 +461,7 @@ struct SessionFeedFooterView: View, Equatable {
 }
 
 /// Leading dot on iPhone / iPad rows, coloured by the semantic run-status tokens: accent ring
-/// running, warning waiting, danger failed, success finished-unread, faint gray idle.
+/// running, warning waiting, danger failed, success finished-unread.
 struct SessionStatusDot: View {
     enum Kind: Equatable {
         case idle, unreadDone, running, waiting, failed
@@ -477,7 +476,8 @@ struct SessionStatusDot: View {
             }
         }
 
-        /// Semantic status token; idle rows have none.
+        var isVisible: Bool { self != .idle }
+
         var runStatus: HappyClawRunStatus? {
             switch self {
             case .idle: return nil
@@ -518,18 +518,17 @@ struct SessionStatusDot: View {
             .overlay {
                 if kind == .running {
                     Circle()
-                        .strokeBorder(color.opacity(0.35), lineWidth: 2.5)
-                        .frame(width: size + 7, height: size + 7)
+                        .strokeBorder(color.opacity(0.35), lineWidth: 1.5)
+                        .frame(width: size + 3, height: size + 3)
                 }
             }
-            .frame(width: size + 7, height: size + 7)
+            .frame(width: size + 3, height: size + 3)
             .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + size * 0.45 }
             .accessibilityHidden(kind.accessibilityLabel == nil)
             .accessibilityLabel(kind.accessibilityLabel ?? "")
     }
 
     private var color: Color {
-        // Idle rows keep the column (titles stay aligned) but draw nothing.
         guard let status = kind.runStatus else { return .clear }
         return palette.status(status)
     }

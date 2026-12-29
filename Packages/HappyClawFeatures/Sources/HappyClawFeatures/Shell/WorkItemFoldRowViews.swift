@@ -49,11 +49,12 @@ struct WorkItemFoldEntryContentView: View {
                     callbacks: callbacks
                 )
             case .endedToggle(let toggle):
-                WorkItemEndedToggleLine(state: toggle, palette: palette, isCompactDesktop: isCompactDesktop) {
-                    callbacks.onToggleEnded(toggle.parentRowId)
-                }
+                WorkItemEndedEntryLine(
+                    toggle: toggle, palette: palette, isCompactDesktop: isCompactDesktop, callbacks: callbacks
+                )
             }
         }
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
     }
 }
 
@@ -88,24 +89,23 @@ struct WorkItemFoldEntryView: View, Equatable {
                     tintsSelection: showsSelection, callbacks: callbacks
                 )
             case .endedToggle(let toggle):
-                WorkItemEndedToggleLine(state: toggle, palette: palette, isCompactDesktop: isCompactDesktop) {
-                    callbacks.onToggleEnded(toggle.parentRowId)
-                }
+                WorkItemEndedEntryLine(
+                    toggle: toggle, palette: palette, isCompactDesktop: isCompactDesktop, callbacks: callbacks
+                )
             }
         }
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
     }
 }
 
-/// The parent row's status-dot column, so a fold line's chevron sits under the dot and its icon
-/// lines up with the parent's title: the iPhone / iPad dot (8 pt scaled, plus its ring), or a
-/// fixed step in the dense Mac sidebar.
+/// Match the compact status ring and reserve one nesting step for child rows.
 private struct FoldLeadColumn<Content: View>: View {
     let isCompactDesktop: Bool
     @ViewBuilder let content: Content
     @ScaledMetric(relativeTo: .body) private var dot: CGFloat = 8
 
     var body: some View {
-        content.frame(width: isCompactDesktop ? 14 : dot + 7)
+        content.frame(width: isCompactDesktop ? 14 : dot + 3)
     }
 }
 
@@ -185,6 +185,44 @@ struct WorkItemDisclosureLine: View {
         case .needsYou: return palette.warning
         case .running: return palette.accent
         case .quiet: return nil
+        }
+    }
+}
+
+private struct WorkItemEndedEntryLine: View {
+    let toggle: WorkItemEndedToggleViewState
+    let palette: HappyClawPalette
+    let isCompactDesktop: Bool
+    let callbacks: WorkItemFoldCallbacks
+
+    var body: some View {
+        if WorkItemEndedInlineCapPolicy.isOverflowToggle(toggle) {
+            Button {
+                HCHaptics.selection()
+                callbacks.onOpenQueue()
+            } label: {
+                HStack(spacing: isCompactDesktop ? 5 : 8) {
+                    FoldLeadColumn(isCompactDesktop: isCompactDesktop) { Color.clear.frame(height: 1) }
+                    Text("查看全部 \(toggle.count) 条后台任务")
+                        .lineLimit(1)
+                    Image(systemName: "chevron.forward")
+                        .imageScale(.small)
+                        .accessibilityHidden(true)
+                    Spacer(minLength: 0)
+                }
+                .font(isCompactDesktop ? Font.hc(.caption, weight: .medium) : .footnote.weight(.medium))
+                .foregroundStyle(palette.accent)
+                .frame(minHeight: isCompactDesktop ? 24 : WorkItemFoldMetrics.cardLineHeight)
+                .padding(.horizontal, isCompactDesktop ? 8 : 0)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(toggle.accessibilityId)
+            .workItemFoldCell(palette: palette)
+        } else {
+            WorkItemEndedToggleLine(state: toggle, palette: palette, isCompactDesktop: isCompactDesktop) {
+                callbacks.onToggleEnded(toggle.parentRowId)
+            }
         }
     }
 }
