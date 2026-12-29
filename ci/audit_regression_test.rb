@@ -634,6 +634,31 @@ class AuditRegressionTest
     # Xcode's parallel-testing clones boot stock under new UDIDs that the log and crash audits never
     # see (load 743 on the Mac); CI shards across its own slim simulators instead.
     assert_includes run, 'PARALLEL_WORKERS=1'
+
+    # Self-hosted simulator concurrency guardrail: cap simultaneous booted simulators to <=2 via
+    # ci-simulator max-booted and run_ios_smoke_and_audit.sh MAX_CONCURRENT_SIMS wave execution.
+    sim_steps = job['steps'].select { |s| s['uses'] == './.github/actions/ci-simulator' }
+    assert_equal 2, sim_steps.length
+    sim_steps.each do |st|
+      assert_includes st.dig('with', 'max-booted').to_s, "HC_UI_MAX_CONCURRENT_SIMS || '2'"
+    end
+    run_step = job['steps'].find { |s| s['run'].to_s.include?('ci/run_ios_smoke_and_audit.sh') }
+    assert_includes run_step.dig('env', 'MAX_CONCURRENT_SIMS').to_s, "HC_UI_MAX_CONCURRENT_SIMS || '2'"
+    sim_action = File.read(File.join(root, '.github/actions/ci-simulator/action.yml'))
+    assert_includes sim_action, 'max-booted:'
+    assert_includes sim_action, 'HC_CI_BOOTED_COUNT'
+    smoke_script = File.read(File.join(root, 'ci/run_ios_smoke_and_audit.sh'))
+    assert_includes smoke_script, 'resolve_wave_size'
+    assert_includes smoke_script, 'shutdown_and_wait'
+    repo_checks_run = (workflow.dig('jobs', 'repo-checks', 'steps') || []).map { |s| s['run'].to_s }.join("\n")
+    assert_includes repo_checks_run, 'bash ci/run_ios_smoke_and_audit.sh --self-test'
+
+    # Xcode 27.2 CAS compilation caching: wired on self-hosted stable DerivedData, disabled on release archives.
+    prepare_action = File.read(File.join(root, '.github/actions/prepare-apple-runner/action.yml'))
+    assert_includes prepare_action, 'HC_COMPILATION_CACHE_CAS_PATH'
+    assert_includes prepare_action, 'HC_COMPILATION_CACHE_LIMIT_SIZE'
+    assert_includes prepare_action, 'HC_XCODEBUILD_JOBS'
+
     release = YAML.load_file(File.join(root, '.github/workflows/release.yml'))
     assert_equal 'smoke', release.dig('jobs', 'tests', 'with', 'ui_scope')
     nightly = YAML.load_file(File.join(root, '.github/workflows/ios-nightly.yml'))

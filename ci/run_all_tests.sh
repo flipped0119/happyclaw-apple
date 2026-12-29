@@ -59,7 +59,32 @@ case "$effective_lanes" in
   1) SWIFT_LANES=("${SWIFT_PACKAGES[*]}") ;;
   *) echo "ci/run_all_tests.sh: HC_TEST_LANES may only be 1 (one serial lane); got '${effective_lanes}'" >&2; exit 2 ;;
 esac
+
+# Derive compile parallelism dynamically from DEV_JOBS or hw.ncpu so standalone runs never
+# oversubscribe all cores across 5 lanes (5 x ncpu) and single-lane runs scale cleanly per host.
+resolve_jobs() {
+  local lane_count="$1"
+  if [ -n "${DEV_JOBS:-}" ]; then
+    case "$DEV_JOBS" in ''|*[!0-9]*|0) ;; *) echo "$DEV_JOBS"; return 0 ;; esac
+  fi
+  local ncpu
+  ncpu="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
+  case "$ncpu" in ''|*[!0-9]*|0) ncpu=8 ;; esac
+  local jobs
+  if [ "$lane_count" -le 1 ]; then
+    jobs=$(( ncpu / 2 ))
+  else
+    jobs=$(( ncpu / lane_count ))
+  fi
+  [ "$jobs" -lt 2 ] && jobs=2
+  [ "$jobs" -gt 8 ] && jobs=8
+  echo "$jobs"
+}
+SWIFT_JOBS="$(resolve_jobs "${#SWIFT_LANES[@]}")"
+IOS_JOBS="$(resolve_jobs 1)"
+
 SWIFT_LOGS="$(mktemp -d)"
+IOS_RUN_TMP=""
 LANE_PIDS=()
 
 # Stops the lanes and everything under them (swift-build, swift-frontend, test runners).
@@ -75,7 +100,7 @@ stop_lanes() {
   for pid in ${LANE_PIDS[@]+"${LANE_PIDS[@]}"}; do kill_tree "$pid"; done
   # Let the lanes exit before the logs go (SwiftPM stops its compilers on SIGTERM).
   wait 2>/dev/null || true
-  rm -rf "$SWIFT_LOGS"
+  rm -rf "$SWIFT_LOGS" ${IOS_RUN_TMP:+"$IOS_RUN_TMP"}
 }
 trap stop_lanes EXIT
 trap 'exit 130' INT
@@ -87,7 +112,7 @@ for lane in "${SWIFT_LANES[@]}"; do
     for pkg in $lane; do
       log="$SWIFT_LOGS/$(log_name "$pkg")"
       start=$(date +%s)
-      if nice -n 10 swift test ${DEV_JOBS:+--jobs "$DEV_JOBS"} --package-path "$pkg" > "$log.out" 2>&1; then
+      if nice -n 10 swift test --jobs "$SWIFT_JOBS" --package-path "$pkg" > "$log.out" 2>&1; then
         echo "passed in $(( $(date +%s) - start ))s" > "$log.status"
       else
         echo "FAILED after $(( $(date +%s) - start ))s" > "$log.status"
@@ -110,10 +135,22 @@ bash -n ci/check_architecture_guards.sh
 bash ci/check_architecture_guards.sh --self-test
 bash ci/check_architecture_guards.sh
 bash -n ci/run_all_tests.sh
+bash -n ci/run_ios_smoke_and_audit.sh
+bash ci/run_ios_smoke_and_audit.sh --self-test
 bash -n ci/clean_test_defaults.sh
 bash -n ci/import_signing_cert.sh
+bash -n ci/pick_runner.sh
+bash ci/pick_runner.sh --self-test
 bash ci/actionlint.sh
 bash ci/sim_slim.sh --self-test
+bash -n ci/self-hosted/job-started.sh
+bash ci/self-hosted/job-started.sh --self-test
+bash -n ci/self-hosted/disk-cleanup.sh
+bash ci/self-hosted/disk-cleanup.sh --self-test
+bash -n ci/self-hosted/spm-cache.sh
+bash ci/self-hosted/spm-cache.sh --self-test
+bash -n ci/self-hosted/ephemeral-runner.sh
+bash ci/self-hosted/ephemeral-runner.sh --self-test
 bash ci/self-hosted/spm-budget.sh --self-test
 bash ci/self-hosted/ui-test-lock.sh --self-test
 bash ci/self-hosted/ci-sims.sh --self-test
@@ -193,33 +230,66 @@ if [ "${HC_SKIP_IOS_TESTS:-0}" = "1" ]; then
 elif ! command -v xcodebuild >/dev/null 2>&1; then
   echo "Skipped: xcodebuild not found."
 else
-  # Reuse a booted iPhone simulator, else the first available one; never creates devices.
+  # Reuse a booted iPhone simulator, else the first available one; never creates or shuts down
+  # shared developer simulators (another concurrent worktree check may select the same device).
   IOS_SIM=$(xcrun simctl list devices available -j 2>/dev/null | python3 -I -c '
 import json, sys
-devs = [d for rt, ds in json.load(sys.stdin).get("devices", {}).items() if "iOS" in rt for d in ds if d.get("name", "").startswith("iPhone")]
+devs = [d for rt, ds in json.load(sys.stdin).get("devices", {}).items() if "iOS" in rt for d in ds if d.get("name", "").startswith("iPhone") and "Duo" not in d.get("name", "")]
 devs.sort(key=lambda d: d.get("state") != "Booted")
 print(devs[0]["udid"] if devs else "")
 ' || true)
   if [ -z "$IOS_SIM" ]; then
     echo "Skipped: no available iPhone simulator."
   else
+    # Share one per-run temporary DerivedData directory across all three iOS packages so
+    # ModuleCache, SDKStatCaches, and compiled Build/Products artifacts are reused across packages
+    # while keeping each package's SourcePackages isolated. Claiming a deterministic per-worktree
+    # temp path atomically via mkdir lets Xcode 27.2 CAS hit on repeated runs in the same worktree
+    # while still deleting all DerivedData on exit (falls back to mktemp -d if busy).
+    _wt_hash="$(printf '%s' "$ROOT_DIR" | shasum -a 256 | cut -c1-12)"
+    _preferred_tmp="${TMPDIR:-/tmp}/hc-ios-tests-${_wt_hash}"
+    if mkdir "$_preferred_tmp" 2>/dev/null; then
+      IOS_RUN_TMP="$_preferred_tmp"
+    else
+      IOS_RUN_TMP="$(mktemp -d)"
+    fi
+    unset _wt_hash _preferred_tmp
+    IOS_DD="$IOS_RUN_TMP/DerivedData"
+    mkdir -p "$IOS_DD"
+    IOS_CAS_ARGS=()
+    if [ "${HC_ENABLE_LOCAL_CAS:-1}" != "0" ]; then
+      _cas_path="${HC_COMPILATION_CACHE_CAS_PATH:-$HOME/Library/Caches/hc-apple-ci/CompilationCache.noindex}"
+      _cas_limit="${HC_COMPILATION_CACHE_LIMIT_SIZE:-2G}"
+      [[ "$_cas_limit" =~ ^[1-9][0-9]*([KMGkmg])?$ ]] || _cas_limit="2G"
+      IOS_CAS_ARGS=(
+        COMPILATION_CACHE_ENABLE_CACHING=YES
+        COMPILATION_CACHE_CAS_PATH="$_cas_path"
+        COMPILATION_CACHE_LIMIT_SIZE="$_cas_limit"
+      )
+      unset _cas_path _cas_limit
+    fi
     IOS_PKGS=(HappyClawFeatureSupport HappyClawChatUI HappyClawFeatures)
     for ios_pkg in "${IOS_PKGS[@]}"; do
       IOS_LOG=$(mktemp)
-      # Per-run build directory, deleted afterwards (test DerivedData must not pile up on the Mac).
-      IOS_DD=$(mktemp -d)
-      if (cd "Packages/${ios_pkg}" && nice -n 10 xcodebuild test ${DEV_JOBS:+-jobs "$DEV_JOBS"} -scheme "${ios_pkg}" \
-            -destination "platform=iOS Simulator,id=$IOS_SIM" -derivedDataPath "$IOS_DD") > "$IOS_LOG" 2>&1; then
+      ios_start=$(date +%s)
+      if (cd "Packages/${ios_pkg}" && nice -n 10 xcodebuild test -jobs "$IOS_JOBS" -scheme "${ios_pkg}" \
+            -destination "platform=iOS Simulator,id=$IOS_SIM" \
+            -derivedDataPath "$IOS_DD" \
+            -clonedSourcePackagesDirPath "$IOS_RUN_TMP/sp-${ios_pkg}" \
+            -skipPackagePluginValidation -skipMacroValidation -enableCodeCoverage NO \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf \
+            ${IOS_CAS_ARGS[@]+"${IOS_CAS_ARGS[@]}"}) > "$IOS_LOG" 2>&1; then
         # Summary only; under pipefail a grep with no match must not end the script.
-        printf '[%s] %s\n' "$ios_pkg" "$({ grep -E "Test run with" "$IOS_LOG" || echo "iOS tests passed."; } | tail -1)"
-        rm -rf "$IOS_LOG" "$IOS_DD"
+        printf '[%s] %s (%ds)\n' "$ios_pkg" "$({ grep -E "Test run with" "$IOS_LOG" || echo "iOS tests passed."; } | tail -1)" "$(( $(date +%s) - ios_start ))"
+        rm -f "$IOS_LOG"
       else
         { grep -E "error:|✘|Terminating app|Test run with|TEST FAILED" "$IOS_LOG" || tail -40 "$IOS_LOG"; } | sort -u | head -40 >&2
-        rm -rf "$IOS_DD"
         echo "iOS ${ios_pkg} tests failed (full log kept for inspection: $IOS_LOG)." >&2
         exit 1
       fi
     done
+    rm -rf "$IOS_RUN_TMP"
+    IOS_RUN_TMP=""
     IOS_SKIPPED=0
   fi
 fi

@@ -300,6 +300,7 @@ jobs:
           bash -n ci/run_all_tests.sh
           bash -n ci/import_signing_cert.sh
           bash -n ci/run_ios_smoke_and_audit.sh
+          bash ci/run_ios_smoke_and_audit.sh --self-test
           bash -n ci/pick_runner.sh
           bash -n ci/self-hosted/job-started.sh
           bash -n ci/self-hosted/job-completed.sh
@@ -647,8 +648,20 @@ jobs:
           if [ -f "HappyClaw.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved" ]; then
             BUILD_ARGS+=(-disableAutomaticPackageResolution)
           fi
+          if [ -n "${HC_XCODEBUILD_JOBS:-}" ]; then
+            BUILD_ARGS+=(-jobs "$HC_XCODEBUILD_JOBS")
+          fi
+          CAS_ARGS=()
+          if [ -n "${HC_COMPILATION_CACHE_CAS_PATH:-}" ]; then
+            CAS_ARGS=(
+              COMPILATION_CACHE_ENABLE_CACHING=YES
+              COMPILATION_CACHE_CAS_PATH="$HC_COMPILATION_CACHE_CAS_PATH"
+              COMPILATION_CACHE_LIMIT_SIZE="${HC_COMPILATION_CACHE_LIMIT_SIZE:-2G}"
+            )
+          fi
+          NICE_CMD=(); if [ "${HC_SELF_HOSTED:-0}" = "1" ]; then NICE_CMD=(nice -n 10); fi
           # build-for-testing also compiles the unit and UI test bundles.
-          xcodebuild \
+          ${NICE_CMD[@]+"${NICE_CMD[@]}"} xcodebuild \
             -project HappyClaw.xcodeproj \
             -scheme HappyClaw \
             -configuration Debug \
@@ -662,6 +675,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             COMPILER_INDEX_STORE_ENABLE=NO \
             DEBUG_INFORMATION_FORMAT=dwarf \
+            ${CAS_ARGS[@]+"${CAS_ARGS[@]}"} \
             build-for-testing
           EXPECTED_APP_GROUP="$(awk -F'= *' '/^HAPPYCLAW_APP_GROUP *=/ { print $2; exit }' Config.defaults.xcconfig)"
           WIDGET_GROUP=$(plutil -extract HappyClawAppGroup raw -o - "$DERIVED/Build/Products/Debug-iphonesimulator/HappyClaw.app/PlugIns/HappyClawWidgets.appex/Info.plist")
@@ -679,15 +693,35 @@ jobs:
           set -euo pipefail
           echo "Building HappyClawMac with HAPPYCLAW_MAC_APNS=${HAPPYCLAW_MAC_APNS:-NO}"
           ruby ci/generate_project.rb
-          xcodebuild \
+          MAC_BUILD_ARGS=(-skipPackagePluginValidation -skipMacroValidation)
+          if [ -f "HappyClaw.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved" ]; then
+            MAC_BUILD_ARGS+=(-disableAutomaticPackageResolution)
+          fi
+          if [ -n "${HC_XCODEBUILD_JOBS:-}" ]; then
+            MAC_BUILD_ARGS+=(-jobs "$HC_XCODEBUILD_JOBS")
+          fi
+          CAS_ARGS=()
+          if [ -n "${HC_COMPILATION_CACHE_CAS_PATH:-}" ]; then
+            CAS_ARGS=(
+              COMPILATION_CACHE_ENABLE_CACHING=YES
+              COMPILATION_CACHE_CAS_PATH="$HC_COMPILATION_CACHE_CAS_PATH"
+              COMPILATION_CACHE_LIMIT_SIZE="${HC_COMPILATION_CACHE_LIMIT_SIZE:-2G}"
+            )
+          fi
+          NICE_CMD=(); if [ "${HC_SELF_HOSTED:-0}" = "1" ]; then NICE_CMD=(nice -n 10); fi
+          ${NICE_CMD[@]+"${NICE_CMD[@]}"} xcodebuild \
             -project HappyClaw.xcodeproj \
             -scheme HappyClawMac \
             -configuration Debug \
             -destination "platform=macOS,arch=arm64" \
             -derivedDataPath "$HC_DERIVED_DATA_ROOT/macos-debug" \
             -clonedSourcePackagesDirPath "$CLONED_SOURCE_PACKAGES_DIR" \
+            "${MAC_BUILD_ARGS[@]}" \
+            ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
             COMPILER_INDEX_STORE_ENABLE=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            ${CAS_ARGS[@]+"${CAS_ARGS[@]}"} \
             build
           MAC_APP="$HC_DERIVED_DATA_ROOT/macos-debug/Build/Products/Debug/HappyClaw.app"
           MAC_APNS_FLAG="$(plutil -extract HappyClawAPNsEnabled raw -o - "$MAC_APP/Contents/Info.plist")"
@@ -803,17 +837,19 @@ jobs:
   # One job builds the app and test bundles once (build-for-testing) and runs them with
   # test-without-building. Scope `smoke` (releases) runs the Smoke test plan on an iPhone; scope
   # `full` (nightly, dispatch, `run-ui-tests` label) runs the Full plan on an iPhone and an iPad from
-  # the same products: concurrently on the self-hosted Mac, one after the other on GitHub-hosted
-  # runners. On the Mac each destination gets several slim simulators that boot during the build,
-  # and the plan is split across them (ci/ui_test_shards.py; see ci/self-hosted/README.md).
+  # the same products: in bounded waves of at most HC_UI_MAX_CONCURRENT_SIMS (default 2) booted
+  # simulators at a time on the self-hosted Mac (e.g., 2 iPhones -> shutdown -> 2 iPads), and one
+  # simulator at a time on GitHub-hosted runners. On the Mac only the first wave pre-boots during
+  # the build, and each destination's plan is split across its slim simulators (ci/ui_test_shards.py;
+  # see ci/self-hosted/README.md).
   ui-tests:
     name: iOS UI Tests (${{ (inputs.ui_scope || 'full') == 'smoke' && 'iPhone smoke' || 'full' }})
     needs: [pick-runner, repo-checks]
     if: ${{ !cancelled() && needs.repo-checks.result == 'success' && ((inputs.full && (inputs.targets || 'ios') != 'macos') || (github.event_name == 'workflow_dispatch' && inputs.ui_tests) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-ui-tests'))) }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner || '"xcode-27"') }}
-    # Smoke: one iPhone plan. Full: iPhone and iPad concurrently on the Mac, but one after the other on
-    # hosted runners (no concurrent destinations there), which a single iPad pass alone pushed past 60 min.
-    # On the Mac the limits include up to 45 min waiting for the UI test lock (ui-test-lock.sh).
+    # Smoke: one iPhone plan (1 wave of <=2 sims). Full: iPhone wave then iPad wave (<=2 booted sims
+    # at any instant on the Mac, ~25 min total) or serial on hosted runners. On the Mac the limits
+    # include up to 45 min waiting for the UI test lock (ui-test-lock.sh).
     timeout-minutes: ${{ (inputs.ui_scope || 'full') == 'smoke' && (needs.pick-runner.outputs.kind == 'self-hosted' && 75 || 30) || (needs.pick-runner.outputs.kind == 'self-hosted' && 95 || 120) }}
     env:
       # Full 5-dimensional capability propagation matching the release matrix (no hardcoded blanking).
@@ -864,14 +900,16 @@ jobs:
         if: ${{ env.UI_SCOPE == 'full' && inputs.skip_ipad_ui_tests }}
         run: echo "::notice::iPad UI tests skipped (skip_ipad_ui_tests); only the iPhone ran."
 
-      # Simulators per destination on the self-hosted Mac, created slim and booted while the app
-      # builds; the plan is split across them (ci/ui_test_shards.py). Hosted runners use one.
+      # Simulators per destination on the self-hosted Mac, created slim; only the first wave
+      # (max-booted, default 2) boots while the app builds so iPhone + iPad never boot 4 simulators
+      # simultaneously. Remaining simulators stay Shutdown until prior waves finish and shut down.
       - name: Create iPhone simulators
         uses: ./.github/actions/ci-simulator
         with:
           family: iphone
           # One simulator for a dispatch `only_testing` filter (not split) and on hosted runners.
           count: ${{ (runner.environment != 'self-hosted' || (github.event_name == 'workflow_dispatch' && inputs.only_testing)) && '1' || (env.RUN_IPAD == 'true' && (vars.HC_UI_SIMS_DUAL || '2') || (vars.HC_UI_SIMS_SINGLE || '2')) }}
+          max-booted: ${{ runner.environment == 'self-hosted' && (vars.HC_UI_MAX_CONCURRENT_SIMS || '2') || '0' }}
 
       - name: Create iPad simulators
         if: ${{ env.RUN_IPAD == 'true' }}
@@ -880,11 +918,13 @@ jobs:
           family: ipad
           udid-env: SIM_UDID_IPAD
           count: ${{ (runner.environment != 'self-hosted' || (github.event_name == 'workflow_dispatch' && inputs.only_testing)) && '1' || (vars.HC_UI_SIMS_DUAL || '2') }}
+          max-booted: ${{ runner.environment == 'self-hosted' && (vars.HC_UI_MAX_CONCURRENT_SIMS || '2') || '0' }}
 
       - name: Build once, then run the ${{ env.UI_SCOPE }} test plan & runtime fault audit
         env:
           TRIM_SIM_DAEMONS: "1"
           SHUTDOWN_AFTER_TEST: "1"
+          MAX_CONCURRENT_SIMS: ${{ runner.environment == 'self-hosted' && (vars.HC_UI_MAX_CONCURRENT_SIMS || '2') || '1' }}
           ARTIFACT_DIR: ${{ runner.temp }}/ios-ui-test-artifacts
           ONLY_TESTING: ${{ github.event_name == 'workflow_dispatch' && inputs.only_testing || '' }}
           EXPORT_XCRESULTS: ${{ runner.environment == 'github-hosted' && (github.event_name == 'workflow_dispatch' && inputs.export_xcresults || 'auto') || 'never' }}
