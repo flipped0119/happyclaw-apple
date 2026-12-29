@@ -355,6 +355,11 @@ extension SceneSession {
             if SystemRouteTarget.shouldClearSession(
                 for: ws.jid, selectedWorkspace: selectedWorkspaceJid, selectedSession: selectedSessionId, store: backing
             ) {
+                if selectedSessionId == nil,
+                   !composerText.isEmpty || !composerAttachments.isEmpty || !unkeyedPastedBlocks.isEmpty {
+                    backing.showToast("请先发送或清空当前草稿，再切换工作区文件")
+                    return false
+                }
                 isApplyingSelectionBatch = true
                 selectedSessionId = nil
                 selectedWorkspaceJid = ws.jid

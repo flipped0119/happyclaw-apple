@@ -562,12 +562,7 @@ enum SystemIntegrationCoordinator {
                 store.openChatDetail()
             }
         case let .files(_, subpath):
-            if SystemRouteTarget.shouldClearSession(
-                for: ws.jid, selectedWorkspace: store.selectedWorkspaceJid, selectedSession: store.selectedSessionId, store: store
-            ) {
-                store.selectedSessionId = nil
-                store.selectedWorkspaceJid = ws.jid
-            }
+            guard SystemRouteTarget.selectFilesWorkspace(ws.jid, store: store) else { return false }
             store.pendingFilesBrowserSubpath = HCSystemRoute.normalizedFilesSubpath(subpath)
             store.selectedTab = .chat
             store.showWorkspaceFilesSheet = true

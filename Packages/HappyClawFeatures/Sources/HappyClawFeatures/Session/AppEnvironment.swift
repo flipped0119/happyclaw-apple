@@ -59,6 +59,8 @@ public final class AppEnvironment {
 
     @ObservationIgnored private var sceneSessionsByID: [SceneID: WeakSceneSession] = [:]
     @ObservationIgnored private let wireSystemServices: Bool
+    /// Only a session created from saved credentials may resume a protected-data intent.
+    @ObservationIgnored private(set) var restoredAccountSessionID: AccountSessionID?
     /// In-flight cold-start credential restore task so background APNs quick actions can await
     /// `.authenticating → .connected` before falling back.
     @ObservationIgnored var initialRestoreTask: Task<Void, Never>?
@@ -338,6 +340,7 @@ public final class AppEnvironment {
                 username: creds.username,
                 transports: transports
             )
+            restoredAccountSessionID = session.id
             currentSession = session
             rebindLiveScenes(to: session)
             session.store.connectionState = .authenticating
@@ -384,6 +387,7 @@ public final class AppEnvironment {
         configure: ((AccountSession) -> Void)? = nil
     ) -> (previousClose: Task<Void, Never>?, next: AccountSession) {
         let previous = currentSession
+        restoredAccountSessionID = nil
         initialRestoreTask = nil
         if let previous {
             sceneRegistry.clearPendingRoute(matching: previous.id)
@@ -414,6 +418,7 @@ public final class AppEnvironment {
         token: String
     ) async throws -> Bool {
         // An interactive sign-in supersedes a deferred cold-start restore.
+        restoredAccountSessionID = nil
         awaitingProtectedData = false
         protectedDataRetries = 0
         let savedCreds = ServerCredentials(
@@ -518,6 +523,7 @@ public final class AppEnvironment {
         prefillServerURL: String? = nil
     ) -> Task<Void, Never>? {
         let previous = currentSession
+        restoredAccountSessionID = nil
         initialRestoreTask = nil
         if let previous {
             sceneRegistry.clearPendingRoute(matching: previous.id)

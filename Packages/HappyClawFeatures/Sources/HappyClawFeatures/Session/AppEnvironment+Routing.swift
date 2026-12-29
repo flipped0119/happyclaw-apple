@@ -22,6 +22,7 @@ extension AppEnvironment {
     ) async -> IntentRouteOutcome {
         let lock = appLock ?? .shared
         guard !lock.effectiveIsLocked else { return .appLocked }
+        let waitingForDeferredRestore = expectedAccountID == nil && currentSession == nil && awaitingProtectedData
         var boundAccountID = expectedAccountID ?? currentSession?.id
         let boundIdentityGeneration: UUID?
         if let initial = currentSession, initial.state != .restoring,
@@ -40,6 +41,9 @@ extension AppEnvironment {
                 return .unavailable
             }
             if let session = currentSession {
+                if waitingForDeferredRestore, boundAccountID == nil, session.id != restoredAccountSessionID {
+                    return .unavailable
+                }
                 guard !session.isClosed,
                       boundIdentityGeneration == nil || session.identityGeneration == boundIdentityGeneration else {
                     return .unavailable

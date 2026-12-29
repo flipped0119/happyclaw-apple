@@ -100,7 +100,7 @@ public final class ChatOutboxCoordinator {
             isSending: false, quotedReply: quotedReply, draftText: submittedDraftText,
             draftUpdatedAt: submittedDraftUpdatedAt, originWindow: store.windowID, draftClearedOnPersist: true
         )
-        return await enqueueOutgoing(pending) { [weak store] in
+        return await enqueueOutgoing(pending, onPersisted: { [weak store] in
             guard let store else { return }
             let draft = store.draftsBySessionKey[store.draftKey(key)]
             let safeToSelect = submittedDraftText.map { store.composerText == $0 } ?? store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -139,7 +139,7 @@ public final class ChatOutboxCoordinator {
                draft.text == submitted || (oversized && submittedDraftUpdatedAt != nil && submitted.hasPrefix(draft.text)) {
                 store.deleteDraft(for: key); store.saveLocalDrafts(); store.pushCloudSnapshotIfEnabled()
             }
-        }
+        })
     }
 
     public func outboxHead(forSessionKey key: String) -> PendingOutgoingMessage? {
@@ -155,7 +155,11 @@ public final class ChatOutboxCoordinator {
         return !head.isSending && !head.canAutoRetry && !head.isWaitingAutoRetry
     }
 
-    func enqueueOutgoing(_ message: PendingOutgoingMessage, onPersisted: (() -> Void)? = nil) async -> Bool {
+    func enqueueOutgoing(
+        _ message: PendingOutgoingMessage,
+        onPersisted: (() -> Void)? = nil,
+        admitDelivery: (@MainActor () -> Bool)? = nil
+    ) async -> Bool {
         guard let store else { return false }
         guard store.maySubmitOutbox else { return false }
         let scope = store.taskScope
@@ -211,6 +215,7 @@ public final class ChatOutboxCoordinator {
             store.showToast(error)
             return false
         }
+        guard admitDelivery?() ?? true else { return false }
         pending.isWaitingAutoRetry = outboxHead(forSessionKey: key) != nil
         store.pendingOutgoing[pending.id] = pending
         guard store.persistPendingOutbox() else {
@@ -232,7 +237,12 @@ public final class ChatOutboxCoordinator {
             store.stagingSessionKeys.remove(key)
             holdsStagingGuard = false
         }
-        let delivered = await deliverPendingMessage(pending.id)
+        guard admitDelivery?() ?? true else {
+            store.pendingOutgoing[pending.id] = nil
+            store.persistPendingOutbox()
+            return false
+        }
+        let delivered = await deliverPendingMessage(pending.id, admitDelivery: admitDelivery)
         if delivered && scope.isActive {
             advanceOutbox(for: key)
         }

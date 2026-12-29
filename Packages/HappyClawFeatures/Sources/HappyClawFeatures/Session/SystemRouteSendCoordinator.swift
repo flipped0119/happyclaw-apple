@@ -36,6 +36,19 @@ enum SystemRouteTarget {
         return target
     }
 
+    static func selectFilesWorkspace(_ jid: String, store: AppStore) -> Bool {
+        guard shouldClearSession(
+            for: jid, selectedWorkspace: store.selectedWorkspaceJid, selectedSession: store.selectedSessionId, store: store
+        ) else { return true }
+        if store.selectedSessionId == nil, !store.composerText.isEmpty || !store.composerAttachments.isEmpty {
+            store.showToast("请先发送或清空当前草稿，再切换工作区文件")
+            return false
+        }
+        store.selectedSessionId = nil
+        store.selectedWorkspaceJid = jid
+        return true
+    }
+
     static func shouldClearSession(
         for jid: String, selectedWorkspace: String?, selectedSession: String?, store: AppStore
     ) -> Bool {
@@ -102,8 +115,15 @@ struct SystemRouteSendCoordinator {
             store.showToast("提示词不能为空且不能超过 32000 字符")
             return false
         }
-        let initialWorkspace = scene?.selectedWorkspaceJid ?? store.selectedWorkspaceJid
-        let initialSession = scene?.selectedSessionId ?? store.selectedSessionId
+        let initialWorkspace: String?
+        let initialSession: String?
+        if let scene {
+            initialWorkspace = scene.selectedWorkspaceJid
+            initialSession = scene.selectedSessionId
+        } else {
+            initialWorkspace = store.selectedWorkspaceJid
+            initialSession = store.selectedSessionId
+        }
 
         // The interactive refresh and creation helpers also select a chat and load or clear its draft.
         if store.workspaces.isEmpty {
@@ -117,6 +137,8 @@ struct SystemRouteSendCoordinator {
             target = try? await store.apiClient?.createSession(workspaceJid: ws.jid)
             guard isBindingStillValid else { return false }
             if let target {
+                let key = SessionAddress.runtimeJid(workspaceJid: ws.jid, sessionId: target.id)
+                if store.messagesBySessionKey[key] == nil { store.messagesBySessionKey[key] = [] }
                 var list = store.sessionsByWorkspace[ws.jid] ?? []
                 list.removeAll { $0.id == target.id }
                 list.insert(target, at: 0)
@@ -139,7 +161,12 @@ struct SystemRouteSendCoordinator {
     }
 
     func execute(_ command: ImmutableSendCommand) async -> Bool {
-        guard command.accountSessionID == accountID, command.identityGeneration == generation else { return false }
+        guard isBindingStillValid, command.accountSessionID == accountID,
+              command.identityGeneration == generation else { return false }
+        if store.messagesBySessionKey[command.sessionKey] == nil {
+            await SessionMessageCacheCoordinator.hydrateCachedMessagesAsync(for: command.sessionKey, store: store)
+            guard isBindingStillValid else { return false }
+        }
         let now = store.now()
         let pending = PendingOutgoingMessage(
             id: UUID().uuidString.lowercased(), sessionKey: command.sessionKey,
@@ -150,6 +177,9 @@ struct SystemRouteSendCoordinator {
         )
         guard isBindingStillValid, !store.sendingSessionKeys.contains(command.sessionKey),
               !store.stagingSessionKeys.contains(command.sessionKey) else { return false }
-        return await store.enqueueOutgoing(pending)
+        let delivered = await ChatOutboxCoordinator.forStore(store).enqueueOutgoing(
+            pending, admitDelivery: { isBindingStillValid }
+        )
+        return delivered && isBindingStillValid
     }
 }
