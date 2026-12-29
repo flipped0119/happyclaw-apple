@@ -52,13 +52,14 @@ struct SessionStatusFilterBar: View {
     @ScaledMetric(relativeTo: .footnote) private var dotSize: CGFloat = 7
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        ScrollView(.horizontal) {
             HStack(spacing: 6) {
                 ForEach(chips) { filter in
                     chip(filter)
                 }
             }
         }
+        .scrollIndicators(.hidden)
         // The list's horizontal content margin (SessionCardMetrics.sideMargin) lines this up with the cards.
         .accessibilityIdentifier("chat-list-filter-bar")
     }
