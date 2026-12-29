@@ -1131,17 +1131,24 @@ struct MessageOutboxTests {
             store.loadPersistedOutbox()
             #expect(!store.hasUnrecoverableOutboxError)
             #expect(store.pendingOutgoing.isEmpty)
-            let files = try FileManager.default.contentsOfDirectory(atPath: dir.path)
-            #expect(files.contains { $0.hasPrefix("outbox.corrupt-") && $0.hasSuffix(".json") })
-            #expect(!files.contains("outbox.json"))
-            // Keep attachments intact for potential recovery after temporary downgrade.
-            #expect(FileManager.default.fileExists(atPath: futureAttachment.path))
+            #expect(!FileManager.default.fileExists(atPath: dir.path))
+            let siblings = try FileManager.default.contentsOfDirectory(
+                at: dir.deletingLastPathComponent(), includingPropertiesForKeys: nil
+            )
+            let quarantined = try #require(siblings.first {
+                $0.lastPathComponent.hasPrefix(dir.lastPathComponent + ".quarantine-")
+            })
+            #expect(try String(contentsOf: quarantined.appendingPathComponent("outbox.json"), encoding: .utf8) == futureManifest)
+            let quarantinedAttachment = quarantined.appendingPathComponent("attachments/future_att.b64")
+            // Keep attachments intact for potential recovery after temporary downgrade, even after new sends.
+            #expect(FileManager.default.fileExists(atPath: quarantinedAttachment.path))
 
             transport.responseHandler = { req in
                 outboxJSONResponse(url: req.url!, body: #"{"success":true,"messageId":"m-v99","disposition":"started"}"#)
             }
             store.composerText = "after downgrade"
             #expect(await store.sendCurrentDraft())
+            #expect(try String(contentsOf: quarantinedAttachment, encoding: .utf8) == "ZnV0dXJl")
         }
     }
 

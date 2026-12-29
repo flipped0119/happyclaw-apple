@@ -71,7 +71,7 @@ public extension AccountSession {
                                         now: store.now()
                                     )
                                     staleToClose = stale
-                                    let discardedOutbox = try await retireStaleDiskLocalStore(stale, quarantinePendingOutbox: pendingPreMountQuarantineOutbox)
+                                    let discardedOutbox = try await retireStaleDiskLocalStore(stale, quarantinePendingOutbox: shouldQuarantinePendingLocalStoreOutbox)
                                     staleToClose = nil
                                     HCDiagnosticSink.record(
                                         category: .app,
@@ -98,6 +98,7 @@ public extension AccountSession {
                                 guard !shouldAbortLocalStoreMount else { return nil }
                             } else if isEphemeral {
                                 pendingPreMountDiskWipe = false
+                                pendingPreMountQuarantineOutbox = false
                             }
                         }
 
@@ -138,7 +139,7 @@ public extension AccountSession {
                                 didPerformUserRecreationResetDuringMount = true
                                 let wipeEpoch = store.sharedData.messageCacheUserEpoch
                                 do {
-                                    let discardedOutbox = try await retireStaleDiskLocalStore(candidate, quarantinePendingOutbox: pendingPreMountQuarantineOutbox)
+                                    let discardedOutbox = try await retireStaleDiskLocalStore(candidate, quarantinePendingOutbox: shouldQuarantinePendingLocalStoreOutbox)
                                     candidateTransferred = true
                                     HCDiagnosticSink.record(
                                         category: .app,
@@ -733,7 +734,11 @@ extension AppStore: EventRouterProjectionSink {
     func loadPersistedOutbox(now overrideNow: Date? = nil, mergeIntoExisting: Bool = false) {
         guard maySubmitOutbox, let owner = ownership.verifiedUserId, let dir = outboxDirectory else { return }
         do {
-            guard let report = try OwnedOutbox.load(in: dir, owner: owner, now: overrideNow ?? now()) else {
+            let protectedFileKeys: Set<String> = mergeIntoExisting
+                ? Set(pendingOutgoing.values.flatMap { $0.persistedAttachmentRefs.map(\.fileKey) }) : []
+            guard let report = try OwnedOutbox.load(
+                in: dir, owner: owner, now: overrideNow ?? now(), protectedAttachmentFileKeys: protectedFileKeys
+            ) else {
                 sharedData.outboxReadFailed = false
                 return
             }

@@ -210,23 +210,6 @@ extension AppStore {
         }
     }
 
-    func hasPersistedPendingLocalStoreDiskWipe() -> Bool {
-        guard persistsSessionState, identityNamespace != "signed-out" else { return false }
-        return userDefaults.bool(forKey: scopedDefaultsKey(Self.pendingLocalStoreDiskWipeDefaultsKey))
-    }
-
-    func markPendingLocalStoreDiskWipe(_ pending: Bool) {
-        accountSession?.pendingPreMountDiskWipe = pending
-        if !pending { accountSession?.pendingPreMountQuarantineOutbox = false }
-        guard persistsSessionState, identityNamespace != "signed-out" else { return }
-        let key = scopedDefaultsKey(Self.pendingLocalStoreDiskWipeDefaultsKey)
-        if pending {
-            userDefaults.set(true, forKey: key)
-        } else {
-            userDefaults.removeObject(forKey: key)
-        }
-    }
-
     /// Detach before draining writes. Cache-only upgrades preserve user preferences,
     /// drafts and the independently owned JSON outbox. Unowned SQLite queues are
     /// moved intact when the old pool closes.
@@ -239,8 +222,7 @@ extension AppStore {
     ) {
         sharedData.messageCacheUserEpoch &+= 1
         let resetEpoch = sharedData.messageCacheUserEpoch
-        if quarantineSQLiteOutbox { accountSession?.pendingPreMountQuarantineOutbox = true }
-        markPendingLocalStoreDiskWipe(true)
+        markPendingLocalStoreDiskWipe(true, quarantineOutbox: quarantineSQLiteOutbox)
 
         for task in sharedData.outboxDrainTasks.values {
             task.cancel()
@@ -343,9 +325,11 @@ extension AppStore {
                 )
             }
             if let supersededTemp {
-                session.taskScope.spawn {
+                session.taskScope.spawn { [weak self] in
                     await previousTail?.value
-                    _ = await priorCheck?.value
+                    if await priorCheck?.value == true {
+                        self?.markPendingLocalStoreDiskWipe(true, quarantineOutbox: true)
+                    }
                     AccountSession.closeLocalStoreLoggingFailure(
                         supersededTemp,
                         context: "superseded mid-mount temporary store"
@@ -417,7 +401,12 @@ extension AppStore {
             await previousResetTask?.value
             await previousStoreWriteTail?.value
             let sqliteConflict = await priorCheck?.value ?? false
-            let preserveConflictingOutbox = quarantineSQLiteOutbox || sqliteConflict
+            let preserveConflictingOutbox = quarantineSQLiteOutbox
+                || sqliteConflict
+                || (session?.shouldQuarantinePendingLocalStoreOutbox ?? false)
+            if preserveConflictingOutbox {
+                self?.markPendingLocalStoreDiskWipe(true, quarantineOutbox: true)
+            }
 
             guard let session else {
                 AccountSession.closeLocalStoreLoggingFailure(oldStore, context: "deallocated session oldStore")
@@ -503,7 +492,7 @@ extension AppStore {
 
             guard diskWipeSucceeded else {
                 if shouldReopenOnDisk { session.localStoreMountFailed = true }
-                self?.markPendingLocalStoreDiskWipe(true)
+                self?.markPendingLocalStoreDiskWipe(true, quarantineOutbox: preserveConflictingOutbox)
                 return
             }
 

@@ -10,14 +10,18 @@ enum OwnedOutbox {
         let ownerUserId: String?
     }
 
-    /// Only current-format manifests participate in ownership reconciliation.
-    /// Leave unsupported versions and malformed data to the recovery loader.
+    /// Any existing manifest participates in ownership reconciliation.
+    /// Unsupported versions or malformed JSON cannot establish ownership and
+    /// return an unknown owner so callers quarantine the whole directory intact.
     static func header(in directory: URL?) throws -> Header? {
-        if case let .header(version, owner) = try HCMessageOutboxStore.inspectManifest(in: directory),
-           version == HCMessageOutboxStore.currentVersion {
+        switch try HCMessageOutboxStore.inspectManifest(in: directory) {
+        case .absent:
+            return nil
+        case let .header(version, owner) where version == HCMessageOutboxStore.currentVersion:
             return Header(ownerUserId: owner)
+        case .header, .corruptOrUnknownFormat:
+            return Header(ownerUserId: nil)
         }
-        return nil
     }
 
     static func quarantine(in directory: URL?) throws {
@@ -55,15 +59,31 @@ enum OwnedOutbox {
         }
     }
 
-    static func load(in directory: URL, owner: String, now: Date) throws -> OutboxLoadReport? {
+    static func load(
+        in directory: URL,
+        owner: String,
+        now: Date,
+        protectedAttachmentFileKeys: Set<String> = []
+    ) throws -> OutboxLoadReport? {
         switch try HCMessageOutboxStore.inspectManifest(in: directory) {
         case .absent:
             // SQLite-only entries can still reference files in this directory.
             return nil
-        case let .header(version, stored) where version == HCMessageOutboxStore.currentVersion && stored != owner:
-            throw OwnerConflict()
-        default:
-            return try HCMessageOutboxStore.loadReport(in: directory, now: now)
+        case let .header(version, stored) where version == HCMessageOutboxStore.currentVersion:
+            guard stored == owner else { throw OwnerConflict() }
+            let report = try HCMessageOutboxStore.loadReport(
+                in: directory,
+                now: now,
+                protectedAttachmentFileKeys: protectedAttachmentFileKeys
+            )
+            if report.quarantinedManifest && protectedAttachmentFileKeys.isEmpty {
+                try quarantine(in: directory)
+            }
+            return report
+        case .header, .corruptOrUnknownFormat:
+            guard protectedAttachmentFileKeys.isEmpty else { throw OwnerConflict() }
+            try quarantine(in: directory)
+            return OutboxLoadReport(items: [], quarantinedManifest: true, skippedCorruptedCount: 0)
         }
     }
 

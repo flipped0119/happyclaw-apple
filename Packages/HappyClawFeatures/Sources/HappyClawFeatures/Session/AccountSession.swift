@@ -297,6 +297,7 @@ public final class AccountSession: Identifiable {
         eventRouter = nil
         syncCoordinator = nil
         authController = nil
+        let pendingDiskResetRoot = pendingDiskResetTarget?.rootDirectory
         pendingDiskResetTarget = nil
         pendingPreMountDiskWipe = false
         pendingPreMountQuarantineOutbox = false
@@ -312,11 +313,14 @@ public final class AccountSession: Identifiable {
         let pendingWipeDefaultsKey = (store.persistsSessionState && store.identityNamespace != "signed-out")
             ? store.scopedDefaultsKey(AppStore.pendingLocalStoreDiskWipeDefaultsKey)
             : nil
+        let pendingQuarantineDefaultsKey = (store.persistsSessionState && store.identityNamespace != "signed-out")
+            ? store.scopedDefaultsKey(AccountOwnershipGuard.pendingLocalStoreQuarantineDefaultsKey)
+            : nil
         let ownerKey = store.scopedDefaultsKey(AppStore.lastUserIdDefaultsKey)
         let verifiedOwner = store.ownership.verifiedUserId
         let outbox = store.outboxDirectory
         let allowsDiskLocalStore = store.appEnvironment?.allowsDiskLocalStore ?? true
-        let localStoreRootDirectory = store.appEnvironment?.localStoreRootDirectory
+        let localStoreRootDirectory = pendingDiskResetRoot ?? store.appEnvironment?.localStoreRootDirectory
         let resolvedServer = serverURL.isEmpty ? store.serverURLString : serverURL
         let resolvedUser = username ?? store.currentUser?.username
         let userDefaults = store.userDefaults
@@ -357,8 +361,11 @@ public final class AccountSession: Identifiable {
                             rootDirectory: localStoreRootDirectory
                         )
                     }
-                    if sqliteConfirmedAbsent, let pendingWipeDefaultsKey {
+                    if case .signOut = reason, sqliteConfirmedAbsent, let pendingWipeDefaultsKey {
                         userDefaults.removeObject(forKey: pendingWipeDefaultsKey)
+                        if let pendingQuarantineDefaultsKey {
+                            userDefaults.removeObject(forKey: pendingQuarantineDefaultsKey)
+                        }
                     }
                     if case let .signOutBlockedByPendingOutbox(pendingCount) = outcome {
                         HCDiagnosticSink.record(
@@ -397,6 +404,9 @@ public final class AccountSession: Identifiable {
                 )
                 if sqliteConfirmedAbsent, let pendingWipeDefaultsKey {
                     userDefaults.removeObject(forKey: pendingWipeDefaultsKey)
+                    if let pendingQuarantineDefaultsKey {
+                        userDefaults.removeObject(forKey: pendingQuarantineDefaultsKey)
+                    }
                 }
             }
             if case .signOut = reason,
@@ -417,6 +427,10 @@ public final class AccountSession: Identifiable {
 
     var hasPendingLocalStoreDiskWipe: Bool {
         pendingPreMountDiskWipe || store.hasPersistedPendingLocalStoreDiskWipe()
+    }
+
+    var shouldQuarantinePendingLocalStoreOutbox: Bool {
+        pendingPreMountQuarantineOutbox || store.hasPersistedPendingLocalStoreQuarantine()
     }
 
     var shouldAbortLocalStoreMount: Bool {

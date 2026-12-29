@@ -315,17 +315,20 @@ struct AuditRegressionTests {
         }
     }
 
-    @Test("Legacy drafts migrate once at identity activation, preserving newer namespaced data")
+    @Test("Legacy drafts migrate once at identity activation only with positive ownership evidence, preserving newer namespaced data")
     func migrateLegacyDrafts() throws {
         let defaults = TestDefaults.suite(named: "hc-migration-\(UUID())")!
         let namespace = AppStore.namespace(serverURL: "https://a.example.com", username: "alice")
+        let bobNamespace = AppStore.namespace(serverURL: "https://b.example.com", username: "bob")
         let legacyKey = SessionAddress.runtimeJid(workspaceJid: "web:same", sessionId: "same")
-        let otherKey = AppStore.namespace(serverURL: "https://b.example.com", username: "bob") + "::other"
+        let otherKey = bobNamespace + "::other"
         let drafts = [legacyKey: SyncedDraft(text: "legacy", updatedAt: 10),
                       namespace + "::collision": SyncedDraft(text: "newer", updatedAt: 20),
                       "collision": SyncedDraft(text: "older", updatedAt: 10),
                       otherKey: SyncedDraft(text: "other", updatedAt: 10)]
         defaults.set(try JSONEncoder().encode(drafts), forKey: AppStore.localDraftsDefaultsKey)
+        defaults.set("alice", forKey: "\(AppStore.lastUserIdDefaultsKey).\(namespace)")
+        defaults.set("bob", forKey: "\(AppStore.lastUserIdDefaultsKey).\(bobNamespace)")
         // A demo visit must not claim pre-upgrade drafts for its synthetic identity.
         let unconnected = AppStore(keychain: AuditCredentials(), userDefaults: defaults,
                                    cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false, enableWebSocket: false)
