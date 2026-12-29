@@ -366,6 +366,7 @@ public final class AppEnvironment {
 
     /// True while a restore is waiting for the Keychain to become readable (R0-6.5).
     public internal(set) var awaitingProtectedData = false
+    @ObservationIgnored var appLockSecurityRegistration: AppLockSecurityRegistration?
     @ObservationIgnored var protectedDataObserver: (any NSObjectProtocol)?
     /// Retries that still found the Keychain unreadable. Past the cap the login form is shown
     /// instead of an endless "restoring" (e.g. a locked macOS login keychain).
@@ -716,6 +717,7 @@ public final class AppEnvironment {
             await self?.handlePushWorkItemAction(action)
         }
         installProtectedDataObserver()
+        installAppLockSecurityBridge()
         if enableWebSocket {
             HCNetworkPathMonitor.shared.start(onRestored: { [weak self] in
                 guard let self else { return }

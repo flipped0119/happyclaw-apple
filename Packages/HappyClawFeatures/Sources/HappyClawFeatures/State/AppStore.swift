@@ -625,7 +625,7 @@ public final class AppStore {
         if persistsSessionState, sharedData.preferences.iCloudSyncEnabled { syncWithCloudNow(showFeedback: false) }
         if persistsSessionState { installCloudSyncObserver() }
         wireAPNsCallbacks()
-        if persistsSessionState { AppLockSecurityBridge.installStartupSecurity(for: self) }
+        if persistsSessionState { AppLockSecurityBridge.installStartupSecurity(for: self, attachObserver: preferences == nil) }
         if enableWebSocket {
             HCNetworkPathMonitor.shared.start(onRestored: { [weak self] in
                 guard let self else { return }
