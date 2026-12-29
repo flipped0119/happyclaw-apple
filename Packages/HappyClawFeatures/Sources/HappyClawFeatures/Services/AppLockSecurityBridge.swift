@@ -251,23 +251,54 @@ enum AppLockSecurityBridge {
         guard store.persistsSessionState else { return [] }
         var issues: [AppLockPersistenceIssue] = []
         let locked = transition.targetLocked
-        let context = locked ? nil : transition.authenticationContext?.rawValue
-        if locked && store.keychain.hasProtectedCredentials {
+        // Background `.lock` never prompts or uses an auth context. An `.enable` retry while locked
+        // already evaluated a fresh interactive context in `updateEnabled(true)`, so pass it through
+        // to converge credential protection without unlocking the screen.
+        let context: AnyObject? = if locked, transition.kind != .enable {
+            nil
+        } else {
+            transition.authenticationContext?.rawValue
+        }
+        let primaryWasProtected = store.keychain.hasProtectedCredentials
+        let primaryOutcome: AppLockPrimaryCredentialSyncResult
+        if locked, transition.kind != .enable, primaryWasProtected {
             store.keychain.clearUnprotectedCredentials()
-        } else if case .failed(let message) = syncPrimaryCredentialProtection(
-            primaryStore: store.keychain, isAppLockEnabled: transition.targetEnabled, authenticationContext: context
-        ) {
-            issues.append(.primaryCredentialProtectionFailed(message))
+            primaryOutcome = .synced(.userPresenceProtected)
+        } else {
+            primaryOutcome = syncPrimaryCredentialProtection(
+                primaryStore: store.keychain, isAppLockEnabled: transition.targetEnabled, authenticationContext: context
+            )
+            if case .failed(let message) = primaryOutcome {
+                issues.append(.primaryCredentialProtectionFailed(message))
+            }
+            // `.deferredWithoutAuthContext` is preserved as non-blocking for context-free authenticators
+            // and the removed-passcode lockout escape path.
+        }
+
+        // On disable, never downgrade extension credentials if primary downgrade failed.
+        if !transition.targetEnabled, case .failed = primaryOutcome {
+            return issues
         }
 
         let connected = if case .connected = store.connectionState { true } else { false }
         let extensionStore = extensionStoreProvider()
-        let credentials = connected && !locked && extensionStore != nil ? readableCredentials(store, context: context) : nil
+        let canReadForMirror = connected && extensionStore != nil && (!locked || transition.kind == .enable)
+        let credentials = canReadForMirror ? readableCredentials(store, context: context) : nil
+        let effectiveLockedForExtension = locked && !(transition.kind == .enable && credentials != nil)
         if case .failed(let message) = syncExtensionCredentialsResult(
             credentials: credentials, isLiveConnected: connected, isAppLockEnabled: transition.targetEnabled,
-            extensionStore: extensionStore, isAppLocked: locked
+            extensionStore: extensionStore, isAppLocked: effectiveLockedForExtension
         ) {
             issues.append(.extensionCredentialSyncFailed(message))
+            // Compensate: if disable already downgraded primary credentials, restore protection
+            // immediately so the retained lock policy never leaves primary credentials unprotected.
+            if !transition.targetEnabled, primaryWasProtected, case .synced(.deviceOnlyStandard) = primaryOutcome {
+                if case .failed(let rollbackMessage) = syncPrimaryCredentialProtection(
+                    primaryStore: store.keychain, isAppLockEnabled: true, authenticationContext: context
+                ) {
+                    issues.append(.primaryCredentialProtectionFailed(rollbackMessage))
+                }
+            }
         }
         return issues
     }

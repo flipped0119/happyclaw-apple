@@ -284,15 +284,19 @@ private final class UnlockCount {
         defer { NotificationCenter.default.removeObserver(token) }
         primary.rejectProtection = true
         shared.rejectSave = true
-        #expect(await lock.updateEnabled(false) == partial)
+        // When primary downgrade fails during disable, extension downgrade is skipped to prevent split-brain.
+        #expect(await lock.updateEnabled(false) == .partiallyPersisted(issues: [.primaryCredentialProtectionFailed("primary")]))
         #expect(primary.receivedContext && count.value == 0 && lock.isLocked && lock.isEnabled)
+        #expect(primary.hasProtectedCredentials && shared.hasProtectedCredentials)
         let relaunched = fixture.coordinator(lockStateStore)
         #expect(relaunched.isEnabled && relaunched.isLocked)
         lock.reconcilePersistedState()
-        #expect(lock.pendingPersistenceIssues == partial.issues)
+        #expect(lock.pendingPersistenceIssues == [.primaryCredentialProtectionFailed("primary")])
+        // Allowing primary to downgrade while extension still fails must roll primary back to protected.
         primary.rejectProtection = false
         #expect(await lock.retryPendingConvergence() == .partiallyPersisted(issues: [.extensionCredentialSyncFailed("extension")]))
-        #expect(count.value == 0 && lock.isLocked)
+        #expect(primary.hasProtectedCredentials && shared.hasProtectedCredentials)
+        #expect(count.value == 0 && lock.isLocked && lock.isEnabled)
         shared.rejectSave = false
         #expect(await lock.retryPendingConvergence() == .persisted)
         #expect(!primary.hasProtectedCredentials && !shared.hasProtectedCredentials)
@@ -302,6 +306,94 @@ private final class UnlockCount {
         let attempts = primary.protections
         #expect(await lock.setEnabled(true))
         #expect(primary.protections == attempts)
+        await env.closeCurrentSession(reason: .cancelled)?.value
+    }
+
+    @Test func disablePartialFailuresNeverDowngradeSurvivingCredentialStore() async throws {
+        let fixture = try ContractFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let env = fixture.environment()
+        let store = await fixture.connect(env, user: "a")
+        let primaryBacking = LockItemBacking()
+        let mirrorBacking = LockItemBacking()
+        let lockStateStore = CompositeAppLockStateStore(
+            primary: KeychainAppLockStore(backing: primaryBacking),
+            mirror: KeychainAppLockStore(backing: mirrorBacking)
+        )
+        let lock = fixture.coordinator(lockStateStore)
+        let primary = fixture.primary
+        let shared = fixture.shared
+        let id = AppLockSecurityBridge.attach(store: store, appLock: lock, extensionStoreProvider: { shared })
+        defer { lock.removeStateChangeObserver(id) }
+
+        #expect(await lock.updateEnabled(true) == .persisted)
+        #expect(primary.hasProtectedCredentials && shared.hasProtectedCredentials)
+        lock.lockIfEnabled()
+
+        // 1. Primary downgrade fails while extension is writable -> extension must NOT be downgraded.
+        primary.rejectProtection = true
+        shared.rejectSave = false
+        #expect(await lock.updateEnabled(false) == .partiallyPersisted(issues: [.primaryCredentialProtectionFailed("primary")]))
+        #expect(primary.hasProtectedCredentials && shared.hasProtectedCredentials)
+        #expect(fixture.coordinator(lockStateStore).isEnabled)
+
+        // 2. Primary downgrade succeeds while extension fails -> primary must be rolled back to protected.
+        primary.rejectProtection = false
+        shared.rejectSave = true
+        #expect(await lock.retryPendingConvergence() == .partiallyPersisted(issues: [.extensionCredentialSyncFailed("extension")]))
+        #expect(primary.hasProtectedCredentials && shared.hasProtectedCredentials)
+        #expect(fixture.coordinator(lockStateStore).isEnabled)
+
+        // 3. Both credentials downgrade cleanly, then lock-state mirror write fails -> both credentials roll back.
+        shared.rejectSave = false
+        mirrorBacking.unavailable = true
+        let mirrorReason = NSError(domain: NSOSStatusErrorDomain, code: Int(errSecInteractionNotAllowed)).localizedDescription
+        #expect(await lock.retryPendingConvergence() == .partiallyPersisted(issues: [.sharedMirrorLockStateWriteFailed(mirrorReason)]))
+        #expect(primary.hasProtectedCredentials && shared.hasProtectedCredentials)
+        #expect(lock.isEnabled && lock.isLocked)
+        let relaunched = fixture.coordinator(lockStateStore)
+        #expect(relaunched.isEnabled && relaunched.isLocked)
+
+        // 4. All stores healthy -> disable converges cleanly.
+        mirrorBacking.unavailable = false
+        #expect(await lock.retryPendingConvergence() == .persisted)
+        #expect(!primary.hasProtectedCredentials && !shared.hasProtectedCredentials)
+        #expect(!lock.isEnabled && !lock.isLocked)
+        await env.closeCurrentSession(reason: .cancelled)?.value
+    }
+
+    @Test func lockedEnableRetryDoesNotCertifyFailedExtensionSync() async throws {
+        let fixture = try ContractFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let env = fixture.environment()
+        let store = await fixture.connect(env, user: "a")
+        let lockStateStore = CompositeAppLockStateStore(
+            primary: KeychainAppLockStore(backing: LockItemBacking()),
+            mirror: KeychainAppLockStore(backing: LockItemBacking())
+        )
+        let lock = fixture.coordinator(lockStateStore)
+        let primary = fixture.primary
+        let shared = fixture.shared
+        let id = AppLockSecurityBridge.attach(store: store, appLock: lock, extensionStoreProvider: { shared })
+        defer { lock.removeStateChangeObserver(id) }
+
+        #expect(await lock.updateLockDelay(.fiveMinutes) == .persisted)
+        shared.rejectSave = true
+        #expect(await lock.updateEnabled(true) == .partiallyPersisted(issues: [.extensionCredentialSyncFailed("extension")]))
+        #expect(primary.hasProtectedCredentials && !shared.hasProtectedCredentials)
+        lock.lockIfEnabled()
+        #expect(lock.isLocked)
+
+        // Retrying while locked when extension still rejects must NOT certify convergence.
+        #expect(await lock.retryPendingConvergence() == .partiallyPersisted(issues: [.extensionCredentialSyncFailed("extension")]))
+        #expect(lock.isLocked && lock.hasPendingPersistenceConvergence && !shared.hasProtectedCredentials)
+
+        // Once extension recovers, locked retry writes protected extension credentials and keeps grace nil.
+        shared.rejectSave = false
+        #expect(await lock.retryPendingConvergence() == .persisted)
+        #expect(lock.isLocked && !lock.hasPendingPersistenceConvergence)
+        #expect(primary.hasProtectedCredentials && shared.hasProtectedCredentials)
+        #expect(lockStateStore.load()?.lastActiveAt == nil)
         await env.closeCurrentSession(reason: .cancelled)?.value
     }
 

@@ -93,7 +93,7 @@ private final class LockEvents {
         #expect(!lock.hasPendingPersistenceConvergence)
     }
 
-    @Test func disableRequiresBothWritesBeforeSecurityAndUnlock() async throws {
+    @Test func disableCommitsSecurityBeforeLockStateAndUnlock() async throws {
         let primary = LockDestination()
         let mirror = LockDestination()
         let lock = AppLockCoordinator(
@@ -112,10 +112,15 @@ private final class LockEvents {
         defer { NotificationCenter.default.removeObserver(observer) }
         lock.addUnlockObserver { events.values.append("unlock") }
         let token = lock.addSecurityBridgeObserver(onPersistSecurity: { coordinator, transition in
-            #expect(coordinator.isLocked && coordinator.isEnabled)
-            #expect(transition.kind == .disable && !transition.targetLocked)
-            #expect(primary.state?.enabled == false && mirror.state?.enabled == false)
-            events.values.append("security")
+            if transition.kind == .disable {
+                // Crash-safe commit order: lock-state stores still hold enabled=true during credential downgrade.
+                #expect(coordinator.isLocked && coordinator.isEnabled)
+                #expect(!transition.targetLocked)
+                #expect(primary.state?.enabled == true && mirror.state?.enabled == true)
+                events.values.append("security-disable")
+            } else if transition.kind == .enable {
+                events.values.append("security-rollback")
+            }
             return []
         }, onStateDidChange: { _ in events.values.append("state") })
         defer { lock.removeStateChangeObserver(token) }
@@ -123,13 +128,18 @@ private final class LockEvents {
         primary.failure = "primary"
         mirror.failure = "mirror"
         #expect(await lock.setEnabled(false) == false)
-        #expect(events.values.isEmpty && lock.isLocked && lock.isEnabled)
+        #expect(events.values == ["security-disable", "security-rollback"])
+        #expect(lock.isLocked && lock.isEnabled && primary.state?.enabled == true && mirror.state?.enabled == true)
+        events.values.removeAll()
         primary.failure = nil
         #expect(await lock.updateEnabled(false) == .partiallyPersisted(issues: [.sharedMirrorLockStateWriteFailed("mirror")]))
-        #expect(events.values.isEmpty && lock.isLocked && lock.isEnabled)
+        #expect(events.values == ["security-disable", "security-rollback"])
+        #expect(lock.isLocked && lock.isEnabled && primary.state?.enabled == true && mirror.state?.enabled == true)
+        events.values.removeAll()
         mirror.failure = nil
         #expect(await lock.retryPendingConvergence() == .persisted)
-        #expect(events.values == ["security", "notification", "unlock", "state"])
+        #expect(events.values == ["security-disable", "notification", "unlock", "state"])
+        #expect(primary.state?.enabled == false && mirror.state?.enabled == false)
         #expect(!lock.hasPendingPersistenceConvergence && !lock.isLocked && !lock.isEnabled)
     }
 
@@ -189,7 +199,7 @@ private final class LockEvents {
         #expect(mirror.state?.requiresAuthentication(at: fixedNow) == true)
     }
 
-    @Test func disableRestoresEnabledPolicyWhenSecurityMigrationFails() async throws {
+    @Test func disableNeverWritesDisabledPolicyWhenSecurityMigrationFails() async throws {
         let primary = LockDestination()
         let mirror = LockDestination()
         let composite = CompositeAppLockStateStore(primary: primary, mirror: mirror)
@@ -197,6 +207,8 @@ private final class LockEvents {
         let lock = AppLockCoordinator(userDefaults: preferences, lockStateStore: composite, authenticator: { _ in .succeeded })
         #expect(await lock.updateEnabled(true) == .persisted)
         lock.lockIfEnabled()
+        let primaryWritesBeforeDisable = primary.writes
+        let mirrorWritesBeforeDisable = mirror.writes
         var failSecurity = true
         let token = lock.addSecurityBridgeObserver(onPersistSecurity: { _, _ in
             failSecurity ? [.primaryCredentialProtectionFailed("cred")] : []
@@ -205,6 +217,8 @@ private final class LockEvents {
 
         #expect(await lock.updateEnabled(false) == .partiallyPersisted(issues: [.primaryCredentialProtectionFailed("cred")]))
         #expect(lock.isEnabled && lock.isLocked)
+        // Lock-state stores were never touched with enabled=false, eliminating any crash window.
+        #expect(primary.writes == primaryWritesBeforeDisable && mirror.writes == mirrorWritesBeforeDisable)
         #expect(primary.state?.enabled == true && mirror.state?.enabled == true)
         #expect(primary.state?.lastActiveAt == nil && mirror.state?.lastActiveAt == nil)
 
@@ -231,13 +245,41 @@ private final class LockEvents {
         #expect(await lock.updateEnabled(true) == .failed(reason: .persistenceFailed([
             .primaryLockStateWriteFailed("disk"), .primaryCredentialProtectionFailed("cred")
         ])))
-        #expect(await lock.updateEnabled(false) == .failed(reason: .persistenceFailed([
-            .primaryLockStateWriteFailed("disk"), .primaryCredentialProtectionFailed("cred")
-        ])))
+        #expect(await lock.updateEnabled(false) == .partiallyPersisted(issues: [
+            .primaryCredentialProtectionFailed("cred")
+        ]))
         store.failure = nil
         #expect(await lock.updateLockDelay(.oneMinute) == .partiallyPersisted(issues: [.primaryCredentialProtectionFailed("cred")]))
         failSecurity = false
         #expect(await lock.updateLockDelay(.oneMinute) == .persisted)
         #expect(!lock.hasPendingPersistenceConvergence)
+    }
+
+    @Test(arguments: [true, false])
+    func relaunchAfterPartialEnablePreservesPendingConvergence(primaryFails: Bool) async throws {
+        let primary = LockDestination()
+        let mirror = LockDestination()
+        let composite = CompositeAppLockStateStore(primary: primary, mirror: mirror)
+        let preferences = try defaults()
+        let lock = AppLockCoordinator(userDefaults: preferences, lockStateStore: composite, authenticator: { _ in .succeeded })
+        let broken = primaryFails ? primary : mirror
+        broken.failure = "unavailable"
+        let expectedIssue: AppLockPersistenceIssue = primaryFails
+            ? .primaryLockStateWriteFailed("unavailable")
+            : .sharedMirrorLockStateWriteFailed("unavailable")
+        #expect(await lock.updateEnabled(true) == .partiallyPersisted(issues: [expectedIssue]))
+
+        // Recreate coordinator from the same diverged composite store (simulated process restart).
+        let relaunched = AppLockCoordinator(userDefaults: preferences, lockStateStore: composite, authenticator: { _ in .succeeded })
+        #expect(relaunched.isEnabled && relaunched.isLocked)
+        #expect(relaunched.hasPendingPersistenceConvergence)
+        // Retrying while the broken destination is still unavailable must not short-circuit to .persisted.
+        #expect(await relaunched.updateEnabled(true) == .partiallyPersisted(issues: [expectedIssue]))
+        #expect(relaunched.hasPendingPersistenceConvergence)
+        // Once the destination recovers, retry repairs the stale destination and converges.
+        broken.failure = nil
+        #expect(await relaunched.retryPendingConvergence() == .persisted)
+        #expect(!relaunched.hasPendingPersistenceConvergence)
+        #expect(primary.state != nil && primary.state == mirror.state)
     }
 }

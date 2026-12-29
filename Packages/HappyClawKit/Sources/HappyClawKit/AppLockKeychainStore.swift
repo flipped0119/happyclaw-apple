@@ -124,14 +124,35 @@ public enum AppLockStoreSaveResult: Equatable, Sendable {
     case failed(issues: [AppLockStorePersistenceIssue])
 }
 
+public struct AppLockStoreLoadResult: Equatable, Sendable {
+    public let state: HCAppLockState?
+    public let isConverged: Bool
+    public let convergenceIssues: [AppLockStorePersistenceIssue]
+
+    public init(
+        state: HCAppLockState?,
+        isConverged: Bool = true,
+        convergenceIssues: [AppLockStorePersistenceIssue] = []
+    ) {
+        self.state = state
+        self.isConverged = isConverged
+        self.convergenceIssues = convergenceIssues
+    }
+}
+
 public protocol AppLockStateStoring: Sendable {
     func load() -> HCAppLockState?
+    func loadWithStatus() -> AppLockStoreLoadResult
     func save(_ state: HCAppLockState) throws
     func saveWithResult(_ state: HCAppLockState) -> AppLockStoreSaveResult
     func clear()
 }
 
 public extension AppLockStateStoring {
+    func loadWithStatus() -> AppLockStoreLoadResult {
+        AppLockStoreLoadResult(state: load(), isConverged: true, convergenceIssues: [])
+    }
+
     func saveWithResult(_ state: HCAppLockState) -> AppLockStoreSaveResult {
         do {
             try save(state)
@@ -294,6 +315,23 @@ public final class CompositeAppLockStateStore: AppLockStateStoring, Sendable {
 
     public func load() -> HCAppLockState? {
         HCAppLockState.strictest(primary.load(), mirror.load())
+    }
+
+    public func loadWithStatus() -> AppLockStoreLoadResult {
+        let primaryState = primary.load()
+        let mirrorState = mirror.load()
+        let merged = HCAppLockState.strictest(primaryState, mirrorState)
+        guard let merged else {
+            return AppLockStoreLoadResult(state: nil, isConverged: true, convergenceIssues: [])
+        }
+        var issues: [AppLockStorePersistenceIssue] = []
+        if primaryState != merged {
+            issues.append(.primaryWriteFailed("主钥匙串应用锁状态待同步"))
+        }
+        if mirrorState != merged {
+            issues.append(.sharedMirrorWriteFailed("共享应用锁镜像待同步"))
+        }
+        return AppLockStoreLoadResult(state: merged, isConverged: issues.isEmpty, convergenceIssues: issues)
     }
 
     public func save(_ state: HCAppLockState) throws {

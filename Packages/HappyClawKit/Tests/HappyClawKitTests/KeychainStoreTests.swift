@@ -615,5 +615,26 @@ struct KeychainStoreTests {
         b.addFailure = nil
         #expect(primary.saveWithResult(state) == .persisted)
         #expect(store.saveWithResult(state) == .persisted)
+        #expect(store.loadWithStatus() == AppLockStoreLoadResult(state: state, isConverged: true, convergenceIssues: []))
+
+        // Diverged destinations report which destination requires convergence.
+        mirror.clear()
+        let mirrorDiverged = store.loadWithStatus()
+        #expect(mirrorDiverged.state == state)
+        #expect(!mirrorDiverged.isConverged)
+        #expect(mirrorDiverged.convergenceIssues.count == 1)
+        if case .sharedMirrorWriteFailed = mirrorDiverged.convergenceIssues.first {} else {
+            Issue.record("Expected sharedMirrorWriteFailed, got \(mirrorDiverged.convergenceIssues)")
+        }
+
+        #expect(store.saveWithResult(state) == .persisted)
+        primary.clear()
+        let primaryDiverged = store.loadWithStatus()
+        #expect(primaryDiverged.state == state)
+        #expect(!primaryDiverged.isConverged)
+        #expect(primaryDiverged.convergenceIssues.count == 1)
+        if case .primaryWriteFailed = primaryDiverged.convergenceIssues.first {} else {
+            Issue.record("Expected primaryWriteFailed, got \(primaryDiverged.convergenceIssues)")
+        }
     }
 }
