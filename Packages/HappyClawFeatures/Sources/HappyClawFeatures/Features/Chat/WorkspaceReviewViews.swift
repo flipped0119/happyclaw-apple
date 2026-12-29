@@ -101,12 +101,12 @@ struct WorkspaceFilePreview: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { if dirty { closeAfterDiscard = true; confirmDiscard = true } else { dismiss() } }.frame(minHeight: 44).disabled(busy)
+                    Button("关闭") { if dirty { closeAfterDiscard = true; confirmDiscard = true } else { dismiss() } }.disabled(busy)
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     if editing {
-                        Button("保存") { Task { await save() } }.frame(minHeight: 44).disabled(busy || !dirty)
-                        Button("取消编辑") { if dirty { closeAfterDiscard = false; confirmDiscard = true } else { editing = false } }.frame(minHeight: 44).disabled(busy)
+                        Button("保存") { Task { await save() } }.disabled(busy || !dirty)
+                        Button("取消编辑") { if dirty { closeAfterDiscard = false; confirmDiscard = true } else { editing = false } }.disabled(busy)
                     }
                     Menu {
                         Button("重新加载", systemImage: "arrow.clockwise") {
@@ -119,7 +119,7 @@ struct WorkspaceFilePreview: View {
                             Button("引用到对话", systemImage: "at") { scene.insertFileReferenceToComposer(target.path) }
                             Button("删除文件", systemImage: "trash", role: .destructive) { confirmDelete = true }
                         }
-                    } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
+                    } label: { Image(systemName: "ellipsis") }
                     .accessibilityLabel("文件操作").disabled(busy)
                 }
             }
@@ -424,7 +424,7 @@ struct GitChangesView: View {
         }
         .navigationTitle("变更")
         .toolbar {
-            Button("刷新变更", systemImage: "arrow.clockwise") { revision = UUID() }.frame(minHeight: 44).disabled(loading)
+            Button("刷新变更", systemImage: "arrow.clockwise") { revision = UUID() }.disabled(loading)
         }
         .task(id: "\(scope)/\(revision)") {
             let request = UUID(); loadRequest = request

@@ -13,18 +13,71 @@ struct ModelPickerSheet: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.dismiss) private var dismiss
 
+    private struct FilterInputs: Equatable {
+        let selectionConnections: [ModelConnectionOption]
+        let fallbackOptions: [ModelOptionItem]
+        let searchText: String
+        let selectedConnectionFilterId: String?
+        let favoriteModelKeys: [String]
+    }
+
     @State private var searchText = ""
     @State private var selectedConnectionFilterId: String?
+    @State private var cachedConnections: [ModelConnectionOption] = []
+    @State private var cachedFilteredConnections: [ModelConnectionOption] = []
+    @State private var cachedFavoriteItems: [(connection: ModelConnectionOption, item: ModelOptionItem)] = []
+    @State private var hasComputedLists = false
 
     private var selection: SessionModelSelectionState? {
         scene.activeModelSelection
     }
 
+    private var filterInputs: FilterInputs {
+        FilterInputs(
+            selectionConnections: selection?.connections ?? [],
+            fallbackOptions: scene.activeModelOptions,
+            searchText: searchText,
+            selectedConnectionFilterId: selectedConnectionFilterId,
+            favoriteModelKeys: store.favoriteModelKeys
+        )
+    }
+
     private var connections: [ModelConnectionOption] {
-        if let selection, !selection.connections.isEmpty {
-            return selection.connections
+        hasComputedLists
+            ? cachedConnections
+            : Self.resolveConnections(
+                selectionConnections: selection?.connections ?? [],
+                fallbackOptions: scene.activeModelOptions
+            )
+    }
+
+    private var filteredConnections: [ModelConnectionOption] {
+        hasComputedLists
+            ? cachedFilteredConnections
+            : Self.filterConnections(
+                connections,
+                searchText: searchText,
+                selectedConnectionFilterId: selectedConnectionFilterId
+            )
+    }
+
+    private var favoriteItems: [(connection: ModelConnectionOption, item: ModelOptionItem)] {
+        hasComputedLists
+            ? cachedFavoriteItems
+            : Self.resolveFavoriteItems(
+                from: filteredConnections,
+                favoriteKeys: store.favoriteModelKeys
+            )
+    }
+
+    private static func resolveConnections(
+        selectionConnections: [ModelConnectionOption],
+        fallbackOptions: [ModelOptionItem]
+    ) -> [ModelConnectionOption] {
+        if !selectionConnections.isEmpty {
+            return selectionConnections
         }
-        let grouped = Dictionary(grouping: scene.activeModelOptions) { option in
+        let grouped = Dictionary(grouping: fallbackOptions) { option in
             option.modelConfigId ?? option.provider ?? "default"
         }
         return grouped.keys.sorted().compactMap { key in
@@ -41,7 +94,11 @@ struct ModelPickerSheet: View {
         }
     }
 
-    private var filteredConnections: [ModelConnectionOption] {
+    private static func filterConnections(
+        _ connections: [ModelConnectionOption],
+        searchText: String,
+        selectedConnectionFilterId: String?
+    ) -> [ModelConnectionOption] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return connections.compactMap { connection in
             if let filterId = selectedConnectionFilterId, connection.id != filterId {
@@ -72,8 +129,11 @@ struct ModelPickerSheet: View {
         }
     }
 
-    private var favoriteItems: [(connection: ModelConnectionOption, item: ModelOptionItem)] {
-        guard !store.favoriteModelKeys.isEmpty else { return [] }
+    private static func resolveFavoriteItems(
+        from filteredConnections: [ModelConnectionOption],
+        favoriteKeys: [String]
+    ) -> [(connection: ModelConnectionOption, item: ModelOptionItem)] {
+        guard !favoriteKeys.isEmpty else { return [] }
         var lookup: [String: (ModelConnectionOption, ModelOptionItem)] = [:]
         for conn in filteredConnections {
             for item in conn.models {
@@ -81,7 +141,26 @@ struct ModelPickerSheet: View {
                 lookup[key] = (conn, item)
             }
         }
-        return store.favoriteModelKeys.compactMap { lookup[$0] }
+        return favoriteKeys.compactMap { lookup[$0] }
+    }
+
+    private func recomputeDerivedLists(from inputs: FilterInputs) {
+        let resolved = Self.resolveConnections(
+            selectionConnections: inputs.selectionConnections,
+            fallbackOptions: inputs.fallbackOptions
+        )
+        let filtered = Self.filterConnections(
+            resolved,
+            searchText: inputs.searchText,
+            selectedConnectionFilterId: inputs.selectedConnectionFilterId
+        )
+        cachedConnections = resolved
+        cachedFilteredConnections = filtered
+        cachedFavoriteItems = Self.resolveFavoriteItems(
+            from: filtered,
+            favoriteKeys: inputs.favoriteModelKeys
+        )
+        hasComputedLists = true
     }
 
     var body: some View {
@@ -102,7 +181,7 @@ struct ModelPickerSheet: View {
                         let targets = selection.effortSwitchTargets
                         let usesSiblingVariants = targets.contains { $0.targetModel != nil }
                         Section {
-                            ScrollView(.horizontal, showsIndicators: false) {
+                            ScrollView(.horizontal) {
                                 HStack(spacing: 8) {
                                     ForEach(targets) { target in
                                         let active = target.isCurrent
@@ -134,6 +213,7 @@ struct ModelPickerSheet: View {
                                 }
                                 .padding(.vertical, 4)
                             }
+                            .scrollIndicators(.hidden)
                             .listRowBackground(glassRowBackground(highlighted: false))
                         } header: {
                             HStack(spacing: 6) {
@@ -299,6 +379,9 @@ struct ModelPickerSheet: View {
                         .accessibilityLabel("按连接筛选")
                     }
                 }
+            }
+            .onChange(of: filterInputs, initial: true) { _, inputs in
+                recomputeDerivedLists(from: inputs)
             }
             .task(id: scene.activeSessionKey ?? scene.selectedWorkspaceJid) {
                 await scene.loadActiveModelSelection(force: connections.isEmpty)

@@ -2,6 +2,7 @@ import Foundation
 import HappyClawCore
 import HappyClawKit
 import SwiftUI
+import WidgetKit
 
 /// Visual mood for the HappyClaw Dynamic Island & Lock Screen avatar.
 /// Strictly static (no repeating animations inside ActivityKit / WidgetKit extensions).
@@ -55,6 +56,7 @@ enum HCFleetAvatarLookResolver {
 
 /// The extension uses the same brand artwork for every resolved look.
 struct HCFleetAvatarFace: View {
+    @Environment(\.widgetRenderingMode) private var renderingMode
     let mood: HCFleetAvatarMood
     let size: CGFloat
     let showsBadge: Bool
@@ -77,6 +79,7 @@ struct HCFleetAvatarFace: View {
         Image("HappyClawMark")
             .resizable()
             .interpolation(.high)
+            .widgetAccentedRenderingMode(.desaturated)
             .frame(width: innerSize, height: innerSize)
             .clipShape(RoundedRectangle(cornerRadius: innerSize * 0.24, style: .continuous))
             .saturation(mood == .stale ? 0 : 1)
@@ -120,6 +123,9 @@ struct HCFleetAvatarFace: View {
                         .foregroundStyle(.white)
                 }
             }
-            .overlay(Circle().stroke(Color.black, lineWidth: 1.5))
+            .overlay {
+                Circle().stroke(renderingMode == .accented ? Color.clear : Color.black, lineWidth: 1.5)
+            }
+            .widgetAccentable()
     }
 }

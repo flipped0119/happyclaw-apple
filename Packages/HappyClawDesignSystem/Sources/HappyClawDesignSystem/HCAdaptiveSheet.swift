@@ -99,13 +99,10 @@ public struct HCLockedPopoverOrSheetModifier<Presented: View>: ViewModifier {
 }
 
 private extension View {
-    @ViewBuilder
     func hcOptionalPresentationBackground(_ color: Color?) -> some View {
-        if let color {
-            presentationBackground(color)
-        } else {
-            self
-        }
+        presentationBackground(
+            color.map { AnyShapeStyle($0) } ?? AnyShapeStyle(Material.regularMaterial)
+        )
     }
 }
 

@@ -57,7 +57,7 @@ struct APNsSettingsSection: View {
             LabeledContent("设备令牌", value: pushCenter.maskedTokenPreview)
             if let guidance = APNsPushCenter.NotificationPromptPolicy.guidanceText(for: pushCenter.authorizationState) {
                 Text(guidance)
-                    .font(.caption)
+                    .hcFont(.caption)
                     .foregroundStyle(promptAction == .openSystemSettings ? palette.warning : palette.textSecondary)
             }
             if health.showsServerSection {
@@ -77,7 +77,7 @@ struct APNsSettingsSection: View {
             if let statusMsg = pushCenter.lastRegistrationMessage, statusMsg != health.diagnosticDetail,
                statusMsg != pushCenter.lastRegistrationResult?.message {
                 Text(statusMsg)
-                    .font(.caption)
+                    .hcFont(.caption)
                     .foregroundStyle(palette.textSecondary)
             }
             switch promptAction {

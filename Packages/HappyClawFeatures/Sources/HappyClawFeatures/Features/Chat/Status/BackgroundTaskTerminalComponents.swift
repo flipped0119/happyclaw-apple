@@ -193,10 +193,11 @@ struct BackgroundTaskTerminalPane: View {
                             .hcFont(.caption, weight: .semibold)
                             .foregroundStyle(palette.accent)
                             .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .hcLiquidGlass(in: Capsule(), interactive: true)
+                            .frame(minHeight: 44)
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    .hcLiquidGlass(in: Capsule(), interactive: true)
                     .padding(10)
                 }
             }

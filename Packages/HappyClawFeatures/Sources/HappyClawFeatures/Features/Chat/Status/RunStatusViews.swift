@@ -26,6 +26,7 @@ struct RunStatusBar: View {
     @Environment(\.hcPalette) private var palette
     let status: ChatLiveRunStatusState
     var isStopping: Bool = false
+    var interactive: Bool = true
 
     private var statusColor: Color {
         if isStopping { return palette.warning }
@@ -57,7 +58,7 @@ struct RunStatusBar: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         // Glass lives outside the 1Hz timeline: only the elapsed text is re-evaluated each tick.
-        .hcLiquidGlass(in: RoundedRectangle(cornerRadius: 15), interactive: false)
+        .hcLiquidGlass(in: RoundedRectangle(cornerRadius: 15), interactive: interactive)
     }
 }
 

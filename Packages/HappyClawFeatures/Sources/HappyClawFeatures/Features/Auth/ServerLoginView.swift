@@ -37,7 +37,7 @@ struct ServerLoginView: View {
         get { LoginMethod(rawValue: store.loginMethod) ?? .password }
         nonmutating set { store.loginMethod = newValue.rawValue }
     }
-    @State private var serverURL: String = ""
+    @State private var serverURL: String
     private var username: String {
         get { store.loginUsername }
         nonmutating set { store.loginUsername = newValue }
@@ -80,6 +80,7 @@ struct ServerLoginView: View {
     }
 
     var body: some View {
+        @Bindable var bindableStore = store
         NavigationStack {
             Form {
                 Section {
@@ -99,9 +100,9 @@ struct ServerLoginView: View {
 
                 if store.mfaChallenge == nil {
                     Section {
-                        Picker("登录方式", selection: Binding(get: { method }, set: { method = $0 })) {
+                        Picker("登录方式", selection: $bindableStore.loginMethod) {
                             ForEach(LoginMethod.allCases) { item in
-                                Text(item.title).tag(item)
+                                Text(item.title).tag(item.rawValue)
                             }
                         }
                         .pickerStyle(.segmented)
@@ -167,7 +168,7 @@ struct ServerLoginView: View {
                     case .qrCode:
                         qrPairingSection
                     case .password:
-                        passwordLoginSection
+                        passwordLoginSection(username: $bindableStore.loginUsername)
                     }
                 }
 
@@ -370,7 +371,7 @@ struct ServerLoginView: View {
     // MARK: - Password & 2FA Sections
 
     @ViewBuilder
-    private var passwordLoginSection: some View {
+    private func passwordLoginSection(username: Binding<String>) -> some View {
         Section {
             TextField("服务器地址", text: $serverURL, prompt: Text(verbatim: "https://happyclaw.example.com"))
                 #if os(iOS)
@@ -396,7 +397,7 @@ struct ServerLoginView: View {
                     .accessibilityIdentifier("login-ats-blocked")
             }
 
-            TextField("用户名", text: Binding(get: { username }, set: { username = $0 }))
+            TextField("用户名", text: username)
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
                 .textContentType(.username)
