@@ -1,7 +1,7 @@
 # RFC-0008: 多形态适配升级（iPad 侧栏释放与 Tab 保活、iPhone Duo 折合连续性、宽屏锁定 Sheet）
 
 - **状态**：Proposed
-- **关联 Issue**：#349（子项 #346、#347、#348）
+- **关联 Issue**：#349（子项 #346、#347、#348、#350）
 - **基线**：承接 RFC-0007（#345）
 - **日期**：2026-12-29
 
@@ -58,6 +58,14 @@
   - `Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/WorkspaceReviewViews.swift`
   - 新增 `Packages/HappyClawDesignSystem/Tests/HappyClawDesignSystemTests/HCAdaptiveSheetTests.swift`
 
+### 3.4 Track D（#350）：灵动岛与锁屏 Live Activity 对标 Alma 视觉重设计
+- **分支**：`feat/rfc-0008-track-d-live-activity`
+- **独占文件**：
+  - `Apps/iOS/system-extensions.yml`
+  - `Apps/Widgets/Assets.xcassets/HappyClawMark.imageset`（明暗双套 21 KiB 轻量品牌标）
+  - `Apps/Widgets/Sources/{FleetAvatarFace,FleetDesignTokens,FleetIslandPrimitives,FleetLiveActivity}.swift`
+  - `Apps/Widgets/README.md`
+
 ## 4. 验证与合入计划
-- 第一阶段：3 路在独立 worktree 中由 Codex 完成代码、单测与秒级静态门禁。
-- 第二阶段：合拢至单一批集成 worktree，统一跑增量编译、`bash ci/run_all_tests.sh`、`dev build-ios` 与审查门禁（score >= 90, 0 blockers）。
+- 第一阶段：4 路在独立 worktree 中由 Codex 完成代码、单测与秒级静态门禁。
+- 第二阶段：合拢至单一批集成 worktree，统一跑增量编译（含 `HAPPYCLAW_SYSTEM_EXTENSIONS=YES` 校验 Widgets 扩展）、`bash ci/run_all_tests.sh`、`dev build-ios` 与审查门禁（score >= 90, 0 blockers）。

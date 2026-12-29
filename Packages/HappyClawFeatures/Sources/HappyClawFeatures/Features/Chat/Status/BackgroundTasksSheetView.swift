@@ -99,6 +99,7 @@ struct BackgroundTasksSheetView: View {
                     )
                 }
         }
+        .hcLargeContentSheetSizing()
         .onChange(of: sectionsTrigger, initial: true) { _, _ in
             recomputeSections()
         }
