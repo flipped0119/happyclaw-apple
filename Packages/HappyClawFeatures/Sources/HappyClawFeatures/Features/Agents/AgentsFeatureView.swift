@@ -25,15 +25,12 @@ struct AgentsFeatureView: View {
         get { scene.agentsSelectedProfileId }
         nonmutating set { scene.agentsSelectedProfileId = newValue }
     }
-    private var selectedProfileBinding: Binding<String?> {
-        Binding(get: { scene.agentsSelectedProfileId }, set: { scene.agentsSelectedProfileId = $0 })
-    }
 
-    private var isCompact: Bool {
+    private var isRegularWidth: Bool {
         #if os(iOS)
-        return horizontalSizeClass == .compact
+        horizontalSizeClass == .regular
         #else
-        return false
+        true
         #endif
     }
 
@@ -56,14 +53,16 @@ struct AgentsFeatureView: View {
     }
 
     var body: some View {
+        @Bindable var bindableScene = scene
+
         Group {
-            if isCompact {
+            if !isRegularWidth {
                 NavigationStack {
-                    agentListContent(isSplitView: false)
+                    agentListContent(isSplitView: false, selection: $bindableScene.agentsSelectedProfileId)
                 }
             } else {
                 NavigationSplitView {
-                    agentListContent(isSplitView: true)
+                    agentListContent(isSplitView: true, selection: $bindableScene.agentsSelectedProfileId)
                         .navigationSplitViewColumnWidth(min: 260, ideal: 310, max: 380)
                 } detail: {
                     NavigationStack {
@@ -104,9 +103,9 @@ struct AgentsFeatureView: View {
     }
 
     @ViewBuilder
-    private func agentListContent(isSplitView: Bool) -> some View {
+    private func agentListContent(isSplitView: Bool, selection: Binding<String?>) -> some View {
         if isSplitView {
-            List(selection: selectedProfileBinding) {
+            List(selection: selection) {
                 agentListSections(isSplitView: true)
             }
             .hcSidebarListStyle()

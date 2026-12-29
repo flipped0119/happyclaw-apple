@@ -20,15 +20,17 @@ struct QuickWorkspaceSwitcherSheet: View {
 
     var body: some View {
         let avatars = HCWorkspaceIconResolver.avatarJids(in: store.workspaces)
+        let query = trimmedQuery
+        let workspaces = filteredWorkspaces
         NavigationStack {
             List {
-                ForEach(filteredWorkspaces) { ws in
+                ForEach(workspaces) { ws in
                     workspaceSection(ws, showsAgentAvatar: avatars.contains(ws.jid))
                 }
             }
             .hcGroupedListStyle()
             .overlay {
-                if !trimmedQuery.isEmpty && filteredWorkspaces.isEmpty {
+                if !query.isEmpty && workspaces.isEmpty {
                     ContentUnavailableView(
                         "没有匹配「\(searchText.trimmingCharacters(in: .whitespacesAndNewlines))」的工作区或会话",
                         systemImage: "magnifyingglass",

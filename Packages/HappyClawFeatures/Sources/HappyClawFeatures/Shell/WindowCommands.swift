@@ -3,12 +3,8 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawFeatureSupport
 
-private struct HappyClawWindowStoreKey: FocusedValueKey { typealias Value = AppStore }
-public extension FocusedValues {
-    var happyClawWindowStore: AppStore? {
-        get { self[HappyClawWindowStoreKey.self] }
-        set { self[HappyClawWindowStoreKey.self] = newValue }
-    }
+extension FocusedValues {
+    @Entry public var happyClawWindowStore: AppStore?
 }
 
 public struct HappyClawWindowCommands: Commands {
@@ -201,7 +197,7 @@ struct CommandPaletteView: View {
                 if entries.isEmpty { ContentUnavailableView.search(text: query) }
             }
             .navigationTitle(scene.commandPaletteSearchOnly ? "搜索会话" : "命令面板")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.frame(minHeight: HCPointerMetrics.listRowMinHeight) } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
         }
         .frame(minWidth: 320, idealWidth: 560, minHeight: 360, idealHeight: 500)
         .onChange(of: query) { _, _ in selected = 0 }

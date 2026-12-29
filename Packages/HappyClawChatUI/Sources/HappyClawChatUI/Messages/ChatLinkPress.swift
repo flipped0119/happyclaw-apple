@@ -250,10 +250,19 @@ public enum HCLinkPressMenu {
         }
     }
 
+    private static func openExternally(_ webURL: URL, from view: UIView?) {
+        if let windowScene = view?.window?.windowScene {
+            windowScene.open(webURL, options: nil, completionHandler: nil)
+        } else {
+            UIApplication.shared.open(webURL)
+        }
+    }
+
     public static func buildMenu(
         url: URL,
         words: String,
         workspaceRoot: String? = nil,
+        from view: UIView? = nil,
         open: ((URL) -> Void)?,
         onShare: @escaping @MainActor () -> Void
     ) -> UIMenu {
@@ -283,8 +292,8 @@ public enum HCLinkPressMenu {
             actions.append(UIAction(
                 title: "在 Safari 中打开",
                 image: UIImage(systemName: "arrow.up.forward.app")
-            ) { _ in
-                UIApplication.shared.open(webURL)
+            ) { [weak view] _ in
+                openExternally(webURL, from: view)
             })
         }
         actions.append(UIAction(
@@ -318,6 +327,7 @@ public enum HCLinkPressMenu {
         url: URL,
         words: String,
         workspaceRoot: String? = nil,
+        from view: UIView? = nil,
         open: ((URL) -> Void)?,
         onShare: @escaping @MainActor () -> Void
     ) -> UIContextMenuConfiguration {
@@ -330,8 +340,8 @@ public enum HCLinkPressMenu {
             previewProvider: {
                 HCLinkPreviewViewController(url: url, workspacePath: wsPath, mismatch: mismatch, isRefused: isRefused)
             },
-            actionProvider: { _ in
-                buildMenu(url: url, words: words, workspaceRoot: workspaceRoot, open: open, onShare: onShare)
+            actionProvider: { [weak view] _ in
+                buildMenu(url: url, words: words, workspaceRoot: workspaceRoot, from: view, open: open, onShare: onShare)
             }
         )
     }
@@ -342,7 +352,7 @@ public enum HCLinkPressMenu {
         from view: UIView,
         open: ((URL) -> Void)?
     ) -> UITextItem.MenuConfiguration {
-        let menu = buildMenu(url: url, words: words, open: open) { [weak view] in
+        let menu = buildMenu(url: url, words: words, from: view, open: open) { [weak view] in
             // Defer presentation until the text-item context menu finishes dismissing to avoid transition collisions.
             Task { @MainActor [weak view] in
                 try? await Task.sleep(for: .milliseconds(250))
@@ -386,7 +396,9 @@ public enum HCLinkPressMenu {
             sheet.addAction(UIAlertAction(title: "打开", style: .default) { _ in open?(url) })
         }
         if case .inApp(let webURL) = actionKind {
-            sheet.addAction(UIAlertAction(title: "在 Safari 中打开", style: .default) { _ in UIApplication.shared.open(webURL) })
+            sheet.addAction(UIAlertAction(title: "在 Safari 中打开", style: .default) { [weak view] _ in
+                openExternally(webURL, from: view)
+            })
         }
         sheet.addAction(UIAlertAction(title: "复制链接", style: .default) { _ in
             UIPasteboard.general.string = url.absoluteString
@@ -476,11 +488,12 @@ private final class HCLinkPreviewViewController: UIViewController {
         stack.addArrangedSubview(urlLabel)
 
         view.addSubview(stack)
+        let safeArea = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 14),
-            stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -14),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            stack.topAnchor.constraint(equalTo: safeArea.topAnchor, constant: 14),
+            stack.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor, constant: -14),
+            stack.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor, constant: -16),
         ])
 
         let targetWidth: CGFloat = 300

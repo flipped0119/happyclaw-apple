@@ -5,27 +5,30 @@ import HappyClawCore
 
 @Suite("RFC-0008: sidebar layout and section continuity")
 struct SidebarAndTabContinuityTests {
-    private func style(inCompactStack: Bool, isPadIdiom: Bool) -> SessionsSidebarStylePolicy {
+    private func style(inCompactStack: Bool) -> SessionsSidebarStylePolicy {
         SessionsSidebarStylePolicy(isSidebarColumn: HCShellChromePolicy.isSidebarColumn(
-            inCompactStack: inCompactStack, isPadIdiom: isPadIdiom
+            inCompactStack: inCompactStack
         ))
     }
 
-    @Test("iPhone portrait and landscape keep inset cards", arguments: [true, false])
-    func phoneCards(inCompactStack: Bool) {
-        let layout = style(inCompactStack: inCompactStack, isPadIdiom: false)
+    @Test("Compact stack keeps inset cards regardless of device")
+    func compactStackCards() {
+        let layout = style(inCompactStack: true)
         #expect(layout.listStyle == .insetGrouped)
         #expect(layout.rowBackground == .groupedCard)
         #expect(layout.directoryInsets == nil)
         #expect(layout.leadingInset == 16)
         #expect(layout.filterBarHorizontalInset == 0)
         #expect(layout.sectionSpacing == 20)
-        #expect(layout.sideMargin(isiPadOnMac: false, listWidth: inCompactStack ? 390 : 280) == 16)
+        #expect(layout.sideMargin(isiPadOnMac: false, listWidth: 390) == 16)
+        #expect(layout.sideMargin(isiPadOnMac: false, listWidth: 320) == 16)
+        #expect(layout.sideMargin(isiPadOnMac: true, listWidth: 320) == 10)
+        #expect(layout.sideMargin(isiPadOnMac: false, listWidth: 1024) == 152)
     }
 
-    @Test("iPad and Designed for iPad on Mac use the whole column", arguments: [false, true])
+    @Test("Regular split sidebar uses the whole column (iPad, unfolded Duo, Designed for iPad on Mac)", arguments: [false, true])
     func flatSidebar(isiPadOnMac: Bool) {
-        let layout = style(inCompactStack: false, isPadIdiom: true)
+        let layout = style(inCompactStack: false)
         let width = HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: isiPadOnMac).ideal
         #expect(layout.listStyle == .plain)
         #expect(layout.rowBackground == .groupedBackground)
@@ -35,16 +38,6 @@ struct SidebarAndTabContinuityTests {
         #expect(layout.sectionSpacing == 0)
         #expect(layout.sideMargin(isiPadOnMac: isiPadOnMac, listWidth: width) == 0)
         #expect(layout.sideMargin(isiPadOnMac: isiPadOnMac, listWidth: 1024) == 0)
-    }
-
-    @Test func compactPadRestoresCardMargins() {
-        let layout = style(inCompactStack: true, isPadIdiom: true)
-        #expect(layout.listStyle == .insetGrouped)
-        #expect(layout.rowBackground == .groupedCard)
-        #expect(layout.filterBarHorizontalInset == 0)
-        #expect(layout.sideMargin(isiPadOnMac: false, listWidth: 320) == 16)
-        #expect(layout.sideMargin(isiPadOnMac: true, listWidth: 320) == 10)
-        #expect(layout.sideMargin(isiPadOnMac: false, listWidth: 1024) == 152)
     }
 
     @Test func firstMountAndReselectionDoNotResignFocus() {
