@@ -46,6 +46,7 @@ struct IntentSendTargetRoutingTests {
         let env: AppEnvironment
         let lock: AppLockCoordinator
         let posts = LockedBox<[URLRequest]>([])
+        let online = LockedBox(true)
         let transport: StubHTTPTransport
         let gate = IntentRequestGate()
 
@@ -73,7 +74,7 @@ struct IntentSendTargetRoutingTests {
                 keychain: InMemoryCredentialStore(saved), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
                 transports: HappyClawTransports(http: transport, events: URLSessionEventTransport(), persistsState: cacheRoot != nil),
                 stateCacheDirectory: cacheRoot, localStoreRootDirectory: cacheRoot,
-                isNetworkSatisfied: { true }, autoRestore: false, enableWebSocket: false,
+                isNetworkSatisfied: { [online] in online.value }, autoRestore: false, enableWebSocket: false,
                 enableMessageDiskCache: cacheRoot != nil, registerAsActive: false, wireSystemServices: false
             )
         }
@@ -302,8 +303,15 @@ struct IntentSendTargetRoutingTests {
         store.sessionsByWorkspace["web:b"] = [SessionInfo(id: "b1", name: "B", createdAt: "")]
         store.pendingFilesBrowserSubpath = "old/dir"
         scene?.pendingFilesBrowserSubpath = "old/dir"
-        if let scene { scene.composerText = "A 草稿" } else { store.composerText = "A 草稿" }
-        let draftKey = store.draftKey(SessionAddress.runtimeJid(workspaceJid: "web:a", sessionId: "a2"))
+        let image = OutgoingImageAttachment(data: "aA==")
+        if let scene {
+            scene.composerText = "A 草稿"
+        } else {
+            store.composerText = "A 草稿"
+            store.composerAttachments = [image]
+        }
+        let a2Key = SessionAddress.runtimeJid(workspaceJid: "web:a", sessionId: "a2")
+        let draftKey = store.draftKey(a2Key)
         let draft = try #require(store.draftsBySessionKey[draftKey])
         func open(_ workspace: String, _ path: String, expected: String, session: String? = nil) async {
             let route = HCSystemRoute.files(workspace: workspace, path: path)
@@ -324,6 +332,14 @@ struct IntentSendTargetRoutingTests {
         }
         await open("web:b", "docs", expected: "docs")
         #expect(store.draftsBySessionKey[draftKey] == draft)
+        if !windowed {
+            #expect(store.composerText.isEmpty)
+            #expect(store.composerAttachments.isEmpty)
+            #expect(store.draftsBySessionKey[draftKey]?.text == "A 草稿")
+            #expect(store.attachmentsBySessionKey[a2Key]?.map(\.id) == [image.id])
+            await open("web:a", "", expected: "")
+            await open("web:b", "docs", expected: "docs")
+        }
         for empty in ["", "   ", "/"] {
             await open("web:b", " /src/app/ ", expected: "src/app")
             await open("web:b", empty, expected: "")
@@ -445,24 +461,144 @@ struct IntentSendTargetRoutingTests {
         #expect(store.selectedSessionId == "a2")
     }
 
-    @Test func lockBeforeFirstDispatchRemovesUnsentEntry() async throws {
+    @Test func intentCannotQueueBehindExistingHead() async throws {
         let f = try Fixture()
-        let store = try f.connect().store
+        let session = try f.connect()
+        let store = session.store
         let enabled = await f.lock.setEnabled(true)
         try #require(enabled)
-        let key = SessionAddress.runtimeJid(workspaceJid: "web:a", sessionId: "a2")
-        let pending = PendingOutgoingMessage(
-            id: "never-dispatched", sessionKey: key, content: "取消", attachments: [], mode: .queue,
-            timestamp: HCISO8601.plain.string(from: store.now()), isSending: false, draftClearedOnPersist: true
+        let head = PendingOutgoingMessage(
+            id: "existing", sessionKey: "web:a#agent:a2", content: "已有消息", attachments: [], mode: .queue,
+            timestamp: HCISO8601.plain.string(from: store.now()), isSending: false
         )
-        let sent = await ChatOutboxCoordinator.forStore(store).enqueueOutgoing(pending, admitDelivery: {
-            if store.sendingSessionKeys.contains(key) { f.lock.lockIfEnabled() }
-            return !f.lock.effectiveIsLocked
-        })
-        #expect(f.lock.effectiveIsLocked)
+        store.pendingOutgoing[head.id] = head
+        let sent = await f.env.routeSystemAction(task, send: true, appLock: f.lock)
         #expect(!sent)
+        #expect(Array(store.pendingOutgoing.keys) == [head.id])
         #expect(f.posts.value.isEmpty)
+        f.lock.lockIfEnabled()
+        await session.outboxCoordinator.drainPendingOutbox()
+        // The ordinary head retains its own retry policy. No intent may follow it.
+        let posts = f.posts.value
+        try #require(posts.count == 1)
+        let body = try #require(posts.first?.httpBody)
+        let json = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+        #expect(json?["content"] as? String == head.content)
         #expect(store.pendingOutgoing.isEmpty)
+    }
+
+    @Test func offlineIntentDoesNotReplayOnReconnect() async throws {
+        let f = try Fixture()
+        let session = try f.connect()
+        let enabled = await f.lock.setEnabled(true)
+        try #require(enabled)
+        f.online.value = false
+        let sent = await f.env.routeSystemAction(task, send: true, appLock: f.lock)
+        #expect(!sent)
+        #expect(session.store.pendingOutgoing.isEmpty)
+        f.lock.lockIfEnabled()
+        f.online.value = true
+        await session.outboxCoordinator.drainPendingOutbox(resetRetryBudget: true)
+        #expect(f.posts.value.isEmpty)
+    }
+
+    @Test func exhaustedIntentRequiresManualRetryEvenAfterReload() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            HCStateCache.flush()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let f = try Fixture(pauseAt: "/messages", cacheRoot: root)
+        let session = try f.connect()
+        let store = session.store
+        store.serverURLString = "https://intent.example"
+        store.activateIdentity(serverURL: store.serverURLString, username: "alice")
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "user", username: "alice"))
+        try #require(store.maySubmitOutbox)
+        let directory = try #require(store.outboxDirectory)
+        let enabled = await f.lock.setEnabled(true)
+        try #require(enabled)
+        let handler = try #require(f.transport.handler)
+        f.transport.handler = { request in
+            let response = try await handler(request)
+            if request.httpMethod == "POST", request.url?.path == "/api/messages" {
+                throw URLError(.networkConnectionLost)
+            }
+            return response
+        }
+        let sent = await f.sendWhilePaused(task) {
+            // Simulate reloading a snapshot written while the first request is in flight.
+            let snapshot = try? OwnedOutbox.load(in: directory, owner: "user", now: store.now())
+            #expect(snapshot?.items.first?.canAutoRetry == false)
+        }
+        #expect(!sent)
+        #expect(f.posts.value.count == 2)
+        let pending = try #require(store.pendingOutgoing.values.first)
+        #expect(!pending.canAutoRetry && !pending.isWaitingAutoRetry)
+        #expect(store.sharedData.outboxRetryTasks.isEmpty)
+        f.lock.lockIfEnabled()
+        store.pendingOutgoing.removeAll()
+        store.loadPersistedOutbox()
+        #expect(store.pendingOutgoing[pending.id]?.canAutoRetry == false)
+        await session.outboxCoordinator.drainPendingOutbox(resetRetryBudget: true)
+        #expect(f.posts.value.count == 2)
+    }
+
+    @Test(arguments: [false, true])
+    func lockBeforeFirstDispatchRemovesBothOutboxCopies(lockAfterPersist: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            HCStateCache.flush()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let f = try Fixture(cacheRoot: root)
+        let server = "https://intent.example"
+        let identity = try AccountIdentityKey(serverURL: server, userId: "alice")
+        let local = try LocalStore.open(account: identity, rootDirectory: root)
+        let session = f.env.replaceSession(serverURL: server, username: "alice", localStore: local).next
+        do {
+            try f.configure(session)
+            let store = session.store
+            store.serverURLString = server
+            store.activateIdentity(serverURL: server, username: "alice")
+            store.reconcileAuthenticatedAccountUser(UserPublic(id: "user", username: "alice"))
+            await store.ownership.verification?.value
+            try #require(store.maySubmitOutbox)
+            let directory = try #require(store.outboxDirectory)
+            let enabled = await f.lock.setEnabled(true)
+            try #require(enabled)
+            let key = SessionAddress.runtimeJid(workspaceJid: "web:a", sessionId: "a2")
+            let pending = PendingOutgoingMessage(
+                id: "never-dispatched", sessionKey: key, content: "取消", attachments: [], mode: .queue,
+                timestamp: HCISO8601.plain.string(from: store.now()), isSending: false, draftClearedOnPersist: true
+            )
+            let sent = await session.outboxCoordinator.enqueueOutgoing(pending, onPersisted: {
+                #expect(store.pendingOutgoing[pending.id] != nil)
+                if lockAfterPersist { f.lock.lockIfEnabled() }
+            }, allowAutoRetry: false, admitDelivery: {
+                if store.sendingSessionKeys.contains(key) { f.lock.lockIfEnabled() }
+                return !f.lock.effectiveIsLocked
+            })
+            #expect(f.lock.effectiveIsLocked)
+            #expect(!sent)
+            #expect(f.posts.value.isEmpty)
+            #expect(store.pendingOutgoing.isEmpty)
+            await session.activeEventRouter.drainPendingWrites()
+            let reader = try #require(session.localStoreReader)
+            let rows = try await reader.fetchOutbox()
+            #expect(rows.isEmpty)
+            let manifest = try OwnedOutbox.load(in: directory, owner: "user", now: store.now())
+            #expect(manifest?.items.isEmpty ?? true)
+            store.restoreOwnedOutbox(rows)
+            store.loadPersistedOutbox(mergeIntoExisting: true)
+            #expect(store.pendingOutgoing.isEmpty)
+        } catch {
+            await session.closeAndWait(reason: .cancelled)
+            throw error
+        }
+        await session.closeAndWait(reason: .cancelled)
     }
 
     @Test func lockAfterTransientFailureStopsClientRetryAndOutboxBackoff() async throws {

@@ -46,6 +46,10 @@ enum SystemRouteTarget {
         }
         store.selectedSessionId = nil
         store.selectedWorkspaceJid = jid
+        store.isSwitchingSessionDraft = true
+        store.composerText = ""
+        store.composerAttachments = []
+        store.isSwitchingSessionDraft = false
         return true
     }
 
@@ -178,7 +182,7 @@ struct SystemRouteSendCoordinator {
         guard isBindingStillValid, !store.sendingSessionKeys.contains(command.sessionKey),
               !store.stagingSessionKeys.contains(command.sessionKey) else { return false }
         let delivered = await ChatOutboxCoordinator.forStore(store).enqueueOutgoing(
-            pending, admitDelivery: { isBindingStillValid }
+            pending, allowAutoRetry: false, admitDelivery: { isBindingStillValid }
         )
         return delivered && isBindingStillValid
     }

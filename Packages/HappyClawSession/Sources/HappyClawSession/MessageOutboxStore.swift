@@ -427,7 +427,7 @@ public enum HCMessageOutboxStore {
                 } else if entry.chunkFinishInFlight == true {
                     canAutoRetry = false
                     restoredError = "上次附件上传完成时应用中断，请确认历史记录后手动重试或删除。"
-                } else if entry.wasSending {
+                } else if entry.wasSending && entry.canAutoRetry {
                     canAutoRetry = true
                     restoredError = "上次发送中断，正在确认并重发（已保留原消息编号避免重复）。"
                 } else {

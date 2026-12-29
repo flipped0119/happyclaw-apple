@@ -158,6 +158,7 @@ public final class ChatOutboxCoordinator {
     func enqueueOutgoing(
         _ message: PendingOutgoingMessage,
         onPersisted: (() -> Void)? = nil,
+        allowAutoRetry: Bool = true,
         admitDelivery: (@MainActor () -> Bool)? = nil
     ) async -> Bool {
         guard let store else { return false }
@@ -216,7 +217,20 @@ public final class ChatOutboxCoordinator {
             return false
         }
         guard admitDelivery?() ?? true else { return false }
-        pending.isWaitingAutoRetry = outboxHead(forSessionKey: key) != nil
+        let hasHead = outboxHead(forSessionKey: key) != nil
+        if !allowAutoRetry {
+            // A later drain cannot revalidate this intent's original authorization.
+            guard !hasHead else {
+                store.showToast("此会话有待发消息尚未完成，请处理后重试")
+                return false
+            }
+            guard store.isNetworkSatisfied() else {
+                store.showToast("网络已断开，无法发送快捷消息")
+                return false
+            }
+            pending.canAutoRetry = false
+        }
+        pending.isWaitingAutoRetry = hasHead
         store.pendingOutgoing[pending.id] = pending
         guard store.persistPendingOutbox() else {
             store.pendingOutgoing[pending.id] = nil
@@ -238,15 +252,22 @@ public final class ChatOutboxCoordinator {
             holdsStagingGuard = false
         }
         guard admitDelivery?() ?? true else {
-            store.pendingOutgoing[pending.id] = nil
-            store.persistPendingOutbox()
+            removeUndispatchedMessage(pending.id, from: store)
             return false
         }
-        let delivered = await deliverPendingMessage(pending.id, admitDelivery: admitDelivery)
+        let delivered = await deliverPendingMessage(
+            pending.id, allowAutoRetry: allowAutoRetry, admitDelivery: admitDelivery
+        )
         if delivered && scope.isActive {
             advanceOutbox(for: key)
         }
         return delivered
+    }
+
+    func removeUndispatchedMessage(_ id: String, from store: AppStore) {
+        store.pendingOutgoing[id] = nil
+        store.persistPendingOutbox()
+        store.mirrorOutboxRemovalToEventRouter(clientMessageId: id)
     }
 
     func cancelOutboxRetryTask(for sessionKey: String) {
