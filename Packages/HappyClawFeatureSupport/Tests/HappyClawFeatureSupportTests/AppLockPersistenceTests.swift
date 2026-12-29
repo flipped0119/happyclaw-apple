@@ -166,4 +166,78 @@ private final class LockEvents {
         #expect(await lock.retryPendingConvergence() == .persisted)
         #expect(lock.lastError == "无密码，已自动关闭应用锁")
     }
+
+    @Test func lockedPartialEnableRetryKeepsGraceTimestampNil() async throws {
+        let primary = LockDestination()
+        let mirror = LockDestination()
+        let composite = CompositeAppLockStateStore(primary: primary, mirror: mirror)
+        let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
+        let lock = AppLockCoordinator(
+            userDefaults: try defaults(), lockStateStore: composite,
+            authenticator: { _ in .succeeded }, wallNow: { fixedNow }
+        )
+        #expect(await lock.updateLockDelay(.fiveMinutes) == .persisted)
+        mirror.failure = "mirror"
+        #expect(await lock.updateEnabled(true) == .partiallyPersisted(issues: [.sharedMirrorLockStateWriteFailed("mirror")]))
+        lock.lockIfEnabled()
+        #expect(lock.isLocked && primary.state?.lastActiveAt == nil)
+        mirror.failure = nil
+        #expect(await lock.retryPendingConvergence() == .persisted)
+        #expect(lock.isLocked)
+        #expect(primary.state?.lastActiveAt == nil && mirror.state?.lastActiveAt == nil)
+        #expect(primary.state?.requiresAuthentication(at: fixedNow) == true)
+        #expect(mirror.state?.requiresAuthentication(at: fixedNow) == true)
+    }
+
+    @Test func disableRestoresEnabledPolicyWhenSecurityMigrationFails() async throws {
+        let primary = LockDestination()
+        let mirror = LockDestination()
+        let composite = CompositeAppLockStateStore(primary: primary, mirror: mirror)
+        let preferences = try defaults()
+        let lock = AppLockCoordinator(userDefaults: preferences, lockStateStore: composite, authenticator: { _ in .succeeded })
+        #expect(await lock.updateEnabled(true) == .persisted)
+        lock.lockIfEnabled()
+        var failSecurity = true
+        let token = lock.addSecurityBridgeObserver(onPersistSecurity: { _, _ in
+            failSecurity ? [.primaryCredentialProtectionFailed("cred")] : []
+        }, onStateDidChange: { _ in })
+        defer { lock.removeStateChangeObserver(token) }
+
+        #expect(await lock.updateEnabled(false) == .partiallyPersisted(issues: [.primaryCredentialProtectionFailed("cred")]))
+        #expect(lock.isEnabled && lock.isLocked)
+        #expect(primary.state?.enabled == true && mirror.state?.enabled == true)
+        #expect(primary.state?.lastActiveAt == nil && mirror.state?.lastActiveAt == nil)
+
+        // Simulated relaunch from the same storage must remain enabled and locked.
+        let relaunched = AppLockCoordinator(userDefaults: preferences, lockStateStore: composite, authenticator: { _ in .succeeded })
+        #expect(relaunched.isEnabled && relaunched.isLocked)
+
+        failSecurity = false
+        #expect(await lock.retryPendingConvergence() == .persisted)
+        #expect(!lock.isEnabled && !lock.isLocked && primary.state?.enabled == false && mirror.state?.enabled == false)
+    }
+
+    @Test func outstandingCredentialIssuesSurviveLockStateWriteFailures() async throws {
+        let store = LockDestination()
+        let lock = AppLockCoordinator(userDefaults: try defaults(), lockStateStore: store, authenticator: { _ in .succeeded })
+        var failSecurity = true
+        let token = lock.addSecurityBridgeObserver(onPersistSecurity: { _, _ in
+            failSecurity ? [.primaryCredentialProtectionFailed("cred")] : []
+        }, onStateDidChange: { _ in })
+        defer { lock.removeStateChangeObserver(token) }
+
+        #expect(await lock.updateEnabled(true) == .partiallyPersisted(issues: [.primaryCredentialProtectionFailed("cred")]))
+        store.failure = "disk"
+        #expect(await lock.updateEnabled(true) == .failed(reason: .persistenceFailed([
+            .primaryLockStateWriteFailed("disk"), .primaryCredentialProtectionFailed("cred")
+        ])))
+        #expect(await lock.updateEnabled(false) == .failed(reason: .persistenceFailed([
+            .primaryLockStateWriteFailed("disk"), .primaryCredentialProtectionFailed("cred")
+        ])))
+        store.failure = nil
+        #expect(await lock.updateLockDelay(.oneMinute) == .partiallyPersisted(issues: [.primaryCredentialProtectionFailed("cred")]))
+        failSecurity = false
+        #expect(await lock.updateLockDelay(.oneMinute) == .persisted)
+        #expect(!lock.hasPendingPersistenceConvergence)
+    }
 }

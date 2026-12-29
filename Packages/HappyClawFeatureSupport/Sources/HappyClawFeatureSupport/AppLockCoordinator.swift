@@ -379,6 +379,23 @@ public final class AppLockCoordinator {
         }
     }
 
+    private var outstandingCredentialIssues: [AppLockPersistenceIssue] {
+        pendingPersistenceIssues.filter {
+            switch $0 {
+            case .primaryCredentialProtectionFailed, .extensionCredentialSyncFailed: true
+            default: false
+            }
+        }
+    }
+
+    private static func mergingIssues(
+        _ lhs: [AppLockPersistenceIssue], _ rhs: [AppLockPersistenceIssue]
+    ) -> [AppLockPersistenceIssue] {
+        var result = lhs
+        for issue in rhs where !result.contains(issue) { result.append(issue) }
+        return result
+    }
+
     private func recordSecurityIssues(_ issues: [AppLockPersistenceIssue]) {
         guard !issues.isEmpty else { return }
         lastPersistedState = nil
@@ -459,22 +476,18 @@ public final class AppLockCoordinator {
         let state = HCAppLockState(enabled: isEnabled, delaySeconds: delay.rawValue,
                                    lastActiveAt: isEnabled && !isLocked ? lastActiveWallTime : nil)
         let save = lockStateStore.saveWithResult(state)
-        let credentialIssues = pendingPersistenceIssues.filter {
-            switch $0 {
-            case .primaryCredentialProtectionFailed, .extensionCredentialSyncFailed: true
-            default: false
-            }
-        }
+        let credentialIssues = outstandingCredentialIssues
         if case .failed = save {
-            return finish(state, .delay(delay), save.issues + credentialIssues, failed: true)
+            return finish(state, .delay(delay), Self.mergingIssues(save.issues, credentialIssues), failed: true)
         }
         lockDelay = delay
         // A delay-only write cannot certify an earlier credential migration.
         var issues = save.issues
         if !credentialIssues.isEmpty {
-            issues += isLocked ? credentialIssues : persistSecurity(
+            let resolved = isLocked ? credentialIssues : persistSecurity(
                 .changeDelay, enabled: isEnabled, locked: false, context: lastAuthenticatedContext
             )
+            issues = Self.mergingIssues(issues, resolved)
         }
         let result = finish(state, .delay(delay), issues)
         notifyStateDidChange()
@@ -629,14 +642,17 @@ public final class AppLockCoordinator {
             if !nextEnabled { return disable(context: context) }
         }
 
-        let state = HCAppLockState(enabled: true, delaySeconds: lockDelay.rawValue, lastActiveAt: wallNow())
+        let activeAt: Date? = isLocked ? nil : wallNow()
+        let state = HCAppLockState(enabled: true, delaySeconds: lockDelay.rawValue, lastActiveAt: activeAt)
         let save = lockStateStore.saveWithResult(state)
-        if case .failed = save { return finish(state, .enable, save.issues, failed: true) }
+        if case .failed = save {
+            return finish(state, .enable, Self.mergingIssues(save.issues, outstandingCredentialIssues), failed: true)
+        }
         isEnabled = true
-        lastAuthenticatedContext = context
-        lastActiveWallTime = state.lastActiveAt
+        if !isLocked { lastAuthenticatedContext = context }
+        lastActiveWallTime = activeAt
         syncDefaults(state)
-        let issues = save.issues + persistSecurity(.enable, enabled: true, locked: isLocked, context: context)
+        let issues = Self.mergingIssues(save.issues, persistSecurity(.enable, enabled: true, locked: isLocked, context: context))
         notifyStateDidChange()
         return finish(state, .enable, issues)
     }
@@ -649,7 +665,16 @@ public final class AppLockCoordinator {
         if case .failed = save { failed = true } else { failed = false }
         var issues = save.issues
         if save == .persisted || unavailable != nil {
-            issues += persistSecurity(.disable, enabled: false, locked: false, context: context)
+            let securityIssues = persistSecurity(.disable, enabled: false, locked: false, context: context)
+            issues = Self.mergingIssues(issues, securityIssues)
+            // Restore enabled lock state when disable fails credential migration so a relaunch
+            // cannot bypass the retained lock policy.
+            if unavailable == nil, save == .persisted, !securityIssues.isEmpty {
+                let restore = lockStateStore.saveWithResult(persistedLockState)
+                issues = Self.mergingIssues(issues, restore.issues)
+            }
+        } else {
+            issues = Self.mergingIssues(issues, outstandingCredentialIssues)
         }
         // A removed passcode must never trap the user, even if the stores are unavailable.
         let result = settle(state, .disable, issues, failed: failed)

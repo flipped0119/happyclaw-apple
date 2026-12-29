@@ -257,7 +257,11 @@ private final class UnlockCount {
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let env = fixture.environment()
         let store = await fixture.connect(env, user: "a")
-        let lock = fixture.coordinator()
+        let lockStateStore = CompositeAppLockStateStore(
+            primary: KeychainAppLockStore(backing: LockItemBacking()),
+            mirror: KeychainAppLockStore(backing: LockItemBacking())
+        )
+        let lock = fixture.coordinator(lockStateStore)
         let primary = fixture.primary
         let shared = fixture.shared
         let id = AppLockSecurityBridge.attach(store: store, appLock: lock, extensionStoreProvider: { shared })
@@ -282,6 +286,8 @@ private final class UnlockCount {
         shared.rejectSave = true
         #expect(await lock.updateEnabled(false) == partial)
         #expect(primary.receivedContext && count.value == 0 && lock.isLocked && lock.isEnabled)
+        let relaunched = fixture.coordinator(lockStateStore)
+        #expect(relaunched.isEnabled && relaunched.isLocked)
         lock.reconcilePersistedState()
         #expect(lock.pendingPersistenceIssues == partial.issues)
         primary.rejectProtection = false
