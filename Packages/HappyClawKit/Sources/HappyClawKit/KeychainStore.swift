@@ -149,11 +149,15 @@ public final class KeychainStore: CredentialStoring, Sendable {
     private let allowDeviceOnlyFallback: Bool
     private let backing: any KeychainSecItemBacking
 
+    public convenience init() {
+        self.init(backing: SystemKeychainSecItemBacking())
+    }
+
     public init(
         service: String = "io.happyclaw.ios",
         accessGroup: String? = nil,
         allowDeviceOnlyFallback: Bool = true,
-        backing: any KeychainSecItemBacking = SystemKeychainSecItemBacking()
+        backing: any KeychainSecItemBacking
     ) {
         self.accessGroup = accessGroup
         self.service = service
@@ -208,8 +212,18 @@ public final class KeychainStore: CredentialStoring, Sendable {
     /// Shared extension credential store (fail-closed: never falls back to plaintext when user-presence protection is requested).
     public static func extensionStore(
         infoDictionary: [String: Any]? = Bundle.main.infoDictionary,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier
+    ) -> KeychainStore? {
+        extensionStore(
+            infoDictionary: infoDictionary, bundleIdentifier: bundleIdentifier,
+            backing: SystemKeychainSecItemBacking()
+        )
+    }
+
+    public static func extensionStore(
+        infoDictionary: [String: Any]? = Bundle.main.infoDictionary,
         bundleIdentifier: String? = Bundle.main.bundleIdentifier,
-        backing: any KeychainSecItemBacking = SystemKeychainSecItemBacking()
+        backing: any KeychainSecItemBacking
     ) -> KeychainStore? {
         guard let group = validatedExtensionAccessGroup(
             in: infoDictionary,

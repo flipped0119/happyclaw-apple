@@ -13,7 +13,7 @@ public final class LocalStore: Sendable {
     public let directoryURL: URL?
     public let databaseURL: URL?
     public let reader: LocalStoreReader
-    public let writer: LocalStoreWriter
+    let writer: LocalStoreWriter
     /// Outcome of the best-effort inactive-account pruning pass executed on `open`
     /// (including any inactive directories skipped because they still hold pending outbox items).
     public let lastPruneReport: AccountPruneReport

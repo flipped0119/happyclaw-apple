@@ -13,21 +13,20 @@ struct RetiredVoiceEngineCleanupTests {
         return (defaults, { defaults.removePersistentDomain(forName: suite) })
     }
 
-    @Test func deletesBothKeysAndModelsThenMarksDone() throws {
+    @Test func deletesSecretsAndModelsThenMarksDone() throws {
         let (defaults, cleanup) = try makeDefaults()
         defer { cleanup() }
-        var deleted: [String] = []
+        var deletions = 0
         var modelRemovals = 0
         HCRetiredVoiceEngineCleanup.runIfNeeded(
             defaults: defaults,
-            deleteSecret: { service, account in
-                #expect(service == "io.happyclaw.apple.voice-secrets")
-                deleted.append(account)
+            deleteSecrets: {
+                deletions += 1
                 return true
             },
             removeModelFiles: { modelRemovals += 1 }
         )
-        #expect(deleted == ["openai_compatible_asr_api_key", "doubao_sauc_access_key"])
+        #expect(deletions == 1)
         #expect(modelRemovals == 1)
         #expect(defaults.bool(forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey))
     }
@@ -35,11 +34,11 @@ struct RetiredVoiceEngineCleanupTests {
     @Test func secondLaunchDoesNothing() throws {
         let (defaults, cleanup) = try makeDefaults()
         defer { cleanup() }
-        HCRetiredVoiceEngineCleanup.runIfNeeded(defaults: defaults, deleteSecret: { _, _ in true }, removeModelFiles: {})
+        HCRetiredVoiceEngineCleanup.runIfNeeded(defaults: defaults, deleteSecrets: { true }, removeModelFiles: {})
         var calls = 0
         HCRetiredVoiceEngineCleanup.runIfNeeded(
             defaults: defaults,
-            deleteSecret: { _, _ in calls += 1; return true },
+            deleteSecrets: { calls += 1; return true },
             removeModelFiles: { calls += 1 }
         )
         #expect(calls == 0)
@@ -48,19 +47,24 @@ struct RetiredVoiceEngineCleanupTests {
     @Test func failedDeleteRetriesOnNextLaunch() throws {
         let (defaults, cleanup) = try makeDefaults()
         defer { cleanup() }
-        HCRetiredVoiceEngineCleanup.runIfNeeded(
-            defaults: defaults,
-            deleteSecret: { _, account in account != "doubao_sauc_access_key" },
-            removeModelFiles: {}
-        )
+        var attempts = 0
+        var modelRemovals = 0
+        func launch() {
+            HCRetiredVoiceEngineCleanup.runIfNeeded(
+                defaults: defaults,
+                deleteSecrets: {
+                    attempts += 1
+                    return attempts == 2
+                },
+                removeModelFiles: { modelRemovals += 1 }
+            )
+        }
+        launch()
         #expect(!defaults.bool(forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey))
-        var retried: [String] = []
-        HCRetiredVoiceEngineCleanup.runIfNeeded(
-            defaults: defaults,
-            deleteSecret: { _, account in retried.append(account); return true },
-            removeModelFiles: {}
-        )
-        #expect(retried.count == 2)
+        #expect(modelRemovals == 1)
+        launch()
+        #expect(attempts == 2)
+        #expect(modelRemovals == 2)
         #expect(defaults.bool(forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey))
     }
 

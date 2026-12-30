@@ -12,28 +12,26 @@ public protocol KeychainSecItemBacking: Sendable {
     func createUserPresenceAccessControl(protection: CFTypeRef) -> (SecAccessControl?, OSStatus)
 }
 
-public struct SystemKeychainSecItemBacking: KeychainSecItemBacking, Sendable {
-    public init() {}
-
-    public func add(_ query: [String: Any]) -> OSStatus {
+struct SystemKeychainSecItemBacking: KeychainSecItemBacking, Sendable {
+    func add(_ query: [String: Any]) -> OSStatus {
         SecItemAdd(query as CFDictionary, nil)
     }
 
-    public func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus {
+    func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus {
         SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
     }
 
-    public func copyMatching(_ query: [String: Any]) -> (OSStatus, AnyObject?) {
+    func copyMatching(_ query: [String: Any]) -> (OSStatus, AnyObject?) {
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         return (status, result)
     }
 
-    public func delete(_ query: [String: Any]) -> OSStatus {
+    func delete(_ query: [String: Any]) -> OSStatus {
         SecItemDelete(query as CFDictionary)
     }
 
-    public func createUserPresenceAccessControl(protection: CFTypeRef) -> (SecAccessControl?, OSStatus) {
+    func createUserPresenceAccessControl(protection: CFTypeRef) -> (SecAccessControl?, OSStatus) {
         var error: Unmanaged<CFError>?
         guard let control = SecAccessControlCreateWithFlags(
             kCFAllocatorDefault,
@@ -139,7 +137,7 @@ public final class KeychainAppLockStore: AppLockStateStoring, Sendable {
         service: String = KeychainAppLockStore.defaultPrimaryService,
         accessGroup: String? = nil,
         account: String = KeychainAppLockStore.defaultAccount,
-        backing: any KeychainSecItemBacking = SystemKeychainSecItemBacking()
+        backing: any KeychainSecItemBacking
     ) {
         self.service = service
         self.accessGroup = accessGroup
@@ -151,8 +149,18 @@ public final class KeychainAppLockStore: AppLockStateStoring, Sendable {
     /// or `nil` on unsigned/unentitled builds (failing closed via `validatedExtensionAccessGroup`).
     public static func extensionStore(
         infoDictionary: [String: Any]? = Bundle.main.infoDictionary,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier
+    ) -> KeychainAppLockStore? {
+        extensionStore(
+            infoDictionary: infoDictionary, bundleIdentifier: bundleIdentifier,
+            backing: SystemKeychainSecItemBacking()
+        )
+    }
+
+    public static func extensionStore(
+        infoDictionary: [String: Any]? = Bundle.main.infoDictionary,
         bundleIdentifier: String? = Bundle.main.bundleIdentifier,
-        backing: any KeychainSecItemBacking = SystemKeychainSecItemBacking()
+        backing: any KeychainSecItemBacking
     ) -> KeychainAppLockStore? {
         guard let group = KeychainStore.validatedExtensionAccessGroup(
             in: infoDictionary,
@@ -169,8 +177,12 @@ public final class KeychainAppLockStore: AppLockStateStoring, Sendable {
 
     /// Default store for the main app: writes to the app's primary Keychain item and mirrors to the
     /// shared extension access group whenever available so Share Extension sees every update.
+    public static func defaultAppStore() -> any AppLockStateStoring {
+        defaultAppStore(backing: SystemKeychainSecItemBacking())
+    }
+
     public static func defaultAppStore(
-        backing: any KeychainSecItemBacking = SystemKeychainSecItemBacking()
+        backing: any KeychainSecItemBacking
     ) -> any AppLockStateStoring {
         let primary = KeychainAppLockStore(service: defaultPrimaryService, accessGroup: nil, backing: backing)
         if let shared = extensionStore(backing: backing) {
@@ -307,7 +319,11 @@ public struct APNsIdentityStore {
     private let backing: any KeychainSecItemBacking
     private let suffix: String
 
-    public init(server: String, backing: any KeychainSecItemBacking = SystemKeychainSecItemBacking()) {
+    public init(server: String) {
+        self.init(server: server, backing: SystemKeychainSecItemBacking())
+    }
+
+    public init(server: String, backing: any KeychainSecItemBacking) {
         self.backing = backing
         suffix = APNsIdentityHashing.sha256PrefixHex(server, byteCount: 16)
     }

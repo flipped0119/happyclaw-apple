@@ -28,6 +28,8 @@ final class MockKeychainBacking: KeychainSecItemBacking, @unchecked Sendable {
     var requireAuthContextForProtectedRead: Bool = true
     var validAuthContextMarker: ObjectIdentifier?
     var interactiveProtectedReadCount: Int = 0
+    var deletedQueries: [[String: Any]] = []
+    var deleteStatuses: [OSStatus] = []
     var lastAddedQueries: [[String: Any]] = []
     var lastCopiedQueries: [[String: Any]] = []
 
@@ -115,6 +117,8 @@ final class MockKeychainBacking: KeychainSecItemBacking, @unchecked Sendable {
 
     func delete(_ query: [String: Any]) -> OSStatus {
         lock.withLock {
+            deletedQueries.append(query)
+            if !deleteStatuses.isEmpty { return deleteStatuses.removeFirst() }
             guard let service = query[kSecAttrService as String] as? String,
                   let account = query[kSecAttrAccount as String] as? String else {
                 return errSecParam
@@ -160,9 +164,39 @@ final class MockKeychainBacking: KeychainSecItemBacking, @unchecked Sendable {
 private final class DummyAuthContext {}
 
 struct KeychainStoreTests {
+    @Test func retiredVoiceSecretsUseOnlyTheTwoLegacyQueries() throws {
+        let backing = MockKeychainBacking()
+        backing.deleteStatuses = [errSecSuccess, errSecSuccess]
+        #expect(KeychainStore.deleteRetiredVoiceSecrets(backing: backing))
+        let queries = try #require(backing.deletedQueries as? [[String: String]])
+        let expected = ["openai_compatible_asr_api_key", "doubao_sauc_access_key"].map { account in
+            [
+                kSecClass as String: kSecClassGenericPassword as String,
+                kSecAttrService as String: "io.happyclaw.apple.voice-secrets",
+                kSecAttrAccount as String: account,
+            ]
+        }
+        #expect(queries == expected)
+    }
+
+    @Test func missingRetiredVoiceSecretsCountAsDeleted() {
+        let backing = MockKeychainBacking()
+        backing.deleteStatuses = [errSecItemNotFound, errSecItemNotFound]
+        #expect(KeychainStore.deleteRetiredVoiceSecrets(backing: backing))
+        #expect(backing.deletedQueries.count == 2)
+    }
+
+    @Test func retiredVoiceSecretFailureStillAttemptsTheSecondAccount() {
+        let backing = MockKeychainBacking()
+        backing.deleteStatuses = [errSecInteractionNotAllowed, errSecSuccess]
+        #expect(!KeychainStore.deleteRetiredVoiceSecrets(backing: backing))
+        let accounts = backing.deletedQueries.compactMap { $0[kSecAttrAccount as String] as? String }
+        #expect(accounts == ["openai_compatible_asr_api_key", "doubao_sauc_access_key"])
+    }
+
     @Test("Credential queries stay strictly device-local while synced profile queries use iCloud Keychain safely")
     func keychainSynchronizableQueries() throws {
-        let store = KeychainStore(service: "io.happyclaw.ios.unit-tests")
+        let store = KeychainStore(service: "io.happyclaw.ios.unit-tests", backing: MockKeychainBacking())
         let sampleData = Data("{\"ok\":true}".utf8)
 
         // 5.7: Credential save queries ALWAYS force synchronizable=false and ThisDeviceOnly.
@@ -203,7 +237,11 @@ struct KeychainStoreTests {
 
     @Test("Shared extension keychain scopes save/load/delete queries to its access group; primary store stays unscoped")
     func keychainAccessGroupScoping() {
-        let shared = KeychainStore(service: "io.happyclaw.shared.unit-tests", accessGroup: "TEAM.io.happyclaw.ios.shared")
+        let shared = KeychainStore(
+            service: "io.happyclaw.shared.unit-tests",
+            accessGroup: "TEAM.io.happyclaw.ios.shared",
+            backing: MockKeychainBacking()
+        )
         let data = Data("{}".utf8)
         for query in [
             shared.makeSaveQuery(data: data, synchronizable: false),
@@ -213,7 +251,7 @@ struct KeychainStoreTests {
         ] {
             #expect((query[kSecAttrAccessGroup as String] as? String) == "TEAM.io.happyclaw.ios.shared")
         }
-        let primary = KeychainStore(service: "io.happyclaw.ios.unit-tests")
+        let primary = KeychainStore(service: "io.happyclaw.ios.unit-tests", backing: MockKeychainBacking())
         for query in [
             primary.makeSaveQuery(data: data, synchronizable: false),
             primary.makeLoadQuery(synchronizable: false),

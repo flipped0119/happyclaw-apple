@@ -4,11 +4,9 @@ import HappyClawKit
 
 /// Single-writer facade for `LocalStore` (RFC-0001 Amendment 1 §4 & §5.1 / #113).
 ///
-/// Held exclusively inside `HappyClawSession` (`EventRouter` / `AccountSession`). Feature targets
-/// and extensions are barred from referencing `LocalStoreWriter` or GRDB `DatabaseWriter` by
-/// `ci/check_architecture_guards.sh`. Every mutation commits asynchronously on GRDB's serial
-/// background writer queue so the main thread never writes to SQLite.
-public final class LocalStoreWriter: Sendable {
+/// Only HappyClawSession can access this writer. Feature modules submit mutations through
+/// EventRouter, and GRDB runs each transaction on its serial background writer queue.
+final class LocalStoreWriter: Sendable {
     private let writer: any DatabaseWriter
     private let isClosed: @Sendable () -> Bool
 
@@ -20,14 +18,14 @@ public final class LocalStoreWriter: Sendable {
     /// Atomically commits a batch of domain mutations together with cursor / `streamId` updates
     /// in a single SQLite transaction. Any error rolls back the entire transaction so the cursor
     /// never advances ahead of persisted data.
-    public func commitEventBatch(_ batch: LocalEventWriteBatch) async throws {
+    func commitEventBatch(_ batch: LocalEventWriteBatch) async throws {
         try await writeTransaction { db in
             try Self.applyEventBatch(batch, in: db)
         }
     }
 
     /// Upserts sessions, optionally replacing all existing rows for `replaceWorkspaceJid`.
-    public func upsertSessions(
+    func upsertSessions(
         _ sessions: [LocalSessionRow],
         replaceWorkspaceJid: String? = nil
     ) async throws {
@@ -42,7 +40,7 @@ public final class LocalStoreWriter: Sendable {
 
     /// Upserts a page of messages for `sessionKey` and merges `coveredRange` (if provided)
     /// into `coverage` in the same transaction.
-    public func upsertMessagePage(
+    func upsertMessagePage(
         sessionKey: String,
         messages: [ChatMessage],
         coveredRange: LocalCoverageInterval? = nil,
@@ -63,12 +61,12 @@ public final class LocalStoreWriter: Sendable {
     }
 
     /// Persists an unconfirmed outgoing message in `outbox`.
-    public func enqueueOutbox(_ entry: LocalOutboxEntry) async throws {
+    func enqueueOutbox(_ entry: LocalOutboxEntry) async throws {
         try await commitEventBatch(LocalEventWriteBatch(enqueuedOutbox: [entry]))
     }
 
     /// Updates retry metadata and error state on an existing `outbox` entry.
-    public func updateOutboxStatus(
+    func updateOutboxStatus(
         clientMessageId: String,
         error: String?,
         autoRetryCount: Int,
@@ -104,14 +102,14 @@ public final class LocalStoreWriter: Sendable {
     }
 
     /// Deletes a confirmed or discarded entry from `outbox`.
-    public func removeOutbox(clientMessageId: String) async throws {
+    func removeOutbox(clientMessageId: String) async throws {
         try await commitEventBatch(
             LocalEventWriteBatch(removedOutboxClientMessageIds: [clientMessageId])
         )
     }
 
     /// Persists or clears (`messageId == nil`) the remembered reading anchor for `sessionKey`.
-    public func setReadAnchor(
+    func setReadAnchor(
         _ messageId: String?,
         for sessionKey: String,
         updatedAt: Date = Date()
@@ -122,13 +120,19 @@ public final class LocalStoreWriter: Sendable {
         )
     }
 
-    public func setLastSelectedSessionKey(_ sessionKey: String?) async throws {
+    func setLastSelectedSessionKey(_ sessionKey: String?) async throws {
         try await commitEventBatch(
             LocalEventWriteBatch(lastSelectedSessionKeyUpdate: LocalSelectionUpdate(sessionKey: sessionKey))
         )
     }
 
-    public func setSyncCursor(cursor: Int64?, streamId: String?) async throws {
+    func setAccountUserId(_ userId: String?) async throws {
+        try await writeTransaction { db in
+            try Self.setMetaValue(userId == "" ? nil : userId, for: .accountUserId, in: db)
+        }
+    }
+
+    func setSyncCursor(cursor: Int64?, streamId: String?) async throws {
         try await commitEventBatch(
             LocalEventWriteBatch(cursorUpdate: LocalCursorUpdate(cursor: cursor, streamId: streamId))
         )

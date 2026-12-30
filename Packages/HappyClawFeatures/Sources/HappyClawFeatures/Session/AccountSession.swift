@@ -50,14 +50,15 @@ public final class AccountSession: Identifiable {
 
     // MARK: - Next-Baton Mount Points (#113 / #111 / #80 / #98)
 
+    // Only HappyClawFeatures internals may replace these mounts.
     /// Account-scoped SQLite store mounted by `#113`.
-    @ObservationIgnored public var localStore: LocalStore?
+    @ObservationIgnored public internal(set) var localStore: LocalStore?
     /// Single-writer event router mounted by `#111` (sole gateway to `LocalStore` writes).
-    @ObservationIgnored public var eventRouter: (any AccountSessionEventRouterHook)?
+    @ObservationIgnored public internal(set) var eventRouter: (any AccountSessionEventRouterHook)?
     /// Unified sync coordinator mounted by `#80`.
-    @ObservationIgnored public var syncCoordinator: (any AccountSessionSyncCoordinatorHook)?
+    @ObservationIgnored public internal(set) var syncCoordinator: (any AccountSessionSyncCoordinatorHook)?
     /// Account-scoped auth & AppLock controller mounted by `#98`.
-    @ObservationIgnored public var authController: (any AccountSessionAuthControllerHook)?
+    @ObservationIgnored public internal(set) var authController: (any AccountSessionAuthControllerHook)?
     var liveActivityCoordinator: LiveActivityController? { store.sharedData.pushController }
 
     /// Concrete `EventRouter` instance mounted on this session (`#111`).
