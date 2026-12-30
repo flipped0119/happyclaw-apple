@@ -625,6 +625,7 @@ struct AccountOwnershipIsolationTests {
         }
     }
 
+    #if DEBUG
     @Test func persistedPreMountQuarantineSurvivesCrashBeforeConflictWipe() async throws {
         try await run { f in
             let first = try await f.expireWithSQLiteOnly()
@@ -677,6 +678,7 @@ struct AccountOwnershipIsolationTests {
             #expect(f.sent.value.isEmpty)
         }
     }
+    #endif
 
     @Test func legacyExplicitSignOutUnownedDraftIsIsolatedNotClaimed() async throws {
         for loginId in ["u2", "u1"] {
