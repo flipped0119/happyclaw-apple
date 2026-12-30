@@ -19,8 +19,9 @@ final class HappyClawScrollPerformanceUITests: XCTestCase {
         )
     }
 
+    @MainActor
     private func launchStressApp() -> XCUIApplication {
-        let app = XCUIApplication()
+        let app = XCUIApplication.happyClaw()
         app.launchArguments = ["--demo", "--demo-stress"]
         app.launch()
         return app
@@ -122,7 +123,7 @@ final class HappyClawScrollPerformanceUITests: XCTestCase {
     @MainActor
     func testRichStressStreamingFlingBackgroundAndSwitch() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Uses the compact iPhone push navigation")
-        let app = XCUIApplication()
+        let app = XCUIApplication.happyClaw()
         app.launchArguments = [
             "--demo", "--demo-stress-rich", "--demo-stress-count=1500",
             "--demo-autostream=3", "--demo-token-ms=20",

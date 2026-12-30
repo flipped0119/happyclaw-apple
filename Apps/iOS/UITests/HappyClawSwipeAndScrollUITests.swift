@@ -250,7 +250,7 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
 
     @MainActor
     private func launch(extra: [String] = []) -> XCUIApplication {
-        let app = XCUIApplication()
+        let app = XCUIApplication.happyClaw()
         app.launchArguments = Self.launchArgs + extra
         app.launch()
         XCTAssertTrue(app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 30), "Demo chat must render")
