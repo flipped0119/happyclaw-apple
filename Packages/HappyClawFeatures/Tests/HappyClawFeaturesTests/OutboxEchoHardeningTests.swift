@@ -164,8 +164,8 @@ struct OutboxEchoHardeningTests {
         let baseURL = try #require(URL(string: "https://example.test"))
         let key = "web:ws#agent:s1"
         store.apiClient = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok", transport: transport)
-        store.currentUser = UserPublic(id: "u-alice", username: "alice")
         store.activateIdentity(serverURL: baseURL.absoluteString, username: "alice")
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "u-alice", username: "alice"))
         store.connectionState = .connected(demo: false)
         store.selectedWorkspaceJid = "web:ws"
         store.selectedSessionId = "s1"
@@ -260,8 +260,8 @@ struct OutboxEchoHardeningTests {
         let baseURL = try #require(URL(string: "https://example.test"))
         let key = "web:ws#agent:s1"
         store.apiClient = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok", transport: transport)
-        store.currentUser = UserPublic(id: "u-alice", username: "alice")
         store.activateIdentity(serverURL: baseURL.absoluteString, username: "alice")
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "u-alice", username: "alice"))
         store.connectionState = .connected(demo: false)
         store.selectedWorkspaceJid = "web:ws"
         store.selectedSessionId = "s1"
@@ -364,10 +364,11 @@ struct OutboxEchoHardeningTests {
             enableWebSocket: false
         )
         store.activateIdentity(serverURL: "https://example.test", username: "alice")
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "u-alice", username: "alice"))
         var preSQLite = dispatched
         preSQLite.hasDispatched = false
         store.pendingOutgoing[dispatched.id] = preSQLite
-        HCMessageOutboxStore.saveSync([dispatched], in: store.outboxDirectory)
+        HCMessageOutboxStore.saveSync([dispatched], in: store.outboxDirectory, ownerUserId: "u-alice")
 
         store.loadPersistedOutbox(now: now, mergeIntoExisting: true)
         #expect(store.pendingOutgoing[dispatched.id]?.hasDispatched == true)
@@ -420,8 +421,8 @@ struct OutboxEchoHardeningTests {
             enableWebSocket: false
         )
         store.apiClient = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok", transport: transport)
-        store.currentUser = UserPublic(id: "u-alice", username: "alice")
         store.activateIdentity(serverURL: baseURL.absoluteString, username: "alice")
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "u-alice", username: "alice"))
         store.connectionState = .connected(demo: false)
         store.selectedWorkspaceJid = "web:ws"
         store.selectedSessionId = "s1"
@@ -566,8 +567,8 @@ struct OutboxEchoHardeningTests {
             enableWebSocket: false
         )
         store.apiClient = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok", transport: transport)
-        store.currentUser = UserPublic(id: "u-alice", username: "alice")
         store.activateIdentity(serverURL: baseURL.absoluteString, username: "alice")
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "u-alice", username: "alice"))
         store.connectionState = .connected(demo: false)
         store.selectedWorkspaceJid = "web:ws"
         store.selectedSessionId = "s1"
@@ -618,7 +619,7 @@ struct OutboxEchoHardeningTests {
             isSending: false
         )
         store.pendingOutgoing[lazyPending.id] = lazyPending
-        HCMessageOutboxStore.saveSync([lazyPending], in: store.outboxDirectory)
+        HCMessageOutboxStore.saveSync([lazyPending], in: store.outboxDirectory, ownerUserId: "u-alice")
         HCMessageOutboxStore.releaseStagedAttachments(refs, in: store.outboxDirectory)
 
         await store.drainPendingOutbox(forSessionKey: key, now: { now })

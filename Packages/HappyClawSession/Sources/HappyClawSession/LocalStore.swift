@@ -165,6 +165,33 @@ public final class LocalStore: Sendable {
         }
     }
 
+    /// Retire a detached store without ever discarding an unattributed or conflicting queue.
+    /// The non-forced end checks the durable row count after closing all connections.
+    public func retireAccountDirectory(quarantinePendingOutbox: Bool = false) async throws -> SessionEndOutcome {
+        guard let directoryURL else {
+            return try await end(.signOut(forceDiscardOutbox: true))
+        }
+        var needsQuarantine = quarantinePendingOutbox
+        if !needsQuarantine {
+            needsQuarantine = try await reader.fetchAccountUserId() == nil
+        }
+        guard needsQuarantine else {
+            return try await end(.signOut(forceDiscardOutbox: true))
+        }
+        if try await reader.pendingOutboxCount() > 0 {
+            // A known queue must never take a path that can remove the directory,
+            // even if the database file becomes inaccessible after closing.
+            try close()
+        } else {
+            let outcome = try await end(.signOut(forceDiscardOutbox: false))
+            guard case .signOutBlockedByPendingOutbox = outcome else { return outcome }
+        }
+        let destination = directoryURL.deletingLastPathComponent()
+            .appendingPathComponent("\(directoryURL.lastPathComponent).quarantine-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.moveItem(at: directoryURL, to: destination)
+        return .preservedDirectory
+    }
+
     /// Executes the RFC-0001 Amendment 1 §5.2 account directory lifecycle transition:
     /// - `.signOut(forceDiscardOutbox: false)`: closes the writer FIRST (idempotent; after this
     ///   point every `enqueueOutbox` fails with `storeClosed`, and GRDB `close()` waits for

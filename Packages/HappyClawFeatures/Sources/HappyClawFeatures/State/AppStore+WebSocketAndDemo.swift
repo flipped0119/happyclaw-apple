@@ -69,11 +69,10 @@ extension AppStore {
                     self.selectedSessionId = nil
                 }
                 self.activateIdentity(serverURL: serverURL, username: me.user.username)
-                if let previousUsername, me.user.username != previousUsername {
-                    self.loadPersistedOutbox()
-                }
-                self.reconcileAuthenticatedAccountUser(me.user)
                 self.chatError = nil
+                self.reconcileAuthenticatedAccountUser(me.user)
+                await self.ownership.verification?.value
+                guard scope.isActive, self.apiClient === client else { return false }
                 self.connectionState = .connected(demo: false)
                 self.accountSession?.markLive(serverURL: serverURL, username: me.user.username)
                 self.mirrorExtensionCredentials()

@@ -438,9 +438,7 @@ public final class AppEnvironment {
             store.serverURLString = url.absoluteString
             store.recordServerBookmark(serverURL: url.absoluteString, username: user.username)
             store.activateIdentity(serverURL: url.absoluteString, username: user.username)
-            store.loadPersistedOutbox()
-            store.reconcileAuthenticatedAccountUser(user)
-            store.connectionState = .connected(demo: false)
+            store.connectionState = .authenticating
             store.mirrorExtensionCredentials(credentials: savedCreds)
         }
         await previousClose?.value
@@ -451,6 +449,10 @@ public final class AppEnvironment {
             allowDiskOpen: allowsDiskLocalStore
         )
         guard currentSession === next, !next.isClosed else { return false }
+        next.store.reconcileAuthenticatedAccountUser(user)
+        await next.store.ownership.verification?.value
+        guard currentSession === next, !next.isClosed else { return false }
+        next.store.connectionState = .connected(demo: false)
         await next.store.bootstrapConnectedState(baseURL: url, token: token)
         guard currentSession === next, !next.isClosed else { return false }
         next.liveActivityCoordinator?.resume()

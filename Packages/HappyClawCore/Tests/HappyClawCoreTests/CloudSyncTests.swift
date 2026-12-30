@@ -279,3 +279,47 @@ extension CloudSyncTests {
         #expect(blankFiltered.drafts["ws"] == nil)
     }
 }
+
+extension CloudSyncTests {
+    @Test("Draft owners follow the winning edit or deletion and are bounded by surviving keys")
+    func draftOwners() throws {
+        let legacy = try JSONDecoder().decode(CloudSyncSnapshot.self, from: Data("{}".utf8))
+        #expect(legacy.draftOwnerUserIds == nil)
+        let local = CloudSyncSnapshot(
+            drafts: ["updated": SyncedDraft(text: "old", updatedAt: 1), "deleted": SyncedDraft(text: "draft", updatedAt: 2)],
+            draftOwnerUserIds: ["updated": "first", "deleted": "first"]
+        )
+        let remote = CloudSyncSnapshot(
+            drafts: ["updated": SyncedDraft(text: "new", updatedAt: 3)],
+            draftDeletions: ["deleted": 4, "expired": -1_000_000_000],
+            draftOwnerUserIds: ["updated": "second", "deleted": "second", "expired": "stale", "missing": "orphan"]
+        )
+        let encoded = try JSONEncoder().encode(remote)
+        #expect(try JSONDecoder().decode(CloudSyncSnapshot.self, from: encoded) == remote)
+        for merged in [
+            CloudSyncEngine.merge(local: local, remote: remote, now: 5),
+            CloudSyncEngine.mergePreservingLocalDrafts(local: local, remote: remote, now: 5),
+        ] {
+            #expect(merged.draftOwnerUserIds == ["updated": "second", "deleted": "second"])
+            #expect(merged.drafts["deleted"] == nil)
+            #expect(merged.draftDeletions?["deleted"] == 4)
+        }
+    }
+
+    @Test("Device preferences can sync without normalizing protected remote drafts")
+    func protectedDrafts() {
+        let engine = CloudSyncEngine(store: InMemoryKeyValueCloudStore())
+        let remote = CloudSyncSnapshot(
+            drafts: ["foreign": SyncedDraft(text: String(repeating: "a", count: 5000))],
+            draftDeletions: ["old": -1_000_000_000],
+            draftOwnerUserIds: ["foreign": "alice", "old": "alice"]
+        )
+        let local = CloudSyncSnapshot(appearanceUpdatedAt: 5)
+        engine.saveSnapshot(local, preservingDraftsFrom: remote, now: 5)
+        let result = engine.loadRemoteSnapshot()
+        #expect(result?.appearanceUpdatedAt == 5)
+        #expect(result?.drafts == remote.drafts)
+        #expect(result?.draftDeletions == remote.draftDeletions)
+        #expect(result?.draftOwnerUserIds == remote.draftOwnerUserIds)
+    }
+}
