@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Review gate: a PR must carry a local Opus / Gemini / Codex independent review bound to its exact diff.
+"""Review gate: validates an optional local Opus / Gemini / Codex review record bound to the PR diff.
 
 The review record lives in the PR body as an HTML comment:
 
@@ -9,15 +9,20 @@ The review record lives in the PR body as an HTML comment:
 (whitespace and binary changes included; git config is ignored and diff options pinned, though a
 very different git version could still format a diff differently), so it binds
 the review to the reviewed changes: any later code change invalidates it, while rebasing onto a newer
-main without touching the diff keeps it valid. The gate requires an Opus, Gemini, or Codex model
-(`claude-opus-*`, `gemini-*`, `gpt-*`, or `codex-*`), score >= 90 and zero
-blockers. It calls no model, costs no quota, and is self-attested (it proves the record matches the
-diff, not that a model produced it).
+main without touching the diff keeps it valid.
+
+Compatibility mode (default for `verify`):
+  When no `<!-- opus-review ... -->` record is present in the PR body, `verify` passes with a notice
+  so external automated review gates (e.g. `mr-gate` / `codex-review`) are not deadlocked by a missing
+  legacy local stamp. Whenever an explicit `<!-- opus-review ... -->` record IS present (or when
+  `--require-stamp` is passed), full validation is enforced: an Opus, Gemini, or Codex model
+  (`claude-opus-*`, `gemini-*`, `gpt-*`, or `codex-*`), score >= 90, zero blockers, and exact diff
+  fingerprint match.
 
 Usage:
   opus_review_gate.py fingerprint [--base origin/main] [--head HEAD]
   opus_review_gate.py stamp --model M --score N --blockers N [--base ..] [--head ..]
-  opus_review_gate.py verify --body-file F --base SHA --head SHA
+  opus_review_gate.py verify --body-file F --base SHA --head SHA [--require-stamp]
   opus_review_gate.py --self-test
 """
 from __future__ import annotations
@@ -26,6 +31,7 @@ import argparse, hashlib, json, os, re, subprocess, sys, tempfile
 
 MIN_SCORE = 90
 RECORD_RE = re.compile(r"<!--\s*opus-review\s+(\{.*?\})\s*-->", re.S)
+MARKER_RE = re.compile(r"<!--\s*opus-review\b(.*?)-->", re.S)
 
 
 MODEL_RE = re.compile(
@@ -52,13 +58,20 @@ def _reject_constant(name):
     raise ValueError(f"非法数值 {name}")
 
 
-def check(body: str, expected_fp: str) -> list[str]:
-    matches = RECORD_RE.findall(body or "")
-    if not matches:
+def has_record(body: str) -> bool:
+    return bool(MARKER_RE.search(body or ""))
+
+
+def check(body: str, expected_fp: str, *, require_stamp: bool = False) -> list[str]:
+    markers = MARKER_RE.findall(body or "")
+    if not markers:
+        if not require_stamp:
+            return []
         return ["PR 描述里没有 `<!-- opus-review {...} -->` 记录；本地跑 Opus / Gemini / Codex 独立评审后用 "
                 "`python3 ci/opus_review_gate.py stamp ...` 生成并贴进 PR 描述"]
+    payload = markers[-1].strip()
     try:
-        rec = json.loads(matches[-1], parse_constant=_reject_constant)
+        rec = json.loads(payload, parse_constant=_reject_constant)
     except ValueError as e:
         return [f"opus-review 记录不是合法 JSON：{e}"]
     errs = []
@@ -81,7 +94,11 @@ def self_test() -> None:
     fp = "a" * 64
     ok = f'x <!-- opus-review {{"model":"claude-opus-5-5","fingerprint":"{fp}","score":92,"blockers":0}} -->'
     assert check(ok, fp) == []
-    assert check("", fp)
+    assert check("", fp) == []
+    assert check("PR body without legacy stamp", fp) == []
+    assert not has_record("") and not has_record("PR body without legacy stamp")
+    assert has_record(ok)
+    assert check("", fp, require_stamp=True)
     assert check(ok.replace("92", "89"), fp)
     assert check(ok.replace('"blockers":0', '"blockers":1'), fp)
     assert check(ok.replace("92", "101"), fp)
@@ -102,6 +119,7 @@ def self_test() -> None:
     assert check(ok, "b" * 64)
     assert check("<!-- opus-review {bad} -->", fp)
     assert check("<!-- opus-review [1] -->", fp)
+    assert check("<!-- opus-review -->", fp)
     stale = ok.replace("92", "50")
     assert check(stale + "\n" + ok, fp) == [] and check(ok + "\n" + stale, fp)
     _self_test_fingerprint()
@@ -146,6 +164,7 @@ def main() -> int:
             s.add_argument("--blockers", type=int, required=True)
         if name == "verify":
             s.add_argument("--body-file", required=True)
+            s.add_argument("--require-stamp", action="store_true")
     a = p.parse_args()
     fp = fingerprint(a.base, a.head)
     if a.cmd == "fingerprint":
@@ -153,17 +172,22 @@ def main() -> int:
     if a.cmd == "stamp":
         rec = {"model": a.model, "fingerprint": fp, "score": a.score, "blockers": a.blockers}
         line = f"<!-- opus-review {json.dumps(rec, separators=(',', ':'))} -->"
-        errs = check(line, fp)
+        errs = check(line, fp, require_stamp=True)
         print(line)
         for e in errs:
             print(f"warning: {e}", file=sys.stderr)
         return 0
     with open(a.body_file, encoding="utf-8") as f:
-        errs = check(f.read(), fp)
+        body = f.read()
+    errs = check(body, fp, require_stamp=a.require_stamp)
     for e in errs:
         print(f"::error::{e}")
     if not errs:
-        print(f"Opus review gate passed (fingerprint {fp[:12]}…)")
+        if has_record(body):
+            print(f"Opus review gate passed (verified local stamp, fingerprint {fp[:12]}…)")
+        else:
+            print("::notice::No legacy opus-review stamp in PR body; delegating independent review to external mr-gate (codex-review).")
+            print(f"Opus review gate passed (mr-gate compatibility mode, fingerprint {fp[:12]}…)")
     return 1 if errs else 0
 
 
