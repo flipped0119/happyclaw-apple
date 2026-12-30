@@ -27,7 +27,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
         activeServer = nil
         if let run = testRun, run.totalFailureCount > 0 {
             let (pngData, treeText) = MainActor.assumeIsolated {
-                (XCUIScreen.main.screenshot().pngRepresentation, XCUIApplication().debugDescription)
+                (XCUIScreen.main.screenshot().pngRepresentation, XCUIApplication.happyClaw().debugDescription)
             }
             let screenshot = XCTAttachment(data: pngData, uniformTypeIdentifier: "public.png")
             screenshot.name = "99-failure-screen"
@@ -57,7 +57,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
             server.stop()
         }
 
-        let app = XCUIApplication()
+        let app = XCUIApplication.happyClaw()
         app.launchArguments = ["--reset-auth"]
         app.launch()
 
@@ -211,7 +211,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
             server.stop()
         }
 
-        let app = XCUIApplication()
+        let app = XCUIApplication.happyClaw()
         app.launchArguments = [
             "--reset-auth",
             "--ui-appearance-dark",

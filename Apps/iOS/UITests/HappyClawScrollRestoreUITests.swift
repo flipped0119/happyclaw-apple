@@ -56,7 +56,7 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
 
     @MainActor
     func testScrollingIntoHistoryShowsJumpToBottomAndTappingReturnsToNewestMessage() throws {
-        let app = XCUIApplication()
+        let app = XCUIApplication.happyClaw()
         app.launchArguments = ["--demo", "--demo-long-history=400", "--reset-read-anchors"]
         app.launch()
         XCTAssertTrue(
