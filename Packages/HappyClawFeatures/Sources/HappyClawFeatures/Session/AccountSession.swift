@@ -50,14 +50,15 @@ public final class AccountSession: Identifiable {
 
     // MARK: - Next-Baton Mount Points (#113 / #111 / #80 / #98)
 
+    // Only HappyClawFeatures internals may replace these mounts.
     /// Account-scoped SQLite store mounted by `#113`.
-    @ObservationIgnored public var localStore: LocalStore?
+    @ObservationIgnored public internal(set) var localStore: LocalStore?
     /// Single-writer event router mounted by `#111` (sole gateway to `LocalStore` writes).
-    @ObservationIgnored public var eventRouter: (any AccountSessionEventRouterHook)?
+    @ObservationIgnored public internal(set) var eventRouter: (any AccountSessionEventRouterHook)?
     /// Unified sync coordinator mounted by `#80`.
-    @ObservationIgnored public var syncCoordinator: (any AccountSessionSyncCoordinatorHook)?
+    @ObservationIgnored public internal(set) var syncCoordinator: (any AccountSessionSyncCoordinatorHook)?
     /// Account-scoped auth & AppLock controller mounted by `#98`.
-    @ObservationIgnored public var authController: (any AccountSessionAuthControllerHook)?
+    @ObservationIgnored public internal(set) var authController: (any AccountSessionAuthControllerHook)?
     var liveActivityCoordinator: LiveActivityController? { store.sharedData.pushController }
 
     /// Concrete `EventRouter` instance mounted on this session (`#111`).
@@ -72,7 +73,10 @@ public final class AccountSession: Identifiable {
 
     @ObservationIgnored var pendingDiskResetTarget: PendingDiskLocalStoreResetTarget?
     @ObservationIgnored var pendingPreMountDiskWipe = false
+    @ObservationIgnored var pendingPreMountQuarantineOutbox = false
     @ObservationIgnored var isMountingLocalStore = false
+    @ObservationIgnored var localStoreMountFailed = false
+    @ObservationIgnored var quarantinedLegacyOutbox = false
     @ObservationIgnored var userChangeLocalStoreResetTask: Task<Void, Never>?
     #if DEBUG
     /// Debug-only deterministic synchronization hooks for unit-testing in-flight `user.id` reset
@@ -133,7 +137,7 @@ public final class AccountSession: Identifiable {
         if let localStore {
             router.bind(localStore: localStore)
             self.taskScope.spawnKeyed("localstore-initial-attach") { [weak self, weak router] in
-                guard let self, let router, !self.isClosed else { return }
+                guard let self, let router, !self.isClosed, self.localStore === localStore else { return }
                 await router.attach(localStore: localStore)
             }
         }
@@ -293,8 +297,10 @@ public final class AccountSession: Identifiable {
         eventRouter = nil
         syncCoordinator = nil
         authController = nil
+        let pendingDiskResetRoot = pendingDiskResetTarget?.rootDirectory
         pendingDiskResetTarget = nil
         pendingPreMountDiskWipe = false
+        pendingPreMountQuarantineOutbox = false
         isMountingLocalStore = false
         userChangeLocalStoreResetTask = nil
         #if DEBUG
@@ -307,6 +313,16 @@ public final class AccountSession: Identifiable {
         let pendingWipeDefaultsKey = (store.persistsSessionState && store.identityNamespace != "signed-out")
             ? store.scopedDefaultsKey(AppStore.pendingLocalStoreDiskWipeDefaultsKey)
             : nil
+        let pendingQuarantineDefaultsKey = (store.persistsSessionState && store.identityNamespace != "signed-out")
+            ? store.scopedDefaultsKey(AccountOwnershipGuard.pendingLocalStoreQuarantineDefaultsKey)
+            : nil
+        let ownerKey = store.scopedDefaultsKey(AppStore.lastUserIdDefaultsKey)
+        let verifiedOwner = store.ownership.verifiedUserId
+        let outbox = store.outboxDirectory
+        let allowsDiskLocalStore = store.appEnvironment?.allowsDiskLocalStore ?? true
+        let localStoreRootDirectory = pendingDiskResetRoot ?? store.appEnvironment?.localStoreRootDirectory
+        let resolvedServer = serverURL.isEmpty ? store.serverURLString : serverURL
+        let resolvedUser = username ?? store.currentUser?.username
         let userDefaults = store.userDefaults
         let fileCache = fileETagCache
         let teardown = store.prepareForSessionClose(reason: reason)
@@ -322,13 +338,34 @@ public final class AccountSession: Identifiable {
             await routerHook?.stop()
             await mountedAuth?.stop()
             await teardown.finishNetworkRevocation()
+            var sqliteConfirmedAbsent = false
             if let mountedLocalStore, !mountedLocalStore.isClosed, let endReason = reason.localStoreEndReason {
                 do {
-                    let outcome = try await mountedLocalStore.end(endReason)
-                    if mountedLocalStore.databaseURL != nil,
-                       case .deletedDirectory = outcome,
-                       let pendingWipeDefaultsKey {
+                    let outcome: SessionEndOutcome
+                    if endReason == .signOut(forceDiscardOutbox: true) {
+                        outcome = try await mountedLocalStore.retireAccountDirectory(
+                            quarantinePendingOutbox: verifiedOwner == nil
+                        )
+                    } else {
+                        outcome = try await mountedLocalStore.end(endReason)
+                    }
+                    if mountedLocalStore.databaseURL != nil {
+                        if case .deletedDirectory = outcome {
+                            sqliteConfirmedAbsent = true
+                        }
+                    } else {
+                        sqliteConfirmedAbsent = AccountOwnershipGuard.isDiskLocalStoreAbsent(
+                            allowsDiskLocalStore: allowsDiskLocalStore,
+                            serverURL: resolvedServer,
+                            username: resolvedUser,
+                            rootDirectory: localStoreRootDirectory
+                        )
+                    }
+                    if case .signOut = reason, sqliteConfirmedAbsent, let pendingWipeDefaultsKey {
                         userDefaults.removeObject(forKey: pendingWipeDefaultsKey)
+                        if let pendingQuarantineDefaultsKey {
+                            userDefaults.removeObject(forKey: pendingQuarantineDefaultsKey)
+                        }
                     }
                     if case let .signOutBlockedByPendingOutbox(pendingCount) = outcome {
                         HCDiagnosticSink.record(
@@ -339,6 +376,7 @@ public final class AccountSession: Identifiable {
                         )
                     }
                 } catch {
+                    AccountSession.closeLocalStoreLoggingFailure(mountedLocalStore, context: "session finalization")
                     HCDiagnosticSink.record(
                         category: .app,
                         level: .error,
@@ -357,6 +395,25 @@ public final class AccountSession: Identifiable {
                         detail: "session=\(self?.id.description ?? "nil") reason=\(reason) error=\(error.localizedDescription)"
                     )
                 }
+            } else if case .signOut = reason {
+                sqliteConfirmedAbsent = AccountOwnershipGuard.isDiskLocalStoreAbsent(
+                    allowsDiskLocalStore: allowsDiskLocalStore,
+                    serverURL: resolvedServer,
+                    username: resolvedUser,
+                    rootDirectory: localStoreRootDirectory
+                )
+                if sqliteConfirmedAbsent, let pendingWipeDefaultsKey {
+                    userDefaults.removeObject(forKey: pendingWipeDefaultsKey)
+                    if let pendingQuarantineDefaultsKey {
+                        userDefaults.removeObject(forKey: pendingQuarantineDefaultsKey)
+                    }
+                }
+            }
+            if case .signOut = reason,
+               sqliteConfirmedAbsent,
+               pendingWipeDefaultsKey != nil,
+               outbox.map(OwnedOutbox.confirmedAbsent) ?? true {
+                userDefaults.removeObject(forKey: ownerKey)
             }
             self?.state = .closed
         }
@@ -372,44 +429,35 @@ public final class AccountSession: Identifiable {
         pendingPreMountDiskWipe || store.hasPersistedPendingLocalStoreDiskWipe()
     }
 
+    var shouldQuarantinePendingLocalStoreOutbox: Bool {
+        pendingPreMountQuarantineOutbox || store.hasPersistedPendingLocalStoreQuarantine()
+    }
+
     var shouldAbortLocalStoreMount: Bool {
         isClosed || activeEventRouter.isStopped || Task.isCancelled || !taskScope.isActive
     }
 
-    /// Closes and deletes the on-disk directory of a stale `LocalStore` after a server-side `user.id`
-    /// recreation. If `end(.signOut(forceDiscardOutbox: true))` throws, immediately closes the SQLite
-    /// pool and rethrows so the caller enters the Fail-Closed path (`pendingLocalStoreDiskWipeDefaultsKey`
-    /// remains set in `UserDefaults`, and the session stays on an isolated in-memory `LocalStore` rather
-    /// than ever reopening or draining the previous user's disk outbox).
-    func wipeStaleDiskLocalStore(_ staleStore: LocalStore) async throws -> Int {
-        let discardedOutbox: Int
+    /// Drainers must already be detached. An ownerless queue retires with its
+    /// whole database directory, including any WAL files.
+    func retireStaleDiskLocalStore(_ staleStore: LocalStore, quarantinePendingOutbox: Bool = false) async throws -> Int {
         do {
-            discardedOutbox = try await staleStore.reader.pendingOutboxCount()
-        } catch {
-            discardedOutbox = 0
-            HCDiagnosticSink.record(
-                category: .app,
-                level: .warning,
-                title: "Failed to read stale LocalStore pendingOutboxCount before wipe",
-                detail: error.localizedDescription
-            )
-        }
-        #if DEBUG
-        if let override = localStoreWipeOverride {
-            do {
+            let discardedOutbox = try await staleStore.reader.pendingOutboxCount()
+            #if DEBUG
+            if let override = localStoreWipeOverride {
                 try await override(staleStore)
                 return discardedOutbox
-            } catch {
-                Self.closeLocalStoreLoggingFailure(staleStore, context: "wipeStaleDiskLocalStore override failure")
-                throw error
             }
-        }
-        #endif
-        do {
-            _ = try await staleStore.end(.signOut(forceDiscardOutbox: true))
+            #endif
+            if case .preservedDirectory = try await staleStore.retireAccountDirectory(
+                quarantinePendingOutbox: quarantinePendingOutbox
+            ) {
+                quarantinedLegacyOutbox = true
+                return 0
+            }
             return discardedOutbox
         } catch {
-            Self.closeLocalStoreLoggingFailure(staleStore, context: "wipeStaleDiskLocalStore end failure")
+            localStoreMountFailed = true
+            Self.closeLocalStoreLoggingFailure(staleStore, context: "retireStaleDiskLocalStore end failure")
             throw error
         }
     }

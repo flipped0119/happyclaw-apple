@@ -55,6 +55,7 @@ struct ComposerAlmaUXRegressionTests {
         let store = session.store
         store.serverURLString = url.absoluteString
         store.activateIdentity(serverURL: url.absoluteString, username: creds.username)
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "u1", username: "alice"))
         store.apiClient = store.makeAPIClient(baseURL: url, sessionToken: creds.sessionToken)
         store.connectionState = .connected(demo: false)
         store.workspaces = [WorkspaceGroup(jid: "web:ios", name: "Home", folder: "main", isHome: true, isMyHome: true)]

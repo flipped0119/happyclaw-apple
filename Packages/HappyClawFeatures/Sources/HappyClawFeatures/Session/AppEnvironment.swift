@@ -59,6 +59,8 @@ public final class AppEnvironment {
 
     @ObservationIgnored private var sceneSessionsByID: [SceneID: WeakSceneSession] = [:]
     @ObservationIgnored private let wireSystemServices: Bool
+    /// Only a session created from saved credentials may resume a protected-data intent.
+    @ObservationIgnored private(set) var restoredAccountSessionID: AccountSessionID?
     /// In-flight cold-start credential restore task so background APNs quick actions can await
     /// `.authenticating → .connected` before falling back.
     @ObservationIgnored var initialRestoreTask: Task<Void, Never>?
@@ -306,11 +308,14 @@ public final class AppEnvironment {
     /// 冷启动或 App Lock 解锁后，先绑定账号与场景，再从该账号的命名空间回填磁盘缓存。
     /// 交互登录走 `commitAuthenticatedSession`，不复用上一账号的页面快照。
     @discardableResult
-    func restoreSavedAccountSession(authenticationContext: HCAuthContextBox? = nil) -> Task<Void, Never>? {
+    func restoreSavedAccountSession(
+        authenticationContext: HCAuthContextBox? = nil, appLock: AppLockCoordinator? = nil
+    ) -> Task<Void, Never>? {
         guard currentSession == nil, !signedOutStore.isSwitchingServer else { return nil }
+        let resolvedAppLock = appLock ?? appLockSecurityRegistration?.coordinator ?? .shared
         let creds: ServerCredentials
         switch AppLockSecurityBridge.readCredentialsForRestore(
-            store: signedOutStore, authenticationContext: authenticationContext?.rawValue
+            store: signedOutStore, authenticationContext: authenticationContext?.rawValue, appLock: resolvedAppLock
         ) {
         case let .found(found):
             awaitingProtectedData = false
@@ -338,6 +343,7 @@ public final class AppEnvironment {
                 username: creds.username,
                 transports: transports
             )
+            restoredAccountSessionID = session.id
             currentSession = session
             rebindLiveScenes(to: session)
             session.store.connectionState = .authenticating
@@ -366,6 +372,7 @@ public final class AppEnvironment {
 
     /// True while a restore is waiting for the Keychain to become readable (R0-6.5).
     public internal(set) var awaitingProtectedData = false
+    @ObservationIgnored var appLockSecurityRegistration: AppLockSecurityRegistration?
     @ObservationIgnored var protectedDataObserver: (any NSObjectProtocol)?
     /// Retries that still found the Keychain unreadable. Past the cap the login form is shown
     /// instead of an endless "restoring" (e.g. a locked macOS login keychain).
@@ -384,6 +391,7 @@ public final class AppEnvironment {
         configure: ((AccountSession) -> Void)? = nil
     ) -> (previousClose: Task<Void, Never>?, next: AccountSession) {
         let previous = currentSession
+        restoredAccountSessionID = nil
         initialRestoreTask = nil
         if let previous {
             sceneRegistry.clearPendingRoute(matching: previous.id)
@@ -414,6 +422,7 @@ public final class AppEnvironment {
         token: String
     ) async throws -> Bool {
         // An interactive sign-in supersedes a deferred cold-start restore.
+        restoredAccountSessionID = nil
         awaitingProtectedData = false
         protectedDataRetries = 0
         let savedCreds = ServerCredentials(
@@ -438,9 +447,7 @@ public final class AppEnvironment {
             store.serverURLString = url.absoluteString
             store.recordServerBookmark(serverURL: url.absoluteString, username: user.username)
             store.activateIdentity(serverURL: url.absoluteString, username: user.username)
-            store.loadPersistedOutbox()
-            store.reconcileAuthenticatedAccountUser(user)
-            store.connectionState = .connected(demo: false)
+            store.connectionState = .authenticating
             store.mirrorExtensionCredentials(credentials: savedCreds)
         }
         await previousClose?.value
@@ -451,6 +458,10 @@ public final class AppEnvironment {
             allowDiskOpen: allowsDiskLocalStore
         )
         guard currentSession === next, !next.isClosed else { return false }
+        next.store.reconcileAuthenticatedAccountUser(user)
+        await next.store.ownership.verification?.value
+        guard currentSession === next, !next.isClosed else { return false }
+        next.store.connectionState = .connected(demo: false)
         await next.store.bootstrapConnectedState(baseURL: url, token: token)
         guard currentSession === next, !next.isClosed else { return false }
         next.liveActivityCoordinator?.resume()
@@ -516,6 +527,7 @@ public final class AppEnvironment {
         prefillServerURL: String? = nil
     ) -> Task<Void, Never>? {
         let previous = currentSession
+        restoredAccountSessionID = nil
         initialRestoreTask = nil
         if let previous {
             sceneRegistry.clearPendingRoute(matching: previous.id)
@@ -716,6 +728,7 @@ public final class AppEnvironment {
             await self?.handlePushWorkItemAction(action)
         }
         installProtectedDataObserver()
+        installAppLockSecurityBridge()
         if enableWebSocket {
             HCNetworkPathMonitor.shared.start(onRestored: { [weak self] in
                 guard let self else { return }

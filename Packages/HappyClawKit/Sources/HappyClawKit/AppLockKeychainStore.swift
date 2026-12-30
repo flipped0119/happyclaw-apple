@@ -12,28 +12,26 @@ public protocol KeychainSecItemBacking: Sendable {
     func createUserPresenceAccessControl(protection: CFTypeRef) -> (SecAccessControl?, OSStatus)
 }
 
-public struct SystemKeychainSecItemBacking: KeychainSecItemBacking, Sendable {
-    public init() {}
-
-    public func add(_ query: [String: Any]) -> OSStatus {
+struct SystemKeychainSecItemBacking: KeychainSecItemBacking, Sendable {
+    func add(_ query: [String: Any]) -> OSStatus {
         SecItemAdd(query as CFDictionary, nil)
     }
 
-    public func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus {
+    func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus {
         SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
     }
 
-    public func copyMatching(_ query: [String: Any]) -> (OSStatus, AnyObject?) {
+    func copyMatching(_ query: [String: Any]) -> (OSStatus, AnyObject?) {
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         return (status, result)
     }
 
-    public func delete(_ query: [String: Any]) -> OSStatus {
+    func delete(_ query: [String: Any]) -> OSStatus {
         SecItemDelete(query as CFDictionary)
     }
 
-    public func createUserPresenceAccessControl(protection: CFTypeRef) -> (SecAccessControl?, OSStatus) {
+    func createUserPresenceAccessControl(protection: CFTypeRef) -> (SecAccessControl?, OSStatus) {
         var error: Unmanaged<CFError>?
         guard let control = SecAccessControlCreateWithFlags(
             kCFAllocatorDefault,
@@ -115,10 +113,54 @@ public struct HCAppLockState: Codable, Equatable, Sendable {
     }
 }
 
+public enum AppLockStorePersistenceIssue: Equatable, Sendable {
+    case primaryWriteFailed(String)
+    case sharedMirrorWriteFailed(String)
+}
+
+public enum AppLockStoreSaveResult: Equatable, Sendable {
+    case persisted
+    case partiallyPersisted(issues: [AppLockStorePersistenceIssue])
+    case failed(issues: [AppLockStorePersistenceIssue])
+}
+
+public struct AppLockStoreLoadResult: Equatable, Sendable {
+    public let state: HCAppLockState?
+    public let isConverged: Bool
+    public let convergenceIssues: [AppLockStorePersistenceIssue]
+
+    public init(
+        state: HCAppLockState?,
+        isConverged: Bool = true,
+        convergenceIssues: [AppLockStorePersistenceIssue] = []
+    ) {
+        self.state = state
+        self.isConverged = isConverged
+        self.convergenceIssues = convergenceIssues
+    }
+}
+
 public protocol AppLockStateStoring: Sendable {
     func load() -> HCAppLockState?
+    func loadWithStatus() -> AppLockStoreLoadResult
     func save(_ state: HCAppLockState) throws
+    func saveWithResult(_ state: HCAppLockState) -> AppLockStoreSaveResult
     func clear()
+}
+
+public extension AppLockStateStoring {
+    func loadWithStatus() -> AppLockStoreLoadResult {
+        AppLockStoreLoadResult(state: load(), isConverged: true, convergenceIssues: [])
+    }
+
+    func saveWithResult(_ state: HCAppLockState) -> AppLockStoreSaveResult {
+        do {
+            try save(state)
+            return .persisted
+        } catch {
+            return .failed(issues: [.primaryWriteFailed(error.localizedDescription)])
+        }
+    }
 }
 
 /// Keychain store dedicated to the non-biometric App Lock state item (RFC-0001 #115 / N7).
@@ -139,7 +181,7 @@ public final class KeychainAppLockStore: AppLockStateStoring, Sendable {
         service: String = KeychainAppLockStore.defaultPrimaryService,
         accessGroup: String? = nil,
         account: String = KeychainAppLockStore.defaultAccount,
-        backing: any KeychainSecItemBacking = SystemKeychainSecItemBacking()
+        backing: any KeychainSecItemBacking
     ) {
         self.service = service
         self.accessGroup = accessGroup
@@ -151,8 +193,18 @@ public final class KeychainAppLockStore: AppLockStateStoring, Sendable {
     /// or `nil` on unsigned/unentitled builds (failing closed via `validatedExtensionAccessGroup`).
     public static func extensionStore(
         infoDictionary: [String: Any]? = Bundle.main.infoDictionary,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier
+    ) -> KeychainAppLockStore? {
+        extensionStore(
+            infoDictionary: infoDictionary, bundleIdentifier: bundleIdentifier,
+            backing: SystemKeychainSecItemBacking()
+        )
+    }
+
+    public static func extensionStore(
+        infoDictionary: [String: Any]? = Bundle.main.infoDictionary,
         bundleIdentifier: String? = Bundle.main.bundleIdentifier,
-        backing: any KeychainSecItemBacking = SystemKeychainSecItemBacking()
+        backing: any KeychainSecItemBacking
     ) -> KeychainAppLockStore? {
         guard let group = KeychainStore.validatedExtensionAccessGroup(
             in: infoDictionary,
@@ -169,8 +221,12 @@ public final class KeychainAppLockStore: AppLockStateStoring, Sendable {
 
     /// Default store for the main app: writes to the app's primary Keychain item and mirrors to the
     /// shared extension access group whenever available so Share Extension sees every update.
+    public static func defaultAppStore() -> any AppLockStateStoring {
+        defaultAppStore(backing: SystemKeychainSecItemBacking())
+    }
+
     public static func defaultAppStore(
-        backing: any KeychainSecItemBacking = SystemKeychainSecItemBacking()
+        backing: any KeychainSecItemBacking
     ) -> any AppLockStateStoring {
         let primary = KeychainAppLockStore(service: defaultPrimaryService, accessGroup: nil, backing: backing)
         if let shared = extensionStore(backing: backing) {
@@ -261,25 +317,42 @@ public final class CompositeAppLockStateStore: AppLockStateStoring, Sendable {
         HCAppLockState.strictest(primary.load(), mirror.load())
     }
 
+    public func loadWithStatus() -> AppLockStoreLoadResult {
+        let primaryState = primary.load()
+        let mirrorState = mirror.load()
+        let merged = HCAppLockState.strictest(primaryState, mirrorState)
+        guard let merged else {
+            return AppLockStoreLoadResult(state: nil, isConverged: true, convergenceIssues: [])
+        }
+        var issues: [AppLockStorePersistenceIssue] = []
+        if primaryState != merged {
+            issues.append(.primaryWriteFailed("主钥匙串应用锁状态待同步"))
+        }
+        if mirrorState != merged {
+            issues.append(.sharedMirrorWriteFailed("共享应用锁镜像待同步"))
+        }
+        return AppLockStoreLoadResult(state: merged, isConverged: issues.isEmpty, convergenceIssues: issues)
+    }
+
     public func save(_ state: HCAppLockState) throws {
+        let errors = writeBoth(state)
+        if let error = errors.primary ?? errors.mirror { throw error }
+    }
+
+    public func saveWithResult(_ state: HCAppLockState) -> AppLockStoreSaveResult {
+        let errors = writeBoth(state)
+        var issues: [AppLockStorePersistenceIssue] = []
+        if let error = errors.primary { issues.append(.primaryWriteFailed(error.localizedDescription)) }
+        if let error = errors.mirror { issues.append(.sharedMirrorWriteFailed(error.localizedDescription)) }
+        if issues.isEmpty { return .persisted }
+        return issues.count == 2 ? .failed(issues: issues) : .partiallyPersisted(issues: issues)
+    }
+
+    private func writeBoth(_ state: HCAppLockState) -> (primary: (any Error)?, mirror: (any Error)?) {
         var primaryError: (any Error)?
-        do {
-            try primary.save(state)
-        } catch {
-            primaryError = error
-        }
-        var mirrorError: (any Error)?
-        do {
-            try mirror.save(state)
-        } catch {
-            mirrorError = error
-        }
-        if let primaryError {
-            throw primaryError
-        }
-        if let mirrorError {
-            throw mirrorError
-        }
+        do { try primary.save(state) } catch { primaryError = error }
+        do { try mirror.save(state) } catch { return (primaryError, error) }
+        return (primaryError, nil)
     }
 
     public func clear() {
@@ -307,7 +380,11 @@ public struct APNsIdentityStore {
     private let backing: any KeychainSecItemBacking
     private let suffix: String
 
-    public init(server: String, backing: any KeychainSecItemBacking = SystemKeychainSecItemBacking()) {
+    public init(server: String) {
+        self.init(server: server, backing: SystemKeychainSecItemBacking())
+    }
+
+    public init(server: String, backing: any KeychainSecItemBacking) {
         self.backing = backing
         suffix = APNsIdentityHashing.sha256PrefixHex(server, byteCount: 16)
     }

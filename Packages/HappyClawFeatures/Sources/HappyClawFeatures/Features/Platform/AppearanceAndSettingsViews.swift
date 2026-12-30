@@ -463,8 +463,8 @@ struct AccountSettingsView: View {
                         set: { next in
                             HCHaptics.selection()
                             Task {
-                                let ok = await appLock.setEnabled(next)
-                                if !ok, let err = appLock.lastError {
+                                let result = await appLock.updateEnabled(next)
+                                if let err = result.userMessage {
                                     store.showToast(err)
                                 }
                             }
@@ -480,6 +480,20 @@ struct AccountSettingsView: View {
                 }
                 .disabled(appLock.isUnlocking)
 
+                if appLock.hasPendingPersistenceConvergence {
+                    Label("应用锁设置尚未同步完成", systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("重试同步") {
+                        HCHaptics.light()
+                        Task {
+                            let result = await appLock.retryPendingConvergence()
+                            store.showToast(result.userMessage ?? "应用锁设置已同步")
+                        }
+                    }
+                    .disabled(appLock.isUnlocking)
+                }
+
                 if appLock.isEnabled {
                     Picker(
                         "离开后要求验证",
@@ -490,8 +504,8 @@ struct AccountSettingsView: View {
                                 // Lengthening the delay asks for Face ID / Touch ID first; on failure
                                 // the picker stays on the previous value.
                                 Task {
-                                    let ok = await appLock.setLockDelay(next)
-                                    if !ok, let err = appLock.lastError {
+                                    let result = await appLock.updateLockDelay(next)
+                                    if let err = result.userMessage {
                                         store.showToast(err)
                                     }
                                 }

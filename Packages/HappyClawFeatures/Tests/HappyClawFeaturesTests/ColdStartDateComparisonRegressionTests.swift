@@ -78,16 +78,23 @@ struct ColdStartDateComparisonRegressionTests {
         let t3000 = Date(timeIntervalSinceReferenceDate: 3_000)
         let t4000 = Date(timeIntervalSinceReferenceDate: 4_000)
 
-        try await localStore.writer.upsertSessions([
+        let router = EventRouter()
+        await router.attach(localStore: localStore)
+        try await router.commitWorkspacesAndSessions(sessions: [
             LocalSessionRow(
                 workspaceJid: "web:home",
                 session: SessionInfo(id: "s-keep-newer", name: "Main", createdAt: "2026-12-09T00:00:00Z")
             )
         ])
-        try await localStore.writer.setReadAnchor("msg-sqlite-old", for: keepNewerKey, updatedAt: t1000)
-        try await localStore.writer.setReadAnchor("msg-sqlite-equal", for: keepEqualKey, updatedAt: t2000)
-        try await localStore.writer.setReadAnchor("msg-sqlite-newer", for: overwriteOlderKey, updatedAt: t3000)
-        try await localStore.writer.setReadAnchor("msg-sqlite-only", for: sqliteOnlyKey, updatedAt: t4000)
+        router.enqueueReadAnchorCommit("msg-sqlite-old", for: keepNewerKey, updatedAt: t1000)
+        router.enqueueReadAnchorCommit("msg-sqlite-equal", for: keepEqualKey, updatedAt: t2000)
+        router.enqueueReadAnchorCommit("msg-sqlite-newer", for: overwriteOlderKey, updatedAt: t3000)
+        router.enqueueReadAnchorCommit("msg-sqlite-only", for: sqliteOnlyKey, updatedAt: t4000)
+        await router.drainPendingWrites()
+        router.resetForAccountUserChange(temporaryStore: nil)
+        // These anchors lose the merge, so the final in-memory assertions alone cannot prove they existed.
+        #expect(try await localStore.reader.fetchReadAnchor(sessionKey: keepNewerKey)?.updatedAt == t1000)
+        #expect(try await localStore.reader.fetchReadAnchor(sessionKey: keepEqualKey)?.updatedAt == t2000)
 
         let env = AppEnvironment(
             keychain: ColdStartRegressionCredentials(

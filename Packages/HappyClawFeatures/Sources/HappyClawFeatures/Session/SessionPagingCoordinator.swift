@@ -191,13 +191,15 @@ enum SessionPagingCoordinator {
     nonisolated static func fetchSessionWindow(
         client: HappyClawAPIClient,
         workspaceJid: String,
-        minimumCount: Int = SessionListPaging.pageSize
+        minimumCount: Int = SessionListPaging.pageSize,
+        canContinue: (@Sendable () async -> Bool)? = nil
     ) async throws -> (sessions: [SessionInfo], state: SessionPageState?, isAuthoritative: Bool) {
         var collected: [SessionInfo] = []
         var offset = 0
         var decodingClean = true
         var maxReportedTotal = 0
         for _ in 0..<SessionListPaging.maxPagesPerLoad {
+            if let canContinue, !(await canContinue()) { throw CancellationError() }
             let limit = SessionListPaging.refreshLimit(loadedCount: minimumCount - collected.count)
             let page = try await client.fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset)
             if !page.isAuthoritativeSnapshot { decodingClean = false }
@@ -231,10 +233,11 @@ enum SessionPagingCoordinator {
         agentStatusRevision: Int = 0,
         headSequence: Int? = nil,
         fetchToken: UUID? = nil,
-        routerSessionMutationRevision: UInt64? = nil
+        routerSessionMutationRevision: UInt64? = nil,
+        canContinue: (@Sendable () async -> Bool)? = nil
     ) async -> SessionWindowFetchResult {
         do {
-            let window = try await fetchSessionWindow(client: client, workspaceJid: workspaceJid, minimumCount: minimumCount)
+            let window = try await fetchSessionWindow(client: client, workspaceJid: workspaceJid, minimumCount: minimumCount, canContinue: canContinue)
             return SessionWindowFetchResult(workspaceJid: workspaceJid, sessions: window.sessions, state: window.state, errorMessage: nil, isAuthoritative: window.isAuthoritative, agentStatusRevision: agentStatusRevision, headSequence: headSequence, fetchToken: fetchToken, routerSessionMutationRevision: routerSessionMutationRevision)
         } catch {
             return SessionWindowFetchResult(workspaceJid: workspaceJid, sessions: nil, state: nil, errorMessage: error.localizedDescription, isAuthoritative: false, agentStatusRevision: agentStatusRevision, headSequence: headSequence, fetchToken: fetchToken, routerSessionMutationRevision: routerSessionMutationRevision)
@@ -598,7 +601,8 @@ enum SessionPagingCoordinator {
     /// refreshes; search and deep links pass `false`: they want rows, so they page by `maxPageSize`.
     @discardableResult
     static func loadMoreSessions(store: AppStore, workspaceJid: String, userInitiated: Bool = true, reportsFailure: Bool = true) async -> SessionPageLoadOutcome {
-        guard store.apiClient != nil, hasMoreSessions(store: store, in: workspaceJid) else { return .skipped }
+        let canContinue = AppLockActionGate.continuationCheck(for: store)
+        guard canContinue(), store.apiClient != nil, hasMoreSessions(store: store, in: workspaceJid) else { return .skipped }
         let outcome: SessionPageLoadOutcome
         if let inFlight = store.sharedData.sessionPageLoads[workspaceJid] {
             store.sharedData.sessionPageLoads[workspaceJid]?.waiters += 1
@@ -608,7 +612,7 @@ enum SessionPagingCoordinator {
             let token = UUID()
             let limit = userInitiated ? SessionListPaging.pageSize : SessionListPaging.maxPageSize
             let task = Task<SessionPageLoadOutcome, Never> { @MainActor [weak store] in
-                guard let store else { return .skipped }
+                guard let store, canContinue() else { return .skipped }
                 return await fetchNextSessionPage(store: store, workspaceJid: workspaceJid, limit: limit, scope: scope)
             }
             store.sharedData.sessionPageLoads[workspaceJid] = SessionPageLoad(token: token, task: task)
@@ -617,6 +621,7 @@ enum SessionPagingCoordinator {
                 store.sharedData.sessionPageLoads.removeValue(forKey: workspaceJid)
             }
         }
+        guard canContinue() else { return .skipped }
         if userInitiated { noteBrowsedSessions(store: store, in: workspaceJid) }
         if reportsFailure, case .failed(let message) = outcome { store.chatError = message }
         return outcome
@@ -628,18 +633,19 @@ enum SessionPagingCoordinator {
     }
 
     private static func fetchNextSessionPage(store: AppStore, workspaceJid: String, limit: Int, scope: AccountTaskScope) async -> SessionPageLoadOutcome {
+        let enforceLock = AppLockActionGate.enforcesExternalContinuationLock
         guard let client = store.apiClient else { return .skipped }
         // A refresh or WS removal landing mid-request can reshape the list under the offset: drop
         // the page and request it again against the updated list (once).
         for _ in 0..<2 {
-            guard scope.isActive, hasMoreSessions(store: store, in: workspaceJid) else { return .skipped }
+            guard AppLockActionGate.allowsContinuation(store, scope: scope, enforce: enforceLock), hasMoreSessions(store: store, in: workspaceJid) else { return .skipped }
             let epoch = store.sessionPaging.refreshEpoch[workspaceJid] ?? 0
             let fetch = beginWorkspaceSessionFetch(store: store, workspaceJid: workspaceJid)
             defer { endWorkspaceSessionFetch(store: store, workspaceJid: workspaceJid, token: fetch.token) }
             let offset = SessionListPaging.nextOffset(loadedCount: confirmedServerSessionCount(store: store, in: workspaceJid))
             do {
                 let page = try await client.fetchSessionsPage(workspaceJid: workspaceJid, limit: limit, offset: offset)
-                guard scope.isActive else { return .skipped }
+                guard AppLockActionGate.allowsContinuation(store, scope: scope, enforce: enforceLock) else { return .skipped }
                 guard epoch == (store.sessionPaging.refreshEpoch[workspaceJid] ?? 0) else { continue }
                 let window = SessionListPaging.interpret(page, limit: limit, offset: offset)
                 if !page.isAuthoritativeSnapshot {
@@ -672,7 +678,7 @@ enum SessionPagingCoordinator {
                 store.reconcileServerSessionPins(workspaceJid: workspaceJid, sessions: accepted)
                 return .loaded
             } catch {
-                return scope.isActive ? .failed("加载更多会话失败：\(error.localizedDescription)") : .skipped
+                return AppLockActionGate.allowsContinuation(store, scope: scope, enforce: enforceLock) ? .failed("加载更多会话失败：\(error.localizedDescription)") : .skipped
             }
         }
         return .skipped
@@ -728,13 +734,14 @@ enum SessionPagingCoordinator {
     /// Pages by `SessionListPaging.maxPageSize`: a session 2000 rows deep takes 10 requests after the first page.
     @discardableResult
     static func ensureSessionLoaded(store: AppStore, workspaceJid: String, sessionId: String) async -> Bool {
+        let canContinue = AppLockActionGate.continuationCheck(for: store)
         var rounds = 0
         while store.sessionsByWorkspace[workspaceJid]?.contains(where: { $0.id == sessionId }) != true {
-            guard hasMoreSessions(store: store, in: workspaceJid), rounds < SessionListPaging.maxPagesPerLoad else { return false }
+            guard canContinue(), hasMoreSessions(store: store, in: workspaceJid), rounds < SessionListPaging.maxPagesPerLoad else { return false }
             rounds += 1
             let before = confirmedServerSessionCount(store: store, in: workspaceJid)
             await loadMoreSessions(store: store, workspaceJid: workspaceJid, userInitiated: false)
-            if confirmedServerSessionCount(store: store, in: workspaceJid) <= before { return false }
+            if !canContinue() || confirmedServerSessionCount(store: store, in: workspaceJid) <= before { return false }
         }
         return true
     }

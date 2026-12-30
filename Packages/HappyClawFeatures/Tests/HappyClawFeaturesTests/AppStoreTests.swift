@@ -2907,6 +2907,7 @@ struct AppStoreTests {
             enableWebSocket: false
         )
         store.activateIdentity(serverURL: "https://claw.example.com", username: "alice")
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "u1", username: "alice"))
         store.apiClient = HappyClawAPIClient(
             baseURL: URL(string: "https://claw.example.com")!,
             sessionToken: "tok.sig",
@@ -3058,6 +3059,7 @@ struct AppStoreTests {
             enableWebSocket: false
         )
         store.activateIdentity(serverURL: "https://claw.example.com", username: "alice")
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "alice", username: "alice"))
         store.apiClient = HappyClawAPIClient(
             baseURL: URL(string: "https://claw.example.com")!,
             sessionToken: "tok.sig",
@@ -3390,6 +3392,7 @@ struct AppStoreTests {
         )
         store.serverURLString = "https://claw.example.com"
         store.activateIdentity(serverURL: "https://claw.example.com", username: "alice")
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "alice", username: "alice"))
         store.apiClient = HappyClawAPIClient(
             baseURL: URL(string: "https://claw.example.com")!,
             sessionToken: "tok.sig",
@@ -3813,6 +3816,7 @@ extension AppStoreTests {
         defer { try? FileManager.default.removeItem(at: outbox) }
         let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport, outboxDirectory: outbox, autoRestore: false, enableWebSocket: false)
         store.activateIdentity(serverURL: "https://claw.example.com", username: "alice")
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "u1", username: "alice"))
         store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", transport: transport)
         store.selectedWorkspaceJid = "web:home"; store.selectedSessionId = "s1"
         let key = try #require(store.activeSessionKey)
@@ -3872,6 +3876,7 @@ extension AppStoreTests {
         defer { try? FileManager.default.removeItem(at: outbox) }
         let store = AppStore(keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(), httpTransport: transport, outboxDirectory: outbox, autoRestore: false, enableWebSocket: false)
         store.activateIdentity(serverURL: "https://claw.example.com", username: "alice")
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "alice", username: "alice"))
         store.apiClient = HappyClawAPIClient(baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig", transport: transport)
         store.selectedWorkspaceJid = "web:home"; store.selectedSessionId = "s1"
         store.composerText = "question"

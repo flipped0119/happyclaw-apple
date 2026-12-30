@@ -183,6 +183,12 @@ public final class SessionModelSelectionStore {
     /// Surfaces real errors instead of silently showing "暂无可用模型连接".
     public func loadActiveModelSelection(force: Bool = false, workspaceJid: String? = nil, sessionId: String? = nil) async {
         let scope = taskScope
+        let enforceLock = AppLockActionGate.enforcesExternalContinuationLock
+        @MainActor func canContinue() -> Bool {
+            guard let bridge else { return scope.isActive }
+            return AppLockActionGate.allowsContinuation(bridge, scope: scope, enforce: enforceLock)
+        }
+        guard canContinue() else { return }
         guard let client = apiClient else {
             modelSelectionError = "尚未连接到服务器"
             return
@@ -206,24 +212,24 @@ public final class SessionModelSelectionStore {
             if let sid, let key {
                 let reqGen = modelSelectionRequestGenBySessionKey[key] ?? 0
                 let selection = try await client.fetchModelSelection(workspaceJid: wsJid, sessionId: sid)
-                guard scope.isActive, (modelSelectionRequestGenBySessionKey[key] ?? 0) == reqGen,
+                guard canContinue(), (modelSelectionRequestGenBySessionKey[key] ?? 0) == reqGen,
                       modelSelectionRollbackBySessionKey[key] == nil else { return }
                 applyModelSelectionState(selection, workspaceJid: wsJid, sessionKey: key)
             } else {
                 let options = try await client.fetchModelOptions(workspaceJid: wsJid)
-                guard scope.isActive else { return }
+                guard canContinue() else { return }
                 modelOptionsByWorkspace[wsJid] = options
             }
         } catch {
-            guard scope.isActive else { return }
+            guard canContinue() else { return }
             // Fall back to workspace-level model-options if session-level query failed (e.g. session not ready yet).
             if let fallbackOptions = try? await client.fetchModelOptions(workspaceJid: wsJid),
                !fallbackOptions.isEmpty {
-                guard scope.isActive else { return }
+                guard canContinue() else { return }
                 modelOptionsByWorkspace[wsJid] = fallbackOptions
                 modelSelectionError = nil
             } else {
-                guard scope.isActive else { return }
+                guard canContinue() else { return }
                 modelSelectionError = error.localizedDescription
             }
         }

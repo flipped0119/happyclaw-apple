@@ -547,13 +547,30 @@ public final class EventRouter: AccountSessionEventRouterHook {
         _ batch: LocalEventWriteBatch,
         on store: LocalStore
     ) async throws {
+        try await commitSerialized(on: store) { target in
+            try await target.writer.commitEventBatch(batch)
+        }
+    }
+
+    /// Persists the server user ID for this account. Passing nil or an empty ID clears it.
+    public func commitAccountUserId(_ userId: String?) async throws {
+        guard !isStopped, let store = localStore else { return }
+        try await commitSerialized(on: store) { target in
+            try await target.writer.setAccountUserId(userId)
+        }
+    }
+
+    private func commitSerialized(
+        on store: LocalStore,
+        operation: @escaping @Sendable (LocalStore) async throws -> Void
+    ) async throws {
         // Chained onto the same serial tail as background writes, so ordering stays strictly FIFO.
         let previous = serialWriteTail
         let commit = Task<Result<Void, any Error>, Never> { @MainActor in
             await previous?.value
             let targetStore = self.resolveWriteTargetStore(captured: store)
             do {
-                try await targetStore.writer.commitEventBatch(batch)
+                try await operation(targetStore)
                 return .success(())
             } catch {
                 return .failure(error)

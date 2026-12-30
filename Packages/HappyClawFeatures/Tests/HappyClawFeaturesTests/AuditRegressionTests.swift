@@ -43,7 +43,7 @@ struct AuditRegressionTests {
     private func connect(_ store: AppStore, server: String = "https://a.example.com", username: String = "alice") {
         store.serverURLString = server
         store.activateIdentity(serverURL: server, username: username)
-        store.currentUser = UserPublic(id: username, username: username)
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: username, username: username))
         store.apiClient = store.makeAPIClient(baseURL: URL(string: server)!, sessionToken: "old-token")
         store.connectionState = .connected(demo: false)
         store.selectedWorkspaceJid = "web:same"
@@ -315,17 +315,20 @@ struct AuditRegressionTests {
         }
     }
 
-    @Test("Legacy drafts migrate once at identity activation, preserving newer namespaced data")
+    @Test("Legacy drafts migrate once at identity activation only with positive ownership evidence, preserving newer namespaced data")
     func migrateLegacyDrafts() throws {
         let defaults = TestDefaults.suite(named: "hc-migration-\(UUID())")!
         let namespace = AppStore.namespace(serverURL: "https://a.example.com", username: "alice")
+        let bobNamespace = AppStore.namespace(serverURL: "https://b.example.com", username: "bob")
         let legacyKey = SessionAddress.runtimeJid(workspaceJid: "web:same", sessionId: "same")
-        let otherKey = AppStore.namespace(serverURL: "https://b.example.com", username: "bob") + "::other"
+        let otherKey = bobNamespace + "::other"
         let drafts = [legacyKey: SyncedDraft(text: "legacy", updatedAt: 10),
                       namespace + "::collision": SyncedDraft(text: "newer", updatedAt: 20),
                       "collision": SyncedDraft(text: "older", updatedAt: 10),
                       otherKey: SyncedDraft(text: "other", updatedAt: 10)]
         defaults.set(try JSONEncoder().encode(drafts), forKey: AppStore.localDraftsDefaultsKey)
+        defaults.set("alice", forKey: "\(AppStore.lastUserIdDefaultsKey).\(namespace)")
+        defaults.set("bob", forKey: "\(AppStore.lastUserIdDefaultsKey).\(bobNamespace)")
         // A demo visit must not claim pre-upgrade drafts for its synthetic identity.
         let unconnected = AppStore(keychain: AuditCredentials(), userDefaults: defaults,
                                    cloudStore: InMemoryKeyValueCloudStore(), autoRestore: false, enableWebSocket: false)
@@ -342,7 +345,7 @@ struct AuditRegressionTests {
         #expect(store.draftsBySessionKey == saved)
     }
 
-    @Test("Legacy cloud drafts migrate on import after activation")
+    @Test("Only explicitly owned legacy cloud drafts migrate on import")
     func migrateCloudDrafts() {
         let cloud = InMemoryKeyValueCloudStore()
         let store = makeStore(cloudStore: cloud)
@@ -350,7 +353,16 @@ struct AuditRegressionTests {
         CloudSyncEngine(store: cloud).saveSnapshot(CloudSyncSnapshot(drafts: [key: SyncedDraft(text: "cloud legacy")]))
         store.syncWithCloudNow(showFeedback: false)
         #expect(store.draftsBySessionKey[key] == nil)
+        let engine = CloudSyncEngine(store: cloud)
+        #expect(store.draftsBySessionKey[store.draftKey(key)] == nil)
+        #expect(engine.loadRemoteSnapshot()?.drafts[key]?.text == "cloud legacy")
+        #expect(engine.loadRemoteSnapshot()?.draftOwnerUserIds?[key] == nil)
+        engine.saveSnapshot(CloudSyncSnapshot(
+            drafts: [key: SyncedDraft(text: "cloud legacy")], draftOwnerUserIds: [key: "alice"]
+        ))
+        store.syncWithCloudNow(showFeedback: false)
         #expect(store.draftsBySessionKey[store.draftKey(key)]?.text == "cloud legacy")
+        #expect(engine.loadRemoteSnapshot()?.draftOwnerUserIds?[store.draftKey(key)] == "alice")
         #expect(CloudSyncEngine(store: cloud).loadRemoteSnapshot()?.drafts[key] == nil)
     }
 

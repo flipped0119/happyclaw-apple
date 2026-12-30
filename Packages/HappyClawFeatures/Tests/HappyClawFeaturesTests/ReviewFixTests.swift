@@ -45,7 +45,7 @@ struct ReviewFixTests {
                              httpTransport: transport, stateCacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("fix-\(UUID())"), autoRestore: false, enableWebSocket: false)
         store.activateIdentity(serverURL: "https://example.test", username: "alice")
         store.serverURLString = "https://example.test"
-        store.currentUser = UserPublic(id: "alice", username: "alice", role: "member")
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "alice", username: "alice", role: "member"))
         store.connectionState = .connected(demo: false)
         store.apiClient = store.makeAPIClient(baseURL: URL(string: store.serverURLString)!, sessionToken: "token", enableResponseCache: false)
         store.workspaces = [WorkspaceGroup(jid: "web:w", name: "项目", folder: "project")]

@@ -1,8 +1,11 @@
 name: Opus Review Gate
 
-# Verifies the local Opus / Gemini / Codex independent review record in the PR description (see CONTRIBUTING.md):
-# Opus, Gemini, or Codex model, score >= 90, zero blockers, fingerprint equal to the PR's current diff. Calls no model.
-# Re-runs when the description is edited, so updating the record re-checks without a new push.
+# Compatibility review gate for optional local Opus / Gemini / Codex review stamps (see CONTRIBUTING.md):
+# - When a PR omits the legacy `<!-- opus-review {...} -->` stamp, the check passes with a notice so
+#   external automated blind review (`mr-gate` / `codex-review`) is not deadlocked by a failing CI check.
+# - When a PR includes an explicit `<!-- opus-review {...} -->` record, it is still strictly validated:
+#   Opus, Gemini, or Codex model, score >= 90, zero blockers, and fingerprint equal to the PR's current diff.
+# Re-runs when the description is edited, so updating an explicit record re-checks without a new push.
 
 # Trigger: pull_request. pull_request_target is blocked by default on public repos (every run was a
 # startup failure, so the required check never ran) and would hand secrets to fork PRs; this gate needs none.

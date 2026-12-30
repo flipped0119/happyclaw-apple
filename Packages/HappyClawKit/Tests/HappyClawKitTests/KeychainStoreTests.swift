@@ -24,16 +24,20 @@ final class MockKeychainBacking: KeychainSecItemBacking, @unchecked Sendable {
 
     private let lock = NSLock()
     var items: [Key: Record] = [:]
+    var addFailure: OSStatus?
     var accessControlAddStatusOverride: OSStatus?
     var requireAuthContextForProtectedRead: Bool = true
     var validAuthContextMarker: ObjectIdentifier?
     var interactiveProtectedReadCount: Int = 0
+    var deletedQueries: [[String: Any]] = []
+    var deleteStatuses: [OSStatus] = []
     var lastAddedQueries: [[String: Any]] = []
     var lastCopiedQueries: [[String: Any]] = []
 
     func add(_ query: [String: Any]) -> OSStatus {
         lock.withLock {
             lastAddedQueries.append(query)
+            if let addFailure { return addFailure }
             let requiresUP = query[kSecAttrAccessControl as String] != nil
             if requiresUP {
                 // Security.framework rejects combining kSecAttrAccessControl and kSecAttrAccessible.
@@ -115,6 +119,8 @@ final class MockKeychainBacking: KeychainSecItemBacking, @unchecked Sendable {
 
     func delete(_ query: [String: Any]) -> OSStatus {
         lock.withLock {
+            deletedQueries.append(query)
+            if !deleteStatuses.isEmpty { return deleteStatuses.removeFirst() }
             guard let service = query[kSecAttrService as String] as? String,
                   let account = query[kSecAttrAccount as String] as? String else {
                 return errSecParam
@@ -160,9 +166,39 @@ final class MockKeychainBacking: KeychainSecItemBacking, @unchecked Sendable {
 private final class DummyAuthContext {}
 
 struct KeychainStoreTests {
+    @Test func retiredVoiceSecretsUseOnlyTheTwoLegacyQueries() throws {
+        let backing = MockKeychainBacking()
+        backing.deleteStatuses = [errSecSuccess, errSecSuccess]
+        #expect(KeychainStore.deleteRetiredVoiceSecrets(backing: backing))
+        let queries = try #require(backing.deletedQueries as? [[String: String]])
+        let expected = ["openai_compatible_asr_api_key", "doubao_sauc_access_key"].map { account in
+            [
+                kSecClass as String: kSecClassGenericPassword as String,
+                kSecAttrService as String: "io.happyclaw.apple.voice-secrets",
+                kSecAttrAccount as String: account,
+            ]
+        }
+        #expect(queries == expected)
+    }
+
+    @Test func missingRetiredVoiceSecretsCountAsDeleted() {
+        let backing = MockKeychainBacking()
+        backing.deleteStatuses = [errSecItemNotFound, errSecItemNotFound]
+        #expect(KeychainStore.deleteRetiredVoiceSecrets(backing: backing))
+        #expect(backing.deletedQueries.count == 2)
+    }
+
+    @Test func retiredVoiceSecretFailureStillAttemptsTheSecondAccount() {
+        let backing = MockKeychainBacking()
+        backing.deleteStatuses = [errSecInteractionNotAllowed, errSecSuccess]
+        #expect(!KeychainStore.deleteRetiredVoiceSecrets(backing: backing))
+        let accounts = backing.deletedQueries.compactMap { $0[kSecAttrAccount as String] as? String }
+        #expect(accounts == ["openai_compatible_asr_api_key", "doubao_sauc_access_key"])
+    }
+
     @Test("Credential queries stay strictly device-local while synced profile queries use iCloud Keychain safely")
     func keychainSynchronizableQueries() throws {
-        let store = KeychainStore(service: "io.happyclaw.ios.unit-tests")
+        let store = KeychainStore(service: "io.happyclaw.ios.unit-tests", backing: MockKeychainBacking())
         let sampleData = Data("{\"ok\":true}".utf8)
 
         // 5.7: Credential save queries ALWAYS force synchronizable=false and ThisDeviceOnly.
@@ -203,7 +239,11 @@ struct KeychainStoreTests {
 
     @Test("Shared extension keychain scopes save/load/delete queries to its access group; primary store stays unscoped")
     func keychainAccessGroupScoping() {
-        let shared = KeychainStore(service: "io.happyclaw.shared.unit-tests", accessGroup: "TEAM.io.happyclaw.ios.shared")
+        let shared = KeychainStore(
+            service: "io.happyclaw.shared.unit-tests",
+            accessGroup: "TEAM.io.happyclaw.ios.shared",
+            backing: MockKeychainBacking()
+        )
         let data = Data("{}".utf8)
         for query in [
             shared.makeSaveQuery(data: data, synchronizable: false),
@@ -213,7 +253,7 @@ struct KeychainStoreTests {
         ] {
             #expect((query[kSecAttrAccessGroup as String] as? String) == "TEAM.io.happyclaw.ios.shared")
         }
-        let primary = KeychainStore(service: "io.happyclaw.ios.unit-tests")
+        let primary = KeychainStore(service: "io.happyclaw.ios.unit-tests", backing: MockKeychainBacking())
         for query in [
             primary.makeSaveQuery(data: data, synchronizable: false),
             primary.makeLoadQuery(synchronizable: false),
@@ -546,5 +586,55 @@ struct KeychainStoreTests {
         }
         // Primary store still persisted its authoritative copy even though mirror error was surfaced.
         #expect(primary.load() == state)
+    }
+
+    @Test func appLockSaveReportsEachDestination() {
+        let a = MockKeychainBacking()
+        let b = MockKeychainBacking()
+        let primary = KeychainAppLockStore(backing: a)
+        let mirror = KeychainAppLockStore(backing: b)
+        let store = CompositeAppLockStateStore(primary: primary, mirror: mirror)
+        let state = HCAppLockState(enabled: true)
+        let primaryIssue = AppLockStorePersistenceIssue.primaryWriteFailed(
+            NSError(domain: NSOSStatusErrorDomain, code: Int(errSecParam)).localizedDescription
+        )
+        let mirrorIssue = AppLockStorePersistenceIssue.sharedMirrorWriteFailed(
+            NSError(domain: NSOSStatusErrorDomain, code: Int(errSecMissingEntitlement)).localizedDescription
+        )
+        a.addFailure = errSecParam
+        b.addFailure = errSecMissingEntitlement
+        #expect(primary.saveWithResult(state) == .failed(issues: [primaryIssue]))
+        #expect(store.saveWithResult(state) == .failed(issues: [primaryIssue, mirrorIssue]))
+        b.addFailure = nil
+        #expect(store.saveWithResult(state) == .partiallyPersisted(issues: [primaryIssue]))
+        #expect(mirror.load() == state)
+        a.addFailure = nil
+        b.addFailure = errSecMissingEntitlement
+        #expect(store.saveWithResult(state) == .partiallyPersisted(issues: [mirrorIssue]))
+        #expect(primary.load() == state)
+        b.addFailure = nil
+        #expect(primary.saveWithResult(state) == .persisted)
+        #expect(store.saveWithResult(state) == .persisted)
+        #expect(store.loadWithStatus() == AppLockStoreLoadResult(state: state, isConverged: true, convergenceIssues: []))
+
+        // Diverged destinations report which destination requires convergence.
+        mirror.clear()
+        let mirrorDiverged = store.loadWithStatus()
+        #expect(mirrorDiverged.state == state)
+        #expect(!mirrorDiverged.isConverged)
+        #expect(mirrorDiverged.convergenceIssues.count == 1)
+        if case .sharedMirrorWriteFailed = mirrorDiverged.convergenceIssues.first {} else {
+            Issue.record("Expected sharedMirrorWriteFailed, got \(mirrorDiverged.convergenceIssues)")
+        }
+
+        #expect(store.saveWithResult(state) == .persisted)
+        primary.clear()
+        let primaryDiverged = store.loadWithStatus()
+        #expect(primaryDiverged.state == state)
+        #expect(!primaryDiverged.isConverged)
+        #expect(primaryDiverged.convergenceIssues.count == 1)
+        if case .primaryWriteFailed = primaryDiverged.convergenceIssues.first {} else {
+            Issue.record("Expected primaryWriteFailed, got \(primaryDiverged.convergenceIssues)")
+        }
     }
 }

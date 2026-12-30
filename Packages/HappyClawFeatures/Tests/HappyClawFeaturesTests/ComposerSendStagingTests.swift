@@ -136,6 +136,7 @@ struct ComposerSendStagingTests {
         let store = session.store
         store.serverURLString = url.absoluteString
         store.activateIdentity(serverURL: url.absoluteString, username: creds.username)
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "u1", username: "alice"))
         store.apiClient = store.makeAPIClient(baseURL: url, sessionToken: creds.sessionToken)
         store.connectionState = .connected(demo: false)
         store.workspaces = [WorkspaceGroup(jid: "web:ios", name: "Home", folder: "main", isHome: true, isMyHome: true)]
@@ -408,6 +409,7 @@ struct ComposerSendStagingTests {
                 username: "alice"
             )
             relaunchedSession.store.activateIdentity(serverURL: h.store.serverURLString, username: "alice")
+            relaunchedSession.store.reconcileAuthenticatedAccountUser(UserPublic(id: "u1", username: "alice"))
             let relaunchedScene = relaunchedEnv.makeSceneSession()
             await relaunchedScene.selectSession(workspaceJid: "web:ios", sessionId: "s1", loadContent: false)
             relaunchedSession.store.syncWithCloudNow(showFeedback: false)
@@ -416,7 +418,8 @@ struct ComposerSendStagingTests {
 
             // Remote update from another device refreshes SceneSession.composerText on syncWithCloudNow.
             let remoteUpdated = CloudSyncSnapshot(
-                drafts: [scopedKey: SyncedDraft(text: "来自另一台设备的云草稿", updatedAt: clock.value.timeIntervalSince1970 + 100)]
+                drafts: [scopedKey: SyncedDraft(text: "来自另一台设备的云草稿", updatedAt: clock.value.timeIntervalSince1970 + 100)],
+                draftOwnerUserIds: [scopedKey: "u1"]
             )
             _ = CloudSyncEngine(store: cloud).saveSnapshot(remoteUpdated, now: clock.value.timeIntervalSince1970 + 100)
             relaunchedSession.store.syncWithCloudNow(showFeedback: false)
@@ -693,6 +696,7 @@ struct ComposerSendStagingTests {
             // 5. editPendingMessage when discard's outbox persist fails leaves pending entry intact and does not pollute composer.
             //    Include a second pending entry so `persistPendingOutbox()` must write `outbox.json` (which fails on a directory).
             nextSession.store.activateIdentity(serverURL: "https://other.example.com", username: "bob")
+            nextSession.store.reconcileAuthenticatedAccountUser(UserPublic(id: "u2", username: "bob"))
             let bobKey = try #require(rebindScene.activeSessionKey)
             let bobDir = try #require(nextSession.store.outboxDirectory)
             let failedItem = PendingOutgoingMessage(
@@ -854,7 +858,7 @@ struct ComposerSendStagingTests {
                 timestamp: "2026-12-06T00:00:00Z", createdAt: clock.value, isSending: false,
                 draftText: "hello", draftUpdatedAt: nil, originWindow: nil, draftClearedOnPersist: true
             )
-            HCMessageOutboxStore.saveSync([persistedFlagItem], in: h.store.outboxDirectory)
+            HCMessageOutboxStore.saveSync([persistedFlagItem], in: h.store.outboxDirectory, ownerUserId: "u1")
             h.store.loadPersistedOutbox()
             #expect(h.store.pendingOutgoing[persistedFlagItem.id]?.draftClearedOnPersist == true)
             h.store.acknowledgePendingMessage(persistedFlagItem.id)
@@ -1058,13 +1062,20 @@ struct ComposerSendStagingTests {
                 timestamp: "2026-12-06T00:00:00Z", createdAt: clock.value, isSending: false,
                 draftText: "hello", draftUpdatedAt: nil, originWindow: nil, draftClearedOnPersist: true
             )
-            try await localStore.writer.enqueueOutbox(pending.asLocalOutboxEntry())
-            try await localStore.writer.updateOutboxStatus(clientMessageId: pending.id, error: "offline", autoRetryCount: 1, canAutoRetry: true)
+            let router = EventRouter()
+            await router.attach(localStore: localStore)
+            try await router.commitOutboxUpsert(pending.asLocalOutboxEntry())
+            router.enqueueOutboxStatusUpdate(clientMessageId: pending.id, error: "offline", autoRetryCount: 1, canAutoRetry: true)
+            await router.drainPendingWrites()
+            router.resetForAccountUserChange(temporaryStore: nil)
             try await localStore.close()
 
             let reopenedStore = try LocalStore.open(account: accountKey, rootDirectory: sqliteRoot, now: clock.value)
             let restoredEntry = try #require(try await reopenedStore.reader.fetchOutbox().first { $0.clientMessageId == pending.id })
             #expect(restoredEntry.draftClearedOnPersist == true)
+            #expect(restoredEntry.error == "offline")
+            #expect(restoredEntry.autoRetryCount == 1)
+            #expect(restoredEntry.canAutoRetry == true)
             let restoredPending = restoredEntry.asPendingOutgoingMessage(now: clock.value)
             #expect(restoredPending.draftClearedOnPersist == true)
             h.store.draftsBySessionKey[s1Scoped] = SyncedDraft(text: "hello", updatedAt: clock.value.timeIntervalSince1970 - 100)

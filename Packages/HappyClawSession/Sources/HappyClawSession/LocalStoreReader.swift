@@ -153,6 +153,27 @@ public final class LocalStoreReader: Sendable {
         }
     }
 
+    public func fetchAccountUserId() async throws -> String? {
+        try await databaseReader.read { db in
+            try Self.metaValue(for: .accountUserId, in: db)
+        }
+    }
+
+    /// Only an empty account store may acquire an initial owner.
+    public func hasAccountContents() async throws -> Bool {
+        try await databaseReader.read { db in
+            try Bool.fetchOne(db, sql: """
+                SELECT EXISTS(SELECT 1 FROM outbox)
+                    OR EXISTS(SELECT 1 FROM messages)
+                    OR EXISTS(SELECT 1 FROM sessions)
+                    OR EXISTS(SELECT 1 FROM coverage)
+                    OR EXISTS(SELECT 1 FROM read_anchors)
+                    OR EXISTS(SELECT 1 FROM meta WHERE key IN
+                        ('workspaces_snapshot', 'ws_cursor', 'ws_stream_id', 'last_selected_session_key'))
+                """) ?? false
+        }
+    }
+
     public func hasCompletedLegacyCacheImport() async throws -> Bool {
         try await databaseReader.read { db in
             try Self.metaValue(for: .hcStateCacheImportedAt, in: db) != nil
@@ -239,7 +260,7 @@ public final class LocalStoreReader: Sendable {
                 }
             }
 
-            return LocalEventWriteBatch(
+            var snapshot = LocalEventWriteBatch(
                 upsertedSessions: sessions,
                 workspacesSnapshotUpdate: workspaces,
                 messageBatches: messageBatches,
@@ -248,6 +269,8 @@ public final class LocalStoreReader: Sendable {
                 cursorUpdate: cursorUpdate,
                 lastSelectedSessionKeyUpdate: selectionUpdate
             )
+            snapshot.cutoverAccountUserId = try Self.metaValue(for: .accountUserId, in: db)
+            return snapshot
         }
     }
 

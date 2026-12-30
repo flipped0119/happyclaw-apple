@@ -287,6 +287,8 @@ struct AccountAndSceneSessionTests {
         )
         let subtreeA1 = env.rootSubtreeID
         sessionA1.store.activateIdentity(serverURL: "https://a.example", username: "alice")
+        sessionA1.store.reconcileAuthenticatedAccountUser(UserPublic(id: "u-a", username: "alice"))
+        await sessionA1.store.ownership.verification?.value
         sessionA1.store.rememberReadAnchor("msg-a1", for: "web:home#agent:s1")
         let pendingA = PendingOutgoingMessage(
             id: "outbox-a1",
@@ -320,6 +322,8 @@ struct AccountAndSceneSessionTests {
 
         // 3. Expire B (.expired): credentials cleared, B's LocalStore directory and outbox preserved.
         sessionB.store.activateIdentity(serverURL: "https://b.example", username: "bob")
+        sessionB.store.reconcileAuthenticatedAccountUser(UserPublic(id: "u-b", username: "bob"))
+        await sessionB.store.ownership.verification?.value
         let pendingB = PendingOutgoingMessage(
             id: "outbox-b1",
             sessionKey: "web:home#agent:s1",
@@ -352,7 +356,8 @@ struct AccountAndSceneSessionTests {
         )
         let subtreeA2 = env.rootSubtreeID
         sessionA2.store.activateIdentity(serverURL: "https://a.example", username: "alice")
-        sessionA2.store.loadPersistedOutbox()
+        sessionA2.store.reconcileAuthenticatedAccountUser(UserPublic(id: "u-a", username: "alice"))
+        await sessionA2.store.ownership.verification?.value
 
         #expect(sessionA2.id != sessionA1.id)
         #expect(sessionA2.id != sessionB.id)
@@ -715,13 +720,17 @@ struct AccountAndSceneSessionTests {
         // Case 1: pending outbox blocks non-forced sign-out deletion -> warning diagnostic recorded.
         let account1 = try AccountIdentityKey(serverURL: "https://diag1.example", userId: "alice")
         let localStore1 = try LocalStore.open(account: account1, rootDirectory: tempRoot)
-        try await localStore1.writer.enqueueOutbox(LocalOutboxEntry(
+        let router = EventRouter()
+        await router.attach(localStore: localStore1)
+        try await router.commitOutboxUpsert(LocalOutboxEntry(
             clientMessageId: "cm1",
             sessionKey: "web:w1#agent:s1",
             content: "unsent",
             mode: .queue,
             timestamp: "2026-12-09T00:00:00Z"
         ))
+        await router.drainPendingWrites()
+        router.resetForAccountUserChange(temporaryStore: nil)
 
         let (env, defaults, suite) = try makeEnvironment(tempRoot: tempRoot)
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -813,9 +822,10 @@ struct AccountAndSceneSessionTests {
             baseURL: URL(string: "https://real.example")!,
             sessionToken: "tok-real"
         )
-        realSession.store.currentUser = UserPublic(id: "u-real", username: "alice", displayName: "Alice", role: "admin")
         realSession.store.connectionState = .connected(demo: false)
         realSession.store.activateIdentity(serverURL: "https://real.example", username: "alice")
+        realSession.store.reconcileAuthenticatedAccountUser(UserPublic(id: "u-real", username: "alice", displayName: "Alice", role: "admin"))
+        await realSession.store.ownership.verification?.value
         realSession.store.registeredAPNsToken = "aabbccdd00112233"
         realSession.store.rememberReadAnchor("msg-real-1", for: "web:home#agent:s1")
 
@@ -887,9 +897,9 @@ struct AccountAndSceneSessionTests {
             baseURL: URL(string: "https://solo.example")!,
             sessionToken: "tok-solo"
         )
-        standaloneStore.currentUser = UserPublic(id: "u-bob", username: "bob", displayName: "Bob", role: "member")
         standaloneStore.connectionState = .connected(demo: false)
         standaloneStore.activateIdentity(serverURL: "https://solo.example", username: "bob")
+        standaloneStore.reconcileAuthenticatedAccountUser(UserPublic(id: "u-bob", username: "bob", displayName: "Bob", role: "member"))
         standaloneStore.registeredAPNsToken = "ffeeddcc99887766"
         let soloPending = PendingOutgoingMessage(
             id: "outbox-solo-1",
@@ -1195,7 +1205,7 @@ struct AccountAndSceneSessionTests {
             sessionToken: "tok-draft"
         )
         session.store.activateIdentity(serverURL: "https://draft.example", username: "alice")
-        session.store.currentUser = UserPublic(id: "u1", username: "alice", displayName: "Alice", role: "admin")
+        session.store.reconcileAuthenticatedAccountUser(UserPublic(id: "u1", username: "alice", displayName: "Alice", role: "admin"))
         session.store.connectionState = .connected(demo: false)
         session.store.workspaces = [
             WorkspaceGroup(jid: "web:ws-empty", name: "Empty WS", folder: "empty"),
@@ -2253,6 +2263,7 @@ struct AccountAndSceneSessionTests {
         store.reconcileAuthenticatedAccountUser(
             UserPublic(id: "u1", username: "alice", displayName: "Alice 1", role: "admin")
         )
+        await store.ownership.verification?.value
 
         try await session.activeEventRouter.commitOutboxUpsert(
             LocalOutboxEntry(
