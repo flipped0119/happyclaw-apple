@@ -1,8 +1,10 @@
 # Production file (relative to repository root) and owning issue.
 # Independent of the exact State/ inventory in state-owners.txt.
 Packages/HappyClawFeatures/Sources/HappyClawFeatures/Services/HCSharedAppData+LifecycleObservers.swift	#82
+Packages/HappyClawFeatures/Sources/HappyClawFeatures/Session/AccountOwnershipGuard.swift	#363
 Packages/HappyClawFeatures/Sources/HappyClawFeatures/Session/AccountSession+LocalStoreAndRouting.swift	#82
 Packages/HappyClawFeatures/Sources/HappyClawFeatures/Session/AccountSession+Teardown.swift	#82
+Packages/HappyClawFeatures/Sources/HappyClawFeatures/Session/OwnedCloudDrafts.swift	#363
 Packages/HappyClawFeatures/Sources/HappyClawFeatures/Session/SceneSession+Actions.swift	#83
 Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/AppResumeController.swift	#80
 Packages/HappyClawFeatures/Sources/HappyClawFeatures/State/ChatRunAdoption.swift	#91
