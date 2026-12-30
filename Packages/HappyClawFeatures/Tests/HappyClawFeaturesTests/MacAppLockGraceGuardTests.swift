@@ -8,11 +8,11 @@ import Testing
 
 enum GraceInterruptReply: CaseIterable, Sendable { case interrupted, idle, failure }
 
-private final class GraceURLProtocol: URLProtocol, @unchecked Sendable {
+private final class GraceHTTPTransport: HTTPTransport, @unchecked Sendable {
     struct PendingWrite: @unchecked Sendable {
         let method: String?
         let path: String?
-        let respond: () -> Void
+        let respond: @Sendable () -> Void
     }
 
     enum Fixture: Sendable { case standard, paged, savedSession, pinSuccess, pinFailure, modelFailure }
@@ -23,16 +23,11 @@ private final class GraceURLProtocol: URLProtocol, @unchecked Sendable {
     static let interruptReply = OSAllocatedUnfairLock(initialState: GraceInterruptReply.interrupted)
     static var paths: [String] { requests.withLock { $0 } }
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
-
-    override func startLoading() {
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         Self.requests.withLock { $0.append(request.url?.path ?? "") }
         // The saved-selection test pauses the backfill, not the initial workspace list.
         if request.url?.lastPathComponent == "groups", Self.fixture.withLock({ $0 == .savedSession }) {
-            respond()
-            return
+            return try Self.buildResponse(for: request)
         }
         let queue = request.httpMethod == "GET" ? Self.pendingRead : Self.pendingWrite
         let gate = queue.withLock { pending in
@@ -40,14 +35,20 @@ private final class GraceURLProtocol: URLProtocol, @unchecked Sendable {
             return pending
         }
         if let gate {
-            let pending = PendingWrite(method: request.httpMethod, path: request.url?.path, respond: { self.respond() })
+            let release = AsyncStream<Void>.makeStream()
+            let pending = PendingWrite(
+                method: request.httpMethod,
+                path: request.url?.path,
+                respond: { release.continuation.finish() }
+            )
             gate.yield(pending)
-            return
+            for await _ in release.stream {}
+            try Task.checkCancellation()
         }
-        respond()
+        return try Self.buildResponse(for: request)
     }
 
-    func respond() {
+    private static func buildResponse(for request: URLRequest) throws -> (Data, HTTPURLResponse) {
         let reply = Self.interruptReply.withLock { $0 }
         let fixture = Self.fixture.withLock { $0 }
         let failed = (request.url?.lastPathComponent == "interrupt" && reply == .failure)
@@ -57,8 +58,7 @@ private final class GraceURLProtocol: URLProtocol, @unchecked Sendable {
         guard let url = request.url,
               let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
                                              headerFields: ["Content-Type": "application/json"]) else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
-            return
+            throw URLError(.badURL)
         }
         let body: String
         switch url.lastPathComponent {
@@ -86,9 +86,7 @@ private final class GraceURLProtocol: URLProtocol, @unchecked Sendable {
         case "sessions", "agents": body = #"{"sessions":[{"id":"created","name":"Created"}]}"#
         default: body = #"{"files":[]}"#
         }
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        return (Data(body.utf8), response)
     }
 }
 
@@ -98,16 +96,18 @@ struct MacAppLockGraceGuardTests {
     private func withMenu(
         _ test: @MainActor (AppStore, AppLockCoordinator, MacMenuBarActionController, (Int) -> Void) async throws -> Void
     ) async throws {
-        GraceURLProtocol.requests.withLock { $0.removeAll() }
-        defer { GraceURLProtocol.fixture.withLock { $0 = .standard } }
+        GraceHTTPTransport.requests.withLock { $0.removeAll() }
+        defer {
+            GraceHTTPTransport.fixture.withLock { $0 = .standard }
+            GraceHTTPTransport.pendingRead.withLock { $0 = nil }
+            GraceHTTPTransport.pendingWrite.withLock { $0 = nil }
+            GraceHTTPTransport.interruptReply.withLock { $0 = .interrupted }
+        }
         let defaults = try #require(TestDefaults.suite(named: "menu-lock-\(UUID())"))
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [GraceURLProtocol.self]
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
+        let transport = GraceHTTPTransport()
         let store = AppStore(
             keychain: InMemoryCredentialStore(), userDefaults: defaults, cloudStore: InMemoryKeyValueCloudStore(),
-            urlSession: session, autoRestore: false, enableWebSocket: false, persistsSessionState: false
+            httpTransport: transport, autoRestore: false, enableWebSocket: false, persistsSessionState: false
         )
         store.connectionState = .connected(demo: false)
         store.apiClient = store.makeAPIClient(baseURL: try #require(URL(string: "https://menu.example.com")),
@@ -145,10 +145,10 @@ struct MacAppLockGraceGuardTests {
     /// without making a request, so a regression fails the assertion instead of hanging.
     private func withSuspendedResponse<Value: Sendable>(
         read: Bool, start: @MainActor () -> Task<Value, Never>,
-        beforeResponse: @MainActor (GraceURLProtocol.PendingWrite) -> Void
+        beforeResponse: @MainActor (GraceHTTPTransport.PendingWrite) -> Void
     ) async -> Value {
-        let gate = AsyncStream<GraceURLProtocol.PendingWrite>.makeStream()
-        let queue = read ? GraceURLProtocol.pendingRead : GraceURLProtocol.pendingWrite
+        let gate = AsyncStream<GraceHTTPTransport.PendingWrite>.makeStream()
+        let queue = read ? GraceHTTPTransport.pendingRead : GraceHTTPTransport.pendingWrite
         queue.withLock { $0 = gate.continuation }
         defer { queue.withLock { $0 = nil } }
         let task = start()
@@ -170,7 +170,7 @@ struct MacAppLockGraceGuardTests {
 
     @Test func externalPagingStopsBeforeSecondRequest() async throws {
         try await withMenu { store, lock, _, advance in
-            GraceURLProtocol.fixture.withLock { $0 = .paged }
+            GraceHTTPTransport.fixture.withLock { $0 = .paged }
             await withSuspendedResponse(read: true) {
                 WindowCommandActionDispatcher.runAsync(store: store) {
                     await store.refreshSessions(workspaceJid: "home")
@@ -180,13 +180,13 @@ struct MacAppLockGraceGuardTests {
                 advance(60)
             }
             #expect(lock.isLocked)
-            #expect(GraceURLProtocol.paths == ["/api/groups/home/agents"])
+            #expect(GraceHTTPTransport.paths == ["/api/groups/home/agents"])
             #expect(store.sessionsByWorkspace["home"] == nil)
             #expect(store.chatError == nil)
 
             // Same first page requires a second request for ordinary background sync.
             await store.refreshSessions(workspaceJid: "home")
-            #expect(GraceURLProtocol.paths.count == 3)
+            #expect(GraceHTTPTransport.paths.count == 3)
             #expect(store.sessionsByWorkspace["home"]?.count == 2)
         }
     }
@@ -194,7 +194,7 @@ struct MacAppLockGraceGuardTests {
     @Test(arguments: [true, false])
     func savedSessionBackfillStopsBeforeSelectionAndHydration(windowed: Bool) async throws {
         try await withMenu { standalone, lock, _, advance in
-            GraceURLProtocol.fixture.withLock { $0 = .savedSession }
+            GraceHTTPTransport.fixture.withLock { $0 = .savedSession }
             let defaults = standalone.userDefaults
             defaults.set(false, forKey: AppStore.iCloudSyncEnabledKey)
             let environment = AppEnvironment(
@@ -239,13 +239,13 @@ struct MacAppLockGraceGuardTests {
             #expect(defaults.string(forKey: workspaceKey) == "home")
             #expect(defaults.string(forKey: sessionKey) == "saved")
             #expect(store.sessionsByWorkspace["home"]?.map(\.id) == ["first"])
-            #expect(GraceURLProtocol.paths == ["/api/groups", "/api/groups/home/agents"])
+            #expect(GraceHTTPTransport.paths == ["/api/groups", "/api/groups/home/agents"])
         }
     }
 
     @Test func lockedModelResponseDoesNotLaunchWorkspaceFallback() async throws {
         try await withMenu { store, lock, _, advance in
-            GraceURLProtocol.fixture.withLock { $0 = .modelFailure }
+            GraceHTTPTransport.fixture.withLock { $0 = .modelFailure }
             await withSuspendedResponse(read: true) {
                 WindowCommandActionDispatcher.runAsync(store: store) {
                     await store.loadActiveModelSelection(force: true, workspaceJid: "home", sessionId: "running")
@@ -256,14 +256,14 @@ struct MacAppLockGraceGuardTests {
             }
             #expect(lock.isLocked)
             #expect(store.modelSelectionError == nil)
-            #expect(GraceURLProtocol.paths == ["/api/groups/home/model-selection"])
+            #expect(GraceHTTPTransport.paths == ["/api/groups/home/model-selection"])
         }
     }
 
     @Test(arguments: [true, false])
     func lockedPinCompletionSuppressesUIAndOnlyRollsBackFailure(fails: Bool) async throws {
         try await withMenu { store, lock, _, advance in
-            GraceURLProtocol.fixture.withLock { $0 = fails ? .pinFailure : .pinSuccess }
+            GraceHTTPTransport.fixture.withLock { $0 = fails ? .pinFailure : .pinSuccess }
             let session = SessionInfo(id: "running", name: "Private title", createdAt: "2026-01-01T00:00:00Z")
             let key = SessionAddress.runtimeJid(workspaceJid: "home", sessionId: session.id)
             store.sessionsByWorkspace["home"] = [session]
@@ -282,7 +282,7 @@ struct MacAppLockGraceGuardTests {
             #expect(lock.isLocked)
             #expect(store.platformToast == nil)
             #expect(store.chatError == nil)
-            #expect(GraceURLProtocol.paths.count == 1)
+            #expect(GraceHTTPTransport.paths.count == 1)
             if fails {
                 #expect(store.sessionsByWorkspace["home"]?.first?.isPinned == false)
                 #expect(store.pinnedSessionsByKey[key]?.pinned == false)
@@ -305,7 +305,7 @@ struct MacAppLockGraceGuardTests {
             #expect(store.pinnedSessionsByKey.isEmpty)
             #expect(store.chatError == nil)
             #expect(store.platformToast == nil)
-            #expect(GraceURLProtocol.paths.isEmpty)
+            #expect(GraceHTTPTransport.paths.isEmpty)
         }
     }
 
@@ -319,8 +319,8 @@ struct MacAppLockGraceGuardTests {
             store.reducerBySessionKey[key] = reducer
             store.runnerStates[key] = "running"
             store.chatError = "unchanged"
-            GraceURLProtocol.interruptReply.withLock { $0 = reply }
-            defer { GraceURLProtocol.interruptReply.withLock { $0 = .interrupted } }
+            GraceHTTPTransport.interruptReply.withLock { $0 = reply }
+            defer { GraceHTTPTransport.interruptReply.withLock { $0 = .interrupted } }
             let interrupted = await withSuspendedResponse(read: false) {
                 Task { await store.interruptSession(workspaceJid: "home", sessionId: "running") }
             } beforeResponse: { pending in
@@ -336,7 +336,7 @@ struct MacAppLockGraceGuardTests {
             #expect(store.reducerBySessionKey[key] == reducer)
             #expect(store.chatError == "unchanged")
             #expect(store.platformToast == nil)
-            #expect(GraceURLProtocol.paths.count == 1)
+            #expect(GraceHTTPTransport.paths.count == 1)
         }
     }
 
@@ -358,7 +358,7 @@ struct MacAppLockGraceGuardTests {
             #expect(store.interruptFallbackTasks[key] == nil)
             #expect(store.reducerBySessionKey[key] == reducer)
             #expect(store.messagesBySessionKey[key] == nil)
-            #expect(GraceURLProtocol.paths.isEmpty)
+            #expect(GraceHTTPTransport.paths.isEmpty)
         }
     }
 
@@ -377,7 +377,7 @@ struct MacAppLockGraceGuardTests {
             }
             #expect(store.hasMoreMessagesBySessionKey[key] == true)
             #expect(!store.stoppingSessionKeys.contains(key))
-            #expect(GraceURLProtocol.paths.count == 1)
+            #expect(GraceHTTPTransport.paths.count == 1)
         }
     }
 
@@ -400,7 +400,7 @@ struct MacAppLockGraceGuardTests {
             #expect(store.selectedSessionId == "running")
             #expect(store.chatError == "unchanged")
             #expect(!store.isLoadingSessions)
-            #expect(GraceURLProtocol.paths == ["/api/groups"])
+            #expect(GraceHTTPTransport.paths == ["/api/groups"])
         }
     }
 
@@ -427,7 +427,7 @@ struct MacAppLockGraceGuardTests {
             WindowCommandActionDispatcher.runSync(store: store) { store.selectedTab = .agents }
             #expect(lock.isLocked)
             #expect(store.selectedTab == .chat)
-            #expect(GraceURLProtocol.paths.isEmpty)
+            #expect(GraceHTTPTransport.paths.isEmpty)
         }
     }
 
@@ -442,7 +442,7 @@ struct MacAppLockGraceGuardTests {
             await task.value
             #expect(lock.isLocked)
             #expect(store.selectedTab == .chat)
-            #expect(GraceURLProtocol.paths.isEmpty)
+            #expect(GraceHTTPTransport.paths.isEmpty)
         }
     }
 
@@ -462,7 +462,7 @@ struct MacAppLockGraceGuardTests {
             }
             await command.value
             #expect(!lock.isLocked)
-            #expect(GraceURLProtocol.paths.contains("/api/groups"))
+            #expect(GraceHTTPTransport.paths.contains("/api/groups"))
             #expect(!AppLockActionGate.enforcesExternalContinuationLock)
         }
     }
@@ -502,7 +502,7 @@ struct MacAppLockGraceGuardTests {
             #expect(store.selectedSessionId == "running")
             #expect(!store.isSessionStopping(workspaceJid: "home", sessionId: "running"))
             #expect(!store.isCreatingSession)
-            #expect(GraceURLProtocol.paths.isEmpty)
+            #expect(GraceHTTPTransport.paths.isEmpty)
         }
     }
 
@@ -526,7 +526,7 @@ struct MacAppLockGraceGuardTests {
             #expect(store.chatError == "unchanged")
             #expect(!store.isCreatingSession)
             #expect(!store.isSessionStopping(workspaceJid: "home", sessionId: "running"))
-            #expect(GraceURLProtocol.paths.isEmpty)
+            #expect(GraceHTTPTransport.paths.isEmpty)
         }
     }
 
@@ -536,10 +536,10 @@ struct MacAppLockGraceGuardTests {
     func lockDuringWriteBlocksSelectionAndFollowUps(_ mutation: Mutation) async throws {
         try await withMenu { store, lock, _, _ in
             store.composerText = "unsent draft"
-            let gate = AsyncStream<GraceURLProtocol.PendingWrite>.makeStream()
-            GraceURLProtocol.pendingWrite.withLock { $0 = gate.continuation }
+            let gate = AsyncStream<GraceHTTPTransport.PendingWrite>.makeStream()
+            GraceHTTPTransport.pendingWrite.withLock { $0 = gate.continuation }
             defer {
-                GraceURLProtocol.pendingWrite.withLock { $0 = nil }
+                GraceHTTPTransport.pendingWrite.withLock { $0 = nil }
                 gate.continuation.finish()
             }
             let write = Task<SessionInfo?, Never> { @MainActor in
@@ -553,7 +553,7 @@ struct MacAppLockGraceGuardTests {
                 return nil
             }
             for await pending in gate.stream {
-                GraceURLProtocol.pendingWrite.withLock { $0 = nil }
+                GraceHTTPTransport.pendingWrite.withLock { $0 = nil }
                 if case .create = mutation {
                     #expect(pending.method == "POST")
                     #expect(pending.path == "/api/groups/home/sessions")
@@ -570,7 +570,7 @@ struct MacAppLockGraceGuardTests {
             #expect(store.selectedSessionId == "running")
             #expect(store.composerText == "unsent draft")
             #expect(!store.isCreatingSession)
-            #expect(GraceURLProtocol.paths.count == 1)
+            #expect(GraceHTTPTransport.paths.count == 1)
         }
     }
 
@@ -595,8 +595,8 @@ struct MacAppLockGraceGuardTests {
             let direct = await store.createSession(in: "home")
             #expect(direct?.id == "created")
             await menu.perform(.refresh) { opens += 1 }
-            #expect(GraceURLProtocol.paths.contains("/api/groups"))
-            #expect(GraceURLProtocol.paths.filter { $0.hasSuffix("/interrupt") }.count == 2)
+            #expect(GraceHTTPTransport.paths.contains("/api/groups"))
+            #expect(GraceHTTPTransport.paths.filter { $0.hasSuffix("/interrupt") }.count == 2)
             #expect(opens == 2)
             #expect(!lock.isLocked)
         }
