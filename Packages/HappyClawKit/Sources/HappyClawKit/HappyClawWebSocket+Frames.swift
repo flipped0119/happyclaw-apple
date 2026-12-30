@@ -196,11 +196,7 @@ extension HappyClawWebSocketClient {
             return .resumed(replayed: replayed, gap: gap)
 
         case "new_message":
-            guard let msgObj = json["message"],
-                  let msgData = try? JSONSerialization.data(withJSONObject: msgObj),
-                  let msg = try? JSONDecoder().decode(ChatMessage.self, from: msgData) else {
-                return nil
-            }
+            guard let msg = decode(json["message"], as: ChatMessage.self) else { return nil }
             let effectiveJid: String
             if chatJid.contains("#agent:") {
                 effectiveJid = chatJid
@@ -431,15 +427,7 @@ extension HappyClawWebSocketClient {
                 // Every element in a non-empty list failed decoding; preserve existing state.
                 return nil
             }
-            let transition: FollowUpTransition?
-            if let rawTransition = json["transition"],
-               !(rawTransition is NSNull),
-               let tData = try? JSONSerialization.data(withJSONObject: rawTransition),
-               let decodedTransition = try? JSONDecoder().decode(FollowUpTransition.self, from: tData) {
-                transition = decodedTransition
-            } else {
-                transition = nil
-            }
+            let transition = decode(json["transition"], as: FollowUpTransition.self)
             return .followUpUpdate(chatJid: chatJid, items: decoded.elements, transition: transition)
 
         case "run_started":
@@ -563,6 +551,7 @@ extension HappyClawWebSocketClient {
 
     private static func formatToolInput(_ value: Any?) -> String? {
         guard let object = value as? [String: Any],
+              JSONSerialization.isValidJSONObject(object),
               let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) else { return nil }
         return String(data: data, encoding: .utf8)
     }
