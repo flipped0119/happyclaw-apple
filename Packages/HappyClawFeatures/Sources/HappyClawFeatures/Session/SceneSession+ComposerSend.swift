@@ -26,13 +26,17 @@ extension SceneSession {
         defer { endDraftSubmission(token) }
 
         let backing = store
+        guard backing.maySubmitOutbox else { return false }
+        let identityGeneration = backing.ownership.identityGeneration
+        func ownsSubmission() -> Bool {
+            backing.admitsIdentity(identityGeneration) && backing.maySubmitOutbox
+        }
         voiceDictation.cancel()
-        let scope = backing.taskScope
         let submittedRawComposerText = overrideText == nil ? composerText : nil
         let submittedPastedBlocks = overrideText == nil ? composerPastedBlocks : []
         let submittedPastedBlockIds = Set(submittedPastedBlocks.map(\.id))
         defer {
-            if activeSessionKey != nil && !submittedPastedBlockIds.isEmpty {
+            if ownsSubmission(), activeSessionKey != nil && !submittedPastedBlockIds.isEmpty {
                 unkeyedPastedBlocks.removeAll { submittedPastedBlockIds.contains($0.id) }
             }
         }
@@ -113,12 +117,12 @@ extension SceneSession {
             let originWorkspace = selectedWorkspaceJid
             let originSession = selectedSessionId
             guard let created = await backing.createSession(in: resolvedWorkspaceJid) else {
-                guard scope.isActive else { return false }
+                guard ownsSubmission() else { return false }
                 let reason = backing.chatError ?? "无法自动创建新会话，请稍后重试"
                 backing.showToast("发送失败：\(reason)")
                 return false
             }
-            guard scope.isActive else { return false }
+            guard ownsSubmission() else { return false }
             if selectedWorkspaceJid == originWorkspace && selectedSessionId == originSession {
                 let livePastedBlocks = unkeyedPastedBlocks
                 let liveAttachments = composerAttachments
@@ -191,6 +195,7 @@ extension SceneSession {
                 isSwitchingSessionDraft = false
             }
             endDraftSubmission(token)
+            guard ownsSubmission() else { return false }
             return await backing.retryOutboxHead(existing)
         }
 
@@ -217,12 +222,13 @@ extension SceneSession {
         )
         let env = environment
         let originSceneID = id
+        guard ownsSubmission() else { return false }
         lastSubmittedClientMessageId = pending.id
         var didPersistToOutbox = false
         let sent = await backing.enqueueOutgoing(pending) { [weak self, weak backing] in
+            guard let backing, backing.admitsIdentity(identityGeneration), backing.maySubmitOutbox else { return }
             didPersistToOutbox = true
             self?.endDraftSubmission(token)
-            guard let backing, backing.taskScope.isActive else { return }
             let selfMatchesStore = self?.accountSession?.store === backing
             let draft = backing.draftsBySessionKey[backing.draftKey(key)]
             if selfMatchesStore, let self {
@@ -301,13 +307,14 @@ extension SceneSession {
                 backing.pushCloudSnapshotIfEnabled()
             }
         }
+        guard ownsSubmission() else { return false }
         // If staging/outbox persistence failed before `onPersisted` ran and the user already moved
         // to another session (or submitted an override prompt not in the composer), prepend the
         // unsent message into the target session's persisted draft so it is never lost (Alma PM-560).
         // When `overrideText == nil` and pasted blocks remain in `pastedBlocksBySessionKey[key]`,
         // recover only `submittedRawComposerText` so those pasted blocks are never duplicated inline.
         let shouldRecoverStagingFailure = (overrideText != nil) || (ownsTargetSessionDraft && activeSessionKey != key)
-        if !sent, !didPersistToOutbox, scope.isActive, backing.pendingOutgoing[pending.id] == nil,
+        if !sent, !didPersistToOutbox, backing.pendingOutgoing[pending.id] == nil,
            shouldRecoverStagingFailure {
             let recoveryDraftText: String? = {
                 if overrideText != nil { return pending.content }

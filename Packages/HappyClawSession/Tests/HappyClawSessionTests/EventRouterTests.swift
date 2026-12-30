@@ -490,6 +490,23 @@ struct EventRouterTests {
         #expect(try await store.reader.fetchGaps(sessionKey: key) == [LocalCoverageGap(fromSeq: 3, toSeq: 9)])
     }
 
+    @Test("Atomic cutover carries even a metadata-only owner and leaves absent ownership unset")
+    func cutoverAccountOwner() async throws {
+        let account = try AccountIdentityKey(serverURL: "https://claw.example", userId: "alice")
+        for owner: String? in ["server-id", nil] {
+            let memory = try LocalStore.openInMemory(account: account)
+            let target = try LocalStore.openInMemory(account: account)
+            defer {
+                try? memory.close()
+                try? target.close()
+            }
+            let router = EventRouter(localStore: memory)
+            try await router.commitAccountUserId(owner)
+            #expect(try await router.cutoverTemporaryInMemoryStore(memory, to: target))
+            #expect(try await target.reader.fetchAccountUserId() == owner)
+        }
+    }
+
     @Test("resetForAccountUserChange and cutoverTemporaryInMemoryStore migrate all tables and guard closed/stopped stores")
     func resetForAccountUserChangeAndAtomicCutoverMigrateAllTablesAndGuardClosedOrStoppedStores() async throws {
         #expect(!LocalEventWriteBatch().hasMutations)

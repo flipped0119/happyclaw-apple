@@ -178,7 +178,8 @@ struct TransportSyncTests {
     }
 
     @Test(arguments: [200, 404, 405]) func composer(status: Int) async throws {
-        try await withAccount(status: status) { _, scene, wire in
+        try await withAccount(status: status) { account, scene, wire in
+            account.store.reconcileAuthenticatedAccountUser(UserPublic(id: "u1", username: "alice"))
             scene.composerText = "hello"
             scene.composerAttachments = [.init(data: "QUFB", mimeType: "image/png", fileName: "a.png")]
             let sent = await scene.sendCurrentDraft()

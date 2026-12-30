@@ -490,6 +490,12 @@ extension SceneSession {
                 scene.clearSelectedSessionComposerState()
                 continue
             }
+            // The files browser uses the live selection. A nil session means workspace-level files.
+            if scene.showWorkspaceFilesSheet,
+               let currentWs = scene.selectedWorkspaceJid,
+               list.contains(where: { $0.jid == currentWs }) {
+                continue
+            }
             let canUpgradeEmpty = scene.selectedWorkspaceJid != nil
                 && scene.selectedSessionId == nil
                 && scene.newSessionWorkspaceJid == nil
@@ -699,7 +705,8 @@ extension SceneSession {
             savedWorkspaceJid: savedWs, savedSessionId: savedSid,
             sceneSelectedWorkspaceJid: selectedWorkspaceJid, sceneSelectedSessionId: selectedSessionId,
             sceneExpandedWorkspaces: expandedWorkspaces, hasProvisionalCacheSeed: hasProvisionalCacheSeed,
-            hasActiveNewSessionSheet: newSessionWorkspaceJid != nil, hasComposerDraftText: hasComposerDraft,
+            hasActiveNewSessionSheet: newSessionWorkspaceJid != nil,
+            hasActiveWorkspaceFilesSheet: showWorkspaceFilesSheet, hasComposerDraftText: hasComposerDraft,
             hasComposerAttachments: !composerAttachments.isEmpty || !composerPastedBlocks.isEmpty, selectedTab: selectedTab,
             chatInboxPresented: chatInboxPresented
         )

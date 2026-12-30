@@ -2,6 +2,7 @@ import AppIntents
 import HappyClawCore
 import HappyClawFeatures
 import HappyClawFeatureSupport
+import HappyClawSession
 
 @MainActor
 enum HappyClawIntentRouter {
@@ -12,6 +13,7 @@ enum HappyClawIntentRouter {
         send: Bool = false,
         appLock: AppLockCoordinator? = nil,
         environment explicitEnvironment: AppEnvironment? = nil,
+        expectedAccountID: AccountSessionID? = nil,
         trigger: HCSystemRouteTrigger? = nil
     ) async throws {
         let appLock = appLock ?? .shared
@@ -19,27 +21,12 @@ enum HappyClawIntentRouter {
         guard let environment = explicitEnvironment ?? AppEnvironment.active else {
             throw IntentFailure.unavailable
         }
-        // Cold launch restoration owns its AccountSession; wait for `.restoring` / `.authenticating`
-        // without creating a second login.
-        for _ in 0..<100 {
-            guard !appLock.effectiveIsLocked else { throw IntentFailure.appLocked }
-            if environment.currentSession?.state == .restoring {
-                try await Task.sleep(for: .milliseconds(100))
-            } else if case .authenticating = environment.activeStore.connectionState {
-                try await Task.sleep(for: .milliseconds(100))
-            } else {
-                break
-            }
-        }
-        guard !appLock.effectiveIsLocked else { throw IntentFailure.appLocked }
-        let resolvedTrigger = trigger ?? .trustedAppIntent(now: environment.now())
-        guard await environment.routeSystemActionForIntent(
-            route,
-            send: send,
-            appLock: appLock,
-            trigger: resolvedTrigger
-        ) else {
-            throw IntentFailure.unavailable
+        switch await environment.executeIntentRoute(
+            route, send: send, appLock: appLock, expectedAccountID: expectedAccountID, trigger: trigger
+        ) {
+        case .succeeded: return
+        case .appLocked: throw IntentFailure.appLocked
+        case .unavailable: throw IntentFailure.unavailable
         }
     }
 

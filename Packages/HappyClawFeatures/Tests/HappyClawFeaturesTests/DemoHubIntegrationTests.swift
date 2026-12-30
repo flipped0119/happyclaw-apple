@@ -261,7 +261,7 @@ struct DemoHubIntegrationTests {
         // Seed a real signed-in account with an unsent durable outbox message on disk.
         store.serverURLString = realCreds.serverURL
         store.activateIdentity(serverURL: realCreds.serverURL, username: realCreds.username)
-        store.currentUser = UserPublic(id: "u-alice", username: "alice")
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "u-alice", username: "alice"))
         store.connectionState = .connected(demo: false)
         let realOutboxDir = try #require(store.outboxDirectory)
         let realPending = PendingOutgoingMessage(

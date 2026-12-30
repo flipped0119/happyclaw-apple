@@ -140,7 +140,7 @@ final class HappyClawSceneRebuildUITests: XCTestCase {
 
     @MainActor
     private func launch(_ args: [String]) -> XCUIApplication {
-        let app = XCUIApplication()
+        let app = XCUIApplication.happyClaw()
         app.launchArguments = args
         app.launch()
         XCTAssertTrue(app.buttons["工作区文件与 Git 变更"].firstMatch.waitForExistence(timeout: 30), "Demo chat must render")

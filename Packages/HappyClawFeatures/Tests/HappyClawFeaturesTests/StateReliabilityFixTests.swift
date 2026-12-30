@@ -509,6 +509,7 @@ struct StateReliabilityFixTests {
             enableWebSocket: false
         )
         store.activateIdentity(serverURL: "https://claw.example.com", username: "alice")
+        store.reconcileAuthenticatedAccountUser(UserPublic(id: "u1", username: "alice"))
         let key = "web:home#agent:s1"
         let photo = OutgoingImageAttachment(id: "img-1", data: "QUFB", mimeType: "image/png", fileName: "shot.png")
         let ref = OutboxAttachmentRef(id: photo.id, type: photo.type, mimeType: photo.mimeType, fileName: photo.fileName, fileKey: "k-0")
