@@ -267,9 +267,12 @@ extension SceneSession {
     }
 
     private static func performSeedContentLoad(_ target: SeedContentLoadTarget, on store: AppStore) async {
+        let canContinue = AppLockActionGate.continuationCheck(for: store)
+        guard canContinue() else { return }
         if let sessionId = target.sessionId {
             if let account = store.accountSession, !account.isClosed {
                 account.taskScope.spawn { [weak account] in
+                    guard canContinue() else { return }
                     await account?.loadBackgroundTasksIfStale(
                         workspaceJid: target.workspaceJid,
                         sessionId: sessionId
@@ -322,19 +325,20 @@ extension SceneSession {
         loadedWorkspaceJids: Set<String>,
         hydratedSessionKeys: inout Set<String>
     ) async -> Bool {
+        let canContinue = AppLockActionGate.continuationCheck(for: store)
+        guard canContinue() else { return false }
+        let reconciled: Bool
         if let appEnvironment = store.appEnvironment {
-            return await reconcileAfterWorkspacesRefresh(
-                store: store,
-                appEnvironment: appEnvironment,
-                loadedWorkspaceJids: loadedWorkspaceJids,
-                hydratedSessionKeys: &hydratedSessionKeys
+            reconciled = await reconcileAfterWorkspacesRefresh(
+                store: store, appEnvironment: appEnvironment,
+                loadedWorkspaceJids: loadedWorkspaceJids, hydratedSessionKeys: &hydratedSessionKeys
+            )
+        } else {
+            reconciled = await reconcileStandaloneStoreAfterWorkspacesRefresh(
+                store: store, priorityJid: priorityJid, savedWs: savedWs
             )
         }
-        return await reconcileStandaloneStoreAfterWorkspacesRefresh(
-            store: store,
-            priorityJid: priorityJid,
-            savedWs: savedWs
-        )
+        return reconciled && canContinue()
     }
 
     private static func reconcileStandaloneStoreAfterWorkspacesRefresh(
@@ -342,53 +346,43 @@ extension SceneSession {
         priorityJid: String?,
         savedWs: String?
     ) async -> Bool {
-        let scope = store.taskScope
+        let canContinue = AppLockActionGate.continuationCheck(for: store)
+        guard canContinue() else { return false }
         let list = store.workspaces
         let savedSession = store.userDefaults.string(forKey: store.scopedDefaultsKey(AppStore.lastSessionDefaultsKey))
-        if store.selectedWorkspaceJid == nil {
+        let workspace: String
+        let candidate: String?
+        if let active = store.selectedWorkspaceJid {
+            workspace = list.contains(where: { $0.jid == active }) ? active : (list.first?.jid ?? active)
+            candidate = store.selectedSessionId ?? (savedWs == workspace ? savedSession : nil)
+        } else {
             if let savedWs, let savedSession, list.contains(where: { $0.jid == savedWs }) {
                 await store.ensureSessionLoaded(workspaceJid: savedWs, sessionId: savedSession)
-                guard scope.isActive else { return false }
-            }
-            if let savedWs,
-               list.contains(where: { $0.jid == savedWs }),
-               let savedSession,
-               store.sessionsByWorkspace[savedWs]?.contains(where: { $0.id == savedSession }) == true {
-                await store.selectSession(workspaceJid: savedWs, sessionId: savedSession)
-                guard scope.isActive else { return false }
-            } else if let targetWs = priorityJid ?? list.first?.jid {
-                store.selectedWorkspaceJid = targetWs
-                if let firstSession = store.sessionsByWorkspace[targetWs]?.first {
-                    await store.selectSession(workspaceJid: targetWs, sessionId: firstSession.id)
-                    guard scope.isActive else { return false }
-                } else {
-                    store.selectedSessionId = nil
-                    await store.loadActiveModelSelection(force: false)
-                    guard scope.isActive else { return false }
+                guard canContinue() else { return false }
+                if store.sessionsByWorkspace[savedWs]?.contains(where: { $0.id == savedSession }) == true {
+                    await store.selectSession(workspaceJid: savedWs, sessionId: savedSession)
+                    return canContinue()
                 }
             }
-        } else if let activeWs = store.selectedWorkspaceJid {
-            let resolvedWs = list.contains(where: { $0.jid == activeWs }) ? activeWs : (list.first?.jid ?? activeWs)
-            store.selectedWorkspaceJid = resolvedWs
-            let candidateSid = store.selectedSessionId ?? (savedWs == resolvedWs ? savedSession : nil)
-            if let candidateSid {
-                await store.ensureSessionLoaded(workspaceJid: resolvedWs, sessionId: candidateSid)
-                guard scope.isActive else { return false }
-            }
-            if let candidateSid,
-               store.sessionsByWorkspace[resolvedWs]?.contains(where: { $0.id == candidateSid }) == true {
-                await store.selectSession(workspaceJid: resolvedWs, sessionId: candidateSid)
-                guard scope.isActive else { return false }
-            } else if let firstSession = store.sessionsByWorkspace[resolvedWs]?.first {
-                await store.selectSession(workspaceJid: resolvedWs, sessionId: firstSession.id)
-                guard scope.isActive else { return false }
-            } else {
-                store.selectedSessionId = nil
-                await store.loadActiveModelSelection(force: false)
-                guard scope.isActive else { return false }
-            }
+            guard let target = priorityJid ?? list.first?.jid else { return true }
+            workspace = target
+            candidate = nil
         }
-        return true
+        if let candidate {
+            guard canContinue() else { return false }
+            await store.ensureSessionLoaded(workspaceJid: workspace, sessionId: candidate)
+        }
+        // Defer even the workspace assignment until any backfill has settled.
+        guard canContinue() else { return false }
+        store.selectedWorkspaceJid = workspace
+        let sessions = store.sessionsByWorkspace[workspace] ?? []
+        if let selected = sessions.first(where: { $0.id == candidate }) ?? sessions.first {
+            await store.selectSession(workspaceJid: workspace, sessionId: selected.id)
+        } else {
+            store.selectedSessionId = nil
+            await store.loadActiveModelSelection(force: false)
+        }
+        return canContinue()
     }
 
     static func reconcileAfterWorkspacesRefresh(
@@ -397,8 +391,8 @@ extension SceneSession {
         loadedWorkspaceJids: Set<String>,
         hydratedSessionKeys: inout Set<String>
     ) async -> Bool {
-        let scope = store.taskScope
-        guard scope.isActive else { return false }
+        let canContinue = AppLockActionGate.continuationCheck(for: store)
+        guard canContinue() else { return false }
         let accountSessionID = store.accountSession?.id
         let initialList = store.workspaces
         let initialScenes = appEnvironment.liveSceneSessions.filter {
@@ -433,12 +427,14 @@ extension SceneSession {
             }
         }
         for target in targetsToEnsure {
+            guard canContinue() else { return false }
             await store.ensureSessionLoaded(workspaceJid: target.ws, sessionId: target.sid)
-            guard scope.isActive else { return false }
+            guard canContinue() else { return false }
         }
 
         // Phase 1: Re-read live scenes and persisted defaults after suspension points, then apply all
         // window selection transitions synchronously on `@MainActor` with zero `await` inside the loop.
+        guard canContinue() else { return false }
         let list = store.workspaces
         let scenes = appEnvironment.liveSceneSessions.filter {
             accountSessionID != nil && $0.accountSession?.id == accountSessionID
@@ -483,6 +479,7 @@ extension SceneSession {
         }
 
         for scene in scenes {
+            guard canContinue() else { return false }
             if list.isEmpty {
                 scene.hasProvisionalCacheSeed = false
                 scene.selectedWorkspaceJid = nil
@@ -596,13 +593,15 @@ extension SceneSession {
         }
 
         // Phase 2: Hydrate session content concurrently for scenes still pinned to their target session.
+        guard canContinue() else { return false }
         let pendingLoads = orderedLoadKeys.compactMap { loadsByKey[$0] }
         for item in pendingLoads {
             hydratedSessionKeys.insert(item.target.key)
         }
         if !pendingLoads.isEmpty {
-            await withTaskGroup(of: Void.self) { group in
+            let completed = await withTaskGroup(of: Bool.self) { group -> Bool in
                 for item in pendingLoads {
+                    guard canContinue() else { group.cancelAll(); return false }
                     group.addTask {
                         await loadReconciledSceneContent(
                             item,
@@ -612,9 +611,14 @@ extension SceneSession {
                         )
                     }
                 }
+                for await loaded in group {
+                    guard loaded, canContinue() else { group.cancelAll(); return false }
+                }
+                return true
             }
+            guard completed else { return false }
         }
-        return scope.isActive
+        return canContinue()
     }
 
     private static func loadReconciledSceneContent(
@@ -622,16 +626,18 @@ extension SceneSession {
         accountSessionID: AccountSessionID?,
         appEnvironment: AppEnvironment,
         store: AppStore
-    ) async {
-        guard store.taskScope.isActive else { return }
+    ) async -> Bool {
+        let canContinue = AppLockActionGate.continuationCheck(for: store)
+        guard canContinue() else { return false }
         let stillSelectedInLiveScene = appEnvironment.liveSceneSessions.contains { candidate in
             item.sceneInstanceIDs.contains(candidate.instanceID)
                 && candidate.accountSession?.id == accountSessionID
                 && candidate.selectedWorkspaceJid == item.target.workspaceJid
                 && candidate.selectedSessionId == item.target.sessionId
         }
-        guard stillSelectedInLiveScene else { return }
+        guard stillSelectedInLiveScene else { return true }
         await performSeedContentLoad(item.target, on: store)
+        return canContinue()
     }
 
     private struct SeedContentLoadTarget: Sendable {

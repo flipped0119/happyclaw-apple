@@ -67,7 +67,9 @@ struct SystemIntegrationCoordinatorTests {
         #expect(store.pendingPairConfirmation == nil)
 
         // Run the direct drain on the same actor before yielding to the queued observer task.
-        lock.isLocked = false
+        await lock.unlock()
+        try #require(!lock.isLocked)
+        try #require(store.pendingLockedPairingLink == latest)
         await SystemIntegrationCoordinator.consumePendingAppLockActions(for: store, appLock: lock)
         #expect(store.pendingPairConfirmation?.link == latest)
         #expect(store.pendingLockedPairingLink == nil)

@@ -344,14 +344,46 @@ enum AppLockSecurityBridge {
         return registration
     }
 
+    // The observer closures alone retain this attachment. Removing their token
+    // drops the weak reference synchronously without ObjC autorelease-pool lag.
+    private final class Attachment {
+        weak var coordinator: AppLockCoordinator?
+        weak var store: AppStore?
+
+        init(store: AppStore, coordinator: AppLockCoordinator) {
+            self.store = store
+            self.coordinator = coordinator
+        }
+    }
+
+    private struct WeakAttachment {
+        weak var store: AppStore?
+        weak var attachment: Attachment?
+    }
+
+    private static var attachments: [ObjectIdentifier: WeakAttachment] = [:]
+
+    static func attachedCoordinator(for store: AppStore) -> AppLockCoordinator? {
+        let key = ObjectIdentifier(store)
+        guard let entry = attachments[key], entry.store === store,
+              let coordinator = entry.attachment?.coordinator else {
+            attachments.removeValue(forKey: key)
+            return nil
+        }
+        return coordinator
+    }
+
     @discardableResult
     static func attach(
         store: AppStore,
         appLock: AppLockCoordinator = .shared,
         extensionStoreProvider: @escaping @Sendable () -> (any CredentialStoring)? = { KeychainStore.extensionStore() }
     ) -> UUID {
-        observe(appLock, resolve: { [weak store] in store }, extensionStoreProvider: extensionStoreProvider,
-                publishSnapshot: { $0.publishSystemSnapshot(appLock: $1) })
+        attachments = attachments.filter { $0.value.store != nil && $0.value.attachment != nil }
+        let attachment = Attachment(store: store, coordinator: appLock)
+        attachments[ObjectIdentifier(store)] = WeakAttachment(store: store, attachment: attachment)
+        return observe(appLock, resolve: { attachment.store }, extensionStoreProvider: extensionStoreProvider,
+                       publishSnapshot: { $0.publishSystemSnapshot(appLock: $1) })
     }
 
     private static func observe(

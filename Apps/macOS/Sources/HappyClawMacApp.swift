@@ -111,6 +111,16 @@ private struct MacMenuBarContent: View {
 
     @FocusedValue(\.happyClawSceneSession) private var focusedScene
 
+    private func perform(_ action: MacMenuBarActionController.Action) {
+        let controller = MacMenuBarActionController(store: store, scene: focusedScene)
+        Task {
+            await controller.perform(action) {
+                NSApp.activate(ignoringOtherApps: true)
+                openWindow(id: "main")
+            }
+        }
+    }
+
     private var runningSessions: [(key: String, workspace: WorkspaceGroup, session: SessionInfo)] {
         store.runningSessions.map {
             (key: SessionAddress.runtimeJid(workspaceJid: $0.workspace.jid, sessionId: $0.session.id), workspace: $0.workspace, session: $0.session)
@@ -139,7 +149,7 @@ private struct MacMenuBarContent: View {
                         ForEach(runningSessions, id: \.key) { item in
                             let stopping = store.isSessionStopping(workspaceJid: item.workspace.jid, sessionId: item.session.id)
                             Button(stopping ? "正在停止：\(item.workspace.name) / \(item.session.name)" : "中断：\(item.workspace.name) / \(item.session.name)") {
-                                Task { _ = await store.interruptSession(workspaceJid: item.workspace.jid, sessionId: item.session.id) }
+                                perform(.interrupt(item.workspace.jid, item.session.id))
                             }
                             .disabled(stopping)
                         }
@@ -158,19 +168,7 @@ private struct MacMenuBarContent: View {
                 }
 
                 Button("在当前工作区新建对话") {
-                    NSApp.activate(ignoringOtherApps: true)
-                    openWindow(id: "main")
-                    if let wsJid = focusedScene?.selectedWorkspaceJid ?? store.selectedWorkspaceJid ?? store.workspaces.first?.jid {
-                        Task {
-                            if let created = await store.createSession(in: wsJid) {
-                                if let focusedScene {
-                                    await focusedScene.selectSession(workspaceJid: wsJid, sessionId: created.id, switchToChat: true, loadContent: false)
-                                } else {
-                                    store.openChatDetail()
-                                }
-                            }
-                        }
-                    }
+                    perform(.create)
                 }
                 .disabled(store.workspaces.isEmpty)
 
@@ -178,23 +176,7 @@ private struct MacMenuBarContent: View {
                     Menu("快速切换工作区") {
                         ForEach(store.workspaces.prefix(8)) { ws in
                             Button(ws.name) {
-                                NSApp.activate(ignoringOtherApps: true)
-                                openWindow(id: "main")
-                                if let first = store.sessionsByWorkspace[ws.jid]?.first {
-                                    Task {
-                                        _ = await environment.routeSystemAction(
-                                            .session(workspace: ws.jid, id: first.id),
-                                            send: false
-                                        )
-                                    }
-                                } else if let focusedScene {
-                                    focusedScene.selectedWorkspaceJid = ws.jid
-                                    focusedScene.selectedSessionId = nil
-                                    focusedScene.selectedTab = .chat
-                                } else {
-                                    store.selectedWorkspaceJid = ws.jid
-                                    store.selectedTab = .chat
-                                }
+                                perform(.switchWorkspace(ws.jid))
                             }
                         }
                     }
@@ -203,7 +185,7 @@ private struct MacMenuBarContent: View {
                 Divider()
 
                 Button("刷新连接与状态") {
-                    Task { await store.refreshWorkspaces() }
+                    perform(.refresh)
                 }
 
                 Button("退出 HappyClaw") {
