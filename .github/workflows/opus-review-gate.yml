@@ -81,7 +81,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          touched="$(git diff --name-only "$BASE"...refs/remotes/pr/head -- .github/workflows/opus-review-gate.yml ci/opus_review_gate.py)"
+          touched="$(git diff --name-only "$BASE"...refs/remotes/pr/head -- .github/workflows/opus-review-gate.yml ci/opus_review_gate.py .github/workflows/ios-ci.yml ci/check_baseline_monotonicity.py)"
           if [ -n "$touched" ]; then
-            echo "::warning::This PR edits the Opus review gate ($(echo $touched)); its green result is not trustworthy, read that change by hand before merging."
+            echo "::warning::This PR edits CI/review gate files ($(echo $touched)); read those changes by hand before merging."
           fi

@@ -696,6 +696,21 @@ class AuditRegressionTest
     kit_run = (ci.dig('jobs', 'kit-tests', 'steps') || []).map { |s| s['run'].to_s }.join("\n")
     assert_includes kit_run, 'ci/check_binary_symbols.sh" --xctest-dir'
   end
+
+  def test_baseline_monotonicity_gate_wired_in_ci
+    root = File.expand_path('..', __dir__)
+    assert(File.exist?(File.join(root, 'ci/check_baseline_monotonicity.py')), 'Missing ci/check_baseline_monotonicity.py')
+    ci = YAML.load_file(File.join(root, '.github/workflows/ios-ci.yml'))
+    steps = ci.dig('jobs', 'repo-checks', 'steps') || []
+    mono_step = steps.find { |s| s['run'].to_s.include?('ci/check_baseline_monotonicity.py') && s.dig('env', 'BASE_SHA').to_s.include?('pull_request.base.sha') }
+    assert(!mono_step.nil?, 'ios-ci.yml repo-checks must run check_baseline_monotonicity.py against pull_request.base.sha')
+    assert_includes mono_step['run'].to_s, 'git show "$BASE_SHA:ci/architecture-baseline.txt"'
+    assert_includes mono_step['run'].to_s, 'git show "$BASE_SHA:$checker"'
+
+    opus_gate = File.read(File.join(root, '.github/workflows/opus-review-gate.yml'))
+    assert_includes opus_gate, '.github/workflows/ios-ci.yml'
+    assert_includes opus_gate, 'ci/check_baseline_monotonicity.py'
+  end
 end
 
 runner = AuditRegressionTest.new

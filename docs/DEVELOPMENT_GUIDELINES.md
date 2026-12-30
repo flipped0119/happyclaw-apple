@@ -12,7 +12,9 @@
 - **HappyClawCore**：本地缓存、iCloud/Keychain 适配与纯策略（如 `ChatScrollPolicy`），不得依赖 SwiftUI，所有系统能力必须可注入 mock（如 `KeyValueCloudStoring`）。
 - **HappyClawDesignSystem**：视觉 Token、主题调色板、WCAG 对比度约束与 Liquid Glass 容器。
 - **HappyClawFeatures**：`AccountSession`、领域 Store、Shell 与 Feature 视图。业务逻辑放在领域 Store、屏幕模型或纯函数 helper 中以便单元测试，不把复杂状态变更埋在 View 闭包里；View 不直接调用 API 客户端。
-- **`AppStore` 已冻结**：只允许删减和转发到新的领域 Store，不允许新增成员；`ci/check_architecture_guards.sh` 按基线拦截增长。
+- **`AppStore` 已冻结**：只允许删减和转发到新的领域 Store，不允许新增成员。`ci/check_architecture_guards.sh` 分别限制 `AppStore*.swift`、其他文件的 `AppStore` 扩展、`HCSharedAppData` 声明及扩展的行数。在 `AppStore*.swift` 以外扩展任一类型时，文件及负责工单必须登记在 `ci/appstore-ext-owners.txt`，删除最后一个扩展时同步移除登记。
+- **平台与序列化边界**：HappyClawSession 和 HappyClawCore 禁用 UIKit/AppKit 的 `canImport` 条件。HappyClawKit 调用 `JSONSerialization.data(withJSONObject:)` 前须在相邻的 `guard` 或 `if` 中用 `isValidJSONObject` 校验同一对象。
+- **基线维护**：缩减后运行 `bash ci/check_architecture_guards.sh --tighten`。PR 使用目标提交的检查器核对基线，禁止提高上限、删除指标或新增超限文件和平台条件目录。新增指标须与 `--print` 实测值相同。
 - **`.xcodeproj` 不入库**：所有 Target、依赖、Entitlements、Build Settings 统一维护在 `project.yml`，由 XcodeGen 生成。
 
 ---
@@ -127,7 +129,7 @@ App 升级（如 TestFlight Build N → Build N+1）必须能无崩溃读取旧�
 
 - **严禁直接向 `main` 推送未经评审的大改代码**：所有修复与新功能均从 `main` 切分支（`fix/...`、`feat/...`、`chore/...`），通过 PR 合入。
 - **PR 必须通过全部 CI Job**：
-  - `Repository checks`（Linux 托管 runner：隐私/安全检查、workflow 静态检查（`ci/actionlint.sh`，固定版本并校验 sha256，本地 `ci/run_all_tests.sh` 也跑）、`ci/check_engineering_guards.sh`、`ci/check_crash_guards.sh`、原生 UX 基线、CI 脚本自测；macOS job 等它通过才开始，失败时 `SwiftPM Unit Tests` 一并标红）
+  - `Repository checks`（Linux 托管 runner：隐私/安全检查、workflow 静态检查（`ci/actionlint.sh`，固定版本并校验 sha256，本地 `ci/run_all_tests.sh` 也跑）、`ci/check_engineering_guards.sh`、PR 基线单调性检查（`ci/check_baseline_monotonicity.py`）、原生 UX 基线、CI 脚本自测；macOS job 等它通过才开始，失败时 `SwiftPM Unit Tests` 一并标红）
   - `SwiftPM Unit Tests`（4 包 Debug 单测）
   - `Xcode 27 Build`（iOS 27 Simulator 编译全部可选扩展 + macOS 原生 target 编译，不启动模拟器）
   - 模拟器 UI 测试（iPhone + iPad XCUITest + 运行时故障审计）和 SwiftPM Release `-O` 不在 PR 上跑，发版时对要发的提交跑一次。

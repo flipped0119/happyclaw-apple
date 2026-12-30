@@ -105,6 +105,9 @@ EOF
   printf 'file\tAppStore.swift\t#83\tStub\nmark\tAppStore.swift\t// MARK: - Core State\t#83\n' > "$tmp/ci/state-owners.txt"
   cat > "$tmp/ci/architecture-baseline.txt" <<'EOF'
 metric appstore_lines 10
+metric appstore_external_ext_lines 4
+metric shared_app_data_lines 3
+metric unguarded_json_serialization 0
 metric is_demo_mode 0
 metric is_current_generation 0
 metric view_api_client 0
@@ -164,7 +167,153 @@ EOF
     [ "$failed" -eq 0 ] || exit 1
   }
 
+  local extra="$tmp/Apps/Shared/Extra.swift" registry="$tmp/ci/appstore-ext-owners.txt"
+  local data="$tmp/Apps/Shared/HCSharedAppData.swift" baseline="$tmp/ci/architecture-baseline.txt"
+  cat > "$extra" <<'EOF'
+extension AppStore: Sink {
+  struct Nested { let brace = "}" }
+  /* } /* } */ } */ func f() { } // }
+}
+extension HCSharedAppData {}
+EOF
+  cat > "$data" <<'EOF'
+final class HCSharedAppData {
+}
+enum HCCacheBounds { case unrelated }
+struct Neighbor {}
+// extension AppStore {}
+let text = "extension HCSharedAppData {}"
+EOF
+  printf 'Apps/Shared/Extra.swift\t#83\n' > "$registry"
   assert_pass "valid baseline fixture"
+  : > "$registry"
+  assert_fail "unlisted extension" "unlisted ['Apps/Shared/Extra.swift']"
+  printf 'Apps/Shared/Extra.swift\t#83\nApps/Shared/Scene.swift\t#83\n' > "$registry"
+  assert_fail "stale extension" "stale ['Apps/Shared/Scene.swift']"
+  printf 'Apps/Shared/Extra.swift\t#83\n' > "$registry"
+  printf 'extension HCSharedAppData {}\n' > "$tmp/Apps/Shared/Unlisted.swift"
+  assert_fail "unlisted shared data extension" "unlisted ['Apps/Shared/Unlisted.swift']"
+  rm "$tmp/Apps/Shared/Unlisted.swift"
+  printf 'extension AppStore {}\n' > "$tmp/Apps/Shared/AppStore+Sneaky.swift"
+  assert_fail "AppStore-prefixed extension under Apps must be registered and counted" "unlisted ['Apps/Shared/AppStore+Sneaky.swift']"
+  printf 'Apps/Shared/Extra.swift\t#83\nApps/Shared/AppStore+Sneaky.swift\t#83\n' > "$registry"
+  assert_fail "AppStore-prefixed extension under Apps counts toward appstore_external_ext_lines" "metric appstore_external_ext_lines = 5, baseline 4"
+  rm "$tmp/Apps/Shared/AppStore+Sneaky.swift"
+  printf 'Apps/Shared/Extra.swift\t#83\n' > "$registry"
+  printf 'extension HappyClawFeatures.AppStore.Nested {}\n' > "$tmp/Apps/Shared/Nested.swift"
+  assert_pass "module-qualified nested AppStore type extension is ignored"
+  printf 'extension HappyClawFeatures.AppStore {}\n' > "$tmp/Apps/Shared/Nested.swift"
+  assert_fail "module-qualified AppStore extension must be registered and counted" "unlisted ['Apps/Shared/Nested.swift']"
+  rm "$tmp/Apps/Shared/Nested.swift"
+  cp "$baseline" "$tmp/before_crlf"
+  awk '{printf "%s\r\n", $0}' "$tmp/before_crlf" > "$baseline"
+  assert_fail "CRLF baseline is rejected" "contains CR/CRLF line endings"
+  mv "$tmp/before_crlf" "$baseline"
+  cp "$extra" "$tmp/original"
+  printf 'extension AppStore {}\n' >> "$extra"
+  assert_fail "external AppStore growth" "metric appstore_external_ext_lines = 5, baseline 4"
+  cp "$baseline" "$tmp/before"
+  if HC_ARCH_GUARD_ROOT="$tmp" bash "$SCRIPT_PATH" --tighten > "$tmp/log" 2>&1 ||
+      ! grep -qF 'Refusing to tighten' "$tmp/log" || ! cmp -s "$baseline" "$tmp/before"; then
+    echo "SELF-TEST FAIL: --tighten must refuse growth without writing" >&2
+    exit 1
+  fi
+  cp "$tmp/original" "$extra"
+  printf 'extension HCSharedAppData {}\n' >> "$extra"
+  assert_fail "shared data growth" "metric shared_app_data_lines = 4, baseline 3"
+  mv "$tmp/original" "$extra"
+  HC_ARCH_GUARD_ROOT="$tmp" bash "$SCRIPT_PATH" --tighten > "$tmp/log"
+  grep -qx 'metric appstore_lines 5' "$baseline"
+  grep -qx 'metric appstore_external_ext_lines 4' "$baseline"
+  grep -qx 'metric shared_app_data_lines 3' "$baseline"
+  mv "$tmp/before" "$baseline"
+
+  local core="$tmp/Packages/HappyClawCore/Sources/HappyClawCore/UI.swift"
+  local session="$tmp/Packages/HappyClawSession/Sources/HappyClawSession/UI.swift"
+  printf 'let quote = #/"/#\n#if canImport(UIKit)\n#endif\n' > "$core"
+  assert_fail "UI directive after extended regex" "UI.swift:2: forbidden UI canImport directive"
+  printf 'let broken = "unclosed\nextension AppStore {}\n' > "$core"
+  assert_fail "unclosed string before extension" "UI.swift: unclosed string literal"
+  cat > "$core" <<'EOF'
+let nested = "\(match(##/"/##, #"text"#))"
+let pattern = #/
+#if canImport(UIKit)
+/#
+// #if canImport(UIKit)
+/*
+#elseif canImport(AppKit)
+*/
+let s = "#if canImport(UIKit)"
+let block = """
+#if canImport(AppKit)
+"""
+#if DEBUG // canImport(UIKit)
+#endif
+EOF
+  assert_pass "ignore UI conditions inside comments and strings"
+  printf '#if !canImport(UIKit)\n#endif\n' >> "$core"
+  assert_fail "Core negated UIKit" "forbidden UI canImport directive"
+  printf '#if canImport(UIKit, _version: 17.0)\n#endif\n' > "$core"
+  assert_fail "Core version-qualified UIKit" "forbidden UI canImport directive"
+  rm "$core"
+  printf '#if os(iOS) && canImport(UIKit)\n#endif\n' > "$session"
+  assert_fail "Session compound UIKit" "forbidden UI canImport directive"
+  printf '#if DEBUG\n#elseif canImport(AppKit, _version: 14.0) || DEBUG\n#endif\n' > "$session"
+  assert_fail "Session version-qualified compound AppKit" "forbidden UI canImport directive"
+  rm "$session"
+
+  local json="$tmp/Packages/HappyClawKit/Sources/HappyClawKit/JSON.swift"
+  cat > "$json" <<'EOF'
+// JSONSerialization.data(withJSONObject: obj)
+let example = "JSONSerialization.data(withJSONObject: obj)"
+/* JSONSerialization.data(withJSONObject: obj) */
+EOF
+  assert_pass "ignore JSON calls in comments and strings"
+  cat >> "$json" <<'EOF'
+guard let obj, JSONSerialization.isValidJSONObject(obj),
+      let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
+if JSONSerialization.isValidJSONObject(obj) {
+    return try JSONSerialization.data(withJSONObject: obj)
+}
+guard JSONSerialization.isValidJSONObject(obj) else { return }
+return try JSONSerialization.data(withJSONObject: obj)
+EOF
+  assert_pass "same condition, if body and preceding guard validate JSON"
+  cat > "$json" <<'EOF'
+if JSONSerialization.isValidJSONObject(obj) == false {
+    return try JSONSerialization.data(withJSONObject: obj)
+}
+EOF
+  assert_fail "inverted JSON validation" "metric unguarded_json_serialization = 1, baseline 0"
+  cat > "$json" <<'EOF'
+guard JSONSerialization.isValidJSONObject(obj) else { return }
+obj = other
+return try JSONSerialization.data(withJSONObject: obj)
+EOF
+  assert_fail "reassigned JSON operand after guard" "metric unguarded_json_serialization = 1, baseline 0"
+  cat > "$json" <<'EOF'
+if JSONSerialization.isValidJSONObject(obj) {
+    let obj = other
+    return try JSONSerialization.data(withJSONObject: obj)
+}
+EOF
+  assert_fail "shadowed JSON operand in if body" "metric unguarded_json_serialization = 1, baseline 0"
+  cat > "$json" <<'EOF'
+guard JSONSerialization.isValidJSONObject(obj) else { return }
+one()
+two()
+three()
+four()
+five()
+// if JSONSerialization.isValidJSONObject(obj) {
+let fake = "guard JSONSerialization.isValidJSONObject(obj) else { return }"
+if JSONSerialization.isValidJSONObject(other) {
+    return try JSONSerialization.data(withJSONObject: obj)
+}
+EOF
+  assert_fail "distant, commented, quoted or unrelated JSON validation" "metric unguarded_json_serialization = 1, baseline 0"
+  rm "$json"
+
 
   # 1. Foundation target allowlists (Kit, Core, Diagnostics, DesignTokens, DesignSystem) & attribute bypasses
   printf 'import SwiftUI\n' > "$tmp/Packages/HappyClawKit/Sources/HappyClawKit/BadUI.swift"
@@ -462,7 +611,9 @@ EOF
   rm -f "$t/ZZA.swift" "$t/ZZB.swift"
   printf '/* unclosed comment at the end of a file\n' > "$tmp/Apps/Shared/ZZA.swift"
   printf 'func bg() { _ = Task.detached { } }\n' > "$tmp/Apps/Shared/ZZB.swift"
-  assert_fail "unclosed /* does not hide the next source file" "metric task_detached_calls = 1, baseline 0"
+  assert_fail "unclosed source comment fails closed" "Apps/Shared/ZZA.swift: unclosed block comment"
+  printf 'let marker = "/*"\n' > "$tmp/Apps/Shared/ZZA.swift"
+  assert_fail "comment marker in a string does not hide the next source file" "metric task_detached_calls = 1, baseline 0"
   rm -f "$tmp/Apps/Shared/ZZA.swift" "$tmp/Apps/Shared/ZZB.swift"
 
   assert_pass "clean fixture after negative checks"
@@ -604,6 +755,7 @@ current_values() {
   local appstore_lines
   appstore_lines="$(find Packages -name .build -prune -o -type f -name 'AppStore*.swift' -path '*/Sources/*' -print0 | xargs -0 cat 2>/dev/null | wc -l | tr -d ' ')"
   echo "metric appstore_lines ${appstore_lines}"
+  swift_sources | python3 -I "$(dirname "$SCRIPT_PATH")/swift_boundary_metrics.py" || return 1
   echo "metric is_demo_mode $(count_token 'isDemoMode')"
   echo "metric is_current_generation $(count_token 'isCurrentGeneration(')"
   local view_api
@@ -639,6 +791,10 @@ if [ "$mode" = "--print" ]; then
 fi
 
 [ -f "$BASELINE" ] || { echo "ERROR: missing $BASELINE" >&2; exit 1; }
+if LC_ALL=C grep -q $'\r' "$BASELINE"; then
+  echo "ERROR: $BASELINE contains CR/CRLF line endings; use LF." >&2
+  exit 1
+fi
 
 fail=0
 while read -r kind key value; do
@@ -652,6 +808,9 @@ while read -r kind key value; do
     else
       echo "ERROR: metric $key missing from $BASELINE" >&2
     fi
+    fail=1
+  elif ! [[ "$limit" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: $kind $key has invalid or duplicate baseline limit in $BASELINE" >&2
     fail=1
   elif [ "$value" -gt "$limit" ]; then
     echo "ERROR: $kind $key = $value, baseline $limit. This number may only go down (see ARCHITECTURE.md §5)." >&2

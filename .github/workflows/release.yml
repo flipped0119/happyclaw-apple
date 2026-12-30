@@ -419,7 +419,7 @@ jobs:
           release: "true"
           min-free-gb: "15"
 
-      - name: Crash-safety & Info.plist privacy guard
+      - name: Engineering, crash-safety & Info.plist privacy guards
         run: |
           set -euo pipefail
           bash ci/check_engineering_guards.sh

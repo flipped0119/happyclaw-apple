@@ -131,6 +131,7 @@ echo "=== 2. CI script syntax, YAML, and self-tests ==="
 bash -n ci/check_engineering_guards.sh
 bash -n ci/check_binary_symbols.sh
 bash ci/check_binary_symbols.sh --self-test
+python3 -I ci/check_baseline_monotonicity.py --self-test
 bash -n ci/check_architecture_guards.sh
 bash ci/check_architecture_guards.sh --self-test
 bash ci/check_architecture_guards.sh
