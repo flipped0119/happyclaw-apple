@@ -113,10 +113,54 @@ public struct HCAppLockState: Codable, Equatable, Sendable {
     }
 }
 
+public enum AppLockStorePersistenceIssue: Equatable, Sendable {
+    case primaryWriteFailed(String)
+    case sharedMirrorWriteFailed(String)
+}
+
+public enum AppLockStoreSaveResult: Equatable, Sendable {
+    case persisted
+    case partiallyPersisted(issues: [AppLockStorePersistenceIssue])
+    case failed(issues: [AppLockStorePersistenceIssue])
+}
+
+public struct AppLockStoreLoadResult: Equatable, Sendable {
+    public let state: HCAppLockState?
+    public let isConverged: Bool
+    public let convergenceIssues: [AppLockStorePersistenceIssue]
+
+    public init(
+        state: HCAppLockState?,
+        isConverged: Bool = true,
+        convergenceIssues: [AppLockStorePersistenceIssue] = []
+    ) {
+        self.state = state
+        self.isConverged = isConverged
+        self.convergenceIssues = convergenceIssues
+    }
+}
+
 public protocol AppLockStateStoring: Sendable {
     func load() -> HCAppLockState?
+    func loadWithStatus() -> AppLockStoreLoadResult
     func save(_ state: HCAppLockState) throws
+    func saveWithResult(_ state: HCAppLockState) -> AppLockStoreSaveResult
     func clear()
+}
+
+public extension AppLockStateStoring {
+    func loadWithStatus() -> AppLockStoreLoadResult {
+        AppLockStoreLoadResult(state: load(), isConverged: true, convergenceIssues: [])
+    }
+
+    func saveWithResult(_ state: HCAppLockState) -> AppLockStoreSaveResult {
+        do {
+            try save(state)
+            return .persisted
+        } catch {
+            return .failed(issues: [.primaryWriteFailed(error.localizedDescription)])
+        }
+    }
 }
 
 /// Keychain store dedicated to the non-biometric App Lock state item (RFC-0001 #115 / N7).
@@ -273,25 +317,42 @@ public final class CompositeAppLockStateStore: AppLockStateStoring, Sendable {
         HCAppLockState.strictest(primary.load(), mirror.load())
     }
 
+    public func loadWithStatus() -> AppLockStoreLoadResult {
+        let primaryState = primary.load()
+        let mirrorState = mirror.load()
+        let merged = HCAppLockState.strictest(primaryState, mirrorState)
+        guard let merged else {
+            return AppLockStoreLoadResult(state: nil, isConverged: true, convergenceIssues: [])
+        }
+        var issues: [AppLockStorePersistenceIssue] = []
+        if primaryState != merged {
+            issues.append(.primaryWriteFailed("主钥匙串应用锁状态待同步"))
+        }
+        if mirrorState != merged {
+            issues.append(.sharedMirrorWriteFailed("共享应用锁镜像待同步"))
+        }
+        return AppLockStoreLoadResult(state: merged, isConverged: issues.isEmpty, convergenceIssues: issues)
+    }
+
     public func save(_ state: HCAppLockState) throws {
+        let errors = writeBoth(state)
+        if let error = errors.primary ?? errors.mirror { throw error }
+    }
+
+    public func saveWithResult(_ state: HCAppLockState) -> AppLockStoreSaveResult {
+        let errors = writeBoth(state)
+        var issues: [AppLockStorePersistenceIssue] = []
+        if let error = errors.primary { issues.append(.primaryWriteFailed(error.localizedDescription)) }
+        if let error = errors.mirror { issues.append(.sharedMirrorWriteFailed(error.localizedDescription)) }
+        if issues.isEmpty { return .persisted }
+        return issues.count == 2 ? .failed(issues: issues) : .partiallyPersisted(issues: issues)
+    }
+
+    private func writeBoth(_ state: HCAppLockState) -> (primary: (any Error)?, mirror: (any Error)?) {
         var primaryError: (any Error)?
-        do {
-            try primary.save(state)
-        } catch {
-            primaryError = error
-        }
-        var mirrorError: (any Error)?
-        do {
-            try mirror.save(state)
-        } catch {
-            mirrorError = error
-        }
-        if let primaryError {
-            throw primaryError
-        }
-        if let mirrorError {
-            throw mirrorError
-        }
+        do { try primary.save(state) } catch { primaryError = error }
+        do { try mirror.save(state) } catch { return (primaryError, error) }
+        return (primaryError, nil)
     }
 
     public func clear() {

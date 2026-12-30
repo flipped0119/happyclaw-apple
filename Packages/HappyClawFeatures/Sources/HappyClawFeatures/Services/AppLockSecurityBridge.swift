@@ -3,6 +3,39 @@ import HappyClawCore
 import HappyClawFeatureSupport
 import HappyClawKit
 
+final class AppLockSecurityRegistration: @unchecked Sendable {
+    private(set) weak var coordinator: AppLockCoordinator?
+    private let token: UUID
+
+    @MainActor init(coordinator: AppLockCoordinator, token: UUID) {
+        self.coordinator = coordinator
+        self.token = token
+    }
+
+    @MainActor func invalidate() {
+        coordinator?.removeSecurityBridgeObserver(token)
+        coordinator = nil
+    }
+
+    deinit {
+        guard let coordinator else { return }
+        let token = token
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { coordinator.removeSecurityBridgeObserver(token) }
+        } else {
+            Task { @MainActor in coordinator.removeSecurityBridgeObserver(token) }
+        }
+    }
+}
+
+enum AppLockPrimaryCredentialSyncResult: Equatable, Sendable {
+    case synced(KeychainProtectionOutcome), deferredWithoutAuthContext, failed(String)
+}
+
+enum AppLockExtensionCredentialSyncResult: Equatable, Sendable {
+    case synced, skippedNoExtensionStore, failed(String)
+}
+
 /// Bridges `AppLockCoordinator` state transitions to:
 /// 1. Dual-item Keychain credential protection (`SecAccessControl(.userPresence)` vs standard local);
 /// 2. Clearing plaintext Share Extension credentials whenever App Lock is enabled;
@@ -27,80 +60,66 @@ enum AppLockSecurityBridge {
         extensionStore: (any CredentialStoring)?,
         isAppLocked: Bool = false
     ) -> Bool {
-        guard let extensionStore else { return true }
+        let result = syncExtensionCredentialsResult(
+            credentials: credentials, isLiveConnected: isLiveConnected, isAppLockEnabled: isAppLockEnabled,
+            extensionStore: extensionStore, isAppLocked: isAppLocked
+        )
+        if case .failed = result { return false }
+        return true
+    }
+
+    static func syncExtensionCredentialsResult(
+        credentials: ServerCredentials?,
+        isLiveConnected: Bool,
+        isAppLockEnabled: Bool,
+        extensionStore: (any CredentialStoring)?,
+        isAppLocked: Bool = false
+    ) -> AppLockExtensionCredentialSyncResult {
+        guard let extensionStore else { return .skippedNoExtensionStore }
         guard isLiveConnected else {
             extensionStore.clear()
-            return true
+            return .synced
         }
-        if isAppLocked || (isAppLockEnabled && credentials == nil) {
-            // Never wipe an existing userPresence-protected extension item on lock or non-interactive read miss.
+        if isAppLocked || (credentials == nil && (isAppLockEnabled || extensionStore.hasProtectedCredentials)) {
             extensionStore.clearUnprotectedCredentials()
-            return true
+            return .synced
         }
         guard let credentials else {
-            if extensionStore.hasProtectedCredentials {
-                extensionStore.clearUnprotectedCredentials()
-                return true
-            }
             extensionStore.clear()
-            return true
+            return .synced
         }
-        if isAppLockEnabled {
-            // 5.1: Always clear plaintext extension token first; only keep a userPresence-protected copy.
-            extensionStore.clearUnprotectedCredentials()
-            do {
-                try extensionStore.save(credentials, synchronizable: false, requireUserPresence: true)
-                return true
-            } catch {
-                // Extension store is fail-closed: leave plaintext cleared on unsupported environments.
-                extensionStore.clearUnprotectedCredentials()
-                return false
-            }
-        } else {
-            do {
-                try extensionStore.save(credentials, synchronizable: false, requireUserPresence: false)
-                return true
-            } catch {
-                return false
-            }
+        if isAppLockEnabled { extensionStore.clearUnprotectedCredentials() }
+        do {
+            try extensionStore.save(credentials, synchronizable: false, requireUserPresence: isAppLockEnabled)
+            return .synced
+        } catch {
+            if isAppLockEnabled { extensionStore.clearUnprotectedCredentials() }
+            return .failed(error.localizedDescription)
         }
+    }
+
+    private static func readableCredentials(_ store: AppStore, context: AnyObject?) -> ServerCredentials? {
+        if let context { return store.keychain.load(authenticationContext: context) }
+        return store.keychain.hasProtectedCredentials ? nil : store.keychain.loadUnprotected()
     }
 
     /// Mirrors live credentials into the shared extension Keychain without ever issuing an
     /// interactive protected Keychain read on the main thread.
+    @discardableResult
     static func mirrorExtensionCredentials(
         store: AppStore,
         appLock: AppLockCoordinator = .shared,
         credentials explicitCredentials: ServerCredentials? = nil,
         extensionStore: (any CredentialStoring)? = KeychainStore.extensionStore()
-    ) {
-        // 临时会话不能修改系统扩展存储；退出真实账号时由身份清理路径删除其扩展凭据。
-        guard store.persistsSessionState else { return }
-        guard case .connected = store.connectionState else {
-            extensionStore?.clear()
-            return
-        }
-        if appLock.isLocked {
-            extensionStore?.clearUnprotectedCredentials()
-            return
-        }
-        let authContext = appLock.lastAuthenticatedContext?.rawValue
-        let creds: ServerCredentials?
-        if let explicitCredentials {
-            creds = explicitCredentials
-        } else if let authContext {
-            creds = store.keychain.load(authenticationContext: authContext)
-        } else if store.keychain.hasProtectedCredentials {
-            creds = nil
-        } else {
-            creds = store.keychain.loadUnprotected()
-        }
-        _ = syncExtensionCredentials(
-            credentials: creds,
-            isLiveConnected: true,
-            isAppLockEnabled: appLock.isEnabled,
-            extensionStore: extensionStore,
-            isAppLocked: false
+    ) -> AppLockExtensionCredentialSyncResult {
+        guard store.persistsSessionState, let extensionStore else { return .skippedNoExtensionStore }
+        let connected = if case .connected = store.connectionState { true } else { false }
+        let credentials = connected && !appLock.isLocked
+            ? explicitCredentials ?? readableCredentials(store, context: appLock.lastAuthenticatedContext?.rawValue)
+            : nil
+        return syncExtensionCredentialsResult(
+            credentials: credentials, isLiveConnected: connected, isAppLockEnabled: appLock.isEnabled,
+            extensionStore: extensionStore, isAppLocked: appLock.isLocked
         )
     }
 
@@ -111,19 +130,19 @@ enum AppLockSecurityBridge {
         primaryStore: any CredentialStoring,
         isAppLockEnabled: Bool,
         authenticationContext: AnyObject?
-    ) -> KeychainProtectionOutcome {
+    ) -> AppLockPrimaryCredentialSyncResult {
         if !isAppLockEnabled, authenticationContext == nil, primaryStore.hasProtectedCredentials {
             // Cannot downgrade a userPresence-protected item without an evaluated LAContext;
             // never delete or prompt interactively.
-            return .userPresenceProtected
+            return .deferredWithoutAuthContext
         }
         do {
-            return try primaryStore.setUserPresenceProtection(
+            return .synced(try primaryStore.setUserPresenceProtection(
                 isAppLockEnabled,
                 authenticationContext: authenticationContext
-            )
+            ))
         } catch {
-            return primaryStore.hasProtectedCredentials ? .userPresenceProtected : .noCredentials
+            return .failed(error.localizedDescription)
         }
     }
 
@@ -188,7 +207,8 @@ enum AppLockSecurityBridge {
     /// synced profile when signed out, and installs the local-only App Lock observer.
     static func installStartupSecurity(
         for store: AppStore,
-        appLock: AppLockCoordinator = .shared
+        appLock: AppLockCoordinator = .shared,
+        attachObserver: Bool = true
     ) {
         _ = store.keychain.migrateLegacySynchronizableCredentials()
         if store.serverURLString.isEmpty, let profile = store.keychain.loadSyncedProfile() {
@@ -197,7 +217,7 @@ enum AppLockSecurityBridge {
                 store.loginUsername = profile.username
             }
         }
-        _ = attach(store: store, appLock: appLock)
+        if attachObserver { attach(store: store, appLock: appLock) }
     }
 
     /// Loads credentials for session restoration without triggering a duplicate biometric prompt
@@ -217,94 +237,141 @@ enum AppLockSecurityBridge {
         authenticationContext: AnyObject?,
         appLock: AppLockCoordinator = .shared
     ) -> CredentialReadResult {
+        // A crash during disable can leave standard credentials under an enabled policy.
+        guard !appLock.isLocked else { return .absent }
         _ = store.keychain.migrateLegacySynchronizableCredentials()
-        if authenticationContext == nil, appLock.isLocked, store.keychain.hasProtectedCredentials {
-            return .absent
-        }
         return store.keychain.readCredentials(authenticationContext: authenticationContext)
     }
 
-    /// Attaches a weak observer from `appLock` to `store` enforcing the RFC-0002 §4.3 REST matrix:
-    /// - Locking, unlocking, or changing lock delay performs strictly local-only work (0 REST, 0 resync):
-    ///   updates Keychain protection, revokes active Live Activity instances into `privacy-gate.json`
-    ///   (unlinking on write failure), and republishes redacted/unredacted snapshots without faking freshness.
-    /// - Explicitly toggling App Lock on/off in Settings triggers at most 1 `PUT /prefs`
-    ///   when an `LiveActivityController` is mounted.
+    static func applyCredentialSecurity(
+        for store: AppStore, transition: AppLockStateTransition,
+        extensionStoreProvider: @Sendable () -> (any CredentialStoring)?
+    ) -> [AppLockPersistenceIssue] {
+        guard store.persistsSessionState else { return [] }
+        var issues: [AppLockPersistenceIssue] = []
+        let locked = transition.targetLocked
+        // Background `.lock` never prompts or uses an auth context. An `.enable` retry while locked
+        // already evaluated a fresh interactive context in `updateEnabled(true)`, so pass it through
+        // to converge credential protection without unlocking the screen.
+        let context: AnyObject? = if locked, transition.kind != .enable {
+            nil
+        } else {
+            transition.authenticationContext?.rawValue
+        }
+        let primaryWasProtected = store.keychain.hasProtectedCredentials
+        let primaryOutcome: AppLockPrimaryCredentialSyncResult
+        if locked, transition.kind != .enable, primaryWasProtected {
+            store.keychain.clearUnprotectedCredentials()
+            primaryOutcome = .synced(.userPresenceProtected)
+        } else {
+            primaryOutcome = syncPrimaryCredentialProtection(
+                primaryStore: store.keychain, isAppLockEnabled: transition.targetEnabled, authenticationContext: context
+            )
+            if case .failed(let message) = primaryOutcome {
+                issues.append(.primaryCredentialProtectionFailed(message))
+            }
+            // `.deferredWithoutAuthContext` is preserved as non-blocking for context-free authenticators
+            // and the removed-passcode lockout escape path.
+        }
+
+        // On disable, never downgrade extension credentials if primary downgrade failed.
+        if !transition.targetEnabled, case .failed = primaryOutcome {
+            return issues
+        }
+
+        let connected = if case .connected = store.connectionState { true } else { false }
+        let extensionStore = extensionStoreProvider()
+        let canReadForMirror = connected && extensionStore != nil && (!locked || transition.kind == .enable)
+        let credentials = canReadForMirror ? readableCredentials(store, context: context) : nil
+        let effectiveLockedForExtension = locked && !(transition.kind == .enable && credentials != nil)
+        if case .failed(let message) = syncExtensionCredentialsResult(
+            credentials: credentials, isLiveConnected: connected, isAppLockEnabled: transition.targetEnabled,
+            extensionStore: extensionStore, isAppLocked: effectiveLockedForExtension
+        ) {
+            issues.append(.extensionCredentialSyncFailed(message))
+            // Compensate: if disable already downgraded primary credentials, restore protection
+            // immediately so the retained lock policy never leaves primary credentials unprotected.
+            if !transition.targetEnabled, primaryWasProtected, case .synced(.deviceOnlyStandard) = primaryOutcome {
+                if case .failed(let rollbackMessage) = syncPrimaryCredentialProtection(
+                    primaryStore: store.keychain, isAppLockEnabled: true, authenticationContext: context
+                ) {
+                    issues.append(.primaryCredentialProtectionFailed(rollbackMessage))
+                }
+            }
+        }
+        return issues
+    }
+
+    static func applyPostStateChangeEffects(
+        for store: AppStore, coordinator: AppLockCoordinator, enabledToggled: Bool, didUnlock: Bool,
+        publishSnapshot: @MainActor (AppStore, AppLockCoordinator) -> Void = { $0.publishSystemSnapshot(appLock: $1) }
+    ) {
+        guard store.persistsSessionState else { return }
+        if enabledToggled {
+            store.sharedData.pushController?.preferencesChanged(lockEnabled: coordinator.isEnabled)
+        }
+        publishSnapshot(store, coordinator)
+        // Standard credentials only need a deferred restore on the transition out of lock.
+        guard !coordinator.isLocked, store.apiClient == nil, case .signedOut = store.connectionState,
+              store.keychain.hasProtectedCredentials || (didUnlock && store.keychain.loadUnprotected() != nil) else { return }
+        let context = coordinator.lastAuthenticatedContext
+        if let environment = store.appEnvironment {
+            guard environment.activeStore === store else { return }
+            environment.restoreSavedAccountSession(authenticationContext: context, appLock: coordinator)
+        } else {
+            Task { @MainActor [weak store] in
+                await store?.restoreSavedSessionNow(authenticationContext: context?.rawValue)
+            }
+        }
+    }
+
+    // A replacement environment can outlive the handoff through its retiring sessions.
+    private static let registrations = NSMapTable<AppLockCoordinator, AppLockSecurityRegistration>(
+        keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .weakMemory
+    )
+
+    static func attach(
+        environment: AppEnvironment,
+        appLock: AppLockCoordinator = .shared,
+        extensionStoreProvider: @escaping @Sendable () -> (any CredentialStoring)? = { KeychainStore.extensionStore() },
+        publishSnapshot: @escaping @MainActor (AppStore, AppLockCoordinator) -> Void = { $0.publishSystemSnapshot(appLock: $1) }
+    ) -> AppLockSecurityRegistration {
+        registrations.object(forKey: appLock)?.invalidate()
+        let token = observe(appLock, resolve: { [weak environment] in environment?.activeStore },
+                            extensionStoreProvider: extensionStoreProvider, publishSnapshot: publishSnapshot)
+        let registration = AppLockSecurityRegistration(coordinator: appLock, token: token)
+        registrations.setObject(registration, forKey: appLock)
+        return registration
+    }
+
     @discardableResult
     static func attach(
         store: AppStore,
         appLock: AppLockCoordinator = .shared,
         extensionStoreProvider: @escaping @Sendable () -> (any CredentialStoring)? = { KeychainStore.extensionStore() }
     ) -> UUID {
+        observe(appLock, resolve: { [weak store] in store }, extensionStoreProvider: extensionStoreProvider,
+                publishSnapshot: { $0.publishSystemSnapshot(appLock: $1) })
+    }
+
+    private static func observe(
+        _ appLock: AppLockCoordinator, resolve: @escaping @MainActor () -> AppStore?,
+        extensionStoreProvider: @escaping @Sendable () -> (any CredentialStoring)?,
+        publishSnapshot: @escaping @MainActor (AppStore, AppLockCoordinator) -> Void
+    ) -> UUID {
         var lastObservedEnabled = appLock.isEnabled
-        return appLock.addStateChangeObserver { [weak store] coordinator in
-            let enabledToggled = coordinator.isEnabled != lastObservedEnabled
+        var lastObservedLocked = appLock.isLocked
+        return appLock.addSecurityBridgeObserver(onPersistSecurity: { _, transition in
+            guard let store = resolve() else { return [] }
+            return applyCredentialSecurity(for: store, transition: transition, extensionStoreProvider: extensionStoreProvider)
+        }, onStateDidChange: { coordinator in
+            let toggled = lastObservedEnabled != coordinator.isEnabled
+            let didUnlock = lastObservedLocked && !coordinator.isLocked
+            lastObservedLocked = coordinator.isLocked
             lastObservedEnabled = coordinator.isEnabled
-
-            guard let store, store.persistsSessionState else { return }
-            let authContext = coordinator.lastAuthenticatedContext?.rawValue
-            let isLiveConnected = if case .connected = store.connectionState { true } else { false }
-            let extensionStore = extensionStoreProvider()
-            if coordinator.isLocked {
-                // On lock / while locked: NEVER read protected Keychain data on the main thread.
-                // Strip only plaintext copies and preserve existing userPresence-protected items.
-                if store.keychain.hasProtectedCredentials {
-                    store.keychain.clearUnprotectedCredentials()
-                } else if coordinator.isEnabled {
-                    _ = syncPrimaryCredentialProtection(
-                        primaryStore: store.keychain,
-                        isAppLockEnabled: true,
-                        authenticationContext: nil
-                    )
-                }
-                if isLiveConnected {
-                    extensionStore?.clearUnprotectedCredentials()
-                } else {
-                    extensionStore?.clear()
-                }
-            } else {
-                _ = syncPrimaryCredentialProtection(
-                    primaryStore: store.keychain,
-                    isAppLockEnabled: coordinator.isEnabled,
-                    authenticationContext: authContext
-                )
-                let credentials: ServerCredentials?
-                if let authContext {
-                    credentials = store.keychain.load(authenticationContext: authContext)
-                } else if store.keychain.hasProtectedCredentials {
-                    credentials = nil
-                } else {
-                    credentials = store.keychain.loadUnprotected()
-                }
-                _ = syncExtensionCredentials(
-                    credentials: credentials,
-                    isLiveConnected: isLiveConnected,
-                    isAppLockEnabled: coordinator.isEnabled,
-                    extensionStore: extensionStore,
-                    isAppLocked: false
-                )
-            }
-
-            if enabledToggled {
-                store.sharedData.pushController?.preferencesChanged(lockEnabled: coordinator.isEnabled)
-            }
-            store.publishSystemSnapshot(appLock: coordinator)
-            // Cold-start case only: if protected Keychain credentials could not be read before
-            // unlocking (no live client yet), resume restoration once using the freshly authenticated context.
-            if !coordinator.isLocked,
-               store.apiClient == nil,
-               case .signedOut = store.connectionState,
-               store.keychain.hasProtectedCredentials {
-                if let environment = store.appEnvironment {
-                    // 旧 store 的观察器不能恢复或覆盖当前账号；独立 store 才走旧恢复入口。
-                    guard environment.activeStore === store else { return }
-                    environment.restoreSavedAccountSession(authenticationContext: coordinator.lastAuthenticatedContext)
-                } else {
-                    Task { @MainActor [weak store] in
-                        await store?.restoreSavedSessionNow(authenticationContext: authContext)
-                    }
-                }
-            }
-        }
+            guard let store = resolve() else { return }
+            applyPostStateChangeEffects(for: store, coordinator: coordinator, enabledToggled: toggled,
+                                        didUnlock: didUnlock, publishSnapshot: publishSnapshot)
+        })
     }
 }

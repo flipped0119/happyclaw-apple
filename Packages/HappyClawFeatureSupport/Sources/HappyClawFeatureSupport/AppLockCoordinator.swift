@@ -5,11 +5,6 @@ import LocalAuthentication
 import Observation
 import SwiftUI
 
-/// Optional biometric App Lock (Face ID / Touch ID / Passcode) modeled after
-/// Hermex `AppLock.swift` (MIT). Disabled by default; when enabled in Settings,
-/// locks ALL app windows (including macOS Settings `⌘,`) until authenticated.
-/// Disabling App Lock requires passing device owner authentication first so no
-/// window or shortcut can silently bypass an active lock.
 @MainActor
 @Observable
 public final class AppLockCoordinator {
@@ -21,7 +16,7 @@ public final class AppLockCoordinator {
     }
 
     public typealias Authenticator = @Sendable (String) async -> AuthOutcome
-    typealias ContextAuthenticator = @Sendable (String) async -> (AuthOutcome, HCAuthContextBox?)
+    public typealias ContextAuthenticator = @Sendable (String) async -> (AuthOutcome, HCAuthContextBox?)
 
     /// How long the app may stay in the background before returning requires authentication.
     public enum LockDelay: Int, CaseIterable, Sendable, Identifiable {
@@ -64,6 +59,13 @@ public final class AppLockCoordinator {
     }
     public var isUnlocking: Bool = false
     public var lastError: String?
+    public private(set) var lastMutationResult: AppLockMutationResult?
+    public private(set) var pendingPersistenceIssues: [AppLockPersistenceIssue] = []
+    public var hasPendingPersistenceConvergence: Bool { !pendingPersistenceIssues.isEmpty }
+    private enum PendingConvergenceTarget { case enable, disable, delay(LockDelay) }
+    @ObservationIgnored private var pendingConvergenceTarget: PendingConvergenceTarget?
+    public typealias SecurityTransitionHandler = @MainActor (AppLockCoordinator, AppLockStateTransition) -> [AppLockPersistenceIssue]
+    @ObservationIgnored private var securityTransitionObservers: [UUID: SecurityTransitionHandler] = [:]
     /// Windows that must show the privacy cover: on iOS every window that is not frontmost (app
     /// switcher, Control Center, system prompts), on macOS every window in the background. Kept
     /// per window, so one window leaving the foreground never covers another one that stays
@@ -108,7 +110,8 @@ public final class AppLockCoordinator {
         authenticator: Authenticator? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         wallNow: @escaping @Sendable () -> Date = Date.init,
-        hasProtectedCredentialsProvider: (@Sendable () -> Bool)? = nil
+        hasProtectedCredentialsProvider: (@Sendable () -> Bool)? = nil,
+        contextAuthenticator: ContextAuthenticator? = nil
     ) {
         self.userDefaults = userDefaults
         let resolvedStore: any AppLockStateStoring
@@ -134,7 +137,9 @@ public final class AppLockCoordinator {
         } else {
             self.hasProtectedCredentialsProvider = { false }
         }
-        if let authenticator {
+        if let contextAuthenticator {
+            self.contextAuthenticator = contextAuthenticator
+        } else if let authenticator {
             self.contextAuthenticator = { reason in (await authenticator(reason), nil) }
         } else {
             self.contextAuthenticator = Self.defaultDeviceContextAuthenticator
@@ -144,67 +149,39 @@ public final class AppLockCoordinator {
 
         let defaultsEnabled = userDefaults.bool(forKey: Self.enabledDefaultsKey)
         let defaultsDelay = LockDelay(rawValue: userDefaults.integer(forKey: Self.delayDefaultsKey)) ?? .immediate
-        if let stored = resolvedStore.load() {
-            // Keychain lock-state item is authoritative (5.11): tampered UserDefaults values
-            // cannot disable App Lock or relax the grace delay.
-            let authoritativeEnabled = stored.enabled
-            let authoritativeDelay = LockDelay(rawValue: stored.delaySeconds) ?? .immediate
-            self.isEnabled = authoritativeEnabled
-            self.isLocked = authoritativeEnabled
-            self.autoPromptPending = authoritativeEnabled
-            self.lockDelay = authoritativeDelay
-            self.lastActiveWallTime = authoritativeEnabled ? nil : stored.lastActiveAt
-            self.lastPersistedState = stored
-            if authoritativeEnabled, !userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey) {
-                userDefaults.set(true, forKey: Self.migratedToKeychainDefaultsKey)
-            }
-            if defaultsEnabled != authoritativeEnabled {
-                userDefaults.set(authoritativeEnabled, forKey: Self.enabledDefaultsKey)
-            }
-            if defaultsDelay != authoritativeDelay {
-                userDefaults.set(authoritativeDelay.rawValue, forKey: Self.delayDefaultsKey)
-            }
-        } else {
-            // Fail-closed (5.11): if the Keychain lock-state item was externally deleted (e.g.
-            // `security delete-generic-password` on macOS) while protected credentials remain or
-            // the app already migrated App Lock into Keychain, keep App Lock enabled and locked
-            // rather than trusting a tampered `UserDefaults == false`.
-            let hasProtected = self.hasProtectedCredentialsProvider()
-            let wasMigrated = userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey)
-            if hasProtected || wasMigrated {
-                self.isEnabled = true
-                self.isLocked = true
-                self.autoPromptPending = true
-                self.lockDelay = .immediate
-                self.lastActiveWallTime = nil
-                let restoredState = HCAppLockState(enabled: true, delaySeconds: LockDelay.immediate.rawValue, lastActiveAt: nil)
-                if (try? resolvedStore.save(restoredState)) != nil {
-                    self.lastPersistedState = restoredState
-                }
-                if !wasMigrated {
-                    userDefaults.set(true, forKey: Self.migratedToKeychainDefaultsKey)
-                }
-                if !defaultsEnabled {
-                    userDefaults.set(true, forKey: Self.enabledDefaultsKey)
-                }
-                if defaultsDelay != .immediate {
-                    userDefaults.set(LockDelay.immediate.rawValue, forKey: Self.delayDefaultsKey)
-                }
+        let loaded = resolvedStore.loadWithStatus()
+        if let stored = loaded.state {
+            // A stale disabled mirror can be the only readable item after a partial enable.
+            let protected = self.hasProtectedCredentialsProvider
+            let restore = !stored.enabled && !loaded.isConverged
+                && (protected() || userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey))
+            let effectiveEnabled = stored.enabled || restore
+            isEnabled = effectiveEnabled
+            isLocked = effectiveEnabled
+            autoPromptPending = effectiveEnabled
+            lockDelay = restore ? .immediate : (LockDelay(rawValue: stored.delaySeconds) ?? .immediate)
+            lastActiveWallTime = effectiveEnabled ? nil : stored.lastActiveAt
+            if loaded.isConverged {
+                lastPersistedState = stored
             } else {
-                // One-time upgrade migration from pre-#115 UserDefaults-only storage into Keychain.
-                self.isEnabled = defaultsEnabled
-                self.isLocked = defaultsEnabled
-                self.autoPromptPending = defaultsEnabled
-                self.lockDelay = defaultsDelay
-                self.lastActiveWallTime = nil
-                if defaultsEnabled {
-                    let initialState = HCAppLockState(enabled: true, delaySeconds: defaultsDelay.rawValue, lastActiveAt: nil)
-                    if (try? resolvedStore.save(initialState)) != nil {
-                        self.lastPersistedState = initialState
-                        userDefaults.set(true, forKey: Self.migratedToKeychainDefaultsKey)
-                    }
-                }
+                let issues = loaded.convergenceIssues.map(AppLockPersistenceIssue.init)
+                lastPersistedState = nil
+                pendingPersistenceIssues = issues
+                pendingConvergenceTarget = effectiveEnabled ? .enable : .disable
+                let result = AppLockMutationResult.partiallyPersisted(issues: issues)
+                lastMutationResult = result
+                lastError = result.userMessage
             }
+            if loaded.isConverged || effectiveEnabled { syncDefaults(persistedLockState) }
+        } else {
+            // Missing after migration or with protected credentials: restore the strictest policy.
+            let restore = self.hasProtectedCredentialsProvider() || userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey)
+            let enabled = restore || defaultsEnabled
+            isEnabled = enabled
+            isLocked = enabled
+            autoPromptPending = enabled
+            lockDelay = restore ? .immediate : defaultsDelay
+            if enabled { persistLockState() }
         }
     }
 
@@ -217,7 +194,10 @@ public final class AppLockCoordinator {
         autoPromptPending = true
         lastError = nil
         persistLockState()
-        if !wasLocked { notifyStateDidChange() }
+        if !wasLocked {
+            recordSecurityIssues(persistSecurity(.lock, enabled: true, locked: true, context: nil))
+            notifyStateDidChange()
+        }
     }
 
     @discardableResult
@@ -238,18 +218,42 @@ public final class AppLockCoordinator {
         return id
     }
 
+    @discardableResult
+    public func addSecurityBridgeObserver(
+        onPersistSecurity: @escaping SecurityTransitionHandler,
+        onStateDidChange: @escaping @MainActor (AppLockCoordinator) -> Void
+    ) -> UUID {
+        let id = addStateChangeObserver(onStateDidChange)
+        securityTransitionObservers[id] = onPersistSecurity
+        return id
+    }
+
     public func removeStateChangeObserver(_ id: UUID) {
         stateChangeObservers.removeValue(forKey: id)
+        securityTransitionObservers.removeValue(forKey: id)
+    }
+
+    public func removeSecurityBridgeObserver(_ id: UUID) { removeStateChangeObserver(id) }
+
+    private func persistSecurity(
+        _ kind: AppLockStateTransition.Kind, enabled: Bool, locked: Bool, context: HCAuthContextBox?
+    ) -> [AppLockPersistenceIssue] {
+        let transition = AppLockStateTransition(kind: kind, targetEnabled: enabled, targetDelay: lockDelay,
+                                                targetLocked: locked, authenticationContext: context)
+        return Array(securityTransitionObservers.values).flatMap { $0(self, transition) }
     }
 
     /// Re-asserts authoritative Keychain state over UserDefaults so external tampering on macOS
     /// cannot silently disable App Lock or lengthen the grace period during a live session.
     /// Only writes back to Keychain when a deleted/tampered lock-state item must be restored.
     public func reconcilePersistedState() {
-        if let stored = lockStateStore.load() {
-            if stored.enabled, !isEnabled {
+        let loaded = lockStateStore.loadWithStatus()
+        if let stored = loaded.state {
+            let restore = !stored.enabled && !loaded.isConverged && !isEnabled
+                && (hasProtectedCredentialsProvider() || userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey))
+            if stored.enabled || restore, !isEnabled {
                 isEnabled = true
-                lockDelay = LockDelay(rawValue: stored.delaySeconds) ?? .immediate
+                lockDelay = restore ? .immediate : (LockDelay(rawValue: stored.delaySeconds) ?? .immediate)
                 isLocked = true
                 autoPromptPending = true
                 lastAuthenticatedContext = nil
@@ -260,7 +264,21 @@ public final class AppLockCoordinator {
                     lockDelay = storedDelay
                 }
             }
-            lastPersistedState = stored
+            if !loaded.isConverged {
+                let existingCategories = Set(pendingPersistenceIssues.map(\.isSameDestinationCategory))
+                let unseen = loaded.convergenceIssues.map(AppLockPersistenceIssue.init)
+                    .filter { !existingCategories.contains($0.isSameDestinationCategory) }
+                lastPersistedState = nil
+                if !unseen.isEmpty { recordSecurityIssues(unseen) }
+                if restore {
+                    pendingConvergenceTarget = .enable
+                    record(.partiallyPersisted(issues: pendingPersistenceIssues))
+                    syncDefaults(persistedLockState)
+                }
+                if !isEnabled { return }
+            } else if !hasPendingPersistenceConvergence {
+                lastPersistedState = stored
+            }
         } else if isEnabled || hasProtectedCredentialsProvider() || userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey) {
             // Fail-closed: Keychain lock-state item disappeared while App Lock was enabled,
             // migrated, or protected credentials still exist. Re-lock and re-persist strictly.
@@ -283,19 +301,9 @@ public final class AppLockCoordinator {
         }
     }
 
-    private func persistLockState(force: Bool = false) {
-        let state = persistedLockState
-        if force || lastPersistedState != state {
-            do {
-                try lockStateStore.save(state)
-                lastPersistedState = state
-                let migratedFlag = state.enabled
-                if userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey) != migratedFlag {
-                    userDefaults.set(migratedFlag, forKey: Self.migratedToKeychainDefaultsKey)
-                }
-            } catch {
-                lastPersistedState = nil
-            }
+    private func syncDefaults(_ state: HCAppLockState) {
+        if userDefaults.bool(forKey: Self.migratedToKeychainDefaultsKey) != state.enabled {
+            userDefaults.set(state.enabled, forKey: Self.migratedToKeychainDefaultsKey)
         }
         if userDefaults.bool(forKey: Self.enabledDefaultsKey) != state.enabled {
             userDefaults.set(state.enabled, forKey: Self.enabledDefaultsKey)
@@ -303,6 +311,68 @@ public final class AppLockCoordinator {
         if userDefaults.integer(forKey: Self.delayDefaultsKey) != state.delaySeconds {
             userDefaults.set(state.delaySeconds, forKey: Self.delayDefaultsKey)
         }
+    }
+
+    private func persistLockState(force: Bool = false, target: HCAppLockState? = nil) {
+        let state = target ?? persistedLockState
+        guard force || lastPersistedState != state else { return }
+        let result = lockStateStore.saveWithResult(state)
+        if result == .persisted {
+            if !hasPendingPersistenceConvergence { lastPersistedState = state }
+            syncDefaults(state)
+        } else {
+            recordSecurityIssues(result.persistenceIssues)
+        }
+    }
+
+    private var outstandingCredentialIssues: [AppLockPersistenceIssue] {
+        pendingPersistenceIssues.filter {
+            switch $0 {
+            case .primaryCredentialProtectionFailed, .extensionCredentialSyncFailed: true
+            default: false
+            }
+        }
+    }
+
+    private static func mergingIssues(
+        _ lhs: [AppLockPersistenceIssue], _ rhs: [AppLockPersistenceIssue]
+    ) -> [AppLockPersistenceIssue] {
+        var result = lhs
+        for issue in rhs where !result.contains(issue) { result.append(issue) }
+        return result
+    }
+
+    private func recordSecurityIssues(_ issues: [AppLockPersistenceIssue]) {
+        guard !issues.isEmpty else { return }
+        lastPersistedState = nil
+        pendingConvergenceTarget = pendingConvergenceTarget ?? .enable
+        for issue in issues where !pendingPersistenceIssues.contains(issue) { pendingPersistenceIssues.append(issue) }
+        lastError = AppLockMutationResult.partiallyPersisted(issues: pendingPersistenceIssues).userMessage
+    }
+
+    @discardableResult
+    private func record(_ result: AppLockMutationResult) -> AppLockMutationResult {
+        lastMutationResult = result
+        lastError = result.userMessage
+        return result
+    }
+
+    private func finish(
+        _ state: HCAppLockState, _ target: PendingConvergenceTarget, _ issues: [AppLockPersistenceIssue], failed: Bool = false
+    ) -> AppLockMutationResult {
+        record(settle(state, target, issues, failed: failed))
+    }
+
+    private func settle(
+        _ state: HCAppLockState, _ target: PendingConvergenceTarget, _ issues: [AppLockPersistenceIssue], failed: Bool
+    ) -> AppLockMutationResult {
+        lastPersistedState = issues.isEmpty ? state : nil
+        pendingPersistenceIssues = issues
+        pendingConvergenceTarget = issues.isEmpty ? nil : target
+        if failed { return .failed(reason: .persistenceFailed(issues)) }
+        if !issues.isEmpty { return .partiallyPersisted(issues: issues) }
+        syncDefaults(state)
+        return .persisted
     }
 
     private func notifyDidUnlock() {
@@ -314,13 +384,28 @@ public final class AppLockCoordinator {
         for handler in Array(stateChangeObservers.values) { handler(self) }
     }
 
-    /// Shortening the delay needs no authentication; lengthening it does, since it weakens an
-    /// active lock. A failed or unavailable authentication keeps the previous delay.
+    @discardableResult
+    public func retryPendingConvergence() async -> AppLockMutationResult {
+        switch pendingConvergenceTarget {
+        case .enable: await updateEnabled(true)
+        case .disable: await updateEnabled(false)
+        case .delay(let delay): await updateLockDelay(delay)
+        case nil: record(.persisted)
+        }
+    }
+
     @discardableResult
     public func setLockDelay(_ delay: LockDelay) async -> Bool {
-        guard delay != lockDelay else { return true }
+        await updateLockDelay(delay).isPersisted
+    }
+
+    @discardableResult
+    public func updateLockDelay(_ delay: LockDelay) async -> AppLockMutationResult {
+        guard !isUnlocking else { return record(.failed(reason: .busy)) }
+        if delay == lockDelay, !hasPendingPersistenceConvergence, lastPersistedState?.delaySeconds == delay.rawValue {
+            return record(.persisted)
+        }
         if isEnabled, delay.rawValue > lockDelay.rawValue {
-            guard !isUnlocking else { return false }
             isUnlocking = true
             lastError = nil
             defer {
@@ -329,20 +414,30 @@ public final class AppLockCoordinator {
             }
             let (outcome, context) = await contextAuthenticator("验证身份以延长 HappyClaw 应用锁的等待时间")
             switch outcome {
-            case .succeeded:
-                lastAuthenticatedContext = context ?? lastAuthenticatedContext
-            case let .unavailable(reason):
-                lastError = reason
-                return false
-            case .failed:
-                lastError = "验证未通过，保持原来的等待时间"
-                return false
+            case .succeeded: lastAuthenticatedContext = context ?? lastAuthenticatedContext
+            case .unavailable(let reason): return record(.failed(reason: .authenticationUnavailable(reason)))
+            case .failed: return record(.failed(reason: .authenticationFailed))
             }
         }
+        let state = HCAppLockState(enabled: isEnabled, delaySeconds: delay.rawValue,
+                                   lastActiveAt: isEnabled && !isLocked ? lastActiveWallTime : nil)
+        let save = lockStateStore.saveWithResult(state)
+        let credentialIssues = outstandingCredentialIssues
+        if case .failed = save {
+            return finish(state, .delay(delay), Self.mergingIssues(save.persistenceIssues, credentialIssues), failed: true)
+        }
         lockDelay = delay
-        persistLockState()
+        // A delay-only write cannot certify an earlier credential migration.
+        var issues = save.persistenceIssues
+        if !credentialIssues.isEmpty {
+            let resolved = isLocked ? credentialIssues : persistSecurity(
+                .changeDelay, enabled: isEnabled, locked: false, context: lastAuthenticatedContext
+            )
+            issues = Self.mergingIssues(issues, resolved)
+        }
+        let result = finish(state, .delay(delay), issues)
         notifyStateDidChange()
-        return true
+        return result
     }
 
     // MARK: Scene lifecycle
@@ -462,71 +557,113 @@ public final class AppLockCoordinator {
         #endif
     }
 
-    /// Requires live device owner authentication BOTH before enabling (prevents locking out devices
-    /// without a passcode/biometrics) and before disabling (blocks silently clearing an active lock).
-    /// If device authentication is no longer available on the device (e.g., passcode removed),
-    /// disabling / unlocking gracefully disarms App Lock so the user is never permanently locked out.
     @discardableResult
     public func setEnabled(_ nextEnabled: Bool) async -> Bool {
-        guard !isUnlocking else { return false }
+        await updateEnabled(nextEnabled).isPersisted
+    }
 
+    @discardableResult
+    public func updateEnabled(_ nextEnabled: Bool) async -> AppLockMutationResult {
+        guard !isUnlocking else { return record(.failed(reason: .busy)) }
         if nextEnabled {
-            guard !isEnabled else { return true }
-            isUnlocking = true
-            lastError = nil
-            defer { isUnlocking = false }
-
-            let (outcome, context) = await contextAuthenticator("验证身份以开启 HappyClaw 应用锁")
-            switch outcome {
-            case .succeeded:
-                isEnabled = true
-                lastAuthenticatedContext = context
-                lastActiveWallTime = wallNow()
-                lastError = nil
-                persistLockState()
-                notifyStateDidChange()
-                return true
-            case let .unavailable(reason):
-                lastError = reason
-                return false
-            case .failed:
-                lastError = "验证未通过，未开启应用锁"
-                return false
+            if isEnabled, !hasPendingPersistenceConvergence, lastPersistedState?.enabled == true,
+               lastPersistedState?.delaySeconds == lockDelay.rawValue { return record(.persisted) }
+        } else {
+            reconcilePersistedState()
+            if !isEnabled, !isLocked, !hasPendingPersistenceConvergence, lastPersistedState?.enabled != true {
+                return record(.persisted)
             }
         }
-
-        reconcilePersistedState()
-        guard isEnabled else { return true }
         isUnlocking = true
         lastError = nil
         defer { isUnlocking = false }
-
-        let (outcome, context) = await contextAuthenticator("验证身份以关闭 HappyClaw 应用锁")
+        let action = nextEnabled ? "开启" : "关闭"
+        let (outcome, context) = await contextAuthenticator("验证身份以\(action) HappyClaw 应用锁")
         switch outcome {
+        case .failed: return record(.failed(reason: .authenticationFailed))
+        case .unavailable(let reason):
+            if nextEnabled { return record(.failed(reason: .authenticationUnavailable(reason))) }
+            return disable(context: nil, unavailable: reason)
         case .succeeded:
-            isEnabled = false
-            isLocked = false
-            lastAuthenticatedContext = context
-            lastActiveWallTime = nil
-            lastError = nil
-            persistLockState()
-            notifyStateDidChange()
-            lastAuthenticatedContext = nil
-            return true
-        case let .unavailable(reason):
-            // Device no longer has passcode/biometrics configured: disarm to avoid permanent lockout.
-            isEnabled = false
-            isLocked = false
-            lastAuthenticatedContext = nil
-            lastActiveWallTime = nil
-            lastError = "\(reason)，已自动关闭应用锁"
-            persistLockState()
-            notifyStateDidChange()
-            return true
-        case .failed:
-            lastError = "验证未通过，应用锁保持开启"
-            return false
+            if !nextEnabled { return disable(context: context) }
         }
+
+        let activeAt: Date? = isLocked ? nil : wallNow()
+        let state = HCAppLockState(enabled: true, delaySeconds: lockDelay.rawValue, lastActiveAt: activeAt)
+        let save = lockStateStore.saveWithResult(state)
+        let priorCredentialIssues = outstandingCredentialIssues
+        if case .failed = save {
+            return finish(state, .enable, Self.mergingIssues(save.persistenceIssues, priorCredentialIssues), failed: true)
+        }
+        isEnabled = true
+        if !isLocked { lastAuthenticatedContext = context }
+        lastActiveWallTime = activeAt
+        syncDefaults(state)
+        // Retrying enable while locked without an evaluated auth context cannot certify earlier
+        // credential sync failures; retain them until an authenticated sync succeeds.
+        let securityIssues: [AppLockPersistenceIssue]
+        if isLocked, context == nil, !priorCredentialIssues.isEmpty {
+            securityIssues = priorCredentialIssues
+        } else {
+            securityIssues = persistSecurity(.enable, enabled: true, locked: isLocked, context: context)
+        }
+        let issues = Self.mergingIssues(save.persistenceIssues, securityIssues)
+        notifyStateDidChange()
+        return finish(state, .enable, issues)
+    }
+
+    @discardableResult
+    private func disable(context: HCAuthContextBox?, unavailable: String? = nil) -> AppLockMutationResult {
+        let state = HCAppLockState(enabled: false, delaySeconds: lockDelay.rawValue)
+        if let unavailable {
+            // A removed passcode must never trap the user, even if the stores are unavailable.
+            let save = lockStateStore.saveWithResult(state)
+            let failed: Bool = if case .failed = save { true } else { false }
+            let securityIssues = persistSecurity(.disable, enabled: false, locked: false, context: nil)
+            let issues = Self.mergingIssues(save.persistenceIssues, securityIssues)
+            let result = settle(state, .disable, issues, failed: failed)
+            lastError = result.userMessage
+            isEnabled = false
+            lastActiveWallTime = nil
+            lastAuthenticatedContext = nil
+            isLocked = false
+            notifyStateDidChange()
+            if result.isPersisted { lastError = "\(unavailable)，已自动关闭应用锁" }
+            lastMutationResult = result
+            return result
+        }
+
+        // Crash-safe commit order: downgrade credentials BEFORE writing `enabled: false` to lock-state
+        // stores so any crash or credential error leaves the persisted lock policy fail-closed.
+        let securityIssues = persistSecurity(.disable, enabled: false, locked: false, context: context)
+        if !securityIssues.isEmpty {
+            return finish(state, .disable, securityIssues)
+        }
+
+        let save = lockStateStore.saveWithResult(state)
+        guard save == .persisted else {
+            let failed: Bool = if case .failed = save { true } else { false }
+            var issues = save.persistenceIssues
+            if !failed {
+                let restore = lockStateStore.saveWithResult(persistedLockState)
+                issues = Self.mergingIssues(issues, restore.persistenceIssues)
+            }
+            // Compensate credentials back to protected since the lock policy remains enabled.
+            let rollbackIssues = persistSecurity(.enable, enabled: true, locked: false, context: context)
+            issues = Self.mergingIssues(issues, rollbackIssues)
+            return finish(state, .disable, issues, failed: failed)
+        }
+
+        let result = settle(state, .disable, [], failed: false)
+        lastError = nil
+        isEnabled = false
+        lastActiveWallTime = nil
+        lastAuthenticatedContext = context
+        isLocked = false
+        notifyStateDidChange()
+        lastAuthenticatedContext = nil
+        lastMutationResult = result
+        return result
     }
 
     /// The app may have locked while another authentication held `isUnlocking` (it went to the
@@ -564,19 +701,13 @@ public final class AppLockCoordinator {
         case .succeeded:
             lastAuthenticatedContext = context
             lastActiveWallTime = wallNow()
+            persistLockState(target: HCAppLockState(enabled: isEnabled, delaySeconds: lockDelay.rawValue,
+                                                   lastActiveAt: lastActiveWallTime))
+            recordSecurityIssues(persistSecurity(.unlock, enabled: isEnabled, locked: false, context: context))
             isLocked = false
-            lastError = nil
-            persistLockState()
             notifyStateDidChange()
         case let .unavailable(reason):
-            // Never trap the user behind an un-dismissible lock screen when the OS has no credentials.
-            isEnabled = false
-            isLocked = false
-            lastAuthenticatedContext = nil
-            lastActiveWallTime = nil
-            lastError = "\(reason)，已自动解除应用锁"
-            persistLockState()
-            notifyStateDidChange()
+            disable(context: nil, unavailable: reason)
         case .failed:
             lastError = "验证未通过，请重试"
         }

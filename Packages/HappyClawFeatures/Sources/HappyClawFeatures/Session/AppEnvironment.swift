@@ -308,11 +308,14 @@ public final class AppEnvironment {
     /// 冷启动或 App Lock 解锁后，先绑定账号与场景，再从该账号的命名空间回填磁盘缓存。
     /// 交互登录走 `commitAuthenticatedSession`，不复用上一账号的页面快照。
     @discardableResult
-    func restoreSavedAccountSession(authenticationContext: HCAuthContextBox? = nil) -> Task<Void, Never>? {
+    func restoreSavedAccountSession(
+        authenticationContext: HCAuthContextBox? = nil, appLock: AppLockCoordinator? = nil
+    ) -> Task<Void, Never>? {
         guard currentSession == nil, !signedOutStore.isSwitchingServer else { return nil }
+        let resolvedAppLock = appLock ?? appLockSecurityRegistration?.coordinator ?? .shared
         let creds: ServerCredentials
         switch AppLockSecurityBridge.readCredentialsForRestore(
-            store: signedOutStore, authenticationContext: authenticationContext?.rawValue
+            store: signedOutStore, authenticationContext: authenticationContext?.rawValue, appLock: resolvedAppLock
         ) {
         case let .found(found):
             awaitingProtectedData = false
@@ -369,6 +372,7 @@ public final class AppEnvironment {
 
     /// True while a restore is waiting for the Keychain to become readable (R0-6.5).
     public internal(set) var awaitingProtectedData = false
+    @ObservationIgnored var appLockSecurityRegistration: AppLockSecurityRegistration?
     @ObservationIgnored var protectedDataObserver: (any NSObjectProtocol)?
     /// Retries that still found the Keychain unreadable. Past the cap the login form is shown
     /// instead of an endless "restoring" (e.g. a locked macOS login keychain).
@@ -724,6 +728,7 @@ public final class AppEnvironment {
             await self?.handlePushWorkItemAction(action)
         }
         installProtectedDataObserver()
+        installAppLockSecurityBridge()
         if enableWebSocket {
             HCNetworkPathMonitor.shared.start(onRestored: { [weak self] in
                 guard let self else { return }

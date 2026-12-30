@@ -24,6 +24,7 @@ final class MockKeychainBacking: KeychainSecItemBacking, @unchecked Sendable {
 
     private let lock = NSLock()
     var items: [Key: Record] = [:]
+    var addFailure: OSStatus?
     var accessControlAddStatusOverride: OSStatus?
     var requireAuthContextForProtectedRead: Bool = true
     var validAuthContextMarker: ObjectIdentifier?
@@ -36,6 +37,7 @@ final class MockKeychainBacking: KeychainSecItemBacking, @unchecked Sendable {
     func add(_ query: [String: Any]) -> OSStatus {
         lock.withLock {
             lastAddedQueries.append(query)
+            if let addFailure { return addFailure }
             let requiresUP = query[kSecAttrAccessControl as String] != nil
             if requiresUP {
                 // Security.framework rejects combining kSecAttrAccessControl and kSecAttrAccessible.
@@ -584,5 +586,55 @@ struct KeychainStoreTests {
         }
         // Primary store still persisted its authoritative copy even though mirror error was surfaced.
         #expect(primary.load() == state)
+    }
+
+    @Test func appLockSaveReportsEachDestination() {
+        let a = MockKeychainBacking()
+        let b = MockKeychainBacking()
+        let primary = KeychainAppLockStore(backing: a)
+        let mirror = KeychainAppLockStore(backing: b)
+        let store = CompositeAppLockStateStore(primary: primary, mirror: mirror)
+        let state = HCAppLockState(enabled: true)
+        let primaryIssue = AppLockStorePersistenceIssue.primaryWriteFailed(
+            NSError(domain: NSOSStatusErrorDomain, code: Int(errSecParam)).localizedDescription
+        )
+        let mirrorIssue = AppLockStorePersistenceIssue.sharedMirrorWriteFailed(
+            NSError(domain: NSOSStatusErrorDomain, code: Int(errSecMissingEntitlement)).localizedDescription
+        )
+        a.addFailure = errSecParam
+        b.addFailure = errSecMissingEntitlement
+        #expect(primary.saveWithResult(state) == .failed(issues: [primaryIssue]))
+        #expect(store.saveWithResult(state) == .failed(issues: [primaryIssue, mirrorIssue]))
+        b.addFailure = nil
+        #expect(store.saveWithResult(state) == .partiallyPersisted(issues: [primaryIssue]))
+        #expect(mirror.load() == state)
+        a.addFailure = nil
+        b.addFailure = errSecMissingEntitlement
+        #expect(store.saveWithResult(state) == .partiallyPersisted(issues: [mirrorIssue]))
+        #expect(primary.load() == state)
+        b.addFailure = nil
+        #expect(primary.saveWithResult(state) == .persisted)
+        #expect(store.saveWithResult(state) == .persisted)
+        #expect(store.loadWithStatus() == AppLockStoreLoadResult(state: state, isConverged: true, convergenceIssues: []))
+
+        // Diverged destinations report which destination requires convergence.
+        mirror.clear()
+        let mirrorDiverged = store.loadWithStatus()
+        #expect(mirrorDiverged.state == state)
+        #expect(!mirrorDiverged.isConverged)
+        #expect(mirrorDiverged.convergenceIssues.count == 1)
+        if case .sharedMirrorWriteFailed = mirrorDiverged.convergenceIssues.first {} else {
+            Issue.record("Expected sharedMirrorWriteFailed, got \(mirrorDiverged.convergenceIssues)")
+        }
+
+        #expect(store.saveWithResult(state) == .persisted)
+        primary.clear()
+        let primaryDiverged = store.loadWithStatus()
+        #expect(primaryDiverged.state == state)
+        #expect(!primaryDiverged.isConverged)
+        #expect(primaryDiverged.convergenceIssues.count == 1)
+        if case .primaryWriteFailed = primaryDiverged.convergenceIssues.first {} else {
+            Issue.record("Expected primaryWriteFailed, got \(primaryDiverged.convergenceIssues)")
+        }
     }
 }
