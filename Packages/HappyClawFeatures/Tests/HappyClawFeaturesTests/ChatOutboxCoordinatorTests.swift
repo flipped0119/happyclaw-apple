@@ -62,8 +62,8 @@ struct ChatOutboxCoordinatorTests {
             )
             let url = try #require(URL(string: "https://example.test"))
             store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "test", transport: transport)
-            store.currentUser = UserPublic(id: "user", username: "alice")
             store.activateIdentity(serverURL: url.absoluteString, username: "alice")
+            store.reconcileAuthenticatedAccountUser(UserPublic(id: "user", username: "alice"))
             store.connectionState = .connected(demo: false)
             store.selectedWorkspaceJid = "web:ws"
             store.selectedSessionId = "s1"
@@ -269,6 +269,7 @@ struct ChatOutboxCoordinatorTests {
             let identity = try AccountIdentityKey(serverURL: "https://example.test", userId: "user")
             let local = try LocalStore.openInMemory(account: identity)
             let session = fixture.bind(localStore: local)
+            try await session.activeEventRouter.commitAccountUserId("user")
             let directory = try #require(store.outboxDirectory)
             let manifest = directory.appendingPathComponent("outbox.json")
             fixture.online.value = false

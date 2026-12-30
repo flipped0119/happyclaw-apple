@@ -63,3 +63,57 @@ struct MessageOutboxStoreTests {
         #expect(HCMessageOutboxStore.failureMessage(for: sessionReq).contains("会话"))
     }
 }
+
+extension MessageOutboxStoreTests {
+    @Test("A single manifest write carries the owner through retention pruning and directory quarantine")
+    func manifestOwnership() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = root.appendingPathComponent("alice")
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let photo = OutgoingImageAttachment(id: "image", data: "YWJj")
+        let fresh = PendingOutgoingMessage(
+            id: "fresh", sessionKey: "ws#agent:s", content: "new", attachments: [photo],
+            mode: .queue, timestamp: "now", createdAt: now, isSending: false
+        )
+        let stale = PendingOutgoingMessage(
+            id: "stale", sessionKey: "ws#agent:s", content: "old", attachments: [],
+            mode: .queue, timestamp: "then", createdAt: now.addingTimeInterval(-HCMessageOutboxStore.retentionTTL),
+            isSending: false
+        )
+        typealias Store = HCMessageOutboxStore
+        #expect(try Store.inspectManifest(in: dir) == .absent)
+        #expect(!Store.hasAnyOutboxOrQuarantine(in: dir))
+        try #require(Store.saveSync([fresh], in: dir))
+        #expect(try Store.inspectManifest(in: dir) == .header(version: Store.currentVersion, ownerUserId: nil))
+        #expect(try Store.load(in: dir, now: now).first?.id == "fresh")
+        try #require(Store.saveSync([fresh, stale], in: dir, ownerUserId: "u1"))
+        let expected = OutboxManifestInspection.header(version: Store.currentVersion, ownerUserId: "u1")
+        #expect(try Store.inspectManifest(in: dir) == expected)
+        let report = try Store.loadReport(in: dir, now: now)
+        #expect(report.items.map(\.id) == ["fresh"])
+        #expect(try Store.inspectManifest(in: dir) == expected)
+        let refs = try #require(report.items.first?.persistedAttachmentRefs)
+        try Store.quarantineDirectory(in: dir)
+        #expect(try Store.inspectManifest(in: dir) == .absent)
+        #expect(Store.hasAnyOutboxOrQuarantine(in: dir))
+        let siblings = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        let isolated = try #require(siblings.first { $0.lastPathComponent.hasPrefix("alice.quarantine-") })
+        #expect(try Store.inspectManifest(in: isolated) == expected)
+        #expect(try Store.loadAttachmentsSync(refs, in: isolated) == [photo])
+    }
+
+    @Test("Inspection distinguishes filesystem errors, malformed headers and future versions")
+    func inspectionFailures() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("outbox.json")
+        try Data("invalid".utf8).write(to: url)
+        #expect(try HCMessageOutboxStore.inspectManifest(in: dir) == .corruptOrUnknownFormat)
+        try Data(#"{"version":99}"#.utf8).write(to: url)
+        #expect(try HCMessageOutboxStore.inspectManifest(in: dir) == .header(version: 99, ownerUserId: nil))
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        #expect(throws: (any Error).self) { try HCMessageOutboxStore.inspectManifest(in: dir) }
+    }
+}

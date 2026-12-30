@@ -40,7 +40,7 @@ final class HappyClawRegularChromeUITests: XCTestCase {
 
     @MainActor
     private func launch(_ extra: [String] = []) -> XCUIApplication {
-        let app = XCUIApplication()
+        let app = XCUIApplication.happyClaw()
         app.launchArguments = ["--demo", "--demo-work-items"] + extra
         app.launch()
         return app

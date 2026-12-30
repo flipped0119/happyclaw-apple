@@ -20,7 +20,7 @@ public final class AppStore {
     private static var didCleanShareFiles = false
     let windowID = UUID()
     var sharedData: HCSharedAppData
-    /// Structured cancellation scope owned by this account session (`#82`).
+    let ownership = AccountOwnershipGuard()
     @ObservationIgnored public private(set) var taskScope = AccountTaskScope()
     @ObservationIgnored public weak var accountSession: AccountSession?
     @ObservationIgnored public weak var appEnvironment: AppEnvironment?
@@ -438,13 +438,12 @@ public final class AppStore {
     func scopedDefaultsKey(_ key: String) -> String { "\(key).\(identityNamespace)" }
 
     func activateIdentity(serverURL: String, username: String) {
-        identityNamespace = Self.namespace(serverURL: serverURL, username: username)
+        activateOwnershipNamespace(Self.namespace(serverURL: serverURL, username: username))
         if persistsSessionState {
             sharedData.cachedAccountUserId = userDefaults.string(forKey: scopedDefaultsKey(Self.lastUserIdDefaultsKey))
-            pinnedSessionsByKey = Self.loadLocalPinnedSessions(from: userDefaults, key: scopedDefaultsKey(Self.localPinnedSessionsDefaultsKey))
             draftsBySessionKey = migratingLegacyDrafts(draftsBySessionKey)
             saveLocalDrafts()
-            pushCloudSnapshotIfEnabled()
+            pinnedSessionsByKey = Self.loadLocalPinnedSessions(from: userDefaults, key: scopedDefaultsKey(Self.localPinnedSessionsDefaultsKey))
             if enableMessageDiskCache, let cacheDir = stateCacheDirectory {
                 let migrationKey = "happyclaw.cache.legacyMessagesPruned.v1"
                 if !userDefaults.bool(forKey: migrationKey) {
@@ -916,42 +915,46 @@ public final class AppStore {
         guard persistsSessionState else { return }
         localDraftWrite.schedule { [weak self] in self?.saveLocalDrafts() } // RFC-0003 P0-2: not per keystroke
         guard sharedData.preferences.iCloudSyncEnabled, cloudSyncEngine.isAvailable else { return }
-        draftPersistence.schedule { [weak self] in
-            guard let self, self.taskScope.isActive else { return }
+        draftPersistence.schedule { [weak self, generation = ownership.identityGeneration] in
+            guard let self, self.admitsIdentity(generation) else { return }
             self.pushCloudSnapshotIfEnabled()
         }
     }
 
     private func applyCloudMerge(applyAppearanceAndSelection: Bool) {
         let ts = now().timeIntervalSince1970
-        let local = currentLocalSnapshot(), remote = cloudSyncEngine.loadRemoteSnapshot()
+        let generation = ownership.identityGeneration
+        guard let drafts = ownedCloudDrafts(generation) else { return }
+        let local = currentLocalSnapshot(), remote = drafts.remote
         let remoteChanged = remote.map {
             HCDraftPersistencePolicy.remoteChangedDraftKeys(
-                localDrafts: migratingLegacyDrafts(local.drafts), localDeletions: local.draftDeletions ?? [:],
-                remoteDrafts: migratingLegacyDrafts($0.drafts), remoteDeletions: $0.draftDeletions ?? [:]
+                localDrafts: local.drafts, localDeletions: local.draftDeletions ?? [:],
+                remoteDrafts: $0.drafts, remoteDeletions: $0.draftDeletions ?? [:]
             )
         } ?? []
         var merged = remote.map { CloudSyncEngine.mergePreservingLocalDrafts(local: local, remote: $0, now: ts) } ?? local
-        merged.drafts = migratingLegacyDrafts(merged.drafts)
         let norm = CloudSyncEngine.normalizeLocalDrafts(drafts: merged.drafts, draftDeletions: merged.draftDeletions ?? [:], now: ts)
         merged.drafts = norm.drafts; merged.draftDeletions = norm.draftDeletions
-        let savedRemote = cloudSyncEngine.saveSnapshot(merged, now: ts)
+        guard let savedRemote = drafts.save(merged, store: self, now: ts) else { return }
         isApplyingCloudSnapshot = true
         if applyAppearanceAndSelection {
             if let a = merged.appearance { sharedData.preferences.applySyncedAppearance(a, updatedAt: merged.appearanceUpdatedAt) }
             selectionUpdatedAt = merged.selectionUpdatedAt
         }
-        draftDeletions = norm.draftDeletions
         sharedData.preferences.applySyncedBookmarks(savedRemote.bookmarks, deletions: savedRemote.bookmarkDeletions ?? [:])
+        defer {
+            isApplyingCloudSnapshot = false
+            sharedData.preferences.markCloudSync(at: now())
+        }
+        guard drafts.owner != nil, admitsIdentity(generation) else { return }
+        draftDeletions = norm.draftDeletions
         draftsBySessionKey = norm.drafts
         if let key = activeSessionKey, remoteChanged.contains(draftKey(key)) {
             let next = draftsBySessionKey[draftKey(key)]?.text ?? ""
             if !(next.isEmpty && composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) { composerText = next }
         }
         if !remoteChanged.isEmpty { appEnvironment?.syncComposerDraftsFromStore(self, onlyScopedKeys: remoteChanged) }
-        isApplyingCloudSnapshot = false
         saveLocalDrafts()
-        sharedData.preferences.markCloudSync(at: now())
     }
 
     func pushCloudSnapshotIfEnabled() {
@@ -979,15 +982,11 @@ public final class AppStore {
         return decoded
     }
 
-    /// Claim legacy drafts once an identity is known; preserve newer scoped edits.
     func migratingLegacyDrafts(_ drafts: [String: SyncedDraft]) -> [String: SyncedDraft] {
         guard persistsSessionState, identityNamespace != "signed-out" else { return drafts }
         var migrated = drafts
         for (key, draft) in drafts {
-            let prefix = key.components(separatedBy: "::").first ?? ""
-            let isScoped = key.contains("::") && prefix.utf8.count == 64
-                && prefix.utf8.allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }
-            guard !isScoped else { continue }
+            guard !OwnedCloudDrafts.isScoped(key) else { continue }
             let scopedKey = draftKey(key)
             if draft.updatedAt > (migrated[scopedKey]?.updatedAt ?? -.infinity) {
                 migrated[scopedKey] = draft
@@ -1011,6 +1010,7 @@ public final class AppStore {
         userDefaults.set(draftDeletions, forKey: PersistenceDefaultsKeys.draftDeletions)
         if draftsBySessionKey != normalized.drafts { draftsBySessionKey = normalized.drafts }
         if let data = try? JSONEncoder().encode(normalized.drafts) { userDefaults.set(data, forKey: Self.localDraftsDefaultsKey) }
+        persistLocalDraftOwners()
     }
 
     static func loadLocalPinnedSessions(from defaults: UserDefaults, key: String) -> [String: SyncedSessionPin] {
@@ -1295,9 +1295,7 @@ public final class AppStore {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.syncWithCloudNow(showFeedback: false)
-            }
+            MainActor.assumeIsolated { self?.scheduleOwnedCloudMerge() }
         }
     }
 
@@ -1489,7 +1487,6 @@ public final class AppStore {
         serverURLString = url.absoluteString
         recordServerBookmark(serverURL: serverURLString, username: user.username)
         activateIdentity(serverURL: serverURLString, username: user.username)
-        loadPersistedOutbox()
         reconcileAuthenticatedAccountUser(user)
         mfaChallenge = nil
         pendingAuthClient = nil
@@ -1595,7 +1592,8 @@ public final class AppStore {
 
     func bootstrapConnectedState(baseURL: URL, token: String) async {
         let scope = taskScope
-        // 1. Open WebSocket immediately — never wait behind REST fan-out.
+        await ownership.verification?.value
+        guard scope.isActive else { return }
         if enableWebSocket {
             startWebSocket(baseURL: baseURL, token: token)
         }

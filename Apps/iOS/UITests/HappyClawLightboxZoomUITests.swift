@@ -34,7 +34,7 @@ final class HappyClawLightboxZoomUITests: XCTestCase {
 
     @MainActor
     func testPinchPanAndDoubleTapZoomTheLightboxImage() throws {
-        let app = XCUIApplication()
+        let app = XCUIApplication.happyClaw()
         app.launchArguments = ["--demo", "--demo-rich-verify"]
         app.launch()
 

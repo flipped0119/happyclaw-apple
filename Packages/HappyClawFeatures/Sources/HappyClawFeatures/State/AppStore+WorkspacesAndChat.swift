@@ -574,21 +574,19 @@ extension AppStore {
 
     @discardableResult
     public func createSession(in workspaceJid: String, name: String? = nil, model: ModelOptionItem? = nil, worktree: Bool = false) async -> SessionInfo? {
-        let scope = taskScope
+        let scope = taskScope, generation = ownership.identityGeneration
         guard AppLockActionGate.allows(self), !isCreatingSession else { return nil }
         let busyRequest = beginBusy(\.isCreatingSession)
         chatError = nil
         defer { endBusy(\.isCreatingSession, request: busyRequest, scope: scope) }
-
         guard let client = apiClient else { chatError = "尚未连接服务器"; return nil }
         do {
             let session = try await client.createSession(workspaceJid: workspaceJid, name: name, model: model, worktree: worktree)
-            guard scope.isActive, AppLockActionGate.allows(self) else { return nil }
+            guard scope.isActive, admitsIdentity(generation), AppLockActionGate.allows(self) else { return nil }
             var list = sessionsByWorkspace[workspaceJid] ?? []
             list.removeAll { $0.id == session.id }
             list.insert(session, at: 0)
             sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(list)
-
             let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
             markAuthoritativeMessageReconcile(for: key); sharedData.threadLedger.clearSession(key, at: now())
             apiClient?.invalidateResponseCacheSoon(forMutationPath: "/follow-ups")
@@ -614,15 +612,15 @@ extension AppStore {
             sharedData.fileRequestsByWorkspace[workspaceJid] = filesRequest
             async let filesTask = try? client.fetchFiles(workspaceJid: workspaceJid, sessionId: session.id)
             _ = await sessionsTask
-            guard scope.isActive, AppLockActionGate.allows(self) else { return nil }
+            guard scope.isActive, admitsIdentity(generation), AppLockActionGate.allows(self) else { return nil }
             let selection = await selectionTask
-            guard scope.isActive, AppLockActionGate.allows(self) else { return nil }
+            guard scope.isActive, admitsIdentity(generation), AppLockActionGate.allows(self) else { return nil }
             if let selection, (modelSelectionRequestGenBySessionKey[key] ?? 0) == modelRequestGen,
                sharedData.modelSelectionRollbackBySessionKey[key] == nil {
                 applyModelSelectionState(selection, workspaceJid: workspaceJid, sessionKey: key)
             }
             let files = await filesTask
-            guard scope.isActive, AppLockActionGate.allows(self) else { return nil }
+            guard scope.isActive, admitsIdentity(generation), AppLockActionGate.allows(self) else { return nil }
             if let files, sharedData.fileRequestsByWorkspace[workspaceJid] == filesRequest {
                 // The new session's root listing resets the inspector path.
                 currentFilesSubpathByWorkspace[workspaceJid] = ""
@@ -631,7 +629,7 @@ extension AppStore {
             showToast("已新建会话")
             return session
         } catch {
-            guard scope.isActive, AppLockActionGate.allows(self) else { return nil }
+            guard scope.isActive, admitsIdentity(generation), AppLockActionGate.allows(self) else { return nil }
             chatError = error.localizedDescription
             return nil
         }
@@ -841,32 +839,29 @@ extension AppStore {
 
     @discardableResult
     public func sendCurrentDraft(overrideText: String? = nil, mode: FollowUpMode? = nil) async -> Bool {
-        await ChatOutboxCoordinator.forStore(self).sendCurrentDraft(overrideText: overrideText, mode: mode)
+        guard maySubmitOutbox else { return false }
+        return await ChatOutboxCoordinator.forStore(self).sendCurrentDraft(overrideText: overrideText, mode: mode)
     }
-
     public func outboxHead(forSessionKey key: String) -> PendingOutgoingMessage? {
         ChatOutboxCoordinator.forStore(self).outboxHead(forSessionKey: key)
     }
-
     /// True when this pending message is queued behind an earlier message in the same session
     /// that stopped auto-retrying (permanent failure or >24h expired).
     public func isPendingBlockedByFailedHead(_ pending: PendingOutgoingMessage) -> Bool {
         ChatOutboxCoordinator.forStore(self).isPendingBlockedByFailedHead(pending)
     }
-
     func enqueueOutgoing(_ message: PendingOutgoingMessage, onPersisted: (() -> Void)? = nil) async -> Bool {
-        await ChatOutboxCoordinator.forStore(self).enqueueOutgoing(message, onPersisted: onPersisted)
+        guard maySubmitOutbox else { return false }
+        return await ChatOutboxCoordinator.forStore(self).enqueueOutgoing(message, onPersisted: onPersisted)
     }
-
     func cancelOutboxRetryTask(for sessionKey: String) {
         ChatOutboxCoordinator.forStore(self).cancelOutboxRetryTask(for: sessionKey)
     }
-
     func cancelAllOutboxTasks() {
         ChatOutboxCoordinator.forStore(self).cancelAllOutboxTasks()
     }
-
     func schedulePendingOutboxDrain(forSessionKey key: String? = nil, resetRetryBudget: Bool = false) {
+        guard maySubmitOutbox else { return }
         ChatOutboxCoordinator.forStore(self).schedulePendingOutboxDrain(forSessionKey: key, resetRetryBudget: resetRetryBudget)
     }
 
@@ -877,6 +872,7 @@ extension AppStore {
         resetRetryBudget: Bool = false,
         now overrideNow: (() -> Date)? = nil
     ) async {
+        guard maySubmitOutbox else { return }
         await ChatOutboxCoordinator.forStore(self).drainPendingOutbox(forSessionKey: targetSessionKey, resetRetryBudget: resetRetryBudget, now: overrideNow)
     }
 
@@ -889,10 +885,12 @@ extension AppStore {
     }
 
     func retryOutboxHead(_ pending: PendingOutgoingMessage) async -> Bool {
-        await ChatOutboxCoordinator.forStore(self).retryOutboxHead(pending)
+        guard maySubmitOutbox else { return false }
+        return await ChatOutboxCoordinator.forStore(self).retryOutboxHead(pending)
     }
 
     public func retryPendingMessage(_ id: String) async {
+        guard maySubmitOutbox else { return }
         await ChatOutboxCoordinator.forStore(self).retryPendingMessage(id)
     }
 

@@ -59,6 +59,8 @@ public final class AppEnvironment {
 
     @ObservationIgnored private var sceneSessionsByID: [SceneID: WeakSceneSession] = [:]
     @ObservationIgnored private let wireSystemServices: Bool
+    /// Only a session created from saved credentials may resume a protected-data intent.
+    @ObservationIgnored private(set) var restoredAccountSessionID: AccountSessionID?
     /// In-flight cold-start credential restore task so background APNs quick actions can await
     /// `.authenticating → .connected` before falling back.
     @ObservationIgnored var initialRestoreTask: Task<Void, Never>?
@@ -341,6 +343,7 @@ public final class AppEnvironment {
                 username: creds.username,
                 transports: transports
             )
+            restoredAccountSessionID = session.id
             currentSession = session
             rebindLiveScenes(to: session)
             session.store.connectionState = .authenticating
@@ -388,6 +391,7 @@ public final class AppEnvironment {
         configure: ((AccountSession) -> Void)? = nil
     ) -> (previousClose: Task<Void, Never>?, next: AccountSession) {
         let previous = currentSession
+        restoredAccountSessionID = nil
         initialRestoreTask = nil
         if let previous {
             sceneRegistry.clearPendingRoute(matching: previous.id)
@@ -418,6 +422,7 @@ public final class AppEnvironment {
         token: String
     ) async throws -> Bool {
         // An interactive sign-in supersedes a deferred cold-start restore.
+        restoredAccountSessionID = nil
         awaitingProtectedData = false
         protectedDataRetries = 0
         let savedCreds = ServerCredentials(
@@ -442,9 +447,7 @@ public final class AppEnvironment {
             store.serverURLString = url.absoluteString
             store.recordServerBookmark(serverURL: url.absoluteString, username: user.username)
             store.activateIdentity(serverURL: url.absoluteString, username: user.username)
-            store.loadPersistedOutbox()
-            store.reconcileAuthenticatedAccountUser(user)
-            store.connectionState = .connected(demo: false)
+            store.connectionState = .authenticating
             store.mirrorExtensionCredentials(credentials: savedCreds)
         }
         await previousClose?.value
@@ -455,6 +458,10 @@ public final class AppEnvironment {
             allowDiskOpen: allowsDiskLocalStore
         )
         guard currentSession === next, !next.isClosed else { return false }
+        next.store.reconcileAuthenticatedAccountUser(user)
+        await next.store.ownership.verification?.value
+        guard currentSession === next, !next.isClosed else { return false }
+        next.store.connectionState = .connected(demo: false)
         await next.store.bootstrapConnectedState(baseURL: url, token: token)
         guard currentSession === next, !next.isClosed else { return false }
         next.liveActivityCoordinator?.resume()
@@ -520,6 +527,7 @@ public final class AppEnvironment {
         prefillServerURL: String? = nil
     ) -> Task<Void, Never>? {
         let previous = currentSession
+        restoredAccountSessionID = nil
         initialRestoreTask = nil
         if let previous {
             sceneRegistry.clearPendingRoute(matching: previous.id)

@@ -2,11 +2,23 @@ import Foundation
 import HappyClawCore
 import HappyClawKit
 
+public enum OutboxManifestInspection: Sendable, Equatable {
+    case absent
+    case header(version: Int, ownerUserId: String?)
+    case corruptOrUnknownFormat
+}
+
 /// Outcome of loading the persisted Outbox manifest with per-entry fault tolerance.
 public struct OutboxLoadReport: Sendable {
     public let items: [PendingOutgoingMessage]
     public let quarantinedManifest: Bool
     public let skippedCorruptedCount: Int
+
+    public init(items: [PendingOutgoingMessage], quarantinedManifest: Bool, skippedCorruptedCount: Int) {
+        self.items = items
+        self.quarantinedManifest = quarantinedManifest
+        self.skippedCorruptedCount = skippedCorruptedCount
+    }
 
     public var hadCorruption: Bool {
         quarantinedManifest || skippedCorruptedCount > 0
@@ -105,8 +117,56 @@ public enum HCMessageOutboxStore {
         return dec
     }()
 
+    private struct Header: Decodable {
+        let version: Int
+        let ownerUserId: String?
+    }
+
+    public static func inspectManifest(in directory: URL?) throws -> OutboxManifestInspection {
+        guard let directory else { return .absent }
+        return try ioQueue.sync {
+            let data: Data
+            do {
+                data = try Data(contentsOf: directory.appendingPathComponent(manifestFilename))
+            } catch CocoaError.fileReadNoSuchFile {
+                return .absent
+            }
+            guard let header = try? decoder.decode(Header.self, from: data) else { return .corruptOrUnknownFormat }
+            return .header(version: header.version, ownerUserId: header.ownerUserId)
+        }
+    }
+
+    public static func quarantineDirectory(in directory: URL?) throws {
+        guard let directory else { return }
+        try ioQueue.sync {
+            let destination = directory.deletingLastPathComponent()
+                .appendingPathComponent("\(directory.lastPathComponent).quarantine-\(UUID().uuidString)")
+            do {
+                try FileManager.default.moveItem(at: directory, to: destination)
+            } catch CocoaError.fileNoSuchFile, CocoaError.fileReadNoSuchFile {
+                // No persisted payload left to isolate.
+            }
+            stagedKeysByDirectory.removeValue(forKey: directoryKey(directory))
+        }
+    }
+
+    public static func hasAnyOutboxOrQuarantine(in directory: URL) -> Bool {
+        ioQueue.sync {
+            do {
+                let siblings = try FileManager.default.contentsOfDirectory(atPath: directory.deletingLastPathComponent().path)
+                let name = directory.lastPathComponent
+                return siblings.contains { $0 == name || $0.hasPrefix(name + ".quarantine-") }
+            } catch CocoaError.fileNoSuchFile, CocoaError.fileReadNoSuchFile {
+                return false
+            } catch {
+                return true
+            }
+        }
+    }
+
     private struct Manifest: Codable {
         let version: Int
+        let ownerUserId: String?
         let items: [PersistedItem]
     }
 
@@ -277,7 +337,11 @@ public enum HCMessageOutboxStore {
     /// - Only verifies attachment files exist & are non-empty (does not read base64 payloads on startup).
     /// - Quarantines corrupt/unknown-version manifests to `outbox.corrupt-<timestamp>.json` instead of deadlocking.
     /// - Isolates individual entries whose attachment files are permanently missing while restoring healthy entries.
-    public static func loadReport(in directory: URL?, now: Date = Date()) throws -> OutboxLoadReport {
+    public static func loadReport(
+        in directory: URL?,
+        now: Date = Date(),
+        protectedAttachmentFileKeys: Set<String> = []
+    ) throws -> OutboxLoadReport {
         guard let directory else {
             return OutboxLoadReport(items: [], quarantinedManifest: false, skippedCorruptedCount: 0)
         }
@@ -291,10 +355,11 @@ public enum HCMessageOutboxStore {
             do {
                 data = try Data(contentsOf: manifestURL)
             } catch CocoaError.fileReadNoSuchFile {
-                if stagedKeys.isEmpty {
+                let protectedFiles = stagedKeys.union(protectedAttachmentFileKeys)
+                if protectedFiles.isEmpty {
                     try? fm.removeItem(at: attachmentsDir)
                 } else {
-                    pruneOrphanAttachments(in: attachmentsDir, keeping: stagedKeys)
+                    pruneOrphanAttachments(in: attachmentsDir, keeping: protectedFiles)
                 }
                 return OutboxLoadReport(items: [], quarantinedManifest: false, skippedCorruptedCount: 0)
             }
@@ -304,11 +369,6 @@ public enum HCMessageOutboxStore {
                 manifest = try decoder.decode(Manifest.self, from: data)
             } catch {
                 quarantineManifestData(data, manifestURL: manifestURL, in: directory, now: now, removeManifest: true)
-                if stagedKeys.isEmpty {
-                    try? fm.removeItem(at: attachmentsDir)
-                } else {
-                    pruneOrphanAttachments(in: attachmentsDir, keeping: stagedKeys)
-                }
                 return OutboxLoadReport(items: [], quarantinedManifest: true, skippedCorruptedCount: 0)
             }
 
@@ -367,7 +427,7 @@ public enum HCMessageOutboxStore {
                 } else if entry.chunkFinishInFlight == true {
                     canAutoRetry = false
                     restoredError = "上次附件上传完成时应用中断，请确认历史记录后手动重试或删除。"
-                } else if entry.wasSending {
+                } else if entry.wasSending && entry.canAutoRetry {
                     canAutoRetry = true
                     restoredError = "上次发送中断，正在确认并重发（已保留原消息编号避免重复）。"
                 } else {
@@ -409,7 +469,7 @@ public enum HCMessageOutboxStore {
                 needsRewrite = true
             }
 
-            let protectedFiles = referencedFiles.union(stagedKeys)
+            let protectedFiles = referencedFiles.union(stagedKeys).union(protectedAttachmentFileKeys)
             if loaded.isEmpty {
                 try? fm.removeItem(at: manifestURL)
                 if protectedFiles.isEmpty {
@@ -418,7 +478,12 @@ public enum HCMessageOutboxStore {
                     pruneOrphanAttachments(in: attachmentsDir, keeping: protectedFiles)
                 }
             } else if needsRewrite {
-                try? writeManifestSync(loaded, in: directory)
+                try? writeManifestSync(
+                    loaded,
+                    in: directory,
+                    ownerUserId: manifest.ownerUserId,
+                    protectedAttachmentFileKeys: protectedAttachmentFileKeys
+                )
             } else {
                 pruneOrphanAttachments(in: attachmentsDir, keeping: protectedFiles)
             }
@@ -435,11 +500,11 @@ public enum HCMessageOutboxStore {
     /// after launching a network request never loses the `clientMessageId`.
     /// When attachments were staged via `stageAttachments`, this performs zero image I/O.
     @discardableResult
-    public static func saveSync(_ items: [PendingOutgoingMessage], in directory: URL?) -> Bool {
+    public static func saveSync(_ items: [PendingOutgoingMessage], in directory: URL?, ownerUserId: String? = nil) -> Bool {
         guard let directory, items.count <= maxEntriesPerIdentity else { return false }
         return ioQueue.sync {
             do {
-                try writeManifestSync(items, in: directory)
+                try writeManifestSync(items, in: directory, ownerUserId: ownerUserId)
                 return true
             } catch {
                 return false
@@ -525,7 +590,12 @@ public enum HCMessageOutboxStore {
         return loaded
     }
 
-    private static func writeManifestSync(_ items: [PendingOutgoingMessage], in directory: URL) throws {
+    private static func writeManifestSync(
+        _ items: [PendingOutgoingMessage],
+        in directory: URL,
+        ownerUserId: String?,
+        protectedAttachmentFileKeys: Set<String> = []
+    ) throws {
         let fm = FileManager.default
         let dirKey = directoryKey(directory)
         let manifestURL = directory.appendingPathComponent(manifestFilename, isDirectory: false)
@@ -533,11 +603,11 @@ public enum HCMessageOutboxStore {
 
         guard !items.isEmpty else {
             if fm.fileExists(atPath: manifestURL.path) { try fm.removeItem(at: manifestURL) }
-            let staged = stagedKeysByDirectory[dirKey] ?? []
-            if staged.isEmpty {
+            let protectedFiles = (stagedKeysByDirectory[dirKey] ?? []).union(protectedAttachmentFileKeys)
+            if protectedFiles.isEmpty {
                 try? fm.removeItem(at: attachmentsDir)
             } else {
-                pruneOrphanAttachments(in: attachmentsDir, keeping: staged)
+                pruneOrphanAttachments(in: attachmentsDir, keeping: protectedFiles)
             }
             return
         }
@@ -586,7 +656,7 @@ public enum HCMessageOutboxStore {
             )
         }
 
-        let manifest = Manifest(version: currentVersion, items: persistedItems)
+        let manifest = Manifest(version: currentVersion, ownerUserId: ownerUserId, items: persistedItems)
         let encoded = try encoder.encode(manifest)
         if (try? Data(contentsOf: manifestURL)) != encoded {
             try encoded.write(to: manifestURL, options: .atomic)
@@ -603,7 +673,9 @@ public enum HCMessageOutboxStore {
                 stagedKeysByDirectory[dirKey] = staged
             }
         }
-        let protectedFiles = referencedFiles.union(stagedKeysByDirectory[dirKey] ?? [])
+        let protectedFiles = referencedFiles
+            .union(stagedKeysByDirectory[dirKey] ?? [])
+            .union(protectedAttachmentFileKeys)
         if protectedFiles.isEmpty {
             try? fm.removeItem(at: attachmentsDir)
         } else {

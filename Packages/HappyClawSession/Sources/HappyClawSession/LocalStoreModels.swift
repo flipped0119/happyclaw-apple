@@ -278,6 +278,7 @@ public struct LocalOutboxRemoval: Sendable, Equatable {
 /// Cursor advancement (`cursorUpdate`) commits together with data mutations and rolls back if any
 /// mutation fails.
 public struct LocalEventWriteBatch: Sendable, Equatable {
+    var cutoverAccountUserId: String? = nil
     public var upsertedSessions: [LocalSessionRow]
     public var deletedSessionKeys: [String]
     public var replacedWorkspaceJids: Set<String>
@@ -320,7 +321,8 @@ public struct LocalEventWriteBatch: Sendable, Equatable {
     }
 
     public var hasMutations: Bool {
-        !upsertedSessions.isEmpty
+        cutoverAccountUserId != nil
+            || !upsertedSessions.isEmpty
             || !deletedSessionKeys.isEmpty
             || !replacedWorkspaceJids.isEmpty
             || workspacesSnapshotUpdate != nil
