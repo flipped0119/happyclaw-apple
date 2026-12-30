@@ -90,7 +90,9 @@ extension ChatOutboxCoordinator {
         _ id: String,
         resetRetryBudget: Bool = false,
         automatic: Bool = false,
-        now overrideNow: (() -> Date)? = nil
+        now overrideNow: (() -> Date)? = nil,
+        allowAutoRetry: Bool = true,
+        admitDelivery: (@MainActor () -> Bool)? = nil
     ) async -> Bool {
         guard let store = deliveryStore else { return false }
         guard store.maySubmitOutbox else { return false }
@@ -107,6 +109,11 @@ extension ChatOutboxCoordinator {
         let effectiveFollowUpMode = pending.mode
         let withinDedupWindowBeforeSend = clock().timeIntervalSince(pending.createdAt) < HCMessageOutboxStore.serverDedupWindow
         if !store.isNetworkSatisfied() {
+            guard allowAutoRetry else {
+                removeUndispatchedMessage(id, from: store)
+                store.showToast("网络已断开，无法发送快捷消息")
+                return false
+            }
             let offlineError = withinDedupWindowBeforeSend
                 ? "网络已断开，恢复连接后将自动重发（已保留原消息编号避免重复）。"
                 : "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
@@ -118,7 +125,7 @@ extension ChatOutboxCoordinator {
         }
         guard let client = store.apiClient else {
             let msg = "尚未连接到 HappyClaw 服务器"
-            store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: true, error: msg)
+            store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: allowAutoRetry, error: msg)
             store.persistPendingOutbox()
             if store.activeSessionKey == key { store.chatError = msg }
             store.showToast("发送失败：\(msg)")
@@ -134,9 +141,9 @@ extension ChatOutboxCoordinator {
             pending.preparedAttachments = [:]
         }
         if !needsLazyAttachmentLoad { pending.hasDispatched = true }
+        if !allowAutoRetry || resetRetryBudget { pending.canAutoRetry = allowAutoRetry }
         if resetRetryBudget {
             pending.autoRetryCount = 0
-            pending.canAutoRetry = true
             pending.chunkFinishInFlight = false
         }
         store.pendingOutgoing[id] = pending
@@ -152,7 +159,7 @@ extension ChatOutboxCoordinator {
             if !scope.isClosed {
                 store.sendingSessionKeys.remove(key)
                 if store.pendingOutgoing[id]?.isSending == true {
-                    store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: true, error: "发送已中断，请重试；将复用原消息编号避免重复发送。")
+                    store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: allowAutoRetry, error: "发送已中断，请重试；将复用原消息编号避免重复发送。")
                     store.persistPendingOutbox()
                 }
             }
@@ -221,6 +228,11 @@ extension ChatOutboxCoordinator {
         }
 
         struct OutboxDedupWindowExpiredError: Error {}
+        // The client re-enters beforeMessageDispatch for each transient retry.
+        @MainActor final class DispatchState {
+            var started = false
+        }
+        let dispatch = DispatchState()
         let createdAt = pending.createdAt
         let userEpoch = store.sharedData.messageCacheUserEpoch
         func isSameDeliveryIdentity() -> Bool {
@@ -228,6 +240,9 @@ extension ChatOutboxCoordinator {
                 && store.admitsIdentity(generation) && store.maySubmitOutbox
                 && store.sharedData.messageCacheUserEpoch == userEpoch
                 && store.apiClient === client
+        }
+        func admitsRequest() -> Bool {
+            isSameDeliveryIdentity() && (admitDelivery?() ?? true) && store.pendingOutgoing[id] != nil
         }
         do {
             let response = try await client.sendMessage(
@@ -241,14 +256,10 @@ extension ChatOutboxCoordinator {
                 retryTransientErrors: !automatic,
                 preparedAttachmentsByIndex: store.pendingOutgoing[id]?.preparedAttachments ?? [:],
                 beforeAttachmentStep: { @MainActor in
-                    guard isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
-                        throw CancellationError()
-                    }
+                    guard admitsRequest() else { throw CancellationError() }
                 },
                 beforeChunkFinish: { @MainActor in
-                    guard isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
-                        throw CancellationError()
-                    }
+                    guard admitsRequest() else { throw CancellationError() }
                     store.pendingOutgoing[id]?.chunkFinishInFlight = true
                     store.pendingOutgoing[id]?.canAutoRetry = false
                     guard store.persistPendingOutbox() else {
@@ -260,7 +271,7 @@ extension ChatOutboxCoordinator {
                         return
                     }
                     store.pendingOutgoing[id]?.chunkFinishInFlight = false
-                    store.pendingOutgoing[id]?.canAutoRetry = true
+                    store.pendingOutgoing[id]?.canAutoRetry = allowAutoRetry
                     guard store.persistPendingOutbox() else {
                         throw CancellationError()
                     }
@@ -277,12 +288,10 @@ extension ChatOutboxCoordinator {
                     }
                 },
                 beforeMessageDispatch: { @MainActor in
-                    guard isSameDeliveryIdentity(), store.pendingOutgoing[id] != nil else {
-                        throw CancellationError()
-                    }
+                    guard admitsRequest() else { throw CancellationError() }
                     if store.pendingOutgoing[id]?.chunkFinishInFlight == true {
                         store.pendingOutgoing[id]?.chunkFinishInFlight = false
-                        store.pendingOutgoing[id]?.canAutoRetry = true
+                        store.pendingOutgoing[id]?.canAutoRetry = allowAutoRetry
                         guard store.persistPendingOutbox() else {
                             throw CancellationError()
                         }
@@ -290,6 +299,7 @@ extension ChatOutboxCoordinator {
                     if automatic, clock().timeIntervalSince(createdAt) >= HCMessageOutboxStore.serverDedupWindow {
                         throw OutboxDedupWindowExpiredError()
                     }
+                    dispatch.started = true
                 }
             )
             guard isSameDeliveryIdentity() else { return false }
@@ -305,6 +315,7 @@ extension ChatOutboxCoordinator {
                 store.serverConfirmedSessions.insert(key)
                 store.evictCachedMessages(for: key)
                 store.reducerBySessionKey[key]?.reset()
+                guard admitDelivery?() ?? true else { return false }
                 store.showToast("已清空当前会话上下文")
                 return true
             }
@@ -329,6 +340,7 @@ extension ChatOutboxCoordinator {
             if hasAuthoritativeId {
                 store.persistCachedMessages(for: key)
             }
+            guard admitDelivery?() ?? true else { return false }
             if store.activeSessionKey == key { store.requestScrollToBottom() }
             store.appEnvironment?.requestScrollToBottom(for: key)
             if response.deduplicated == true {
@@ -363,21 +375,39 @@ extension ChatOutboxCoordinator {
             return true
         } catch {
             guard isSameDeliveryIdentity() else { return false }
+            guard admitDelivery?() ?? true else {
+                // After a dispatch the server may already have accepted the message. Preserve
+                // its id for manual retry, but never schedule another automatic attempt.
+                if dispatch.started {
+                    store.pendingOutgoing[id]?.resetTransientSendState(
+                        canAutoRetry: false, error: "发送已中断，请核对后手动重试。"
+                    )
+                    store.persistPendingOutbox()
+                } else {
+                    removeUndispatchedMessage(id, from: store)
+                }
+                return false
+            }
             if case HappyClawAPIError.unauthorized = error {
                 if store.pendingOutgoing[id] != nil {
-                    store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: true, error: "登录会话已过期，重新登录后将自动补发。")
+                    let message = allowAutoRetry
+                        ? "登录会话已过期，重新登录后将自动补发。"
+                        : "登录会话已过期，请重新登录后手动重试。"
+                    store.pendingOutgoing[id]?.resetTransientSendState(canAutoRetry: allowAutoRetry, error: message)
                     store.persistPendingOutbox()
                 }
-                // Preserve the server+user scoped outbox across token expiration so re-authentication replays it.
+                // Preserve the scoped outbox and its retry policy across token expiration.
                 _ = store.closeAccountSession(
                     reason: .expired,
-                    authError: "登录会话已过期，请重新登录（待发消息已保留，重新登录后将自动补发）。"
+                    authError: allowAutoRetry
+                        ? "登录会话已过期，请重新登录（待发消息已保留，重新登录后将自动补发）。"
+                        : "登录会话已过期，请重新登录后手动重试。"
                 )
                 return false
             }
             if store.pendingOutgoing[id] == nil { return true }
             let withinDedupWindow = clock().timeIntervalSince(pending.createdAt) < HCMessageOutboxStore.serverDedupWindow
-            let retryable = HappyClawAPIClient.isRetryableSendError(error) && withinDedupWindow
+            let retryable = allowAutoRetry && HappyClawAPIClient.isRetryableSendError(error) && withinDedupWindow
             let errorText = withinDedupWindow
                 ? HCMessageOutboxStore.failureMessage(for: error)
                 : "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"

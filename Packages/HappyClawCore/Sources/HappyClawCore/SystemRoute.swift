@@ -29,6 +29,10 @@ public enum HCSystemRoute: Equatable, Sendable {
     case pending
     case workItem(id: String)
 
+    public static func normalizedFilesSubpath(_ path: String) -> String {
+        path.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "/")))
+    }
+
     public static func parse(_ url: URL) -> Self? {
         guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
               c.scheme?.lowercased() == "happyclaw", c.user == nil, c.password == nil else { return nil }
@@ -68,7 +72,7 @@ public enum HCSystemRoute: Equatable, Sendable {
         case "files":
             let path = value("path").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !path.contains(".."), path.count <= 512 else { return nil }
-            return .files(workspace: optionalValue("workspace"), path: path)
+            return .files(workspace: optionalValue("workspace"), path: normalizedFilesSubpath(path))
         case "tab":
             let pathTab = c.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
             let rawTab = pathTab.isEmpty ? value("name").lowercased() : pathTab

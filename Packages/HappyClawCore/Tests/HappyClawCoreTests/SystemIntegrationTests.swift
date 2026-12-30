@@ -3,6 +3,18 @@ import Testing
 @testable import HappyClawCore
 
 struct SystemIntegrationTests {
+    @Test func filesPathsRoundTripAsWorkspaceRelativePaths() throws {
+        for (suffix, expected) in [
+            ("", ""), ("&path=", ""), ("&path=%20%20", ""), ("&path=/", ""),
+            ("&path=%20/src/app/%20", "src/app"), ("&path=README.md", "README.md")
+        ] {
+            let url = try #require(URL(string: "happyclaw://files?workspace=web:dev" + suffix))
+            let route = try #require(HCSystemRoute.parse(url))
+            #expect(route == .files(workspace: "web:dev", path: expected))
+            #expect(HCSystemRoute.parse(route.url) == route)
+        }
+    }
+
     @Test func routeRoundTripsUnicodeAndReservedCharacters() {
         let routes: [HCSystemRoute] = [
             .newTask(workspace: "web:工作区/#?&", prompt: "修复 & 检查\n你好 + %", newSession: true),

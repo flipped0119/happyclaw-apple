@@ -100,7 +100,7 @@ public final class ChatOutboxCoordinator {
             isSending: false, quotedReply: quotedReply, draftText: submittedDraftText,
             draftUpdatedAt: submittedDraftUpdatedAt, originWindow: store.windowID, draftClearedOnPersist: true
         )
-        return await enqueueOutgoing(pending) { [weak store] in
+        return await enqueueOutgoing(pending, onPersisted: { [weak store] in
             guard let store else { return }
             let draft = store.draftsBySessionKey[store.draftKey(key)]
             let safeToSelect = submittedDraftText.map { store.composerText == $0 } ?? store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -139,7 +139,7 @@ public final class ChatOutboxCoordinator {
                draft.text == submitted || (oversized && submittedDraftUpdatedAt != nil && submitted.hasPrefix(draft.text)) {
                 store.deleteDraft(for: key); store.saveLocalDrafts(); store.pushCloudSnapshotIfEnabled()
             }
-        }
+        })
     }
 
     public func outboxHead(forSessionKey key: String) -> PendingOutgoingMessage? {
@@ -155,7 +155,12 @@ public final class ChatOutboxCoordinator {
         return !head.isSending && !head.canAutoRetry && !head.isWaitingAutoRetry
     }
 
-    func enqueueOutgoing(_ message: PendingOutgoingMessage, onPersisted: (() -> Void)? = nil) async -> Bool {
+    func enqueueOutgoing(
+        _ message: PendingOutgoingMessage,
+        onPersisted: (() -> Void)? = nil,
+        allowAutoRetry: Bool = true,
+        admitDelivery: (@MainActor () -> Bool)? = nil
+    ) async -> Bool {
         guard let store else { return false }
         guard store.maySubmitOutbox else { return false }
         let scope = store.taskScope
@@ -211,7 +216,21 @@ public final class ChatOutboxCoordinator {
             store.showToast(error)
             return false
         }
-        pending.isWaitingAutoRetry = outboxHead(forSessionKey: key) != nil
+        guard admitDelivery?() ?? true else { return false }
+        let hasHead = outboxHead(forSessionKey: key) != nil
+        if !allowAutoRetry {
+            // A later drain cannot revalidate this intent's original authorization.
+            guard !hasHead else {
+                store.showToast("此会话有待发消息尚未完成，请处理后重试")
+                return false
+            }
+            guard store.isNetworkSatisfied() else {
+                store.showToast("网络已断开，无法发送快捷消息")
+                return false
+            }
+            pending.canAutoRetry = false
+        }
+        pending.isWaitingAutoRetry = hasHead
         store.pendingOutgoing[pending.id] = pending
         guard store.persistPendingOutbox() else {
             store.pendingOutgoing[pending.id] = nil
@@ -232,11 +251,23 @@ public final class ChatOutboxCoordinator {
             store.stagingSessionKeys.remove(key)
             holdsStagingGuard = false
         }
-        let delivered = await deliverPendingMessage(pending.id)
+        guard admitDelivery?() ?? true else {
+            removeUndispatchedMessage(pending.id, from: store)
+            return false
+        }
+        let delivered = await deliverPendingMessage(
+            pending.id, allowAutoRetry: allowAutoRetry, admitDelivery: admitDelivery
+        )
         if delivered && scope.isActive {
             advanceOutbox(for: key)
         }
         return delivered
+    }
+
+    func removeUndispatchedMessage(_ id: String, from store: AppStore) {
+        store.pendingOutgoing[id] = nil
+        store.persistPendingOutbox()
+        store.mirrorOutboxRemovalToEventRouter(clientMessageId: id)
     }
 
     func cancelOutboxRetryTask(for sessionKey: String) {

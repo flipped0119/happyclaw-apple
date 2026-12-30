@@ -264,13 +264,15 @@ extension SceneSession {
         _ route: HCSystemRoute,
         send: Bool = false,
         appLock: AppLockCoordinator? = nil,
+        expectedAccountID: AccountSessionID? = nil,
+        expectedIdentityGeneration: UUID? = nil,
         skipContentFetch: Bool = false,
         trigger: HCSystemRouteTrigger? = nil
     ) async -> Bool {
         let lock = appLock ?? .shared
         guard let session = accountSession, !session.isClosed else { return false }
         let backing = session.store
-        guard !lock.isLocked else {
+        guard !lock.effectiveIsLocked else {
             if !send {
                 environment.sceneRegistry.enqueuePendingRoute(route, accountSessionID: session.id, trigger: trigger)
                 backing.schedulePendingAppLockDrain(on: lock)
@@ -304,7 +306,12 @@ extension SceneSession {
             }
             return true
         case let .newTask(_, prompt, _), let .ask(prompt, _, _):
-            if prompt.count > 32_000 || (send && prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+            if send {
+                return await SystemRouteSendCoordinator(store: backing, scene: self, lock: lock).resolveAndSend(
+                    route, expectedAccountID: expectedAccountID, expectedIdentityGeneration: expectedIdentityGeneration
+                )
+            }
+            if prompt.count > 32_000 {
                 backing.showToast("提示词不能为空且不能超过 32000 字符")
                 return false
             }
@@ -313,7 +320,7 @@ extension SceneSession {
         }
 
         if backing.workspaces.isEmpty { await backing.refreshWorkspaces() }
-        guard scope.isActive, !lock.isLocked else { return false }
+        guard scope.isActive, !lock.effectiveIsLocked else { return false }
 
         let targetWorkspaceQuery: String?
         switch route {
@@ -325,31 +332,17 @@ extension SceneSession {
             return true
         }
 
-        let ws: WorkspaceGroup
-        if let query = targetWorkspaceQuery, !query.isEmpty {
-            let exactIDs = backing.workspaces.filter { $0.jid == query }
-            let matches = exactIDs.isEmpty ? backing.workspaces.filter { $0.name == query } : exactIDs
-            guard matches.count == 1, let matched = matches.first else {
-                backing.showToast("找不到唯一工作区「\(query)」，请检查当前服务器与工作区名称")
-                return false
-            }
-            ws = matched
-        } else if let fallback = selectedWorkspace
-            ?? backing.workspaces.first(where: { $0.isMyHome == true || $0.isHome == true })
-            ?? backing.workspaces.first {
-            ws = fallback
-        } else {
-            backing.showToast("当前没有可用的工作区")
-            return false
-        }
+        guard let ws = SystemRouteTarget.workspace(
+            targetWorkspaceQuery, fallback: selectedWorkspaceJid, store: backing
+        ) else { return false }
 
         switch route {
         case let .session(_, id):
             if !skipContentFetch {
                 await backing.refreshSessions(workspaceJid: ws.jid)
-                guard scope.isActive, !lock.isLocked else { return false }
+                guard scope.isActive, !lock.effectiveIsLocked else { return false }
                 await backing.ensureSessionLoaded(workspaceJid: ws.jid, sessionId: id)
-                guard scope.isActive, !lock.isLocked else { return false }
+                guard scope.isActive, !lock.effectiveIsLocked else { return false }
                 guard backing.sessionsByWorkspace[ws.jid]?.contains(where: { $0.id == id }) == true else {
                     backing.showToast("会话不存在或已删除")
                     return false
@@ -359,10 +352,22 @@ extension SceneSession {
                 _ = applySessionSelection(workspaceJid: ws.jid, sessionId: id, switchToChat: true)
             }
         case let .files(_, subpath):
-            selectedWorkspaceJid = ws.jid
-            if !subpath.isEmpty {
-                pendingFilesBrowserSubpath = subpath
+            if SystemRouteTarget.shouldClearSession(
+                for: ws.jid, selectedWorkspace: selectedWorkspaceJid, selectedSession: selectedSessionId, store: backing
+            ) {
+                if selectedSessionId == nil,
+                   !composerText.isEmpty || !composerAttachments.isEmpty || !unkeyedPastedBlocks.isEmpty {
+                    backing.showToast("请先发送或清空当前草稿，再切换工作区文件")
+                    return false
+                }
+                isApplyingSelectionBatch = true
+                selectedSessionId = nil
+                selectedWorkspaceJid = ws.jid
+                isApplyingSelectionBatch = false
+                clearSelectedSessionComposerState()
+                publishVisibleSession()
             }
+            pendingFilesBrowserSubpath = HCSystemRoute.normalizedFilesSubpath(subpath)
             openWorkspaceFiles()
             return true
         case .voiceAsk:
@@ -398,8 +403,7 @@ extension SceneSession {
                 backing.showToast("请先发送或清空当前草稿，再发起快捷任务")
                 return false
             }
-            let targetSession: SessionInfo?
-            if newSession && !send {
+            if newSession {
                 isSwitchingSessionDraft = true
                 selectedWorkspaceJid = ws.jid
                 selectedSessionId = nil
@@ -410,34 +414,27 @@ extension SceneSession {
                 backing.showToast(prompt.isEmpty ? "请确认创建新会话" : "请确认创建新会话；提示词已填入草稿")
                 return true
             }
-            if newSession {
-                targetSession = await backing.createSession(in: ws.jid)
-            } else {
-                await backing.refreshSessions(workspaceJid: ws.jid)
-                guard scope.isActive, !lock.isLocked else { return false }
-                let list = backing.sessionsByWorkspace[ws.jid] ?? []
-                targetSession = (selectedWorkspaceJid == ws.jid ? list.first { $0.id == selectedSessionId } : nil) ?? list.first
-            }
-            guard scope.isActive, !lock.isLocked, let targetSession else {
-                if scope.isActive, !lock.isLocked {
+            await backing.refreshSessions(workspaceJid: ws.jid)
+            guard scope.isActive, !lock.effectiveIsLocked else { return false }
+            let list = backing.sessionsByWorkspace[ws.jid] ?? []
+            let targetSession = (selectedWorkspaceJid == ws.jid ? list.first { $0.id == selectedSessionId } : nil) ?? list.first
+            guard scope.isActive, !lock.effectiveIsLocked, let targetSession else {
+                if scope.isActive, !lock.effectiveIsLocked {
                     backing.showToast("无法打开会话，请先创建会话")
                 }
                 return false
             }
             await selectSession(workspaceJid: ws.jid, sessionId: targetSession.id, switchToChat: true, loadContent: true)
-            guard scope.isActive, !lock.isLocked else { return false }
+            guard scope.isActive, !lock.effectiveIsLocked else { return false }
             guard composerText.isEmpty, composerAttachments.isEmpty, composerPastedBlocks.isEmpty else {
                 backing.showToast("目标会话已有草稿，请处理后重试")
                 return false
             }
             composerText = prompt
-            if send {
-                return await sendCurrentDraft()
-            }
         case .pending, .tab, .workItem:
             break
         }
-        return scope.isActive && !lock.isLocked
+        return scope.isActive && !lock.effectiveIsLocked
     }
     public func addPastedTextBlock(_ text: String) {
         composerPastedBlocks.append(HCPastedTextBlock(text: text))
