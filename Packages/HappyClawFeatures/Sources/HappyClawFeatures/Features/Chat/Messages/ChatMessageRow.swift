@@ -96,7 +96,24 @@ struct ChatMessageRow: View {
         #if DEBUG
         let _ = RenderProbe.hit(RenderProbe.chatMessageRow, scope: probeScope)
         #endif
-        messageContent
+        VStack(spacing: 12) {
+            if showsHeader, let dayLabel = state.dayDividerLabel {
+                Text(dayLabel)
+                    .hcFont(.micro, weight: .semibold)
+                    .foregroundStyle(palette.textMuted)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule()
+                            .fill(palette.surface.opacity(palette.isDark ? 0.72 : 0.85))
+                            .overlay(Capsule().strokeBorder(palette.border.opacity(0.45), lineWidth: 0.5))
+                    )
+                    .frame(maxWidth: .infinity)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("chat-day-divider-\(dayLabel)")
+            }
+            messageContent
+        }
             .onHover { hovering in
                 withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) { isHovered = hovering }
             }

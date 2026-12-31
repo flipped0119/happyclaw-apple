@@ -62,21 +62,38 @@ extension ChatFeatureView {
         renderWindow = next
     }
 
+    /// True when the oldest rendered messages are consecutive folded background task reports,
+    /// triggering a larger upward paging step so history pagination does not stall.
+    func oldestRowsAreFoldedBackground(in rendered: ArraySlice<ChatMessage>) -> Bool {
+        let head = rendered.prefix(3)
+        return head.count >= 2 && head.allSatisfy(\.isWorkItemInputReport)
+    }
+
     /// Loads an older page and keeps the row the reader was looking at in place.
-    func loadOlderMessagesKeepingPosition() {
+    func loadOlderMessagesKeepingPosition(usingClaimedBudget: Bool = false) {
         let anchorId = (scroll.adapter ?? activeListViewport).topVisibleId(in: scene.activeMessages)
         let ticket = scroll.beginPagination()
         let key = scene.activeSessionKey
+        let rendered = renderWindow.visible(scene.activeMessages, sessionKey: key, including: renderTargetId)
+        let pageStep = HCChatOlderPagingBudget.pageStep(
+            oldestIsFoldedBackground: oldestRowsAreFoldedBackground(in: rendered)
+        )
         // 本地还有未渲染的更早消息时先放出它们，不走网络。
-        let keepPosition = { if let anchorId { scroll.finishPagination(ticket, anchorId: anchorId) } }
+        let keepPosition = {
+            if usingClaimedBudget { scroll.olderPagingBudget.finish() }
+            if let anchorId { scroll.finishPagination(ticket, anchorId: anchorId) }
+        }
         if renderWindow.hiddenCount(scene.activeMessages, sessionKey: key, including: renderTargetId) > 0 {
-            updateRenderWindow({ $0.revealOlder(scene.activeMessages, sessionKey: key, including: renderTargetId) }, then: keepPosition)
+            updateRenderWindow({ $0.revealOlder(scene.activeMessages, sessionKey: key, including: renderTargetId, pageSize: pageStep) }, then: keepPosition)
             return
         }
         Task {
             await scene.loadOlderMessages()
-            guard scene.activeSessionKey == key else { return }
-            updateRenderWindow({ $0.revealAll(scene.activeMessages, sessionKey: key) }, then: keepPosition)
+            guard scene.activeSessionKey == key else {
+                if usingClaimedBudget { scroll.olderPagingBudget.finish() }
+                return
+            }
+            updateRenderWindow({ $0.revealAll(scene.activeMessages, sessionKey: key, pageSize: pageStep) }, then: keepPosition)
         }
     }
 }

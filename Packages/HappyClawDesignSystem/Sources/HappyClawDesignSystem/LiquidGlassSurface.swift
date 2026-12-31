@@ -40,6 +40,8 @@ public struct HCLiquidGlassModifier<S: Shape>: ViewModifier {
         #if compiler(>=6.2)
         if #available(iOS 26.0, macOS 26.0, *) {
             content
+                .environment(\.colorScheme, palette.isDark ? .dark : .light)
+                .foregroundStyle(palette.textPrimary)
                 .glassEffect(usesOpaqueFallback ? .identity : resolvedNativeGlass, in: shape)
                 .background {
                     if usesOpaqueFallback {
@@ -48,6 +50,8 @@ public struct HCLiquidGlassModifier<S: Shape>: ViewModifier {
                 }
         } else {
             content
+                .environment(\.colorScheme, palette.isDark ? .dark : .light)
+                .foregroundStyle(palette.textPrimary)
                 .background {
                     if usesOpaqueFallback {
                         opaqueFallbackBackground
@@ -58,6 +62,8 @@ public struct HCLiquidGlassModifier<S: Shape>: ViewModifier {
         }
         #else
         content
+            .environment(\.colorScheme, palette.isDark ? .dark : .light)
+            .foregroundStyle(palette.textPrimary)
             .background {
                 if usesOpaqueFallback {
                     opaqueFallbackBackground

@@ -246,6 +246,7 @@ public struct HappyClawThemeContainer<Content: View>: View {
         )
         content()
             .environment(\.hcPalette, palette)
+            .environment(\.colorScheme, effectiveIsDark ? .dark : .light)
             .tint(palette.accent)
             .preferredColorScheme(preferredScheme)
             .onAppear {
@@ -254,6 +255,9 @@ public struct HappyClawThemeContainer<Content: View>: View {
             }
             .onChange(of: preferences.appearanceMode) { _, nextMode in
                 HCSceneTextSizeApplier.applyInterfaceStyle(mode: nextMode)
+            }
+            .onChange(of: effectiveIsDark) { _, _ in
+                HCSceneTextSizeApplier.applyInterfaceStyle(mode: preferences.appearanceMode)
             }
     }
 }

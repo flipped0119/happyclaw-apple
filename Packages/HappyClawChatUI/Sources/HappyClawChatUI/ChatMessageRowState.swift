@@ -25,6 +25,8 @@ public struct ChatMessageRowState: Equatable, Sendable {
     /// The retry buttons are disabled while another send is in flight.
     public var retryDisabled = false
     public var browserURL: URL?
+    /// Monotonic day divider label shown above the first message of a calendar day (`HCChatDateDividerPolicy`).
+    public var dayDividerLabel: String?
 
     public init(
         interruptedError: String? = nil,
@@ -33,7 +35,8 @@ public struct ChatMessageRowState: Equatable, Sendable {
         canDelete: Bool = false,
         deleteBusy: Bool = false,
         retryDisabled: Bool = false,
-        browserURL: URL? = nil
+        browserURL: URL? = nil,
+        dayDividerLabel: String? = nil
     ) {
         self.interruptedError = interruptedError
         self.pending = pending
@@ -42,6 +45,7 @@ public struct ChatMessageRowState: Equatable, Sendable {
         self.deleteBusy = deleteBusy
         self.retryDisabled = retryDisabled
         self.browserURL = browserURL
+        self.dayDividerLabel = dayDividerLabel
     }
 
     /// Whether the row shows a retry button that `isSending` disables.

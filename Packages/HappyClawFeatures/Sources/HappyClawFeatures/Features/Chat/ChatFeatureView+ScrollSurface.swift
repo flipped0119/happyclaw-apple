@@ -112,7 +112,12 @@ extension ChatFeatureView {
             }
             .overlay(alignment: .bottom) {
                 // Leaf view: scroll-state changes re-render only the overlay, not the whole list.
-                ChatScrollOverlay(scroll: scroll, showsLiveTurn: showsLiveTurn, horizontalPadding: horizontalPadding)
+                ChatScrollOverlay(
+                    scroll: scroll,
+                    showsLiveTurn: showsLiveTurn,
+                    horizontalPadding: horizontalPadding,
+                    hideJumpButton: isCompactFloatingCollapsed
+                )
             }
             .onAppear {
                 viewport.proxy = proxy
@@ -230,9 +235,12 @@ extension ChatFeatureView {
                 isRestoringAnchor: scroll.isRestoringAnchor,
                 oldestId: oldestId,
                 lastAutoLoadedOldestId: lastAutoPaginatedOldestId
-            ) else { return }
+            ), scroll.olderPagingBudget.begin(hasMore: scene.activeHasMoreMessages || renderedStartIndex > 0, isLoading: scene.isLoadingOlderMessages) else { return }
             lastAutoPaginatedOldestId = oldestId
-            loadOlderMessagesKeepingPosition()
+            loadOlderMessagesKeepingPosition(usingClaimedBudget: true)
+        }
+        .onDisappear {
+            scroll.olderPagingBudget.oldestEdgeCleared()
         }
     }
 }

@@ -1,4 +1,5 @@
 import CoreGraphics
+import HappyClawCore
 import HappyClawKit
 
 /// What `CollectionChatViewportAdapter` needs from the collection view: live geometry, the
@@ -42,10 +43,15 @@ public final class CollectionChatViewportAdapter: ChatListViewportAdapter {
         case row(String, ChatScrollAnchor, animated: Bool)
         /// Part `part` (≥ 1) of a split reply: a search hit inside it.
         case part(String, Int, ChatScrollAnchor, animated: Bool)
+        /// Direct distance-from-bottom restoration after a rebuild: waits until layout height
+        /// reaches `savedGap` before applying offset instead of clamping back to the bottom.
+        case directGap(savedGap: CGFloat, fallbackAnchorID: String?, remainingLayoutRetries: Int)
     }
 
     /// Re-aim passes for a non-animated landing across estimated rows.
     public static let maxLandingPasses = 4
+    /// Layout passes to wait for rebuilt content height before falling back.
+    public static let maxDirectRestoreRetries = 6
 
     public weak var surface: (any ChatCollectionSurface)?
     /// Live accessibility Reduce Motion preference supplied by the hosting `ChatFeatureView`:
@@ -81,9 +87,22 @@ public final class CollectionChatViewportAdapter: ChatListViewportAdapter {
         run(.row(messageId, anchor, animated: animated))
     }
 
-    /// Reloads in place; the controller lands again right away.
+    /// Restores a pre-rebuild distance-from-bottom gap once layout height is ready.
+    public func restoreSavedGap(_ savedGap: CGFloat, fallbackAnchorID: String?) {
+        focusedPart = nil
+        run(.directGap(
+            savedGap: savedGap,
+            fallbackAnchorID: fallbackAnchorID,
+            remainingLayoutRetries: Self.maxDirectRestoreRetries
+        ))
+    }
+
+    /// Reloads in place after clearing stale pending commands so old layout positions never leak
+    /// into the rebuilt surface; the controller lands again right away.
     @discardableResult
     public func rebuildSurface() -> Bool {
+        pendingCommand = nil
+        focusedPart = nil
         surface?.reloadAll()
         return false
     }
@@ -156,12 +175,58 @@ public final class CollectionChatViewportAdapter: ChatListViewportAdapter {
             return frame.map { geometry.offset(toShow: $0, at: anchor) }
         case let .part(id, part, anchor, _):
             return (frameOfPart(id, part) ?? frameOfMessage(id)).map { geometry.offset(toShow: $0, at: anchor) }
+        case let .directGap(savedGap, _, _):
+            return HCChatScrollRecoveryPolicy.directRestoreTarget(
+                minOffset: geometry.minOffsetY,
+                maxOffset: geometry.maxOffsetY,
+                savedGap: savedGap
+            )
         }
     }
 
     private func execute(_ command: Command, on surface: any ChatCollectionSurface) {
+        if case let .directGap(savedGap, fallbackAnchorID, remainingRetries) = command {
+            let geometry = surface.geometry
+            if let target = HCChatScrollRecoveryPolicy.directRestoreTarget(
+                minOffset: geometry.minOffsetY,
+                maxOffset: geometry.maxOffsetY,
+                savedGap: savedGap
+            ) {
+                surface.suppressesLayoutCorrections = true
+                defer { surface.suppressesLayoutCorrections = false }
+                if !geometry.isAt(target) {
+                    surface.setContentOffsetY(target, animated: false)
+                    surface.layoutNow()
+                }
+                return
+            }
+            if remainingRetries > 0 {
+                // Content height is still unmeasured after rebuild: wait for the next layout pass
+                // instead of clamping back to the bottom.
+                pendingCommand = .directGap(
+                    savedGap: savedGap,
+                    fallbackAnchorID: fallbackAnchorID,
+                    remainingLayoutRetries: remainingRetries - 1
+                )
+                return
+            }
+            if let fallbackAnchorID {
+                execute(.row(fallbackAnchorID, .top, animated: false), on: surface)
+            } else if let fallback = HCChatScrollRecoveryPolicy.fallbackDirectRestoreTarget(
+                minOffset: geometry.minOffsetY,
+                maxOffset: geometry.maxOffsetY,
+                savedGap: savedGap
+            ) {
+                surface.suppressesLayoutCorrections = true
+                defer { surface.suppressesLayoutCorrections = false }
+                surface.setContentOffsetY(fallback, animated: false)
+                surface.layoutNow()
+            }
+            return
+        }
         let animated: Bool = switch command {
         case let .bottom(animated), let .row(_, _, animated), let .part(_, _, _, animated): animated
+        case .directGap: false
         }
         let frame = { [weak surface] (id: String) in surface?.frame(ofMessage: id) }
         let partFrame = { [weak surface] (id: String, part: Int) in surface?.frame(ofMessage: id, part: part) }

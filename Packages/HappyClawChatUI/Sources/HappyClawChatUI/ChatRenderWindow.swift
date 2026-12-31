@@ -47,18 +47,24 @@ public struct ChatRenderWindow: Equatable {
     public mutating func revealOlder<Message: Identifiable>(
         _ messages: [Message],
         sessionKey: String?,
-        including targetId: String? = nil
+        including targetId: String? = nil,
+        pageSize: Int = Self.pageSize
     ) -> Bool where Message.ID == String {
         let start = startIndex(in: messages, sessionKey: sessionKey, including: targetId)
         guard start > 0 else { return false }
-        pin(max(0, start - Self.pageSize), in: messages, sessionKey: sessionKey)
+        let step = max(1, pageSize)
+        pin(max(0, start - step), in: messages, sessionKey: sessionKey)
         return true
     }
 
     /// 网络分页拿到更早一页之后放出一页（而不是全部），长历史不会一次排版上百行。
-    public mutating func revealAll<Message: Identifiable>(_ messages: [Message], sessionKey: String?) where Message.ID == String {
+    public mutating func revealAll<Message: Identifiable>(
+        _ messages: [Message],
+        sessionKey: String?,
+        pageSize: Int = Self.pageSize
+    ) where Message.ID == String {
         guard !messages.isEmpty else { return }
-        revealOlder(messages, sessionKey: sessionKey)
+        revealOlder(messages, sessionKey: sessionKey, pageSize: pageSize)
     }
 
     /// 渲染行数超过 `maxRendered` 时收回到末尾 `pageSize` 条；返回是否收回。

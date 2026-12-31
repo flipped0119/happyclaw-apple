@@ -20,7 +20,12 @@ extension ChatFeatureView {
             .modifier(ChatRowActionPresenter(action: $rowAction))
             .environment(\.chatRowPin, rowPin)
             .overlay(alignment: .bottom) {
-                ChatScrollOverlay(scroll: scroll, showsLiveTurn: showsLiveTurn, horizontalPadding: horizontalPadding)
+                ChatScrollOverlay(
+                    scroll: scroll,
+                    showsLiveTurn: showsLiveTurn,
+                    horizontalPadding: horizontalPadding,
+                    hideJumpButton: isCompactFloatingCollapsed
+                )
             }
             .onAppear {
                 mountScrollSurface(collectionViewport)
@@ -89,7 +94,7 @@ extension ChatFeatureView {
             showsLiveNotice: !store.wsConnected && liveTurn.isActivelyRunning,
             chatError: store.chatError
         )
-        let rowContext = ChatMessageRowState.Context(store: store, scene: scene)
+        let rowContext = ChatMessageRowState.Context(store: store, scene: scene, messages: Array(window.rendered))
         let chatError = store.chatError
         let workspaceKey = scene.selectedWorkspace?.jid
         let isLoadingOlder = scene.isLoadingOlderMessages
@@ -127,7 +132,8 @@ extension ChatFeatureView {
             ),
             foldRequest: ChatCollectionCodeFold.request(for: rowUI.lastFold, parts: partsByRowKey),
             rowKeyByMessageId: rowKeyByMessageId,
-            messageIdByRowKey: messageIdByRowKey
+            messageIdByRowKey: messageIdByRowKey,
+            extraTopInset: isCompactFloatingEligible ? 56 : 0
         )
     }
 
@@ -150,7 +156,7 @@ extension ChatFeatureView {
             },
             contentUnderTopBarChanged: { isContentUnderTopBar = $0 },
             loadOlderBecameVisible: { collectionLoadOlderBecameVisible() },
-            isFollowingBottom: { scroll.followLatch.isFollowing && !scroll.isUserScrolling && !rowPin.isSettling },
+            isFollowingBottom: { scroll.followLatch.isFollowing && !scroll.isUserScrolling && !rowPin.isSettling && !scroll.preservesStreamingGlanceOffset },
             resignComposerOnTap: {
                 guard HCComposerFocusPolicy.resignsOnConversationTap(
                     composerFocused: isComposerFocused,
@@ -164,6 +170,12 @@ extension ChatFeatureView {
                 #if DEBUG
                 ChatStressAutopilot.shared.collectionView = collectionView
                 #endif
+            },
+            onUserVerticalDrag: { delta, dragging in
+                handleCompactFloatingUserDrag(delta: delta, userDragging: dragging)
+            },
+            loadOlderDidDisappear: {
+                scroll.olderPagingBudget.oldestEdgeCleared()
             }
         )
     }
@@ -173,33 +185,48 @@ extension ChatFeatureView {
     func collectionLoadOlderBecameVisible() {
         let window = collectionTimelineWindow(scene.activeMessages)
         let oldestId = window.rendered.first?.id
+        let hasMore = window.hasOlderRows(serverHasMore: scene.activeHasMoreMessages)
         guard ChatCollectionPagination.shouldAutoLoad(
             isLoading: scene.isLoadingOlderMessages,
-            hasOlderMessages: window.hasOlderRows(serverHasMore: scene.activeHasMoreMessages),
+            hasOlderMessages: hasMore,
             isUserScrolling: scroll.isUserScrolling,
             isFarFromBottom: scroll.isFarFromBottom,
             oldestId: oldestId,
             lastAutoLoadedOldestId: lastAutoPaginatedOldestId
-        ) else { return }
+        ), scroll.olderPagingBudget.begin(hasMore: hasMore, isLoading: scene.isLoadingOlderMessages) else { return }
         lastAutoPaginatedOldestId = oldestId
-        loadOlderInCollection()
+        loadOlderInCollection(usingClaimedBudget: true)
     }
 
     /// Releases the next local page above the window, or fetches one from the server and then
     /// releases it. The collection view keeps the reader's row in place when rows are prepended
     /// (content-offset compensation), so no anchor round trip through the controller is needed.
-    func loadOlderInCollection() {
-        guard !scene.isLoadingOlderMessages else { return }
+    func loadOlderInCollection(usingClaimedBudget: Bool = false) {
+        guard !scene.isLoadingOlderMessages else {
+            if usingClaimedBudget { scroll.olderPagingBudget.finish() }
+            return
+        }
         let scene = scene
         let key = scene.activeSessionKey
-        if collectionTimelineWindow(scene.activeMessages).hiddenCount > 0 {
-            updateRenderWindow({ $0.revealOlder(scene.activeMessages, sessionKey: key, including: renderTargetId) }) {}
+        let window = collectionTimelineWindow(scene.activeMessages)
+        let pageStep = HCChatOlderPagingBudget.pageStep(
+            oldestIsFoldedBackground: oldestRowsAreFoldedBackground(in: window.rendered)
+        )
+        if window.hiddenCount > 0 {
+            updateRenderWindow({ $0.revealOlder(scene.activeMessages, sessionKey: key, including: renderTargetId, pageSize: pageStep) }) {
+                if usingClaimedBudget { scroll.olderPagingBudget.finish() }
+            }
             return
         }
         Task {
             await scene.loadOlderMessages()
-            guard scene.activeSessionKey == key else { return }
-            updateRenderWindow({ $0.revealAll(scene.activeMessages, sessionKey: key) }) {}
+            guard scene.activeSessionKey == key else {
+                if usingClaimedBudget { scroll.olderPagingBudget.finish() }
+                return
+            }
+            updateRenderWindow({ $0.revealAll(scene.activeMessages, sessionKey: key, pageSize: pageStep) }) {
+                if usingClaimedBudget { scroll.olderPagingBudget.finish() }
+            }
         }
     }
 }

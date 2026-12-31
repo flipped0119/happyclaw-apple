@@ -19,15 +19,27 @@ extension ChatMessageRowState {
         let deleteInFlight: Bool
         let isSending: Bool
         let reviewBrowserURL: URL?
+        let dayDividerByMessageId: [String: String]
         private var built: [String: (ChatMessage, ChatMessageRowState)] = [:]
 
-        init(store: AppStore, scene: SceneSession? = nil) {
+        init(store: AppStore, scene: SceneSession? = nil, messages: [ChatMessage] = []) {
             self.store = store
             interruptedReplyErrors = store.interruptedReplyErrors
             pendingOutgoing = store.pendingOutgoing
             deleteInFlight = store.workflowBusyKeys.contains("deleteMessage")
             isSending = scene?.isSending ?? store.isSending
             reviewBrowserURL = store.reviewBrowserURL
+            let parsed: [(id: String, date: Date)] = messages.compactMap { msg in
+                guard let date = HCISO8601.date(from: msg.timestamp) else { return nil }
+                return (id: msg.id, date: date)
+            }
+            let dividers = HCChatDateDividerPolicy.monotonicDayDividers(messages: parsed)
+            // Only display day dividers when the timeline spans multiple calendar days.
+            if dividers.count >= 2 {
+                dayDividerByMessageId = Dictionary(dividers.map { ($0.messageId, $0.label) }, uniquingKeysWith: { _, latest in latest })
+            } else {
+                dayDividerByMessageId = [:]
+            }
         }
 
         func state(for message: ChatMessage) -> ChatMessageRowState {
@@ -68,7 +80,8 @@ extension ChatMessageRowState {
             canDelete: canDelete,
             deleteBusy: deleteBusy,
             retryDisabled: retryDisabled,
-            browserURL: browserURL
+            browserURL: browserURL,
+            dayDividerLabel: context.dayDividerByMessageId[message.id]
         )
     }
 }

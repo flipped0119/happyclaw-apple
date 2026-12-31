@@ -40,6 +40,7 @@ struct ChatFeatureView: View {
         let rowUIState = ChatRowUIStateStore()
         let rowPin = ChatRowPin()
         let collectionViewport = CollectionChatViewportAdapter()
+        let compactFloating = HCCompactFloatingController()
     }
 
     @State private var coordinators = Coordinators()
@@ -52,6 +53,7 @@ struct ChatFeatureView: View {
     var rowPin: ChatRowPin { coordinators.rowPin }
     /// Adapter of the `UICollectionView` list engine (`HCChatListEnginePolicy`).
     var collectionViewport: CollectionChatViewportAdapter { coordinators.collectionViewport }
+    var compactFloating: HCCompactFloatingController { coordinators.compactFloating }
 
     @State var isContentUnderTopBar = false
     // macOS only (`macOnlyHeight`): iOS keeps these at 0 and must not read them.
@@ -81,6 +83,39 @@ struct ChatFeatureView: View {
 
     var isKeyboardActive: Bool {
         isComposerFocused || isHardwareOrSoftwareKeyboardShown
+    }
+
+    var compactFloatingInputs: CompactFloatingChromeInputs {
+        #if canImport(UIKit)
+        let isCompact = horizontalSizeClass == .compact
+        #else
+        let isCompact = false
+        #endif
+        return compactFloating.inputs(
+            preferenceEnabled: scene.environment.preferences.appearance.compactFloatingChrome,
+            isCompactWidth: isCompact,
+            hasActiveSession: scene.activeSessionKey != nil,
+            isSearchBarVisible: isSearchBarVisible,
+            isFocused: isKeyboardActive
+        )
+    }
+
+    var isCompactFloatingEligible: Bool { compactFloatingInputs.isEligible }
+    var isCompactFloatingCollapsed: Bool { compactFloating.state.isCollapsed(for: compactFloatingInputs) }
+
+    func handleCompactFloatingUserDrag(delta: CGFloat, userDragging: Bool) {
+        if userDragging && delta == 0 {
+            compactFloating.state.beginDrag()
+            return
+        }
+        if !userDragging {
+            compactFloating.state.endDrag()
+            return
+        }
+        let inputs = compactFloatingInputs
+        if compactFloating.state.recordDrag(delta: delta, userDragging: true, inputs: inputs) {
+            if isComposerFocused { isComposerFocused = false }
+        }
     }
 
     var composerHorizontalPadding: CGFloat {
@@ -157,6 +192,7 @@ struct ChatFeatureView: View {
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(horizontalSizeClass == .compact ? .hidden : .automatic, for: .tabBar)
+            .toolbar(isCompactFloatingEligible ? .hidden : .automatic, for: .navigationBar)
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
                 isHardwareOrSoftwareKeyboardShown = HCKeyboardFramePolicy.coversComposer(note)
             }
@@ -323,19 +359,21 @@ struct ChatFeatureView: View {
         .accessibilityIdentifier("chat-files-button")
     }
 
+    func toggleChatSearchBar() {
+        HCHaptics.light()
+        withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+            isSearchBarVisible.toggle()
+            if isSearchBarVisible {
+                isSearchFieldFocused = true
+            } else {
+                inChatSearchQuery = ""
+            }
+        }
+    }
+
     private var chatMoreActionsToolbarMenu: some View {
         ChatMoreActionsMenu(
-            onToggleSearch: {
-                HCHaptics.light()
-                withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                    isSearchBarVisible.toggle()
-                    if isSearchBarVisible {
-                        isSearchFieldFocused = true
-                    } else {
-                        inChatSearchQuery = ""
-                    }
-                }
-            },
+            onToggleSearch: { toggleChatSearchBar() },
             onOpenInspector: { openInspectorFromMenu() }
         )
     }
@@ -366,6 +404,7 @@ struct ChatMoreActionsMenu: View {
     @Environment(\.hcPalette) private var palette
     let onToggleSearch: () -> Void
     let onOpenInspector: () -> Void
+    var compactStyle: Bool = false
 
     var body: some View {
         Menu {
@@ -489,9 +528,18 @@ struct ChatMoreActionsMenu: View {
                 .disabled(store.isCreatingSession)
             }
         } label: {
-            Image(systemName: "ellipsis.circle")
-                .foregroundStyle(palette.textPrimary)
+            if compactStyle {
+                Image(systemName: "ellipsis")
+                    .hcScaledFont(size: 16, weight: .semibold)
+                    .foregroundStyle(palette.textPrimary)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Circle())
+            } else {
+                Image(systemName: "ellipsis.circle")
+                    .foregroundStyle(palette.textPrimary)
+            }
         }
+        .hcQuietMenu()
         .help("更多会话操作")
         .accessibilityLabel("更多会话操作")
     }

@@ -73,6 +73,12 @@ public final class ChatScrollController {
     @ObservationIgnored public private(set) var mountedSessionKey: String?
     @ObservationIgnored public var arbitrator = HCChatSurfaceRecoveryArbitrator()
     @ObservationIgnored public var gate = HCChatForegroundGate()
+    /// Bounded automatic older-history paging budget: resets on fresh user drags or when the oldest
+    /// row moves off screen, preventing permanent upward pagination stalls.
+    @ObservationIgnored public var olderPagingBudget = HCChatOlderPagingBudget()
+    /// Tracks whether the user intentionally positioned the viewport slightly above the newest edge
+    /// during streaming (`< 100pt` glance) so offset-adjustment protection stays active.
+    @ObservationIgnored public var isUserPositionedGlance = false
 
     public init(clock: any Clock<Duration> = ContinuousClock()) {
         self.clock = clock
@@ -286,6 +292,8 @@ public final class ChatScrollController {
         isFarFromBottom = false
         isWithinReArmOfBottom = true
         isUserScrolling = false
+        isUserPositionedGlance = false
+        olderPagingBudget.reset()
         selectionGate.reset()
         repinBudget.reset()
         hasUnseenBottomContent = false
@@ -321,13 +329,24 @@ public final class ChatScrollController {
         case .none:
             break
         case .began:
+            olderPagingBudget.userDragged()
             perform(.reading)
         case .ended:
             let isStranded = adapter?.viewportOverlapsContent == false
+            let distance = adapter?.distanceFromBottom
             let atBottom = !isStranded && (
                 isWithinReArmOfBottom
-                    || (adapter?.distanceFromBottom.map { $0 <= HCChatScrollPolicy.followReArmThreshold } ?? false)
+                    || (distance.map { $0 <= HCChatScrollPolicy.followReArmThreshold } ?? false)
             )
+            // Preserve streaming glance protection when the user glanced up slightly (< 100pt)
+            // without snapping back to bottom.
+            if !isStranded, let distance,
+               distance > HCChatScrollRecoveryPolicy.rebuildSnapTolerance,
+               distance < HCChatScrollRecoveryPolicy.streamingGlanceThreshold {
+                isUserPositionedGlance = true
+            } else if atBottom {
+                isUserPositionedGlance = false
+            }
             followLatch = HCChatScrollPolicy.resolveFollow(current: followLatch, event: .userScrollEnd(isAtBottom: atBottom))
             setNearBottom(followLatch.isFollowing)
             // Persist as soon as a gesture settles so a hard termination still restores.
@@ -337,6 +356,19 @@ public final class ChatScrollController {
             // viewport otherwise stays black until the user taps "scroll to bottom".
             if isStranded { perform(.recoverStranded) }
         }
+    }
+
+    /// True when the reader glanced slightly up (`< 100pt`) during streaming and offset-adjustment
+    /// protection must prevent newly streamed lines from jumping the viewport.
+    public var preservesStreamingGlanceOffset: Bool {
+        let distance = adapter?.distanceFromBottom ?? 0
+        return HCChatScrollRecoveryPolicy.preservesOffsetDuringStreamingGlance(
+            isFollowing: followLatch.isFollowing,
+            distanceFromBottom: distance,
+            isUserPositioned: isUserPositionedGlance,
+            isHolding: false,
+            isJumping: isProgrammaticJump
+        )
     }
 
     public func bucketChanged(_ bucket: HCChatScrollPolicy.BottomBucket) {
