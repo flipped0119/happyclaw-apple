@@ -308,4 +308,102 @@ struct ComposerSingleLineAndRebuildRestoreTests {
         adapter.surfaceDidLayout()
         #expect(surface.appliedOffsets.isEmpty)
     }
+
+    @MainActor
+    @Test func foregroundRebuildWithUnmeasuredOrCollapsedHeightRestoresRememberedAnchorInsteadOfSnappingToNewest() {
+        final class FakeSurface: ChatCollectionSurface {
+            var geometry: ChatCollectionGeometry
+            var visibleMessageFrames: [(id: String, frame: CGRect)] = []
+            var appliedOffsets: [CGFloat] = []
+            var requestedFrameIDs: [String] = []
+            var reloadCount = 0
+            var suppressesLayoutCorrections = false
+
+            init(geometry: ChatCollectionGeometry) { self.geometry = geometry }
+            func frame(ofMessage id: String) -> CGRect? {
+                requestedFrameIDs.append(id)
+                return id == "m-old" ? CGRect(x: 0, y: 200, width: 390, height: 80) : nil
+            }
+            func setContentOffsetY(_ offsetY: CGFloat, animated: Bool) {
+                appliedOffsets.append(offsetY)
+                geometry.contentOffsetY = offsetY
+            }
+            func layoutNow() {}
+            func reloadAll() { reloadCount += 1 }
+        }
+
+        // Case 1: Collapsed height (`contentHeight == boundsHeight`, `distanceFromBottom == 0`, no visible rows)
+        // must NOT be mistaken for resting at the bottom edge; must restore remembered anchor `m-old`.
+        let collapsedSurface = FakeSurface(geometry: ChatCollectionGeometry(
+            contentOffsetY: 0,
+            contentHeight: 700,
+            boundsHeight: 700,
+            insetTop: 0,
+            insetBottom: 0
+        ))
+        let adapter1 = CollectionChatViewportAdapter()
+        adapter1.surface = collapsedSurface
+        let controller1 = ChatScrollController(clock: ManualTestClock())
+        controller1.attach(adapter1)
+        controller1.environment = ChatScrollEnvironment(
+            messages: {
+                [ChatMessage(id: "m-old", chatJid: "ws:1", sender: "u", senderName: "U", content: "old", timestamp: "2026-12-31T00:00:00Z", isFromMe: false)]
+            },
+            activeSessionKey: { "ws:1" },
+            hasTrailingNonMessageContent: { false },
+            isStreaming: { false },
+            initialPlacement: { _ in .anchor(messageId: "m-old") },
+            rememberAnchor: { _, _ in },
+            messagesForSession: { _ in [] },
+            reduceMotion: { true }
+        )
+
+        controller1.rebuild(reanchor: true)
+        #expect(collapsedSurface.reloadCount == 1)
+        #expect(!controller1.followLatch.isFollowing)
+        #expect(controller1.isRestoringAnchor)
+        #expect(collapsedSurface.requestedFrameIDs.contains("m-old"))
+
+        // Case 2: Unmeasured content (`contentHeight == 0`, `distanceFromBottom == 0`, no visible rows)
+        // also restores remembered anchor `m-old` instead of snapping to bottom.
+        let unmeasuredSurface = FakeSurface(geometry: ChatCollectionGeometry(
+            contentOffsetY: 0,
+            contentHeight: 0,
+            boundsHeight: 700,
+            insetTop: 0,
+            insetBottom: 0
+        ))
+        let adapter2 = CollectionChatViewportAdapter()
+        adapter2.surface = unmeasuredSurface
+        let controller2 = ChatScrollController(clock: ManualTestClock())
+        controller2.attach(adapter2)
+        controller2.environment = controller1.environment
+
+        controller2.rebuild(reanchor: true)
+        #expect(unmeasuredSurface.reloadCount == 1)
+        #expect(!controller2.followLatch.isFollowing)
+        #expect(controller2.isRestoringAnchor)
+        #expect(unmeasuredSurface.requestedFrameIDs.contains("m-old"))
+
+        // Case 3: Off-window / unmeasured bounds (`boundsHeight == 0`) queues `.row("m-old", .top)`
+        // rather than `.bottom`.
+        let unmeasuredBoundsSurface = FakeSurface(geometry: ChatCollectionGeometry(
+            contentOffsetY: 0,
+            contentHeight: 0,
+            boundsHeight: 0,
+            insetTop: 0,
+            insetBottom: 0
+        ))
+        let adapter3 = CollectionChatViewportAdapter()
+        adapter3.surface = unmeasuredBoundsSurface
+        let controller3 = ChatScrollController(clock: ManualTestClock())
+        controller3.attach(adapter3)
+        controller3.environment = controller1.environment
+
+        controller3.rebuild(reanchor: true)
+        #expect(unmeasuredBoundsSurface.reloadCount == 1)
+        #expect(!controller3.followLatch.isFollowing)
+        #expect(controller3.isRestoringAnchor)
+        #expect(adapter3.pendingCommand == .row("m-old", .top, animated: false))
+    }
 }

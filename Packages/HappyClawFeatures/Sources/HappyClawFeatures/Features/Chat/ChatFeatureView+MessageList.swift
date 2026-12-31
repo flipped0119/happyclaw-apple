@@ -43,15 +43,10 @@ extension ChatFeatureView {
                     // Mount composer & bottom docks in `.safeAreaInset(edge: .bottom)` outside `.id`
                     // so session switches preserve composer focus while `ScrollView` extends beneath
                     // the translucent Liquid Glass capsule without occluding the tail message.
+                    // Keep `BackgroundWorkDockView` and approval banner outside the compact collapse
+                    // branch so collapsing the composer never destroys inline worker follow-up drafts.
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if isCompactFloatingCollapsed {
-                            Color.clear
-                                .frame(height: 60)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        } else {
-                            composerBottomDock
-                        }
+                        chatBottomInsetContainer
                     }
                     #if canImport(UIKit)
                     .overlay(alignment: .top) {
@@ -160,11 +155,11 @@ extension ChatFeatureView {
             }
     }
 
-    private var composerBottomDock: some View {
-        @Bindable var bindableCompactFloating = compactFloating
-        return VStack(spacing: 0) {
+    private var chatBottomInsetContainer: some View {
+        VStack(spacing: 0) {
             // Unified background work dock (delegated Workers + SDK background tasks) above composer.
-            // Self-hiding and observation-isolated so unrelated sessions/1Hz ticks never redraw chat.
+            // Self-hiding and observation-isolated, and kept mounted across compact composer collapse
+            // so inline worker follow-up drafts and expansion state are never destroyed.
             BackgroundWorkDockView(isKeyboardActive: isKeyboardActive)
                 .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
                 .padding(.horizontal, horizontalPadding)
@@ -174,6 +169,20 @@ extension ChatFeatureView {
             // unsubscribed from full `workItems` updates while keeping approvals pinned above composer.
             WorkItemApprovalComposerBanner(horizontalPadding: composerHorizontalPadding)
 
+            if isCompactFloatingCollapsed {
+                Color.clear
+                    .frame(height: 60)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            } else {
+                composerBottomDock
+            }
+        }
+    }
+
+    private var composerBottomDock: some View {
+        @Bindable var bindableCompactFloating = compactFloating
+        return VStack(spacing: 0) {
             GlassChatComposer(
                 isComposerFocused: $isComposerFocused,
                 isKeyboardActive: isKeyboardActive,

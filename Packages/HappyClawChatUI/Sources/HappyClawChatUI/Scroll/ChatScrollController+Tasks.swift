@@ -202,8 +202,12 @@ extension ChatScrollController {
         if reanchor,
            let adapter,
            adapter.viewportOverlapsContent != false,
+           let contentHeight = adapter.measuredContentHeight,
+           contentHeight > 0,
+           (adapter.viewportHeight.map { $0 <= 0 || CGFloat(contentHeight) > $0 } ?? true),
            let savedGap = adapter.distanceFromBottom,
-           savedGap >= 0 {
+           savedGap >= 0,
+           (adapter.hasVisibleRows || savedGap > HCChatScrollRecoveryPolicy.rebuildSnapTolerance) {
             let rememberedAnchor: String? = environment.activeSessionKey().flatMap { key in
                 if case let .anchor(id) = environment.initialPlacement(key) { return id }
                 return nil
