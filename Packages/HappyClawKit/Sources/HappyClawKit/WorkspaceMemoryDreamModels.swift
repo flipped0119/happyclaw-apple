@@ -2,19 +2,15 @@ import Foundation
 
 // MARK: - Workspace Memory Auto Dream (/api/memory/workspaces/:workspaceJid/dream)
 
-public enum MemoryDreamMode: String, Codable, Sendable, Equatable {
+public enum MemoryDreamMode: String, Codable, UnknownFallbackEnum, Sendable, Equatable {
     case auto
     case propose
     case unknown
 
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let raw = (try? container.decode(String.self))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self = MemoryDreamMode(rawValue: raw) ?? .unknown
-    }
+    public static func unknownFallback(_ rawValue: String) -> MemoryDreamMode { .unknown }
 }
 
-public enum MemoryDreamRunStatus: String, Codable, Sendable, Equatable {
+public enum MemoryDreamRunStatus: String, Codable, UnknownFallbackEnum, Sendable, Equatable {
     case running
     case changed
     case noChange = "no_change"
@@ -23,14 +19,10 @@ public enum MemoryDreamRunStatus: String, Codable, Sendable, Equatable {
     case dryRun = "dry_run"
     case unknown
 
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let raw = (try? container.decode(String.self))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self = MemoryDreamRunStatus(rawValue: raw) ?? .unknown
-    }
+    public static func unknownFallback(_ rawValue: String) -> MemoryDreamRunStatus { .unknown }
 }
 
-public enum MemoryDreamUndoState: String, Codable, Sendable, Equatable {
+public enum MemoryDreamUndoState: String, Codable, UnknownFallbackEnum, Sendable, Equatable {
     case none
     case available
     case undone
@@ -38,11 +30,7 @@ public enum MemoryDreamUndoState: String, Codable, Sendable, Equatable {
     case expired
     case unknown
 
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let raw = (try? container.decode(String.self))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self = MemoryDreamUndoState(rawValue: raw) ?? .unknown
-    }
+    public static func unknownFallback(_ rawValue: String) -> MemoryDreamUndoState { .unknown }
 }
 
 public struct MemoryDreamConfig: Codable, Sendable, Equatable {
@@ -83,17 +71,13 @@ public struct MemoryDreamConfig: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
-        mode = (try? c.decodeIfPresent(MemoryDreamMode.self, forKey: .mode)) ?? .propose
-        modelConfigId = Self.normalized(try? c.decode(String.self, forKey: .modelConfigId))
-            ?? Self.normalized(try? c.decode(String.self, forKey: .modelConfigIdSnake))
-        model = Self.normalized(try? c.decode(String.self, forKey: .model))
-        minHours = (try? c.decodeIfPresent(Int.self, forKey: .minHours))
-            ?? (try? c.decodeIfPresent(Int.self, forKey: .minHoursSnake))
-            ?? 24
-        minSessions = (try? c.decodeIfPresent(Int.self, forKey: .minSessions))
-            ?? (try? c.decodeIfPresent(Int.self, forKey: .minSessionsSnake))
-            ?? 3
+        enabled = c.decodeLossy(Bool.self, forKey: .enabled, default: false)
+        mode = c.decodeLossy(MemoryDreamMode.self, forKey: .mode, default: .propose)
+        modelConfigId = NonEmptyString.normalize(c.decodeLossyIfPresent(String.self, forKey: .modelConfigId))
+            ?? NonEmptyString.normalize(c.decodeLossyIfPresent(String.self, forKey: .modelConfigIdSnake))
+        model = NonEmptyString.normalize(c.decodeLossyIfPresent(String.self, forKey: .model))
+        minHours = c.decodeLossy(Int.self, forKeys: .minHours, .minHoursSnake, default: 24)
+        minSessions = c.decodeLossy(Int.self, forKeys: .minSessions, .minSessionsSnake, default: 3)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -146,20 +130,13 @@ public struct MemoryDreamStateSnapshot: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        lastConsolidatedAt = (try? c.decodeIfPresent(String.self, forKey: .lastConsolidatedAt))
-            ?? (try? c.decodeIfPresent(String.self, forKey: .lastConsolidatedAtSnake))
-        lastMessageTimestamp = (try? c.decodeIfPresent(String.self, forKey: .lastMessageTimestamp))
-            ?? (try? c.decodeIfPresent(String.self, forKey: .lastMessageTimestampSnake))
-        lastStoreRevision = (try? c.decodeIfPresent(Int.self, forKey: .lastStoreRevision))
-            ?? (try? c.decodeIfPresent(Int.self, forKey: .lastStoreRevisionSnake))
-            ?? 0
-        lastStatus = (try? c.decodeIfPresent(MemoryDreamRunStatus.self, forKey: .lastStatus))
-            ?? (try? c.decodeIfPresent(MemoryDreamRunStatus.self, forKey: .lastStatusSnake))
-        lastReason = (try? c.decodeIfPresent(String.self, forKey: .lastReason))
-            ?? (try? c.decodeIfPresent(String.self, forKey: .lastReasonSnake))
-        lastRunId = (try? c.decodeIfPresent(String.self, forKey: .lastRunId))
-            ?? (try? c.decodeIfPresent(String.self, forKey: .lastRunIdSnake))
-        running = (try? c.decodeIfPresent(Bool.self, forKey: .running)) ?? false
+        lastConsolidatedAt = c.decodeLossyIfPresent(String.self, forKeys: .lastConsolidatedAt, .lastConsolidatedAtSnake)
+        lastMessageTimestamp = c.decodeLossyIfPresent(String.self, forKeys: .lastMessageTimestamp, .lastMessageTimestampSnake)
+        lastStoreRevision = c.decodeLossy(Int.self, forKeys: .lastStoreRevision, .lastStoreRevisionSnake, default: 0)
+        lastStatus = c.decodeLossyIfPresent(MemoryDreamRunStatus.self, forKeys: .lastStatus, .lastStatusSnake)
+        lastReason = c.decodeLossyIfPresent(String.self, forKeys: .lastReason, .lastReasonSnake)
+        lastRunId = c.decodeLossyIfPresent(String.self, forKeys: .lastRunId, .lastRunIdSnake)
+        running = c.decodeLossy(Bool.self, forKey: .running, default: false)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -192,10 +169,9 @@ public struct MemoryDreamGateDecision: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        allowed = (try? c.decodeIfPresent(Bool.self, forKey: .allowed)) ?? false
-        reason = try? c.decodeIfPresent(String.self, forKey: .reason)
-        nextEligibleAt = (try? c.decodeIfPresent(String.self, forKey: .nextEligibleAt))
-            ?? (try? c.decodeIfPresent(String.self, forKey: .nextEligibleAtSnake))
+        allowed = c.decodeLossy(Bool.self, forKey: .allowed, default: false)
+        reason = c.decodeLossyIfPresent(String.self, forKey: .reason)
+        nextEligibleAt = c.decodeLossyIfPresent(String.self, forKeys: .nextEligibleAt, .nextEligibleAtSnake)
     }
 
     public func encode(to encoder: Encoder) throws {

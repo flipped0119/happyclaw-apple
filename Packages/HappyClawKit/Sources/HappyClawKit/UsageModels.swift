@@ -37,10 +37,10 @@ public struct UsageSourceStat: Codable, Sendable, Identifiable, Equatable {
 public struct UsageSummary: Codable, Sendable, Equatable {
     public let totalTokens: Int
     public let totalRequests: Int
-    public let cacheHitRate: Double?
-    public let estimatedCostUSD: Double?
-    public let byModel: [UsageModelStat]
-    public let bySource: [UsageSourceStat]
+    @LossyOptional public var cacheHitRate: Double?
+    @LossyOptional public var estimatedCostUSD: Double?
+    @DefaultEmpty public var byModel: [UsageModelStat]
+    @DefaultEmpty public var bySource: [UsageSourceStat]
 
     public init(
         totalTokens: Int,
@@ -52,20 +52,10 @@ public struct UsageSummary: Codable, Sendable, Equatable {
     ) {
         self.totalTokens = totalTokens
         self.totalRequests = totalRequests
-        self.cacheHitRate = cacheHitRate
-        self.estimatedCostUSD = estimatedCostUSD
-        self.byModel = byModel
-        self.bySource = bySource
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        totalTokens = try c.decode(Int.self, forKey: .totalTokens)
-        totalRequests = try c.decode(Int.self, forKey: .totalRequests)
-        cacheHitRate = try c.decodeIfPresent(Double.self, forKey: .cacheHitRate)
-        estimatedCostUSD = try c.decodeIfPresent(Double.self, forKey: .estimatedCostUSD)
-        byModel = try c.decodeIfPresent([UsageModelStat].self, forKey: .byModel) ?? []
-        bySource = (try? c.decode([UsageSourceStat].self, forKey: .bySource)) ?? []
+        self._cacheHitRate = LossyOptional(wrappedValue: cacheHitRate)
+        self._estimatedCostUSD = LossyOptional(wrappedValue: estimatedCostUSD)
+        self._byModel = DefaultEmpty(wrappedValue: byModel)
+        self._bySource = DefaultEmpty(wrappedValue: bySource)
     }
 }
 

@@ -13,13 +13,13 @@ public final class PreferencesStore {
         public var errorDescription: String? { "当前会话不能修改 iCloud 钥匙串同步设置" }
     }
 
-    public static let appearanceDefaultsKey = "happyclaw.ios.appearance.v1"
-    public static let appearanceUpdatedAtDefaultsKey = "happyclaw.ios.appearance_updated_at.v1"
-    public static let hapticsEnabledKey = "happyclaw.ios.haptics_enabled.v1"
-    public static let iCloudSyncEnabledKey = "happyclaw.ios.icloud_sync_enabled.v1"
-    public static let iCloudKeychainEnabledKey = "happyclaw.ios.icloud_keychain_enabled.v1"
-    public static let liveActivitiesEnabledKey = "happyclaw.ios.live_activities_enabled.v1"
-    public static let bookmarksDefaultsKey = "happyclaw.ios.server_bookmarks.v1"
+    public static let appearanceDefaultsKey = PersistenceDefaultsKeys.appearanceData.name
+    public static let appearanceUpdatedAtDefaultsKey = PersistenceDefaultsKeys.appearanceUpdatedAt.name
+    public static let hapticsEnabledKey = PersistenceDefaultsKeys.hapticsEnabled.name
+    public static let iCloudSyncEnabledKey = PersistenceDefaultsKeys.iCloudSyncEnabled.name
+    public static let iCloudKeychainEnabledKey = PersistenceDefaultsKeys.iCloudKeychainEnabled.name
+    public static let liveActivitiesEnabledKey = PersistenceDefaultsKeys.liveActivitiesEnabled.name
+    public static let bookmarksDefaultsKey = PersistenceDefaultsKeys.bookmarksData.name
 
     @ObservationIgnored private let userDefaults: UserDefaults
     @ObservationIgnored private let now: @Sendable () -> Date
@@ -52,7 +52,7 @@ public final class PreferencesStore {
     public var hapticsEnabled: Bool {
         didSet {
             guard oldValue != hapticsEnabled else { return }
-            userDefaults.set(hapticsEnabled, forKey: Self.hapticsEnabledKey)
+            userDefaults.hcSetPref(hapticsEnabled, for: PersistenceDefaultsKeys.hapticsEnabled)
             HCHaptics.isEnabled = hapticsEnabled
         }
     }
@@ -61,7 +61,7 @@ public final class PreferencesStore {
     public var liveActivitiesEnabled: Bool {
         didSet {
             guard oldValue != liveActivitiesEnabled else { return }
-            userDefaults.set(liveActivitiesEnabled, forKey: Self.liveActivitiesEnabledKey)
+            userDefaults.hcSetPref(liveActivitiesEnabled, for: PersistenceDefaultsKeys.liveActivitiesEnabled)
             onLiveActivitiesEnabledChanged?(liveActivitiesEnabled)
         }
     }
@@ -79,7 +79,7 @@ public final class PreferencesStore {
         set {
             guard cloudSyncPreference != newValue else { return }
             cloudSyncPreference = newValue
-            userDefaults.set(newValue, forKey: Self.iCloudSyncEnabledKey)
+            userDefaults.hcSetPref(newValue, for: PersistenceDefaultsKeys.iCloudSyncEnabled)
             if iCloudSyncEnabled { onCloudSyncRequested?(false) }
         }
     }
@@ -92,7 +92,7 @@ public final class PreferencesStore {
                 guard let changeKeychainSync else { throw KeychainSyncChangeError.unavailableInCurrentSession }
                 try changeKeychainSync(newValue)
                 keychainSyncPreference = newValue
-                userDefaults.set(newValue, forKey: Self.iCloudKeychainEnabledKey)
+                userDefaults.hcSetPref(newValue, for: PersistenceDefaultsKeys.iCloudKeychainEnabled)
             } catch {
                 onKeychainSyncError?("iCloud 钥匙串同步切换失败：\(error.localizedDescription)")
             }
@@ -118,23 +118,21 @@ public final class PreferencesStore {
         self.userDefaults = userDefaults
         self.now = now
         self.cloudStore = cloudStore
-        self.cloudSyncPreference = userDefaults.object(forKey: Self.iCloudSyncEnabledKey) == nil
-            || userDefaults.bool(forKey: Self.iCloudSyncEnabledKey)
-        self.keychainSyncPreference = userDefaults.object(forKey: Self.iCloudKeychainEnabledKey) == nil
-            ? defaultKeychainSync() : userDefaults.bool(forKey: Self.iCloudKeychainEnabledKey)
-        let data = userDefaults.data(forKey: Self.appearanceDefaultsKey)
+        self.cloudSyncPreference = userDefaults.hcPref(PersistenceDefaultsKeys.iCloudSyncEnabled)
+        self.keychainSyncPreference = userDefaults.hcHasPref(PersistenceDefaultsKeys.iCloudKeychainEnabled)
+            ? userDefaults.hcPref(PersistenceDefaultsKeys.iCloudKeychainEnabled)
+            : defaultKeychainSync()
+        let data = userDefaults.hcPref(PersistenceDefaultsKeys.appearanceData)
         self.storedAppearance = data.flatMap { try? JSONDecoder().decode(AppearancePreferences.self, from: $0) }
             ?? AppearancePreferences()
-        let stamp = userDefaults.double(forKey: Self.appearanceUpdatedAtDefaultsKey)
+        let stamp = userDefaults.hcPref(PersistenceDefaultsKeys.appearanceUpdatedAt)
         self.appearanceUpdatedAt = stamp.isFinite && stamp > 0 ? stamp : 0
-        self.hapticsEnabled = userDefaults.object(forKey: Self.hapticsEnabledKey) == nil
-            || userDefaults.bool(forKey: Self.hapticsEnabledKey)
-        self.liveActivitiesEnabled = userDefaults.object(forKey: Self.liveActivitiesEnabledKey) == nil
-            || userDefaults.bool(forKey: Self.liveActivitiesEnabledKey)
+        self.hapticsEnabled = userDefaults.hcPref(PersistenceDefaultsKeys.hapticsEnabled)
+        self.liveActivitiesEnabled = userDefaults.hcPref(PersistenceDefaultsKeys.liveActivitiesEnabled)
         self.voicePreferences = loadVoicePreferences ? VoicePreferencesPersistence.load(from: userDefaults) : HCVoicePreferences()
-        self.savedServerBookmarks = userDefaults.data(forKey: Self.bookmarksDefaultsKey)
+        self.savedServerBookmarks = userDefaults.hcPref(PersistenceDefaultsKeys.bookmarksData)
             .flatMap { try? JSONDecoder().decode([SavedServerBookmark].self, from: $0) } ?? []
-        self.bookmarkDeletions = userDefaults.dictionary(forKey: PersistenceDefaultsKeys.bookmarkDeletions) as? [String: TimeInterval] ?? [:]
+        self.bookmarkDeletions = userDefaults.hcPref(PersistenceDefaultsKeys.bookmarkDeletionsPref)
         HCHaptics.isEnabled = hapticsEnabled
     }
 
@@ -161,9 +159,9 @@ public final class PreferencesStore {
                                                now: now().timeIntervalSince1970)
         savedServerBookmarks = bounded.bookmarks
         bookmarkDeletions = bounded.bookmarkDeletions ?? [:]
-        userDefaults.set(bookmarkDeletions, forKey: PersistenceDefaultsKeys.bookmarkDeletions)
+        userDefaults.hcSetPref(bookmarkDeletions, for: PersistenceDefaultsKeys.bookmarkDeletionsPref)
         if let bytes = try? JSONEncoder().encode(savedServerBookmarks) {
-            userDefaults.set(bytes, forKey: Self.bookmarksDefaultsKey)
+            userDefaults.hcSetPref(bytes, for: PersistenceDefaultsKeys.bookmarksData)
         }
     }
 
@@ -178,10 +176,10 @@ public final class PreferencesStore {
         storedAppearance = value
         appearanceUpdatedAt = updatedAt
         if let data = try? JSONEncoder().encode(value) {
-            userDefaults.set(data, forKey: Self.appearanceDefaultsKey)
+            userDefaults.hcSetPref(data, for: PersistenceDefaultsKeys.appearanceData)
         }
         if updatedAt > 0 {
-            userDefaults.set(updatedAt, forKey: Self.appearanceUpdatedAtDefaultsKey)
+            userDefaults.hcSetPref(updatedAt, for: PersistenceDefaultsKeys.appearanceUpdatedAt)
         }
     }
 }

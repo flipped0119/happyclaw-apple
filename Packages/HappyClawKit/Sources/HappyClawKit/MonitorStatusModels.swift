@@ -1,20 +1,25 @@
 import Foundation
 
-public enum MonitorExecutionMode: String, Codable, Sendable, Equatable, Hashable {
+public enum MonitorExecutionMode: String, Codable, UnknownFallbackEnum, Sendable, Equatable, Hashable {
     case host
     case container
     case unknown
 
     public static func parse(_ raw: String?) -> MonitorExecutionMode {
-        switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "host": .host
-        case "container": .container
-        default: .unknown
+        guard let raw else { return .unknown }
+        return MonitorExecutionMode(wireValue: raw)
+    }
+
+    public init?(knownWireValue: String) {
+        switch knownWireValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "host": self = .host
+        case "container": self = .container
+        default: return nil
         }
     }
 
-    public init(from decoder: Decoder) throws {
-        self = Self.parse(try? decoder.singleValueContainer().decode(String.self))
+    public static func unknownFallback(_ rawValue: String) -> MonitorExecutionMode {
+        .unknown
     }
 }
 
@@ -92,20 +97,20 @@ public struct MonitorGroupStatus: Codable, Sendable, Equatable, Identifiable {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         jid = try values.decode(String.self, forKey: .jid)
-        workspaceName = try values.decodeIfPresent(String.self, forKey: .workspaceName)
-        workspaceFolder = try values.decodeIfPresent(String.self, forKey: .workspaceFolder)
-        sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
-        sessionName = try values.decodeIfPresent(String.self, forKey: .sessionName)
-        executionMode = try values.decodeIfPresent(String.self, forKey: .executionMode)
-        active = try values.decodeIfPresent(Bool.self, forKey: .active) ?? false
-        pendingMessages = try values.decodeIfPresent(Bool.self, forKey: .pendingMessages) ?? false
-        pendingTasks = try values.decodeIfPresent(Int.self, forKey: .pendingTasks) ?? 0
-        containerName = try values.decodeIfPresent(String.self, forKey: .containerName)
-        displayName = try values.decodeIfPresent(String.self, forKey: .displayName)
-        groupFolder = try values.decodeIfPresent(String.self, forKey: .groupFolder)
-        ownerUsername = try values.decodeIfPresent(String.self, forKey: .ownerUsername)
-        selectedProviderId = try values.decodeIfPresent(String.self, forKey: .selectedProviderId)
-        selectedProviderName = try values.decodeIfPresent(String.self, forKey: .selectedProviderName)
+        workspaceName = values.decodeLossyIfPresent(String.self, forKey: .workspaceName)
+        workspaceFolder = values.decodeLossyIfPresent(String.self, forKey: .workspaceFolder)
+        sessionId = values.decodeLossyIfPresent(String.self, forKey: .sessionId)
+        sessionName = values.decodeLossyIfPresent(String.self, forKey: .sessionName)
+        executionMode = values.decodeLossyIfPresent(String.self, forKey: .executionMode)
+        active = values.decodeLossy(Bool.self, forKey: .active, default: false)
+        pendingMessages = values.decodeLossy(Bool.self, forKey: .pendingMessages, default: false)
+        pendingTasks = values.decodeLossy(Int.self, forKey: .pendingTasks, default: 0)
+        containerName = values.decodeLossyIfPresent(String.self, forKey: .containerName)
+        displayName = values.decodeLossyIfPresent(String.self, forKey: .displayName)
+        groupFolder = values.decodeLossyIfPresent(String.self, forKey: .groupFolder)
+        ownerUsername = values.decodeLossyIfPresent(String.self, forKey: .ownerUsername)
+        selectedProviderId = values.decodeLossyIfPresent(String.self, forKey: .selectedProviderId)
+        selectedProviderName = values.decodeLossyIfPresent(String.self, forKey: .selectedProviderName)
     }
 }
 
