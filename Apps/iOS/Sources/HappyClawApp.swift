@@ -85,6 +85,12 @@ struct HappyClawApp: App {
         HCControlIntentBridge.registerDispatcher { route, trigger in
             try await HappyClawIntentRouter.run(route, send: false, trigger: trigger)
         }
+        HCSpotlightIndexBridge.registerInvalidator {
+            HCSpotlightEntityIndexCoordinator.shared.invalidate()
+        }
+        if AppLockCoordinator.shared.effectiveIsLocked || AppLockCoordinator.shared.isEnabled {
+            HCSpotlightEntityIndexCoordinator.shared.invalidate()
+        }
         #if canImport(ActivityKit) && canImport(UIKit)
         LiveActivityController.makeDriver = { HCActivityKitDriver() }
         #endif

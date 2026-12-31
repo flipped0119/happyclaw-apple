@@ -76,6 +76,7 @@ extension AppStore {
             preserveLocalDraftOwnershipOnClose(verifiedOwner: verifiedOwner, markUnattributed: isSignOut)
         }
         ownership.invalidate()
+        HCSpotlightIndexBridge.invalidateIndex()
         let wasPersistent = persistsSessionState
         let previousCacheDir = stateCacheDirectory
         let previousOutboxDir = outboxDirectory
@@ -221,6 +222,7 @@ extension AppStore {
         quarantineSQLiteOutbox: Bool = false
     ) {
         sharedData.messageCacheUserEpoch &+= 1
+        HCSpotlightIndexBridge.invalidateIndex()
         let resetEpoch = sharedData.messageCacheUserEpoch
         markPendingLocalStoreDiskWipe(true, quarantineOutbox: quarantineSQLiteOutbox)
 

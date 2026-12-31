@@ -35,12 +35,80 @@ extension SessionsListContentView {
     /// `ToolbarContentBuilder.buildLimitedAvailability` link failures (see `ChatTraceStyle.swift`).
     @ViewBuilder
     func applyingConversationListToolbar<V: View>(to view: V) -> some View {
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, macOS 27.0, *) {
+            view.toolbar { conversationListToolbar27 }
+        } else if #available(iOS 26.0, macOS 26.0, *) {
+            view.toolbar { conversationListToolbar26 }
+        } else {
+            view.toolbar { conversationListToolbar }
+        }
+        #else
         if #available(iOS 26.0, macOS 26.0, *) {
             view.toolbar { conversationListToolbar26 }
         } else {
             view.toolbar { conversationListToolbar }
         }
+        #endif
     }
+
+    #if compiler(>=6.4)
+    /// SDK 27.0+ toolbar: pins the new-session action trailing on UIKit so narrow iPhone Duo /
+    /// iPad split sidebars never overflow it, removes margins around the leading avatar, and
+    /// prioritizes the avatar and scope title above secondary actions while preserving
+    /// `chat-list-more-menu` and all other accessibility identifiers (no duplicate system overflow).
+    @available(iOS 27.0, macOS 27.0, *)
+    @ToolbarContentBuilder
+    var conversationListToolbar27: some ToolbarContent {
+        let layout = toolbarLayout
+        let secondaryBarItems = layout.barItems.filter { $0 != .action(.newSession) }
+        let hasNewSessionBarItem = layout.barItems.contains(.action(.newSession))
+
+        if usesCardFeed {
+            ToolbarItem(placement: .navigation) {
+                accountAvatarButton
+            }
+            .contentMarginsRemoved()
+            .sharedBackgroundVisibility(.hidden)
+            .visibilityPriority(.high)
+        }
+        if layout.scopeTitlePlacement == .principal {
+            ToolbarItem(placement: .principal) {
+                scopeTitleMenu(layout, style: .bar)
+            }
+            .visibilityPriority(.high)
+        }
+        if usesCardFeed || !secondaryBarItems.isEmpty {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if usesCardFeed {
+                    moreActionsMenu(layout)
+                }
+                ForEach(secondaryBarItems, id: \.self) { item in
+                    switch item {
+                    case let .action(action):
+                        conversationListActionButton(action, inBar: true)
+                    }
+                }
+            }
+            .visibilityPriority(.low)
+        }
+        if hasNewSessionBarItem {
+            #if canImport(UIKit)
+            ToolbarItem(placement: .topBarPinnedTrailing) {
+                conversationListActionButton(.newSession, inBar: true)
+            }
+            #else
+            if usesCardFeed || !secondaryBarItems.isEmpty {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                conversationListActionButton(.newSession, inBar: true)
+            }
+            .visibilityPriority(.high)
+            #endif
+        }
+    }
+    #endif
 
     @available(iOS 26.0, macOS 26.0, *)
     @ToolbarContentBuilder

@@ -74,6 +74,12 @@ final class AccountOwnershipGuard {
 extension AccountSession {
     public var identityGeneration: UUID { store.ownership.identityGeneration }
     public var ownershipState: AccountOwnershipState { store.ownership.state }
+    /// True for ephemeral/demo sessions or persistent sessions whose live server ownership has been verified.
+    public var hasVerifiedOwnership: Bool {
+        if isEphemeral { return true }
+        if case .verified = ownershipState { return true }
+        return false
+    }
 }
 
 extension AppStore {

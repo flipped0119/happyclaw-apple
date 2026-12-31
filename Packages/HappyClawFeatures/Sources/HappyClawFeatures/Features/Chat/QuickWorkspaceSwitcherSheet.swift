@@ -57,22 +57,16 @@ struct QuickWorkspaceSwitcherSheet: View {
             .toolbar {
                 HCSheetClose { dismiss() }
             }
-            .confirmationDialog(
+            .hcConfirmationDialog(
                 "删除工作区「\(workspacePendingDelete?.name ?? "")」？",
-                isPresented: Binding(
-                    get: { workspacePendingDelete != nil },
-                    set: { if !$0 { workspacePendingDelete = nil } }
-                ),
+                item: $workspacePendingDelete,
                 titleVisibility: .visible
-            ) {
+            ) { target in
                 Button("删除工作区", role: .destructive) {
-                    if let target = workspacePendingDelete {
-                        workspacePendingDelete = nil
-                        Task { await store.deleteWorkspace(jid: target.jid) }
-                    }
+                    Task { await store.deleteWorkspace(jid: target.jid) }
                 }
-                Button("取消", role: .cancel) { workspacePendingDelete = nil }
-            } message: {
+                Button("取消", role: .cancel) {}
+            } message: { _ in
                 Text("将永久删除该工作区及其下的会话记录，此操作不可撤销。")
             }
         }
