@@ -1,4 +1,5 @@
 import SwiftUI
+import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawFeatureSupport
@@ -29,11 +30,15 @@ struct OnDeviceIntelligenceSettingsSection: View {
 
         Section {
             Toggle(isOn: $preferences.isEnabled) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Label("Apple Intelligence 端侧辅助", systemImage: "sparkles")
-                    Text("离线提供会话标题建议与聊天草稿润色")
-                        .hcFont(.caption)
-                        .foregroundStyle(palette.textSecondary)
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Apple Intelligence 端侧辅助")
+                        Text("离线提供会话标题建议与聊天草稿润色")
+                            .hcFont(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                } icon: {
+                    Image(systemName: "sparkles")
                 }
             }
             .onChange(of: preferences.isEnabled) { _, enabled in
