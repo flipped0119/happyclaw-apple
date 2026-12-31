@@ -231,19 +231,19 @@ extension SocketEventProjector {
         }
 
         // 3. Unique untagged text coverage for a persisted row that arrived after this run started
-        //    (or explicit pre-existing tail-residue cleanup when an idle untagged delta is superseded).
+        //    (or strict non-prefix tail residue cleanup for an idle untagged fragment with no tools).
         guard trimmed.count >= ChatMessageReconciler.partialSuffixMinimumLength else { return nil }
         let untaggedMatches = tailCandidates.filter { candidate in
             guard hasCompatibleRunIdentity(candidate.msg),
                   ChatMessageReconciler.isPartialStreamMatch(trimmed, of: candidate.trimmedContent) else {
                 return false
             }
-            if allowPreExistingPersisted {
-                return true
+            let isPreExisting = baseline?.persistedIds.contains(candidate.msg.id) ?? true
+            if isPreExisting {
+                guard allowPreExistingPersisted else { return false }
+                return ChatMessageReconciler.isStrictTailPartialStreamMatch(trimmed, of: candidate.trimmedContent)
             }
-            guard let baseline, !baseline.persistedIds.contains(candidate.msg.id) else {
-                return false
-            }
+            guard let baseline else { return false }
             if let runStartedAt, let msgDate = HCISO8601.date(from: candidate.msg.displayTimestamp) {
                 return msgDate.timeIntervalSince1970 >= runStartedAt.timeIntervalSince1970 - 1.0
             }

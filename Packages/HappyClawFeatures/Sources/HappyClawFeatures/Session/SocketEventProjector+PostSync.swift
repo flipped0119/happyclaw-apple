@@ -256,6 +256,7 @@ extension SocketEventProjector {
         // reply residue cannot concatenate onto the new streaming turn—while still preserving
         // genuine early unpersisted deltas arriving ahead of `run_started` or REST acknowledgement.
         let allowPreExistingResidue = previous == nil
+            && reducer.steps.isEmpty
             && store.sharedData.threadLedger.preRunPersistedBaselineBySessionKey[chatJid]?.startedExplicitly == false
         let hasPersistedTailResidue = reducer.isStreaming
             && hasPriorStreamContent
@@ -347,7 +348,18 @@ extension SocketEventProjector {
             reducer.reset()
             capturePreRunPersistedBaseline(for: chatJid)
             reducer.start(startedAt: store.now())
-        } else if let runId { store.sharedData.systemLastRunIDs[chatJid] = runId }
+        } else {
+            if let runId { store.sharedData.systemLastRunIDs[chatJid] = runId }
+            if fromExplicitRunStarted || runId != nil,
+               let baseline = store.sharedData.threadLedger.preRunPersistedBaselineBySessionKey[chatJid],
+               !baseline.startedExplicitly {
+                store.sharedData.threadLedger.preRunPersistedBaselineBySessionKey[chatJid] = .init(
+                    persistedIds: baseline.persistedIds,
+                    wasServerConfirmed: baseline.wasServerConfirmed,
+                    startedExplicitly: true
+                )
+            }
+        }
         store.reducerBySessionKey[chatJid] = reducer
     }
 
@@ -538,7 +550,8 @@ extension SocketEventProjector {
         runId: String?,
         steps: [StreamingStep]?,
         workflowRuns: [WorkflowRunSnapshot]? = nil,
-        allowFrozenFallback: Bool = true
+        allowFrozenFallback: Bool = true,
+        inheritCurrentRunBaseline: Bool = true
     ) -> String {
         let runId = Self.normalizedRunId(runId)
         let resolvedWorkflowRuns: [WorkflowRunSnapshot]?
@@ -558,9 +571,10 @@ extension SocketEventProjector {
             resolvedWorkflowRuns = workflowRuns
             resolvedRunId = runId
         }
+        let existingBefore = store.messagesBySessionKey[key] ?? []
         let result = ChatMessageReconciler.reconcileAgentReply(
             chatJid: key, text: text, runId: resolvedRunId, steps: steps, workflowRuns: resolvedWorkflowRuns,
-            into: store.messagesBySessionKey[key] ?? [],
+            into: existingBefore,
             unmatchedAssistantMessageId: store.unmatchedAssistantMessageIdBySessionKey[key]
         )
         if let replacement = result.replacedErrorId { applyErrorIDReplacements([replacement]) }
@@ -575,6 +589,22 @@ extension SocketEventProjector {
         case let .mergedIntoUnmatched(existingId):
             return existingId
         case let .updatedExistingSynthetic(id), let .appendedSynthetic(id):
+            if inheritCurrentRunBaseline,
+               let baseline = store.sharedData.threadLedger.preRunPersistedBaselineBySessionKey[key] {
+                var excludedIds = baseline.persistedIds
+                if !baseline.wasServerConfirmed,
+                   let runStartedAt = store.reducerBySessionKey[key]?.runStartedAt {
+                    for msg in existingBefore where !msg.id.hasPrefix("reply-") {
+                        if let msgDate = HCISO8601.date(from: msg.displayTimestamp),
+                           msgDate.timeIntervalSince1970 < runStartedAt.timeIntervalSince1970 - 1.0 {
+                            excludedIds.insert(msg.id)
+                        }
+                    }
+                }
+                if !excludedIds.isEmpty {
+                    store.sharedData.threadLedger.recordSyntheticPreRunPersistedIds(excludedIds, for: id, in: key)
+                }
+            }
             return id
         }
     }

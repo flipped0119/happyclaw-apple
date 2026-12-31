@@ -1119,6 +1119,17 @@ extension SocketEventProjectorTests {
         #expect(storePrefix.messagesBySessionKey[key]?.map(\.id) == ["msg-historical", "reply-run-retry-prefix"])
         #expect(storePrefix.messagesBySessionKey[key]?.first(where: { $0.id == "msg-historical" })?.steps == nil)
 
+        // Follow-up REST refresh requested AFTER reply-run-retry-prefix was written (not in-flight)
+        // containing only `historical` must still preserve reply-run-retry-prefix and its steps.
+        let laterTicket = storePrefix.sharedData.threadLedger.beginFetch(for: key, at: baseNow.addingTimeInterval(10))
+        _ = SocketEventProjector(store: storePrefix).reconcileLatestMessagesPage(
+            fresh: [historical], hasMore: false, for: key, ticket: laterTicket
+        )
+        #expect(storePrefix.messagesBySessionKey[key]?.map(\.id) == ["msg-historical", "reply-run-retry-prefix"])
+        #expect(storePrefix.messagesBySessionKey[key]?.first(where: { $0.id == "msg-historical" })?.steps == nil)
+        #expect(storePrefix.messagesBySessionKey[key]?.first(where: { $0.id == "msg-historical" })?.deliveryRunId == nil)
+        #expect(storePrefix.messagesBySessionKey[key]?.first(where: { $0.id == "reply-run-retry-prefix" })?.steps?.first?.toolUseId == "tu-prefix")
+
         // 2. Cold-start hydrate landing an old reply predating runStartedAt must NOT swallow the new turn.
         let storeCold = try makeStore(now: { baseNow })
         let ancient = ChatMessage(
@@ -1129,10 +1140,15 @@ extension SocketEventProjectorTests {
         storeCold.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: "run-cold"))
         storeCold.applyCommittedSocketEvent(.streamEvent(
             chatJid: key,
-            payload: StreamEventPayload(eventType: "text_delta", text: repeatedText, runId: "run-cold")
+            payload: StreamEventPayload(eventType: "text_delta", text: prefixText, runId: "run-cold")
         ))
         SocketEventProjector(store: storeCold).reconcileLatestMessagesPage(fresh: [ancient], hasMore: false, for: key)
         storeCold.applyCommittedSocketEvent(.runFinished(chatJid: key, runId: "run-cold"))
+        #expect(storeCold.messagesBySessionKey[key]?.map(\.id) == ["msg-ancient", "reply-run-cold"])
+        let coldLaterTicket = storeCold.sharedData.threadLedger.beginFetch(for: key, at: baseNow.addingTimeInterval(10))
+        _ = SocketEventProjector(store: storeCold).reconcileLatestMessagesPage(
+            fresh: [ancient], hasMore: false, for: key, ticket: coldLaterTicket
+        )
         #expect(storeCold.messagesBySessionKey[key]?.map(\.id) == ["msg-ancient", "reply-run-cold"])
 
         // 3. Deterministic deliveryRunId match takes precedence over a later untagged row with matching tail.
@@ -1193,5 +1209,63 @@ extension SocketEventProjectorTests {
         #expect(storeOrphan.messagesBySessionKey[key]?.map(\.id) == ["u1", "msg-persisted-orphan"])
         #expect(storeOrphan.messagesBySessionKey[key]?.first(where: { $0.id == "msg-persisted-orphan" })?.steps?.first?.toolUseId == "tu-orphan")
         #expect(storeOrphan.sharedData.threadLedger.unsettledPriorRunIdsBySessionKey[key] == nil)
+    }
+
+    @Test func earlyUntaggedRetryPrefixAndStepsBeforeRunStartedArePreservedNotAttachedToHistorical() throws {
+        let baseNow = Date(timeIntervalSince1970: 1_767_145_000)
+        let historicalText = "这是一段超过十六个字符的历史回复正文，用于验证重试和排队执行时不会被吞掉。"
+        let prefixText = "这是一段超过十六个字符的历史回复正文"
+        let suffixContinuation = "，这是新重试轮次的补充后半段。"
+        let historical = ChatMessage(
+            id: "msg-historical-early", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: historicalText, timestamp: HCISO8601.fractional.string(from: baseNow),
+            isFromMe: true, sourceKind: "sdk_final"
+        )
+
+        // 1. Retry emits untagged tool step + >=16-char prefix BEFORE run_started(B):
+        //    startRun must adopt run B without resetting partialText or writing steps into historical.
+        let storeWithSteps = try makeStore(now: { baseNow })
+        SocketEventProjector(store: storeWithSteps).reconcileLatestMessagesPage(fresh: [historical], hasMore: false, for: key)
+        storeWithSteps.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "tool_use_start", toolUseId: "tu-early-retry", toolName: "Read", runId: nil)
+        ))
+        storeWithSteps.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: prefixText, runId: nil)
+        ))
+        storeWithSteps.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: "run-B"))
+        #expect(storeWithSteps.reducerBySessionKey[key]?.partialText == prefixText)
+        #expect(storeWithSteps.reducerBySessionKey[key]?.steps.first?.toolUseId == "tu-early-retry")
+        #expect(storeWithSteps.messagesBySessionKey[key]?.first(where: { $0.id == "msg-historical-early" })?.steps == nil)
+
+        storeWithSteps.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: suffixContinuation, runId: "run-B")
+        ))
+        storeWithSteps.applyCommittedSocketEvent(.runFinished(chatJid: key, runId: "run-B"))
+        #expect(storeWithSteps.messagesBySessionKey[key]?.map(\.id) == ["msg-historical-early", "reply-run-B"])
+        #expect(storeWithSteps.messagesBySessionKey[key]?.first(where: { $0.id == "msg-historical-early" })?.steps == nil)
+        #expect(storeWithSteps.messagesBySessionKey[key]?.first(where: { $0.id == "reply-run-B" })?.content == prefixText + suffixContinuation)
+        #expect(storeWithSteps.messagesBySessionKey[key]?.first(where: { $0.id == "reply-run-B" })?.steps?.first?.toolUseId == "tu-early-retry")
+
+        // 2. Retry emits untagged >=16-char prefix (no tool steps) BEFORE run_started(B):
+        //    startRun must still preserve the early prefix instead of mistaking it for tail residue.
+        let storeTextOnly = try makeStore(now: { baseNow })
+        SocketEventProjector(store: storeTextOnly).reconcileLatestMessagesPage(fresh: [historical], hasMore: false, for: key)
+        storeTextOnly.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: prefixText, runId: nil)
+        ))
+        storeTextOnly.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: "run-B-text"))
+        #expect(storeTextOnly.reducerBySessionKey[key]?.partialText == prefixText)
+        storeTextOnly.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: suffixContinuation, runId: "run-B-text")
+        ))
+        #expect(storeTextOnly.reducerBySessionKey[key]?.partialText == prefixText + suffixContinuation)
+        storeTextOnly.applyCommittedSocketEvent(.runFinished(chatJid: key, runId: "run-B-text"))
+        #expect(storeTextOnly.messagesBySessionKey[key]?.map(\.id) == ["msg-historical-early", "reply-run-B-text"])
+        #expect(storeTextOnly.messagesBySessionKey[key]?.first(where: { $0.id == "reply-run-B-text" })?.content == prefixText + suffixContinuation)
     }
 }

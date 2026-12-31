@@ -572,4 +572,120 @@ extension ThreadStateLedgerTests {
         #expect(orphanResult.messages.first(where: { $0.id == "msg-full" })?.steps?.first?.toolUseId == "tu-a")
         #expect(orphanReplacements == [.init(from: "reply-orphan-1", to: "msg-full")])
     }
+
+    @Test func reconcileSnapshotExcludesPreRunPersistedIdsAndReservesDeterministicIdentityBeforeTextMatching() {
+        let t0 = Date(timeIntervalSince1970: 3_000)
+        let t1 = Date(timeIntervalSince1970: 3_010)
+        let u1 = msg("u1", content: "重试请求", ts: "2026-12-31T03:00:00.000Z", isFromMe: false)
+        let stepB = StreamingStep(id: "s-b", kind: .tool, status: .done, toolUseId: "tu-b", toolName: "Read")
+
+        // 1. Pre-run persisted reply must NOT swallow a retry synthetic on a later non-in-flight REST refresh,
+        //    even when the synthetic matches as a >=16-char prefix or suffix of the historical reply.
+        var retryLedger = ThreadStateLedger()
+        let historical = msg(
+            "msg-historical",
+            content: "这是一段超过十六个字符的历史回复正文，用于验证重试和排队执行时不会被吞掉。",
+            ts: "2026-12-31T03:00:05.000Z",
+            isFromMe: true
+        )
+        let retrySynthetic = ChatMessage(
+            id: "reply-run-retry", chatJid: sessionA, sender: "assistant", senderName: "HappyClaw",
+            content: "这是一段超过十六个字符的历史回复正文", timestamp: "2026-12-31T03:00:10.000Z",
+            isFromMe: true, deliveryRunId: "run-retry", steps: [stepB]
+        )
+        retryLedger.markLiveWrite(retrySynthetic, for: sessionA, at: t0)
+        retryLedger.recordSyntheticPreRunPersistedIds(["msg-historical"], for: retrySynthetic.id, in: sessionA)
+        let refreshHistoricalOnly = retryLedger.reconcileSnapshot(
+            prev: [u1, historical, retrySynthetic],
+            snapshot: [u1, historical],
+            requestedAt: t1,
+            for: sessionA,
+            hasMore: false,
+            activeSyntheticId: retrySynthetic.id
+        )
+        #expect(refreshHistoricalOnly.messages.map(\.id) == ["u1", "msg-historical", "reply-run-retry"])
+        #expect(refreshHistoricalOnly.messages.first(where: { $0.id == "msg-historical" })?.steps == nil)
+        #expect(refreshHistoricalOnly.messages.first(where: { $0.id == "msg-historical" })?.deliveryRunId == nil)
+        #expect(refreshHistoricalOnly.messages.first(where: { $0.id == "reply-run-retry" })?.steps?.first?.toolUseId == "tu-b")
+
+        // Once the new turn's real persisted reply arrives, the synthetic merges into it cleanly.
+        let persistedRetry = msg(
+            "msg-retry-persisted",
+            content: "这是一段超过十六个字符的历史回复正文，这是新轮次完整回复。",
+            ts: "2026-12-31T03:00:12.000Z",
+            isFromMe: true
+        )
+        let refreshWithNewReply = retryLedger.reconcileSnapshot(
+            prev: refreshHistoricalOnly.messages,
+            snapshot: [u1, historical, persistedRetry],
+            requestedAt: t1.addingTimeInterval(5),
+            for: sessionA,
+            hasMore: false,
+            activeSyntheticId: retrySynthetic.id
+        )
+        #expect(refreshWithNewReply.messages.map(\.id) == ["u1", "msg-historical", "msg-retry-persisted"])
+        #expect(refreshWithNewReply.messages.first(where: { $0.id == "msg-historical" })?.steps == nil)
+        #expect(refreshWithNewReply.messages.first(where: { $0.id == "msg-retry-persisted" })?.steps?.first?.toolUseId == "tu-b")
+
+        // 2. Deterministic deliveryRunId in snapshot reserves its synthetic before an earlier
+        //    untagged row with the same >=16-char suffix can steal it.
+        var reserveLedger = ThreadStateLedger()
+        let sharedSuffix = "统一的末尾验证总结文本超过十六个字。"
+        let synthB = ChatMessage(
+            id: "reply-B", chatJid: sessionA, sender: "assistant", senderName: "HappyClaw",
+            content: sharedSuffix, timestamp: "2026-12-31T03:01:02.000Z",
+            isFromMe: true, deliveryRunId: "B", steps: [stepB]
+        )
+        let msgA = msg(
+            "msg-A",
+            content: "回复 A（无运行标识）：" + sharedSuffix,
+            ts: "2026-12-31T03:01:01.000Z",
+            isFromMe: true
+        )
+        let msgB = msg(
+            "msg-B",
+            content: "回复 B（明确属于 B）：" + sharedSuffix,
+            ts: "2026-12-31T03:01:03.000Z",
+            isFromMe: true,
+            deliveryRunId: "B"
+        )
+        reserveLedger.markLiveWrite(synthB, for: sessionA, at: t0)
+        var reserveReplacements: [ChatMessageReconciler.IDReplacement] = []
+        let reserveResult = reserveLedger.reconcileSnapshot(
+            prev: [u1, synthB],
+            snapshot: [u1, msgA, msgB],
+            requestedAt: t1,
+            for: sessionA,
+            hasMore: false,
+            activeSyntheticId: synthB.id,
+            mergeMessage: { incoming, existing in
+                if existing.id != incoming.id {
+                    reserveReplacements.append(.init(from: existing.id, to: incoming.id))
+                }
+                return ThreadStateLedger.defaultMergeMessage(incoming: incoming, existing: existing)
+            }
+        )
+        #expect(reserveResult.messages.map(\.id) == ["u1", "msg-A", "msg-B"])
+        #expect(reserveResult.messages.first(where: { $0.id == "msg-A" })?.steps == nil)
+        #expect(reserveResult.messages.first(where: { $0.id == "msg-A" })?.deliveryRunId == nil)
+        #expect(reserveResult.messages.first(where: { $0.id == "msg-B" })?.steps?.first?.toolUseId == "tu-b")
+        #expect(reserveResult.messages.first(where: { $0.id == "msg-B" })?.deliveryRunId == "B")
+        #expect(reserveReplacements == [.init(from: "reply-B", to: "msg-B")])
+
+        // 3. Even when msgB already exists in prevById alongside reply-B, an earlier untagged msgA
+        //    in the snapshot must NOT steal reply-B's steps or deliveryRunId.
+        var prevOwnedLedger = ThreadStateLedger()
+        prevOwnedLedger.markLiveWrite(synthB, for: sessionA, at: t0)
+        let prevOwnedResult = prevOwnedLedger.reconcileSnapshot(
+            prev: [u1, msgB, synthB],
+            snapshot: [u1, msgA, msgB],
+            requestedAt: t1,
+            for: sessionA,
+            hasMore: false,
+            activeSyntheticId: synthB.id
+        )
+        #expect(prevOwnedResult.messages.map(\.id) == ["u1", "msg-A", "msg-B"])
+        #expect(prevOwnedResult.messages.first(where: { $0.id == "msg-A" })?.steps == nil)
+        #expect(prevOwnedResult.messages.first(where: { $0.id == "msg-A" })?.deliveryRunId == nil)
+    }
 }

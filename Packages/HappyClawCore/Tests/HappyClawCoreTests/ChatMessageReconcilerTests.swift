@@ -415,5 +415,12 @@ extension ChatMessageReconcilerTests {
         )
         #expect(longerReply.messages.map(\.id) == ["msg-ok", "reply-run-long"])
         #expect(longerReply.messages.last?.content == "OK, here is the complete implementation plan.")
+
+        // Strict non-prefix tail matcher rejects prefixes, exact copies, and short closers.
+        let prefix = "已把剩余无人跟进的高价值独立工单全部分派出去"
+        #expect(!R.isStrictTailPartialStreamMatch(prefix, of: full))
+        #expect(!R.isStrictTailPartialStreamMatch(full, of: full))
+        #expect(!R.isStrictTailPartialStreamMatch("codex_review。", of: full))
+        #expect(R.isStrictTailPartialStreamMatch("模拟器截图验收及 `codex_review`。", of: full))
     }
 }

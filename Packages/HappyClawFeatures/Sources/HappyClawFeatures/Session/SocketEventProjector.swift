@@ -559,7 +559,8 @@ struct SocketEventProjector {
                         text: text,
                         runId: runId,
                         steps: nil,
-                        allowFrozenFallback: false
+                        allowFrozenFallback: false,
+                        inheritCurrentRunBaseline: false
                     )
                 }
                 return
@@ -694,6 +695,10 @@ struct SocketEventProjector {
                 isFromMe: true, deliveryRunId: runId, steps: reducer.steps,
                 workflowRuns: errorWorkflowRuns)
             appendMessageIfNeeded(failed, to: chatJid)
+            if let preRunIds = store.sharedData.threadLedger.preRunPersistedBaselineBySessionKey[chatJid]?.persistedIds,
+               !preRunIds.isEmpty {
+                store.sharedData.threadLedger.recordSyntheticPreRunPersistedIds(preRunIds, for: failed.id, in: chatJid)
+            }
             store.interruptedReplyErrors[id] = message
             reducer.reset()
             clearPreRunPersistedBaseline(for: chatJid)

@@ -135,6 +135,190 @@ extension ThreadStateLedger {
         )
     }
 
+    struct SnapshotSyntheticMatches {
+        var matchedExistingBySnapIndex: [Int: ChatMessage] = [:]
+        var replacedSyntheticIds: Set<String> = []
+        var reservedSyntheticIds: Set<String> = []
+        var syntheticClaimingSnapIds: Set<String> = []
+    }
+
+    static func uniqueWorkflowSyntheticMatch(
+        for incoming: ChatMessage,
+        in candidates: [ChatMessage],
+        replaced: Set<String>,
+        canReplace: (ChatMessage, ChatMessage) -> Bool
+    ) -> ChatMessage? {
+        guard let incomingRuns = incoming.workflowRuns, !incomingRuns.isEmpty else { return nil }
+        let matches = candidates.filter { candidate in
+            guard !replaced.contains(candidate.id), canReplace(candidate, incoming),
+                  let candidateRuns = candidate.workflowRuns, !candidateRuns.isEmpty else { return false }
+            return HCWorkflowProjection.hasCompatibleWorkflowMatch(candidateRuns, incomingRuns)
+        }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    /// Assigns snapshot-to-existing assistant matches across the entire snapshot in strict
+    /// precedence tiers (deterministic `deliveryRunId`/`turnId` → unique workflow → exact content
+    /// → unique partial-stream → singleton fallback) so an earlier untagged snapshot row can never
+    /// steal a synthetic reply that deterministically belongs to a later row in the same snapshot.
+    static func resolveSnapshotAssistantMatches(
+        dedupedSnapshot: [ChatMessage],
+        existing: [ChatMessage],
+        prevById: [String: ChatMessage],
+        byRunId: [String: ChatMessage],
+        byTurnId: [String: ChatMessage],
+        bySyntheticContent: [String: ChatMessage],
+        allSynthetics: [(index: Int, message: ChatMessage)],
+        tailSynthetics: [ChatMessage],
+        singlePendingSynthetic: ChatMessage?,
+        lastExistingUserIndex: Int,
+        lastSnapUserIndex: Int,
+        originAnchors: [String: SyntheticTurnUserAnchor],
+        preRunPersistedIdsBySyntheticId: [String: Set<String>],
+        allowSingletonSyntheticFallback: Bool,
+        canReplaceSynthetic: (ChatMessage, ChatMessage) -> Bool
+    ) -> SnapshotSyntheticMatches {
+        var result = SnapshotSyntheticMatches()
+
+        // Pre-pass 0: reserve synthetics whose deterministic run/turn identity is already owned
+        // by a `prevById` row in this snapshot so untagged rows cannot claim them via text fallback.
+        if !allSynthetics.isEmpty {
+            for snap in dedupedSnapshot where prevById[snap.id] != nil && snap.isFromMe {
+                let snapRunId = ChatMessageReconciler.normalizedRunId(snap.deliveryRunId)
+                let snapTurnId = (snap.turnId?.isEmpty == false) ? snap.turnId : nil
+                guard snapRunId != nil || snapTurnId != nil else { continue }
+                for candidate in allSynthetics {
+                    let syn = candidate.message
+                    guard canReplaceSynthetic(syn, snap) else { continue }
+                    let matchesRun = snapRunId != nil && ChatMessageReconciler.normalizedRunId(syn.deliveryRunId) == snapRunId
+                    let matchesTurn = snapTurnId != nil && syn.turnId == snapTurnId
+                    if matchesRun || matchesTurn {
+                        result.reservedSyntheticIds.insert(syn.id)
+                    }
+                }
+            }
+        }
+
+        // Tier 1a: deterministic `deliveryRunId` across the whole snapshot.
+        for (snapIdx, snap) in dedupedSnapshot.enumerated() where prevById[snap.id] == nil && snap.isFromMe {
+            guard let runId = ChatMessageReconciler.normalizedRunId(snap.deliveryRunId),
+                  let old = byRunId[runId] else { continue }
+            if old.id.hasPrefix("reply-") {
+                guard !result.replacedSyntheticIds.contains(old.id),
+                      !result.reservedSyntheticIds.contains(old.id),
+                      canReplaceSynthetic(old, snap) else { continue }
+                result.replacedSyntheticIds.insert(old.id)
+                result.syntheticClaimingSnapIds.insert(snap.id)
+            }
+            result.matchedExistingBySnapIndex[snapIdx] = old
+        }
+
+        // Tier 1b: deterministic `turnId` across remaining unmatched rows.
+        for (snapIdx, snap) in dedupedSnapshot.enumerated()
+        where prevById[snap.id] == nil && result.matchedExistingBySnapIndex[snapIdx] == nil && snap.isFromMe {
+            guard let turnId = snap.turnId, !turnId.isEmpty,
+                  let old = byTurnId[turnId] else { continue }
+            if old.id.hasPrefix("reply-") {
+                guard !result.replacedSyntheticIds.contains(old.id),
+                      !result.reservedSyntheticIds.contains(old.id),
+                      canReplaceSynthetic(old, snap) else { continue }
+                result.replacedSyntheticIds.insert(old.id)
+                result.syntheticClaimingSnapIds.insert(snap.id)
+            }
+            result.matchedExistingBySnapIndex[snapIdx] = old
+        }
+
+        // Tier 2: unique compatible workflow identity across remaining unmatched rows.
+        if !tailSynthetics.isEmpty {
+            for (snapIdx, snap) in dedupedSnapshot.enumerated()
+            where prevById[snap.id] == nil && result.matchedExistingBySnapIndex[snapIdx] == nil && snap.isFromMe {
+                let unavailable = result.replacedSyntheticIds.union(result.reservedSyntheticIds)
+                if let workflowMatch = uniqueWorkflowSyntheticMatch(
+                    for: snap,
+                    in: tailSynthetics,
+                    replaced: unavailable,
+                    canReplace: canReplaceSynthetic
+                ) {
+                    result.matchedExistingBySnapIndex[snapIdx] = workflowMatch
+                    result.replacedSyntheticIds.insert(workflowMatch.id)
+                    result.syntheticClaimingSnapIds.insert(snap.id)
+                }
+            }
+        }
+
+        // Tier 3: exact trimmed content match across remaining unmatched rows.
+        if !bySyntheticContent.isEmpty {
+            for (snapIdx, snap) in dedupedSnapshot.enumerated()
+            where prevById[snap.id] == nil && result.matchedExistingBySnapIndex[snapIdx] == nil && snap.isFromMe {
+                let trimmed = snap.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let old = bySyntheticContent[trimmed],
+                      !result.replacedSyntheticIds.contains(old.id),
+                      !result.reservedSyntheticIds.contains(old.id),
+                      !(preRunPersistedIdsBySyntheticId[old.id]?.contains(snap.id) ?? false),
+                      canReplaceSynthetic(old, snap),
+                      !HCWorkflowProjection.hasConflictingWorkflowIdentities(old.workflowRuns, snap.workflowRuns) else {
+                    continue
+                }
+                result.matchedExistingBySnapIndex[snapIdx] = old
+                result.replacedSyntheticIds.insert(old.id)
+                result.syntheticClaimingSnapIds.insert(snap.id)
+            }
+        }
+
+        // Tier 4: unique partial-stream match (prefix or substantial tail) across remaining rows.
+        if !allSynthetics.isEmpty {
+            for (snapIdx, snap) in dedupedSnapshot.enumerated()
+            where prevById[snap.id] == nil && result.matchedExistingBySnapIndex[snapIdx] == nil && snap.isFromMe {
+                let unavailable = result.replacedSyntheticIds.union(result.reservedSyntheticIds)
+                if let prefixMatch = uniquePrefixSyntheticMatch(
+                    for: snap,
+                    atSnapshotIndex: snapIdx,
+                    in: allSynthetics,
+                    replaced: unavailable,
+                    snapshot: dedupedSnapshot,
+                    existing: existing,
+                    originAnchors: originAnchors,
+                    preRunPersistedIdsBySyntheticId: preRunPersistedIdsBySyntheticId,
+                    canReplace: canReplaceSynthetic
+                ) {
+                    result.matchedExistingBySnapIndex[snapIdx] = prefixMatch
+                    result.replacedSyntheticIds.insert(prefixMatch.id)
+                    result.syntheticClaimingSnapIds.insert(snap.id)
+                }
+            }
+        }
+
+        // Tier 5: single-synthetic trailing-turn fallback.
+        if allowSingletonSyntheticFallback,
+           let synthetic = singlePendingSynthetic,
+           !result.replacedSyntheticIds.contains(synthetic.id),
+           !result.reservedSyntheticIds.contains(synthetic.id),
+           syntheticMatchesTrailingSnapshotTurn(
+               synthetic,
+               snapshot: dedupedSnapshot,
+               lastSnapUserIndex: lastSnapUserIndex,
+               existing: existing,
+               lastExistingUserIndex: lastExistingUserIndex,
+               originAnchors: originAnchors
+           ) {
+            let excludedIds = preRunPersistedIdsBySyntheticId[synthetic.id] ?? []
+            for idx in stride(from: dedupedSnapshot.count - 1, through: lastSnapUserIndex + 1, by: -1) {
+                let candidate = dedupedSnapshot[idx]
+                if prevById[candidate.id] == nil,
+                   result.matchedExistingBySnapIndex[idx] == nil,
+                   !excludedIds.contains(candidate.id),
+                   canReplaceSynthetic(synthetic, candidate) {
+                    result.matchedExistingBySnapIndex[idx] = synthetic
+                    result.replacedSyntheticIds.insert(synthetic.id)
+                    result.syntheticClaimingSnapIds.insert(candidate.id)
+                    break
+                }
+            }
+        }
+
+        return result
+    }
+
     static func uniquePrefixSyntheticMatch(
         for incoming: ChatMessage,
         atSnapshotIndex snapIndex: Int,
@@ -143,12 +327,14 @@ extension ThreadStateLedger {
         snapshot: [ChatMessage],
         existing: [ChatMessage],
         originAnchors: [String: SyntheticTurnUserAnchor],
+        preRunPersistedIdsBySyntheticId: [String: Set<String>] = [:],
         canReplace: (ChatMessage, ChatMessage) -> Bool
     ) -> ChatMessage? {
         let incomingTrimmed = incoming.content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !incomingTrimmed.isEmpty else { return nil }
         let matches = candidates.filter { candidate in
             guard !replaced.contains(candidate.message.id),
+                  !(preRunPersistedIdsBySyntheticId[candidate.message.id]?.contains(incoming.id) ?? false),
                   syntheticMatchesSnapshotTurn(
                       candidate.message,
                       atSyntheticIndex: candidate.index,
@@ -168,14 +354,15 @@ extension ThreadStateLedger {
 
     /// Returns the index in `base` of the persisted terminal assistant message within `synthetic`'s
     /// exact original user turn that strictly covers an unmatched, non-in-flight partial stream
-    /// fragment (`>= 16` chars, strictly shorter than the persisted reply), so callers can merge
-    /// local steps and record the ID replacement instead of silently dropping the orphan.
+    /// fragment (`>= 16` chars, strictly shorter than the persisted reply), excluding persisted
+    /// rows recorded as pre-existing before `synthetic`'s run began so retries are never swallowed.
     static func stalePartialOrphanTargetIndex(
         for synthetic: ChatMessage,
         at syntheticIndex: Int,
         inExisting existing: [ChatMessage],
         base: [ChatMessage],
         originAnchors: [String: SyntheticTurnUserAnchor],
+        excludedPersistedIds: Set<String> = [],
         syntheticClaimingSnapIds: Set<String>,
         canReplace: (ChatMessage, ChatMessage) -> Bool
     ) -> Int? {
@@ -201,6 +388,7 @@ extension ThreadStateLedger {
             let seen = base[idx]
             guard seen.isFromMe, !seen.isSystemMessage, !seen.id.hasPrefix("reply-"),
                   !syntheticClaimingSnapIds.contains(seen.id),
+                  !excludedPersistedIds.contains(seen.id),
                   canReplace(synthetic, seen) else { continue }
             let pTrimmed = seen.content.trimmingCharacters(in: .whitespacesAndNewlines)
             if sTrimmed.count < pTrimmed.count,

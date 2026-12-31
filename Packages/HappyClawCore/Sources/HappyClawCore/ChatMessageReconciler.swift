@@ -49,6 +49,21 @@ public enum ChatMessageReconciler: Sendable {
         let p = persisted.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty, !p.isEmpty else { return false }
         if p == s || p.hasPrefix(s) || s.hasPrefix(p) { return true }
+        return isTailPartialStreamMatch(trimmedStreamed: s, ofTrimmedPersisted: p)
+    }
+
+    /// True ONLY when `streamed` is a strict non-prefix tail/suffix fragment of `persisted`
+    /// (`>= partialSuffixMinimumLength` chars, strictly shorter than `persisted`, and NOT a prefix
+    /// of `persisted`). Used to recognize late trailing residue from an already-persisted turn
+    /// without mistaking an early retry prefix for old-turn residue.
+    public static func isStrictTailPartialStreamMatch(_ streamed: String, of persisted: String) -> Bool {
+        let s = streamed.trimmingCharacters(in: .whitespacesAndNewlines)
+        let p = persisted.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, !p.isEmpty, s.count < p.count, !p.hasPrefix(s) else { return false }
+        return isTailPartialStreamMatch(trimmedStreamed: s, ofTrimmedPersisted: p)
+    }
+
+    private static func isTailPartialStreamMatch(trimmedStreamed s: String, ofTrimmedPersisted p: String) -> Bool {
         if s.count >= partialSuffixMinimumLength, s.count <= p.count, p.hasSuffix(s) { return true }
         if s.count >= 24, s.count <= p.count {
             let lines = s.split(whereSeparator: \.isNewline)

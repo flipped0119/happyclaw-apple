@@ -55,6 +55,7 @@ public struct ThreadStateLedger: Sendable {
         var tombstones: [String: Date] = [:]
         var pathDropped: [String: Date] = [:]
         var syntheticOriginUserById: [String: SyntheticTurnUserAnchor] = [:]
+        var syntheticPreRunPersistedIdsById: [String: Set<String>] = [:]
         var fetchSeq: UInt64 = 0
         var appliedSeq: UInt64 = 0
         var liveWriteSeq: UInt64 = 0
@@ -249,12 +250,31 @@ public struct ThreadStateLedger: Sendable {
         state.liveWrites.removeAll()
         state.pathDropped.removeAll()
         state.syntheticOriginUserById.removeAll()
+        state.syntheticPreRunPersistedIdsById.removeAll()
         state.hasAuthoritativeFetch = true
         state.entryFence = now
         sessions[sessionKey] = state
         unsettledPriorRunIdsBySessionKey.removeValue(forKey: sessionKey)
         restFirstUnresolvedTerminalIdsBySessionKey.removeValue(forKey: sessionKey)
         preRunPersistedBaselineBySessionKey.removeValue(forKey: sessionKey)
+    }
+
+    /// Records persisted message IDs that already existed before `syntheticId`'s run began so
+    /// subsequent REST snapshots never let those historical rows swallow `syntheticId` via text,
+    /// prefix/suffix, or singleton fallback (explicit run/turn identity still matches).
+    public mutating func recordSyntheticPreRunPersistedIds(
+        _ persistedIds: Set<String>,
+        for syntheticId: String,
+        in sessionKey: String
+    ) {
+        guard syntheticId.hasPrefix("reply-"), !persistedIds.isEmpty else { return }
+        var state = sessions[sessionKey] ?? SessionState()
+        if let existing = state.syntheticPreRunPersistedIdsById[syntheticId] {
+            state.syntheticPreRunPersistedIdsById[syntheticId] = existing.union(persistedIds)
+        } else {
+            state.syntheticPreRunPersistedIdsById[syntheticId] = persistedIds
+        }
+        sessions[sessionKey] = state
     }
 
     public mutating func reset() {
@@ -396,7 +416,7 @@ public struct ThreadStateLedger: Sendable {
         let prevById = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let byRunId: [String: ChatMessage] = Dictionary(
             existing.compactMap { msg in
-                guard msg.isFromMe, let runId = msg.deliveryRunId, !runId.isEmpty else { return nil }
+                guard msg.isFromMe, let runId = ChatMessageReconciler.normalizedRunId(msg.deliveryRunId) else { return nil }
                 return (runId, msg)
             },
             uniquingKeysWith: { _, latest in latest }
@@ -435,21 +455,24 @@ public struct ThreadStateLedger: Sendable {
         let tailSynthetics: [ChatMessage] = allSynthetics.compactMap { $0.index > lastExistingUserIndex ? $0.message : nil }
         let singlePendingSynthetic: ChatMessage? = tailSynthetics.count == 1 ? tailSynthetics[0] : nil
         let lastSnapUserIndex = dedupedSnapshot.lastIndex(where: { !$0.isFromMe }) ?? -1
-        let fallbackSyntheticMatchId: String? = {
-            guard allowSingletonSyntheticFallback, let synthetic = singlePendingSynthetic,
-                  Self.syntheticMatchesTrailingSnapshotTurn(
-                      synthetic, snapshot: dedupedSnapshot, lastSnapUserIndex: lastSnapUserIndex,
-                      existing: existing, lastExistingUserIndex: lastExistingUserIndex,
-                      originAnchors: state.syntheticOriginUserById
-                  ) else { return nil }
-            for idx in stride(from: dedupedSnapshot.count - 1, through: lastSnapUserIndex + 1, by: -1) {
-                let candidate = dedupedSnapshot[idx]
-                if prevById[candidate.id] == nil, canReplaceSynthetic(synthetic, candidate) {
-                    return candidate.id
-                }
-            }
-            return nil
-        }()
+
+        let snapshotMatches = Self.resolveSnapshotAssistantMatches(
+            dedupedSnapshot: dedupedSnapshot,
+            existing: existing,
+            prevById: prevById,
+            byRunId: byRunId,
+            byTurnId: byTurnId,
+            bySyntheticContent: bySyntheticContent,
+            allSynthetics: allSynthetics,
+            tailSynthetics: tailSynthetics,
+            singlePendingSynthetic: singlePendingSynthetic,
+            lastExistingUserIndex: lastExistingUserIndex,
+            lastSnapUserIndex: lastSnapUserIndex,
+            originAnchors: state.syntheticOriginUserById,
+            preRunPersistedIdsBySyntheticId: state.syntheticPreRunPersistedIdsById,
+            allowSingletonSyntheticFallback: allowSingletonSyntheticFallback,
+            canReplaceSynthetic: canReplaceSynthetic
+        )
 
         var base: [ChatMessage] = []
         base.reserveCapacity(max(dedupedSnapshot.count, existing.count))
@@ -458,8 +481,9 @@ public struct ThreadStateLedger: Sendable {
         var seenAssistantByRunId: [String: [ChatMessage]] = [:]
         var seenAssistantByTurnId: [String: [ChatMessage]] = [:]
         var seenAssistantByContent: [String: [ChatMessage]] = [:]
-        var replacedSyntheticIds = Set<String>()
-        var syntheticClaimingSnapIds = Set<String>()
+        var replacedSyntheticIds = snapshotMatches.replacedSyntheticIds
+        let reservedSyntheticIds = snapshotMatches.reservedSyntheticIds
+        var syntheticClaimingSnapIds = snapshotMatches.syntheticClaimingSnapIds
 
         for (snapIdx, snap) in dedupedSnapshot.enumerated() {
             let chosen: ChatMessage
@@ -471,59 +495,8 @@ public struct ThreadStateLedger: Sendable {
                 } else {
                     chosen = mergeMessage(snap, live)
                 }
-            } else if snap.isFromMe,
-                      let runId = snap.deliveryRunId, !runId.isEmpty,
-                      let old = byRunId[runId],
-                      (!old.id.hasPrefix("reply-") || (!replacedSyntheticIds.contains(old.id) && canReplaceSynthetic(old, snap))) {
-                chosen = mergeMessage(snap, old)
-                if old.id.hasPrefix("reply-") {
-                    replacedSyntheticIds.insert(old.id)
-                    syntheticClaimingSnapIds.insert(chosen.id)
-                }
-            } else if snap.isFromMe,
-                      let turnId = snap.turnId, !turnId.isEmpty,
-                      let old = byTurnId[turnId],
-                      (!old.id.hasPrefix("reply-") || (!replacedSyntheticIds.contains(old.id) && canReplaceSynthetic(old, snap))) {
-                chosen = mergeMessage(snap, old)
-                if old.id.hasPrefix("reply-") {
-                    replacedSyntheticIds.insert(old.id)
-                    syntheticClaimingSnapIds.insert(chosen.id)
-                }
-            } else if snap.isFromMe,
-                      !tailSynthetics.isEmpty,
-                      let workflowMatch = Self.uniqueWorkflowSyntheticMatch(
-                        for: snap,
-                        in: tailSynthetics,
-                        replaced: replacedSyntheticIds,
-                        canReplace: canReplaceSynthetic
-                      ) {
-                chosen = mergeMessage(snap, workflowMatch)
-                replacedSyntheticIds.insert(workflowMatch.id)
-                syntheticClaimingSnapIds.insert(chosen.id)
-            } else if snap.isFromMe,
-                      let old = bySyntheticContent[snap.content.trimmingCharacters(in: .whitespacesAndNewlines)],
-                      !replacedSyntheticIds.contains(old.id),
-                      canReplaceSynthetic(old, snap),
-                      !HCWorkflowProjection.hasConflictingWorkflowIdentities(old.workflowRuns, snap.workflowRuns) {
-                chosen = mergeMessage(snap, old)
-                replacedSyntheticIds.insert(old.id)
-                syntheticClaimingSnapIds.insert(chosen.id)
-            } else if snap.isFromMe,
-                      !allSynthetics.isEmpty,
-                      let prefixMatch = Self.uniquePrefixSyntheticMatch(
-                        for: snap, atSnapshotIndex: snapIdx, in: allSynthetics, replaced: replacedSyntheticIds,
-                        snapshot: dedupedSnapshot, existing: existing,
-                        originAnchors: state.syntheticOriginUserById, canReplace: canReplaceSynthetic
-                      ) {
-                chosen = mergeMessage(snap, prefixMatch)
-                replacedSyntheticIds.insert(prefixMatch.id)
-                syntheticClaimingSnapIds.insert(chosen.id)
-            } else if snap.id == fallbackSyntheticMatchId,
-                      let old = singlePendingSynthetic,
-                      !replacedSyntheticIds.contains(old.id) {
-                chosen = mergeMessage(snap, old)
-                replacedSyntheticIds.insert(old.id)
-                syntheticClaimingSnapIds.insert(chosen.id)
+            } else if let matched = snapshotMatches.matchedExistingBySnapIndex[snapIdx] {
+                chosen = mergeMessage(snap, matched)
             } else if snap.isEligibleForOutgoingEchoMatch,
                       let clientId = snap.clientMessageId, !clientId.isEmpty,
                       let old = byLocalClientId[clientId] {
@@ -538,7 +511,9 @@ public struct ThreadStateLedger: Sendable {
                     seenClientIds.insert(clientId)
                 }
                 if chosen.isFromMe, !chosen.isSystemMessage {
-                    if let runId = chosen.deliveryRunId, !runId.isEmpty { seenAssistantByRunId[runId, default: []].append(chosen) }
+                    if let runId = ChatMessageReconciler.normalizedRunId(chosen.deliveryRunId) {
+                        seenAssistantByRunId[runId, default: []].append(chosen)
+                    }
                     if let turnId = chosen.turnId, !turnId.isEmpty { seenAssistantByTurnId[turnId, default: []].append(chosen) }
                     let trimmed = chosen.content.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty { seenAssistantByContent[trimmed, default: []].append(chosen) }
@@ -577,7 +552,7 @@ public struct ThreadStateLedger: Sendable {
 
             if old.isFromMe && old.isEphemeralLocalPlaceholder && old.id.hasPrefix("reply-") {
                 if replacedSyntheticIds.contains(old.id) { continue }
-                if let runId = old.deliveryRunId, !runId.isEmpty,
+                if let runId = ChatMessageReconciler.normalizedRunId(old.deliveryRunId),
                    let matchingSeen = seenAssistantByRunId[runId],
                    matchingSeen.contains(where: { canReplaceSynthetic(old, $0) }) {
                     continue
@@ -587,15 +562,17 @@ public struct ThreadStateLedger: Sendable {
                    matchingSeen.contains(where: { canReplaceSynthetic(old, $0) }) {
                     continue
                 }
+                let excludedPreRunIds = state.syntheticPreRunPersistedIdsById[old.id] ?? []
                 let trimmed = old.content.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty,
+                   !reservedSyntheticIds.contains(old.id),
                    let matchingSeen = seenAssistantByContent[trimmed],
                    matchingSeen.contains(where: { seen in
                        guard canReplaceSynthetic(old, seen) else { return false }
-                       // A persisted row that ALREADY coexisted alongside `old` in `existing` OR
-                       // already replaced another synthetic in this pass must not suppress an
-                       // unrelated synthetic `old` solely by generic content equality.
-                       if syntheticClaimingSnapIds.contains(seen.id) {
+                       // A persisted row that ALREADY coexisted alongside `old` in `existing`,
+                       // pre-existed `old`'s run, OR already replaced another synthetic in this
+                       // pass must not suppress an unrelated synthetic `old` solely by content.
+                       if syntheticClaimingSnapIds.contains(seen.id) || excludedPreRunIds.contains(seen.id) {
                            return false
                        }
                        if prevById[seen.id] != nil,
@@ -607,9 +584,11 @@ public struct ThreadStateLedger: Sendable {
                     continue
                 }
                 if !liveAfterFetch,
+                   !reservedSyntheticIds.contains(old.id),
                    let targetIdx = Self.stalePartialOrphanTargetIndex(
                        for: old, at: index, inExisting: existing, base: base,
                        originAnchors: state.syntheticOriginUserById,
+                       excludedPersistedIds: excludedPreRunIds,
                        syntheticClaimingSnapIds: syntheticClaimingSnapIds, canReplace: canReplaceSynthetic
                    ) {
                     base[targetIdx] = mergeMessage(base[targetIdx], old)
@@ -660,6 +639,7 @@ public struct ThreadStateLedger: Sendable {
         let sorted = Self.chronologicallyOrdered(Self.mergeHeld(held, from: existing, into: base))
         let survivingSyntheticIds = Set(sorted.lazy.filter { $0.id.hasPrefix("reply-") }.map(\.id))
         state.syntheticOriginUserById = state.syntheticOriginUserById.filter { survivingSyntheticIds.contains($0.key) }
+        state.syntheticPreRunPersistedIdsById = state.syntheticPreRunPersistedIdsById.filter { survivingSyntheticIds.contains($0.key) }
         trim(&state.pathDropped)
         sessions[sessionKey] = state
         return ReconcileResult(messages: sorted, dropped: dropped, isStale: false)
@@ -729,21 +709,6 @@ public struct ThreadStateLedger: Sendable {
             workflowRuns: HCWorkflowProjection.mergeWorkflowRuns(existing: existing.workflowRuns, incoming: incoming.workflowRuns),
             ingestSequence: incoming.ingestSequence ?? existing.ingestSequence
         )
-    }
-
-    private static func uniqueWorkflowSyntheticMatch(
-        for incoming: ChatMessage,
-        in candidates: [ChatMessage],
-        replaced: Set<String>,
-        canReplace: (ChatMessage, ChatMessage) -> Bool
-    ) -> ChatMessage? {
-        guard let incomingRuns = incoming.workflowRuns, !incomingRuns.isEmpty else { return nil }
-        let matches = candidates.filter { candidate in
-            guard !replaced.contains(candidate.id), canReplace(candidate, incoming),
-                  let candidateRuns = candidate.workflowRuns, !candidateRuns.isEmpty else { return false }
-            return HCWorkflowProjection.hasCompatibleWorkflowMatch(candidateRuns, incomingRuns)
-        }
-        return matches.count == 1 ? matches[0] : nil
     }
 
     private static func isLiveAfter(_ message: ChatMessage, requestedAt: Date, state: SessionState) -> Bool {
