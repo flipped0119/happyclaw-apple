@@ -283,5 +283,11 @@ struct ShellChromePolicyTests {
         #expect(!scene.settingsSheetPresented, "从设置内跳转会话必须显式关闭设置 Sheet")
         #expect(!scene.chatInboxPresented, "跳转会话同时关闭收件箱 Sheet")
         #expect(scene.chatDetailPath.isEmpty, "切换会话清空过期的工作项详情路径")
+
+        // Pushing a work item detail onto regular chatDetailPath must block background send/Esc shortcuts.
+        #expect(HCWindowCommandPolicy.canSendDraft(selectedTab: .chat, modal: scene.escapeModalState))
+        scene.pushRegularChatWorkItemDetail(id: "wi-active")
+        #expect(scene.escapeModalState.workItemDetail)
+        #expect(!HCWindowCommandPolicy.canSendDraft(selectedTab: .chat, modal: scene.escapeModalState))
     }
 }

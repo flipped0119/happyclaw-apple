@@ -260,6 +260,9 @@ private struct MainShellView: View {
                 if scene.inspectorPresented {
                     scene.inspectorPresented = false
                 }
+                if !scene.chatDetailPath.isEmpty {
+                    scene.chatDetailPath = []
+                }
             } else if !wasRegular && nowRegular {
                 if HCShellChromePolicy.section(for: scene.selectedTab) == .platform {
                     scene.settingsSheetPresented = true

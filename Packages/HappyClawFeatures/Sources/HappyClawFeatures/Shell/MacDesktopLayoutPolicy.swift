@@ -124,7 +124,7 @@ extension SceneSession {
             imBinding: imBindingTarget != nil,
             contextReset: contextResetTarget != nil,
             inbox: chatInboxPresented,
-            workItemDetail: presentedWorkItemDetailID != nil,
+            workItemDetail: presentedWorkItemDetailID != nil || !chatDetailPath.isEmpty,
             settingsSheet: settingsSheetPresented
         )
     }

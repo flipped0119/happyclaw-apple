@@ -12,7 +12,8 @@ enum HCWindowCommandPolicy: Equatable, Sendable {
     static func == (lhs: Self, rhs: Self) -> Bool { switch lhs {} }
 
     /// Send shortcuts (`⌘↩`, `⌘⇧↩`) only fire when the active primary section is Chat and no
-    /// blocking modal (Settings Sheet, Command Palette, Quick Switcher, Inbox, dialogs) is presented.
+    /// blocking modal or pushed detail route (Settings Sheet, Command Palette, Quick Switcher,
+    /// Inbox, pushed Work Item detail, dialogs) is presented.
     static func canSendDraft(
         selectedTab: AppTab,
         modal: HCEscapeStopPolicy.ModalState

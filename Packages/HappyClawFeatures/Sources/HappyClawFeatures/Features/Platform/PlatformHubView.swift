@@ -66,6 +66,11 @@ struct PlatformHubView: View {
                     }
                 }
                 .navigationSplitViewStyle(.balanced)
+                .onChange(of: scene.selectedPlatformDestination) { _, _ in
+                    if !scene.platformDetailPath.isEmpty {
+                        scene.platformDetailPath = []
+                    }
+                }
             }
         }
         .task(id: scene.selectedWorkspaceJid) {

@@ -140,7 +140,7 @@ struct UnifiedRegularSplitShell: View {
                 .toolbar(removing: showsCollapsedRail ? .sidebarToggle : nil)
                 #endif
             } detail: {
-                detailColumn
+                detailColumn(policy: policy)
             }
             .navigationSplitViewStyle(.balanced)
         }
@@ -222,10 +222,20 @@ struct UnifiedRegularSplitShell: View {
         }
     }
 
+    /// Retains visited regular detail sections (especially Chat's UIKit message collection,
+    /// scroll offset, and composer state) mounted across Agents / Automations switches via
+    /// `HCSectionStack`, while keeping inactive sections disabled and accessibility-hidden.
     @ViewBuilder
-    private var detailColumn: some View {
+    private func detailColumn(policy: HCSectionKeepAlivePolicy) -> some View {
+        HCSectionStack(policy: policy) { tab in
+            detailSectionView(for: tab)
+        }
+    }
+
+    @ViewBuilder
+    private func detailSectionView(for tab: AppTab) -> some View {
         @Bindable var bindableScene = scene
-        switch activeDetailSection {
+        switch tab {
         case .chat, .workspaces, .platform:
             NavigationStack(path: $bindableScene.chatDetailPath) {
                 ChatFeatureView()
